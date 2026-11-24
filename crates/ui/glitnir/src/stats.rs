@@ -9,7 +9,7 @@ pub const RING: usize = 1024;
 /// `backfill_rate` when no entry knows whether its paint back-filled (`backfill` 2 everywhere).
 pub const UNKNOWN_RATE: f64 = -1.0;
 
-/// One paint, as the glue measures it.  Mirrors `GlitnirStatsEntry` in `include/glitnir.h`.
+/// One paint, as the host measures it.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct StatsEntry {

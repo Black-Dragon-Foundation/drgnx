@@ -159,7 +159,7 @@ fn ct_font(arg: &str) -> ShellResult<String> {
         "(:size {:?} :family {} :mono {} :ascent {:?} :descent {:?} :leading {:?} :underline-position {:?} \
          :underline-thickness {:?} :glyphs ({}))",
         m.size,
-        crate::pasteboard::lisp_string(&m.family),
+        crate::macos::lisp::lisp_string(&m.family),
         // kCTFontMonoSpaceTrait
         if m.symbolic & (1 << 10) != 0 {
             "t"
@@ -204,7 +204,7 @@ fn ct_cascade(arg: &str) -> ShellResult<String> {
         .iter()
         .map(|&c| {
             super::super::text::cascade_family(handle, c as u32)
-                .map_or_else(|| "nil".into(), |f| crate::pasteboard::lisp_string(&f))
+                .map_or_else(|| "nil".into(), |f| crate::macos::lisp::lisp_string(&f))
         })
         .collect();
     Ok(format!("({})", names.join(" ")))
@@ -384,7 +384,7 @@ impl MacShell {
             ),
             // "(NAME TEXT)": another application's Services request, as AppKit hands it to the provider
             "test-service-request" => Some(
-                crate::pasteboard::word_and_text(arg)
+                crate::macos::lisp::word_and_text(arg)
                     .ok_or(ShellError::Arg)
                     .map(|(name, text)| {
                         super::super::services::test_request(&self.app, name, text)

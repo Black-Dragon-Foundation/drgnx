@@ -683,16 +683,12 @@ impl ShellBackend for WaylandShell {
         })
     }
 
-    fn text_input_surrounding(
-        &mut self,
-        w: WindowId,
-        text: &str,
-        cursor: usize,
-        anchor: usize,
-    ) -> ShellResult {
+    fn text_input_surrounding(&mut self, w: WindowId, s: &crate::ime::Surrounding) -> ShellResult {
         self.live()?;
+        // text-input-v3 counts bytes
+        let (cursor, anchor) = s.byte_offsets();
         self.text_input_flush(self.main.surfaces.contains_key(&w), |t| {
-            t.surrounding(w, text, cursor, anchor)
+            t.surrounding(w, &s.text, cursor, anchor)
         })
     }
 

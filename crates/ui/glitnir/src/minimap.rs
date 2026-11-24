@@ -5,7 +5,6 @@
 //! are premultiplied ARGB in Cairo's order, transparent where nothing is drawn, so the host composes a tile over the
 //! window's text without resampling it.
 
-use crate::ffi::{GLITNIR_E_ARG, ffi_guard};
 use crate::geom::Rect;
 use hlidskjalf::abi::with_model;
 use kvardi::Px;
@@ -250,26 +249,6 @@ pub fn take_hub_folds(key: u64, file: &str) -> bool {
     }
     taken.push((key, version));
     true
-}
-
-/// [`take_hub_folds`] for the host: FILE is LEN bytes of UTF-8.  1 when the model holds the hub's folds of FILE, 0
-/// when not, `GLITNIR_E_ARG` for a null or non-UTF-8 FILE.
-///
-/// # Safety
-/// FILE must be readable for LEN bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn glitnir_minimap_take_folds(key: u64, file: *const u8, len: usize) -> i32 {
-    ffi_guard(|| {
-        if file.is_null() {
-            return GLITNIR_E_ARG;
-        }
-        // SAFETY: the caller promises LEN readable bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(file, len) };
-        match std::str::from_utf8(bytes) {
-            Ok(f) => i32::from(take_hub_folds(key, f)),
-            Err(_) => GLITNIR_E_ARG,
-        }
-    })
 }
 
 #[cfg(test)]

@@ -40,7 +40,6 @@ test-hooks = []
 stund.workspace = true
 saman.workspace = true
 villa.workspace = true
-eitri.workspace = true
 stig.workspace = true
 annall.workspace = true
 kvardi.workspace = true
@@ -57,6 +56,7 @@ libc = "0.2"
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"], optional = true }
 
 [dev-dependencies]
+eitri.workspace = true
 raun.workspace = true
 mot = { path = "../../std/mot", version = "0.1.0" }
 

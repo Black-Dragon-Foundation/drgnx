@@ -155,7 +155,7 @@ pub fn applescript(script: &str) -> String {
     let error = || {
         format!(
             "(error {})",
-            crate::pasteboard::lisp_string("AppleScript error")
+            crate::macos::lisp::lisp_string("AppleScript error")
         )
     };
     let Some(s) =
@@ -187,7 +187,7 @@ pub fn applescript(script: &str) -> String {
     };
     if [four(b"utxt"), four(b"ut16"), four(b"utf8"), four(b"TEXT")].contains(&kind) {
         text.stringValue().map_or("t".into(), |t| {
-            crate::pasteboard::lisp_string(&t.to_string())
+            crate::macos::lisp::lisp_string(&t.to_string())
         })
     } else {
         text.int32Value().to_string()

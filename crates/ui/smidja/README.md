@@ -26,7 +26,8 @@ intents that change them. It knows nothing of drawing or of Emacs: the realiser 
 
 - Standard library only; no I/O, no threads, no rendering knowledge.
 - Every change bumps the version; the realiser's edges for an older version are ignored.
-- Builds on Rust 1.93 (the glue's floor). A path dependency of the glue, so libnhglue.a holds it.
+- A Rust library only: no C entry point. Hit targets and finished drags name their command and its arguments as
+  `val::Val` trees.
 
 ## Checks
 

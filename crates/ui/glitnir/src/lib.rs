@@ -1,4 +1,4 @@
-//! Glitnir, a compositor library with a C ABI (`include/glitnir.h`).
+//! Glitnir, the editor's compositor library (Rust only: it exports no C symbol).
 //!
 //! The crate's public API takes ids, rectangles, pixels and parameters only.
 //!
@@ -17,7 +17,6 @@ pub mod damage;
 pub mod decor;
 pub mod ease;
 pub mod edge;
-pub mod ffi;
 pub mod geom;
 pub mod history;
 pub mod icon;
@@ -39,23 +38,8 @@ pub mod shadow;
 pub mod snap;
 pub mod stack;
 pub mod stats;
-pub mod testclock;
+pub mod status;
 pub mod text;
-
-/// Sjá, the native view model (the `sja` crate).  Its entry point is re-exported so that this archive carries it (the
-/// host's views C file calls it), and the glue's archive through its `pub use glitnir::*`.
-pub use sja;
-pub use sja::abi::sja_call;
-
-/// Hlidskjalf, the line model (the `hlidskjalf` crate): carried here so that this archive holds its entry points
-/// (the host's line model C file calls them), and the glue's archive through its `pub use glitnir::*`.
-pub use hlidskjalf;
-pub use hlidskjalf::abi::hlid_build;
-
-/// Smiðja, the workbench model (the `smidja` crate): carried here so that this archive holds its door (the host's
-/// views C file calls it), and the glue's archive through its `pub use glitnir::*`.
-pub use smidja;
-pub use smidja::abi::{smidja_call, smidja_op};
 
 /// The library's global state, behind one lock, used from the host's main thread only.
 #[derive(Debug, Default)]
@@ -116,6 +100,43 @@ mod state {
         .unwrap();
         assert!(other.join().unwrap());
         crate::damage::forget(8601);
+    }
+}
+
+#[cfg(test)]
+mod host_free {
+    use std::path::{Path, PathBuf};
+
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                rust_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    #[test]
+    fn the_crate_names_no_host() {
+        // The needles are assembled so that this file does not contain them.
+        let needles = [
+            ["nid", "hogg"].concat(),
+            ["drgn", "x"].concat(),
+            ["ema", "cs"].concat(),
+        ];
+        let mut files = Vec::new();
+        rust_files(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        for p in files {
+            let lower = eitri::read_string(&p, 1 << 24).unwrap().to_lowercase();
+            for n in &needles {
+                assert!(!lower.contains(n.as_str()), "{} mentions {n}", p.display());
+            }
+        }
     }
 }
 

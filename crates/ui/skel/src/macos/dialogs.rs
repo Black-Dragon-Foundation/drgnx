@@ -1,7 +1,7 @@
 //! `x-file-dialog`: `NSOpenPanel` (the file must exist) and `NSSavePanel`, run modally from `nhmac--query` with the
 //! backend lent and AppKit's exceptions caught (the caller wraps the call).
 
-use crate::pasteboard::DialogReq;
+use crate::macos::lisp::DialogReq;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
 use objc2_foundation::{NSString, NSURL};

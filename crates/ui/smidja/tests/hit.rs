@@ -1,8 +1,8 @@
 //! Task 20: hit targets (§6.4): every element a click acts on answers its command and the arguments that name it back.
 mod fixture;
 use fixture::*;
-use smidja::abi::Val;
-use smidja::hit::{HitTarget, element_key, hit, hover, kind_name, on_chrome, target};
+use smidja::hit::{HitTarget, element_key, hit, hover, kind_name, on_chrome, set_chrome, target};
+use smidja::val::Val;
 use smidja::*;
 
 fn measure(s: &str, _r: TextRole) -> u32 {
@@ -168,7 +168,7 @@ fn hit_reads_the_chrome_on_screen() {
     let tab = first(&d, ChromeRole::Tab, |e| element_key(e.id) == a.0).clone();
     let w = d.window;
     assert_eq!(hit(w, 0, 0), None, "nothing on screen yet");
-    abi::set_chrome(d);
+    set_chrome(d);
     let (x, y) = center(&tab);
     assert_eq!(hit(w, x, y).map(|h| h.command_id), Some("tab-activate"));
     assert_eq!(hit(w + 1, x, y), None, "another window's chrome");
@@ -184,7 +184,7 @@ fn a_card_alone_is_not_chrome_for_the_pointer() {
         .expect("the group's card")
         .clone();
     let w = d.window;
-    abi::set_chrome(d);
+    set_chrome(d);
     assert!(on_chrome(w, strip.rect.x + 1, strip.rect.y + 1), "the band");
     let (x, y) = (card.rect.x + card.rect.w / 2, card.rect.y + card.rect.h / 2);
     assert!(

@@ -10,9 +10,29 @@
 //! `window-maximize`, `window-close` (the glue runs those itself).  Backgrounds (the strips, cards, headers, the
 //! breadcrumb) have none.
 
-use crate::abi::{Val, with_chrome};
 use crate::chrome::{ChromeDesc, ChromeRole, Element, element_at};
 use crate::model::RightTab;
+use crate::val::Val;
+use std::cell::RefCell;
+
+thread_local! {
+    /// The chrome the host last drew per OS window (what is on screen): what the hit tests read.
+    static ON_SCREEN: RefCell<Vec<ChromeDesc>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keep DESC as its window's chrome on screen (the host, after it drew it).
+pub fn set_chrome(desc: ChromeDesc) {
+    ON_SCREEN.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|d| d.window != desc.window);
+        c.push(desc);
+    })
+}
+
+/// F over window W's chrome on screen, if any.
+pub fn with_chrome<T>(w: u64, f: impl FnOnce(Option<&ChromeDesc>) -> T) -> T {
+    ON_SCREEN.with(|c| f(c.borrow().iter().find(|d| d.window == w)))
+}
 
 /// What a click on an element does: the element's role and id, the command and its arguments.
 #[derive(Clone, Debug, PartialEq)]

@@ -520,26 +520,13 @@ pub trait ShellBackend {
         w: i32,
         h: i32,
     ) -> ShellResult;
-    /// The text around the cursor (UTF-8; `cursor` and `anchor` are byte offsets), cut to 4000 bytes.
+    /// The text around the cursor, with the cursor and the anchor in characters of it (`crate::ime::Surrounding`);
+    /// a backend cuts it to what its protocol carries (Wayland: 4000 bytes around the cursor).
     fn text_input_surrounding(
         &mut self,
         window: WindowId,
-        text: &str,
-        cursor: usize,
-        anchor: usize,
+        s: &crate::ime::Surrounding,
     ) -> ShellResult;
-    /// Where the line pushed by `text_input_surrounding` starts, point and the selection's other end (the mark when it
-    /// is active, else point), in characters from the buffer's accessible start: the ranges an input method gets on
-    /// macOS, as NS counts them.
-    fn text_input_offsets(
-        &mut self,
-        _window: WindowId,
-        _line_start: usize,
-        _point: usize,
-        _mark: usize,
-    ) -> ShellResult {
-        Err(ShellError::Unsupported)
-    }
     /// The size of text `id` from a `PREEDIT` or `COMMIT_TEXT` record.
     fn text_len(&self, id: u32) -> ShellResult<usize>;
     /// Take text `id` (single-use).
@@ -619,7 +606,7 @@ pub trait ShellBackend {
         Err(ShellError::Unsupported)
     }
 
-    /// The main wait (`nhg_wait`, `crate::wait::run`): register `want`, then put the ready registrations in `out`,
+    /// The main wait (`crate::wait::run`): register `want`, then put the ready registrations in `out`,
     /// running the backend's event loop meanwhile; empty after a wake or `timeout`.  `Unsupported` for a backend whose
     /// host waits in its own select.
     fn wait(

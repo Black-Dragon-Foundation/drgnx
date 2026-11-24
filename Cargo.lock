@@ -1568,6 +1568,9 @@ dependencies = [
 [[package]]
 name = "drgnx"
 version = "0.1.0"
+dependencies = [
+ "eitri",
+]
 
 [[package]]
 name = "drm-fourcc"
@@ -3123,7 +3126,6 @@ dependencies = [
  "png 0.18.1",
  "saman",
  "sja",
- "smidja",
  "stund",
  "villa",
 ]

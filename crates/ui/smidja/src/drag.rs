@@ -8,11 +8,11 @@
 //! new OS window.  A divider is the gap beside a side region's card or between two parts of a split; dragging it
 //! resizes live, at most one resize handed on per frame ([`Drag::take_live`], which the glue calls once per publish).
 
-use crate::abi::Val;
 use crate::chrome::{ChromeDesc, ChromeRole, Element, element_at};
 use crate::hit::element_key;
 use crate::layout::{MoveTarget, Side};
 use crate::model::{Axis, GroupId, Node, Rect, Region, TabId, WinId, Workbench};
+use crate::val::Val;
 
 /// LP logical pixels at the window's SCALE, through the one conversion (the scale-zoom standard).
 fn px(lp: f32, scale: f32) -> i32 {

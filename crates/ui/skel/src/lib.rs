@@ -1,14 +1,12 @@
-//! nhshell, Nidhogg's native shell layer: a Rust library whose one user is the glue (`nidhogg/glue`).
+//! skel, the editor's native shell layer: windows, events, input and the presenter, behind `ShellBackend`.
 //!
-//! An rlib: Emacs links it through `nidhogg/glue`'s `libnhglue.a`, the one Rust static library in the binary (two
-//! would collide on std's symbols), which carries Glitnir's C ABI too.  The Wayland backend sits behind the default
-//! feature `wayland`.
+//! A Rust library (an rlib; no C entry point).  The Wayland backend sits behind the default feature `wayland`.
 
 pub mod api;
 pub mod caps;
 pub mod dnd_map;
 pub mod event;
-pub mod ime_text;
+pub mod ime;
 pub mod mac_child;
 pub mod mac_chrome;
 pub mod mac_input;
@@ -21,7 +19,6 @@ pub mod resize;
 pub mod ring;
 pub mod scope;
 pub mod shapes;
-pub mod startup;
 #[cfg(feature = "svg")]
 pub mod svg;
 pub mod trace;
@@ -90,6 +87,3 @@ pub fn catch_objc<R>(f: impl FnOnce() -> R) -> R {
 pub fn catch_objc<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
-
-/// Glitnir's whole API, re-exported so its `#[no_mangle]` functions stay in this archive.
-pub use glitnir::*;
