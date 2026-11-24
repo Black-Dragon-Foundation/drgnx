@@ -461,6 +461,15 @@ params! {
     RunnersDisk(runners::DiskParams),
     RunnersReclaim(runners::ReclaimParams),
     RunnersPin(runners::PinParams),
+    // runner jobs (runners lane A2): checks, status, why, pins, artifacts
+    JobsCheck(runners::CheckParams),
+    JobsCheckState(runners::CheckRef),
+    JobsStatus(Empty),
+    JobsWhy(exec::ById),
+    JobsHistory(runners::HistoryParams),
+    JobsPin(runners::JobsPinParams),
+    JobsArtifacts(runners::ArtifactsParams),
+    JobsRetire(runners::RetireParams),
 }
 
 /// Every method, in no order.

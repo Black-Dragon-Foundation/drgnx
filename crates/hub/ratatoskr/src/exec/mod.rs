@@ -10,6 +10,7 @@
 //! `timed-out`, written before the hub kills it) and, once it ended, `result.json`.  A folder without `result.json` is
 //! running; the hub's monitor (or, after a restart, the re-attached one) writes the result once.
 
+pub(crate) mod check;
 pub mod container;
 pub(crate) mod hostgrants;
 pub mod keys;
@@ -349,6 +350,9 @@ struct Inner {
     admit: Mutex<Admit>,
     /// The project registry, read from `runtime.db` at its first use ([`Inner::projects`]).
     projects: tokio::sync::OnceCell<Mutex<Projects>>,
+    /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
+    /// when the check ends ([`check::start`]).
+    frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
 }
 
 /// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
@@ -537,6 +541,10 @@ impl ExecSpec {
                 .dialect
                 .as_deref()
                 .map(|d| d.split_once(':').map_or(d, |(n, _)| n).to_string());
+        }
+        // a stage of a check: its project file's fields are the job's
+        if let Some(pack) = &self.place.pack {
+            crate::runners::check::apply(pack, &mut s);
         }
         s
     }
@@ -865,7 +873,19 @@ impl Runner {
                 unsettled: self.unsettled.clone(),
                 admit: Mutex::default(),
                 projects: tokio::sync::OnceCell::new(),
+                frozen: Mutex::default(),
             });
+            // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
+            let weak = Arc::downgrade(&inner);
+            let editors = inner.hooks.editors.clone();
+            inner.queue.on_check_ended(Box::new(move |e| {
+                if let Some(i) = weak.upgrade() {
+                    saman::lock(&i.frozen).remove(&e.check);
+                }
+                if let Some(ed) = &editors {
+                    ed.broadcast("runners/check-ended", json!(e));
+                }
+            }));
             fresh = Some(links);
             inner
         });
@@ -1543,17 +1563,26 @@ impl Inner {
         let mut inputs = None;
         if self.queue.runners() > 0 && place.may_leave() && place.unregistered.is_none() {
             let store = self.root.with_file_name("runner-store");
-            match sync::freeze(
-                &fspec.tree,
-                &[],
-                place.visibility,
-                place.shared_overlay,
-                &store,
-            ) {
-                Ok(f) => inputs = Some(f),
-                Err(why) => {
-                    tracing::info!("job {id} runs on this machine only: {why}");
-                    place.local_only = true;
+            // a stage of a check: the check's own freeze, made once for all its jobs
+            let shared = place
+                .pack
+                .as_ref()
+                .and_then(|p| saman::lock(&self.frozen).get(&p.check).cloned());
+            if let Some(f) = shared {
+                inputs = Some((*f).clone());
+            } else {
+                match sync::freeze(
+                    &fspec.tree,
+                    &[],
+                    place.visibility,
+                    place.shared_overlay,
+                    &store,
+                ) {
+                    Ok(f) => inputs = Some(f),
+                    Err(why) => {
+                        tracing::info!("job {id} runs on this machine only: {why}");
+                        place.local_only = true;
+                    }
                 }
             }
         }
@@ -3226,6 +3255,16 @@ async fn placement(
     } else {
         vec![]
     };
+    // the features the request names (`jobs run --feature`): a machine without one never takes the job
+    let features: Vec<String> = features
+        .into_iter()
+        .chain(
+            p.features
+                .iter()
+                .flat_map(|f| f.iter())
+                .map(|f| f.to_string()),
+        )
+        .collect();
     let send = setting("drgnx-runners-send")
         .and_then(|v| v.as_str().and_then(queue::SendMode::parse))
         .unwrap_or_default();
@@ -3317,6 +3356,7 @@ async fn placement(
         lane: lane_of(p)?,
         unregistered: None,
         pack_overlay: false,
+        pack: None,
     })
 }
 

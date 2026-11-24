@@ -274,6 +274,11 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "a job needs keys the hub does not hold (names only; to user connections): answered only by a command the user runs"
         ),
         event!(
+            "runners/check-ended",
+            crate::methods::runners::CheckEnded,
+            "a check ended, once every stage's row is final: its verdict (the worst stage), the stages with their verdicts, machines and logs, and the artifact keys they used"
+        ),
+        event!(
             "agent-buffer",
             crate::methods::editor::BufferFrame,
             "a watched buffer view's frame changed: the agents in it and the gutter, at most once per view per 50 ms of the hub's clock, to the watching connection only (agents/buffer/watch)"
@@ -547,6 +552,7 @@ mod tests {
                     "runners-changed",
                     "plugin",
                     "runners/need-keys",
+                    "runners/check-ended",
                     "agent-presence",
                     // agent system part 3
                     "agent-buffer",

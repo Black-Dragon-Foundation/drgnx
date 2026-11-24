@@ -26,6 +26,8 @@
 //!   excise, scrub, grants, sql, compact, proposed), a client of the running hub.
 //! - [`job_cli`]: `ratatoskr job …`, plan runs from a terminal (propose, approve, status, stop, resume), a client of
 //!   the running hub.
+//! - [`jobs_cli`]: `ratatoskr jobs …`, the runners' jobs from a terminal (status, why, log, stop, check, run, pin,
+//!   artifacts, pack, retire), a client of the running hub.
 //! - [`machines_cli`]: `ratatoskr machines report …`, a machine's slots from jobq, a client of the running hub.
 //! - [`runner_cli`]: `ratatoskr runner …`, the runners from a terminal, a client of the running hub.
 //! - [`plugins`]: the installed plugins, the user's approval of their files by hash, which run for a project, and the
@@ -106,6 +108,7 @@ pub mod history;
 pub mod hook_points;
 pub mod idle;
 pub mod job_cli;
+pub mod jobs_cli;
 pub mod lock;
 pub mod log;
 pub mod machines_cli;

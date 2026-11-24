@@ -311,6 +311,24 @@ impl ArtifactIndex {
         }
     }
 
+    /// Lets go of every pin whose reason IS says is gone; how many went.
+    pub fn unpin_where(&mut self, is: impl Fn(&str) -> bool) -> u32 {
+        let mut n = 0;
+        let hit: Vec<Row> = self
+            .rows
+            .values()
+            .filter(|r| r.pins.iter().any(|w| is(w)))
+            .cloned()
+            .collect();
+        for mut row in hit {
+            let before = row.pins.len();
+            row.pins.retain(|w| !is(w));
+            n += (before - row.pins.len()) as u32;
+            self.put(row);
+        }
+        n
+    }
+
     /// The keys QUEUED jobs use: the guard never removes one.
     pub fn needed(&self, queued: &[JobSpec]) -> BTreeSet<ArtifactKey> {
         queued

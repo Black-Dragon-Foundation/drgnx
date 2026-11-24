@@ -43,7 +43,7 @@ const TOP: &[&str] = &[
     "policy-files",
 ];
 const STAGE_ONLY: &[&str] = &["host", "split", "preset"];
-const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain"];
+const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain", "path"];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib"];
 const EXPECT: &[&str] = &["min-ran", "max-skipped"];
@@ -109,6 +109,10 @@ pub struct CacheDef {
     /// `compiler`, `packages` or `other`.
     pub kind: Option<String>,
     pub env: Vec<(String, String)>,
+    /// `shared` (default), `locked` or `private`; scheduling only, never in a key.
+    pub sharing: Option<String>,
+    /// The cache's own budget, GiB; scheduling only.
+    pub budget_gib: Option<u64>,
 }
 
 /// A use of an artifact: `ro` (mounted read-only), `seed` (copied into an empty build folder), `image` (the job's image)
@@ -422,6 +426,11 @@ fn cache(cx: &mut Cx, name: &str, item: &Item) -> Option<CacheDef> {
         name: name.to_string(),
         kind: t.get("kind").and_then(str_of).map(String::from),
         env,
+        sharing: t.get("sharing").and_then(str_of).map(String::from),
+        budget_gib: t
+            .get("budget-gib")
+            .and_then(|v| v.as_integer())
+            .and_then(|n| u64::try_from(n).ok()),
     })
 }
 
@@ -1015,6 +1024,12 @@ fn cache_canon(c: &CacheDef) -> Canon {
     }
     if !c.env.is_empty() {
         kv.push(("env".into(), pairs(&c.env)));
+    }
+    if let Some(s) = &c.sharing {
+        kv.push(("sharing".into(), Canon::Str(s.clone())));
+    }
+    if let Some(g) = c.budget_gib {
+        kv.push(("budget-gib".into(), Canon::Int(g as i64)));
     }
     Canon::Plist(kv)
 }

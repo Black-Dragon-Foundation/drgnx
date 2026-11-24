@@ -1422,7 +1422,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `exec/get` | user | `{id: Id}` | `ExecRow` | no |
 | `exec/list` | user | `{running?: boolean, session?: Id}` | `{jobs?: [ExecRow]}` | no |
 | `exec/log` | user | `{from?: natnum, id: Id, n?: natnum, tail_bytes?: natnum}` | `{from?: natnum, id: string, lines?: [string], next?: natnum, running: boolean}` | no |
-| `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {dialect?: string, listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
+| `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], features?: [string], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {dialect?: string, listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
 | `exec/stop` | user | `{id: Id}` | `ExecRow` | yes |
 | `extensions/details` | user, agent | `{id: string}` | `DetailsResult` | no |
 | `extensions/modules` | user | `{modules: [{doc?: string, flags?: [string], name: string, packages?: [string], state: "on" \| "off" \| "needs-package" \| "failed", summaries?: [[string]]}]}` | `{}` | no |
@@ -1508,9 +1508,17 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `job/stop` | user | `{id: Id}` | `JobSummary` | yes |
 | `job/unblock` | user | `{task: TaskRef}` | `JobSummary` | yes |
 | `jobs/allow` | user | `{class: string, on?: boolean, project: string, value?: string}` | `{class: string, project: string, values?: [string]}` | yes |
+| `jobs/artifacts` | user, agent | `{kind?: string}` | `{artifacts?: [ArtifactLine]}` | no |
+| `jobs/check` | user, agent | `{fresh?: boolean, role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
+| `jobs/check-state` | user, agent | `{check: string}` | `{check: string, done: boolean, ended?: CheckEnded, stages?: [StageState]}` | no |
+| `jobs/history` | user, agent | `{job: string}` | `{lines?: [HistoryLine]}` | no |
+| `jobs/pin` | user, agent | `{id?: string, on?: boolean}` | `{pins?: [string]}` | no |
 | `jobs/project-add` | user | `{name?: string, path: AbsPath}` | `{id: string, name: string, origin: string, roots?: [string]}` | yes |
 | `jobs/project-list` | user | `{}` | `{projects?: [Project]}` | no |
 | `jobs/project-remove` | user | `{id: string}` | `boolean` | yes |
+| `jobs/retire` | user | `{paths: [AbsPath]}` | `{released: natnum}` | no |
+| `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine]}` | no |
+| `jobs/why` | user, agent | `{id: Id}` | `{steps?: [WhyStep]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
 | `machines/move` | user | `{machine: string, target: string}` | `{card?: string, moved: boolean, said: string}` | yes |
 | `machines/report` | user | `{machine: string, slots?: [{holder?: string, id: string, kind: string}], ttl: number}` | `{local: boolean, machine: string, slots?: [Slot]}` | no |
@@ -5568,3 +5576,41 @@ use's `build` spec, and the consumer needs it). Two submits of one key make one 
 - **The pack** (`jobpack::discover`): an author's run reads `.drgnx/jobs.toml` from the frozen tree, a gate from the
   base commit; then the overlay. A job from the overlay (`Placement::pack_overlay`) is held off every runner that is not
   `mine`: "its overlay stays on your own runners". `jobpack::key_inputs` assembles an entry's key inputs.
+
+## Runners: checks (`runners::check`, `checks`, `frozen`; `exec::check`; `jobs_cli`)
+
+`jobs/check` turns a project file's stages into jobs of the queue. It is the one door for what `drgnx-check.sh` did by
+hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner jobs).
+
+- **One freeze per tree.** The handler freezes the worktree once (`sync::freeze`, plus the pack overlay's files,
+  `sync::freeze_pack_overlay`) and keeps it in `Inner.frozen` under the check's id; `submit_of` hands that freeze to every
+  job of the check instead of freezing again, and the `runners/check-ended` callback drops it. The project file, the
+  artifact inputs and the key listing are read from the freeze (`runners::frozen::FrozenFiles`: the commit's files with
+  the overlay's laid over them, the overlay's bytes from the blob store), so an edit made after the submit reaches
+  neither the graph nor the job a runner syncs (`an_edit_after_submit_never_reaches_the_job`).
+- **The graph** (`check::graph`, pure): `expand` turns the words (`STAGE`, `STAGE=ROWS`, a pipeline) into stages, each
+  after its `needs`, once each; every stage becomes a `Planned` job with its argv (`{rows}` kept as one item only when
+  rows are selected, through the stage's dialect), its toolchain's identity, the artifacts it uses (key and build spec)
+  and the fields its entry declares (`check::apply` puts them into the scheduler's `JobSpec`). `JobSpec.role` is `Gate`
+  only for a gate submission (`--role gate`, refused to an agent's session); a `--fresh` run and a timing run have no
+  identity.
+- **Identity** (`check::identity`): the stage, selector, cell, the frozen tree's key, the artifact keys, the environment
+  stamp (`exec::env_stamp` and the platform: the toolchain identity), the toolchain and the contention flags. A job
+  whose identity (and role) is one in flight **joins** it (`Checks::join`; the answer says `joined job J (started by WHO
+  at T UTC)`); an author's job whose identity passed in the last day **reuses** that pass (`Checks::reuse`, the
+  `cachekey` rules: never a gate's, a fresh or a timing job, a red, or a pass the job's `expect` no longer accepts).
+  Passes are in memory; the records that survive a restart are the gate's (Task 28).
+- **Ends.** `St::ended` is the one hook: it records an author's pass or red under the job's identity and gives every open
+  check the job's end. A check ends once, when every stage has an end; `Queue::take_check_ends` tells the callbacks
+  (`Queue::on_check_ended`; the event `runners/check-ended` to the editors) at the next tick or `jobs/check-state`.
+  The check's verdict is the worst stage (infra over fail over stopped over pass).
+- **The views.** `jobs/status` (the live jobs and each machine: free memory, reservations, pressure, the island's
+  holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue), `jobs/history`
+  (the runs of a stage by machine), `jobs/artifacts`, `jobs/pin` (the user's pin on an artifact key, kept through the
+  disk guard; an agent may only list), `jobs/retire` (a worktree's pins go). `jobs/check`, `check-state`, `status`,
+  `why`, `history`, `artifacts` and `pin` are for the user's and an agent's connections (an agent sees only its own jobs
+  in `status`); `jobs/retire` is the user's.
+- **`summary.txt`** (`jobs check --wait`): one `STAGE rc=N` line per stage, `rc=no-result` for a stage that never
+  reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result.
+- **The setting `drgnx-runners-jobs-overlay`** names the folder whose `jobs.toml` is added to the project file and whose
+  files are frozen beside the overlay (a job that reads them runs only on `mine` runners).

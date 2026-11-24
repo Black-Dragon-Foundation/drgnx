@@ -3640,6 +3640,163 @@
     {
       "data": {
         "$defs": {
+          "CheckRole": {
+            "description": "Whose check it is: an author's (an agent's or the user's tip, the default) or a merge gate's (`jobs check --role\ngate`: the user's or the manager's only; its pack is the base commit's and it shares no warm state with authors).",
+            "enum": [
+              "author",
+              "gate"
+            ],
+            "type": "string"
+          },
+          "StageEnded": {
+            "additionalProperties": false,
+            "description": "One stage's end, as `runners/check-ended` carries it.",
+            "properties": {
+              "ended": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "job": {
+                "type": "string"
+              },
+              "log": {
+                "description": "Its log's path on the hub.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "machine": {
+                "description": "Where it ran (`local` or a runner's name); empty when it never started.",
+                "type": "string"
+              },
+              "stage": {
+                "type": "string"
+              },
+              "started": {
+                "description": "Seconds since the epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tests": {
+                "description": "`(ran, failed)` rows its parser counted; none: the stage has no rows.",
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "verdict": {
+                "$ref": "#/$defs/Verdict"
+              }
+            },
+            "required": [
+              "job",
+              "stage",
+              "verdict",
+              "machine",
+              "started",
+              "ended"
+            ],
+            "type": "object"
+          },
+          "Verdict": {
+            "description": "How a check, a stage or a job ended, in four words: the other lines (merge gates, urdr's records) read nothing finer.\n`fail` is the code's: a red. `infra` is the machine's: no result.",
+            "enum": [
+              "pass",
+              "fail",
+              "infra",
+              "stopped"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "A finished check, once its rows are final in `runtime.db` (the event `runners/check-ended`; in process,\n`Queue::on_check_ended`).",
+        "properties": {
+          "artifacts": {
+            "default": [],
+            "description": "The artifact keys its stages used.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "check": {
+            "type": "string"
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/$defs/CheckRole"
+          },
+          "stages": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/StageEnded"
+            },
+            "type": "array"
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tree": {
+            "description": "The frozen tree's key (the commit's tree, plus the overlay's input key when anything was uncommitted).",
+            "type": "string"
+          },
+          "verdict": {
+            "$ref": "#/$defs/Verdict",
+            "description": "The worst of its stages: infra over fail over stopped over pass."
+          },
+          "worktree": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "check",
+          "project",
+          "tree",
+          "role",
+          "verdict"
+        ],
+        "title": "CheckEnded",
+        "type": "object"
+      },
+      "doc": "a check ended, once every stage's row is final: its verdict (the worst stage), the stages with their verdicts, machines and logs, and the artifact keys they used",
+      "name": "runners/check-ended"
+    },
+    {
+      "data": {
+        "$defs": {
           "KeyName": {
             "description": "a key name: ASCII letters, digits and _ (not a digit first), at most 128",
             "maxLength": 128,
@@ -17523,6 +17680,18 @@
               "null"
             ]
           },
+          "features": {
+            "description": "The runner features the job needs (a name each, at most 16): placement offers it only to a machine that has them\n(`jobs run --feature`).",
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "heavy": {
             "description": "The job is heavy: under the project's `drgnx-runners-send heavy` (the default) only heavy jobs leave this\nmachine.",
             "type": [
@@ -29413,6 +29582,583 @@
     },
     {
       "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "the artifacts the hub knows: key, kind, size, holder and last use",
+      "name": "jobs/artifacts",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/artifacts`' params: only this kind (`image` or `command`).",
+        "properties": {
+          "kind": {
+            "maxLength": 32,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ArtifactsParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "ArtifactLine": {
+            "additionalProperties": false,
+            "description": "One artifact: its key, kind, size, holder (the runner it is on) and last use.",
+            "properties": {
+              "bytes": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "holder": {
+                "description": "The runner that holds it; empty while it is being built.",
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "last_use": {
+                "description": "Seconds since the epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "pinned": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "key",
+              "kind",
+              "name",
+              "bytes",
+              "holder",
+              "last_use",
+              "pinned"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/artifacts`' answer.",
+        "properties": {
+          "artifacts": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/ArtifactLine"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Artifacts",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "a check of a worktree started: the stages of the project file (or its pipelines) as jobs, the tree frozen once; a job another check already runs on the same tree is joined, a pass of the author's own reused. role gate: the user's connections only",
+      "name": "jobs/check",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          },
+          "CheckRole": {
+            "description": "Whose check it is: an author's (an agent's or the user's tip, the default) or a merge gate's (`jobs check --role\ngate`: the user's or the manager's only; its pack is the base commit's and it shares no warm state with authors).",
+            "enum": [
+              "author",
+              "gate"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/check`'s params: the worktree, the stage words (a stage, `STAGE=SELECTOR`, or a pipeline of the project file)\nand what the run is.",
+        "properties": {
+          "fresh": {
+            "description": "Every job runs again: nothing is joined or reused.",
+            "type": "boolean"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CheckRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`gate`: the user's connections only."
+          },
+          "stages": {
+            "default": [],
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tag": {
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree": {
+            "$ref": "#/$defs/AbsPath"
+          }
+        },
+        "required": [
+          "worktree"
+        ],
+        "title": "CheckParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "StageStarted": {
+            "additionalProperties": false,
+            "description": "One stage of a started check: its job, and a note when the job is another's or was not needed.",
+            "properties": {
+              "job": {
+                "type": "string"
+              },
+              "note": {
+                "description": "`joined job J (started by WHO at T)` or `reused pass from T`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "stage": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "stage",
+              "job"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/check`'s answer.",
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "stages": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/StageStarted"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "check",
+          "project"
+        ],
+        "title": "CheckStarted",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "where a check stands: each stage's state and, once every stage ended, the check's end",
+      "name": "jobs/check-state",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/check-state`'s params.",
+        "properties": {
+          "check": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "check"
+        ],
+        "title": "CheckRef",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "CheckEnded": {
+            "additionalProperties": false,
+            "description": "A finished check, once its rows are final in `runtime.db` (the event `runners/check-ended`; in process,\n`Queue::on_check_ended`).",
+            "properties": {
+              "artifacts": {
+                "default": [],
+                "description": "The artifact keys its stages used.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "check": {
+                "type": "string"
+              },
+              "commit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "project": {
+                "type": "string"
+              },
+              "role": {
+                "$ref": "#/$defs/CheckRole"
+              },
+              "stages": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/StageEnded"
+                },
+                "type": "array"
+              },
+              "tag": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tree": {
+                "description": "The frozen tree's key (the commit's tree, plus the overlay's input key when anything was uncommitted).",
+                "type": "string"
+              },
+              "verdict": {
+                "$ref": "#/$defs/Verdict",
+                "description": "The worst of its stages: infra over fail over stopped over pass."
+              },
+              "worktree": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "check",
+              "project",
+              "tree",
+              "role",
+              "verdict"
+            ],
+            "type": "object"
+          },
+          "CheckRole": {
+            "description": "Whose check it is: an author's (an agent's or the user's tip, the default) or a merge gate's (`jobs check --role\ngate`: the user's or the manager's only; its pack is the base commit's and it shares no warm state with authors).",
+            "enum": [
+              "author",
+              "gate"
+            ],
+            "type": "string"
+          },
+          "StageEnded": {
+            "additionalProperties": false,
+            "description": "One stage's end, as `runners/check-ended` carries it.",
+            "properties": {
+              "ended": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "job": {
+                "type": "string"
+              },
+              "log": {
+                "description": "Its log's path on the hub.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "machine": {
+                "description": "Where it ran (`local` or a runner's name); empty when it never started.",
+                "type": "string"
+              },
+              "stage": {
+                "type": "string"
+              },
+              "started": {
+                "description": "Seconds since the epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tests": {
+                "description": "`(ran, failed)` rows its parser counted; none: the stage has no rows.",
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "verdict": {
+                "$ref": "#/$defs/Verdict"
+              }
+            },
+            "required": [
+              "job",
+              "stage",
+              "verdict",
+              "machine",
+              "started",
+              "ended"
+            ],
+            "type": "object"
+          },
+          "StageState": {
+            "additionalProperties": false,
+            "description": "One stage's state: what `jobs check --wait` prints and writes (`summary.txt`'s `STAGE rc=N`).",
+            "properties": {
+              "job": {
+                "type": "string"
+              },
+              "log": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rc": {
+                "description": "The exit code once it ended; `no-result` for a stage that never reported (infra).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "stage": {
+                "type": "string"
+              },
+              "state": {
+                "description": "`queued: WHY`, `running on M`, or how it ended (`pass`, `fail`, `infra: WHY`, `stopped`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "stage",
+              "job",
+              "state"
+            ],
+            "type": "object"
+          },
+          "Verdict": {
+            "description": "How a check, a stage or a job ended, in four words: the other lines (merge gates, urdr's records) read nothing finer.\n`fail` is the code's: a red. `infra` is the machine's: no result.",
+            "enum": [
+              "pass",
+              "fail",
+              "infra",
+              "stopped"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/check-state`'s answer.",
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "done": {
+            "description": "Every stage ended.",
+            "type": "boolean"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CheckEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stages": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/StageState"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "check",
+          "done"
+        ],
+        "title": "CheckState",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "a job name's expected minutes and p95 memory on each machine, from its recent runs",
+      "name": "jobs/history",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/history`'s params: a job name (a stage's), as its history key says it.",
+        "properties": {
+          "job": {
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "HistoryParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "HistoryLine": {
+            "additionalProperties": false,
+            "description": "One machine's expected figures for a job name, from its recent runs.",
+            "properties": {
+              "machine": {
+                "type": "string"
+              },
+              "mem_p95_mib": {
+                "description": "The p95 of its peak memory, MiB, the figure admission uses.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "minutes": {
+                "format": "double",
+                "type": "number"
+              },
+              "runs": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "machine",
+              "runs",
+              "minutes"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/history`'s answer.",
+        "properties": {
+          "lines": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/HistoryLine"
+            },
+            "type": "array"
+          }
+        },
+        "title": "History",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "a register item or an artifact key kept through the disk guard (or let go); without an id the pins are listed. The user's connection only",
+      "name": "jobs/pin",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/pin`'s params: an item of a runner's register, or an artifact key, kept (ON) or let go; without an `id` the\npins are only listed.",
+        "properties": {
+          "id": {
+            "maxLength": 512,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "on": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        "title": "JobsPinParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/pin`'s answer: every pin now.",
+        "properties": {
+          "pins": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Pins",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
         "user"
       ],
       "doc": "a repository registered as a project: its root commits and origin recorded; every clone and worktree of it maps to its id. A shallow clone, or the same repository registered again, is refused",
@@ -29567,6 +30313,481 @@
         "type": "boolean"
       },
       "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the register's slots of retired worktrees released; the user's connection only",
+      "name": "jobs/retire",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/retire`'s params: worktrees (by folder name) the user is done with; the queue lets go of what it holds for\neach (the register's slots and the pins on them).",
+        "properties": {
+          "paths": {
+            "items": {
+              "$ref": "#/$defs/AbsPath"
+            },
+            "maxItems": 64,
+            "type": "array"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "title": "RetireParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/retire`'s answer: the slot items released.",
+        "properties": {
+          "released": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "released"
+        ],
+        "title": "Retired",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "the live jobs with what each waits for, and each machine's free memory, pressure, reservations, island holder and disk classes",
+      "name": "jobs/status",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "ExecKind": {
+            "description": "What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b).",
+            "enum": [
+              "cargo",
+              "ert",
+              "domr",
+              "other",
+              "container"
+            ],
+            "type": "string"
+          },
+          "ExecRow": {
+            "additionalProperties": false,
+            "description": "One job.",
+            "properties": {
+              "argv": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "attempt": {
+                "description": "Its attempt on a runner (1, then 2 after a requeue); absent for a job of this machine.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "ended": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "image": {
+                "description": "A container job's image, by digest.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/ExecKind"
+              },
+              "machine": {
+                "description": "Where it runs or ran: `local`, or a runner's name; absent while it waits.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The name the user gave it, if any.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "placed_why": {
+                "description": "Why it was placed on `machine` and not elsewhere (\"r1: about 4 min, warm cache; local: …\", or \"pinned by\nyou\"); absent while it waits.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "priority": {
+                "description": "Its priority, 1 (the user's) to 5 (background work), as the hub set it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The session that started it; none: the user.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started": {
+                "description": "When it started and ended (seconds since the epoch).",
+                "format": "double",
+                "type": "number"
+              },
+              "status": {
+                "$ref": "#/$defs/ExecStatus"
+              },
+              "summary": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ExecSummary"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "timebox_s": {
+                "description": "Seconds before the hub ends it; absent: the job has no time box (`no_timebox`).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "unit": {
+                "description": "The transient unit's name (Linux), or none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "waiting": {
+                "description": "Why a queued job waits, in words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "cwd",
+              "status",
+              "started"
+            ],
+            "type": "object"
+          },
+          "ExecStatus": {
+            "description": "Where a job is.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "In the queue (no process yet): it starts where and when a machine admits it; `waiting` says why not yet.",
+                "type": "string"
+              },
+              {
+                "const": "done",
+                "description": "Ended by itself (any exit code).",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Ended by `exec/stop` or `job_stop`.",
+                "type": "string"
+              },
+              {
+                "const": "timed-out",
+                "description": "Ended by its time box.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its unit or process was gone at a hub start and left no exit.",
+                "type": "string"
+              },
+              {
+                "const": "infra",
+                "description": "Ended by the hub's own infrastructure, not by the job (`infra: proxy`: a networked job's relay ended, or the hub\nstopped or restarted under it); the reason is the last line of its log.",
+                "type": "string"
+              }
+            ]
+          },
+          "ExecSummary": {
+            "additionalProperties": false,
+            "description": "A job's end, as the wake and `exec/get` give it: at most 20 lines.",
+            "properties": {
+              "exit": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "failing": {
+                "default": [],
+                "description": "The failing tests' names the parser found (cargo test, ERT, domr).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "lines": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "log": {
+                "description": "The whole log's path.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "log"
+            ],
+            "type": "object"
+          },
+          "MachineLine": {
+            "additionalProperties": false,
+            "description": "One machine's line in `jobs/status`: what `slot-status.sh` showed.",
+            "properties": {
+              "disk": {
+                "default": [],
+                "description": "The disk classes: `(kind, bytes)`.",
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "free_mib": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "island": {
+                "description": "The timing island's holder: a job id, or none when it is free (or the machine has no island).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "psi": {
+                "description": "Pressure stall, percent (`avg10`): memory, CPU, IO; none for a machine that does not report it.",
+                "maxItems": 3,
+                "minItems": 3,
+                "prefixItems": [
+                  {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  {
+                    "format": "double",
+                    "type": "number"
+                  }
+                ],
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "reserved_mib": {
+                "description": "Memory the running jobs hold reserved.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "running": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "free_mib",
+              "reserved_mib",
+              "running"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/status`'s answer: the live jobs and the machines.",
+        "properties": {
+          "jobs": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/ExecRow"
+            },
+            "type": "array"
+          },
+          "machines": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MachineLine"
+            },
+            "type": "array"
+          }
+        },
+        "title": "JobsStatus",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "what a job waits for, followed through the jobs it needs to the end of the chain, with the expected time of each",
+      "name": "jobs/why",
+      "params": {
+        "$defs": {
+          "Id": {
+            "description": "an id: ASCII letters, digits and ._:+- (not first), at most 128",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:+-]*$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ById",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "WhyStep": {
+            "additionalProperties": false,
+            "description": "One step of a wait chain.",
+            "properties": {
+              "eta_s": {
+                "description": "Seconds to its expected end, from history; none: unknown.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "job": {
+                "type": "string"
+              },
+              "text": {
+                "description": "In words: `waits for job J`, `needs 2048 MiB …`, `joined job J (started by …)`, `runs on M`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "job",
+              "text"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/why`'s answer: the job, then what it waits for, to the end of the chain.",
+        "properties": {
+          "steps": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/WhyStep"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Why",
+        "type": "object"
+      },
+      "writes": false
     },
     {
       "classes": [
