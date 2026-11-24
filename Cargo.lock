@@ -6930,11 +6930,11 @@ name = "skipan"
 version = "0.1.0"
 dependencies = [
  "eitri",
- "huginn",
  "mot",
  "raun",
  "saman",
  "serde_json",
+ "toml_edit",
  "villa",
 ]
 

@@ -42,8 +42,9 @@ memchr = "2.8"
 serde_ignored = "0.1"
 hmac = "0.13"
 sha2 = "0.11"
-# Hrafn's `.drgnx/search.toml` (read as data; already in the lock through proc-macro-crate)
-toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+# Hrafn's `.drgnx/search.toml` (read as data; already in the lock through proc-macro-crate) and skipan's settings files
+# (read with spans, edited keeping comments: `display` writes them back)
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 sha1 = "0.11"             # the socket name is sha1(data-dir)[0:8] (design 3.1); one addition to section 17
 subtle = "2.6"
 getrandom = "0.4"
