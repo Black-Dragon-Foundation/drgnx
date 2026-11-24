@@ -26,6 +26,7 @@ pub mod platform;
 mod platform_tests;
 pub mod telemetry;
 mod telemetry_link;
+pub mod telemetry_nvml;
 pub mod telemetry_store;
 
 use crate::linux::jobexec::{self, KEY_USE};

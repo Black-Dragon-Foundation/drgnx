@@ -6983,6 +6983,7 @@ dependencies = [
  "gleipnir",
  "hlaup",
  "libc",
+ "libloading",
  "proptest",
  "rustix",
  "saman",

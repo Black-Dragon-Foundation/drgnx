@@ -856,13 +856,22 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **What it reads.** The machine: `/proc/meminfo`, `/proc/pressure/{cpu,memory,io}`, `/proc/stat`, `/proc/diskstats`
   (whole disks only), `/proc/net/dev` (the loopback aside), the free space of the runner folder (statvfs, every
   `disk_every_s`), admission's headroom line (`forseti::admit::budget`: `avail − floor − reserve − what the running
-  jobs hold beyond use`), and a GPU where a reader exists (an amdgpu card's sysfs; none is no series). Each job: its
+  jobs hold beyond use`), and the GPUs where a reader exists (below). Each job: its
   cgroup's `cpu.stat`, `memory.current`, `memory.peak`, `memory.swap.current`, the three pressure files and `io.stat`.
   Each slot with jobs on it: the sum of theirs. Each job's reservation: reserved and used MiB. The files are held open
   and read at offset 0 each tick into one buffer; a rate (CPU, IO, network) is the difference of two readings over
   the seconds between. The frames a tick makes allocate; the reading does not. The slow files (the pressure averages,
   which the kernel updates every 2 s, a cgroup's peak and its swap) are read once a second, not at every tick, so a
   5 ms stream reads three files of each cgroup, not eight.
+- **GPU** (`serve::telemetry_nvml`, `SysfsGpu`; the series `gpu_util`, `gpu_mem_mib`, `gpu_mem_total_mib`,
+  `gpu_temp_c`, `gpu_power_w` of the runner). On an NVIDIA machine NVML, loaded at run time (`libnvidia-ml.so.1`, then
+  `libnvidia-ml.so`; nothing links against it): `nvmlInit_v2`, the device count, and per card the utilisation,
+  memory, temperature and power (mW). Without it, an amdgpu card's sysfs (`device/gpu_busy_percent`,
+  `mem_info_vram_used` and `_total`, the card's hwmon `temp1_input` and `power1_average` or `power1_input`). All the
+  cards are one reading: the busiest one's utilisation and temperature, the memory and power summed. What a card
+  can't say (a card with no power sensor) has no series; no library, no driver, no card or `gpu = false` in
+  `runner.conf` is no GPU series and no error. The tests give the reader a table of recorded readings
+  (`telemetry_nvml::Api`) and fixture trees, so they need no card.
 - **Rates** (`runner.conf`, `[telemetry]`, re-read every second and applied at once): `store_ms = 1000`,
   `live_min_ms = 5`, `keep_days = 14`, `disk_every_s = 60`, `gpu = true`. With nobody watching the sampler ticks at
   `store_ms`; a viewer asking `every_ms` gets `max(every_ms, live_min_ms)`; several viewers share one sampler at the

@@ -4908,7 +4908,7 @@ half is docs/develop/sleipnir.md, "Resource telemetry"). The hub holds no sample
   machine and apply on the machine without the hub.
 
 Tests: `runners::telemetry::` and `runner_cli::` [D]; `runstav` `telemetry_tests` [D]; conformance
-`runners/telemetry-is-user-only` [B]; `tests/fleet_runners.rs` `telemetry::` [C].
+`runners/telemetry-is-user-only` [B]; `tests/fleet_sync.rs` `telemetry_rows::` [C] (a synced job, so it holds a slot).
 
 ## Runners: the disk
 

@@ -63,7 +63,9 @@ disk_every_s = 60
 gpu = true           # off: the GPU is not read
 ```
 
-A runner with no GPU reader, or a Mac (not yet), shows no GPU or job series and says nothing is wrong.
+On an NVIDIA machine drgnx reads the card through the driver's own library (nothing to install), on an AMD card
+through the kernel's files: utilisation, memory used and total, temperature and power, for all the cards together. A
+runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says nothing is wrong.
 
 ## Projects
 
