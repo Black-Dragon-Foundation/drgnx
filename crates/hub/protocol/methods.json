@@ -2891,6 +2891,13 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "status": {
+            "description": "The job's status as of this change: a subscriber waits for `done` on the event, not on a clock.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
