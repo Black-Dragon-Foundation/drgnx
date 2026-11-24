@@ -1760,10 +1760,18 @@ mod artifact_rows {
         }
     }
 
+    /// Submits S off the runtime's threads: a job with frozen inputs stores them with a runtime of its own.
+    async fn submit_blocking(d: &Drill, s: Submit) {
+        let (q, now) = (d.q.clone(), d.now());
+        saman::spawn_blocking("submit", move || q.submit(s, now))
+            .await
+            .unwrap();
+    }
+
     /// Submits S and waits for its result: its verdict and the hub's copy of its log.
     async fn run(d: &mut Drill, s: Submit) -> (Value, String) {
         let id = s.id.clone();
-        d.submit(s);
+        submit_blocking(d, s).await;
         let (_, result) = d.done(&id).await;
         let log = String::from_utf8_lossy(&d.hub_log(&id)).into_owned();
         (result, log)
@@ -1940,10 +1948,10 @@ mod artifact_rows {
             };
             let mut c1 = on_tree(&d, "xi1", "cat /marker", frozen.clone());
             c1.spec.artifacts = vec![art(&d)];
-            let mut c2 = on_tree(&d, "xi2", "cat /marker", frozen.clone());
+            let mut c2 = on_tree(&d, "xi2", "cat /marker; true", frozen.clone());
             c2.spec.artifacts = vec![art(&d)];
-            d.submit(c1);
-            d.submit(c2);
+            submit_blocking(&d, c1).await;
+            submit_blocking(&d, c2).await;
             for id in ["xi1", "xi2"] {
                 let (_, r) = d.done(id).await;
                 let log = String::from_utf8_lossy(&d.hub_log(id)).into_owned();
@@ -1987,7 +1995,7 @@ mod artifact_rows {
                 b.derived.build = Some(image_build(&k, None));
                 b.tree = frozen.worktree.clone();
                 let id = format!("xr{n}");
-                let mut c = on_tree(&d, &id, "cat /marker", frozen);
+                let mut c = on_tree(&d, &id, &format!("cat /marker; echo run{n}"), frozen);
                 c.spec.artifacts = vec![uses("ci", "image", "image", &k, b)];
                 let (r, log) = run(&mut d, c).await;
                 passed(&r, &log);
@@ -2052,7 +2060,8 @@ mod artifact_rows {
             let (r, log) = run(&mut d, with).await;
             passed(&r, &log);
             assert!(log.lines().any(|l| l == "ptrace 1"), "{log}");
-            let without = d.job("xp2", script, &[]);
+            // another command: a job's time box comes from the history of its command, and xp1's is short
+            let without = d.job("xp2", &format!("{script}; true"), &[]);
             let (r, log) = run(&mut d, without).await;
             passed(&r, &log);
             assert!(log.lines().any(|l| l == "ptrace 0"), "{log}");
