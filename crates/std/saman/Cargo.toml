@@ -17,6 +17,8 @@ stund.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+# the UI thread's wait on a descriptor (`ui::wait_readable`)
+rustix = { workspace = true, features = ["event"] }
 
 [dev-dependencies]
 stund = { workspace = true, features = ["test-hooks"] }

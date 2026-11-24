@@ -1,0 +1,62 @@
+//! The command line: `drgnx [PATH] [--profile NAME]`.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// What the command line asked for.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Args {
+    /// The file to open (the viewer opens none yet: the window comes up empty).
+    pub path: Option<PathBuf>,
+    /// The profile (`dev`, `test`): its folders instead of the installed editor's (`stig`).
+    pub profile: Option<String>,
+}
+
+impl Args {
+    /// The arguments after the program's name.
+    pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Args> {
+        let mut out = Args::default();
+        let mut it = args.into_iter();
+        while let Some(a) = it.next() {
+            if a == "--profile" {
+                let name = it
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .ok_or_else(|| villa::Error::invalid("--profile needs a profile's name."))?;
+                out.profile = Some(name);
+            } else if a.to_str().is_some_and(|s| s.starts_with("--")) {
+                return Err(villa::Error::invalid(format!(
+                    "{} is not an option drgnx knows.",
+                    a.to_string_lossy()
+                )));
+            } else if out.path.replace(PathBuf::from(&a)).is_some() {
+                return Err(villa::Error::invalid("drgnx opens one file at a time."));
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(a: &[&str]) -> villa::Result<Args> {
+        Args::parse(a.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn a_path_and_a_profile() {
+        let a = parse(&["notes.md", "--profile", "dev"]).unwrap();
+        assert_eq!(a.path, Some(PathBuf::from("notes.md")));
+        assert_eq!(a.profile.as_deref(), Some("dev"));
+        assert_eq!(parse(&[]).unwrap(), Args::default());
+    }
+
+    #[test]
+    fn unknown_options_and_two_paths_are_refused() {
+        assert!(parse(&["--frobnicate"]).is_err());
+        assert!(parse(&["a", "b"]).is_err());
+        assert!(parse(&["--profile"]).is_err());
+    }
+}

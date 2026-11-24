@@ -24,6 +24,7 @@ pub const SCAN_RULES: &[&str] = &[
     "command-has-doc",
     "no-ui-observer",
     "no-dependency-list-api",
+    "prim-outside-owner",
 ];
 
 #[derive(Debug, Default, Deserialize)]

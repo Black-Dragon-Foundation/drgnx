@@ -82,6 +82,12 @@ owner = "villa"
 scan = ["no-ui-observer", "no-dependency-list-api"]
 conformance = "crates/owner/tests/conformance.rs"
 
+[[standard]]
+id = "lists-views"
+owner = "glitnir"
+scan = ["prim-outside-owner"]
+conformance = "crates/owner/tests/conformance.rs"
+
 [[layer]]
 crate = "app"
 may_not_depend = ["glitnir"]

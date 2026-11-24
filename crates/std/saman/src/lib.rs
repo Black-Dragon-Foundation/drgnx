@@ -349,6 +349,22 @@ pub mod ui {
         }
     }
 
+    /// Block the UI thread until FD is readable: an idle UI thread's one wait, with no timer and no timeout, so with
+    /// nothing happening it never wakes. A wait a signal interrupted goes on.
+    pub fn wait_readable(fd: std::os::fd::BorrowedFd<'_>) -> villa::Result<()> {
+        use rustix::event::{PollFd, PollFlags, poll};
+        loop {
+            let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+            match poll(&mut fds, None) {
+                Ok(_) => return Ok(()),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(e) => {
+                    return Err(villa::Error::io("The UI thread's wait failed.").with_source(e));
+                }
+            }
+        }
+    }
+
     /// A UI queue and its loop.
     pub fn queue() -> (UiQueue, UiLoop) {
         let (tx, rx) = mpsc::channel();

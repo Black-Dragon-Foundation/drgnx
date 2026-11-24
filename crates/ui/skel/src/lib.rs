@@ -19,6 +19,7 @@ pub mod resize;
 pub mod ring;
 pub mod scope;
 pub mod shapes;
+pub mod shell;
 #[cfg(feature = "svg")]
 pub mod svg;
 pub mod trace;

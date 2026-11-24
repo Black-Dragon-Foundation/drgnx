@@ -156,6 +156,21 @@ pub fn profile() -> Profile {
     current().profile
 }
 
+/// This process's folders with profile NAME instead of `DRGNX_PROFILE`'s (`drgnx --profile NAME`), chosen before any
+/// folder is read. `Conflict` once one was; `Invalid` for a name that is not a profile.
+pub fn use_profile(name: &str) -> villa::Result<()> {
+    let dirs = Dirs::from_lookup(|k| {
+        if k == "DRGNX_PROFILE" {
+            Some(name.into())
+        } else {
+            std::env::var_os(k)
+        }
+    })?;
+    FROM_ENV.set(Box::leak(Box::new(dirs))).map_err(|_| {
+        villa::Error::conflict("The editor's folders were read before the profile was chosen.")
+    })
+}
+
 /// Settings and keys the user writes (`$XDG_CONFIG_HOME/drgnx[/profile]`).
 pub fn config() -> &'static Path {
     &current().config

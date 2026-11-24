@@ -23,6 +23,7 @@ pub mod icon;
 #[cfg(feature = "images")]
 pub mod images;
 pub mod kernels;
+pub mod layer;
 pub mod layout;
 pub mod minimap;
 pub mod motion;

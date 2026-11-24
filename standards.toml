@@ -68,6 +68,7 @@ sja = { clean = true }
 smidja = { clean = true }
 runstav = { clean = true }
 tafl = { clean = true, ui = true }
+drgnx = { clean = true, ui = true }
 
 [[standard]]
 id = "errors"
@@ -202,11 +203,14 @@ owner = "tafl"
 scan = ["no-ui-observer", "no-dependency-list-api"]
 conformance = "crates/ui/tafl/tests/conformance.rs"
 
-# The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
-[[layer]]
-crate = "drgnx"
-may_not_depend = ["glitnir"]
+# Lists and views: a drawing primitive is built only by the list and view layer (glitnir now; mynd takes the row over).
+[[standard]]
+id = "lists-views"
+owner = "glitnir"
+scan = ["prim-outside-owner"]
+conformance = "crates/ui/glitnir/tests/conformance.rs"
 
+# The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not read huginn themselves.
 # The token table has no settings: it sits under glitnir, skel, sja and smidja, which may use it (the switch is skipan's).
 [[layer]]

@@ -1,15 +1,37 @@
 [package]
 name = "drgnx"
-description = "The drgnx editor (a placeholder until the foundations stage lands)"
+description = "The drgnx editor: the window, its frames and the UI thread's loop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "drgnx"
 path = "src/main.rs"
 
+[dependencies]
+villa.workspace = true
+annall.workspace = true
+stig.workspace = true
+saman.workspace = true
+stund.workspace = true
+kvardi.workspace = true
+tracing.workspace = true
+mot = { path = "../crates/std/mot", version = "0.1.0" }
+glitnir = { path = "../crates/ui/glitnir", version = "0.1.0" }
+skel = { path = "../crates/ui/skel", version = "0.1.0" }
+
 [dev-dependencies]
 eitri.workspace = true
+raun.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+vag = { path = "../crates/std/vag", version = "0.1.0" }
+
+[lints]
+workspace = true

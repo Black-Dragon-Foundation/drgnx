@@ -547,6 +547,7 @@ impl Scanner<'_> {
         let segs = segments(path);
         for full in self.aliases.resolve(&segs) {
             self.check_key(path.span(), &full);
+            self.check_prim(path.span(), &full);
             let joined = full.join("::");
             if let Some((id, owner)) = self.rules.methods.get(&joined) {
                 let (id, owner) = (id.clone(), owner.clone());
@@ -582,6 +583,32 @@ impl Scanner<'_> {
                 "no-raw-key-event",
                 format!(
                     "`{}` is skel's raw key event: keys are read through lykill's Keymap",
+                    full.join("::")
+                ),
+            );
+        }
+    }
+
+    /// A glitnir `Prim` built outside the lists-views owner (`prim-outside-owner`): one of its variants named in an
+    /// expression. The type alone (a signature's `&[Prim]`) is not a build.
+    fn check_prim(&mut self, span: Span, full: &[String]) {
+        let Some(id) = self.rule("prim-outside-owner") else {
+            return;
+        };
+        if full.first().map(String::as_str) != Some("glitnir") {
+            return;
+        }
+        let built = full
+            .iter()
+            .position(|s| s == "Prim")
+            .is_some_and(|i| i + 1 < full.len());
+        if built {
+            self.hit(
+                span,
+                &id,
+                "prim-outside-owner",
+                format!(
+                    "`{}` builds a drawing primitive: views reach the screen through the list and view layer",
                     full.join("::")
                 ),
             );
@@ -848,6 +875,13 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             }
         }
         visit::visit_type_path(self, t);
+    }
+
+    fn visit_expr_struct(&mut self, s: &'ast syn::ExprStruct) {
+        for full in self.aliases.resolve(&segments(&s.path)) {
+            self.check_prim(s.path.span(), &full);
+        }
+        visit::visit_expr_struct(self, s);
     }
 
     fn visit_pat_tuple_struct(&mut self, p: &'ast syn::PatTupleStruct) {

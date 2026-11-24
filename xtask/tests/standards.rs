@@ -289,6 +289,27 @@ fn raw_key_event_outside_lykill_fails() {
 }
 
 #[test]
+fn prim_outside_owner_fails_the_scan() {
+    let ws = fixture();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    let hits = lines(
+        &out,
+        "crates/bad/src/prim.rs",
+        "[lists-views/prim-outside-owner]",
+    );
+    // a variant built by its path (line 5) and through an alias (line 9); not the type named alone (line 12)
+    let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+    assert_eq!(at, ["5", "9"], "{out}");
+    // the owner builds its own
+    assert!(
+        !out.lines()
+            .any(|l| l.starts_with("crates/glitnir/") && l.contains("prim-outside-owner")),
+        "{out}"
+    );
+}
+
+#[test]
 fn colour_literal_fails() {
     let ws = fixture();
     let (code, out) = run(ws.path(), &[]);
