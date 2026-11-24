@@ -1,6 +1,8 @@
 //! Repository tasks, run as `cargo xtask <task>` (alias in `.cargo/config.toml`).
 
 mod measure;
+#[cfg(test)]
+mod product_names;
 mod sandbox;
 mod standards;
 mod wit;

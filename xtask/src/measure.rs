@@ -118,7 +118,33 @@ fn records_org_scale(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// A timing run's cores: when `DRGNX_PERF_ISLAND` names the island the hub gave it (the `Cpus_allowed_list` text of its
+/// cores, such as `8-15`), the process must run on exactly those cores, else the numbers are another job's noise.
+fn on_island(island: Option<&str>, allowed: &str) -> Result<(), String> {
+    match island.map(str::trim).filter(|i| !i.is_empty()) {
+        Some(i) if i != allowed.trim() => Err(format!(
+            "DRGNX_PERF_ISLAND is {i} but this process may run on {}: a timing run takes the island's cores and no others",
+            allowed.trim()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The cores this process may run on, as `Cpus_allowed_list` in `/proc/self/status` says.
+fn cpus_allowed() -> String {
+    std::fs::read_to_string("/proc/self/status")
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default()
+}
+
 pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
+    on_island(
+        std::env::var("DRGNX_PERF_ISLAND").ok().as_deref(),
+        &cpus_allowed(),
+    )?;
     if args.first().map(String::as_str) == Some("records_org_scale") {
         return records_org_scale(&args[1..]);
     }
@@ -197,4 +223,23 @@ fn git_commit() -> String {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "unknown".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_island;
+
+    /// [D] pure
+    #[test]
+    fn measure_refuses_off_the_island() {
+        // on the island's cores, or no island named: it runs
+        assert!(on_island(Some("8-15"), "8-15").is_ok());
+        assert!(on_island(Some("8-15"), "8-15\n").is_ok());
+        assert!(on_island(None, "0-15").is_ok());
+        assert!(on_island(Some(""), "0-15").is_ok());
+        // any other cores: refused, saying both
+        let e = on_island(Some("8-15"), "0-15").unwrap_err();
+        assert!(e.contains("8-15") && e.contains("0-15"), "{e}");
+        assert!(on_island(Some("8-15"), "").is_err());
+    }
 }
