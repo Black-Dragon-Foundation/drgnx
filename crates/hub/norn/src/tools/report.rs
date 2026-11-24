@@ -367,11 +367,13 @@ fn start_dir(who: &Identity) -> Result<PathBuf, String> {
 }
 
 /// The folder the agent may report about (`drgnx-coord-mcp--home`): the git worktree of the folder it started in,
-/// else that folder.  Returns (start, home).
-async fn home(who: &Identity) -> Result<(PathBuf, PathBuf), String> {
+/// else that folder.  Returns (start, home, the start folder's own worktree): git is asked once for it, so a slow git
+/// costs one wait, not one per use.
+async fn home(who: &Identity) -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
     let start = start_dir(who)?;
-    let home = worktree(&start).await.unwrap_or_else(|| start.clone());
-    Ok((start, home))
+    let tree = worktree(&start).await;
+    let home = tree.clone().unwrap_or_else(|| start.clone());
+    Ok((start, home, tree))
 }
 
 /// ME's row when ME is one of drgnx's job agents (a job, and the row's kind `job` with a cwd), else `None`: its
@@ -393,7 +395,7 @@ async fn where_(coord: &Coord, who: &Identity, me: &str) -> Result<(PathBuf, Pat
         let root = row.worktree.map_or_else(|| cwd.clone(), PathBuf::from);
         return Ok((cwd, root));
     }
-    let (start, home) = home(who).await?;
+    let (start, home, _) = home(who).await?;
     Ok(where_registered(coord, me, start, home).await)
 }
 
@@ -516,11 +518,15 @@ async fn hello_register(
     me: &str,
     args: HelloArgs,
 ) -> Result<String, String> {
-    let (start, home) = home(who).await?;
+    let (start, home, start_tree) = home(who).await?;
     // not given: the one an earlier hello registered (when still valid), else where the agent started
     let cwd = match args.cwd.as_deref() {
         Some(given) => local(given, &start)?,
-        None => where_registered(coord, me, start, home.clone()).await.0,
+        None => {
+            where_registered(coord, me, start.clone(), home.clone())
+                .await
+                .0
+        }
     };
     if !under(&cwd, &home) {
         return Err(format!(
@@ -534,7 +540,14 @@ async fn hello_register(
     }
     let kind = who.outside_kind().map(str::to_owned);
     let task = own_task(coord, who, args.task.as_deref()).await?;
-    let worktree = worktree(&cwd).await.as_deref().map(path_text);
+    // the start folder's worktree is already known: no second git for the same folder
+    let worktree = if cwd == start {
+        start_tree
+    } else {
+        worktree(&cwd).await
+    }
+    .as_deref()
+    .map(path_text);
     let old = agent_row(coord, me).await.map_err(err)?;
     let fresh = match &old {
         None => true,
