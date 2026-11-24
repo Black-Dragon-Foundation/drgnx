@@ -1760,18 +1760,10 @@ mod artifact_rows {
         }
     }
 
-    /// Submits S off the runtime's threads: a job with frozen inputs stores them with a runtime of its own.
-    async fn submit_blocking(d: &Drill, s: Submit) {
-        let (q, now) = (d.q.clone(), d.now());
-        saman::spawn_blocking("submit", move || q.submit(s, now))
-            .await
-            .unwrap();
-    }
-
     /// Submits S and waits for its result: its verdict and the hub's copy of its log.
     async fn run(d: &mut Drill, s: Submit) -> (Value, String) {
         let id = s.id.clone();
-        submit_blocking(d, s).await;
+        d.submit(s);
         let (_, result) = d.done(&id).await;
         let log = String::from_utf8_lossy(&d.hub_log(&id)).into_owned();
         (result, log)
@@ -1938,7 +1930,7 @@ mod artifact_rows {
         let dir = tempfile::tempdir().unwrap();
         let containerfile = format!("FROM {base}\nRUN echo built-here > /marker\n");
         let frozen = tree(dir.path(), &[("Containerfile", &containerfile)]);
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::block_on_current(async move {
             let mut d = Drill::new("arti", "r1", "dedicated");
             d.link().await;
             let k = key('1');
@@ -1952,8 +1944,8 @@ mod artifact_rows {
             c1.spec.artifacts = vec![art(&d)];
             let mut c2 = on_tree(&d, "xi2", "cat /marker; true", frozen.clone());
             c2.spec.artifacts = vec![art(&d)];
-            submit_blocking(&d, c1).await;
-            submit_blocking(&d, c2).await;
+            d.submit(c1);
+            d.submit(c2);
             for id in ["xi1", "xi2"] {
                 let (_, r) = d.done(id).await;
                 let log = String::from_utf8_lossy(&d.hub_log(id)).into_owned();
@@ -1988,7 +1980,7 @@ mod artifact_rows {
                 (k, tree(dir.path(), &[("Containerfile", &containerfile)]))
             })
             .collect();
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::block_on_current(async move {
             let mut d = Drill::new("artr", "r1", "dedicated");
             d.link().await;
             let mut seen = vec![];
@@ -2001,7 +1993,11 @@ mod artifact_rows {
                 c.spec.artifacts = vec![uses("ci", "image", "image", &k, b)];
                 let (r, log) = run(&mut d, c).await;
                 passed(&r, &log);
-                seen.push(log.lines().find(|l| *l == "old" || *l == "new").map(String::from));
+                seen.push(
+                    log.lines()
+                        .find(|l| *l == "old" || *l == "new")
+                        .map(String::from),
+                );
             }
             assert_eq!(seen, [Some("old".into()), Some("new".into())]);
             let images = sh(
