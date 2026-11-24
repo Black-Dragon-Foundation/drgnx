@@ -1782,7 +1782,7 @@ mod artifact_rows {
     }
 
     /// A git tree of FILES the runner can be sent (its origin a bare folder beside it), frozen as a job's inputs.
-    fn tree(dir: &Path, files: &[(&str, &str)]) -> Frozen {
+    fn tree(dir: &Path, files: &[(&str, &str)]) -> (Frozen, JobTrust) {
         let git = |args: &[&str]| {
             let out = ratatoskr::proc::Command::new("git")
                 .args(["-C", dir.join("work").to_str().unwrap()])
@@ -1816,21 +1816,23 @@ mod artifact_rows {
             origin.to_str().unwrap(),
             "+refs/heads/*:refs/remotes/origin/*",
         ]);
-        sync::freeze(
+        let frozen = sync::freeze(
             &dir.join("work"),
             &[],
             Visibility::Private,
             false,
             &dir.join("blobs"),
         )
-        .expect("the inputs freeze")
+        .expect("the inputs freeze");
+        let trust = frozen.trust(&[]);
+        (frozen, trust)
     }
 
     /// Job ID in the tree FROZEN, running SCRIPT.
-    fn on_tree(d: &Drill, id: &str, script: &str, frozen: Frozen) -> Submit {
+    fn on_tree(d: &Drill, id: &str, script: &str, (frozen, trust): (Frozen, JobTrust)) -> Submit {
         let mut s = d.job(id, script, &[]);
         s.spec.tree = frozen.worktree.clone();
-        s.spec.trust = frozen.trust(&[]);
+        s.spec.trust = trust;
         s.inputs = Some(frozen);
         s
     }
@@ -1943,7 +1945,7 @@ mod artifact_rows {
             let art = |d: &Drill| {
                 let mut b = d.job("xbuild", "true", &[]).spec;
                 b.derived.build = Some(image_build(&k, None));
-                b.tree = frozen.worktree.clone();
+                b.tree = frozen.0.worktree.clone();
                 uses("ci", "image", "image", &k, b)
             };
             let mut c1 = on_tree(&d, "xi1", "cat /marker", frozen.clone());
@@ -1993,7 +1995,7 @@ mod artifact_rows {
             for (n, (k, frozen)) in trees.into_iter().enumerate() {
                 let mut b = d.job("xbuild", "true", &[]).spec;
                 b.derived.build = Some(image_build(&k, None));
-                b.tree = frozen.worktree.clone();
+                b.tree = frozen.0.worktree.clone();
                 let id = format!("xr{n}");
                 let mut c = on_tree(&d, &id, &format!("cat /marker; echo run{n}"), frozen);
                 c.spec.artifacts = vec![uses("ci", "image", "image", &k, b)];
