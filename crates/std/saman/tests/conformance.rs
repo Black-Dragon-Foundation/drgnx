@@ -320,8 +320,9 @@ fn shutting_a_pool_down_does_not_wait_for_a_task_that_never_yields() {
 #[test]
 fn the_ui_wait_ends_when_its_descriptor_is_readable() {
     use std::os::fd::AsFd;
+    let (_quiet_tx, quiet) = std::os::unix::net::UnixStream::pair().unwrap();
     let (mut tx, rx) = std::os::unix::net::UnixStream::pair().unwrap();
-    // readable already: the wait returns at once rather than block the test
+    // the second is readable already: the wait returns at once rather than block the test
     tx.write_all(b"x").unwrap();
-    saman::ui::wait_readable(rx.as_fd()).unwrap();
+    saman::ui::wait_readable(&[quiet.as_fd(), rx.as_fd()]).unwrap();
 }

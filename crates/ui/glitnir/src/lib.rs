@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 pub mod atlas;
+pub mod backing;
 pub mod blur;
 pub mod committed;
 pub mod compose;

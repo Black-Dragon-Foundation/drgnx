@@ -2,6 +2,7 @@
 
 pub mod args;
 pub mod frame;
+pub mod raster;
 pub mod run;
 pub mod trace;
 
