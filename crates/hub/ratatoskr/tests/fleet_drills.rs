@@ -255,6 +255,8 @@ struct Drill {
     /// A set of jobs (the throughput row) meets the machine full as well as the gap between starts: the queue offers
     /// the job again, so those refusals are let through.
     a_set: bool,
+    /// The row sends trees to the runner (see `in_the_queue_thread`).
+    sends_trees: bool,
     /// The opt-in container features the runner's `serve` is told it may give (`--feature PROJECT:FEATURE`).
     features: Vec<String>,
     _user: UserConfig,
@@ -297,6 +299,7 @@ impl Drill {
             told,
             sessions_max: 0,
             a_set: false,
+            sends_trees: false,
             features: vec![],
             _user: user,
         }
@@ -427,10 +430,28 @@ impl Drill {
                 e => e,
             };
             let at = self.now();
-            self.outcomes.extend(self.q.on_link(ev, at));
+            let out = self.in_the_queue_thread(move |q| q.on_link(ev, at));
+            self.outcomes.extend(out);
         }
         let at = self.now();
-        self.outcomes.extend(self.q.tick(at).outcomes);
+        let out = self.in_the_queue_thread(move |q| q.tick(at).outcomes);
+        self.outcomes.extend(out);
+    }
+
+    /// F on the queue. A row that sends a tree (`inputs`) has the queue build its bundle with git, which starts a
+    /// runtime of its own: F then runs on a thread outside this one's runtime, as the hub's own callers run it.
+    fn in_the_queue_thread(
+        &self,
+        f: impl FnOnce(Arc<Queue>) -> Vec<Outcome> + Send + 'static,
+    ) -> Vec<Outcome> {
+        let q = self.q.clone();
+        if !self.sends_trees {
+            return f(q);
+        }
+        saman::spawn_thread("drill-queue", move || f(q))
+            .expect("a thread for the queue")
+            .join()
+            .expect("the queue's thread")
     }
 
     /// Pumps the queue until CHECK (on the queue, its outcomes so far and the losses heard) gives a value.
@@ -517,7 +538,11 @@ impl Drill {
     }
 
     fn submit(&self, s: Submit) {
-        self.q.submit(s, self.now());
+        let at = self.now();
+        self.in_the_queue_thread(move |q| {
+            q.submit(s, at);
+            vec![]
+        });
     }
 
     fn hold(&self, value: &str) {
@@ -1932,6 +1957,7 @@ mod artifact_rows {
         let frozen = tree(dir.path(), &[("Containerfile", &containerfile)]);
         saman::block_on_current(async move {
             let mut d = Drill::new("arti", "r1", "dedicated");
+            d.sends_trees = true;
             d.link().await;
             let k = key('1');
             let art = |d: &Drill| {
@@ -1982,6 +2008,7 @@ mod artifact_rows {
             .collect();
         saman::block_on_current(async move {
             let mut d = Drill::new("artr", "r1", "dedicated");
+            d.sends_trees = true;
             d.link().await;
             let mut seen = vec![];
             for (n, (k, frozen)) in trees.into_iter().enumerate() {
