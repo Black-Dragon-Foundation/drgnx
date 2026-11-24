@@ -2027,11 +2027,23 @@ mod artifact_rows {
                 );
             }
             assert_eq!(seen, [Some("old".into()), Some("new".into())]);
-            let images = sh(
-                "r1",
-                "podman images --filter label=org.drgnx.artifact --format '{{.ID}}' | sort -u | wc -l",
+            // the runner's store holds other rows' images too: count the two keys' own
+            let ids: Vec<String> = [key('2'), key('3')]
+                .iter()
+                .map(|k| {
+                    sh(
+                        "r1",
+                        &format!(
+                            "podman images --filter label=org.drgnx.artifact={} --format '{{{{.ID}}}}' | sort -u",
+                            k.0
+                        ),
+                    )
+                })
+                .collect();
+            assert!(
+                ids.iter().all(|i| !i.is_empty() && !i.contains('\n')) && ids[0] != ids[1],
+                "each key has its own image: {ids:?}"
             );
-            assert_eq!(images, "2", "each key has its own image");
             d.end().await;
         })
     }
