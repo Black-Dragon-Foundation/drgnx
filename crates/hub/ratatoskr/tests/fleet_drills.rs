@@ -1923,14 +1923,14 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn an_image_artifact_is_built_once_and_used_by_id() {
+        // frozen outside the runtime: the freeze runs its own
+        let base = "registry.fedoraproject.org/fedora:45";
+        let dir = tempfile::tempdir().unwrap();
+        let containerfile = format!("FROM {base}\nRUN echo built-here > /marker\n");
+        let frozen = tree(dir.path(), &[("Containerfile", &containerfile)]);
         saman::Executor::new(2).unwrap().block_on(async move {
             let mut d = Drill::new("arti", "r1", "dedicated");
             d.link().await;
-            let base = "registry.fedoraproject.org/fedora:45";
-            let dir = tempfile::tempdir().unwrap();
-            let files = [("Containerfile", format!("FROM {base}\nRUN echo built-here > /marker\n"))];
-            let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (*f, t.as_str())).collect();
-            let frozen = tree(dir.path(), &files);
             let k = key('1');
             let art = |d: &Drill| {
                 let mut b = d.job("xbuild", "true", &[]).spec;
@@ -1968,15 +1968,21 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn a_tree_whose_image_inputs_changed_never_runs_on_the_registrys_older_image() {
+        // both trees frozen outside the runtime: the freeze runs its own
+        let base = "registry.fedoraproject.org/fedora:45";
+        let dir = tempfile::tempdir().unwrap();
+        let trees: Vec<_> = [("old", key('2')), ("new", key('3'))]
+            .into_iter()
+            .map(|(marker, k)| {
+                let containerfile = format!("FROM {base}\nRUN echo {marker} > /marker\n");
+                (k, tree(dir.path(), &[("Containerfile", &containerfile)]))
+            })
+            .collect();
         saman::Executor::new(2).unwrap().block_on(async move {
             let mut d = Drill::new("artr", "r1", "dedicated");
             d.link().await;
-            let base = "registry.fedoraproject.org/fedora:45";
-            let dir = tempfile::tempdir().unwrap();
             let mut seen = vec![];
-            for (n, (marker, k)) in [("old", key('2')), ("new", key('3'))].into_iter().enumerate() {
-                let containerfile = format!("FROM {base}\nRUN echo {marker} > /marker\n");
-                let frozen = tree(dir.path(), &[("Containerfile", &containerfile)]);
+            for (n, (k, frozen)) in trees.into_iter().enumerate() {
                 let mut b = d.job("xbuild", "true", &[]).spec;
                 b.derived.build = Some(image_build(&k, None));
                 b.tree = frozen.worktree.clone();
