@@ -177,7 +177,7 @@ mod tests {
 
     /// The file as the editor writes it (`drgnx-trust-update`; the ERT `drgnx-trust/the-file-the-hub-reads` writes
     /// it with the editor's own writer and compares it with this one).
-    const FIXTURE: &str = include_str!("../../../../../test/fixtures/trusted-folders.eld");
+    const FIXTURE: &str = include_str!("../../../../test/fixtures/trusted-folders.eld");
 
     fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let d = tempfile::tempdir().unwrap();

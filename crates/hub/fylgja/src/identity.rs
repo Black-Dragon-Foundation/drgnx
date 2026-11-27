@@ -106,7 +106,7 @@ impl Pool {
 /// The workspace a session in DIR counts its identities in: its git checkout's project id (the same for every
 /// worktree of one repository), else DIR itself. Reads the `.git` entries only.
 pub fn workspace_of(dir: &Path) -> String {
-    crate::work::presence::checkout_of(&dir.join(".git"))
+    stjorn::checkout::checkout_of(&dir.join(".git"))
         .map_or_else(|| dir.to_string_lossy().into_owned(), |(_, id)| id)
 }
 

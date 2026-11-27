@@ -133,6 +133,7 @@ leidangr = { path = "../leidangr", version = "0.1.0" }  # the jobs and runners (
 muninn = { path = "../muninn", version = "0.1.0" }  # the search index, the embedder, the vector server (`search`, `embed`, `embed_serve` re-export it; the handlers stay here)
 stjorn = { path = "../stjorn", version = "0.1.0" }  # the control layer: plan runs, records, budgets, the matrix, plugins (`runner`, `records`, … re-export it; `Front` is its `Host`)
 starf = { path = "../starf", version = "0.1.0" }  # the work facts and the timeline (`work::*`, `timeline` re-export it; `Front` is its `Host`)
+fylgja = { path = "../fylgja", version = "0.1.0" }  # what goes with a session: past sessions, identity, trust, grants, the queue, transcripts (`agents::*` re-export it)
 http-body-util.workspace = true  # a plugin's download body (plugins::hub_io)
 http = "1"                # the gateway's and a plugin's requests (already in the tree through hyper)
 # a plugin's HTTPS to the address the hub judged (plugins::hub_io); all three already in the tree through bifrost
@@ -153,6 +154,7 @@ skyggna = { path = "../skyggna", version = "0.1.0", features = ["test-support"] 
 leidangr = { path = "../leidangr", version = "0.1.0", features = ["test-support"] }  # Hooks::plain_sessions, Live::started
 stjorn = { path = "../stjorn", version = "0.1.0", features = ["test-support"] }  # the helpers the tests that build a front reach
 starf = { path = "../starf", version = "0.1.0", features = ["test-support"] }  # timeline::Snap::for_test
+fylgja = { path = "../fylgja", version = "0.1.0", features = ["test-support"] }  # past::fixture
 kall = { path = "../kall", version = "0.1.0", features = ["test-hooks"] }  # `Outbox::take_lines` and `events`: the unit tests read what an outbox was given
 zip.workspace = true  # tests build archives for the installs
 flate2.workspace = true

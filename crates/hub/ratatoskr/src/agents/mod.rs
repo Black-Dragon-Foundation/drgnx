@@ -15,22 +15,17 @@
 //! - [`wheel`]: the user takes an agent's wheel and gives it back with what they changed.
 
 pub mod before_tool_tool;
-pub mod config;
 pub mod deliver;
-pub mod explain;
-pub mod grants;
 pub mod handoff;
-pub mod identity;
 pub use dromi::launch;
+// what goes with a session and outlives it lives in `fylgja`
+pub use fylgja::{config, explain, grants, identity, queue, transcript, trust};
 pub use las as lock;
 pub mod net;
 pub mod past;
 pub mod probe;
-pub mod queue;
 pub mod rewind;
 pub mod session;
-pub mod transcript;
-pub mod trust;
 pub mod wake;
 pub mod wheel;
 

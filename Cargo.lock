@@ -2143,6 +2143,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "fylgja"
+version = "0.1.0"
+dependencies = [
+ "dromi",
+ "eitri",
+ "eykt",
+ "hattr",
+ "hermod",
+ "huginn",
+ "las",
+ "minni",
+ "norn",
+ "runstav",
+ "rusqlite",
+ "saman",
+ "serde",
+ "serde_json",
+ "skuld",
+ "stjorn",
+ "stofn",
+ "tempfile",
+ "tracing",
+ "urdr",
+ "villa",
+]
+
+[[package]]
 name = "gemm"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6040,6 +6067,7 @@ dependencies = [
  "fastwebsockets",
  "flate2",
  "forseti",
+ "fylgja",
  "getrandom 0.4.3",
  "gix-ignore",
  "gleipnir",

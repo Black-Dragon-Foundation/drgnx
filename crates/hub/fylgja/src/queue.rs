@@ -14,7 +14,7 @@ pub struct Queued {
     pub origin: Origin,
     pub steer: bool,
     /// What the hub knows this prompt by (`message:ID`, `wake:JOB`): set by the hub that delivers it, never read from
-    /// text, so a peer's words cannot claim it ([`Session::holds_key`](super::session::Session::holds_key)).
+    /// text, so a peer's words cannot claim it (`Session::holds_key` (ratatoskr)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }

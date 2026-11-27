@@ -996,7 +996,7 @@ contradiction's reviewer does not wait for the replies; a brief names the files,
 step ids.
 
 
-## Always grants (`agents/grants.rs`)
+## Always grants (`fylgja/src/grants.rs`)
 
 An "Always" is the agent's own rule (the option `allow_always` of a permission request); the hub cannot read it back,
 so it writes down each one the user gives. A session's ledger holds a grant for the tool call's kind and a hash of its
