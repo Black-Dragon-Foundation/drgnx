@@ -8,14 +8,15 @@ license.workspace = true
 publish = false
 
 [features]
-# A test build of the hub: `sandbox run` and its arguments (the escape rows).
-test-hooks = []
+# A test build of the hub: `sandbox run` and its arguments (the escape rows), and a launch's Gleipnir test hooks.
+test-hooks = ["gleipnir/test-hooks"]
 
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
 hattr = { path = "../hattr", version = "0.1.0" }  # the settings file's name and its checked read
 las = { path = "../las", version = "0.1.0" }  # the agent CLIs' homes, login files and launch plan
+spegill = { path = "../spegill", version = "0.1.0" }  # a replay's directories, added to a launch's shape
 kanna = { path = "../kanna", version = "0.1.0" }  # the browser host's secret, kind and endpoint variables
 huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # the Lisp settings files a job's sandbox closes, read as data
 runstav = { path = "../runstav", version = "0.1.0" }

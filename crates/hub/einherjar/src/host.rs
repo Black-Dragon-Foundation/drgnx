@@ -1,0 +1,129 @@
+//! What einherjar's code reaches of the hub: [`Host`], starf's host and the sessions' own parts of the hub, and the
+//! ports for what stays above it ([`Mcp`], the sessions' MCP sockets; the edit history, [`crate::history`]).
+//! `ratatoskr::Front` implements them.  Each port method returns owned values or `Arc`s, never a guard.
+
+use runstav::methods::mcp::{SessionAnswer, SessionParams};
+use runstav::wire::Error;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock, Weak};
+use stjorn::host::Boxed;
+
+/// The servers a session's MCP socket serves (name, tools) and those it should serve and does not (name, why).
+pub type Served = (Vec<(String, Option<usize>)>, Vec<(String, String)>);
+
+/// The hub as the sessions see it.
+pub trait Host: starf::host::Host {
+    /// The sessions the hub holds.
+    fn agent_hub(&self) -> &crate::Hub;
+    /// The sessions' MCP sockets (`sessions::Sessions`).
+    fn mcp(&self) -> &dyn Mcp;
+    fn pair(&self) -> &Arc<crate::pair::door::Door>;
+    fn follows(&self) -> &Arc<crate::follow::Follows>;
+    fn shell_env(&self) -> &stofn::shell_env::ShellEnv;
+    /// The names of the provider keys' variables, which an editor's environment never sets.
+    fn provider_key_envs(&self) -> Vec<String>;
+    /// This hub, once it is in its `Arc` (a session keeps the cell; none before the hub serves).
+    fn hub_cell(&self) -> &Arc<HubCell>;
+    /// The projects' edit histories (none: the hub has no state folder).
+    fn edit_history(&self) -> Option<Arc<dyn crate::history::EditHistory>>;
+    /// The watcher's events for the git worktree ROOT a session works in reach its project's history.
+    fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()>;
+    /// A revert a crash cut short is finished.
+    fn finish_pending_reverts(&self) -> Boxed<'_, ()>;
+    /// A gateway registration for a session's profile: CHAIN, booked under JOB, as AGENT in SCOPE, with the
+    /// sessions' sockets; SID for a token good on that session's `gateway.sock` only.
+    fn register_gateway<'a>(
+        &'a self,
+        chain: Vec<(String, Option<String>)>,
+        job: &'a str,
+        agent: &'a str,
+        scope: &'a runstav::methods::timeline::BudgetScope,
+        sid: Option<&'a str>,
+    ) -> Boxed<'a, Result<runstav::methods::gateway::Registration, Error>>;
+    /// The gateway registration TOKEN ends.
+    fn unregister_gateway<'a>(&'a self, token: &'a str) -> Boxed<'a, Result<bool, Error>>;
+}
+
+impl<H: Host + ?Sized> Host for Arc<H> {
+    fn agent_hub(&self) -> &crate::Hub {
+        (**self).agent_hub()
+    }
+    fn mcp(&self) -> &dyn Mcp {
+        (**self).mcp()
+    }
+    fn pair(&self) -> &Arc<crate::pair::door::Door> {
+        (**self).pair()
+    }
+    fn follows(&self) -> &Arc<crate::follow::Follows> {
+        (**self).follows()
+    }
+    fn shell_env(&self) -> &stofn::shell_env::ShellEnv {
+        (**self).shell_env()
+    }
+    fn provider_key_envs(&self) -> Vec<String> {
+        (**self).provider_key_envs()
+    }
+    fn hub_cell(&self) -> &Arc<HubCell> {
+        (**self).hub_cell()
+    }
+    fn edit_history(&self) -> Option<Arc<dyn crate::history::EditHistory>> {
+        (**self).edit_history()
+    }
+    fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
+        (**self).watch_folder(root)
+    }
+    fn finish_pending_reverts(&self) -> Boxed<'_, ()> {
+        (**self).finish_pending_reverts()
+    }
+    fn register_gateway<'a>(
+        &'a self,
+        chain: Vec<(String, Option<String>)>,
+        job: &'a str,
+        agent: &'a str,
+        scope: &'a runstav::methods::timeline::BudgetScope,
+        sid: Option<&'a str>,
+    ) -> Boxed<'a, Result<runstav::methods::gateway::Registration, Error>> {
+        (**self).register_gateway(chain, job, agent, scope, sid)
+    }
+    fn unregister_gateway<'a>(&'a self, token: &'a str) -> Boxed<'a, Result<bool, Error>> {
+        (**self).unregister_gateway(token)
+    }
+}
+
+/// The hub once it is in its `Arc`, held weakly: set once when the hub starts serving (`coord::ToolHub::bind`).
+#[derive(Default)]
+pub struct HubCell(OnceLock<Weak<dyn Host>>);
+
+impl HubCell {
+    /// The hub is HUB from now on (a second bind is ignored).
+    pub fn bind(&self, hub: Weak<dyn Host>) {
+        // the first bind holds: the hub is in one Arc for its life
+        drop(self.0.set(hub));
+    }
+
+    /// The hub, while it lives.
+    pub fn get(&self) -> Option<Arc<dyn Host>> {
+        self.0.get().and_then(Weak::upgrade)
+    }
+}
+
+/// The sessions' MCP sockets (`sessions::Sessions`).
+pub trait Mcp: Send + Sync {
+    /// Session SID's coordination socket, when it is bound.
+    fn socket_of(&self, sid: &str) -> Option<PathBuf>;
+    fn search_socket_of(&self, sid: &str) -> Option<PathBuf>;
+    fn plugins_socket_of(&self, sid: &str) -> Option<PathBuf>;
+    /// Who session SID is, for its tools' matrix columns.
+    fn note_who(&self, sid: &str, who: norn::matrix::Who);
+    /// `mcp/session`: a session's sockets bound.
+    fn open(&self, p: SessionParams) -> Boxed<'_, Result<SessionAnswer, Error>>;
+    /// Session SID's sockets go.
+    fn close<'a>(&'a self, sid: &'a str) -> Boxed<'a, Result<bool, Error>>;
+    fn mark_manager(&self, sid: &str);
+    fn mark_before_tool(&self, sid: &str);
+    fn mark_project_chat(&self, sid: &str);
+    /// Set when the plugins that run for session SID differ from the ones it started with.
+    fn plugins_flag(&self, sid: &str) -> Arc<AtomicBool>;
+    fn served(&self, sid: &str) -> Served;
+}

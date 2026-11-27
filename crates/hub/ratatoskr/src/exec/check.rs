@@ -8,6 +8,7 @@ use crate::runners::checks::{CheckRec, JobEnd, StageRec};
 use crate::runners::frozen::FrozenFiles;
 use crate::runners::images::{Registry, TagDigests};
 use crate::runners::jobpack::{self, Source};
+use crate::runners::sync;
 use runstav::methods::runners::{CheckParams, CheckRole, CheckStarted, StageStarted};
 use serde_json::json;
 use sleipnir::artifact::image::TreeFiles;
@@ -75,7 +76,7 @@ fn villa_err(e: villa::Error) -> Error {
 
 /// SETTING of the project whose tree holds CWD, else the global one.
 async fn setting(f: &Front, cwd: &Path, name: &str) -> Option<serde_json::Value> {
-    let projects: Vec<String> = match crate::graph::project_of(cwd).await {
+    let projects: Vec<String> = match eykt::project::project_of(cwd).await {
         Ok(Some(r)) => vec![r.id, r.slug],
         _ => vec![],
     };

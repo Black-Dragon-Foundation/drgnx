@@ -93,9 +93,10 @@ fn sites_of(text: &str, patterns: &[&str]) -> Vec<(usize, String)> {
     found
 }
 
-/// The non-test sources of this crate, of `eykt` (where the clock, the watchdog and the snapshots live) and of `dromi`
-/// (the sandbox, which spawns the helper's stdout pump), as (path
-/// under the crate's `src/`, text), in path order.
+/// The non-test sources of this crate, of `eykt` (where the clock, the watchdog and the snapshots live), of `dromi`
+/// (the sandbox, which spawns the helper's stdout pump) and of the crates split out of the hub that run its tasks
+/// (`skyggna`, the debugger; `leidangr`, the jobs and runners; `muninn`, the search index; `stjorn`, the control layer; `starf`, the work facts; `fylgja`, what goes with a session; `einherjar`, the sessions),
+/// as (path under the crate's `src/`, text), in path order.
 fn hub_sources() -> Vec<(String, String)> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
@@ -103,6 +104,13 @@ fn hub_sources() -> Vec<(String, String)> {
         ("", manifest.join("src")),
         ("eykt/", manifest.join("../eykt/src")),
         ("dromi/", manifest.join("../dromi/src")),
+        ("skyggna/", manifest.join("../skyggna/src")),
+        ("leidangr/", manifest.join("../leidangr/src")),
+        ("muninn/", manifest.join("../muninn/src")),
+        ("stjorn/", manifest.join("../stjorn/src")),
+        ("starf/", manifest.join("../starf/src")),
+        ("fylgja/", manifest.join("../fylgja/src")),
+        ("einherjar/", manifest.join("../einherjar/src")),
     ] {
         let mut files = Vec::new();
         sources(&src, &mut files);
@@ -147,14 +155,14 @@ const RAW_SPAWN: &[&str] = &["tokio::spawn(", "tokio::task::spawn(", "spawn_untr
 /// the sequencer a write from a task without an origin is counted as unnamed, and a gated test fails on it.
 const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     // never write to a client
-    ("budget.rs", 1, "saves the budgets"),
+    ("stjorn/budget.rs", 1, "saves the budgets"),
     (
         "exec/hostgrants.rs",
         1,
         "drains the proxy's asks of a job no session started",
     ),
     (
-        "exec/net.rs",
+        "leidangr/exec/net.rs",
         3,
         "the relay sidecar's channel, its log and its reports",
     ),
@@ -179,9 +187,9 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
         3,
         "the watchdog's heartbeat, and stall::spawn: the connections and a session's run and turns, named for it",
     ),
-    ("agents/mod.rs", 1, "the hub's shutdown"),
+    ("einherjar/lib.rs", 1, "the hub's shutdown"),
     (
-        "work/trace/shell.rs",
+        "starf/work/trace/shell.rs",
         1,
         "a session's trace socket: the accept loop; what a step opened goes out from its blocking thread",
     ),
@@ -234,7 +242,7 @@ const RAW_BLOCKINGS: &[(&str, usize, &str)] = &[
         "the stores' stop at the hub's end, bounded by real time",
     ),
     (
-        "work/trace/shell.rs",
+        "starf/work/trace/shell.rs",
         1,
         "a trace socket's offer, answered on its own thread: no task awaits it",
     ),

@@ -38,6 +38,8 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use urdr::graph::OpenOutcome;
 
+mod hosts;
+
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.
 pub const JOB_AGENTS: &str = "every session runs in the job sandbox; where it cannot, none starts";
@@ -126,6 +128,16 @@ pub struct Front {
     conns: Mutex<HashMap<u64, Arc<Outbox>>>,
 }
 
+/// The records views' port: a synced file's paragraph comments find their paragraphs again.
+fn reanchor<'a>(
+    db: &'a norn::store::CoordDb,
+    path: &'a std::path::Path,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<usize, norn::store::CoordError>> + Send + 'a>,
+> {
+    Box::pin(crate::work::comments::reanchor(db, path))
+}
+
 impl Front {
     /// The front on the main SOCKET with the user's CAP, reading through WORK_DB and writing through COORD_DB; no graph
     /// store (the tests' fronts on a schema-6 file).
@@ -155,6 +167,7 @@ impl Front {
             editors: editors.clone(),
             settings: settings.clone(),
             front: std::sync::OnceLock::new(),
+            cell: Arc::default(),
         });
         let tool_hub = hub.clone();
         let uid = rustix::process::geteuid().as_raw();
@@ -177,6 +190,8 @@ impl Front {
         let presence = Arc::<crate::work::presence::Live>::default();
         let pair = crate::pair::door::Door::new(editors.clone(), presence.clone());
         let follows = crate::editor::follow::Follows::new(editors.clone());
+        let records = crate::records::Views::default();
+        records.set_reanchor(Arc::new(reanchor));
         Front {
             cap,
             pid: std::process::id(),
@@ -208,6 +223,7 @@ impl Front {
                 budgets,
                 matrix,
                 presence,
+                records,
                 ..Default::default()
             },
             browser_nevers: crate::browser::nevers::Nevers::default(),
@@ -1671,7 +1687,10 @@ mod tests {
             .expect("front.rs has its tests");
         let handlers = [
             ("crate::agent_core::serve(", include_str!("agent_core.rs")),
-            ("crate::graph::serve(", include_str!("graph.rs")),
+            (
+                "crate::graph::serve(",
+                include_str!("../../stjorn/src/graph.rs"),
+            ),
             ("coord::serve(&self.writer", include_str!("coord.rs")),
         ];
         let mut all = Vec::new();

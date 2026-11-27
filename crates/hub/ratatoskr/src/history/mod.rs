@@ -17,7 +17,7 @@
 //! - [`hunk`]: one hunk of an agent's record reverted with later typing kept, and who undid each hunk:
 //!   `history/op/hunks`, `history/revert/hunk`.
 
-pub mod backup;
+pub use stjorn::history_backup as backup;
 pub mod blob;
 pub mod branches;
 mod capture;
@@ -101,6 +101,13 @@ pub struct FileVersion {
     pub blob: Option<String>,
     pub op: i64,
     pub class: Class,
+}
+
+/// What the search index's feed reads of a version (`muninn`'s port).
+impl muninn::search::project::FileVersion for FileVersion {
+    fn worktree_path(self) -> (String, String) {
+        (self.worktree, self.path)
+    }
 }
 
 /// A buffer the editor tracks.

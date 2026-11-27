@@ -1,0 +1,402 @@
+//! Einherjar, the agent sessions in the hub (agent system part 1; V2 runtime phase 5; `docs/develop/hub.md`,
+//! "Sessions", "Crates of the hub"): the hub is every session's ACP client (`hermod`), answers its permissions through
+//! the matrix, delivers its messages, and launches it inside Gleipnir with its provider's lock.  [`Hub`] holds them.
+//!
+//! - [`session`]: lifecycle, permissions, the mirror's shapes (Task 8a); prompts, queue and steer, transcripts,
+//!   steps (Task 8b); moving to another model (Task 26).
+//! - [`deliver`]: delivery and take-back (`messages/retract`) (Task 24).
+//! - [`net`]: the session's provider proxy on `proxy.sock`, which the spec's relay port reaches; [`web`]: the
+//!   browser's web proxy on `web.sock`.
+//! - [`wake`]: a job's end prompts the session that started it; a queue wait is a step (Task 15).
+//! - [`rewind`]: the restore level a provider gives and where a conversation is cut for a step.
+//! - [`wheel`]: the user takes an agent's wheel and gives it back with what they changed.
+//! - [`handoff`], [`probe`], [`before_tool_tool`]: a session handed to another, a profile's probe, the before-tool
+//!   tool.
+//! - [`pair`]: the pair door, a project chat's reads and writes of the checkout through the editor; [`follow`]: the
+//!   follow feed.
+//!
+//! Its code takes a [`host::Host`] (starf's, plus the sessions' own parts of the hub) and reaches the edit history
+//! through the port [`history::EditHistory`]; `ratatoskr::Front` implements them.  What goes with a session and
+//! outlives it (the queue, transcripts, identity, grants, …) is `fylgja`'s; the launch is `dromi`'s, the lock `las`'s.
+
+// the hub's paths the moved files use
+use dromi as sandbox;
+use dromi::launch;
+use eykt::{clock, disk, stages, stall};
+use fylgja::{config, explain, grants, identity, queue, transcript, trust};
+use las as lock;
+use leidangr::exec;
+use spegill as recording;
+use stjorn::{brief, budget, hook_points, manager, matrix_gate, orch, runner, say, supervisor};
+use stofn::{fsio, proc, soft};
+use vitni::coord;
+
+mod browser {
+    pub use kanna::*;
+}
+mod dispatch {
+    pub use stofn::caller::Caller;
+}
+mod settings {
+    pub use hattr::*;
+    pub use kall::editors as agents;
+}
+mod timeline {
+    pub use starf::timeline::*;
+}
+mod work {
+    pub use starf::work::*;
+    pub use stjorn::bases;
+}
+
+pub mod before_tool_tool;
+pub mod deliver;
+pub mod follow;
+pub mod handoff;
+pub mod history;
+pub mod host;
+pub mod net;
+pub mod pair;
+pub mod port;
+pub mod probe;
+pub mod rewind;
+pub mod session;
+pub mod wake;
+pub mod web;
+pub mod wheel;
+
+// the editors' feed lives in `kall`: what an entry looks like on the wire, and what waits on the user
+use kall::{markdown, tool_output, wire};
+
+use crate::dispatch::Caller;
+use crate::host::Host;
+pub use queue::Origin;
+use runstav::methods::agents::{
+    DoParams, SessionStatus, Sessions, StartParams, Started, Transcript,
+};
+use runstav::methods::timeline::AgentStep;
+use runstav::registry::Class;
+use runstav::wire::Error;
+use session::Session;
+pub use session::turn_core::HoldSource;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+/// A step as the hub announces it: a closed row of the `step` table (`agent-step` to the editors too).
+pub type StepEvent = AgentStep;
+
+/// The step channel (a slow receiver lags; it never holds a session up).
+struct StepBus(tokio::sync::broadcast::Sender<StepEvent>);
+
+impl Default for StepBus {
+    fn default() -> StepBus {
+        StepBus(tokio::sync::broadcast::channel(1024).0)
+    }
+}
+
+/// The sessions the hub holds (Tasks 8a, 8b fill it).
+#[derive(Default)]
+pub struct Hub {
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    db: OnceLock<urdr::Handle>,
+    steps: StepBus,
+    /// Each live session's ordinal, handle and monogram ([`identity`]).
+    pub identities: Arc<identity::Pool>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    saman::lock(m)
+}
+
+impl Hub {
+    /// `runtime.db`, where the sessions are recorded (the server gives it once, after it opened).
+    pub fn open_store(&self, db: urdr::Handle) {
+        crate::soft::done(self.db.set(db), "mod");
+    }
+
+    pub fn db(&self) -> Option<&urdr::Handle> {
+        self.db.get()
+    }
+
+    pub fn insert(&self, s: Arc<Session>) {
+        lock(&self.sessions).insert(s.id.clone(), s);
+    }
+
+    pub fn find(&self, id: &str) -> Result<Arc<Session>, Error> {
+        lock(&self.sessions)
+            .get(id)
+            .cloned()
+            .ok_or_else(|| session::no_session(id))
+    }
+
+    /// Session ID's gateway registration token, taken (so it is unregistered once).
+    pub fn take_gateway(&self, id: &str) -> Option<String> {
+        self.find(id).ok()?.take_gateway()
+    }
+
+    /// Who the session SID is, for the matrix's columns (none for a session the hub does not hold).
+    pub fn who(&self, sid: &str) -> Option<norn::matrix::Who> {
+        lock(&self.sessions).get(sid).map(|s| s.who())
+    }
+
+    /// The worktree session SID works in (none for a session the hub does not hold).
+    pub fn worktree(&self, sid: &str) -> Option<PathBuf> {
+        lock(&self.sessions).get(sid).map(|s| s.worktree())
+    }
+
+    /// What session SID is doing now: its running step's title, the agent's own words (none: between steps, or a
+    /// session the hub does not hold).
+    pub fn doing(&self, sid: &str) -> Option<String> {
+        let s = lock(&self.sessions).get(sid).cloned()?;
+        s.doing()
+    }
+
+    /// A session on PROFILE, started by CALLER (the user's connection), in the directory and role of P.
+    pub async fn start(
+        &self,
+        front: &dyn Host,
+        p: StartParams,
+        caller: &Caller,
+    ) -> Result<Started, Error> {
+        session::open(self, front, p, caller).await
+    }
+
+    /// A worker a manager started (Task 25): as [`Hub::start`], with PARENT (the manager's session id) as its parent,
+    /// so its budget comes out of the manager's, and session id SID (its delegation is recorded under it first).  The
+    /// hub acts on a request the manager's tool already checked.
+    pub async fn start_child(
+        &self,
+        front: &dyn Host,
+        p: StartParams,
+        parent: &str,
+        sid: &str,
+    ) -> Result<Started, Error> {
+        let hub_as_user = crate::runner::user();
+        let parent = Some(parent.to_owned());
+        session::open_as(self, front, p, &hub_as_user, parent, Some(sid.to_owned())).await
+    }
+
+    /// Stop: cancel the running turn (the queue waits until the user delivers it or sends something).  A session
+    /// with no turn running is ended instead: its process (SIGTERM, then SIGKILL after a grace period).
+    pub async fn stop(&self, id: &str) -> Result<bool, Error> {
+        let s = self.find(id)?;
+        if s.stop_turn() {
+            return Ok(true);
+        }
+        s.end(false).await;
+        self.forget(id).await;
+        Ok(true)
+    }
+
+    /// The user's message to a session.
+    pub fn send(&self, id: &str, text: String) -> Result<(), Error> {
+        self.prompt(id, text, Origin::User)
+    }
+
+    /// TEXT from ORIGIN to session ID: a turn when it is idle, else queued (or steered, where the profile's mode
+    /// says).  It never cancels a turn.
+    pub fn prompt(&self, id: &str, text: String, origin: Origin) -> Result<(), Error> {
+        self.find(id)?.prompt(text, origin)
+    }
+
+    /// Every session the hub holds that has not exited.
+    pub fn live_sessions(&self) -> Vec<Arc<Session>> {
+        lock(&self.sessions)
+            .values()
+            .filter(|s| s.status() != SessionStatus::Exited)
+            .cloned()
+            .collect()
+    }
+
+    /// A job's result for session ID: resumes the session first when it was closed while it waited, then prompts it
+    /// (a plain `session/prompt` from the hub; a turn when it waits or idles, else queued).
+    pub async fn wake(
+        &self,
+        front: &dyn Host,
+        id: &str,
+        text: String,
+        key: String,
+    ) -> Result<(), Error> {
+        session::resume_closed(self, front, id)
+            .await?
+            .prompt_keyed(text, Origin::Hub, Some(key))
+    }
+
+    /// Pause: cancel the turn once the tool call running now completes, and hold the queue.
+    pub fn cancel_after_tool(&self, id: &str, source: HoldSource) -> Result<(), Error> {
+        self.find(id)?.pause_after_tool(source)
+    }
+
+    /// SOURCE's hold on a turn running lifts, and no other source's: a budget raise lets a turn the budget paused go on
+    /// past its next tool call, while a supervisor's pause on it still stops it there.
+    pub fn clear_hold(&self, id: &str, source: HoldSource) -> Result<(), Error> {
+        self.find(id)?.clear_hold(source);
+        Ok(())
+    }
+
+    /// Session ID, paused by a reached budget, goes on with the continue ("resumed by you"): false when it is not
+    /// paused, the user holds its wheel, or it has exited.
+    pub fn resume_paused(&self, id: &str) -> Result<bool, Error> {
+        Ok(self.find(id)?.resume_paused())
+    }
+
+    /// What the supervisor reads of every session the hub holds.
+    pub fn observations(&self) -> Vec<crate::supervisor::Obs> {
+        let all: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
+        all.iter().map(|s| s.observe()).collect()
+    }
+
+    /// The supervisor found the session silent: its wait is a `stalled` step.
+    pub fn mark_stalled(&self, id: &str) {
+        if let Ok(s) = self.find(id) {
+            s.mark_stalled();
+        }
+    }
+
+    /// Every step as it closes (the `step` row, written first).
+    pub fn subscribe_steps(&self) -> tokio::sync::broadcast::Receiver<StepEvent> {
+        self.steps.0.subscribe()
+    }
+
+    pub fn step_bus(&self) -> tokio::sync::broadcast::Sender<StepEvent> {
+        self.steps.0.clone()
+    }
+
+    /// The turns running now, and the sessions whose last step is not written yet (restart-when-idle waits for these
+    /// only; an idle chat does not hold an update).
+    pub fn busy_count(&self) -> u64 {
+        lock(&self.sessions)
+            .values()
+            .filter(|s| {
+                matches!(s.status(), SessionStatus::Busy | SessionStatus::Starting)
+                    || s.steps_pending()
+            })
+            .count() as u64
+    }
+
+    /// The hub ends: every session's process group goes, its rows, transcript and queue stay for the next start.
+    pub async fn shutdown(&self) {
+        let all: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
+        let ends: Vec<_> = all
+            .into_iter()
+            .map(|s| {
+                crate::clock::spawn_untracked(module_path!(), async move { s.shutdown().await })
+            })
+            .collect();
+        for e in ends {
+            crate::soft::done(e.await, "mod");
+        }
+    }
+
+    /// After a restart: the recorded sessions resumed, their queued prompts delivered.
+    pub async fn resume_all(&self, front: &dyn Host) {
+        // a revert a crash cut short is finished before its session resumes
+        front.finish_pending_reverts().await;
+        session::resume_all(self, front).await;
+    }
+
+    /// The same, at once (SIGKILL).
+    pub async fn kill(&self, id: &str) -> Result<bool, Error> {
+        self.find(id)?.end(true).await;
+        self.forget(id).await;
+        Ok(true)
+    }
+
+    async fn forget(&self, id: &str) {
+        self.identities.free(id);
+        if let Some(db) = self.db() {
+            session::delete_row(db, id).await;
+        }
+    }
+
+    /// The user's answer to a permission request (`option` none rejects).
+    pub async fn permission(
+        &self,
+        caller: &Caller,
+        id: &str,
+        request: &runstav::types::RequestId,
+        option: Option<&str>,
+    ) -> Result<bool, Error> {
+        if caller.class != Class::User {
+            return Err(session::refuse(
+                "only the user answers a permission request",
+            ));
+        }
+        self.find(id)?.answer_permission(request, option).await
+    }
+
+    /// The Always grants of session ID (`agents/grants`).
+    pub fn grants(
+        &self,
+        caller: &Caller,
+        id: &str,
+    ) -> Result<runstav::methods::agents::Grants, Error> {
+        if caller.class != Class::User {
+            return Err(session::refuse("only the user reads the grants"));
+        }
+        Ok(runstav::methods::agents::Grants {
+            grants: self.find(id)?.grants(),
+        })
+    }
+
+    /// Take back grant GRANT of session ID (`agents/grants/revoke`).
+    pub async fn revoke_grant(
+        &self,
+        caller: &Caller,
+        id: &str,
+        grant: &str,
+    ) -> Result<runstav::methods::agents::Revoked, Error> {
+        if caller.class != Class::User {
+            return Err(session::refuse("only the user takes a grant back"));
+        }
+        self.find(id)?.revoke_grant(grant).await
+    }
+
+    /// Matrix card CARD was settled (in the cockpit, or by an answer here): the requests waiting on it go on.
+    pub async fn card_settled(&self, card: i64) {
+        for s in self.live_sessions() {
+            s.release_card(card, None).await;
+        }
+    }
+
+    pub async fn do_op(&self, caller: &Caller, p: DoParams) -> Result<bool, Error> {
+        if caller.class != Class::User {
+            return Err(session::refuse("only the user does this"));
+        }
+        self.find(p.id.as_str())?.do_op(p)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Transcript, Error> {
+        Ok(self.find(id)?.transcript())
+    }
+
+    /// Every session the hub holds, as snapshots, oldest first (the plan runner's view: no shaping, no copy of the
+    /// entries).
+    pub fn snapshots(&self) -> Vec<runstav::methods::agents::Snapshot> {
+        let mut all: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
+        all.sort_by(|a, b| a.started.total_cmp(&b.started).then(a.id.cmp(&b.id)));
+        all.iter().map(|s| s.snapshot()).collect()
+    }
+
+    /// The sessions as CALLER may see them ([`stofn::shape::result`]): the shaped JSON itself, since a summary read
+    /// back into a `Snapshot` would gain its empty lists again.
+    pub fn list(&self, caller: &Caller) -> serde_json::Value {
+        let mut all: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
+        all.sort_by(|a, b| a.started.total_cmp(&b.started).then(a.id.cmp(&b.id)));
+        let sessions = all.iter().map(|s| s.snapshot()).collect();
+        stofn::shape::result(
+            caller,
+            "agents/list",
+            serde_json::json!(Sessions { sessions }),
+        )
+    }
+}
+
+/// Test hook (`test-hooks` builds only): the hub dies here, at once, when `DRGNX_TEST_DIE_AT` names POINT, so a row
+/// can stop it between two writes instead of timing it.
+pub fn die_at(point: &str) {
+    if cfg!(feature = "test-hooks") && std::env::var("DRGNX_TEST_DIE_AT").as_deref() == Ok(point) {
+        std::process::exit(9);
+    }
+}

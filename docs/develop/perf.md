@@ -1161,16 +1161,16 @@ bench's own allocator) and `debug-hub-memory-pages` (every one of its 1,000 page
 does: the view keeps the last `PAGE_CAP` = 64 open and lets the rest go; at most 64 MB). Ignored like the others:
 `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --bench debug_view -- --ignored --nocapture --test-threads 1`.
 
-Recorded runs' hub rows are the bench `crates/hub/ratatoskr/benches/debug_record.rs`: `debug-launch-snapshot`
+Recorded runs' hub rows are the bench `crates/hub/skyggna/benches/debug_record.rs`: `debug-launch-snapshot`
 (the launch snapshot of a 5,000-file project with nothing changed, at most 150 ms at the 95th percentile) and
 `debug-capture` (a stop's capture cut to 64 KB, appended to the run file and flushed, at most 1 ms at the 95th
 percentile). It is `#[ignore]`d and measures and prints; run it optimized and alone on a pinned host:
-`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --bench debug_record -- --ignored --nocapture --test-threads 1`.
+`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p skyggna --bench debug_record -- --ignored --nocapture --test-threads 1`.
 
-The budget event's hub rows are the bench `crates/hub/ratatoskr/benches/budget_event.rs`: 30 agents spending ten times
+The budget event's hub rows are the bench `crates/hub/stjorn/benches/budget_event.rs`: 30 agents spending ten times
 a second under 3 runs and a plan; a scope has at most one `budget` event a second (`budget-event`, 1) and one flush costs
 at most 4 ms at the 95th percentile (`budget-event-patch`). Run:
-`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --bench budget_event -- --ignored --nocapture --test-threads 1`.
+`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p stjorn --bench budget_event -- --ignored --nocapture --test-threads 1`.
 
 The budget tree's hub row is the same bench's second test, `budget_tree`: 500 scopes, the first page of 200 nodes built
 (`tree_scopes` and `node`) within 20 ms (`budget-tree-open`, `:first-page`).
@@ -1179,10 +1179,10 @@ The joint plan forecast's rows are the ignored test `forecast_plan_perf` in `rat
 together, the first call within 300 ms (`forecast-plan-miss`) and the cached repeats within 5 ms at the 95th percentile
 (`forecast-plan-hit`): `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --lib -- --ignored --nocapture forecast_plan_perf`.
 
-Inline values' hub row is the bench `crates/hub/ratatoskr/benches/debug_inline.rs`: `debug-inline`, a stop's
+Inline values' hub row is the bench `crates/hub/skyggna/benches/debug_inline.rs`: `debug-inline`, a stop's
 values for a 2,000-line Python file stopped in a 200-line function with 42 variables, the parse cached (at most 8 ms at
 the 95th percentile; the first parse is printed too). It is `#[ignore]`d and measures and prints:
-`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --bench debug_inline -- --ignored --nocapture --test-threads 1`.
+`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p skyggna --bench debug_inline -- --ignored --nocapture --test-threads 1`.
 
 `debug-fork-start` (a what-if fork's tree restored, its Gleipnir sandbox and adapter started and its program run to
 its first stop: at most 2 s at the 95th percentile on Linux) is the live row `debug::tests_fork_live::debug_fork_start`,

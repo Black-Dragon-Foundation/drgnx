@@ -4,7 +4,7 @@
 //! so no link is followed and a checkpoint never widens a sandbox.
 
 use crate::agents::launch::{self, NetCell, SandboxReq};
-use crate::agents::lock::{Enforced, LaunchPlan, NEVER_RESTORED, PROTECTED_RO};
+use crate::agents::lock::{Enforced, LaunchPlan, PROTECTED_RO};
 use crate::agents::rewind::Target;
 use crate::agents::session::{internal, invalid};
 use crate::front::Front;
@@ -13,47 +13,14 @@ use crate::timeline::snapshot;
 use runstav::methods::matrix::Role;
 use runstav::wire::Error;
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How long a commit in an agent's tree may take.
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Whether the hub may write REL into an agent's tree: never a path of the lock's [`NEVER_RESTORED`] (the list a
-/// runner's returned patch is refused by too) at any depth, never anything with a `.git` component (`config` and
-/// `config.worktree` are pinned by the sandbox but are not in the lock's list), never a secret file the snapshots
-/// leave out (`snapshot::excludes`, with EXTRA, the settings' secret paths).  Compared component by component; on
-/// macOS case-folded too, as its default volume is.
-pub(crate) fn restorable(rel: &Path, extra: &[String]) -> bool {
-    let fold = |s: &str| {
-        if cfg!(target_os = "macos") {
-            s.to_lowercase()
-        } else {
-            s.to_owned()
-        }
-    };
-    let parts: Vec<String> = rel
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(fold(&s.to_string_lossy())),
-            _ => None,
-        })
-        .collect();
-    if parts.is_empty() || parts.iter().any(|p| p == ".git") {
-        return false;
-    }
-    for e in NEVER_RESTORED {
-        let want: Vec<String> = e.split('/').map(fold).collect();
-        if parts.windows(want.len()).any(|w| w == want.as_slice()) {
-            return false;
-        }
-    }
-    let path = parts.join("/");
-    !snapshot::excludes(extra)
-        .iter()
-        .filter_map(|x| x.strip_prefix(":(exclude,glob)"))
-        .any(|g| crate::runners::returned::glob_ok(&fold(g), &path))
-}
+/// Whether the hub may write REL into an agent's tree: the lock's rule, in `las` (the debugger's restores use it too).
+pub(crate) use las::restorable;
 
 /// The index a commit is built in, beside the worktree's own (`.git/drgnx-commit-index`).
 const COMMIT_INDEX: &str = "drgnx-commit-index";

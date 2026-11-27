@@ -56,7 +56,7 @@ the step's hook rows under it and no longer walks the transcript for the newest 
 ## Edits to review
 
 The attention set holds permissions only because reviews have no source: the hub's snapshot has `reviews: []` always
-(`agents/session.rs`), and the Lisp runtime that made them (held agent writes, `agents/do` op `review`) was deleted with
+(`einherjar/src/session.rs`), and the Lisp runtime that made them (held agent writes, `agents/do` op `review`) was deleted with
 the Lisp agent runtime (87dab81fd); before the offload the mirror's `reviews` was filled only from that empty list.
 
 ## The panel's header and chips (F1, first slice)
