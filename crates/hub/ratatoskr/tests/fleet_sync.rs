@@ -326,16 +326,14 @@ impl Project {
         );
     }
 
-    /// The inputs frozen on a thread of their own: `sync::freeze` runs git through `draugr::run`, which makes a
-    /// runtime of its own and panics on a thread that is a runtime's (the rows call this from inside `block_on_current`).
     fn freeze(&self, shared_overlay: bool) -> Frozen {
-        let (work, blobs) = (self.work.clone(), self.blobs.clone());
-        saman::spawn_thread("freeze", move || {
-            sync::freeze(&work, &[], Visibility::Public, shared_overlay, &blobs)
-        })
-        .expect("a thread to freeze on")
-        .join()
-        .expect("the freezing thread ended")
+        sync::freeze(
+            &self.work,
+            &[],
+            Visibility::Public,
+            shared_overlay,
+            &self.blobs,
+        )
         .expect("the inputs freeze")
     }
 }
