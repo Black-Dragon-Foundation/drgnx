@@ -92,7 +92,7 @@ fn credential(rel: &Path) -> bool {
         } else {
             base == *n
         }
-    }) || crate::timeline::snapshot::ALSO_SECRET
+    }) || eykt::snapshot::ALSO_SECRET
         .iter()
         .any(|n| match n.strip_prefix('*') {
             Some(ext) => base.ends_with(ext),
@@ -128,7 +128,7 @@ pub fn gate(eff: &Effective, root: &Path, path: &Path) -> Result<PathBuf, Refusa
     if rel.components().any(|c| c.as_os_str() == ".git") {
         return refuse(format!("{r}: .git is never written by a chat"));
     }
-    if crate::agents::lock::PROTECTED_RO
+    if crate::lock::PROTECTED_RO
         .iter()
         .any(|q| r == *q || r.strip_prefix(q).is_some_and(|t| t.starts_with('/')))
     {

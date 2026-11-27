@@ -441,7 +441,7 @@ fn an_allowed_step_says_how_it_was_allowed() {
 // `drgnx-block` N; `open` holds the indexes of the Explored blocks the user opened.
 mod block_rows {
     use super::*;
-    use crate::agents::session::blocks::Block;
+    use crate::session::blocks::Block;
     use rodd::kit::KitEnv;
     use std::collections::BTreeSet;
 
@@ -563,7 +563,7 @@ mod block_rows {
             path: "core/a.rs".into(),
             plus: 4,
             minus: 1,
-            hunks: vec![crate::agents::session::blocks::HunkRef {
+            hunks: vec![crate::session::blocks::HunkRef {
                 start_line: 2,
                 end_line: 6,
             }],
@@ -587,7 +587,7 @@ mod block_rows {
     #[test]
     fn an_ask_block_is_a_question_card() {
         let b = [Block::Ask {
-            kind: crate::agents::session::blocks::AskKind::Permission,
+            kind: crate::session::blocks::AskKind::Permission,
             text: "Read the gateway's log?".into(),
             options: vec![
                 ("Allow".into(), 'y'),
@@ -615,7 +615,7 @@ mod block_rows {
     /// Any other tool call is one subtle line, "kind · title", that opens its step.
     #[test]
     fn a_step_block_is_one_line_that_opens_its_step() {
-        use crate::agents::session::blocks::StepRef;
+        use crate::session::blocks::StepRef;
         let rows = block_list_rows(
             &[Block::Step {
                 step: StepRef {
@@ -647,7 +647,7 @@ mod block_rows {
 // 23, S3), keyed by their first entry; the other entries stay groups.
 mod panel_blocks {
     use super::*;
-    use crate::agents::session::blocks::{Block as B, Meta, blocks};
+    use crate::session::blocks::{Block as B, Meta, blocks};
     use rodd::kit::KitEnv;
 
     fn transcript() -> Vec<Entry> {

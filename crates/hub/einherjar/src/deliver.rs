@@ -9,7 +9,7 @@
 use super::queue::Origin;
 use super::session::Session;
 use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use norn::read::{decisions, messages as read};
 use norn::write::messages::{self, NoticeChange};
 use runstav::methods::coord::{RetractParams, Retracted};
@@ -25,10 +25,10 @@ const EVERY: Duration = Duration::from_secs(1);
 
 /// `messages/retract`: the user's message taken back while it is still `queued`; once anyone was given it, the answer
 /// says `retracted: false` and the state it has.
-pub async fn retract(f: &Front, c: &Caller, p: RetractParams) -> Result<Retracted, Error> {
+pub async fn retract(f: &dyn Host, c: &Caller, p: RetractParams) -> Result<Retracted, Error> {
     let id = p.id as i64;
     let r = f
-        .writer
+        .writer()
         .write(c, "messages/retract", move |tx| messages::retract(tx, id))
         .await
         .map_err(crate::coord::fail)?;
@@ -76,7 +76,7 @@ async fn behind(s: &Session, job: &str) -> Option<(u64, u64, Vec<NoticeChange>)>
 /// The freshness gate: a job's agent asks to edit, delete, move or run something while it is behind the decision log.
 /// True: the call is refused, and (once per version) the changes are put at the front of its queue.  Reading is
 /// never held, and an agent of no job never is.
-pub(crate) async fn gate(s: &Arc<Session>, tool: Option<&Value>) -> bool {
+pub async fn gate(s: &Arc<Session>, tool: Option<&Value>) -> bool {
     let kind = tool
         .and_then(|t| t.get("kind"))
         .and_then(Value::as_str)
@@ -117,15 +117,15 @@ fn hub_caller() -> Caller {
 
 /// One pass: each queued message to its recipient session when that is free, then the decision-log notice to each
 /// free job agent that is behind it (once per version, in TOLD).
-pub(crate) async fn pass(front: &Front, told: &mut HashMap<String, u64>) {
-    let sessions = front.core.agents.live_sessions();
+pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
+    let sessions = front.agent_hub().live_sessions();
     if sessions.is_empty() {
         return;
     }
     // paragraph comments no agent was writing the record for: a session that came since may be its writer
     crate::work::comments::deliver_waiting(front).await;
     let queued = front
-        .writer
+        .writer()
         .db
         .read(|tx| {
             let mut out = Vec::new();
@@ -156,7 +156,7 @@ pub(crate) async fn pass(front: &Front, told: &mut HashMap<String, u64>) {
         // message `sending` at the next start and [`recover`] asks the session whether it got the prompt
         let id = m.id;
         let moved = front
-            .writer
+            .writer()
             .write(&hub_caller(), "coord/deliver", move |tx| {
                 messages::sending(tx, id)
             })
@@ -173,7 +173,7 @@ pub(crate) async fn pass(front: &Front, told: &mut HashMap<String, u64>) {
         {
             crate::soft::done(
                 front
-                    .writer
+                    .writer()
                     .write(&hub_caller(), "coord/deliver", move |tx| {
                         messages::unsend(tx, id)
                     })
@@ -186,7 +186,7 @@ pub(crate) async fn pass(front: &Front, told: &mut HashMap<String, u64>) {
         let now = crate::clock::wall_secs();
         // only while it is still `sending`: the user's kill may have discarded the prompt and put it back meanwhile
         let marked = front
-            .writer
+            .writer()
             .write(&hub_caller(), "coord/deliver", move |tx| {
                 messages::delivered(tx, id, now)
             })
@@ -195,7 +195,12 @@ pub(crate) async fn pass(front: &Front, told: &mut HashMap<String, u64>) {
             tracing::warn!(message = id, "delivered but not marked: {e}");
         }
     }
-    let version = front.writer.db.read(decisions::version).await.unwrap_or(0);
+    let version = front
+        .writer()
+        .db
+        .read(decisions::version)
+        .await
+        .unwrap_or(0);
     if version == 0 {
         return;
     }
@@ -215,11 +220,11 @@ pub(crate) async fn pass(front: &Front, told: &mut HashMap<String, u64>) {
 }
 
 /// Until the hub ends: a pass whenever a write may have added a message, and every second.
-pub async fn run(front: Arc<Front>) {
+pub async fn run(front: Arc<dyn Host>) {
     let mut told = HashMap::new();
     loop {
         tokio::select! {
-            () = front.writer.signals.deliver.notified() => {}
+            () = front.writer().signals.deliver.notified() => {}
             () = crate::clock::sleep(EVERY) => {}
         }
         pass(&front, &mut told).await;
@@ -229,7 +234,7 @@ pub async fn run(front: Arc<Front>) {
 /// The prompts a user's kill discarded (they never reached the agent): each message among them (its key,
 /// `message:ID`) goes back to `queued`, so the next pass gives it to the recipient's next session.  A message is never
 /// lost to a kill that came between its delivery and its turn.
-pub(crate) async fn put_back(w: &crate::coord::Writer, dropped: &[super::queue::Queued]) {
+pub async fn put_back(w: &crate::coord::Writer, dropped: &[super::queue::Queued]) {
     let ids: Vec<i64> = dropped
         .iter()
         .filter_map(|q| q.key.as_deref()?.strip_prefix("message:")?.parse().ok())
@@ -252,8 +257,8 @@ pub(crate) async fn put_back(w: &crate::coord::Writer, dropped: &[super::queue::
 
 /// After the sessions are back: a message left `sending` (the hub died while giving it) is `read` when its session
 /// already holds the prompt (queued or in its transcript), else `queued` again.
-pub async fn recover(front: &Front) {
-    let Ok(sending) = front.writer.db.read(read::sending).await else {
+pub async fn recover(front: &dyn Host) {
+    let Ok(sending) = front.writer().db.read(read::sending).await else {
         return;
     };
     for m in sending {
@@ -262,8 +267,7 @@ pub async fn recover(front: &Front) {
             .as_deref()
             .and_then(|r| {
                 front
-                    .core
-                    .agents
+                    .agent_hub()
                     .live_sessions()
                     .into_iter()
                     .find(|s| s.is_for(r))
@@ -271,7 +275,7 @@ pub async fn recover(front: &Front) {
             .is_some_and(|s| s.holds_key(&message_key(m.id)));
         let (id, now) = (m.id, crate::clock::wall_secs());
         let r = front
-            .writer
+            .writer()
             .write(&hub_caller(), "coord/deliver", move |tx| {
                 if held {
                     messages::mark(tx, id, "delivered", now)?;

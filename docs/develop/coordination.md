@@ -697,7 +697,7 @@ A peer message is text for the agent and nothing else: permission requests are a
 while its decision log is behind; reviewers are never gated (they read). A task's prompt asks for `read_decisions`
 first.
 
-### Delivery in Ratatoskr (`ratatoskr/src/agents/deliver.rs`, Task 24)
+### Delivery in Ratatoskr (`einherjar/src/deliver.rs`, Task 24)
 
 The same rules, run by the hub for the sessions it holds: `deliver::run` makes a pass whenever a write may have added a
 message (`Signals::deliver`) and every second. A queued message goes to its recipient session (its id or its name)
@@ -1008,7 +1008,7 @@ lifts the revoke). No adapter takes a rule back today, so `agent_rule` is `kept`
 does) and `restart` says that a restart of the session at its current step (a fork, which starts a new agent process)
 clears it; revoking a grant twice, or one the session never had, is `invalid-params`. Rows: `always/*`.
 
-## Take the wheel (`agents/wheel.rs`)
+## Take the wheel (`einherjar/src/wheel.rs`)
 
 The user can stop an agent after its step, work in its place and give the wheel back with what they changed. User
 connections only (`agents/wheel/take`, `agents/wheel/give`, and `agents/pause`; an agent's own connection gets

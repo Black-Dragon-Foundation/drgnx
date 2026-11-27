@@ -16,7 +16,7 @@
 
 use super::{Session, internal, invalid, lock, now, refuse};
 use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use hermod::Responder;
 use runstav::jsonrpc;
 use runstav::methods::agents::{
@@ -30,25 +30,25 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The extension's key in `_meta`.
-pub(crate) const KEY: &str = "_drgnx/panel";
+pub const KEY: &str = "_drgnx/panel";
 const VERSION: u64 = 1;
 /// The features the hub knows, in the order the snapshot lists them.
-pub(crate) const FEATURES: [&str; 5] = ["context", "drop", "pin", "compact-preview", "before-tool"];
+pub const FEATURES: [&str; 5] = ["context", "drop", "pin", "compact-preview", "before-tool"];
 /// How long the agent has to answer a forwarded user action.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// The most of an extension message the hub reads from an agent (its params, or its answer, as JSON text).
-pub(crate) const MAX_PARAMS: usize = 256 * 1024;
+pub const MAX_PARAMS: usize = 256 * 1024;
 /// The least time between two context breakdowns in the snapshot (4 a second).
 const CONTEXT_EVERY: f64 = 0.25;
 
 /// What `initialize` adds to the client's capabilities.
-pub(crate) fn client_meta() -> Value {
+pub fn client_meta() -> Value {
     json!({ KEY: {"version": VERSION} })
 }
 
 /// The features the agent advertised in CAPS (its `agentCapabilities`): none unless its `_drgnx/panel` is version 1;
 /// names the hub does not know are left out.
-pub(crate) fn features(caps: Option<&Value>) -> Vec<String> {
+pub fn features(caps: Option<&Value>) -> Vec<String> {
     let Some(p) = caps.and_then(|c| c.get("_meta")).and_then(|m| m.get(KEY)) else {
         return Vec::new();
     };
@@ -69,7 +69,7 @@ pub(crate) fn features(caps: Option<&Value>) -> Vec<String> {
 
 /// What to do with a context breakdown that came now.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Offer {
+pub enum Offer {
     /// Show it now.
     Now,
     /// Show the latest one after this long (a timer is armed).
@@ -81,13 +81,13 @@ pub(crate) enum Offer {
 /// The ≤ 4/s gate of `_drgnx/context`: the first breakdown shows at once, one in the next quarter second arms a timer
 /// that shows the latest when it fires, and more meanwhile only replace the latest. The last one is never lost.
 #[derive(Debug, Default)]
-pub(crate) struct Coalesce {
+pub struct Coalesce {
     last: Option<f64>,
     armed: bool,
 }
 
 impl Coalesce {
-    pub(crate) fn offer(&mut self, at: f64) -> Offer {
+    pub fn offer(&mut self, at: f64) -> Offer {
         if self.armed {
             return Offer::Wait;
         }
@@ -104,7 +104,7 @@ impl Coalesce {
     }
 
     /// The armed timer fired AT: the latest is shown now.
-    pub(crate) fn fired(&mut self, at: f64) {
+    pub fn fired(&mut self, at: f64) {
         self.armed = false;
         self.last = Some(at);
     }
@@ -118,14 +118,14 @@ struct State {
 }
 
 /// A session's panel extension: what its agent offers, and its context breakdown.
-pub(crate) struct Panel {
+pub struct Panel {
     features: Vec<String>,
     state: Mutex<State>,
 }
 
 impl Panel {
     /// The panel of an agent whose `initialize` answered CAPS.
-    pub(crate) fn new(caps: Option<&Value>) -> Panel {
+    pub fn new(caps: Option<&Value>) -> Panel {
         Panel {
             features: features(caps),
             state: Mutex::new(State::default()),
@@ -137,7 +137,7 @@ impl Panel {
     }
 
     /// The snapshot's `panel` (none when the agent offers nothing).
-    pub(crate) fn snapshot(&self) -> Option<Shown> {
+    pub fn snapshot(&self) -> Option<Shown> {
         if self.features.is_empty() {
             return None;
         }
@@ -181,7 +181,7 @@ fn own_session(params: &mut Value, sid: &str) -> Result<(), Refusal> {
 
 /// The agent's notification METHOD with PARAMS, from an agent offering FEATURES on its session SID: the context
 /// breakdown it sets, or why it is dropped.
-pub(crate) fn check_context(
+pub fn check_context(
     features: &[String],
     sid: &str,
     method: &str,
@@ -220,7 +220,7 @@ struct BeforeTool {
 
 /// The agent's request METHOD with PARAMS, from an agent offering FEATURES on its session SID: the tool call
 /// (`toolCall`, as the schema reads it) of a `_drgnx/before_tool`, or the refusal it is answered with.
-pub(crate) fn check_before_tool(
+pub fn check_before_tool(
     features: &[String],
     sid: &str,
     method: &str,
@@ -371,36 +371,36 @@ async fn forward(
 
 /// `agents/background-cancel`.
 pub async fn background_cancel(
-    f: &Front,
+    f: &dyn Host,
     _: &Caller,
     p: BackgroundCancelParams,
 ) -> Result<bool, Error> {
-    let s = f.core.agents.find(p.id.as_str())?;
+    let s = f.agent_hub().find(p.id.as_str())?;
     s.background_cancel(f, &p.item.0).await?;
     Ok(true)
 }
 
 /// `agents/background-output`.
 pub fn background_output(
-    f: &Front,
+    f: &dyn Host,
     _: &Caller,
     p: runstav::methods::agents::BackgroundOutputParams,
 ) -> Result<runstav::methods::agents::ToolOutput, Error> {
-    let s = f.core.agents.find(p.id.as_str())?;
+    let s = f.agent_hub().find(p.id.as_str())?;
     s.background_output(&p.item.0)
         .ok_or_else(|| invalid("item", "a background item of this session that has output"))
 }
 
 /// `agents/context-drop`.
-pub async fn context_drop(f: &Front, _: &Caller, p: ContextDropParams) -> Result<bool, Error> {
-    let s = f.core.agents.find(p.id.as_str())?;
+pub async fn context_drop(f: &dyn Host, _: &Caller, p: ContextDropParams) -> Result<bool, Error> {
+    let s = f.agent_hub().find(p.id.as_str())?;
     forward(&s, "drop", "_drgnx/context/drop", json!({"item": p.item.0})).await?;
     Ok(true)
 }
 
 /// `agents/context-pin`.
-pub async fn context_pin(f: &Front, _: &Caller, p: ContextPinParams) -> Result<bool, Error> {
-    let s = f.core.agents.find(p.id.as_str())?;
+pub async fn context_pin(f: &dyn Host, _: &Caller, p: ContextPinParams) -> Result<bool, Error> {
+    let s = f.agent_hub().find(p.id.as_str())?;
     forward(
         &s,
         "pin",
@@ -412,8 +412,8 @@ pub async fn context_pin(f: &Front, _: &Caller, p: ContextPinParams) -> Result<b
 }
 
 /// `agents/compact-preview`: the agent's answer, checked against its schema.
-pub async fn compact_preview(f: &Front, _: &Caller, p: ById) -> Result<CompactPreview, Error> {
-    let s = f.core.agents.find(p.id.as_str())?;
+pub async fn compact_preview(f: &dyn Host, _: &Caller, p: ById) -> Result<CompactPreview, Error> {
+    let s = f.agent_hub().find(p.id.as_str())?;
     let v = forward(&s, "compact-preview", "_drgnx/compact/preview", json!({})).await?;
     serde_json::from_value(v).map_err(|e| {
         internal(format!(
@@ -422,11 +422,11 @@ pub async fn compact_preview(f: &Front, _: &Caller, p: ById) -> Result<CompactPr
     })
 }
 
-/// `agents/config`: a mode only inside the provider's lock ([`crate::agents::config::check`]), a model within the
+/// `agents/config`: a mode only inside the provider's lock ([`crate::config::check`]), a model within the
 /// profile; the agent is asked by `session/set_config_option`, with the older methods as the fallback.
-pub async fn config(f: &Front, _: &Caller, p: ConfigParams) -> Result<bool, Error> {
-    use crate::agents::config;
-    let s = f.core.agents.find(p.id.as_str())?;
+pub async fn config(f: &dyn Host, _: &Caller, p: ConfigParams) -> Result<bool, Error> {
+    use crate::config;
+    let s = f.agent_hub().find(p.id.as_str())?;
     config::check(s.locked_as, &p.option.0, &p.value.0).map_err(|why| refuse(why.message()))?;
     match config::apply(&s.conn, &s.acp, &p.option.0, &p.value.0).await {
         Ok(()) => Ok(true),
@@ -439,12 +439,12 @@ pub async fn config(f: &Front, _: &Caller, p: ConfigParams) -> Result<bool, Erro
 }
 
 /// `agents/explain`: the facts behind a chip, from the session's state and the adapter's last report.
-pub async fn explain(f: &Front, _: &Caller, p: ExplainParams) -> Result<Explained, Error> {
-    use crate::agents::explain::{Inputs, McpServerFacts, explain};
-    let s = f.core.agents.find(p.id.as_str())?;
+pub async fn explain(f: &dyn Host, _: &Caller, p: ExplainParams) -> Result<Explained, Error> {
+    use crate::explain::{Inputs, McpServerFacts, explain};
+    let s = f.agent_hub().find(p.id.as_str())?;
     let profile = super::find_profile(f, &s.profile);
     let snap = s.snapshot();
-    let (up, failed) = f.mcp.served(p.id.as_str());
+    let (up, failed) = f.mcp().served(p.id.as_str());
     let inputs = Inputs {
         role: serde_json::to_value(s.role)
             .ok()

@@ -167,6 +167,7 @@ impl Front {
             editors: editors.clone(),
             settings: settings.clone(),
             front: std::sync::OnceLock::new(),
+            cell: Arc::default(),
         });
         let tool_hub = hub.clone();
         let uid = rustix::process::geteuid().as_raw();

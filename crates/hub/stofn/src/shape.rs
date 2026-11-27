@@ -4,10 +4,10 @@
 //!   task}]}`, and an `agent` the same for its own job's sessions (and its own session) only.
 //! - `spend` from an `agent`: `job` defaults to the caller's own job, and another job is `not-allowed`.
 //!
-//! The params are shaped before the handler runs ([`crate::gateway`] for `spend`), the result after it passed
+//! The params are shaped before the handler runs (the hub's `gateway` for `spend`), the result after it passed
 //! `check_result`.
 
-use crate::dispatch::Caller;
+use crate::caller::Caller;
 use runstav::methods::Params;
 use runstav::registry::Class;
 use runstav::types::Id;

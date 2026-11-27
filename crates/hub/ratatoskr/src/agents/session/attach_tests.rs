@@ -3,7 +3,16 @@
 //! Summary level.
 
 use super::*;
+use crate::front::Front;
+use crate::settings::AgentProfile;
+use hermod::Event;
+use runstav::methods::history::RestoreLevel;
+use runstav::methods::matrix::Role;
+use runstav::wire::Error;
+use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 /// A front whose settings hold the mock profiles, in a folder of its own: `mock-claude` (log `a.log`) and
 /// `mock-claude-refusing` (its `default` mode refused, log `b.log`) on one `--state` folder, `mock-gemini`

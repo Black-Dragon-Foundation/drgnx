@@ -20,6 +20,12 @@ use runstav::methods::agents::{Entry, EntryType};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// `m:ss` from STARTED_MS to NOW_MS.
+pub fn elapsed_ms(started_ms: u64, now_ms: u64) -> String {
+    let secs = now_ms.saturating_sub(started_ms) / 1000;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
 /// The most lines one row holds: a longer output, thinking or hunk is split over rows.
 pub const ROW_LINES: usize = 30;
 /// Lines of a large output shown at its head and at its tail.
@@ -742,7 +748,7 @@ fn tool_rows(idx: usize, e: &Entry, thoughts: &[&Entry], cx: &Cx) -> Vec<Row> {
     // a live card keeps its tag and its elapsed time at the dock's width: the command takes what they leave
     let (title, live_text) = match live {
         Some((started, now)) => {
-            let elapsed = crate::view::bgwork::elapsed_ms(started, now);
+            let elapsed = crate::session::rows::elapsed_ms(started, now);
             let tag = "  in background";
             let total = (cx.right)(&[]);
             let w = |t: &str, f: &str| total.saturating_sub((cx.right)(&[(t, f)]));

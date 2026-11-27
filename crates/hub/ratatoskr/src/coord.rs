@@ -235,12 +235,16 @@ pub struct ToolHub {
     pub settings: Arc<crate::settings::Settings>,
     /// The front the job tools call (set once the front is in its `Arc`: [`ToolHub::bind`]).
     pub front: std::sync::OnceLock<std::sync::Weak<Front>>,
+    /// The same front as the sessions hold it (einherjar's host), bound with it.
+    pub cell: Arc<einherjar::host::HubCell>,
 }
 
 impl ToolHub {
-    /// The front the job tools reach `exec/*` through.
+    /// The front the job tools reach `exec/*` through, and the sessions their hub.
     pub fn bind(&self, front: &Arc<Front>) {
         crate::soft::done(self.front.set(Arc::downgrade(front)), "coord");
+        let host: Arc<dyn einherjar::host::Host> = front.clone();
+        self.cell.bind(Arc::downgrade(&host));
     }
 
     /// The front, once bound and while it lives.
@@ -437,7 +441,7 @@ impl Hub for ToolHub {
     /// A chat's `read_file`: its session's read through the pair door.
     fn pair_read(&self, sid: &str, path: String) -> BoxFuture<'_, Result<String, String>> {
         let found = self.session(sid);
-        Box::pin(async move { found?.pair_read(path).await })
+        Box::pin(async move { stjorn::host::AgentSession::pair_read(&*found?.port(), path).await })
     }
 
     /// A chat's `edit_file` or `write_file`: its session's write through the pair door.
@@ -487,7 +491,7 @@ impl Hub for ToolHub {
         w: norn::tools::pair::PairWrite,
     ) -> BoxFuture<'_, Result<String, String>> {
         let found = self.session(sid);
-        Box::pin(async move { found?.pair_write(w).await })
+        Box::pin(async move { stjorn::host::AgentSession::pair_write(&*found?.port(), w).await })
     }
 
     fn propose(
@@ -790,6 +794,7 @@ mod tests {
                 editors: Arc::new(Default::default()),
                 settings: Arc::new(crate::settings::Settings::new()),
                 front: Default::default(),
+                cell: Default::default(),
             };
             // the tools call `notify` after each write: the records' follower wakes
             hub.notify();

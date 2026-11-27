@@ -44,6 +44,7 @@ use tokio::sync::oneshot;
 use super::open_set::{OpenEv, OpenSet, Route};
 use super::writes::{Ev, FileQueue, Outcome, REREAD, Served, WriteId, plan_edit, plan_whole};
 use super::{Refusal, gate, read_gate};
+use crate::host::Host;
 use crate::settings::agents::Editors;
 use crate::work::edit_lines::{EditRange, of_diff};
 use crate::work::presence::{CallStatus, Entry, Live, LiveUpdate, true_name};
@@ -960,11 +961,11 @@ fn step(st: &mut St, file: &Path, ev: Ev) -> Vec<Ev> {
 /// The hub's task: each change that may change an answer (`coord::Signals::answers_changed`: the settings in effect, a
 /// project's or a plan's matrix override, the away flag) decides every paired session's `chat.project-edit` again, so
 /// a preset or a cell turned never closes its door at once ([`Door::recheck`]) instead of at its next write.
-pub async fn follow_matrix(front: Arc<crate::front::Front>) {
-    let mut answers = front.writer.signals.answers.subscribe();
+pub async fn follow_matrix(front: Arc<dyn Host>) {
+    let mut answers = front.writer().signals.answers.subscribe();
     while answers.changed().await.is_ok() {
-        for sid in front.pair.paired_sessions() {
-            if let Ok(s) = front.core.agents.find(&sid) {
+        for sid in front.pair().paired_sessions() {
+            if let Ok(s) = front.agent_hub().find(&sid) {
                 s.pair_recheck().await;
             }
         }
@@ -974,7 +975,7 @@ pub async fn follow_matrix(front: Arc<crate::front::Front>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conn::Outbox;
+    use kall::Outbox;
     use norn::matrix::{Preset, Role, Who, effective, preset};
 
     fn chat(p: Preset) -> Effective {

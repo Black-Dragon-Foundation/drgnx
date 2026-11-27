@@ -1666,6 +1666,47 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
 
 [[package]]
+name = "einherjar"
+version = "0.1.0"
+dependencies = [
+ "draugr",
+ "dromi",
+ "eitri",
+ "eykt",
+ "fylgja",
+ "gleipnir",
+ "hattr",
+ "hermod",
+ "kall",
+ "kanna",
+ "las",
+ "leidangr",
+ "mimir",
+ "norn",
+ "rodd",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "similar",
+ "skuld",
+ "spegill",
+ "starf",
+ "stig",
+ "stjorn",
+ "stofn",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "verdandi",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6062,6 +6103,7 @@ dependencies = [
  "bytes",
  "draugr",
  "dromi",
+ "einherjar",
  "eitri",
  "eykt",
  "fastwebsockets",
@@ -7666,6 +7708,7 @@ dependencies = [
  "rustix",
  "saman",
  "serde",
+ "serde_json",
  "skuld",
  "stig",
  "tar",

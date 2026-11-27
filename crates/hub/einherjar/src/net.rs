@@ -8,9 +8,10 @@
 //! broker the same way ([`start_browser`]); one whose cell allows a browser the host cannot give raises one notice
 //! per reason per hub run ([`no_browser_notice`]).
 
-use crate::agents::launch::NetCell;
 use crate::browser::broker::BrokerHandle;
 use crate::coord::Writer;
+use crate::host::Host;
+use crate::launch::NetCell;
 use crate::settings::AgentProfile;
 use crate::settings::NetHosts;
 use crate::settings::profiles::Provider;
@@ -99,8 +100,8 @@ pub fn provider_hosts(
 /// Session SID's network for PROFILE under the cell NET, bound in its session dir (made when it is not there, as the
 /// sandbox spec makes it, so the relay's socket is this one): none for `NetCell::Open`.  The providers are those the
 /// profile's gateway chain names in the provider table in effect.
-pub(crate) fn start_session(
-    front: &crate::front::Front,
+pub fn start_session(
+    front: &dyn Host,
     profile: &AgentProfile,
     sid: &str,
     net: NetCell,
@@ -112,7 +113,7 @@ pub(crate) fn start_session(
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    let cur = front.settings.current();
+    let cur = front.settings().current();
     let providers: Vec<ProviderConfig> = cur
         .loaded
         .providers
@@ -126,10 +127,10 @@ pub(crate) fn start_session(
         &cur.loaded.values.agents_net_hosts,
         net,
     );
-    let env = front.shell_env.paths_env();
+    let env = front.shell_env().paths_env();
     let dir = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)?;
     let pinned = pins(&cur.loaded.values);
-    SessionNet::start(&dir, sid, allow, pinned, Some(front.writer.clone())).map(Some)
+    SessionNet::start(&dir, sid, allow, pinned, Some(front.writer().clone())).map(Some)
 }
 
 /// A provider's base URL as the `host:port` a CONNECT names: the URL's host, and its port or the scheme's (443 for
@@ -165,8 +166,8 @@ pub struct SessionNet {
     /// The socket's (dev, inode), so a drop never removes a later session's socket on the same path.
     bound: (u64, u64),
     tasks: JoinSet<()>,
-    /// The browser's web proxy on `web.sock` (`crate::browser::web::start_web`), for a session with a browser.
-    web: Option<crate::browser::web::WebProxy>,
+    /// The browser's web proxy on `web.sock` (`crate::web::start_web`), for a session with a browser.
+    web: Option<crate::web::WebProxy>,
     /// The browser's CDP broker, and its socket with its (dev, inode).
     broker: Option<(Arc<BrokerHandle>, PathBuf, (u64, u64))>,
     /// A test launch's far end of the socketpair, held so its broker's host never ends (no browser is behind it).
@@ -189,8 +190,8 @@ pub struct BrowserHub {
 /// B's socketpair.  The broker's gate is the session's `browser` cell (WHO in its plan and project), asked at each
 /// websocket upgrade; its limits are `agents-browser-max-message` and `agents-browser-idle`.  With a scope (B's
 /// unit), the memory watch stops the browser above `agents-browser-memory-high` percent of `agents-session-memory`.
-pub(crate) async fn start_browser(
-    front: &crate::front::Front,
+pub async fn start_browser(
+    front: &dyn Host,
     net: &mut SessionNet,
     sid: &str,
     who: norn::matrix::Who,
@@ -201,14 +202,14 @@ pub(crate) async fn start_browser(
 
 /// What the doctor's check changes in a browser session's start: a gate of its own (the throwaway session asks no
 /// card) and a channel for the browser's stderr lines.
-pub(crate) struct CheckHooks {
+pub struct CheckHooks {
     pub gate: crate::browser::broker::GateFn,
     pub stderr: mpsc::UnboundedSender<String>,
 }
 
 /// [`start_browser`], with the check's hooks when it is the doctor's throwaway session.
-pub(crate) async fn start_browser_with(
-    front: &crate::front::Front,
+pub async fn start_browser_with(
+    front: &dyn Host,
     net: &mut SessionNet,
     sid: &str,
     who: norn::matrix::Who,
@@ -221,20 +222,20 @@ pub(crate) async fn start_browser_with(
         .parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| io::Error::other("the session's proxy socket has no dir"))?;
-    let ctx = crate::matrix_gate::ActionCtx::of_session(&front.core.runs.scopes(), sid);
-    let web = crate::browser::web::start_web(sid, &dir, ctx.clone(), who.clone(), front).await?;
+    let ctx = crate::matrix_gate::ActionCtx::of_session(&front.runs().scopes(), sid);
+    let web = crate::web::start_web(sid, &dir, ctx.clone(), who.clone(), front).await?;
     net.set_web(web);
     let cdp = dir.join(runstav::paths::SESSION_CDP_SOCKET);
-    let listener = crate::sessions::bind_socket(&cdp)?;
+    let listener = stofn::socket::bind_socket(&cdp)?;
     let m = std::fs::symlink_metadata(&cdp)?;
     b.hub.set_nonblocking(true)?;
     let host = tokio::net::UnixStream::from_std(b.hub)?;
-    let cur = front.settings.current();
+    let cur = front.settings().current();
     let v = &cur.loaded.values;
     let (gate, settings, writer) = (
-        front.core.matrix.clone(),
-        front.settings.clone(),
-        front.writer.clone(),
+        front.matrix().clone(),
+        front.settings().clone(),
+        front.writer().clone(),
     );
     let ask: GateFn = Arc::new(move || {
         let (g, s, w, who, ctx) = (
@@ -296,13 +297,19 @@ pub(crate) async fn start_browser_with(
 }
 
 /// The reasons a notice was raised for in this hub run: one notice per reason (OD1 (b)).
-#[cfg_attr(any(test, feature = "test-hooks"), allow(dead_code))]
+#[cfg_attr(
+    any(test, feature = "test-hooks", feature = "test-support"),
+    allow(dead_code)
+)]
 static NOTICED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
 /// A session that starts without the browser its cell allows (N): the hub's notice, once per reason per hub run,
 /// with the fix.  (A test launch is unsandboxed and never asks.)
-#[cfg_attr(any(test, feature = "test-hooks"), allow(dead_code))]
-pub(crate) fn no_browser_notice(front: &crate::front::Front, n: &crate::sandbox::NoBrowser) {
+#[cfg_attr(
+    any(test, feature = "test-hooks", feature = "test-support"),
+    allow(dead_code)
+)]
+pub fn no_browser_notice(front: &dyn Host, n: &crate::sandbox::NoBrowser) {
     let first = {
         let mut seen = saman::lock(&NOTICED);
         let first = !seen.contains(&n.kind);
@@ -360,7 +367,7 @@ impl SessionNet {
     }
 
     /// The session's web proxy, which goes with the session from now on.
-    pub fn set_web(&mut self, web: crate::browser::web::WebProxy) {
+    pub fn set_web(&mut self, web: crate::web::WebProxy) {
         self.web = Some(web);
     }
 }
@@ -393,7 +400,7 @@ pub fn bind_provider(
     pinned: Vec<(String, IpAddr)>,
     events: mpsc::Sender<ProxyEvent>,
 ) -> io::Result<ProxyHandle> {
-    let listener = crate::sessions::bind_socket(&dir.join(runstav::paths::SESSION_PROXY_SOCKET))?;
+    let listener = stofn::socket::bind_socket(&dir.join(runstav::paths::SESSION_PROXY_SOCKET))?;
     let handle = proxy::start(
         proxy::ProxyConfig {
             allow,

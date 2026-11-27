@@ -13,6 +13,7 @@ pub mod origin;
 pub mod peer;
 pub mod ports;
 pub mod proc;
+pub mod shape;
 pub mod shell_env;
 pub mod socket;
 pub mod soft;

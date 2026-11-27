@@ -224,7 +224,7 @@ fn comments_never_cancel_a_turn() {
     c.resume(q, false, None);
     c.ready(false);
     let turn = c
-        .next()
+        .start_next()
         .into_iter()
         .find_map(|e| match e {
             TurnEffect::StartTurn { turn, .. } => Some(turn),

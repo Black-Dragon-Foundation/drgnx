@@ -19,7 +19,7 @@ pub use stofn::origin::HoldSource;
 
 /// What happens to a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TurnEvent {
+pub enum TurnEvent {
     /// A prompt arrives.  STEER_MODE: the profile's mode is `steer` (the prompt goes ahead of the ordinary queued ones
     /// while a turn runs).  IF_FREE: a turn or nothing (`agents/send` with `if_free`).
     Send {
@@ -82,7 +82,7 @@ pub(crate) enum TurnEvent {
 
 /// Why the agent's process ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum KillWhy {
+pub enum KillWhy {
     /// `agents/kill`, or `agents/stop` with no turn running.
     User,
     /// The hub ends: nothing is held for a Stop, and the queue stays on disk for the next start.
@@ -93,7 +93,7 @@ pub(crate) enum KillWhy {
 
 /// An edit of the queue.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum QueueEdit {
+pub enum QueueEdit {
     /// The held queue is released and the next prompt sent.
     Deliver,
     /// The Nth waiting prompt is removed.
@@ -108,7 +108,7 @@ pub(crate) enum QueueEdit {
 
 /// What the shell does about a step.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TurnEffect {
+pub enum TurnEffect {
     /// Refused: the session has exited, or its process is ending for good (the user's kill, a Stop's deadline; the
     /// hub's end is not: a prompt sent then waits on disk for the next start).
     Exited,
@@ -163,7 +163,7 @@ pub(crate) enum TurnEffect {
 /// See the module.
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
-pub(crate) struct TurnCore {
+pub struct TurnCore {
     status: SessionStatus,
     /// Prompts waiting for the turn to end (or held).
     queue: Queue,
@@ -226,11 +226,11 @@ impl Default for TurnCore {
 }
 
 impl TurnCore {
-    pub(crate) fn new() -> TurnCore {
+    pub fn new() -> TurnCore {
         TurnCore::default()
     }
 
-    pub(crate) fn step(&mut self, ev: TurnEvent) -> Vec<TurnEffect> {
+    pub fn step(&mut self, ev: TurnEvent) -> Vec<TurnEffect> {
         use TurnEffect as E;
         match ev {
             TurnEvent::Send {
@@ -254,7 +254,7 @@ impl TurnCore {
                 }
                 let mut fx = vec![E::Persist];
                 if idle {
-                    fx.extend(self.next());
+                    fx.extend(self.start_next());
                 }
                 fx.push(E::Announce);
                 fx
@@ -308,7 +308,7 @@ impl TurnCore {
                     });
                 }
                 let mut fx = vec![E::Persist];
-                fx.extend(self.next());
+                fx.extend(self.start_next());
                 fx.push(E::Announce);
                 fx
             }
@@ -489,7 +489,7 @@ impl TurnCore {
                     QueueEdit::Deliver => {
                         self.paused = false;
                         let mut fx = vec![E::Persist];
-                        fx.extend(self.next());
+                        fx.extend(self.start_next());
                         fx.push(E::Announce);
                         return fx;
                     }
@@ -514,7 +514,7 @@ impl TurnCore {
                         self.paused = false;
                         self.queue.push_front(item);
                         let mut fx = vec![E::Persist];
-                        fx.extend(self.next());
+                        fx.extend(self.start_next());
                         fx.push(E::Announce);
                         return fx;
                     }
@@ -536,7 +536,7 @@ impl TurnCore {
     }
 
     /// The session is up: idle, or WAITING on a job it started.  Nothing starts here ([`TurnCore::next`] does).
-    pub(crate) fn ready(&mut self, waiting: bool) {
+    pub fn ready(&mut self, waiting: bool) {
         self.status = if waiting {
             SessionStatus::Waiting
         } else {
@@ -546,7 +546,7 @@ impl TurnCore {
 
     /// A session back after a restart, not yet shared: QUEUE and PAUSED as kept on disk, and TOLD (a fresh start's
     /// notice, a manager's brief) at the queue's front, so its agent reads it first and the queue stays as it was.
-    pub(crate) fn resume(&mut self, queue: Queue, paused: bool, told: Option<String>) {
+    pub fn resume(&mut self, queue: Queue, paused: bool, told: Option<String>) {
         self.queue = queue;
         self.paused = paused;
         if let Some(text) = told {
@@ -560,17 +560,17 @@ impl TurnCore {
     }
 
     #[cfg(test)]
-    pub(crate) fn queue_mut(&mut self) -> &mut Queue {
+    pub fn queue_mut(&mut self) -> &mut Queue {
         &mut self.queue
     }
 
     /// The user holds the wheel (ON) or no longer does: while held no turn starts.
-    pub(crate) fn set_wheel(&mut self, on: bool) {
+    pub fn set_wheel(&mut self, on: bool) {
         self.wheel = on;
     }
 
     /// The next queued prompt starts when the session is idle (or waiting on a job), not held, and not ending.
-    pub(crate) fn next(&mut self) -> Vec<TurnEffect> {
+    pub fn start_next(&mut self) -> Vec<TurnEffect> {
         if !self.idle() || self.paused || self.wheel || self.killed || self.ending || self.detached
         {
             return Vec::new();
@@ -618,7 +618,7 @@ impl TurnCore {
             return fx;
         }
         fx.extend([TurnEffect::Persist, TurnEffect::Announce]);
-        fx.extend(self.next());
+        fx.extend(self.start_next());
         fx
     }
 
@@ -664,7 +664,7 @@ impl TurnCore {
 
     /// Can a new turn start now without joining anything: idle (not busy, not waiting on a job), not held, nothing
     /// queued, and its process not being ended.
-    pub(crate) fn is_free(&self) -> bool {
+    pub fn is_free(&self) -> bool {
         self.status == SessionStatus::Idle
             && !self.paused
             && !self.wheel
@@ -673,23 +673,23 @@ impl TurnCore {
             && !self.detached
     }
 
-    pub(crate) fn status(&self) -> SessionStatus {
+    pub fn status(&self) -> SessionStatus {
         self.status
     }
 
     /// Whether a permission request of TURN would still be held now (the turn runs, and is not being cancelled):
     /// what `PermissionAsked` checks.
-    pub(crate) fn asks_in(&self, turn: u64) -> bool {
+    pub fn asks_in(&self, turn: u64) -> bool {
         self.status == SessionStatus::Busy && turn == self.turn && !self.cancelling && !self.killed
     }
 
-    pub(crate) fn queue(&self) -> &Queue {
+    pub fn queue(&self) -> &Queue {
         &self.queue
     }
 
     /// What the queue on disk holds: the waiting prompts, behind the prompt of a turn that has not reached the agent
     /// yet (a hub that dies before the send finds it there at the next start).
-    pub(crate) fn kept(&self) -> Queue {
+    pub fn kept(&self) -> Queue {
         let mut q = self.queue.clone();
         if let Some(item) = &self.unsent {
             q.push_front(item.clone());
@@ -697,20 +697,20 @@ impl TurnCore {
         q
     }
 
-    pub(crate) fn paused(&self) -> bool {
+    pub fn paused(&self) -> bool {
         self.paused
     }
 
-    pub(crate) fn turn(&self) -> u64 {
+    pub fn turn(&self) -> u64 {
         self.turn
     }
 
-    pub(crate) fn ending(&self) -> bool {
+    pub fn ending(&self) -> bool {
         self.ending
     }
 
     #[cfg(test)]
-    pub(crate) fn held(&self) -> Vec<u64> {
+    pub fn held(&self) -> Vec<u64> {
         self.held.iter().map(|(r, _)| *r).collect()
     }
 }

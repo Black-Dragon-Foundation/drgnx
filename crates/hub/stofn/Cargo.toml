@@ -20,6 +20,7 @@ saman.workspace = true
 stig.workspace = true
 runstav = { path = "../runstav", version = "0.1.0" }
 serde.workspace = true
+serde_json.workspace = true  # shape: the results a caller may see
 tracing.workspace = true
 rustix.workspace = true
 libc.workspace = true

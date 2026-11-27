@@ -19,8 +19,8 @@ use norn::hooks::{Decision, Outcome};
 use norn::tools::{Ctx, Identity};
 use serde_json::{Value, json};
 
-use crate::front::Front;
 use crate::hook_points::{self, At, Site, ToolCallInfo};
+use crate::host::Host;
 
 pub use super::lock::BEFORE_TOOL;
 
@@ -87,11 +87,11 @@ pub fn answer(step: &str, out: &Outcome) -> Value {
 }
 
 /// Session SID's step ARGS through its hooks at the adapter's site: the hook's answer.
-pub async fn run(front: &Front, sid: &str, args: &Value) -> Value {
+pub async fn run(front: &dyn Host, sid: &str, args: &Value) -> Value {
     let Some(mut call) = call_info(args) else {
         return json!({});
     };
-    let session = front.core.agents.find(sid).ok();
+    let session = front.agent_hub().find(sid).ok();
     let site = match &session {
         Some(s) => match s.hook_site(At::Adapter).await {
             Ok(site) => site,
@@ -126,7 +126,7 @@ pub async fn run(front: &Front, sid: &str, args: &Value) -> Value {
 
 /// The tool on a Codex session's socket.
 pub struct BeforeTool {
-    pub front: Weak<Front>,
+    pub front: Weak<dyn Host>,
 }
 
 impl Tool<Ctx> for BeforeTool {

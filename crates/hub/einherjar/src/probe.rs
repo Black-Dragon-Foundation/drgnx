@@ -6,7 +6,7 @@
 use super::session::{find_profile, internal, invalid, new_sid, prepare, refuse};
 use super::transcript::redact;
 use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use hermod::{Conn, ConnOpts, Error as AcpError, Event};
 use runstav::methods::agents::{AgentInfo, ProbeParams, ProbeResult};
 use runstav::methods::matrix::Role;
@@ -45,7 +45,11 @@ fn tail_of(tail: &str) -> Option<String> {
     Some(redact(&tail[from..]))
 }
 
-pub async fn probe(front: &Front, caller: &Caller, p: ProbeParams) -> Result<ProbeResult, Error> {
+pub async fn probe(
+    front: &dyn Host,
+    caller: &Caller,
+    p: ProbeParams,
+) -> Result<ProbeResult, Error> {
     if caller.class != Class::User {
         return Err(refuse("only the user checks an agent"));
     }
@@ -62,7 +66,7 @@ pub async fn probe(front: &Front, caller: &Caller, p: ProbeParams) -> Result<Pro
     let wait = Duration::from_secs(p.wait_s.unwrap_or(WAIT_S));
     let sid = format!("probe{}", &new_sid()?[1..9]);
     let env = runstav::paths::Env::process();
-    let cwd = crate::agents::launch::scratch_dir(&env, &sid)
+    let cwd = crate::launch::scratch_dir(&env, &sid)
         .map_err(|r| internal(format!("scratch directory: {}", r.message)))?;
     let result = run(front, &profile, &sid, &cwd, wait).await;
     crate::soft::done(std::fs::remove_dir_all(&cwd), "std::fs::remove_dir_all");
@@ -74,7 +78,7 @@ pub async fn probe(front: &Front, caller: &Caller, p: ProbeParams) -> Result<Pro
 }
 
 async fn run(
-    front: &Front,
+    front: &dyn Host,
     profile: &crate::settings::AgentProfile,
     sid: &str,
     cwd: &std::path::Path,

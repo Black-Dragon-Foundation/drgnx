@@ -25,7 +25,7 @@ use runstav::methods::matrix::Role;
 
 /// Where a session's wheel is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Wheel {
+pub enum Wheel {
     /// The agent drives.
     #[default]
     Free,
@@ -37,7 +37,7 @@ pub(crate) enum Wheel {
 
 /// What a take did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Taken {
+pub enum Taken {
     /// Taken already: nothing changed.
     Already,
     /// A turn runs: held when it ends.
@@ -47,28 +47,28 @@ pub(crate) enum Taken {
 }
 
 /// A give before the turn the take stopped has ended.
-pub(crate) const NOT_YET: &str = "the agent has not stopped yet: it stops after its current step";
+pub const NOT_YET: &str = "the agent has not stopped yet: it stops after its current step";
 
 /// A give of a wheel nobody took.
-pub(crate) const NOT_HELD: &str = "you do not hold this agent's wheel";
+pub const NOT_HELD: &str = "you do not hold this agent's wheel";
 
 /// What a write of a held session is refused with.
-pub(crate) const HELD: &str = "the user holds the wheel";
+pub const HELD: &str = "the user holds the wheel";
 
 /// The label of the give's prompt when the user changed something.
-pub(crate) const EDITS_LABEL: &str = "Edits by you while you held the wheel";
+pub const EDITS_LABEL: &str = "Edits by you while you held the wheel";
 
 /// The give's prompt when the user changed nothing ("resumed by you": its entry's key is `wheel:resumed`).
-pub(crate) const CONTINUE: &str = "Continue.";
+pub const CONTINUE: &str = "Continue.";
 
 /// The most lines of the user's diff the give's prompt carries; above it, the files and hunk headers only.
-pub(crate) const MAX_DIFF_LINES: usize = 200;
+pub const MAX_DIFF_LINES: usize = 200;
 
 /// Where the give measures the user's changes from, kept when the wheel became held (never at the take: the tool call
 /// in flight may still write): the edit history's newest record after the waiting typing was settled (OP), and the
 /// step snapshot of the worktree (TREE), for the files the history does not track.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct HeldAt {
+pub struct HeldAt {
     pub tree: Option<String>,
     pub op: Option<i64>,
 }
@@ -78,7 +78,7 @@ const OP_MARK: &str = "\top:";
 
 impl HeldAt {
     /// As kept on disk (none: nothing to keep).
-    pub(crate) fn to_store(&self) -> Option<String> {
+    pub fn to_store(&self) -> Option<String> {
         match (&self.tree, self.op) {
             (None, None) => None,
             (t, None) => t.clone(),
@@ -87,7 +87,7 @@ impl HeldAt {
     }
 
     /// As read back; a hold kept before the history's boundary has the tree only.
-    pub(crate) fn from_store(s: Option<&str>) -> HeldAt {
+    pub fn from_store(s: Option<&str>) -> HeldAt {
         let Some(s) = s else {
             return HeldAt::default();
         };
@@ -104,7 +104,7 @@ impl HeldAt {
 
 /// The parts of DIFF (a unified diff, `diff --git a/P b/P` per file) about files not in TRACKED: the step snapshot's
 /// share of the give, where the edit history's diff covers TRACKED.
-pub(crate) fn untracked_only(diff: &str, tracked: &[String]) -> String {
+pub fn untracked_only(diff: &str, tracked: &[String]) -> String {
     let mut out = String::new();
     let mut keep = true;
     for line in diff.split_inclusive('\n') {
@@ -145,7 +145,7 @@ pub(crate) fn take(
 }
 
 /// A turn core step's effects FX: a turn's end while the wheel is being taken makes it held (true, once).
-pub(crate) fn turn_ended(w: &mut Wheel, fx: &[TurnEffect]) -> bool {
+pub fn turn_ended(w: &mut Wheel, fx: &[TurnEffect]) -> bool {
     if *w == Wheel::Taking && fx.iter().any(|e| matches!(e, TurnEffect::EndTurn { .. })) {
         *w = Wheel::Held;
         true
@@ -177,14 +177,14 @@ pub(crate) fn give(
 
 /// Whether a give asks the editor to save first: a session in a worktree of its own does; a chat works in the user's
 /// checkout, where give saves nothing.
-pub(crate) fn saves_on_give(role: Role) -> bool {
+pub fn saves_on_give(role: Role) -> bool {
     role != Role::Chat
 }
 
 /// The give's prompt for DIFF, the user's changes since the hold (a unified diff; empty: none), with the key its
 /// transcript entry carries as its label (`wheel:edits`, `wheel:resumed`).  Up to [`MAX_DIFF_LINES`] the diff goes
 /// whole; above, its files and hunk headers, and the agent is told to read those files again.
-pub(crate) fn give_text(diff: &str) -> Queued {
+pub fn give_text(diff: &str) -> Queued {
     let (text, key) = if diff.trim().is_empty() {
         (CONTINUE.to_string(), "wheel:resumed")
     } else {

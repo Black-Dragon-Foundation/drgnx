@@ -14,7 +14,7 @@
 
 pub mod anchors;
 pub mod buffer_view;
-pub mod follow;
+pub use einherjar::follow;
 pub use skyggna::marks;
 pub mod project;
 pub mod proposals;

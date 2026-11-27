@@ -73,6 +73,7 @@ leidangr = { clean = true }
 stjorn = { clean = true }
 starf = { clean = true }
 fylgja = { clean = true }
+einherjar = { clean = true }
 vegvisir = { clean = true }
 hrafn-embed = { clean = true }
 hermod = { clean = true }
@@ -347,4 +348,9 @@ dev = true
 [[layer]]
 crate = "fylgja"
 may_not_depend = ["ratatoskr", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "einherjar"
+may_not_depend = ["ratatoskr"]
 dev = true

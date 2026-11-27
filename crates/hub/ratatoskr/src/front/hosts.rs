@@ -1,15 +1,13 @@
 //! The front as the moved crates' host: `stjorn`'s [`Host`] and its ports (the sessions, the timeline, the edit
-//! history), and `starf`'s host, so a `&Front` is a `&dyn Host` of either at every call.
+//! history), `starf`'s host and `einherjar`'s (with its ports: the sessions' MCP sockets, the edit history), so a
+//! `&Front` is a `&dyn Host` of each at every call.
 
 use super::Front;
-use crate::agents::session::{self, Session};
-use runstav::methods::agents::{
-    ById, DoParams, Entry, MoveParams, SessionStatus, Snapshot, Started, Transcript,
-};
-use runstav::methods::matrix::Role;
+use crate::agents::session;
+use einherjar::port::held;
+use runstav::methods::agents::{ById, DoParams, MoveParams, Snapshot, Started, Transcript};
 use runstav::wire::Error;
 use serde_json::Value;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use stjorn::host::{AgentSession, Agents, Boxed, History, Host, Timeline};
@@ -148,13 +146,6 @@ impl starf::host::Host for Front {
     }
 }
 
-/// A session the hub holds, as the port's session.
-struct Held(Arc<Session>);
-
-fn held(s: Arc<Session>) -> Arc<dyn AgentSession> {
-    Arc::new(Held(s))
-}
-
 impl Front {
     /// This front as stjorn's host (for the calls that keep one: `Arc<dyn Host>`, `Weak<dyn Host>`).
     pub fn host(self: &Arc<Self>) -> Arc<dyn Host> {
@@ -162,10 +153,95 @@ impl Front {
     }
 }
 
-impl Session {
-    /// This session as stjorn's port.
-    pub(crate) fn port(self: &Arc<Self>) -> Arc<dyn AgentSession> {
-        held(self.clone())
+impl einherjar::host::Host for Front {
+    fn agent_hub(&self) -> &einherjar::Hub {
+        &self.core.agents
+    }
+    fn mcp(&self) -> &dyn einherjar::host::Mcp {
+        &self.mcp
+    }
+    fn pair(&self) -> &Arc<einherjar::pair::door::Door> {
+        &self.pair
+    }
+    fn follows(&self) -> &Arc<einherjar::follow::Follows> {
+        &self.follows
+    }
+    fn shell_env(&self) -> &stofn::shell_env::ShellEnv {
+        &self.shell_env
+    }
+    fn provider_key_envs(&self) -> Vec<String> {
+        Front::provider_key_envs(self)
+    }
+    fn hub_cell(&self) -> &Arc<einherjar::host::HubCell> {
+        &self.tool_hub.cell
+    }
+    fn edit_history(&self) -> Option<Arc<dyn einherjar::history::EditHistory>> {
+        let state = self.dirs.get()?.hub.clone();
+        Some(Arc::new(crate::history::wire::Histories {
+            hubs: self.core.history.clone(),
+            state,
+        }))
+    }
+    fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
+        Box::pin(crate::history::wire::watch_folder(self, root))
+    }
+    fn finish_pending_reverts(&self) -> Boxed<'_, ()> {
+        Box::pin(crate::history::revert::finish_pending(self))
+    }
+    fn register_gateway<'a>(
+        &'a self,
+        chain: Vec<(String, Option<String>)>,
+        job: &'a str,
+        agent: &'a str,
+        scope: &'a runstav::methods::timeline::BudgetScope,
+        sid: Option<&'a str>,
+    ) -> Boxed<'a, Result<runstav::methods::gateway::Registration, Error>> {
+        Box::pin(
+            self.gate
+                .register_session(chain, job, agent, scope, &self.mcp, sid),
+        )
+    }
+    fn unregister_gateway<'a>(&'a self, token: &'a str) -> Boxed<'a, Result<bool, Error>> {
+        Box::pin(self.gate.unregister(token))
+    }
+}
+
+impl einherjar::host::Mcp for crate::sessions::Sessions {
+    fn socket_of(&self, sid: &str) -> Option<PathBuf> {
+        Self::socket_of(self, sid)
+    }
+    fn search_socket_of(&self, sid: &str) -> Option<PathBuf> {
+        Self::search_socket_of(self, sid)
+    }
+    fn plugins_socket_of(&self, sid: &str) -> Option<PathBuf> {
+        Self::plugins_socket_of(self, sid)
+    }
+    fn note_who(&self, sid: &str, who: norn::matrix::Who) {
+        Self::note_who(self, sid, who);
+    }
+    fn open(
+        &self,
+        p: runstav::methods::mcp::SessionParams,
+    ) -> Boxed<'_, Result<runstav::methods::mcp::SessionAnswer, Error>> {
+        Box::pin(Self::open(self, p))
+    }
+    fn close<'a>(&'a self, sid: &'a str) -> Boxed<'a, Result<bool, Error>> {
+        Box::pin(Self::close(self, sid))
+    }
+    fn mark_manager(&self, sid: &str) {
+        Self::mark_manager(self, sid);
+    }
+    fn mark_before_tool(&self, sid: &str) {
+        Self::mark_before_tool(self, sid);
+    }
+    fn mark_project_chat(&self, sid: &str) {
+        Self::mark_project_chat(self, sid);
+    }
+    fn plugins_flag(&self, sid: &str) -> Arc<std::sync::atomic::AtomicBool> {
+        Self::plugins_flag(self, sid)
+    }
+    fn served(&self, sid: &str) -> einherjar::host::Served {
+        Self::served(self, sid)
     }
 }
 
@@ -260,102 +336,6 @@ impl Agents for Front {
     }
     fn recorded(&self) -> Boxed<'_, Vec<(String, PathBuf)>> {
         Box::pin(session::recorded(&self.core.agents))
-    }
-}
-
-impl AgentSession for Held {
-    fn id(&self) -> &str {
-        &self.0.id
-    }
-    fn cwd(&self) -> &Path {
-        self.0.cwd()
-    }
-    fn parent(&self) -> Option<&str> {
-        self.0.parent()
-    }
-    fn status(&self) -> SessionStatus {
-        self.0.status()
-    }
-    fn role(&self) -> Role {
-        self.0.role()
-    }
-    fn who(&self) -> norn::matrix::Who {
-        self.0.who()
-    }
-    fn job_id(&self) -> Option<&str> {
-        self.0.job_id()
-    }
-    fn worktree(&self) -> PathBuf {
-        self.0.worktree()
-    }
-    fn project(&self) -> Option<String> {
-        self.0.project()
-    }
-    fn current_step(&self) -> Option<i64> {
-        self.0.current_step()
-    }
-    fn observe(&self) -> stjorn::supervisor::Obs {
-        self.0.observe()
-    }
-    fn snapshot(&self) -> Snapshot {
-        self.0.snapshot()
-    }
-    fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<(u64, Entry)> {
-        self.0.entries_for(mids, cap)
-    }
-    fn prompt(&self, text: String, origin: Origin) -> Result<(), Error> {
-        self.0.prompt(text, origin)
-    }
-    fn prompt_keyed(&self, text: String, origin: Origin, key: Option<String>) -> Result<(), Error> {
-        self.0.prompt_keyed(text, origin, key)
-    }
-    fn steer_in(&self, text: String) {
-        self.0.steer_in(text);
-    }
-    fn do_op(&self, p: DoParams) -> Result<bool, Error> {
-        self.0.do_op(p)
-    }
-    fn refuse_wait(&self) -> u32 {
-        self.0.refuse_wait()
-    }
-    fn resume_paused(&self) -> bool {
-        self.0.resume_paused()
-    }
-    fn mark_stalled(&self) {
-        self.0.mark_stalled();
-    }
-    fn clear_hold(&self, source: HoldSource) {
-        self.0.clear_hold(source);
-    }
-    fn hooks_unread(&self, step: &str, why: &str) -> String {
-        self.0.hooks_unread(step, why)
-    }
-    fn hook_note(&self, step: Option<i64>, source: Option<String>, text: String) {
-        self.0.hook_note(step, source, text);
-    }
-    fn hook_site(
-        &self,
-        at: stjorn::hook_points::At,
-    ) -> Boxed<'_, Result<stjorn::hook_points::Site, String>> {
-        Box::pin(self.0.hook_site(at))
-    }
-    fn pair_read(&self, path: String) -> Boxed<'_, Result<String, String>> {
-        Box::pin(self.0.pair_read(path))
-    }
-    fn pair_write(&self, w: norn::tools::pair::PairWrite) -> Boxed<'_, Result<String, String>> {
-        Box::pin(self.0.pair_write(w))
-    }
-    fn conclusion_recorded(&self, conclusion: &str) {
-        self.0.conclusion_recorded(conclusion);
-    }
-    fn is_free(&self) -> bool {
-        self.0.is_free()
-    }
-    fn steps_written(&self) -> Boxed<'_, ()> {
-        Box::pin(self.0.steps_written())
-    }
-    fn open_shell_command(&self) -> Option<String> {
-        self.0.open_shell_command()
     }
 }
 

@@ -13,7 +13,7 @@
 //! answered while the session was up has ended, once.
 
 use super::{HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
-use crate::agents::queue::{Origin, Queued};
+use crate::queue::{Origin, Queued};
 use runstav::methods::agents::SessionStatus;
 use skuld::{Bound, Core, Mode, Partial, every_order};
 use std::collections::BTreeMap;
@@ -1161,7 +1161,7 @@ impl Core for ExitShell {
             }
             // the next start (`resume_row_with`): the queue and pause on disk; the queue runs, one turn after another
             ExitEv::Resume => {
-                let mut q = crate::agents::queue::Queue::default();
+                let mut q = crate::queue::Queue::default();
                 for t in &s.disk.0 {
                     q.push(t.clone(), Origin::User, false);
                 }
@@ -1169,7 +1169,7 @@ impl Core for ExitShell {
                 c.resume(q, s.disk.1, None);
                 c.ready(false);
                 // each turn's end starts the next
-                let mut fx = c.next();
+                let mut fx = c.start_next();
                 while let Some(TurnEffect::StartTurn { turn, item }) = fx
                     .into_iter()
                     .find(|e| matches!(e, TurnEffect::StartTurn { .. }))
@@ -1995,14 +1995,14 @@ fn the_event_pair_waits_for_its_timer() {
 /// holds and is told first what happened, in a turn of its own.
 #[test]
 fn a_fresh_start_is_told_first_and_keeps_its_queue() {
-    let mut disk = crate::agents::queue::Queue::default();
+    let mut disk = crate::queue::Queue::default();
     disk.push("u1".into(), Origin::User, false);
     disk.push("p1".into(), Origin::Peer("w".into()), false);
     let mut c = TurnCore::new();
     c.resume(disk.clone(), false, Some("told".into()));
     c.ready(false);
     assert_eq!(c.queue().texts(), ["told", "u1", "p1"]);
-    let fx = c.next();
+    let fx = c.start_next();
     assert!(
         matches!(&fx[..], [TurnEffect::StartTurn { item, .. }] if item.text == "told" && item.origin == Origin::Hub),
         "{fx:?}"
@@ -2012,7 +2012,7 @@ fn a_fresh_start_is_told_first_and_keeps_its_queue() {
     c.resume(disk, true, None);
     c.ready(false);
     assert_eq!(c.queue().texts(), ["u1", "p1"]);
-    assert!(c.next().is_empty() && c.paused());
+    assert!(c.start_next().is_empty() && c.paused());
 }
 
 // ---- the conversation swapped under the session (a rewind) ----

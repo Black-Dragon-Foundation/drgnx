@@ -19,9 +19,9 @@ path = "src/main.rs"
 [features]
 # Every test-only surface (the `__test_flood` method, `--agent-socket`, `sandbox run`): off in the binary install.sh
 # builds. The migration's seams too (`DRGNX_TEST_MIGRATE7_FAIL`, `_PAUSE`).
-test-hooks = ["eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "leidangr/test-hooks", "muninn/test-hooks", "stjorn/test-hooks", "starf/test-hooks","gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
+test-hooks = ["eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "leidangr/test-hooks", "muninn/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
 # The fuzz crate's entry into the session reducer (`agents::session::fuzz_apply`); off everywhere else.
-fuzzing = []
+fuzzing = ["einherjar/fuzzing"]
 # Builds the fleet rows (tests/fleet_link.rs, tests/fleet_runners.rs), which run only inside a fake-runner fleet's
 # harness container (test/runners/); a plain `cargo test --ignored` leaves them out.
 fleet = []
@@ -134,6 +134,7 @@ muninn = { path = "../muninn", version = "0.1.0" }  # the search index, the embe
 stjorn = { path = "../stjorn", version = "0.1.0" }  # the control layer: plan runs, records, budgets, the matrix, plugins (`runner`, `records`, … re-export it; `Front` is its `Host`)
 starf = { path = "../starf", version = "0.1.0" }  # the work facts and the timeline (`work::*`, `timeline` re-export it; `Front` is its `Host`)
 fylgja = { path = "../fylgja", version = "0.1.0" }  # what goes with a session: past sessions, identity, trust, grants, the queue, transcripts (`agents::*` re-export it)
+einherjar = { path = "../einherjar", version = "0.1.0" }  # the agent sessions, the pair door, the follow feed, the web door (`agents::*`, `pair`, `editor::follow`, `browser::web` re-export it; `Front` is its `Host`)
 http-body-util.workspace = true  # a plugin's download body (plugins::hub_io)
 http = "1"                # the gateway's and a plugin's requests (already in the tree through hyper)
 # a plugin's HTTPS to the address the hub judged (plugins::hub_io); all three already in the tree through bifrost
@@ -155,6 +156,7 @@ leidangr = { path = "../leidangr", version = "0.1.0", features = ["test-support"
 stjorn = { path = "../stjorn", version = "0.1.0", features = ["test-support"] }  # the helpers the tests that build a front reach
 starf = { path = "../starf", version = "0.1.0", features = ["test-support"] }  # timeline::Snap::for_test
 fylgja = { path = "../fylgja", version = "0.1.0", features = ["test-support"] }  # past::fixture
+einherjar = { path = "../einherjar", version = "0.1.0", features = ["test-support"] }  # the unsandboxed test launch
 kall = { path = "../kall", version = "0.1.0", features = ["test-hooks"] }  # `Outbox::take_lines` and `events`: the unit tests read what an outbox was given
 zip.workspace = true  # tests build archives for the installs
 flate2.workspace = true
