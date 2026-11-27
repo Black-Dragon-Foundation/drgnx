@@ -1,0 +1,34 @@
+[package]
+name = "hattr"
+description = "Hattr, the hub's settings: settings.el and the shipped runtime defaults read as data, decoded, checked, overridden per project, kept last-good in runtime.db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+vitni = { path = "../vitni", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }
+eitri = { path = "../eitri", version = "0.1.0" }
+runstav = { path = "../runstav", version = "0.1.0" }
+norn = { path = "../norn", version = "0.1.0" }  # the matrix and the hook rules' parser
+hrafn = { path = "../hrafn", version = "0.1.0" }  # the search rule set
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # ContainerImage, the container caps
+huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # settings.el and runtime-defaults.el, as data
+villa.workspace = true
+saman.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true  # where in a setting's value a mistake is
+rustix.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
