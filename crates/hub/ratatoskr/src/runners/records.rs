@@ -61,38 +61,99 @@ pub enum Change {
     },
 }
 
+type RowKey = (String, String, String, String, String);
+
+fn row_key(r: &Record) -> RowKey {
+    (
+        r.stage.clone(),
+        r.key.clone(),
+        r.unit.clone(),
+        r.project.clone(),
+        r.role.name().to_string(),
+    )
+}
+
+fn want_key(w: &Want) -> RowKey {
+    (
+        w.stage.to_string(),
+        w.key.to_string(),
+        w.unit.to_string(),
+        w.project.to_string(),
+        w.role.name().to_string(),
+    )
+}
+
 /// The records in memory.
 #[derive(Default)]
 pub struct Records {
-    rows: BTreeMap<(String, String, String, String, String), Record>,
+    rows: BTreeMap<RowKey, Record>,
     changes: Vec<Change>,
 }
 
 impl Records {
     /// The rows read back at the hub's start.
-    pub fn load(_rows: Vec<Record>) -> Records {
-        Records::default()
+    pub fn load(rows: Vec<Record>) -> Records {
+        let rows = rows.into_iter().map(|r| (row_key(&r), r)).collect();
+        Records {
+            rows,
+            changes: Vec::new(),
+        }
     }
 
     /// Keep REC. The caller wrote it after a pass; a record by a machine that is not the user's own is refused (false):
     /// nothing a shared runner says may count.
-    pub fn put(&mut self, _rec: Record, _mine: &dyn Fn(&str) -> bool) -> bool {
-        false
+    pub fn put(&mut self, rec: Record, mine: &dyn Fn(&str) -> bool) -> bool {
+        if !mine(&rec.machine) {
+            return false;
+        }
+        self.rows.insert(row_key(&rec), rec.clone());
+        self.changes.push(Change::Put(rec));
+        true
     }
 
     /// The time (`at`) of WANT's record, when one exists and its runner is the user's own; a hit sets `last_hit`.
-    pub fn lookup(&mut self, _want: &Want, _now: u64, _mine: &dyn Fn(&str) -> bool) -> Option<u64> {
-        None
+    pub fn lookup(&mut self, want: &Want, now: u64, mine: &dyn Fn(&str) -> bool) -> Option<u64> {
+        let rec = self.rows.get_mut(&want_key(want))?;
+        if !mine(&rec.machine) {
+            return None;
+        }
+        rec.last_hit = now;
+        self.changes.push(Change::Hit {
+            stage: want.stage.to_string(),
+            key: want.key.to_string(),
+            unit: want.unit.to_string(),
+            project: want.project.to_string(),
+            role: want.role,
+            at: now,
+        });
+        Some(rec.at)
     }
 
     /// Whether WANT has a record, without counting it as a hit.
-    pub fn peek(&self, _want: &Want, _mine: &dyn Fn(&str) -> bool) -> Option<u64> {
-        None
+    pub fn peek(&self, want: &Want, mine: &dyn Fn(&str) -> bool) -> Option<u64> {
+        let rec = self.rows.get(&want_key(want))?;
+        mine(&rec.machine).then_some(rec.at)
     }
 
     /// Drop the records unused for 14 days; how many went.
-    pub fn prune(&mut self, _now: u64) -> usize {
-        0
+    pub fn prune(&mut self, now: u64) -> usize {
+        let old: Vec<Record> = self
+            .rows
+            .values()
+            .filter(|r| forseti::passkey::prunable(r.last_hit, now))
+            .cloned()
+            .collect();
+        for r in &old {
+            self.rows.remove(&row_key(r));
+            self.changes.push(Change::Drop {
+                stage: r.stage.clone(),
+                key: r.key.clone(),
+                unit: r.unit.clone(),
+                project: r.project.clone(),
+                role: r.role,
+            });
+        }
+        old.len()
     }
 
     /// How many records there are.

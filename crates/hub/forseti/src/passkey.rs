@@ -9,7 +9,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::row::Row;
+use sha2::{Digest, Sha256};
+
+use crate::artifact::{glob_match, inputs_match};
+use crate::cachekey::Feed;
+use crate::row::{Row, RowVerdict};
+
+/// The key's schema: a change here makes every record miss once.
+const SCHEMA: &str = "passkey-v1";
 
 /// The unit of a stage whose preset lists none: the project itself.
 pub const PROJECT: &str = ".";
@@ -58,18 +65,105 @@ pub struct StageKey<'a> {
 /// has the one unit [`PROJECT`]. FILES is the frozen tree's listing, dirty and untracked files by their frozen
 /// content.
 pub fn unit_keys(
-    _stage: &StageKey,
-    _units: &[UnitDef],
-    _files: &[(String, String)],
-    _extras: &Extras,
+    stage: &StageKey,
+    units: &[UnitDef],
+    files: &[(String, String)],
+    extras: &Extras,
 ) -> BTreeMap<String, String> {
-    BTreeMap::new()
+    let read: Vec<&(String, String)> = files
+        .iter()
+        .filter(|(p, _)| !stage.key_ignore.iter().any(|g| glob_match(g, p)))
+        .collect();
+    let wanted = |p: &str| stage.inputs.is_empty() || inputs_match(stage.inputs, p);
+    let head = |f: &mut Feed| {
+        f.str(SCHEMA);
+        f.str(stage.stage);
+        f.str(stage.options);
+        f.str(stage.platform);
+        f.str(stage.entry_hash);
+    };
+    let feed_files = |f: &mut Feed, mut list: Vec<&(String, String)>| {
+        list.sort();
+        f.0.update((list.len() as u64).to_le_bytes());
+        for (p, b) in list {
+            f.str(p);
+            f.str(b);
+        }
+    };
+    let finish = |f: Feed| f.0.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let is_extra = |p: &str| extras.files.iter().any(|e| e == p);
+    if units.len() <= 1 {
+        let mut f = Feed(Sha256::new());
+        head(&mut f);
+        let mine = read
+            .iter()
+            .copied()
+            .filter(|(p, _)| wanted(p) || is_extra(p))
+            .collect();
+        feed_files(&mut f, mine);
+        return BTreeMap::from([(PROJECT.to_string(), finish(f))]);
+    }
+    let owned = |p: &str, u: &UnitDef| p.starts_with(&format!("{}/", u.dir));
+    let in_global_dir = |p: &str| {
+        extras
+            .global_dirs
+            .iter()
+            .any(|d| p == d || p.starts_with(&format!("{d}/")))
+    };
+    let global: Vec<&(String, String)> = read
+        .iter()
+        .copied()
+        .filter(|(p, _)| {
+            is_extra(p) || (wanted(p) && (in_global_dir(p) || !units.iter().any(|u| owned(p, u))))
+        })
+        .collect();
+    let mut out = BTreeMap::new();
+    for u in units {
+        let mut f = Feed(Sha256::new());
+        head(&mut f);
+        feed_files(&mut f, global.clone());
+        if extras.whole_tree.contains(&u.name) {
+            f.str("whole-tree");
+            let all = read.iter().copied().filter(|(p, _)| wanted(p)).collect();
+            feed_files(&mut f, all);
+        } else {
+            let members = closure(units, extras, &u.name);
+            for m in &members {
+                f.str(m);
+                let Some(mu) = units.iter().find(|x| &x.name == m) else {
+                    continue;
+                };
+                let mine = read
+                    .iter()
+                    .copied()
+                    .filter(|(p, _)| wanted(p) && owned(p, mu) && !in_global_dir(p))
+                    .collect();
+                feed_files(&mut f, mine);
+            }
+        }
+        f.str(&u.name);
+        out.insert(u.name.clone(), finish(f));
+    }
+    out
 }
 
 /// A unit and everything its key covers beyond its own files: its dependencies, those of its dependencies, and the
 /// extra edges. The unit itself is in the set.
-pub fn closure(_units: &[UnitDef], _extras: &Extras, _name: &str) -> BTreeSet<String> {
-    BTreeSet::new()
+pub fn closure(units: &[UnitDef], extras: &Extras, name: &str) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![name.to_string()];
+    while let Some(n) = todo.pop() {
+        if !seen.insert(n.clone()) {
+            continue;
+        }
+        let own = units
+            .iter()
+            .filter(|u| u.name == n)
+            .flat_map(|u| u.deps.iter());
+        let extra = extras.deps.iter().filter(|(u, _)| *u == n).map(|(_, d)| d);
+        todo.extend(own.chain(extra).cloned());
+    }
+    seen
 }
 
 /// What a stage's run does about its records.
@@ -108,8 +202,37 @@ pub struct PlanIn<'a> {
 }
 
 /// The plan of one stage.
-pub fn plan(_p: &PlanIn) -> Plan {
-    Plan::Off
+pub fn plan(p: &PlanIn) -> Plan {
+    let Some(keys) = p.keys else {
+        return Plan::Off;
+    };
+    if p.filtered {
+        return Plan::Run {
+            select: None,
+            record: vec![],
+        };
+    }
+    if p.fresh {
+        return Plan::Run {
+            select: None,
+            record: keys.keys().cloned().collect(),
+        };
+    }
+    let missing: Vec<String> = keys
+        .iter()
+        .filter(|(u, k)| match (p.have)(u, k) {
+            Some(at) => !fresh_enough(at, p.now, p.max_age),
+            None => true,
+        })
+        .map(|(u, _)| u.clone())
+        .collect();
+    if missing.is_empty() {
+        return Plan::Cached;
+    }
+    Plan::Run {
+        select: (p.has_dialect && !p.select_all).then(|| missing.clone()),
+        record: missing,
+    }
 }
 
 /// One unit's share of a report: how many of its rows passed and how many failed.
@@ -122,13 +245,35 @@ pub struct UnitRows {
 
 /// The unit a row belongs to: the text before the first `::` of its name, when a unit has that name or that
 /// directory.
-pub fn unit_of(_row: &str, _units: &[UnitDef]) -> Option<String> {
-    None
+pub fn unit_of(row: &str, units: &[UnitDef]) -> Option<String> {
+    let (head, _) = row.split_once("::")?;
+    units
+        .iter()
+        .find(|u| u.name == head || u.dir == head)
+        .map(|u| u.name.clone())
 }
 
 /// The rows of a report grouped by unit (`::` rule of [`unit_of`]); a row no unit owns is left out.
-pub fn unit_rows(_rows: &[Row], _units: &[UnitDef]) -> Vec<UnitRows> {
-    Vec::new()
+pub fn unit_rows(rows: &[Row], units: &[UnitDef]) -> Vec<UnitRows> {
+    let mut by: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    for r in rows {
+        let Some(u) = unit_of(&r.name, units) else {
+            continue;
+        };
+        let e = by.entry(u).or_default();
+        match r.verdict {
+            RowVerdict::Pass => e.0 += 1,
+            RowVerdict::Fail => e.1 += 1,
+            RowVerdict::Skip => {}
+        }
+    }
+    by.into_iter()
+        .map(|(unit, (passed, failed))| UnitRows {
+            unit,
+            passed,
+            failed,
+        })
+        .collect()
 }
 
 /// How a run ended.
@@ -142,23 +287,41 @@ pub struct Outcome<'a> {
 
 /// The units RECORD (a plan's) that this outcome may record, each with its test count. A pass records every unit of
 /// RECORD (a unit with no rows has 0 tests); a red run records only the units whose rows all passed.
-pub fn recordable(_record: &[String], _o: &Outcome) -> Vec<(String, u32)> {
-    Vec::new()
+pub fn recordable(record: &[String], o: &Outcome) -> Vec<(String, u32)> {
+    let pass = o.exit == 0 || o.ok_exits.contains(&o.exit);
+    record
+        .iter()
+        .filter_map(|u| {
+            let rows = o.rows.iter().find(|r| &r.unit == u);
+            let tests = rows.map_or(0, |r| r.passed);
+            let ok = match rows {
+                Some(r) => r.failed == 0 && (pass || r.passed > 0),
+                None => pass,
+            };
+            ok.then(|| (u.clone(), tests))
+        })
+        .collect()
 }
 
 /// The summary line of a stage, as the shell's `cache.txt` prints it: `STAGE: N cached, M ran: names`.
-pub fn cache_line(_stage: &str, _cached: usize, _ran: &[String]) -> String {
-    String::new()
+pub fn cache_line(stage: &str, cached: usize, ran: &[String]) -> String {
+    format!(
+        "{stage}: {cached} cached, {} ran: {}",
+        ran.len(),
+        ran.join(" ")
+    )
+    .trim_end_matches(": ")
+    .to_string()
 }
 
 /// Whether a record written at AT still counts at NOW under MAX_AGE (none: forever).
-pub fn fresh_enough(_at: u64, _now: u64, _max_age: Option<u64>) -> bool {
-    false
+pub fn fresh_enough(at: u64, now: u64, max_age: Option<u64>) -> bool {
+    max_age.is_none_or(|m| now.saturating_sub(at) <= m)
 }
 
 /// Whether a record last used at LAST_HIT is pruned at NOW.
-pub fn prunable(_last_hit: u64, _now: u64) -> bool {
-    false
+pub fn prunable(last_hit: u64, now: u64) -> bool {
+    now.saturating_sub(last_hit) > PRUNE_DAYS * 24 * 3600
 }
 
 #[cfg(test)]

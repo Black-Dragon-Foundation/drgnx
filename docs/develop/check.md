@@ -70,6 +70,28 @@ Tests that run in parallel must not depend on machine-wide state another test ma
 - A test of name choice stubs `drgnx-ui-unit-active-p`, because real units belong to the live shards running
   alongside.
 
+## Pass records
+
+The hub's equal of `tooling/drgnx-cache-lib.sh` ("the same test never runs twice on the same code") for any toolchain,
+in `forseti::passkey` (pure: keys, plans, which units a run may record) and `ratatoskr::runners::records` (the store,
+`pass_records` in `runtime.db`, migration 17). A stage with `split = "units"` has one record per unit; the user-facing
+rules are in `docs/guide/job-packs.md`, "Pass records".
+
+- `unit_keys` hashes the stage, its options, the platform, the resolved entry's hash, the stage's global files, and the
+  files of a unit and its dependency closure. The order of the file listing never matters.
+- `plan` says what a stage does about its records: `Off` (no keys: everything runs, nothing is recorded), `Cached`, or
+  `Run { select, record }`. A filtered stage never skips and never records; `--fresh` runs everything and records.
+- `recordable` turns a finished run into records: a pass records every unit asked for; a red run records only the units
+  whose rows all passed (`unit_rows` groups rows by the text before `::`).
+- `Records::put` refuses a record from a machine that is not the user's own; `lookup` counts a hit; `prune` drops what
+  was unused for `PRUNE_DAYS`.
+- `ratatoskr jobs green` (`runners::green`) asks the records about the project file's `[gate]`; the gate is read from the
+  base commit like a gate's pack.
+
+Not wired yet: listing a stage's units. The `[units]` command runs in the stage's toolchain container and the hub has no
+way to run and read one at plan time, so `jobs check` does not skip or record per unit and `jobs green` answers "no
+answer" (exit 2) until that listing exists.
+
 ## Lints on the source
 
 Some rules are kept by unit tests that read the source (`test/unit/lint-buffers-timers-test.el`): an internal

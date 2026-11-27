@@ -46,7 +46,7 @@ pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
         .overlay()?
         .map(|t| load(&t, "jobs-overlay/jobs.toml"))
         .transpose()?;
-    Ok(match (repo, overlay) {
+    let found = match (repo, overlay) {
         (None, None) => None,
         (Some(pack), None) => Some(Found {
             pack,
@@ -66,7 +66,23 @@ pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
             from_overlay.retain(|n| pack.entry(n).is_some());
             Some(Found { pack, from_overlay })
         }
-    })
+    };
+    let Some(mut found) = found else {
+        return Ok(None);
+    };
+    for (name, text) in src.presets(role)? {
+        let file = format!(".drgnx/presets/{name}.toml");
+        let preset = vordr::preset::parse(&text, &file, &name).map_err(|errs| {
+            villa::Error::invalid(
+                errs.iter()
+                    .map(|e| format!("{}:{}: {}", e.file, e.line, e.msg))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        })?;
+        found.pack.presets.push(preset);
+    }
+    Ok(Some(found))
 }
 
 fn load(text: &str, file: &str) -> villa::Result<JobPack> {

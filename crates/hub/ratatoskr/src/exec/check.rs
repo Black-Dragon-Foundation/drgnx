@@ -27,6 +27,9 @@ struct Texts {
     tree: Option<String>,
     base: Option<String>,
     overlay: Option<String>,
+    /// `(name, text)` of the tree's `.drgnx/presets/NAME.toml` and of the base's.
+    presets_tree: Vec<(String, String)>,
+    presets_base: Vec<(String, String)>,
 }
 
 impl Source for Texts {
@@ -39,9 +42,27 @@ impl Source for Texts {
     fn overlay(&self) -> villa::Result<Option<String>> {
         Ok(self.overlay.clone())
     }
-    fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
-        Ok(Vec::new())
+    fn presets(&self, role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
+        Ok(match role {
+            forseti::Role::Author => self.presets_tree.clone(),
+            forseti::Role::Gate => self.presets_base.clone(),
+        })
     }
+}
+
+/// The names of the project's own presets in LISTING: `.drgnx/presets/NAME.toml`, sorted.
+fn preset_names(listing: &[(String, String)]) -> Vec<String> {
+    let mut names: Vec<String> = listing
+        .iter()
+        .filter_map(|(p, _)| {
+            p.strip_prefix(".drgnx/presets/")
+                .and_then(|r| r.strip_suffix(".toml"))
+                .filter(|n| !n.is_empty() && !n.contains('/'))
+                .map(String::from)
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 fn invalid(message: impl ToString) -> Error {
@@ -176,10 +197,34 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             sync::show_file(&top, &base, vordr::jobs::FILE).map_err(villa_err)?
         }
     };
+    // the project's own presets: an author's from the tree, a gate's from the base (a branch cannot loosen its gate
+    // through a preset; a preset the base lacks is not read)
+    let names = preset_names(files.listing());
+    let presets_tree: Vec<(String, String)> = names
+        .iter()
+        .filter_map(|n| {
+            files
+                .text(&format!(".drgnx/presets/{n}.toml"))
+                .map(|t| (n.clone(), t))
+        })
+        .collect();
+    let mut presets_base = Vec::new();
+    if role == forseti::Role::Gate {
+        let at = base_commit(&top, &frozen.commit);
+        for n in &names {
+            if let Some(t) = sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml"))
+                .map_err(villa_err)?
+            {
+                presets_base.push((n.clone(), t));
+            }
+        }
+    }
     let texts = Texts {
         tree: files.text(vordr::jobs::FILE),
         base,
         overlay: overlay_text,
+        presets_tree,
+        presets_base,
     };
     let found = jobpack::discover(role, &texts)
         .map_err(villa_err)?

@@ -42,7 +42,19 @@ const TOP: &[&str] = &[
     "defaults",
     "policy-files",
 ];
-const STAGE_ONLY: &[&str] = &["host", "split", "preset", "outputs-pool"];
+const STAGE_ONLY: &[&str] = &[
+    "host",
+    "split",
+    "preset",
+    "outputs-pool",
+    "split-select",
+    "record-max-age",
+    "units",
+    "key-extra-deps",
+    "key-whole-tree",
+    "key-global-dirs",
+    "key-extra-files",
+];
 const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain", "path"];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib"];

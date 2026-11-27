@@ -621,6 +621,10 @@ struct St {
     drain_evicted: BTreeSet<String>,
     /// The artifacts that exist or are being built (`artifacts`, migration 14).
     artifacts: ArtifactIndex,
+    /// The per-unit pass records (`pass_records`, migration 17).
+    records: super::records::Records,
+    /// When the pass records are next pruned (seconds since the epoch; daily).
+    records_next: u64,
     /// The checks under way, the jobs in flight by identity and the author's recent passes ([`super::checks`]).
     checks: super::checks::Checks,
     /// Checks that ended and are not yet told ([`Queue::take_check_ends`]).
@@ -897,9 +901,11 @@ pub struct Kept {
     pub prefs: Vec<(String, String)>,
     /// The artifact index's rows (`artifacts`).
     pub artifacts: Vec<artifacts::Row>,
+    /// The pass records (`pass_records`).
+    pub records: Vec<super::records::Record>,
 }
 
-/// What `rq_rows`, `rq_history` and `artifacts` hold.
+/// What `rq_rows`, `rq_history`, `artifacts` and `pass_records` hold.
 pub async fn kept(db: &urdr::Handle) -> Kept {
     let rows = db
         .read(|c| {
@@ -1042,11 +1048,67 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
             },
         )
         .collect();
+    let records = db
+        .read(|c| {
+            let mut st = c.prepare(
+                "select stage, key, unit, project, role, machine, \"commit\", dirty, tag, tests, at, last_hit \
+                 from pass_records",
+            )?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, i64>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, i64>(9)?,
+                        r.get::<_, i64>(10)?,
+                        r.get::<_, i64>(11)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("runners: the pass records in runtime.db: {e}");
+            vec![]
+        })
+        .into_iter()
+        .filter_map(
+            |(stage, key, unit, project, role, machine, commit, dirty, tag, tests, at, last_hit)| {
+                Some(super::records::Record {
+                    stage,
+                    key,
+                    unit,
+                    project,
+                    role: match role.as_str() {
+                        "gate" => forseti::Role::Gate,
+                        "author" => forseti::Role::Author,
+                        _ => return None,
+                    },
+                    machine,
+                    commit,
+                    dirty: dirty != 0,
+                    tag,
+                    tests: tests.max(0) as u32,
+                    at: at.max(0) as u64,
+                    last_hit: last_hit.max(0) as u64,
+                })
+            },
+        )
+        .collect();
     Kept {
         rows,
         history,
         prefs,
         artifacts,
+        records,
     }
 }
 
@@ -2034,6 +2096,111 @@ impl Queue {
         st.artifacts = ArtifactIndex::load(k.artifacts);
         st.artifacts.restore(&live);
         self.flush_artifacts(&mut st);
+        st.records = super::records::Records::load(k.records);
+        let now = crate::clock::wall_secs() as u64;
+        st.records.prune(now);
+        self.flush_records(&mut st);
+    }
+
+    /// Writes what the pass records changed to `runtime.db`.
+    fn flush_records(&self, st: &mut St) {
+        use super::records::Change;
+        for change in st.records.take_changes() {
+            self.persist(Box::new(move |c| {
+                match change {
+                    Change::Put(r) => {
+                        c.execute(
+                            "insert or replace into pass_records(stage, key, unit, project, role, machine, \
+                             \"commit\", dirty, tag, tests, at, last_hit) \
+                             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                            (
+                                r.stage,
+                                r.key,
+                                r.unit,
+                                r.project,
+                                r.role.name(),
+                                r.machine,
+                                r.commit,
+                                i64::from(r.dirty),
+                                r.tag,
+                                i64::from(r.tests),
+                                r.at as i64,
+                                r.last_hit as i64,
+                            ),
+                        )?;
+                    }
+                    Change::Hit {
+                        stage,
+                        key,
+                        unit,
+                        project,
+                        role,
+                        at,
+                    } => {
+                        c.execute(
+                            "update pass_records set last_hit = ?1 where stage = ?2 and key = ?3 and unit = ?4 \
+                             and project = ?5 and role = ?6",
+                            (at as i64, stage, key, unit, project, role.name()),
+                        )?;
+                    }
+                    Change::Drop {
+                        stage,
+                        key,
+                        unit,
+                        project,
+                        role,
+                    } => {
+                        c.execute(
+                            "delete from pass_records where stage = ?1 and key = ?2 and unit = ?3 \
+                             and project = ?4 and role = ?5",
+                            (stage, key, unit, project, role.name()),
+                        )?;
+                    }
+                }
+                Ok(())
+            }));
+        }
+    }
+
+    /// The machines that are the user's own: this one, and the runners of trust `mine`.
+    fn mine_names(st: &St) -> Vec<String> {
+        st.runners
+            .iter()
+            .filter(|(_, r)| r.r.trust == RunnerTrust::Mine)
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+
+    /// Keeps a pass record (the caller wrote it after a pass on a `mine` runner); false when refused.
+    pub fn record_pass(&self, rec: super::records::Record) -> bool {
+        let mut st = self.lock();
+        let mine = Self::mine_names(&st);
+        let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
+        let ok = st.records.put(rec, &m);
+        self.flush_records(&mut st);
+        ok
+    }
+
+    /// The `at` of the usable record of WANT; counts a hit unless PEEK.
+    pub fn pass_record(&self, want: &super::records::Want, now: u64, peek: bool) -> Option<u64> {
+        let mut st = self.lock();
+        let mine = Self::mine_names(&st);
+        let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
+        let got = if peek {
+            st.records.peek(want, &m)
+        } else {
+            st.records.lookup(want, now, &m)
+        };
+        self.flush_records(&mut st);
+        got
+    }
+
+    /// `jobs records prune`: drops the records unused for 14 days; how many went.
+    pub fn prune_records(&self, now: u64) -> usize {
+        let mut st = self.lock();
+        let n = st.records.prune(now);
+        self.flush_records(&mut st);
+        n
     }
 
     /// Count what each job here uses from now on, as READ says (design §0.3 R2, C1): the hub gives its jobs' slices.
@@ -2726,6 +2893,12 @@ impl Queue {
             if !t.evict.contains(&id) {
                 t.evict.push(id);
             }
+        }
+        // the pass records unused for 14 days, once a day
+        if now >= st.records_next {
+            st.records_next = now + 86_400;
+            st.records.prune(now);
+            self.flush_records(&mut st);
         }
         // and its disk, every ten minutes: the runner's guard in process, its report into the register
         if now >= st.local_disk_next {
@@ -7163,6 +7336,7 @@ mod tests {
             history: vec![],
             prefs: vec![],
             artifacts: rows,
+            records: vec![],
         });
         (dir, q)
     }

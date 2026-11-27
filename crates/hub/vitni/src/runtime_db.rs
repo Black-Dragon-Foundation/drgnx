@@ -44,6 +44,10 @@
 //!   builds it, `building` or `present`, size, last use and pins) ([`crate::runners::artifacts`]). A `building` row
 //!   whose job is gone is cleared at restart.
 //!
+//! - the pass records (17): `pass_records` (one row per stage, key, unit, project and role: the machine and commit that
+//!   passed, whether the tree was dirty, the tests it ran, and when it was written and last used)
+//!   ([`crate::runners::records`]).
+//!
 //! A file of a newer schema (left by a newer binary before an `update --back`) is moved aside, with its `-wal` and
 //! `-shm`, as `runtime.db.newer-N-UNIXTIME`, and a new one made.  From migration 2 that loses the sessions it held:
 //! their sockets do not come back after the restart, which is accepted (installs are disposable).
@@ -153,6 +157,13 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
          meta_total integer not null, reclaim_count integer, reclaim_bytes integer, dynamic_reclaim integer, \
          primary key (machine, at)); \
          alter table disk_evictions add column freed integer;",
+    ),
+    (
+        17,
+        "create table pass_records(stage text not null, key text not null, unit text not null, \
+         project text not null, role text not null, machine text not null, \"commit\" text not null, \
+         dirty integer not null, tag text, tests integer not null, at integer not null, \
+         last_hit integer not null, primary key (stage, key, unit, project, role));",
     ),
 ];
 
@@ -378,6 +389,14 @@ mod tests {
                     "reclaim_count",
                     "reclaim_bytes",
                     "dynamic_reclaim",
+                ],
+            ),
+            // the pass records (17, Task 29)
+            (
+                "pass_records",
+                &[
+                    "stage", "key", "unit", "project", "role", "machine", "commit", "dirty", "tag",
+                    "tests", "at", "last_hit",
                 ],
             ),
         ];

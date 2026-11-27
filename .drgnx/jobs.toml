@@ -65,6 +65,10 @@ env = { CARGO_TERM_COLOR = "never" }
 [[stage]]
 name = "clippy"
 toolchain = "ci-rust"
+units = { command = ["cargo", "metadata", "--no-deps", "--format-version", "1"], reader = "cargo-metadata" }
+split = "units"
+split-select = "all"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
 caches = ["cargo-home", "sccache"]
 mem = [2048, 12288]
@@ -73,6 +77,10 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "build"
 toolchain = "ci-rust"
+units = { command = ["cargo", "metadata", "--no-deps", "--format-version", "1"], reader = "cargo-metadata" }
+split = "units"
+split-select = "all"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 run = ["cargo", "build", "--locked", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
 caches = ["cargo-home", "sccache"]
 mem = [2048, 12288]
@@ -81,6 +89,9 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "nextest"
 toolchain = "ci-rust"
+units = { command = ["cargo", "metadata", "--no-deps", "--format-version", "1"], reader = "cargo-metadata", dialect = "nextest", name = "the suite name before ::" }
+split = "units"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 needs = ["build"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
@@ -134,6 +145,10 @@ run = ["cargo", "xtask", "measure", "records_org_scale"]
 caches = ["cargo-home", "sccache"]
 mem = [2048, 8192]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}", DRGNX_PERF_ISLAND = "{island}" }
+
+[gate]
+stages = ["fmt", "clippy", "build", "nextest", "deny"]
+max-age = { deny = "24h" }
 
 [pipelines]
 quick = ["fmt", "clippy", "build"]

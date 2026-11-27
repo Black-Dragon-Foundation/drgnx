@@ -90,6 +90,13 @@ pub const FIELDS: &[&str] = &[
     "preset",
     "outputs-pool",
     "split",
+    "split-select",
+    "record-max-age",
+    "units",
+    "key-extra-deps",
+    "key-whole-tree",
+    "key-global-dirs",
+    "key-extra-files",
     "image-digest",
     "path",
 ];
