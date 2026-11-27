@@ -97,23 +97,65 @@ pub fn class_of(dialect: Option<&str>, select: Option<&str>) -> &'static str {
     }
 }
 
-/// One argv item per unit, from a template with `{name}` and `{dir}`.
+/// The dialect a wire or settings string names, for rows a parser of PARSER read: with `junit`, a row `class::test` is
+/// split at its first `::` into `{class}` and `{test}`; with any other parser `{class}` is empty and `{test}` is the whole
+/// name. (`{name}` is the whole row either way.)
+pub fn by_name_for(s: &str, parser: &str) -> villa::Result<Box<dyn Dialect>> {
+    match s.strip_prefix("args:") {
+        Some(template) => Ok(Box::new(Args::new(template)?.for_parser(parser))),
+        None => dialect(&DialectSpec::Named(s.to_string())),
+    }
+}
+
+/// One argv item per unit or row, from a template with `{name}` and `{dir}` (a unit's), or `{name}`, `{class}` and
+/// `{test}` (a row's: see [`by_name_for`]).
 pub struct Args {
     template: String,
+    junit: bool,
 }
 
 impl Args {
-    /// A dialect over TEMPLATE, which must name `{name}` or `{dir}` and must not start with `{` followed by nothing
-    /// that fixes it as a flag (an item that begins with `-` is the template's own text, never a row's).
+    /// A dialect over TEMPLATE, which must name `{name}`, `{dir}`, `{class}` or `{test}` and must not start with `{`
+    /// followed by nothing that fixes it as a flag (an item that begins with `-` is the template's own text, never a
+    /// row's).
     pub fn new(template: &str) -> villa::Result<Args> {
-        if !template.contains("{name}") && !template.contains("{dir}") {
+        if !["{name}", "{dir}", "{class}", "{test}"]
+            .iter()
+            .any(|p| template.contains(p))
+        {
             return Err(villa::Error::invalid(format!(
-                "the args template {template:?} names neither {{name}} nor {{dir}}"
+                "the args template {template:?} names none of {{name}}, {{dir}}, {{class}} and {{test}}"
             )));
         }
         Ok(Args {
             template: template.to_string(),
+            junit: false,
         })
+    }
+
+    /// This dialect for rows of PARSER (`junit` rows split into `{class}` and `{test}`).
+    pub fn for_parser(mut self, parser: &str) -> Args {
+        self.junit = parser == "junit";
+        self
+    }
+
+    /// The items for ROWS: `{class}` and `{test}` from each row's parts.
+    pub fn render_rows(&self, rows: &[String]) -> villa::Result<Vec<String>> {
+        rows.iter()
+            .map(|row| {
+                check_name(row)?;
+                let (class, test) = match row.split_once("::") {
+                    Some((c, t)) if self.junit => (c, t),
+                    _ => ("", row.as_str()),
+                };
+                Ok(self
+                    .template
+                    .replace("{name}", row)
+                    .replace("{dir}", row)
+                    .replace("{class}", class)
+                    .replace("{test}", test))
+            })
+            .collect()
     }
 
     /// The items for UNITS, each a `(name, dir)`.
@@ -135,8 +177,7 @@ impl Dialect for Args {
     }
 
     fn selector(&self, rows: &[String]) -> villa::Result<Vec<String>> {
-        let units: Vec<(String, String)> = rows.iter().map(|r| (r.clone(), r.clone())).collect();
-        self.render(&units)
+        self.render_rows(rows)
     }
 
     fn unit_selector(&self, units: &[(String, String)]) -> villa::Result<Vec<String>> {
@@ -181,6 +222,32 @@ mod tests {
         assert_eq!(
             exact.selector(&v(&["a", "b::c"])).unwrap(),
             v(&["a", "b::c"])
+        );
+    }
+
+    #[test]
+    fn a_junit_row_splits_at_its_first_separator_and_any_other_row_has_no_class() {
+        // [D] pure: `{class}` and `{test}` are the row's parts for the junit parser; for tap or lines rows the class is
+        // empty and the test is the whole name; `{name}` is the whole row either way
+        let t = "--filterset=binary_id(={class}) & test(={test}) # {name}";
+        let junit = Args::new(t).unwrap().for_parser("junit");
+        assert_eq!(
+            junit.selector(&v(&["pkg::mod::t", "bare"])).unwrap(),
+            v(&[
+                "--filterset=binary_id(=pkg) & test(=mod::t) # pkg::mod::t",
+                "--filterset=binary_id(=) & test(=bare) # bare",
+            ])
+        );
+        let tap = Args::new(t).unwrap().for_parser("tap");
+        assert_eq!(
+            tap.selector(&v(&["pkg::mod::t"])).unwrap(),
+            v(&["--filterset=binary_id(=) & test(=pkg::mod::t) # pkg::mod::t"])
+        );
+        assert!(
+            by_name_for("args:{class}::{test}", "junit")
+                .unwrap()
+                .selector(&v(&["a b"]))
+                .is_err()
         );
     }
 

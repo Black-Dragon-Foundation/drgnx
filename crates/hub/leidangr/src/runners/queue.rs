@@ -201,7 +201,7 @@ impl Suite {
         let Some(name) = self.dialect.as_deref() else {
             return Err(villa::Error::invalid("the suite names no selector dialect"));
         };
-        let items = forseti::dialect::by_name(name)?.selector(rows)?;
+        let items = forseti::dialect::by_name_for(name, &self.parser)?.selector(rows)?;
         let mut out = Vec::with_capacity(command.len() + items.len());
         for a in command {
             if a == ROWS {
@@ -5816,6 +5816,36 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [D] pure: a row-selected rerun of one nextest row, named as the junit parser names it (`classname::name`), selects
+    // exactly that row: the stage's template splits it into the binary id and the test name
+    #[test]
+    fn a_junit_row_reruns_by_its_class_and_test() {
+        let mut spec = blank_spec("x1");
+        spec.command = vec!["run".into(), ROWS.into()];
+        let suite = Suite {
+            parser: "junit".into(),
+            dialect: Some("args:--filterset=binary_id(={class}) & test(={test})".into()),
+            listed: vec!["mycrate::tests::bad".into()],
+        };
+        let one = attempt_spec(&spec, Some(&suite), None);
+        assert_eq!(
+            one.command,
+            ["run", "--filterset=binary_id(=mycrate) & test(=tests::bad)"]
+        );
+        // a row of another parser has no class: `{test}` is the whole name
+        let tap = Suite {
+            parser: "tap".into(),
+            ..suite
+        };
+        assert_eq!(
+            attempt_spec(&spec, Some(&tap), None).command,
+            [
+                "run",
+                "--filterset=binary_id(=) & test(=mycrate::tests::bad)"
+            ]
+        );
+    }
 
     // [D] pure: a first attempt runs every listed row; a requeue only those without a result
     #[test]
