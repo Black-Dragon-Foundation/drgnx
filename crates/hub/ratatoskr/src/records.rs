@@ -9,6 +9,7 @@ pub(crate) mod disk;
 mod ignore;
 mod paths;
 pub(crate) mod read;
+pub(crate) mod runs;
 pub mod structure;
 pub(crate) mod write;
 
