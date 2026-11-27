@@ -272,6 +272,18 @@ fn caps(memory: &str) -> Caps {
 
 /// `podman run …` for job ID in its slice, with CMD in the base image, through the shared argv builder.
 fn podman_run(id: &str, source: &Path, target: &Path, memory: &str, cmd: &[&str]) -> Vec<String> {
+    podman_run_tmp(id, source, target, memory, cmd, None)
+}
+
+/// [`podman_run`] with `/tmp` a host folder TMP (`tmp = "disk"`) instead of the memory tmpfs.
+fn podman_run_tmp(
+    id: &str,
+    source: &Path,
+    target: &Path,
+    memory: &str,
+    cmd: &[&str],
+    tmp: Option<&Path>,
+) -> Vec<String> {
     let req = ContainerReq {
         features: vec![],
         image: "base".into(),
@@ -295,7 +307,8 @@ fn podman_run(id: &str, source: &Path, target: &Path, memory: &str, cmd: &[&str]
             env: vec![],
         }),
     };
-    let ra = RunnerArgs::runner(PREFIX, "hubtest", &slices::job_slice(ROOT, id).unwrap());
+    let mut ra = RunnerArgs::runner(PREFIX, "hubtest", &slices::job_slice(ROOT, id).unwrap());
+    ra.tmp = tmp.map(Path::to_path_buf);
     let mut a = vec!["podman".to_string()];
     a.extend(
         podman::argv(&req, &caps(memory), &ra)
@@ -781,6 +794,160 @@ fn oom_in_a_job_is_oom() {
         (!unit::active("sltest-o1-1.service")).then_some(())
     });
     stopped_with_its_slice("sltest-run-o1");
+}
+
+/// [C] (Task 32) `tmp = "disk"`: a job writes 512 MiB to `/tmp` under a 128 MiB cap and passes, because the folder is on
+/// the runner's disk and not a tmpfs counted against the cap; the file is in the host folder afterwards.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    let tmp = j.dir.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let s = spec(
+        "t1",
+        &j,
+        podman_run_tmp(
+            "t1",
+            &j.source,
+            &j.target,
+            "128M",
+            &[
+                "sh",
+                "-c",
+                "head -c 512M /dev/zero > /tmp/fill && echo wrote",
+            ],
+            Some(&tmp),
+        ),
+    );
+    start_job("sltest-t1-1", &s, &j);
+    let r = result_of(&j);
+    assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
+    assert_eq!(
+        std::fs::metadata(tmp.join("fill")).unwrap().len(),
+        512 << 20
+    );
+    skuld::wait_until("the container gone", 120, || gone("sltest-run-t1"));
+}
+
+/// [C] (Task 32) A job at its memory cap, with the kernel reclaiming to keep it there (`memory.events` `max` climbing)
+/// and almost no CPU, for five minutes ends as `infra: thrash` with a stuck report, not as a stall or a timeout: it
+/// holds 64 MiB and writes 8 MiB of page cache a second into a 128 MiB cap, on 1 % of a core. The row takes six minutes.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_thrashing_job_ends_as_infra_thrash() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    let slice = slices::job_slice(ROOT, "k1").unwrap();
+    slices::set(&slice, &slices::job_props(128, 128)).unwrap();
+    let script = format!(
+        "dd if=/dev/zero bs=64M count=1 2>/dev/null | {{ while :; do \
+         dd if=/dev/zero of={}/cache bs=1M count=8 2>/dev/null; sleep 1; done; }}",
+        j.dir.display()
+    );
+    let s = guarded("k1", &j, &script);
+    start_job("sltest-k1-1", &s, &j);
+    let r = skuld::wait_until("result.json (thrash)", 480, || {
+        ResultJson::read(&j.dir).ok()
+    });
+    assert_eq!(r.verdict, forseti::Verdict::Infra("thrash".into()), "{r:?}");
+    assert_eq!(r.infra.as_deref(), Some("infra: thrash"));
+    let report = sleipnir::fsio::read_to_string(j.dir.join("stuck.txt")).unwrap();
+    assert!(report.contains("== memory.events"), "{report}");
+    let log = sleipnir::fsio::read_to_string(&s.log).unwrap();
+    assert!(
+        log.lines()
+            .last()
+            .is_some_and(|l| l.starts_with("=== stopped as thrash (")),
+        "{log}"
+    );
+    skuld::wait_until("the job's unit stopped", 120, || {
+        (!unit::active("sltest-k1-1.service")).then_some(())
+    });
+}
+
+/// [C] (Task 32) A crashing child dumps no core and the job ends at once: the container's core limit is 1 byte (a piped
+/// `core_pattern` honours 1, not 0), so the crash is not a long dump that reads as a hang. The job is red or crashed,
+/// within a minute, and leaves no core file in its outputs.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_crashing_child_dumps_no_core_and_ends_at_once() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    let s = spec(
+        "c1",
+        &j,
+        podman_run(
+            "c1",
+            &j.source,
+            &j.target,
+            "256M",
+            &["sh", "-c", "cd /outputs/scratch && kill -SEGV $$"],
+        ),
+    );
+    start_job("sltest-c1-1", &s, &j);
+    let r = result_of(&j);
+    assert!(
+        matches!(r.verdict, forseti::Verdict::Crash | forseti::Verdict::Red),
+        "{r:?}"
+    );
+    assert!(r.wall_s < 60.0, "{r:?}");
+    let cores: Vec<_> = std::fs::read_dir(&j.target)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("core"))
+        .collect();
+    assert!(cores.is_empty(), "{cores:?}");
+    skuld::wait_until("the container gone", 120, || gone("sltest-run-c1"));
+}
+
+/// [C] (Task 32) The container's PID 1 reaps: an orphaned grandchild that ends after its parent is gone is not left a
+/// zombie.
+#[test]
+#[ignore = "runner-host"]
+fn pid_1_reaps_an_orphan() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    let script = "sh -c 'sleep 1 &'; sleep 3; \
+         grep -l '^State:.Z' /proc/[0-9]*/status 2>/dev/null | wc -l > /outputs/scratch/zombies";
+    let s = spec(
+        "p1",
+        &j,
+        podman_run("p1", &j.source, &j.target, "256M", &["sh", "-c", script]),
+    );
+    start_job("sltest-p1-1", &s, &j);
+    let r = result_of(&j);
+    assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
+    let zombies = sleipnir::fsio::read_to_string(j.target.join("zombies")).unwrap();
+    assert_eq!(zombies.trim(), "0", "an orphan was left a zombie");
+    skuld::wait_until("the container gone", 120, || gone("sltest-run-p1"));
+}
+
+/// [C] (Task 32) A `host` stage runs its command with no container, in the job's own unit and slice, under the guard:
+/// it passes when it ends, its environment and folder are its own, and a silent one stops at stall as `infra: stuck`.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_host_stage_runs_under_the_guard_without_a_container() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    let mut s = guarded("h1", &j, "echo $HOST_STAGE_VAR; pwd; echo done > marker");
+    s.env = vec![("HOST_STAGE_VAR".into(), "from-the-stage".into())];
+    s.cwd = Some(j.source.clone());
+    start_job("sltest-h1-1", &s, &j);
+    let r = result_of(&j);
+    assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
+    let log = sleipnir::fsio::read_to_string(&s.log).unwrap();
+    assert!(log.contains("from-the-stage"), "{log}");
+    assert!(log.contains(&j.source.display().to_string()), "{log}");
+    assert!(j.source.join("marker").exists());
+    assert!(podman(&["container", "exists", "sltest-run-h1"]).is_some_and(|o| !o.status.success()));
+
+    let j2 = job_dir();
+    let mut s2 = guarded("h2", &j2, "sleep 600");
+    s2.cwd = Some(j2.source.clone());
+    start_job("sltest-h2-1", &s2, &j2);
+    stopped_as_stuck("sltest-h2-1", &s2, &j2, "stall");
 }
 
 /// [C] A hub's own container job (laptop-shaped: the hub's `systemd-run --user --scope --slice=drgnx-job-<id>.slice`

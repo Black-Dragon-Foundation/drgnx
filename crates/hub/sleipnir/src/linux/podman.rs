@@ -2507,6 +2507,20 @@ mod tests {
         }
     }
 
+    /// [D] (Task 32) A job's container dumps no core (`--ulimit core=1`: a piped `core_pattern` honours 1, not 0, so a
+    /// crashing child ends at once and does not read as a hang) and has an init as PID 1, which reaps what its job
+    /// orphans, before the image.
+    #[test]
+    fn a_job_container_has_no_core_dump_and_an_init() {
+        let r = with_runner(|_| {});
+        let a = on_runner(&r, &rcaps()).unwrap();
+        let image = a.iter().position(|s| s == REF).expect("the image");
+        let u = a.iter().position(|s| s == "--ulimit").expect("--ulimit");
+        assert_eq!(a[u + 1], "core=1", "{a:?}");
+        let i = a.iter().position(|s| s == "--init").expect("--init");
+        assert!(u < image && i < image, "{a:?}");
+    }
+
     /// [D] An image used `ro` is mounted from the image store read-only.
     #[test]
     fn an_image_ro_use_mounts_the_image_read_only() {
