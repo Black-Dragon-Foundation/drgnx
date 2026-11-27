@@ -803,7 +803,12 @@ fn oom_in_a_job_is_oom() {
 fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
     let j = job_dir();
     slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
-    let tmp = j.dir.join("tmp");
+    // on the runner's disk: the runner's `/tmp` is a tmpfs, whose pages the writing job would be charged for
+    let disk = tempfile::Builder::new()
+        .prefix("sltest-disk")
+        .tempdir_in("/var/tmp")
+        .unwrap();
+    let tmp = disk.path().join("tmp");
     std::fs::create_dir_all(&tmp).unwrap();
     let s = spec(
         "t1",
@@ -846,7 +851,11 @@ fn fleet_a_thrashing_job_ends_as_infra_thrash() {
          dd if=/dev/zero of={}/cache bs=1M count=8 2>/dev/null; sleep 1; done; }}",
         j.dir.display()
     );
-    let s = guarded("k1", &j, &script);
+    let mut s = guarded("k1", &j, &script);
+    // the stall and silence limits sit past the thrash window: this job prints nothing and uses almost no CPU, so a
+    // 20 s stall limit would end it as a stall long before five minutes
+    s.stall_s = Some(900);
+    s.silent_s = Some(1800);
     start_job("sltest-k1-1", &s, &j);
     let r = skuld::wait_until("result.json (thrash)", 480, || {
         ResultJson::read(&j.dir).ok()
