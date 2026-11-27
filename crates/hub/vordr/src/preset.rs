@@ -208,7 +208,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             }
             None => cx.err(
                 u.get("reader").and_then(|r| r.span()),
-                format!("`reader` is one of {}", Reader::NAMES.join(", ")),
+                Reader::refusal(reader.unwrap_or("")),
             ),
         }
     }
@@ -230,7 +230,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         {
             cx.err(
                 r.get("parser").and_then(|v| v.span()),
-                format!("no row parser `{parser}`"),
+                crate::jobs::parser_refusal(parser),
             );
         }
     }

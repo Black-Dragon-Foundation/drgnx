@@ -313,7 +313,7 @@ mod tests {
     }
 
     const DRGNX_PACK: &str = include_str!("../../../../../.drgnx/jobs.toml");
-    const METADATA: &str = include_str!("../../../../../test/fixtures/passkey/metadata.json");
+    const METADATA: &str = include_str!("../../../../../test/fixtures/passkey/units.txt");
     const TREE: &str = include_str!("../../../../../test/fixtures/passkey/tree.txt");
     const SHELL_CACHE: &str = include_str!("../../../../../test/fixtures/passkey/cache.txt");
 
@@ -331,7 +331,7 @@ mod tests {
     fn the_same_packages_run_as_drgnx_check_would() {
         use forseti::passkey::{self, Extras, PlanIn, StageKey, UnitDef};
         let pack = vordr::jobs::load(DRGNX_PACK, vordr::jobs::FILE).unwrap();
-        let units: Vec<UnitDef> = vordr::units::cargo_metadata::read(METADATA)
+        let units: Vec<UnitDef> = vordr::units::lines::read(METADATA)
             .unwrap()
             .into_iter()
             .map(|u| UnitDef {

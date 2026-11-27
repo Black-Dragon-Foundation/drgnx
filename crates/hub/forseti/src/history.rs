@@ -427,24 +427,20 @@ mod tests {
 
     #[test]
     fn selections_of_one_class_share_a_key() {
-        // [D] pure: two nextest filtersets of tests share a p95; a package selection, and all rows, are other classes
-        let a = keyed(Some("nextest"), Some("test(=a::one) | test(=a::two)"));
-        assert_eq!(a, keyed(Some("nextest"), Some("test(=b::x)")));
-        assert_ne!(a, keyed(Some("nextest"), Some("package(=a)")));
-        assert_ne!(a, keyed(Some("nextest"), None));
+        // [D] pure: two `args` selections share a p95; all rows is another class
+        let a = keyed(Some("args"), Some("--filter=a --filter=b"));
+        assert_eq!(a, keyed(Some("args"), Some("--filter=c")));
+        assert_ne!(a, keyed(Some("args"), None));
     }
 
     #[test]
     fn two_dialects_never_share_a_key() {
         // [D] pure: the same selection text under two dialects is two histories (the dialect is in the key)
         assert_ne!(
-            keyed(Some("nextest"), Some("--exact a")),
-            keyed(Some("libtest-exact"), Some("--exact a"))
+            keyed(Some("args"), Some("--filter=a")),
+            keyed(Some("other"), Some("--filter=a"))
         );
-        assert_ne!(
-            keyed(Some("nextest"), None),
-            keyed(Some("libtest-exact"), None)
-        );
+        assert_ne!(keyed(Some("args"), None), keyed(Some("other"), None));
     }
 
     #[test]

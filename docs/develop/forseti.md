@@ -470,6 +470,6 @@ package ids and compiler-cache keys agree across worktrees. A stage that declare
 
 ## Dialects (`dialect`)
 
-A dialect turns a set of row names into the argv items that select them: `libtest-exact`, `nextest` and
-`args:TEMPLATE` (resolved by `dialect::by_name`). There is no default: a job without a dialect cannot select rows, and a
+A dialect turns a set of row names into the argv items that select them: `args:TEMPLATE`, the only
+one (resolved by `dialect::by_name`; the old tool-named dialects are refused with that advice). There is no default: a job without a dialect cannot select rows, and a
 requeue runs it whole. `{rows}` must be a whole argv item; it is replaced by the selector's items.

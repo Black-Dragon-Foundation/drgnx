@@ -1,5 +1,5 @@
 # The Rust toolchain: one reused `target` folder, cargo's registry as a packages cache, sccache as the compiler cache.
-tools = ["cargo", "rustc"]
+tools = ["cargo", "rustc", "jq"]
 # the memory peaks name a rustc by its crate and kind: `hrafn:lib`
 unit-from-argv = '--crate-name (\S+)(?:.* --crate-type (\S+))?'
 jobs-env = "CARGO_BUILD_JOBS"
@@ -20,9 +20,15 @@ kind = "compiler"
 env = { RUSTC_WRAPPER = "sccache", SCCACHE_DIR = "{cache:sccache}" }
 
 [units]
-command = ["cargo", "metadata", "--no-deps", "--format-version", "1"]
-reader = "cargo-metadata"
-dialect = "nextest"
+# the workspace members, one unit a line: NAME DIR DEP… (the deps are the members it names by path, of any kind)
+command = ["sh", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r "$0"', '''
+.workspace_root as $r | [.packages[].name] as $n | .packages[] | .name as $me
+| ([.manifest_path | sub("/Cargo.toml$"; "") | ltrimstr($r) | ltrimstr("/")] | map(if . == "" then "." else . end))
+  + ([.dependencies[] | select(.path != null) | .name | select(. as $d | $n | index($d)) | select(. != $me)] | unique)
+| join(" ") | "\($me) \(.)"
+''']
+reader = "lines"
+dialect = "args:--package={name}"
 name = "the suite name before ::"
 
 [results]

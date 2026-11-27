@@ -14,6 +14,11 @@ use quick_xml::{
 
 use super::Parsed;
 
+/// The first lines of a failure's text.
+fn excerpt(s: &str) -> String {
+    s.lines().take(12).collect::<Vec<_>>().join("\n")
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Failure,
@@ -84,7 +89,7 @@ impl Case {
             .copied()
             .collect::<Vec<_>>()
             .join("\n");
-        let excerpt = (!text.is_empty()).then(|| super::libtest::excerpt(&text));
+        let excerpt = (!text.is_empty()).then(|| excerpt(&text));
         let said = format!("{} {text}", attr(a, "type")).to_ascii_lowercase();
         let class = if said.contains("timeout") || said.contains("timed out") {
             RowClass::Timeout

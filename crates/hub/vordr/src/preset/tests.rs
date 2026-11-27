@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::*;
 use crate::jobs;
-use crate::units::{Unit, cargo_metadata, lines, npm_workspaces};
+use crate::units::{Unit, lines};
 
 const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -29,13 +29,6 @@ const FIXTURE_PACKS: [(&str, &str); 5] = [
         include_str!("../../../../../test/fixtures/projects/cmake/.drgnx/jobs.toml"),
     ),
 ];
-const RUST_METADATA: &str =
-    include_str!("../../../../../test/fixtures/projects/rust/metadata.json");
-const NODE_ROOT: &str = include_str!("../../../../../test/fixtures/projects/node/package.json");
-const NODE_APP: &str =
-    include_str!("../../../../../test/fixtures/projects/node/packages/app/package.json");
-const NODE_UTIL: &str =
-    include_str!("../../../../../test/fixtures/projects/node/packages/util/package.json");
 
 /// A preset of the tests' own: one output of each point, a cache, an env.
 const FAKE: &str = r#"
@@ -278,26 +271,41 @@ fn lines_reader_reads_name_dir_deps() {
     );
 }
 
+/// (Task B4) The only reader is `lines`: every built-in preset that lists units says so, and the tool-named readers
+/// are refused with the generic replacement.
 #[test]
-fn cargo_metadata_reader_reads_path_deps_of_three_kinds() {
-    let units = cargo_metadata::read(RUST_METADATA).unwrap();
-    let deps = |n: &str| units.iter().find(|u| u.name == n).unwrap().deps.clone();
-    assert_eq!(deps("fixture-a"), Vec::<String>::new());
-    assert_eq!(deps("fixture-b"), ["fixture-a"]);
-    // a dev and a build dependency count; a registry one does not
-    assert_eq!(deps("fixture-c"), ["fixture-a", "fixture-b"]);
-    assert_eq!(units[1].dir, "crates/b");
+fn only_the_lines_reader_is_left() {
+    for n in builtin_names() {
+        let p = builtin(n).unwrap();
+        if let Some(u) = &p.units {
+            assert_eq!(u.reader, Reader::Lines, "{n}");
+            assert!(
+                u.dialect.as_deref().is_none_or(|d| d.starts_with("args:")),
+                "{n}: {:?}",
+                u.dialect
+            );
+        }
+    }
+    for old in ["cargo-metadata", "npm-workspaces"] {
+        let e = parse(&format!("[units]\nreader = \"{old}\"\n"), "p.toml", "p").unwrap_err();
+        assert!(
+            e[0].msg.contains(old) && e[0].msg.contains("lines"),
+            "{e:?}"
+        );
+    }
 }
 
+/// (Task B4) The Rust and Node presets list their units with a command that prints `lines`.
 #[test]
-fn npm_workspaces_reader_reads_workspace_deps() {
-    assert_eq!(npm_workspaces::globs(NODE_ROOT).unwrap(), ["packages/*"]);
-    let units = npm_workspaces::read(&[
-        ("packages/app".to_string(), NODE_APP.to_string()),
-        ("packages/util".to_string(), NODE_UTIL.to_string()),
-    ])
-    .unwrap();
-    assert_eq!(units[0].name, "@fixture/app");
-    assert_eq!(units[0].deps, ["@fixture/util"]);
-    assert!(units[1].deps.is_empty());
+fn the_rust_and_node_presets_print_lines() {
+    for n in ["cargo", "npm", "pnpm", "yarn"] {
+        let u = builtin(n).unwrap().units.expect(n);
+        // a real command (the old placeholder was `true`), a shell line or an interpreter's script
+        assert!(
+            matches!(u.command.first().map(String::as_str), Some("sh" | "node"))
+                && u.command.len() >= 3,
+            "{n}: {:?}",
+            u.command
+        );
+    }
 }

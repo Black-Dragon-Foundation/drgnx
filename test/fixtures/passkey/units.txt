@@ -1,0 +1,4 @@
+hub-core crates/hub/core
+hub-wire crates/hub/wire hub-core
+ui-kit crates/ui/kit
+app app hub-wire ui-kit
