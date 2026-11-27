@@ -100,6 +100,10 @@ reads for that scope.
 the stream, language, document and pane levels only: every other level is refused. The value is kept in memory, never
 written to a file, and its provenance names the extension.
 
+The hub's side is `hattr` (`docs/develop/settings.md`, "How the hub reads its settings"): it attaches the project and
+project-local levels per served root, restricts the repository's project file by `hattr::trust::CLASSES`, and holds an
+override of a trust key until the user confirms it.
+
 **Enforced by:** the layer rows (a UI crate may not depend on huginn: files are read through skipan), and the
 conformance test. Owner: `skipan`. Conformance: `crates/std/skipan/tests/conformance.rs`.
 
