@@ -59,6 +59,7 @@ ratatoskr = { clean = true }
 stofn = { clean = true }
 eykt = { clean = true }
 vitni = { clean = true }
+hattr = { clean = true }
 vegvisir = { clean = true }
 hrafn-embed = { clean = true }
 hermod = { clean = true }
@@ -258,4 +259,9 @@ may_not_depend = ["ratatoskr", "stofn", "eykt", "vitni", "hattr", "kall", "spegi
 [[layer]]
 crate = "vitni"
 may_not_depend = ["ratatoskr", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "hattr"
+may_not_depend = ["ratatoskr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
 dev = true
