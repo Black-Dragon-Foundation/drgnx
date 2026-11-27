@@ -15,6 +15,8 @@ crates above it in this table, and `standards.toml` (`[[layer]]`) fails a back-e
 | `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`) | `eitri`, `eykt`, `saman`, `stofn`, `urdr`, `villa` |
 | `hattr` | the settings the hub reads itself (`settings.el` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps); the hub's `settings::agents` (the editors the agents' settings tools ask) stays in `ratatoskr` | `eitri`, `eykt`, `hrafn`, `huginn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `urdr`, `villa`, `vitni` |
 | `spegill` | recording a run and replaying one (`DRGNX_RECORD`, `DRGNX_REPLAY`: the gateway's tap, the agents' line taps, the MCP calls, the worktree's changes; the replayer and the provider substitution); the hub passes in its build's commit; `recording_cli` stays in `ratatoskr` | `bifrost`, `draugr`, `eykt`, `hattr`, `hermod`, `mimir`, `runstav`, `saman`, `stofn`, `stund`, `villa`, `vitni` |
+| `las` | the provider locks (`LaunchPlan`, `Enforced`, the files each agent CLI reads, the paths a session may not change, the hooked kinds); the hub reaches it as `agents::lock` | `gleipnir`, `hattr`, `hermod`, `norn`, `runstav`, `stig`, `stofn` |
+| `kanna` | the agent's browser: where to find one (`resolve`), `browser install | list` (`install`), the host in the sandbox (`host`), the CDP broker (`broker`, which acts on the gate's decision, `stofn::gate::Gate`), what no grant opens (`nevers`); `browser::check` and `browser::web` stay in `ratatoskr` | `bifrost`, `eitri`, `eykt`, `gleipnir`, `hattr`, `heimdall`, `hlaup`, `mimir`, `runstav`, `saman`, `stig`, `stofn`, `stund`, `villa` |
 
 ## Processes
 
@@ -5364,7 +5366,7 @@ tail), and the last 16 KiB are kept in `D/stderr.tail` across starts.
 There is no async runtime: the main thread reads the hub, and each start has a writer, a reader, a stderr reader and a
 waiter thread. The main thread is the one that forks, so Chromium's death signal fires when the host ends.
 
-Tests: `browser::host` unit tests run the host on a thread against `tests/data/fake-chromium.sh`, a stand-in that
+Tests: `browser::host` unit tests run the host on a thread against `ratatoskr/tests/data/fake-chromium.sh`, a stand-in that
 speaks the pipe and echoes every command as its reply. It records its argv, its environment and every call in its
 dir, and answers `Target.attachToBrowserTarget` and `Target.detachFromTarget` as Chromium would. On `Fake.attach` it
 sends a paused child target, on `Fake.crash` it dies by SIGKILL, on `Fake.stubborn` it ignores SIGTERM and the
@@ -5453,7 +5455,7 @@ profile. `prices_as_of` is the oldest date of a row. The cost unit is `usd` for 
 subscription's, which is an estimate.
 
 `ttl_of` is the prompt cache time to live of a profile in a role: 3600 s for a Claude subscription in any role and for a
-gateway Claude worker or manager (the lock asks for `LONG_CACHE_TTL`, `agents/lock.rs`), 300 s for everything else. The
+gateway Claude worker or manager (the lock asks for `LONG_CACHE_TTL`, `crates/hub/las`), 300 s for everything else. The
 sweep passes it to `gather`, so a sample's cold wakes use the TTL its session had.
 
 `for_tasks` reads the newest 5000 samples, forms each task's class, simulates on `runner::agent_slots` slots (the number

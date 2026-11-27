@@ -4059,6 +4059,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "kanna"
+version = "0.1.0"
+dependencies = [
+ "bifrost",
+ "bytes",
+ "eitri",
+ "eykt",
+ "fastwebsockets",
+ "gleipnir",
+ "hattr",
+ "heimdall",
+ "hlaup",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "lexopt",
+ "libc",
+ "mimir",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skuld",
+ "stig",
+ "stofn",
+ "stund",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "villa",
+ "vitni",
+ "zip",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4106,6 +4145,24 @@ dependencies = [
  "enumflags2",
  "libc",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "las"
+version = "0.1.0"
+dependencies = [
+ "brokkr",
+ "gleipnir",
+ "hattr",
+ "hermod",
+ "norn",
+ "runstav",
+ "serde_json",
+ "sha2 0.11.1",
+ "stig",
+ "stofn",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -5822,6 +5879,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonc-parser",
+ "kanna",
+ "las",
  "lexopt",
  "libc",
  "memchr",

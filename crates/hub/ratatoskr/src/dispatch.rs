@@ -250,7 +250,7 @@ pub(crate) mod tests {
     use crate::front::Front;
     use crate::hello::{Session, Socket};
     use runstav::proof::Cap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     fn refused(r: Result<Call, ErrorAnswerOrDrop>) -> Refusal {
         match r {
@@ -444,54 +444,13 @@ pub(crate) mod tests {
         s
     }
 
-    std::thread_local! {
-        /// Where the test subscriber writes this thread's log lines, while a test captures them.
-        static CAPTURE: std::cell::RefCell<Option<Arc<Mutex<Vec<u8>>>>> = const { std::cell::RefCell::new(None) };
-    }
-
-    /// Writes to this thread's [`CAPTURE`], or nowhere.
-    struct ThreadLog;
-
-    impl std::io::Write for ThreadLog {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            CAPTURE.with(|c| {
-                if let Some(buf) = &*c.borrow() {
-                    saman::lock(buf).extend_from_slice(b);
-                }
-            });
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Capture this thread's log lines (TRACE and up, JSON).  The subscriber is the global one, for every test
-    /// thread: a subscriber scoped to one thread misses events whose call site another test thread hit first
-    /// (tracing caches each call site's interest across threads). The browser broker's log test uses it too.
-    pub(crate) fn capture_log() -> Arc<Mutex<Vec<u8>>> {
-        static INIT: std::sync::Once = std::sync::Once::new();
-        INIT.call_once(|| {
-            let subscriber = tracing_subscriber::fmt()
-                .json()
-                .with_max_level(tracing::Level::TRACE)
-                .with_writer(|| ThreadLog)
-                .finish();
-            tracing::subscriber::set_global_default(subscriber)
-                .expect("the only global subscriber");
-        });
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        CAPTURE.with(|c| *c.borrow_mut() = Some(buf.clone()));
-        buf
-    }
-
     #[test]
     fn a_refusal_log_has_no_params() {
         saman::block_on_current(async move {
             const CANARY: &str = "sk-canary-1f2e3d";
             let dir = tempfile::tempdir().unwrap();
             let f = front(dir.path());
-            let log = capture_log();
+            let log = vitni::log::capture();
             let out = Arc::new(Outbox::new(1));
             // a service connection: not-allowed
             let mut service = Session::new(f.next_conn(), Socket::Main);

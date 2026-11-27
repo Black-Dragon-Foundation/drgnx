@@ -251,7 +251,7 @@ edit, before a commit and at review use its row.
   first, then the deciding reason, then the others' (an annotation at most 200 characters), and when even the
   sources do not fit, the deciding record and `more`. `provenance(conn, sid, step)` reads only `hub:hooks` rows;
   `timeline/get` puts them on each step as `hooks`.
-- **The lock** (`agents/lock.rs`): `subscribed_kinds(plugins, project)` at launch (a rule or hook naming no kind:
+- **The lock** (`crates/hub/las`, the hub's `agents::lock`): `subscribed_kinds(plugins, project)` at launch (a rule or hook naming no kind:
   every kind), `LaunchPlan::with_hook_asks(kinds)` (Claude: managed ask rules of `claude_ask_tools(kind)`, beside
   the user's, never an allow rule) and `hooked(profile, kinds, plan)`, the snapshot's `hooked {before_tool,
   by_adapter, unhooked, why}`. The other providers' locks are in `docs/develop/hub.md` ("Session start: lock, sandbox

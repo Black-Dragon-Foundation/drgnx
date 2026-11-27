@@ -1,8 +1,8 @@
 //! The broker for real: a hub-side broker over the real browser host (`host::serve` on a thread, the stand-in
-//! `tests/data/fake-chromium.sh` as Chromium), and a websocket client of the tests' own on `cdp.sock`.
+//! `ratatoskr/tests/data/fake-chromium.sh` as Chromium; the hub's sandboxed browser test uses it too), and a websocket client of the tests' own on `cdp.sock`.
 
 use super::*;
-use crate::browser::host::{self, HostCfg, STOP_GRACE};
+use crate::host::{self, HostCfg, STOP_GRACE};
 use fastwebsockets::{FragmentCollector, Role, WebSocket};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::sync::Mutex;
 const SID: &str = "S1";
 
 fn stand_in() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake-chromium.sh")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../ratatoskr/tests/data/fake-chromium.sh")
 }
 
 fn hex(secret: &[u8; 32]) -> String {
@@ -485,7 +485,7 @@ fn after_a_restart_the_endpoint_is_503() {
 fn the_secret_is_never_logged() {
     saman::block_on_current(async move {
         // this thread's log lines; the test's runtime is this one thread, so every task of the broker logs here
-        let logs = crate::dispatch::tests::capture_log();
+        let logs = vitni::log::capture();
         let fx = Fx::new(Duration::from_secs(600));
         let zeros = format!("{PATH_PREFIX}{}", "0".repeat(64));
         assert_eq!(status_of(&fx.sock, &zeros, true).await.0, 404);

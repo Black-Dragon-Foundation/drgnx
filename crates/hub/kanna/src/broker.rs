@@ -44,8 +44,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::clock;
-use crate::conn::peer_allowed;
-use crate::matrix_gate::Gate;
+use stofn::caller::peer_allowed;
+use stofn::gate::Gate;
 
 /// The matrix's answer for the session's `browser` cell, asked before each upgrade.
 pub type GateFn = Arc<dyn Fn() -> BoxFuture<'static, Gate> + Send + Sync>;
