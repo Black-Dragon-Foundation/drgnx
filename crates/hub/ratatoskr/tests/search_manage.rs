@@ -506,6 +506,62 @@ fn power(dir: &Path, online: bool) -> PathBuf {
     dir.to_path_buf()
 }
 
+/// Pattern C. A project with no source whose `embed` chain names the local engine, and the engine waits (the hub
+/// hands its reason over), says that reason, not "no embedder answers"; with the reason gone it says the latter.
+#[test]
+fn a_waiting_engine_is_the_pause_reason() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (home, state, sys) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let root = repo(home.path(), "a", 2, false);
+        let permits = Arc::new(Semaphore::new(1000));
+        let sysfs = power(sys.path(), false);
+        let p = open(
+            home.path(),
+            state.path(),
+            &root,
+            Vec::new(),
+            &sysfs,
+            &permits,
+        )
+        .await;
+        assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+        let why = "on battery: bulk indexing waits for AC".to_string();
+        p.set_engine_wait(Some(why.clone()));
+        let st = p.state();
+        assert_eq!(st, RootState::Paused(PauseWhy::Engine(why.clone())));
+        let w = st.why().unwrap();
+        assert_eq!(w.name(), "engine");
+        assert_eq!(w.text(), format!("waits for the engine: {why}"));
+        p.set_engine_wait(None);
+        assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+    })
+}
+
+/// Pattern D. The query's "vectors: not used" notice names the engine's wait when the chain names the engine, and
+/// no unnamed server; without the engine it says the built-in model's state, and the servers that did not answer.
+#[test]
+fn the_no_vectors_notice_names_the_engine_wait() {
+    use ratatoskr::search::methods::no_vectors_reason;
+    let why = "on battery: bulk indexing waits for AC";
+    let said = no_vectors_reason(Some(why), || "built-in model not downloaded".into(), &[]);
+    assert_eq!(said, format!("the engine waits: {why}"));
+    assert!(!said.contains("built-in"), "{said}");
+    assert!(!said.contains("did not answer"), "{said}");
+    let none = no_vectors_reason(
+        None,
+        || "built-in model not downloaded".into(),
+        &["tei".to_string()],
+    );
+    assert_eq!(
+        none,
+        "built-in model not downloaded; servers that did not answer: tei"
+    );
+}
+
 /// Pattern C. The battery pauses by itself, and the user's pause comes first; when the battery's reason clears, the
 /// user's pause still holds and nothing is embedded until resume.
 #[test]

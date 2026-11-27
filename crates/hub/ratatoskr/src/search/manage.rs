@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 pub const META_STATE: &str = "index_state";
 
 /// Why a root's index waits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PauseWhy {
     /// `search pause`.
     User,
@@ -31,33 +31,37 @@ pub enum PauseWhy {
     DiskFloor,
     /// No source answers.
     NoEmbedder,
+    /// The `embed` chain names the local engine, and it waits (on battery, no GPU, not installed): its own reason.
+    Engine(String),
 }
 
 impl PauseWhy {
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             PauseWhy::User => "user",
             PauseWhy::Battery => "battery",
             PauseWhy::Load => "load",
             PauseWhy::DiskFloor => "disk-floor",
             PauseWhy::NoEmbedder => "no-embedder",
+            PauseWhy::Engine(_) => "engine",
         }
     }
 
     /// What `status` says of it.
-    pub fn text(self) -> &'static str {
+    pub fn text(&self) -> String {
         match self {
-            PauseWhy::User => "paused by the user: `search resume` goes on",
-            PauseWhy::Battery => "on battery: waits for AC (or `search index --now`)",
-            PauseWhy::Load => "the machine is busy: waits until it is not",
-            PauseWhy::DiskFloor => "the disk is near its floor: waits for space",
-            PauseWhy::NoEmbedder => "no embedder answers: waits for one",
+            PauseWhy::User => "paused by the user: `search resume` goes on".into(),
+            PauseWhy::Battery => "on battery: waits for AC (or `search index --now`)".into(),
+            PauseWhy::Load => "the machine is busy: waits until it is not".into(),
+            PauseWhy::DiskFloor => "the disk is near its floor: waits for space".into(),
+            PauseWhy::NoEmbedder => "no embedder answers: waits for one".into(),
+            PauseWhy::Engine(why) => format!("waits for the engine: {why}"),
         }
     }
 }
 
 /// A root's index as the user sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RootState {
     /// Nothing to do.
     Idle,
@@ -70,7 +74,7 @@ pub enum RootState {
 }
 
 impl RootState {
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             RootState::Idle => "idle",
             RootState::Running => "running",

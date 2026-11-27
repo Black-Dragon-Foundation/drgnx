@@ -145,6 +145,14 @@ pub(crate) fn tei(base: &str) -> Value {
     json!({"id": "tei", "kind": "tei", "base": base, "auth": "none", "messages": false, "caps": ["embed"]})
 }
 
+/// An embed chain that names the `tei` provider.
+pub(crate) fn tei_chain() -> [ChainStep; 1] {
+    [ChainStep {
+        provider: "tei".into(),
+        model: None,
+    }]
+}
+
 pub(crate) fn ollama(base: &str) -> Value {
     json!({"id": "ollama", "kind": "ollama", "base": base, "auth": "none", "messages": false, "caps": ["embed"]})
 }
@@ -231,7 +239,7 @@ fn server_query_carries_the_instruction() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = g.embedders(&[]).unwrap().remove(0);
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
         let id = e.probe().await.unwrap();
         assert_eq!(
             Embedder::model(&e),
@@ -251,6 +259,23 @@ fn server_query_carries_the_instruction() {
             json!([format!("Instruct: {TASK}\nQuery:where is the timer set")])
         );
         assert_eq!(seen[1].1["inputs"], json!(["(defun f ())"]));
+    })
+}
+
+/// Pattern C. A `tei` provider in the table is an embedder only when the embed role's chain names it: a chain of the
+/// local engine alone (`llama`) gets none, so a query never lists a server nobody asked for as "did not answer".
+#[test]
+fn a_tei_provider_is_an_embedder_only_when_the_chain_names_it() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let dir = TempDir::new().unwrap();
+        let g = gate(dir.path(), json!([tei("http://127.0.0.1:9")])).await;
+        let llama = [ChainStep {
+            provider: "llama".into(),
+            model: None,
+        }];
+        assert!(g.embedders(&llama).unwrap().is_empty());
+        assert!(g.embedders(&[]).unwrap().is_empty());
+        assert_eq!(g.embedders(&tei_chain()).unwrap().len(), 1);
     })
 }
 
@@ -314,7 +339,7 @@ fn localhost_resolves_to_127() {
         let server = Server::start(dir.path());
         let base = format!("http://localhost:{}", server.port);
         let g = gate(dir.path(), json!([tei(&base)])).await;
-        let e = g.embedders(&[]).unwrap().remove(0);
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
         e.probe().await.unwrap();
         assert_eq!(e.embed(&["x".to_string()]).await.unwrap().len(), 1);
         assert_eq!(embed::answered_family(&base).await, Some("ipv4"));
