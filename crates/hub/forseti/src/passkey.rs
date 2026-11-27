@@ -23,6 +23,13 @@ pub const PROJECT: &str = ".";
 /// A record unused for this long is pruned.
 pub const PRUNE_DAYS: u64 = 14;
 
+/// The hash of a stage's resolved entry (TEXT, any stable rendering of it), for [`StageKey::entry_hash`].
+pub fn entry_hash(text: &str) -> String {
+    let mut f = Feed(Sha256::new());
+    f.str(text);
+    f.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// A unit a preset's `[units]` lists: its name, its directory (relative to the project root) and the units it uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitDef {

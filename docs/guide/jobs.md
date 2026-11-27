@@ -42,8 +42,9 @@ ratatoskr jobs records prune
 `green` asks whether every unit of every stage in the project file's `[gate]` has a [pass record](job-packs.md#pass-records)
 at that tree, each within its `max-age`. It prints `MISSING stage unit` for each that does not and exits 0 (green), 1
 (something is missing) or 2 (it could not ask: no hub, no project file, no `[gate]`, or the tree's keys could not be
-built). A stage that was never recorded is never assumed green. A commit is read from the repository directly, with no
-worktree made. `--run` runs only the stages with a missing record (a cached check) and asks again.
+built, for instance because no check of the gate has run at this tree yet: run the check). A stage that was never
+recorded is never assumed green. Give a worktree. `--run` runs only the stages with a missing record (a cached
+check).
 
 The pass records are not shared with the shell's result store (`~/drgnx-builder/results`): its keys differ, so the first
 check after the flip runs cold.

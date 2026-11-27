@@ -65,7 +65,7 @@ env = { CARGO_TERM_COLOR = "never" }
 [[stage]]
 name = "clippy"
 toolchain = "ci-rust"
-units = { command = ["cargo", "metadata", "--no-deps", "--format-version", "1"], reader = "cargo-metadata" }
+units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
@@ -77,7 +77,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "build"
 toolchain = "ci-rust"
-units = { command = ["cargo", "metadata", "--no-deps", "--format-version", "1"], reader = "cargo-metadata" }
+units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
@@ -89,7 +89,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "nextest"
 toolchain = "ci-rust"
-units = { command = ["cargo", "metadata", "--no-deps", "--format-version", "1"], reader = "cargo-metadata", dialect = "nextest", name = "the suite name before ::" }
+units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "nextest", name = "the suite name before ::" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 needs = ["build"]

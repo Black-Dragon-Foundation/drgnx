@@ -46,7 +46,8 @@
 //!
 //! - the pass records (17): `pass_records` (one row per stage, key, unit, project and role: the machine and commit that
 //!   passed, whether the tree was dirty, the tests it ran, and when it was written and last used)
-//!   ([`crate::runners::records`]).
+//!   ([`crate::runners::records`]); and `pass_units` (the units a unit-keyed stage listed on its last run, per project,
+//!   role and stage, with the tree's key: what `jobs green` keys the gate's stages from).
 //!
 //! A file of a newer schema (left by a newer binary before an `update --back`) is moved aside, with its `-wal` and
 //! `-shm`, as `runtime.db.newer-N-UNIXTIME`, and a new one made.  From migration 2 that loses the sessions it held:
@@ -163,7 +164,9 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
         "create table pass_records(stage text not null, key text not null, unit text not null, \
          project text not null, role text not null, machine text not null, \"commit\" text not null, \
          dirty integer not null, tag text, tests integer not null, at integer not null, \
-         last_hit integer not null, primary key (stage, key, unit, project, role));",
+         last_hit integer not null, primary key (stage, key, unit, project, role)); \
+         create table pass_units(project text not null, role text not null, stage text not null, \
+         tree_key text not null, units text not null, primary key (project, role, stage));",
     ),
 ];
 
@@ -398,6 +401,11 @@ mod tests {
                     "stage", "key", "unit", "project", "role", "machine", "commit", "dirty", "tag",
                     "tests", "at", "last_hit",
                 ],
+            ),
+            // the unit list a stage's last run kept, for `jobs green`
+            (
+                "pass_units",
+                &["project", "role", "stage", "tree_key", "units"],
             ),
         ];
         for (table, cols) in want {

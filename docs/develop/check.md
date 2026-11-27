@@ -88,9 +88,20 @@ rules are in `docs/guide/job-packs.md`, "Pass records".
 - `ratatoskr jobs green` (`runners::green`) asks the records about the project file's `[gate]`; the gate is read from the
   base commit like a gate's pack.
 
-Not wired yet: listing a stage's units. The `[units]` command runs in the stage's toolchain container and the hub has no
-way to run and read one at plan time, so `jobs check` does not skip or record per unit and `jobs green` answers "no
-answer" (exit 2) until that listing exists.
+**Listing the units (the runner lists, the hub keys).** The hub plans and submits a stage as before, with the stage's
+`[units]` command in its pack entry (`runners::unitcache::UnitCache`, in `PackJob.units`) and the frozen tree's file
+listing (kept in memory only). Before `start` the hub sends `units-ask` with that command (empty for a stage that lists
+no units: its one unit is the project). The runner runs it in the stage's own container, at the start of the job, and
+answers `units` with its output (or an `err`). The listing is always the generic `lines` format, `NAME DIR DEP…` a line:
+no reader is named after a tool, and a project's file writes its listing as a `lines` command. The hub reads it, keys
+every unit (`forseti::passkey`), looks up the records of `mine` machines in one pass, and answers `units-plan`: the
+command to run in place of the job's own (the units without a record, rendered through the stage's selector dialect), or
+`skip` when every unit has a record (nothing runs and the attempt passes without `min-ran`), or nothing when the cache is
+off for the job (the listing or the keying failed, or the stage was filtered): the runner runs the job whole and
+nothing is recorded. At the job's end the passed units are recorded (`unit_rows`, `recordable`); the unit list is kept
+with the tree's key (`pass_units`), and `jobs green` keys the gate's stages from it. A tree no run listed has no unit
+list, so `jobs green` answers "no answer: run the check" (exit 2), never green. Jobs the hub runs in process (the local
+runner) run whole, with no records.
 
 ## Lints on the source
 

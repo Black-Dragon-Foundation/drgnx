@@ -143,11 +143,12 @@ pub async fn artifacts(f: &Front, _: &Caller, p: ArtifactsParams) -> Result<Arti
 }
 
 /// `jobs/green`: whether the tree has a pass record for every unit of the project's gate. A tree is asked by its keys, and
-/// a unit's key needs the units of each stage: the hub does not list them yet (they are listed by the preset's `[units]`
-/// command in the stage's toolchain container), so it has no answer, and `jobs green` exits 2 (never assumed green).
+/// a unit's key needs the units of each stage: the runner lists them when a stage runs, and the hub keeps the list of
+/// the stage's last run with that tree's key ([`crate::exec::check::green`]). A tree no run listed has no answer, and
+/// `jobs green` exits 2 (never assumed green).
 pub async fn green(
     f: &Front,
-    _: &Caller,
+    c: &Caller,
     p: runstav::methods::runners::GreenParams,
 ) -> Result<runstav::methods::runners::GreenAnswer, Error> {
     if p.worktree.is_some() == p.commit.is_some() {
@@ -157,10 +158,7 @@ pub async fn green(
         ));
     }
     crate::exec::queue(f)?;
-    Err(error(
-        ErrorCode::Internal,
-        "no answer: the units of the gate's stages cannot be listed yet, so the tree's keys cannot be built",
-    ))
+    crate::exec::check::green(f, c, p).await
 }
 
 /// `jobs/records-prune`: the pass records unused for 14 days go now.
