@@ -136,7 +136,7 @@ fn a_lock_directory_others_could_empty_is_refused() {
     assert!(e.message().contains("sticky"), "{e}");
 }
 
-const HOLDER: &str = "debug::tests_ports::holder_of_a_block_for_another_test";
+const HOLDER: &str = "tests_ports::holder_of_a_block_for_another_test";
 
 /// Not a test of its own: `a_block_another_process_holds_is_passed_over` runs it as a second process, which claims
 /// a block in `DRGNX_TEST_HOLD_DIR`, says which, and holds it until its stdin closes.
