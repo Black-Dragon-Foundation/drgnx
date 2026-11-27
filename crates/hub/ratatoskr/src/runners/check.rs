@@ -933,6 +933,9 @@ full = ["after", "unit", "perf"]
         fn overlay(&self) -> villa::Result<Option<String>> {
             Ok(None)
         }
+        fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(vec![])
+        }
     }
 
     struct NoRegistry;

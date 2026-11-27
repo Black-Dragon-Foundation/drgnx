@@ -1,0 +1,14 @@
+# path and git blob id of the fixture tree, one a line (test/fixtures/passkey/)
+Cargo.lock b0001
+Cargo.toml b0002
+README.md b0003
+app/Cargo.toml b0010
+app/src/main.rs b0011
+crates/hub/core/Cargo.toml b0020
+crates/hub/core/src/lib.rs b0021
+crates/hub/core/README.md b0022
+crates/hub/wire/Cargo.toml b0030
+crates/hub/wire/src/lib.rs b0031
+crates/ui/kit/Cargo.toml b0040
+crates/ui/kit/src/lib.rs b0041
+docs/guide.md b0050

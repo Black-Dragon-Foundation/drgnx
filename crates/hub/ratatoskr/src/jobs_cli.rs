@@ -93,6 +93,14 @@ pub enum Sub {
     Retire {
         names: Vec<String>,
     },
+    /// `green WORKTREE|COMMIT [--run] [--tag T]`: whether every unit of the project's gate has a pass record at that
+    /// tree (drgnx-green's equal).
+    Green {
+        /// A worktree folder, or a commit (hex) frozen from the repository directly.
+        target: String,
+        run: bool,
+        tag: Option<String>,
+    },
 }
 
 fn bad(msg: impl Into<String>) -> villa::Error {
@@ -388,6 +396,7 @@ impl JobsCommand {
                 kind.as_ref()
                     .map_or_else(|| json!({}), |k| json!({"kind": k})),
             ),
+            Sub::Green { .. } => return None,
             Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::Retire { .. } => return None,
         })
     }
@@ -976,6 +985,9 @@ fn pack_show_cmd(cwd: &Path, worktree: Option<&Path>, overlay: Option<&Path>, js
                 None => Ok(None),
             }
         }
+        fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(Vec::new())
+        }
     }
     fn read_opt(p: &Path) -> villa::Result<Option<String>> {
         match crate::fsio::read_to_string(p) {
@@ -1211,6 +1223,36 @@ mod tests {
         }
     }
 
+    /// [D] pure: a worktree folder and a commit are both asked of the hub; a commit is frozen from the repository
+    /// directly, with no worktree made
+    #[test]
+    fn a_commit_is_asked_without_a_worktree() {
+        let cwd = Path::new("/w");
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let m = |a: &[&str]| p(a).unwrap().request(cwd);
+        // a commit (hex, and no such folder under the working directory)
+        assert_eq!(
+            m(&["green", sha]),
+            Some(("jobs/green", json!({"commit": sha})))
+        );
+        // a folder, relative to the working directory
+        assert_eq!(
+            m(&["green", "wt"]),
+            Some(("jobs/green", json!({"worktree": "/w/wt"})))
+        );
+        // --run and --tag ride along
+        assert_eq!(
+            m(&["green", "wt", "--run", "--tag", "g1"]),
+            Some((
+                "jobs/green",
+                json!({"worktree": "/w/wt", "run": true, "tag": "g1"})
+            ))
+        );
+        assert!(p(&["green"]).is_err());
+        assert!(p(&["green", "a", "b"]).is_err());
+        assert!(p(&["green", "wt", "--wat"]).is_err());
+    }
+
     /// [D] pure
     #[test]
     fn check_takes_stage_words_tag_and_flags() {
@@ -1385,6 +1427,9 @@ host = true
             }
             fn overlay(&self) -> villa::Result<Option<String>> {
                 Ok(Some(self.1.into()))
+            }
+            fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
+                Ok(vec![])
             }
         }
         let overlay = r#"jobs = 1

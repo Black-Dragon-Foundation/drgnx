@@ -39,6 +39,9 @@ impl Source for Texts {
     fn overlay(&self) -> villa::Result<Option<String>> {
         Ok(self.overlay.clone())
     }
+    fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
 }
 
 fn invalid(message: impl ToString) -> Error {
