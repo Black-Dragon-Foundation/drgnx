@@ -1,15 +1,18 @@
 //! skipan (*skipan*, arrangement, order): the one settings schema (docs/develop/standards/settings.md).
 //!
 //! A setting is defined once, with a [`Kind`], a default and a doc. Its value comes from the stack of [`Level`]s,
-//! the most specific last: built-in, user, machine, project, stream, language, document, pane. Any value answers
-//! "why do I have this?" with its [`Provenance`]: the level and, for a file, the file and line. The user, machine and
-//! project levels live in `.eld` files (read by huginn, written only through [`Settings::set`], which replaces the
-//! file atomically through eitri); the others live in memory, keyed by the stream, language, document or pane they
-//! belong to.
+//! the most specific last: built-in, setup, user, machine, project, project-local, override, stream, language,
+//! document, pane. Any value answers "why do I have this?" with its [`Provenance`]: the level and, for a file, the
+//! file and line. The user, machine, project and project-local levels live in TOML files (written only through
+//! [`Settings::set`], which edits the file keeping its comments and replaces it atomically through eitri); the others
+//! live in memory, keyed by the project, stream, language, document or pane they belong to.
+//!
+//! The project, project-local and override levels are scoped by project id, so one hub serves many projects at once.
+//! A level can be restricted ([`Settings::restrict`]): a repository's file may not set a key that changes trust.
 //!
 //! A command reads one [`SettingsSnapshot`]: a reload or a `set` while it runs never changes what it sees.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -17,19 +20,28 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+mod file;
 mod theme;
+use file::FileSpec;
 pub use theme::{THEME_KEY, ThemeSwitch};
 
-/// The head of a settings file: `(drgnx-settings :version 1 (KEY VALUE)…)`.
-pub const FILE_HEAD: &str = "drgnx-settings";
+/// The tag of an override that applies to every project.
+pub const GLOBAL: &str = "*";
 
 /// A level of the stack, the least specific first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Level {
     BuiltIn,
+    /// A setup's `settings.toml`: empty until the setups hub lands.
+    Setup,
     User,
     Machine,
+    /// The repository's `.drgnx/settings.toml`, committed.
     Project,
+    /// The user's private file for one project, outside the repository.
+    ProjectLocal,
+    /// What the editor holds for this session (in memory).
+    Override,
     Stream,
     Language,
     Document,
@@ -37,24 +49,30 @@ pub enum Level {
 }
 
 impl Level {
-    pub const ALL: [Level; 8] = [
+    pub const ALL: [Level; 11] = [
         Level::BuiltIn,
+        Level::Setup,
         Level::User,
         Level::Machine,
         Level::Project,
+        Level::ProjectLocal,
+        Level::Override,
         Level::Stream,
         Level::Language,
         Level::Document,
         Level::Pane,
     ];
 
-    /// The WIT name of the level (`built-in`, `user`, …).
+    /// The WIT name of the level (`built-in`, `setup`, `user`, `project-local`, `override`, …).
     pub fn name(self) -> &'static str {
         match self {
             Level::BuiltIn => "built-in",
+            Level::Setup => "setup",
             Level::User => "user",
             Level::Machine => "machine",
             Level::Project => "project",
+            Level::ProjectLocal => "project-local",
+            Level::Override => "override",
             Level::Stream => "stream",
             Level::Language => "language",
             Level::Document => "document",
@@ -66,9 +84,17 @@ impl Level {
         Level::ALL.into_iter().find(|l| l.name() == name)
     }
 
-    /// Whether the level can live in a file: user, machine and project.
+    /// Whether the level can live in a file: user, machine, project and project-local.
     pub fn is_file(self) -> bool {
-        matches!(self, Level::User | Level::Machine | Level::Project)
+        matches!(
+            self,
+            Level::User | Level::Machine | Level::Project | Level::ProjectLocal
+        )
+    }
+
+    /// Whether the level is one of a project: project, project-local and override.
+    pub fn is_project(self) -> bool {
+        matches!(self, Level::Project | Level::ProjectLocal | Level::Override)
     }
 
     /// Whether a value at this level belongs to one stream, language, document or pane.
@@ -77,6 +103,11 @@ impl Level {
             self,
             Level::Stream | Level::Language | Level::Document | Level::Pane
         )
+    }
+
+    /// Whether a value at this level is stored under an id (a project, stream, language, document or pane).
+    fn takes_id(self) -> bool {
+        self.is_scoped() || self.is_project()
     }
 }
 
@@ -95,6 +126,8 @@ pub enum Kind {
     Str,
     /// A list of strings.
     List,
+    /// Any TOML value (a table, a list of tables, …), checked by the decoder of its definition.
+    Value,
 }
 
 impl Kind {
@@ -105,9 +138,52 @@ impl Kind {
             (Kind::Int, Value::Number(n)) if n.is_i64() => Some(v.clone()),
             (Kind::Float, Value::Number(n)) => n.as_f64().map(Value::from),
             (Kind::List, Value::Array(a)) if a.iter().all(Value::is_string) => Some(v.clone()),
+            (Kind::Value, v) if !v.is_null() => Some(v.clone()),
             _ => None,
         }
     }
+}
+
+/// How the levels' values of one setting combine.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Merge {
+    /// The most specific level's value replaces the whole value, lists and tables included.
+    #[default]
+    Replace,
+    /// For a set-like list: the levels' items are joined, and a level drops an item of a lower one with a
+    /// `KEY-remove` list beside the key.
+    Union,
+}
+
+/// What a bad entry in a file does to its setting.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum OnError {
+    /// The entry is skipped: the level below shows.
+    #[default]
+    Strict,
+    /// The entry that was good before the file changed stays.
+    LastGood,
+}
+
+/// A rule on a level (see [`Settings::restrict`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Rule {
+    /// The key may not be set at this level.
+    Deny(String),
+    /// The key holds a path (or a list of paths) that must stay inside the project root, after `..` and links.
+    InsideProject(String),
+}
+
+/// A check of a setting's value that the definer registers (for [`Kind::Value`] mostly): `Err` refuses the value.
+pub type Decoder = Arc<dyn Fn(&Value) -> villa::Result<()> + Send + Sync>;
+
+/// What a definition adds to its key, kind and default.
+#[derive(Clone, Default)]
+pub struct Options {
+    pub merge: Merge,
+    pub on_error: OnError,
+    /// Run on every value read from a file or set, after the kind fits.
+    pub decoder: Option<Decoder>,
 }
 
 /// A Rust type a setting is read as.
@@ -155,8 +231,17 @@ pub enum Source {
     Default,
     /// A line of a settings file.
     File { path: PathBuf, line: u32 },
+    /// A line of a file of a setup, pinned at a commit.
+    Setup {
+        name: String,
+        commit: String,
+        path: String,
+        line: u32,
+    },
     /// An extension's override.
     Extension(String),
+    /// What the editor holds for the session; SOURCE says who asked (the user, an extension, an agent).
+    Override { source: String },
     /// Set by code at run time, for a level that has no file.
     Runtime,
 }
@@ -173,15 +258,23 @@ impl fmt::Display for Provenance {
         match &self.source {
             Source::Default => write!(f, "{} default", self.level),
             Source::File { path, line } => write!(f, "{} {}:{line}", self.level, path.display()),
+            Source::Setup {
+                name,
+                commit,
+                path,
+                line,
+            } => write!(f, "{} {name}@{commit} {path}:{line}", self.level),
             Source::Extension(id) => write!(f, "{} by extension {id}", self.level),
+            Source::Override { source } => write!(f, "{} (editor: {source})", self.level),
             Source::Runtime => write!(f, "{} (set in this session)", self.level),
         }
     }
 }
 
-/// What the scoped levels are read for: the stream, language, document and pane the caller is in.
+/// What the scoped levels are read for: the project, stream, language, document and pane the caller is in.
 #[derive(Clone, Default, Debug)]
 pub struct Scope {
+    pub project: Option<String>,
     pub stream: Option<String>,
     pub language: Option<String>,
     pub document: Option<String>,
@@ -189,13 +282,16 @@ pub struct Scope {
 }
 
 impl Scope {
-    fn tag(&self, level: Level) -> Option<&str> {
+    /// The tags to look at for LEVEL, the first the most specific. A level with no id for this scope has none.
+    fn tags(&self, level: Level) -> [Option<&str>; 2] {
         match level {
-            Level::Stream => self.stream.as_deref(),
-            Level::Language => self.language.as_deref(),
-            Level::Document => self.document.as_deref(),
-            Level::Pane => self.pane.as_deref(),
-            _ => Some(""),
+            Level::Stream => [self.stream.as_deref(), None],
+            Level::Language => [self.language.as_deref(), None],
+            Level::Document => [self.document.as_deref(), None],
+            Level::Pane => [self.pane.as_deref(), None],
+            Level::Project | Level::ProjectLocal => [self.project.as_deref(), None],
+            Level::Override => [self.project.as_deref(), Some(GLOBAL)],
+            _ => [Some(""), None],
         }
     }
 }
@@ -204,19 +300,37 @@ impl Scope {
 struct Def {
     kind: Kind,
     default: Value,
+    merge: Merge,
+    on_error: OnError,
+    decoder: Option<Decoder>,
+}
+
+impl Def {
+    fn fit(&self, v: &Value) -> Option<Value> {
+        self.kind.fit(v)
+    }
+
+    fn decode(&self, v: &Value) -> villa::Result<()> {
+        match &self.decoder {
+            Some(d) => d(v),
+            None => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone)]
 struct Entry {
     value: Value,
     source: Source,
+    /// The items this level drops from the lower levels (a `union` setting).
+    remove: Vec<Value>,
 }
 
 /// One consistent view of every setting: it never changes after it is made.
 #[derive(Clone, Default)]
 pub struct SettingsSnapshot {
     defs: BTreeMap<String, Def>,
-    /// (key, level, tag): the tag is the scope id of a scoped level, else empty
+    /// (key, level, tag): the tag is the id of a scoped or project level (`*` for a global override), else empty
     entries: BTreeMap<(String, Level, String), Entry>,
     generation: u64,
 }
@@ -227,26 +341,35 @@ impl SettingsSnapshot {
         self.generation
     }
 
-    fn resolve(&self, key: &str, scope: &Scope) -> villa::Result<(Value, Provenance)> {
-        let def = self
-            .defs
+    fn def(&self, key: &str) -> villa::Result<&Def> {
+        self.defs
             .get(key)
-            .ok_or_else(|| villa::Error::not_found(format!("There is no setting `{key}`.")))?;
+            .ok_or_else(|| villa::Error::not_found(format!("There is no setting `{key}`.")))
+    }
+
+    fn entry(&self, key: &str, level: Level, tag: &str) -> Option<&Entry> {
+        self.entries.get(&(key.to_string(), level, tag.to_string()))
+    }
+
+    fn resolve(&self, key: &str, scope: &Scope) -> villa::Result<(Value, Provenance)> {
+        let def = self.def(key)?;
+        if def.merge == Merge::Union {
+            return Ok(self.resolve_union(key, def, scope));
+        }
         for level in Level::ALL.into_iter().rev() {
             if level == Level::BuiltIn {
                 break;
             }
-            let Some(tag) = scope.tag(level) else {
-                continue;
-            };
-            if let Some(e) = self.entries.get(&(key.to_string(), level, tag.to_string())) {
-                return Ok((
-                    e.value.clone(),
-                    Provenance {
-                        level,
-                        source: e.source.clone(),
-                    },
-                ));
+            for tag in scope.tags(level).into_iter().flatten() {
+                if let Some(e) = self.entry(key, level, tag) {
+                    return Ok((
+                        e.value.clone(),
+                        Provenance {
+                            level,
+                            source: e.source.clone(),
+                        },
+                    ));
+                }
             }
         }
         Ok((
@@ -258,7 +381,35 @@ impl SettingsSnapshot {
         ))
     }
 
-    /// The setting as T, outside any stream, language, document or pane.
+    /// The levels' lists joined from the least specific up: each level first drops what it removes, then adds its
+    /// items that are not there yet. The provenance is the most specific level that took part.
+    fn resolve_union(&self, key: &str, def: &Def, scope: &Scope) -> (Value, Provenance) {
+        let mut items: Vec<Value> = def.default.as_array().cloned().unwrap_or_default();
+        let mut prov = Provenance {
+            level: Level::BuiltIn,
+            source: Source::Default,
+        };
+        for level in Level::ALL.into_iter().skip(1) {
+            for tag in scope.tags(level).into_iter().rev().flatten() {
+                let Some(e) = self.entry(key, level, tag) else {
+                    continue;
+                };
+                items.retain(|i| !e.remove.contains(i));
+                for i in e.value.as_array().into_iter().flatten() {
+                    if !items.contains(i) {
+                        items.push(i.clone());
+                    }
+                }
+                prov = Provenance {
+                    level,
+                    source: e.source.clone(),
+                };
+            }
+        }
+        (Value::Array(items), prov)
+    }
+
+    /// The setting as T, outside any project, stream, language, document or pane.
     pub fn get<T: SettingValue>(&self, key: &str) -> villa::Result<T> {
         self.get_in(key, &Scope::default())
     }
@@ -284,6 +435,11 @@ impl SettingsSnapshot {
     pub fn provenance_in(&self, key: &str, scope: &Scope) -> villa::Result<Provenance> {
         Ok(self.resolve(key, scope)?.1)
     }
+
+    /// What a bad entry of the setting does (the hub keeps the last good value of a [`OnError::LastGood`] key).
+    pub fn on_error(&self, key: &str) -> villa::Result<OnError> {
+        Ok(self.def(key)?.on_error)
+    }
 }
 
 /// A setting changed: what a watcher is told.
@@ -295,7 +451,9 @@ pub struct Changed {
 
 struct Inner {
     cur: Arc<SettingsSnapshot>,
-    files: BTreeMap<Level, PathBuf>,
+    /// (level, tag): the tag is the project id of a project level, else empty
+    files: BTreeMap<(Level, String), FileSpec>,
+    rules: BTreeMap<Level, Vec<Rule>>,
     watchers: Vec<Sender<Changed>>,
 }
 
@@ -346,76 +504,16 @@ fn read_file(path: &Path) -> villa::Result<Option<Vec<u8>>> {
     }
 }
 
-fn quote(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn render_value(v: &Value) -> String {
-    match v {
-        Value::Bool(true) => "t".into(),
-        Value::Bool(false) | Value::Null => "nil".into(),
-        Value::Number(n) => {
-            if n.is_f64() && n.as_f64().is_some_and(|f| f.fract() == 0.0) {
-                format!("{:.1}", n.as_f64().unwrap_or_default())
-            } else {
-                n.to_string()
-            }
-        }
-        Value::String(s) => quote(s),
-        Value::Array(a) if a.is_empty() => "nil".into(),
-        Value::Array(a) => format!(
-            "({})",
-            a.iter().map(render_value).collect::<Vec<_>>().join(" ")
-        ),
-        Value::Object(_) => "nil".into(),
-    }
-}
-
-/// The file text for LEVEL's entries (no scope tag), and each key's line.
-fn render(snap: &SettingsSnapshot, level: Level) -> (String, BTreeMap<String, u32>) {
-    let mut text = format!("({FILE_HEAD} :version 1");
-    let mut lines = BTreeMap::new();
-    let mut line = 1;
-    for ((key, l, tag), e) in &snap.entries {
-        if *l == level && tag.is_empty() {
-            line += 1;
-            lines.insert(key.clone(), line);
-            text.push_str(&format!("\n ({key} {})", render_value(&e.value)));
-        }
-    }
-    text.push_str(")\n");
-    (text, lines)
-}
-
-fn node_value(kind: Kind, n: &huginn::value::Node) -> Option<Value> {
-    use huginn::value::Datum;
-    match (kind, &n.datum) {
-        (Kind::Bool, Datum::Sym(s)) if s == "t" => Some(Value::Bool(true)),
-        (Kind::Bool, Datum::Sym(s)) if s == "nil" => Some(Value::Bool(false)),
-        (Kind::Int, Datum::Int(i)) => Some(Value::from(*i)),
-        (Kind::Float, Datum::Float(f)) => Some(Value::from(*f)),
-        (Kind::Float, Datum::Int(i)) => Some(Value::from(*i as f64)),
-        (Kind::Str, Datum::Str(s)) => Some(Value::String(s.clone())),
-        (Kind::List, Datum::Sym(s)) if s == "nil" => Some(Value::Array(Vec::new())),
-        (Kind::List, Datum::List(items)) => items
-            .iter()
-            .map(|i| match &i.datum {
-                Datum::Str(s) => Some(Value::String(s.clone())),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()
-            .map(Value::Array),
-        _ => None,
+/// The file's text, or empty for a file that is not there yet.
+fn read_text(path: &Path) -> villa::Result<String> {
+    match read_file(path)? {
+        Some(b) => String::from_utf8(b).map_err(|_| {
+            villa::Error::invalid(format!(
+                "The settings file {} is not UTF-8.",
+                path.display()
+            ))
+        }),
+        None => Ok(String::new()),
     }
 }
 
@@ -425,6 +523,7 @@ impl Settings {
             inner: Mutex::new(Inner {
                 cur: Arc::new(SettingsSnapshot::default()),
                 files: BTreeMap::new(),
+                rules: BTreeMap::new(),
                 watchers: Vec::new(),
             }),
         }
@@ -436,11 +535,33 @@ impl Settings {
 
     /// Define a setting: its key, kind and default. The default must fit the kind.
     pub fn define(&self, key: &str, kind: Kind, default: Value) -> villa::Result<()> {
+        self.define_with(key, kind, default, Options::default())
+    }
+
+    /// Define a setting with its merge mode, its error mode and its decoder. A `Union` setting is a list.
+    pub fn define_with(
+        &self,
+        key: &str,
+        kind: Kind,
+        default: Value,
+        options: Options,
+    ) -> villa::Result<()> {
         let Some(default) = kind.fit(&default) else {
             return Err(villa::Error::invalid(format!(
                 "The default of `{key}` does not fit its kind."
             )));
         };
+        if options.merge == Merge::Union && !default.is_array() {
+            return Err(villa::Error::invalid(format!(
+                "The setting `{key}` is merged as a union, so it must be a list."
+            )));
+        }
+        if let Some(d) = &options.decoder {
+            d(&default).map_err(|e| {
+                villa::Error::invalid(format!("The default of `{key}` is refused by its decoder."))
+                    .with_detail(e.to_string())
+            })?;
+        }
         let mut g = self.lock();
         if g.cur.defs.contains_key(key) {
             return Err(villa::Error::conflict(format!(
@@ -448,19 +569,85 @@ impl Settings {
             )));
         }
         let mut next = (*g.cur).clone();
-        next.defs.insert(key.to_string(), Def { kind, default });
+        next.defs.insert(
+            key.to_string(),
+            Def {
+                kind,
+                default,
+                merge: options.merge,
+                on_error: options.on_error,
+                decoder: options.decoder,
+            },
+        );
         g.cur = Arc::new(next);
         Ok(())
     }
 
-    /// Where LEVEL's file is (user, machine or project). It is read by [`Settings::reload`] and written by `set`.
+    /// Where the file of LEVEL is (user or machine). It is read by [`Settings::reload`] and written by `set`. A
+    /// project level has one file per project: [`Settings::attach_project`].
     pub fn attach(&self, level: Level, path: impl Into<PathBuf>) -> villa::Result<()> {
-        if !level.is_file() {
+        match level {
+            Level::User | Level::Machine => {}
+            Level::Setup => {
+                return Err(villa::Error::refused(
+                    "The setup level stays empty until the setups hub lands.",
+                ));
+            }
+            Level::Project | Level::ProjectLocal => {
+                return Err(villa::Error::invalid(format!(
+                    "The {level} level has one file per project: use attach_project."
+                )));
+            }
+            _ => {
+                return Err(villa::Error::invalid(format!(
+                    "The {level} level has no file."
+                )));
+            }
+        }
+        self.lock().files.insert(
+            (level, String::new()),
+            FileSpec {
+                path: path.into(),
+                root: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Where the file of a project level is for the project PROJECT (the project id), whose root is ROOT (the
+    /// base of an `InsideProject` rule).
+    pub fn attach_project(
+        &self,
+        level: Level,
+        project: &str,
+        root: impl Into<PathBuf>,
+        path: impl Into<PathBuf>,
+    ) -> villa::Result<()> {
+        if !matches!(level, Level::Project | Level::ProjectLocal) {
             return Err(villa::Error::invalid(format!(
-                "The {level} level has no file."
+                "The {level} level is not a project's file."
             )));
         }
-        self.lock().files.insert(level, path.into());
+        check_id(project)?;
+        self.lock().files.insert(
+            (level, project.to_string()),
+            FileSpec {
+                path: path.into(),
+                root: Some(root.into()),
+            },
+        );
+        Ok(())
+    }
+
+    /// Restrict LEVEL: its rules replace the ones it had. A rule's key need not be defined yet. On load, a denied key
+    /// is skipped and a path that leaves the project is skipped, one problem each; `set` refuses both.
+    pub fn restrict(&self, level: Level, rules: Vec<Rule>) -> villa::Result<()> {
+        if !level.is_file() && level != Level::Setup {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level is the user's own: it is not restricted."
+            )));
+        }
+        self.lock().rules.insert(level, rules);
         Ok(())
     }
 
@@ -496,18 +683,25 @@ impl Settings {
         });
     }
 
-    /// Set KEY at LEVEL (user, machine, project: the file, atomically; built-in is refused). A level of a stream,
-    /// language, document or pane is set with [`Settings::set_scoped`].
+    /// Set KEY at LEVEL (user or machine: the file, atomically; built-in and setup are refused). A level of a project,
+    /// stream, language, document or pane is set with [`Settings::set_scoped`], an override with
+    /// [`Settings::set_override`].
     pub fn set(&self, key: &str, value: Value, level: Level) -> villa::Result<()> {
-        if level.is_scoped() {
+        if level.takes_id() {
             return Err(villa::Error::invalid(format!(
-                "The {level} level needs the id it applies to: use set_scoped."
+                "The {level} level needs the id it applies to: use {}.",
+                if level == Level::Override {
+                    "set_override"
+                } else {
+                    "set_scoped"
+                }
             )));
         }
         self.set_at(key, value, level, "", Source::Runtime)
     }
 
-    /// Set KEY at a scoped LEVEL, for the stream, language, document or pane named SCOPE_ID.
+    /// Set KEY at a level that takes an id, for the project, stream, language, document or pane named SCOPE_ID. A
+    /// project level with a file is written to it.
     pub fn set_scoped(
         &self,
         key: &str,
@@ -515,12 +709,36 @@ impl Settings {
         level: Level,
         scope_id: &str,
     ) -> villa::Result<()> {
-        if !level.is_scoped() || scope_id.is_empty() {
+        if !level.takes_id() || level == Level::Override {
             return Err(villa::Error::invalid(format!(
-                "The {level} level takes no scope id, or the id is empty."
+                "The {level} level takes no scope id here."
             )));
         }
+        check_id(scope_id)?;
         self.set_at(key, value, level, scope_id, Source::Runtime)
+    }
+
+    /// An override of KEY for the project PROJECT, or for every project (None). It is in memory; ORIGIN says who
+    /// asked (shown as `override (editor: ORIGIN)`).
+    pub fn set_override(
+        &self,
+        key: &str,
+        value: Value,
+        project: Option<&str>,
+        origin: &str,
+    ) -> villa::Result<()> {
+        if let Some(p) = project {
+            check_id(p)?;
+        }
+        self.set_at(
+            key,
+            value,
+            Level::Override,
+            project.unwrap_or(GLOBAL),
+            Source::Override {
+                source: origin.to_string(),
+            },
+        )
     }
 
     /// An extension's override of KEY at a scoped LEVEL, for the stream, language, document or pane named SCOPE_ID (in
@@ -562,37 +780,71 @@ impl Settings {
         if level == Level::BuiltIn {
             return Err(villa::Error::refused("Built-in settings are fixed."));
         }
+        if level == Level::Setup {
+            return Err(villa::Error::refused(
+                "A setup's settings come from its file, not from a set.",
+            ));
+        }
         let mut g = self.lock();
         let Some(def) = g.cur.defs.get(key) else {
             return Err(villa::Error::not_found(format!(
                 "There is no setting `{key}`."
             )));
         };
-        let Some(value) = def.kind.fit(&value) else {
+        let Some(value) = def.fit(&value) else {
             return Err(villa::Error::invalid(format!(
                 "The value does not fit the setting `{key}`."
             )));
         };
+        def.decode(&value)?;
+        let spec = if level.is_file() {
+            g.files.get(&(level, tag.to_string())).cloned()
+        } else {
+            None
+        };
+        let rules = g.rules.get(&level).cloned().unwrap_or_default();
+        if file::denied(&rules, key) {
+            return Err(villa::Error::refused(format!(
+                "The setting `{key}` may not be set at the {level} level."
+            )));
+        }
+        let root = spec.as_ref().and_then(|s| s.root.as_deref());
+        if file::escapes(&rules, key, &value, root) {
+            return Err(villa::Error::refused(format!(
+                "The setting `{key}` names a path outside the project: it may not be set at the {level} level."
+            )));
+        }
         let mut next = (*g.cur).clone();
-        next.entries.insert(
-            (key.to_string(), level, tag.to_string()),
-            Entry { value, source },
-        );
-        // a file level is written first: a failed write leaves memory as it was
-        if level.is_file()
-            && tag.is_empty()
-            && let Some(path) = g.files.get(&level).cloned()
-        {
-            let (text, lines) = render(&next, level);
-            eitri::replace_file(&path, text.as_bytes()).map_err(|e| fs_error(&path, e))?;
-            for ((k, l, t), e) in &mut next.entries {
-                if *l == level && t.is_empty() {
-                    e.source = Source::File {
-                        path: path.clone(),
-                        line: lines.get(k).copied().unwrap_or(1),
-                    };
-                }
+        if let Some(spec) = spec {
+            // a file level is written first: a failed write leaves memory as it was
+            let text = file::edit(&read_text(&spec.path)?, key, &value)?;
+            eitri::replace_file(&spec.path, text.as_bytes())
+                .map_err(|e| fs_error(&spec.path, e))?;
+            let parsed = file::read(
+                &next.defs,
+                level,
+                &spec.path,
+                &text,
+                &rules,
+                spec.root.as_deref(),
+            )
+            .map_err(|p| {
+                villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
+            })?;
+            next.entries
+                .retain(|(_, l, t), _| !(*l == level && t == tag));
+            for (k, e) in parsed.entries {
+                next.entries.insert((k, level, tag.to_string()), e);
             }
+        } else {
+            next.entries.insert(
+                (key.to_string(), level, tag.to_string()),
+                Entry {
+                    value,
+                    source,
+                    remove: Vec::new(),
+                },
+            );
         }
         next.generation += 1;
         let generation = next.generation;
@@ -602,92 +854,75 @@ impl Settings {
     }
 
     /// Read every attached file again (a missing file is an empty level). A file that cannot be read keeps its level as
-    /// it was and is reported; so is each entry that could not be read. Watchers hear of every key that changed.
+    /// it was and is reported; so is each entry that could not be read, and each entry a restriction skipped. Watchers
+    /// hear of every key that changed, for the global stack and for each project.
     pub fn reload(&self) -> villa::Result<Vec<String>> {
         let mut g = self.lock();
         let mut next = (*g.cur).clone();
         let mut problems = Vec::new();
-        for (level, path) in g.files.clone() {
-            let bytes = match read_file(&path) {
-                Ok(b) => b,
+        for ((level, tag), spec) in g.files.clone() {
+            let text = match read_text(&spec.path) {
+                Ok(t) => t,
                 Err(e) => {
-                    problems.push(format!("{}: {e}", path.display()));
+                    problems.push(format!("{}: {e}", spec.path.display()));
                     continue;
                 }
             };
-            let mut fresh: BTreeMap<(String, Level, String), Entry> = BTreeMap::new();
-            if let Some(bytes) = bytes {
-                let file = match huginn::form::parse_settings(
-                    &bytes,
-                    FILE_HEAD,
-                    huginn::read::Limits::default(),
-                ) {
-                    Ok(f) => f,
-                    Err(r) => {
-                        let line =
-                            huginn::span::line_col(&String::from_utf8_lossy(&bytes), r.span.start)
-                                .0;
-                        problems.push(format!("{}:{line}: {}", path.display(), r.message));
-                        continue;
-                    }
-                };
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                let line_of = |at: usize| huginn::span::line_col(&text, at).0;
-                for p in &file.problems {
-                    problems.push(format!(
-                        "{}:{}: {}",
-                        path.display(),
-                        line_of(p.span.start),
-                        p.message
-                    ));
+            let rules = g.rules.get(&level).cloned().unwrap_or_default();
+            let parsed = match file::read(
+                &next.defs,
+                level,
+                &spec.path,
+                &text,
+                &rules,
+                spec.root.as_deref(),
+            ) {
+                Ok(p) => p,
+                Err(problem) => {
+                    problems.push(problem);
+                    continue;
                 }
-                for e in &file.entries {
-                    let line = line_of(e.span.start);
-                    let Some(def) = next.defs.get(&e.var) else {
-                        problems.push(format!(
-                            "{}:{line}: there is no setting `{}`",
-                            path.display(),
-                            e.var
-                        ));
-                        continue;
-                    };
-                    if !e.scope.is_empty() {
-                        problems.push(format!(
-                            "{}:{line}: sections are not supported: `{}`",
-                            path.display(),
-                            e.var
-                        ));
-                        continue;
-                    }
-                    let Some(value) = node_value(def.kind, &e.value) else {
-                        problems.push(format!(
-                            "{}:{line}: the value of `{}` does not fit its kind",
-                            path.display(),
-                            e.var
-                        ));
-                        continue;
-                    };
-                    fresh.insert(
-                        (e.var.clone(), level, String::new()),
-                        Entry {
-                            value,
-                            source: Source::File {
-                                path: path.clone(),
-                                line,
-                            },
-                        },
-                    );
+            };
+            problems.extend(parsed.problems);
+            let mut fresh: BTreeMap<(String, Level, String), Entry> = parsed
+                .entries
+                .into_iter()
+                .map(|(k, e)| ((k, level, tag.clone()), e))
+                .collect();
+            for key in parsed.bad {
+                let id = (key.clone(), level, tag.clone());
+                if next
+                    .defs
+                    .get(&key)
+                    .is_some_and(|d| d.on_error == OnError::LastGood)
+                    && let Some(old) = g.cur.entries.get(&id)
+                {
+                    fresh.entry(id).or_insert_with(|| old.clone());
                 }
             }
             next.entries
-                .retain(|(_, l, t), _| !(*l == level && t.is_empty()));
+                .retain(|(_, l, t), _| !(*l == level && *t == tag));
             next.entries.extend(fresh);
         }
+        let projects: BTreeSet<&str> = [&*g.cur, &next]
+            .into_iter()
+            .flat_map(|s| s.entries.keys())
+            .filter(|(_, l, t)| l.is_project() && t != GLOBAL)
+            .map(|(_, _, t)| t.as_str())
+            .collect();
+        let mut scopes = vec![Scope::default()];
+        scopes.extend(projects.into_iter().map(|p| Scope {
+            project: Some(p.to_string()),
+            ..Scope::default()
+        }));
         let mut changed: Vec<String> = Vec::new();
         for key in next.defs.keys() {
-            let was = g.cur.resolve(key, &Scope::default()).ok();
-            let now = next.resolve(key, &Scope::default()).ok();
-            if was != now {
+            let differs = scopes.iter().any(|scope| {
+                let was = g.cur.resolve(key, scope).ok();
+                let now = next.resolve(key, scope).ok();
+                was != now
+            });
+            if differs {
                 changed.push(key.clone());
             }
         }
@@ -699,4 +934,12 @@ impl Settings {
         }
         Ok(problems)
     }
+}
+
+/// A project id or scope id: not empty, and not the global tag.
+fn check_id(id: &str) -> villa::Result<()> {
+    if id.is_empty() || id == GLOBAL {
+        return Err(villa::Error::invalid("The id is empty or reserved."));
+    }
+    Ok(())
 }

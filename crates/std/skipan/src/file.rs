@@ -1,0 +1,386 @@
+//! The settings files: TOML read with spans (file:line for every value), edited keeping comments, and the level
+//! restrictions applied while reading and writing.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use toml_edit::{Document, DocumentMut, Item, Table};
+
+use crate::{Def, Entry, Level, Merge, Rule, Source};
+
+/// The deepest table nesting a settings file may have (the limit huginn's reader had).
+pub(crate) const MAX_DEPTH: usize = 32;
+
+/// The suffix of the key beside a `union` setting that drops items the lower levels joined.
+pub(crate) const REMOVE_SUFFIX: &str = "-remove";
+
+/// The 1-based line of byte OFFSET in TEXT.
+fn line_of(text: &str, offset: usize) -> u32 {
+    let end = offset.min(text.len());
+    let n = text.as_bytes()[..end]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count();
+    u32::try_from(n + 1).unwrap_or(u32::MAX)
+}
+
+fn item_json(item: &Item, depth: usize) -> Result<Value, String> {
+    if depth > MAX_DEPTH {
+        return Err(format!("nested deeper than {MAX_DEPTH} levels"));
+    }
+    match item {
+        Item::Value(v) => value_json(v, depth),
+        Item::Table(t) => {
+            let mut map = serde_json::Map::new();
+            for (k, i) in t.iter() {
+                map.insert(k.to_string(), item_json(i, depth + 1)?);
+            }
+            Ok(Value::Object(map))
+        }
+        Item::ArrayOfTables(a) => a
+            .iter()
+            .map(|t| {
+                let mut map = serde_json::Map::new();
+                for (k, i) in t.iter() {
+                    map.insert(k.to_string(), item_json(i, depth + 2)?);
+                }
+                Ok(Value::Object(map))
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .map(Value::Array),
+        Item::None => Err("it has no value".into()),
+    }
+}
+
+fn value_json(v: &toml_edit::Value, depth: usize) -> Result<Value, String> {
+    if depth > MAX_DEPTH {
+        return Err(format!("nested deeper than {MAX_DEPTH} levels"));
+    }
+    match v {
+        toml_edit::Value::String(s) => Ok(Value::String(s.value().clone())),
+        toml_edit::Value::Integer(i) => Ok(Value::from(*i.value())),
+        toml_edit::Value::Float(f) => serde_json::Number::from_f64(*f.value())
+            .map(Value::Number)
+            .ok_or_else(|| "a float must be finite".to_string()),
+        toml_edit::Value::Boolean(b) => Ok(Value::Bool(*b.value())),
+        toml_edit::Value::Datetime(d) => Ok(Value::String(d.value().to_string())),
+        toml_edit::Value::Array(a) => a
+            .iter()
+            .map(|v| value_json(v, depth + 1))
+            .collect::<Result<Vec<_>, String>>()
+            .map(Value::Array),
+        toml_edit::Value::InlineTable(t) => {
+            let mut map = serde_json::Map::new();
+            for (k, v) in t.iter() {
+                map.insert(k.to_string(), value_json(v, depth + 1)?);
+            }
+            Ok(Value::Object(map))
+        }
+    }
+}
+
+fn json_toml(v: &Value) -> villa::Result<toml_edit::Value> {
+    Ok(match v {
+        Value::Null => return Err(villa::Error::invalid("A setting cannot hold null.")),
+        Value::Bool(b) => toml_edit::Value::from(*b),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                toml_edit::Value::from(i)
+            } else if let Some(f) = n.as_f64().filter(|f| f.is_finite() && !n.is_u64()) {
+                toml_edit::Value::from(f)
+            } else {
+                return Err(villa::Error::invalid(
+                    "A number does not fit a settings file.",
+                ));
+            }
+        }
+        Value::String(s) => toml_edit::Value::from(s.as_str()),
+        Value::Array(a) => {
+            let mut arr = toml_edit::Array::new();
+            for i in a {
+                arr.push(json_toml(i)?);
+            }
+            toml_edit::Value::from(arr)
+        }
+        Value::Object(o) => {
+            let mut t = toml_edit::InlineTable::new();
+            for (k, i) in o {
+                t.insert(k.as_str(), json_toml(i)?);
+            }
+            toml_edit::Value::from(t)
+        }
+    })
+}
+
+/// Whether RULES deny KEY at its level outright.
+pub(crate) fn denied(rules: &[Rule], key: &str) -> bool {
+    rules.iter().any(|r| matches!(r, Rule::Deny(k) if k == key))
+}
+
+/// Whether KEY's value names a path that leaves ROOT (after `..` and links), or ROOT is not known.
+pub(crate) fn escapes(rules: &[Rule], key: &str, value: &Value, root: Option<&Path>) -> bool {
+    if !rules
+        .iter()
+        .any(|r| matches!(r, Rule::InsideProject(k) if k == key))
+    {
+        return false;
+    }
+    let Some(root) = root else {
+        return true;
+    };
+    let paths: Vec<&str> = match value {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    !paths.into_iter().all(|p| inside(root, Path::new(p)))
+}
+
+/// Whether P, read from ROOT, stays inside ROOT once `..` and links are followed. The part of P that does not exist
+/// yet is resolved by name, since a missing name is not a link.
+fn inside(root: &Path, p: &Path) -> bool {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut existing = root.join(p);
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let base = loop {
+        if let Ok(c) = std::fs::canonicalize(&existing) {
+            break c;
+        }
+        let Some(name) = existing.components().next_back() else {
+            return false;
+        };
+        tail.push(name.as_os_str().to_os_string());
+        if !existing.pop() {
+            return false;
+        }
+    };
+    let mut at = base;
+    for name in tail.into_iter().rev() {
+        match name.to_str() {
+            Some("..") => {
+                at.pop();
+            }
+            Some(".") => {}
+            _ => at.push(name),
+        }
+    }
+    at.starts_with(&root)
+}
+
+/// What one file holds.
+pub(crate) struct Parsed {
+    pub entries: BTreeMap<String, Entry>,
+    pub problems: Vec<String>,
+    /// Keys whose entry was refused (not restricted): a `LastGood` setting keeps its previous entry.
+    pub bad: Vec<String>,
+}
+
+struct Reader<'a> {
+    defs: &'a BTreeMap<String, Def>,
+    level: Level,
+    path: &'a Path,
+    text: &'a str,
+    rules: &'a [Rule],
+    root: Option<&'a Path>,
+    out: Parsed,
+    removes: BTreeMap<String, (Vec<Value>, u32)>,
+}
+
+impl Reader<'_> {
+    fn problem(&mut self, line: u32, message: String) {
+        self.out
+            .problems
+            .push(format!("{}:{line}: {message}", self.path.display()));
+    }
+
+    fn walk(&mut self, table: &Table, prefix: &str, depth: usize) {
+        for (name, item) in table.iter() {
+            let key = if prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            let line = table
+                .key(name)
+                .and_then(|k| k.span())
+                .map_or(1, |s| line_of(self.text, s.start));
+            if depth > MAX_DEPTH {
+                self.problem(
+                    line,
+                    format!("`{key}` is nested deeper than {MAX_DEPTH} levels"),
+                );
+                continue;
+            }
+            let defs = self.defs;
+            if let Some(def) = defs.get(&key) {
+                self.accept(&key, def, item, line);
+                continue;
+            }
+            if let Some(base) = key.strip_suffix(REMOVE_SUFFIX)
+                && defs.get(base).is_some_and(|d| d.merge == Merge::Union)
+            {
+                self.remove(base, item, line);
+                continue;
+            }
+            match item {
+                Item::Table(t) => self.walk(t, &key, depth + 1),
+                _ => self.problem(line, format!("there is no setting `{key}`")),
+            }
+        }
+    }
+
+    fn accept(&mut self, key: &str, def: &Def, item: &Item, line: u32) {
+        if denied(self.rules, key) {
+            self.problem(
+                line,
+                format!(
+                    "`{key}` may not be set at the {} level; skipped",
+                    self.level
+                ),
+            );
+            return;
+        }
+        let json = match item_json(item, 0) {
+            Ok(j) => j,
+            Err(m) => {
+                self.problem(line, format!("the value of `{key}` is not usable: {m}"));
+                self.out.bad.push(key.to_string());
+                return;
+            }
+        };
+        let Some(value) = def.fit(&json) else {
+            self.problem(line, format!("the value of `{key}` does not fit its kind"));
+            self.out.bad.push(key.to_string());
+            return;
+        };
+        if let Err(e) = def.decode(&value) {
+            self.problem(line, format!("the value of `{key}` was refused: {e}"));
+            self.out.bad.push(key.to_string());
+            return;
+        }
+        if escapes(self.rules, key, &value, self.root) {
+            self.problem(
+                line,
+                format!("`{key}` names a path outside the project; skipped"),
+            );
+            return;
+        }
+        self.out.entries.insert(
+            key.to_string(),
+            Entry {
+                value,
+                source: Source::File {
+                    path: self.path.to_path_buf(),
+                    line,
+                },
+                remove: Vec::new(),
+            },
+        );
+    }
+
+    fn remove(&mut self, base: &str, item: &Item, line: u32) {
+        match item_json(item, 0) {
+            Ok(Value::Array(a)) => {
+                self.removes.insert(base.to_string(), (a, line));
+            }
+            _ => self.problem(line, format!("`{base}{REMOVE_SUFFIX}` must be a list")),
+        }
+    }
+}
+
+/// Read TEXT (the file at PATH, holding LEVEL) as settings. An error is a file that does not parse, as one problem.
+pub(crate) fn read(
+    defs: &BTreeMap<String, Def>,
+    level: Level,
+    path: &Path,
+    text: &str,
+    rules: &[Rule],
+    root: Option<&Path>,
+) -> Result<Parsed, String> {
+    let doc = Document::parse(text).map_err(|e| {
+        let line = e.span().map_or(1, |s| line_of(text, s.start));
+        format!("{}:{line}: {}", path.display(), e.message())
+    })?;
+    let mut r = Reader {
+        defs,
+        level,
+        path,
+        text,
+        rules,
+        root,
+        out: Parsed {
+            entries: BTreeMap::new(),
+            problems: Vec::new(),
+            bad: Vec::new(),
+        },
+        removes: BTreeMap::new(),
+    };
+    r.walk(doc.as_table(), "", 0);
+    let removes = std::mem::take(&mut r.removes);
+    let mut out = r.out;
+    for (base, (items, line)) in removes {
+        out.entries
+            .entry(base)
+            .or_insert_with(|| Entry {
+                value: Value::Array(Vec::new()),
+                source: Source::File {
+                    path: path.to_path_buf(),
+                    line,
+                },
+                remove: Vec::new(),
+            })
+            .remove = items;
+    }
+    Ok(out)
+}
+
+/// TEXT with KEY (a dotted path) set to VALUE. Comments, order and the other keys stay; a replaced value keeps the
+/// comment after it.
+pub(crate) fn edit(text: &str, key: &str, value: &Value) -> villa::Result<String> {
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
+        villa::Error::invalid("The settings file does not parse; it was not changed.")
+            .with_detail(e.to_string())
+    })?;
+    let mut segs: Vec<&str> = key.split('.').collect();
+    let Some(last) = segs.pop() else {
+        return Err(villa::Error::invalid("A setting key is empty."));
+    };
+    let mut table: &mut Table = doc.as_table_mut();
+    for seg in segs {
+        let item = table.entry(seg).or_insert_with(|| {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            Item::Table(t)
+        });
+        match item {
+            Item::Table(t) => table = t,
+            _ => {
+                return Err(villa::Error::conflict(format!(
+                    "`{seg}` in the settings file is a value, not a table: `{key}` cannot go inside it."
+                )));
+            }
+        }
+    }
+    let mut new = json_toml(value)?;
+    match table.get_mut(last) {
+        Some(item) => {
+            if let Item::Value(old) = item {
+                *new.decor_mut() = old.decor().clone();
+            }
+            *item = Item::Value(new);
+        }
+        None => {
+            table.insert(last, Item::Value(new));
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// A settings file the stack reads and writes.
+#[derive(Clone)]
+pub(crate) struct FileSpec {
+    pub path: PathBuf,
+    /// The project root, for a project level's `InsideProject` rules.
+    pub root: Option<PathBuf>,
+}
