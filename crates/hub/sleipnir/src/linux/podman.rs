@@ -736,6 +736,10 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         "--cap-drop=all",
         "--security-opt=no-new-privileges",
         "--read-only",
+        // no core dump (a piped `core_pattern` honours 1, not 0) and an init as PID 1, which reaps what its job orphans
+        "--ulimit",
+        "core=1",
+        "--init",
     ]
     .iter()
     .map(OsString::from)
@@ -1606,6 +1610,9 @@ mod tests {
             "--cap-drop=all",
             "--security-opt=no-new-privileges",
             "--read-only",
+            "--ulimit",
+            "core=1",
+            "--init",
             "--tmpfs",
             "/tmp",
             "--pids-limit",
@@ -2073,6 +2080,9 @@ mod tests {
             "--cap-drop=all",
             "--security-opt=no-new-privileges",
             "--read-only",
+            "--ulimit",
+            "core=1",
+            "--init",
             "--tmpfs",
             "/tmp",
             "--pids-limit",
