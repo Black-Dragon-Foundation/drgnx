@@ -65,6 +65,7 @@ safn = { clean = true }
 spegill = { clean = true }
 las = { clean = true }
 kanna = { clean = true }
+dromi = { clean = true }
 vegvisir = { clean = true }
 hrafn-embed = { clean = true }
 hermod = { clean = true }
@@ -297,4 +298,9 @@ dev = true
 [[layer]]
 crate = "kanna"
 may_not_depend = ["ratatoskr", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "dromi"
+may_not_depend = ["ratatoskr", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
 dev = true

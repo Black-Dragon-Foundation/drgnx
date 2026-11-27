@@ -16,6 +16,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod sandbox_settings;
+
 /// Environment names never passed into a sandbox beside `gleipnir::BASE_ENV_DENY`: drgnx's own dirs, the agent's
 /// identity, and the names the Lisp backend of older hubs was given (its socket, parent pid and secret), should one
 /// still be set.
