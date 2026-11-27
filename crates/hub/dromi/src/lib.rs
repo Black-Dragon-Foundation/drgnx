@@ -3,9 +3,8 @@
 //! `sandbox run` ([`run`]) for the escape rows. Nothing here runs a job yet (phase 6), and nothing is called
 //! sandboxed.
 
-// the standards crates and the settings under the names this code has always used them by
+// the standards crates under the names this code has always used them by
 use eykt::clock;
-use hattr as settings;
 use stofn::{fsio, soft};
 
 use draugr::PassFd;

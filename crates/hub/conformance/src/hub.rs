@@ -838,8 +838,14 @@ impl Conn {
 
     /// The answer to the `config/settings` request ID: the overrides it holds for the user (`pending`: trust keys)
     /// are allowed at once with `config/settings-confirm`, and the answer then reads as if they had applied
-    /// (`applied` counts them, no `pending`). The lines that arrive meanwhile stay buffered for the next `expect`.
-    pub fn settle_pending(&mut self, id: i64, within: Duration) -> Result<(), String> {
+    /// (`applied` is REQUESTED, the overrides the call sent, no `pending`). The lines that arrive meanwhile stay
+    /// buffered for the next `expect`.
+    pub fn settle_pending(
+        &mut self,
+        id: i64,
+        requested: i64,
+        within: Duration,
+    ) -> Result<(), String> {
         let mut held = Vec::new();
         let mut reply = self.answer(id, within, &mut held)?;
         let pending = reply
@@ -860,11 +866,7 @@ impl Conn {
             allowed += 1;
         }
         if allowed > 0 {
-            let applied = reply
-                .pointer("/result/applied")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            reply["result"]["applied"] = (applied + allowed).into();
+            reply["result"]["applied"] = requested.into();
             if let Some(r) = reply["result"].as_object_mut() {
                 r.remove("pending");
             }

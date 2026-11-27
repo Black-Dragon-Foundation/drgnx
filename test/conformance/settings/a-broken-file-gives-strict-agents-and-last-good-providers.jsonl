@@ -14,7 +14,7 @@
 {"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"source": "hub", "severity": "warn", "id": "settings-file", "life": "event", "text": "$string"}}, "within_ms": 5000}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"sid": "$string"}}}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "status"}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"settings": {"file": "failed", "problems": 1, "presets": 17, "profiles": 7}}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"settings": {"file": "failed", "problems": 1, "presets": 17, "profiles": 8}}}}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0}
 {"do": "start", "hub": "h2", "same_root_as": "h"}

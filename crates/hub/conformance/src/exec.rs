@@ -1458,17 +1458,17 @@ impl Runner<'_> {
             .and_then(Value::as_bool)
             .unwrap_or(false)
             .then(|| {
-                step.obj
-                    .get("json")
-                    .and_then(|j| j.get("id"))
-                    .and_then(Value::as_i64)
+                let j = step.obj.get("json")?;
+                let id = j.get("id").and_then(Value::as_i64)?;
+                let n = j.pointer("/params/overrides").and_then(Value::as_array);
+                Some((id, n.map_or(0, |a| a.len() as i64)))
             })
             .flatten();
         let within = ms(&step.obj, "within_ms", 5000);
         let conn = self.conn(step)?;
         conn.send_bytes(&data)?;
-        if let Some(id) = confirm {
-            conn.settle_pending(id, within)?;
+        if let Some((id, requested)) = confirm {
+            conn.settle_pending(id, requested, within)?;
         }
         if eof {
             conn.close_write()?;

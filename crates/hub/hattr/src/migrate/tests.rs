@@ -80,12 +80,12 @@ fn a_users_file_keeps_its_comments_and_renames_its_keys() {
     let el = r#"(settings
  :version 1
  ;; the work profile
- (agents.profiles (("review" :command ("claude-agent-acp") :job-safe t)))
- (agents.allow-unsandboxed t) ; only here
- (search.battery-gpu "dgpu")
- (ai.providers ((work :kind openai :url "https://llm.example/v1" :key-env "WORK_KEY" :price (3 . 15))))
- (ai.roles ((chat (work . "m1") (ollama))))
- (runners.jobs-overlay nil)
+ (drgnx-agents-profiles (("review" :command ("claude-agent-acp") :job-safe t)))
+ (drgnx-agents-allow-unsandboxed t) ; only here
+ (drgnx-search-battery-gpu "dgpu")
+ (drgnx-ai-providers ((work :kind openai :url "https://llm.example/v1" :key-env "WORK_KEY" :price (3 . 15))))
+ (drgnx-ai-roles ((chat (work . "m1") (ollama))))
+ (drgnx-runners-jobs-overlay nil)
  (drgnx-not-a-setting 1))
 "#;
     let c = convert_el(el).unwrap();
@@ -130,7 +130,7 @@ fn a_users_file_keeps_its_comments_and_renames_its_keys() {
 #[test]
 fn an_alist_key_becomes_the_tables_key() {
     let c = convert_el(
-        "(settings (agents.silent-after ((task . 5) (brainstorm . 7))) (agents.net-hosts ((packages \"a:1\" \"b:2\"))))",
+        "(settings (drgnx-agents-silent-after ((task . 5) (brainstorm . 7))) (drgnx-agents-net-hosts ((packages \"a:1\" \"b:2\"))))",
     )
     .unwrap();
     let v = parse(&c.toml);
