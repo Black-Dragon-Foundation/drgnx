@@ -320,6 +320,8 @@ struct Inner {
     sources: Mutex<Vec<Arc<dyn Source>>>,
     /// `drgnx-search-battery-engine`: the local sources run on battery.
     battery_engine: std::sync::atomic::AtomicBool,
+    /// Why the local engine waits, when the `embed` chain names it and it is not a source now.
+    engine_wait: Mutex<Option<String>>,
     /// Open files, edited files (newest first) and the git recency of the paths, for the order of work (MP-14).
     open_paths: Mutex<Vec<String>>,
     recent_paths: Mutex<Vec<String>>,
@@ -446,6 +448,7 @@ impl Project {
                         .collect(),
                 ),
                 battery_engine: false.into(),
+                engine_wait: Mutex::new(None),
                 open_paths: Mutex::new(Vec::new()),
                 recent_paths: Mutex::new(Vec::new()),
                 recency: Mutex::new(None),
@@ -711,6 +714,12 @@ impl Project {
         }
     }
 
+    /// Why the local engine waits (the `embed` chain names it and it is no source now), or None; `state` says it
+    /// when no other source can fill vectors.
+    pub fn set_engine_wait(&self, why: Option<String>) {
+        *saman::lock(&self.inner.engine_wait) = why;
+    }
+
     /// `drgnx-search-battery-engine` as it is now: the local sources run on battery. Applies at the next pass.
     pub fn set_battery_engine(&self, on: bool) {
         let was = self
@@ -788,7 +797,10 @@ impl Project {
                 if self.inner.sources().is_empty()
                     || saman::lock(&self.inner.chains).is_empty() =>
             {
-                RootState::Paused(PauseWhy::NoEmbedder)
+                match saman::lock(&self.inner.engine_wait).clone() {
+                    Some(why) => RootState::Paused(PauseWhy::Engine(why)),
+                    None => RootState::Paused(PauseWhy::NoEmbedder),
+                }
             }
             Tier2::Idle | Tier2::Stopped => RootState::Idle,
         }

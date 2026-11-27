@@ -1189,7 +1189,11 @@ pub(crate) mod tests {
         .unwrap();
         gate.apply(&table).unwrap();
         gate.listen(None).await.unwrap();
-        let e = gate.embedders(&[]).unwrap().remove(0);
+        let chain = [crate::settings::ChainStep {
+            provider: "tei".into(),
+            model: None,
+        }];
+        let e = gate.embedders(&chain).unwrap().remove(0);
         // the scripted mock answers vectors only (no `/info`): the embedder is given the identity a probe would make
         e.seed(Identity::new(
             FingerprintRecord {

@@ -3156,8 +3156,11 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
 
 - `search/list {}` → `{roots: [{root, id, state, why?, open, files, chunks, bytes}]}`: every store under the state's
   `code/`, open or not. `state` is `idle`, `running`, `paused` or `stopped`; `why` (`{name, text}`) says what a paused
-  root waits for: `user`, `battery`, `load`, `disk-floor` or `no-embedder` (no source, none that answers its probe,
-  such as a built-in model not downloaded, or one that failed). The user's pause comes first: an automatic
+  root waits for: `user`, `battery`, `load`, `disk-floor`, `engine` or `no-embedder` (no source, none that answers its probe,
+  such as a built-in model not downloaded, or one that failed). `engine` is the case where the `embed` chain names the
+  local engine and it waits (on battery with `drgnx-search-battery-gpu` at `pause`, no usable GPU, not installed): its
+  `text` is "waits for the engine: <its reason>". A query's `vectors: not used` notice says the same reason in that
+  case, and lists a `tei` or Ollama server as "did not answer" only when the chain names it (`Gateway::embedders`). The user's pause comes first: an automatic
   reason that clears never lifts it. `search/status` has the same `state` and `why`, and `tier2` says `load` or
   `disk-floor` while one holds.
 - **The automatic pauses** (`search/host.rs`, read before every pass of tier 2, then every `POWER_POLL` while one
