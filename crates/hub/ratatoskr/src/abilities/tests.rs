@@ -67,7 +67,7 @@ async fn rig(names: &[&str]) -> Rig {
             .to_owned();
         r.f.core.plugins.approve(n, &hash).await.unwrap();
     }
-    r.set("drgnx-agents-plugins", json!(names)).await;
+    r.set("agents.plugins", json!(names)).await;
     r
 }
 
@@ -101,7 +101,7 @@ impl Rig {
     /// The `plugin.abilities` cell of the worker column, and the preset it sits on.
     async fn cell(&self, verdict: &str) {
         self.set(
-            "drgnx-agents-matrix",
+            "agents.matrix",
             json!({"preset": "balanced", "cells": [
                 {"action": "plugin.abilities", "column": {"role": "worker"}, "verdict": verdict}]}),
         )
@@ -289,14 +289,14 @@ fn a_plugin_that_is_not_enabled_is_not_offered_or_run() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let r = rig(&["echo-ability", "http-ability"]).await;
         let who = worker("claude", None);
-        r.set("drgnx-agents-plugins", json!(["echo-ability"])).await;
+        r.set("agents.plugins", json!(["echo-ability"])).await;
         let list = offered(&r.f, "s1", &who).await;
         assert_eq!(
             names(&list),
             ["echo-ability_echo"],
             "http-ability is approved but not enabled"
         );
-        r.set("drgnx-agents-plugins", json!([])).await;
+        r.set("agents.plugins", json!([])).await;
         assert!(offered(&r.f, "s1", &who).await.is_empty());
         let why = run(&list, &r.ctx("s1", &who), json!({})).await.unwrap_err();
         assert!(why.contains("not enabled"), "{why}");
@@ -452,7 +452,7 @@ fn first_ability_needs_a_restart() {
             .approve("echo-ability", &hash)
             .await
             .unwrap();
-        r.set("drgnx-agents-plugins", json!(["echo-ability"])).await;
+        r.set("agents.plugins", json!(["echo-ability"])).await;
         r.f.mcp.plugins_refresh();
         assert!(
             r.f.mcp.plugins_socket_of("s1").is_none(),
@@ -474,17 +474,28 @@ fn first_ability_needs_a_restart() {
 fn a_settings_change_alone_moves_the_sessions_flag() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let r = rig(&["echo-ability"]).await;
-        r.set("drgnx-agents-plugins", json!([])).await;
+        r.set("agents.plugins", json!([])).await;
         r.f.mcp.plugins_refresh();
         let who = worker("claude", None);
         r.open("s1", &who).await;
         assert!(!r.f.mcp.plugins_changed("s1"));
         let params: runstav::methods::config::SettingsParams = runstav::decode::typed(&json!({
-        "overrides": [{"name": "drgnx-agents-plugins", "value": ["echo-ability"], "source": "test"}]
-    }))
-    .unwrap()
-    .0;
-        r.f.config_settings(params).await.unwrap();
+            "overrides": [{"name": "agents.plugins", "value": ["echo-ability"], "source": "test"}]
+        }))
+        .unwrap()
+        .0;
+        // the plugin list is a trust key: the call holds it, and the user's yes puts it in force
+        let held = r.f.config_settings(params).await.unwrap();
+        assert_eq!(held.pending.len(), 1);
+        assert!(
+            !r.f.mcp.plugins_changed("s1"),
+            "nothing moved before the yes"
+        );
+        let yes: runstav::methods::config::SettingsConfirmParams =
+            runstav::decode::typed(&json!({"id": held.pending[0].id, "allow": true}))
+                .unwrap()
+                .0;
+        r.f.config_settings_confirm(yes).await.unwrap();
         assert!(
             r.f.mcp.plugins_changed("s1"),
             "the set moved with the setting alone"
@@ -497,7 +508,7 @@ fn a_settings_change_alone_moves_the_sessions_flag() {
 fn a_running_sessions_list_follows_the_enabled_set() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let r = rig(&["echo-ability", "http-ability"]).await;
-        r.set("drgnx-agents-plugins", json!(["echo-ability"])).await;
+        r.set("agents.plugins", json!(["echo-ability"])).await;
         let who = worker("claude", None);
         r.open("s1", &who).await;
         let sock = r.f.mcp.plugins_socket_of("s1").expect("a plugins.sock");
@@ -506,11 +517,8 @@ fn a_running_sessions_list_follows_the_enabled_set() {
             runstav::paths::SESSION_PLUGINS_SOCKET
         );
         assert_eq!(served(&sock).await, ["echo-ability_echo"]);
-        r.set(
-            "drgnx-agents-plugins",
-            json!(["echo-ability", "http-ability"]),
-        )
-        .await;
+        r.set("agents.plugins", json!(["echo-ability", "http-ability"]))
+            .await;
         r.f.mcp.plugins_refresh();
         let now = served(&sock).await;
         assert_eq!(now.len(), 4, "{now:?}");
@@ -570,7 +578,7 @@ fn note_rule() -> serde_json::Value {
 fn an_ability_call_is_hooked_once() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let r = rig(&["echo-ability"]).await;
-        r.set("drgnx-agents-hook-rules", note_rule()).await;
+        r.set("agents.hook-rules", note_rule()).await;
         let who = worker("claude", None);
         let list = offered(&r.f, "s1", &who).await;
         let got = run(&list, &r.ctx("s1", &who), json!({"x": 1})).await;

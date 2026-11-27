@@ -325,7 +325,7 @@ pub fn models_root(env: &Env) -> PathBuf {
     cache_dir(env).join("models")
 }
 
-/// Where models come from: `drgnx-search-model-mirror`, else the Hugging Face host.
+/// Where models come from: `search.model-mirror`, else the Hugging Face host.
 pub fn model_base(mirror: Option<&str>) -> villa::Result<Uri> {
     let text = mirror.unwrap_or(HOST).trim_end_matches('/');
     let uri: Uri = text.parse().map_err(|e| {

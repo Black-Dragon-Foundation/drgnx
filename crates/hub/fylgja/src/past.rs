@@ -85,7 +85,7 @@ impl Roots {
         }
     }
 
-    /// Only the CLIs NAMES lists ("claude", "gemini", "codex"; `drgnx-agents-history-providers`).
+    /// Only the CLIs NAMES lists ("claude", "gemini", "codex"; `agents.history-providers`).
     pub fn only(mut self, names: &[String]) -> Roots {
         let on = |n: &str| names.iter().any(|x| x == n);
         if !on("claude") {
@@ -100,7 +100,7 @@ impl Roots {
         self
     }
 
-    /// Only files changed within the last DAYS days (`drgnx-agents-history-days`; 0 reads all).
+    /// Only files changed within the last DAYS days (`agents.history-days`; 0 reads all).
     pub fn within(mut self, days: u32) -> Roots {
         self.days = days;
         self
@@ -402,7 +402,7 @@ impl History {
         i.roots = Some(roots);
     }
 
-    /// Past sessions turned off (`drgnx-agents-history`): nothing is read any more, and the index at DB_PATH is
+    /// Past sessions turned off (`agents.history`): nothing is read any more, and the index at DB_PATH is
     /// deleted with what it holds.
     pub fn off(&self, db_path: &Path) {
         let mut i = lock(&self.inner);

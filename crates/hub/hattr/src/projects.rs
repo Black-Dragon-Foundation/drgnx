@@ -1,0 +1,365 @@
+//! `settings::projects`: the per-project levels (the `project` file of a worktree, the `project-local` file of the
+//! config folder), served by project id.
+
+use super::*;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use stofn::proc::Command;
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A repository with one commit in DIR.
+fn repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    stofn::fsio::write(dir.join("a.txt"), "a").unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "one"]);
+}
+
+fn project_file(worktree: &Path, text: &str) {
+    std::fs::create_dir_all(worktree.join(".drgnx")).unwrap();
+    stofn::fsio::write(worktree.join(".drgnx/settings.toml"), text).unwrap();
+}
+
+/// A hub config folder with its `runtime.db`, and the settings opened over it.
+struct Hub {
+    dir: tempfile::TempDir,
+    s: Settings,
+    _store: urdr::Store,
+}
+
+fn hub() -> Hub {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
+    let s = Settings::new();
+    s.open(dir.path().to_path_buf(), db);
+    saman::block_on_current(s.refresh());
+    Hub { dir, s, _store }
+}
+
+#[test]
+fn two_worktrees_of_one_repository_share_the_project_local_file() {
+    let h = hub();
+    let work = tempfile::tempdir().unwrap();
+    let (main, wt) = (work.path().join("main"), work.path().join("wt"));
+    repo(&main);
+    git(
+        &main,
+        &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "other"],
+    );
+    let (id_main, _) = h.s.serve(&main).unwrap();
+    let (id_wt, _) = h.s.serve(&wt).unwrap();
+    assert_eq!(id_main, id_wt);
+    assert_eq!(id_main.len(), 16);
+    h.s.set_project_local(&id_main, "search.off", serde_json::json!(true))
+        .unwrap();
+    // the choice holds in both worktrees (asked by root, or by id)
+    for key in [main.to_str().unwrap(), wt.to_str().unwrap(), &id_main] {
+        assert!(h.s.values_for(Some(key)).search_off, "{key}");
+    }
+    assert!(!h.s.values_for(None).search_off);
+    // the file is in the config folder, made with the root comment, and holds the key
+    let local = h
+        .dir
+        .path()
+        .join("projects")
+        .join(&id_main)
+        .join("settings.toml");
+    let text = eitri::read_string(&local, 1 << 20).unwrap();
+    let main_real = std::fs::canonicalize(&main).unwrap();
+    assert!(
+        text.contains(&format!("# root = \"{}\"", main_real.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains("search.off") || text.contains("off = true"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_folder_that_is_not_a_repository_has_its_own_id() {
+    let h = hub();
+    let work = tempfile::tempdir().unwrap();
+    let (main, plain) = (work.path().join("main"), work.path().join("plain"));
+    repo(&main);
+    std::fs::create_dir_all(&plain).unwrap();
+    let (a, _) = h.s.serve(&main).unwrap();
+    let (b, _) = h.s.serve(&plain).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(b, crate::project::project_id(&plain).unwrap().1);
+}
+
+#[test]
+fn editing_a_project_file_changes_only_that_project() {
+    let h = hub();
+    let work = tempfile::tempdir().unwrap();
+    let (a, b) = (work.path().join("a"), work.path().join("b"));
+    for d in [&a, &b] {
+        std::fs::create_dir_all(d).unwrap();
+        project_file(d, "");
+    }
+    let (id_a, _) = h.s.serve(&a).unwrap();
+    h.s.serve(&b).unwrap();
+    let heard = h.s.stack().watch();
+    project_file(&a, "search.off = true\n");
+    saman::block_on_current(h.s.refresh());
+    assert!(h.s.values_for(Some(&id_a)).search_off);
+    assert!(h.s.values_for(Some(a.to_str().unwrap())).search_off);
+    assert!(!h.s.values_for(Some(b.to_str().unwrap())).search_off);
+    assert!(!h.s.values_for(None).search_off);
+    // the watchers heard of the key
+    let keys: Vec<String> = heard.try_iter().map(|c| c.key).collect();
+    assert!(keys.iter().any(|k| k == "search.off"), "{keys:?}");
+}
+
+#[test]
+fn a_bad_project_entry_is_a_notice_naming_the_file() {
+    let h = hub();
+    let work = tempfile::tempdir().unwrap();
+    let a = work.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    project_file(&a, "search.off = \"yes\"\n");
+    let (id, notices) = h.s.serve(&a).unwrap();
+    assert!(!h.s.values_for(Some(&id)).search_off);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("settings.toml:1"),
+        "{notices:?}"
+    );
+}
+
+#[test]
+fn every_runtime_setting_is_classified_once() {
+    let mut classed: Vec<&str> = trust::CLASSES.iter().map(|(k, _, _)| *k).collect();
+    classed.sort_unstable();
+    let mut named: Vec<&str> = RUNTIME.iter().map(|s| s.name).collect();
+    named.sort_unstable();
+    assert_eq!(classed, named);
+    assert!(classed.windows(2).all(|w| w[0] != w[1]));
+    // every key the table restricts is a defined setting
+    assert!(trust::trust_keys().all(|(k, _)| RUNTIME_NAMES.contains(&k)));
+}
+
+#[test]
+fn every_denied_key_is_on_norns_agent_deny_list() {
+    for k in trust::denied_keys() {
+        assert!(norn::options::deny::NAMES.contains(&k), "{k}");
+        assert!(norn::options::deny::is_denied(k), "{k}");
+    }
+}
+
+#[test]
+fn a_repository_file_cannot_set_a_trust_key() {
+    let h = hub();
+    let user = h.dir.path().join("settings.toml");
+    stofn::fsio::write(&user, "agents.default = \"mine\"\n").unwrap();
+    std::fs::set_permissions(&user, std::fs::Permissions::from_mode(0o600)).unwrap();
+    saman::block_on_current(h.s.refresh());
+    let work = tempfile::tempdir().unwrap();
+    let a = work.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    project_file(
+        &a,
+        "agents.default = \"evil\"\nrunners.job-keys = [\"x\"]\nsearch.off = true\n",
+    );
+    let (id, notices) = h.s.serve(&a).unwrap();
+    let v = h.s.values_for(Some(&id));
+    // the user's value holds, the allowed key applies, one notice per skipped key names the line
+    assert_eq!(v.agents_default.as_deref(), Some("mine"));
+    assert!(v.runners_job_keys.is_empty());
+    assert!(v.search_off);
+    let texts: Vec<&str> = notices
+        .iter()
+        .map(|n| n["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("settings.toml:1") && t.contains("agents.default")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("settings.toml:2")),
+        "{texts:?}"
+    );
+    // the user's own project-local file is not restricted
+    h.s.set_project_local(&id, "runners.job-keys", serde_json::json!(["mine"]))
+        .unwrap();
+    assert_eq!(h.s.values_for(Some(&id)).runners_job_keys, ["mine"]);
+}
+
+#[test]
+fn a_path_outside_the_project_is_skipped() {
+    let h = hub();
+    let work = tempfile::tempdir().unwrap();
+    let a = work.path().join("a");
+    std::fs::create_dir_all(a.join("in")).unwrap();
+    project_file(&a, "search.base = \"/etc\"\n");
+    let (id, notices) = h.s.serve(&a).unwrap();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_ne!(
+        h.s.values_for(Some(&id)).search_base.as_deref(),
+        Some("/etc")
+    );
+}
+
+fn o(name: &str, value: serde_json::Value, source: &str) -> crate::overrides::Override {
+    crate::overrides::Override {
+        name: name.into(),
+        value,
+        source: source.into(),
+    }
+}
+
+fn ask(
+    s: &Settings,
+    project: Option<&str>,
+    list: Vec<crate::overrides::Override>,
+) -> crate::Outcome {
+    saman::block_on_current(s.ask_overrides(project, list)).unwrap()
+}
+
+fn default_profile(s: &Settings) -> Option<String> {
+    s.values_for(None).agents_default
+}
+
+#[test]
+fn an_override_of_a_trust_key_is_asked_and_the_value_stays() {
+    let h = hub();
+    let out = ask(&h.s, None, vec![o("agents.default", "x".into(), "editor")]);
+    assert_eq!(out.applied, 0);
+    assert_eq!(out.pending.len(), 1);
+    let p = &out.pending[0];
+    assert_eq!(
+        (p.key.as_str(), p.origin.as_str()),
+        ("agents.default", "editor")
+    );
+    assert_eq!(p.new, serde_json::json!("x"));
+    assert_eq!(p.project, None);
+    assert_eq!(default_profile(&h.s), None);
+    // a yes applies it, with the override provenance
+    let done = saman::block_on_current(h.s.confirm(&p.id, true)).unwrap();
+    assert!(done.applied && done.notices.is_empty());
+    assert_eq!(default_profile(&h.s).as_deref(), Some("x"));
+    let prov =
+        h.s.stack()
+            .provenance("agents.default")
+            .unwrap()
+            .to_string();
+    assert_eq!(prov, "override (editor: editor)");
+    // the same set sent again asks nothing
+    let again = ask(&h.s, None, vec![o("agents.default", "x".into(), "editor")]);
+    assert!(again.pending.is_empty());
+    assert_eq!(again.applied, 1);
+}
+
+#[test]
+fn a_no_a_timeout_and_a_lost_id_refuse_with_one_notice() {
+    let h = hub();
+    let p = ask(&h.s, None, vec![o("agents.default", "x".into(), "editor")]).pending;
+    let done = saman::block_on_current(h.s.confirm(&p[0].id, false)).unwrap();
+    assert!(!done.applied);
+    assert_eq!(done.notices.len(), 1, "{:?}", done.notices);
+    assert_eq!(default_profile(&h.s), None);
+    // the answer is spent
+    assert!(saman::block_on_current(h.s.confirm(&p[0].id, true)).is_err());
+    // nobody answers in time (the clock is the caller's)
+    let p = ask(&h.s, None, vec![o("agents.default", "y".into(), "editor")]).pending;
+    let before = eykt::clock::now();
+    assert!(h.s.expire(before + crate::PENDING_WAIT / 2).is_empty());
+    let late =
+        h.s.expire(before + crate::PENDING_WAIT + std::time::Duration::from_secs(1));
+    assert_eq!(late.len(), 1, "{late:?}");
+    assert!(saman::block_on_current(h.s.confirm(&p[0].id, true)).is_err());
+    assert_eq!(default_profile(&h.s), None);
+    assert!(h.s.pending().is_empty());
+}
+
+#[test]
+fn an_agents_override_is_asked_too_and_a_plain_key_applies_at_once() {
+    let h = hub();
+    let out = ask(
+        &h.s,
+        None,
+        vec![
+            o("agents.default", "x".into(), "agent:s1"),
+            o("search.off", true.into(), "agent:s1"),
+        ],
+    );
+    assert_eq!(out.applied, 1);
+    assert_eq!(out.pending[0].origin, "agent:s1");
+    assert!(h.s.values_for(None).search_off);
+    assert_eq!(default_profile(&h.s), None);
+}
+
+#[test]
+fn a_held_value_is_not_kept_and_an_applied_one_is() {
+    let h = hub();
+    ask(
+        &h.s,
+        None,
+        vec![
+            o("agents.default", "x".into(), "editor"),
+            o("search.off", true.into(), "editor"),
+        ],
+    );
+    // a new Settings over the same runtime.db, as after a restart
+    let (_store, db) = vitni::runtime_db::open(h.dir.path()).unwrap();
+    let s2 = Settings::new();
+    s2.open(h.dir.path().to_path_buf(), db);
+    saman::block_on_current(s2.refresh());
+    assert!(s2.values_for(None).search_off);
+    assert_eq!(default_profile(&s2), None);
+    assert!(s2.pending().is_empty());
+}
+
+#[test]
+fn a_project_override_beats_the_project_local_file() {
+    let h = hub();
+    let work = tempfile::tempdir().unwrap();
+    let a = work.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    let (id, _) = h.s.serve(&a).unwrap();
+    h.s.set_project_local(&id, "search.off", true.into())
+        .unwrap();
+    assert!(h.s.values_for(Some(&id)).search_off);
+    ask(
+        &h.s,
+        Some(&id),
+        vec![o("search.off", false.into(), "editor")],
+    );
+    assert!(!h.s.values_for(Some(&id)).search_off);
+    assert_eq!(
+        h.s.stack()
+            .snapshot()
+            .provenance_in(
+                "search.off",
+                &skipan::Scope {
+                    project: Some(id.clone()),
+                    ..skipan::Scope::default()
+                }
+            )
+            .unwrap()
+            .to_string(),
+        "override (editor: editor)"
+    );
+}

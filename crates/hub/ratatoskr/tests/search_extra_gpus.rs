@@ -103,7 +103,7 @@ fn use_turns_the_extra_gpu_setting_on_and_dismiss_leaves_it() {
 fn an_answer_keeps_the_other_overrides_and_replaces_its_own() {
     let key = gpu_set_key(&two());
     let other = Override {
-        name: "drgnx-search-cpu-limit".into(),
+        name: "search.cpu-limit".into(),
         value: json!(50),
         source: "editor".into(),
     };
@@ -113,7 +113,7 @@ fn an_answer_keeps_the_other_overrides_and_replaces_its_own() {
     assert_eq!(
         second
             .iter()
-            .filter(|o| o.name == "drgnx-search-gpus-noticed")
+            .filter(|o| o.name == "search.gpus-noticed")
             .count(),
         1,
         "one value per setting"
@@ -142,7 +142,7 @@ fn clearing_names_the_notice_and_nothing_more() {
 fn once_gpus_is_all_the_hub_has_no_extra_gpus_to_offer() {
     // the offer is made from `more_gpus`, which is empty for a set the user already chose
     let mut v = RuntimeValues::default();
-    from_json("drgnx-search-gpus", &json!("all"), &mut v).unwrap();
+    from_json("search.gpus", &json!("all"), &mut v).unwrap();
     let st = EngineSettings::from_values(&v);
     let plan = ratatoskr::search::engine_pick::Plan::Wait {
         why: String::new(),

@@ -1408,7 +1408,8 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `comments/reply` | user | `{comment: string, text: string}` | `{at: number, author: string, id: string, text: string}` | yes |
 | `comments/resolve` | user | `{comment: string}` | `boolean` | yes |
 | `config/changed` | user | `{}` | `boolean` | no |
-| `config/settings` | user | `{overrides: [{name: string, source: string, value: SettingValue}], project?: string}` | `{applied: natnum}` | no |
+| `config/settings` | user | `{overrides: [{name: string, source: string, value: SettingValue}], project?: string}` | `{applied: natnum, pending?: [SettingPending]}` | no |
+| `config/settings-confirm` | user | `{allow: boolean, id: string}` | `{applied: boolean}` | no |
 | `coord/notify` | user, agent, service | `{}` | `boolean` | no |
 | `debug/bisect` | user | `{good: {id: string, kind: string}, parallel?: natnum, predicate: {argv?: [string], at?: string, build?: [string], code?: integer, condition?: string, kind: string, run?: string, timebox_s?: natnum}, root: string}` | `{bisect: string, estimate: any, states: [any]}` | no |
 | `debug/bisect/cancel` | user | `{bisect: string}` | `boolean` | no |
@@ -1712,7 +1713,7 @@ method from every class).
 | Classes | Methods |
 |---|---|
 | user, agent, service | `hello`, `ping`, `status`, `coord/notify` (users too: SB-T12-4), `agents/list`, `spend` |
-| user | `browser/check`, `restart`, `shutdown`, `subscribe`, `events/since`, `env/set`, `config/settings`, `config/changed`, `gateway/register`, `gateway/unregister`, `gateway/keys`, `gateway/set-budget`, `gateway/editor-token`, `gateway/keys-held`, `agents/{start,get,send,stop,kill,permission,do}`, `job/{propose,start-task,reassign,block,unblock,order,approve,stop,resume,card,reply,dismiss,status}`, the editor's writes `cards/settle`, `messages/{send,mark}`, `events/add`, `review/mark`, the seam's `coord/{job-create,job-set,task-status,leases,decide,agent,card-create,card-set,held,prune}`, and `mcp/{session,session-close}` |
+| user | `browser/check`, `restart`, `shutdown`, `subscribe`, `events/since`, `env/set`, `config/settings`, `config/settings-confirm`, `config/changed`, `gateway/register`, `gateway/unregister`, `gateway/keys`, `gateway/set-budget`, `gateway/editor-token`, `gateway/keys-held`, `agents/{start,get,send,stop,kill,permission,do}`, `job/{propose,start-task,reassign,block,unblock,order,approve,stop,resume,card,reply,dismiss,status}`, the editor's writes `cards/settle`, `messages/{send,mark}`, `events/add`, `review/mark`, the seam's `coord/{job-create,job-set,task-status,leases,decide,agent,card-create,card-set,held,prune}`, and `mcp/{session,session-close}` |
 | service | `mcp/attach` (an outside agent's bridge: [Sessions and their sockets](#sessions-and-their-sockets)) |
 
 Everything that answers, approves, starts, stops, configures or reads a transcript is `user` only. What the other
@@ -4119,7 +4120,25 @@ reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub 
   again at start, so a hub with no editor connected still has them. In effect, for a setting and a project
   (`Settings::effective(name, project) -> (value, seen)`): the project's override, else the global one, else
   `settings.el`, else the shipped default; `seen` is false when the project never sent a set. The global overrides are
-  also what `Settings::current()` (and so the gateway) reads. `config/changed {}` checks `settings.el`'s stamp now.
+  also what `Settings::current()` (and so the gateway) reads. `config/changed {}` checks the settings files' stamps now.
+- **A trust key asks the user.** An override of a setting that changes trust (`hattr::trust`: every key a repository's
+  `.drgnx/settings.toml` may not set, such as `agents.profiles`, `agents.matrix`, `ai.providers`, `runners.*`) is not
+  applied by `config/settings`; the hub never prompts. The answer holds it:
+  `{applied: N, pending: [{id, key, old, old_from, new, origin, project}]}`, and the key keeps its value (the set's
+  other keys apply at once, and a set that repeats a value already in force asks nothing). The client shows a `spurn`
+  permission card naming the key, the old value with where it comes from, the new value, the origin (the
+  override's `source`: the user, an extension, an agent session) and the project or "all projects", and answers with
+  `config/settings-confirm {id, allow}` (user class: an agent or extension connection is `not-allowed`). `allow: true`
+  applies it as an `override` entry; `allow: false`, or no answer in `PENDING_WAIT` (two minutes, read when the next
+  `config/settings` or `config/changed` arrives, or a confirm), drops it with one `notice` (`id`
+  `settings-override-<key>`). A held value is never written to `kv`: a restart drops it, and a confirm for an id
+  nothing waits on is `invalid-params` at `id`. An origin of an agent or an extension is asked too, never approved.
+- **The project levels.** The hub serves a project with `Settings::serve(root)`: the `project` level reads
+  `<root>/.drgnx/settings.toml` (the worktree served last), the `project-local` level
+  `<config>/projects/<id>/settings.toml`, `<id>` being the search project id (`hattr::project::project_id`, shared by
+  every worktree of one repository). A project key a caller passes as the worktree's or the main checkout's path is
+  taken as its id. The repository's file may not set a trust key, nor a path outside the project: one `notice` per
+  skipped key naming the file and line.
 - **When.** At start, before anything is served, again when the file's stamp (device, inode, size, mtime, mode, owner)
   changed when a session starts (`mcp/session`, and `agents/start` before it looks up the profile), and on
   `config/changed`.

@@ -301,7 +301,7 @@ pub struct Sessions {
     outside_end: CancellationToken,
     /// One open or close at a time: a row and its socket change together.
     serial: tokio::sync::Mutex<()>,
-    /// The front (for the `drgnx-agents-mcp` setting and the questions a `search.sock` answers), once bound.
+    /// The front (for the `agents.mcp` setting and the questions a `search.sock` answers), once bound.
     front: OnceLock<std::sync::Weak<Front>>,
     /// The tools of a `search.sock`.
     search_tools: OnceLock<Arc<[Box<dyn Tool<crate::search::mcp::SearchCtx>>]>>,
@@ -745,7 +745,7 @@ impl Sessions {
         }
     }
 
-    /// The front, once it is in its `Arc`: a session gets a `search.sock` when `drgnx-agents-mcp` holds `search`, and
+    /// The front, once it is in its `Arc`: a session gets a `search.sock` when `agents.mcp` holds `search`, and
     /// the socket's questions go to the front's search.
     pub fn bind_search(&self, front: &Arc<Front>) {
         crate::soft::done(self.front.set(Arc::downgrade(front)), "sessions");

@@ -3,8 +3,8 @@
 //!
 //! - One [`HubIo`] serves one session's or one job's plugin calls ([`IoCtx`] and the network cell it launched with),
 //!   over the manifests of the plugins it runs; the host is handed it as `Arc<dyn HostIo>` at each call.
-//! - HTTP: [`judge_http`] on the settings as they are at the request (the `plugin` tier of `drgnx-agents-net-hosts`,
-//!   `drgnx-sandbox-proxy-pinned-addresses`) and the host's own addresses, with one lookup on a blocking thread after
+//! - HTTP: [`judge_http`] on the settings as they are at the request (the `plugin` tier of `agents.net-hosts`,
+//!   `sandbox.proxy-pinned-addresses`) and the host's own addresses, with one lookup on a blocking thread after
 //!   the other checks. The hub then connects to a judged address itself: TCP, TLS verified by the platform's verifier
 //!   for the request's name, HTTP/1.1, no redirect followed, the response body read up to the host's cap. The name is
 //!   never looked up again, so it cannot be pointed elsewhere between the judgement and the connection.
@@ -41,7 +41,7 @@ use dromi::launch::NetCell;
 #[cfg(test)]
 mod tests;
 
-/// The tier of `drgnx-agents-net-hosts` a plugin's hosts must be on, outside the `open` cell.
+/// The tier of `agents.net-hosts` a plugin's hosts must be on, outside the `open` cell.
 pub const PLUGIN_TIER: &str = "plugin";
 
 /// How long one address's TCP connect may take.

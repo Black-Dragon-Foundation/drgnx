@@ -23,6 +23,7 @@ use serde_json::Value;
 mod file;
 mod theme;
 use file::FileSpec;
+pub use file::parse_toml;
 pub use theme::{THEME_KEY, ThemeSwitch};
 
 /// The tag of an override that applies to every project.
@@ -138,7 +139,8 @@ impl Kind {
             (Kind::Int, Value::Number(n)) if n.is_i64() => Some(v.clone()),
             (Kind::Float, Value::Number(n)) => n.as_f64().map(Value::from),
             (Kind::List, Value::Array(a)) if a.iter().all(Value::is_string) => Some(v.clone()),
-            (Kind::Value, v) if !v.is_null() => Some(v.clone()),
+            // null is the value of a setting that holds "none"; a file cannot write it, an override can
+            (Kind::Value, v) => Some(v.clone()),
             _ => None,
         }
     }
@@ -449,8 +451,15 @@ pub struct Changed {
     pub generation: u64,
 }
 
+/// How the bytes of a settings file are read: its bytes, or none for a file that is not there. A level's reader
+/// replaces the default one ([`Settings::read_files_with`]), so the owner can check a file its own way.
+pub type FileReader = Arc<dyn Fn(&Path) -> villa::Result<Option<Vec<u8>>> + Send + Sync>;
+
 struct Inner {
     cur: Arc<SettingsSnapshot>,
+    readers: BTreeMap<Level, FileReader>,
+    /// Keys no definition names are skipped without a problem (a file shared with another reader of it).
+    lenient: bool,
     /// (level, tag): the tag is the project id of a project level, else empty
     files: BTreeMap<(Level, String), FileSpec>,
     rules: BTreeMap<Level, Vec<Rule>>,
@@ -505,8 +514,12 @@ fn read_file(path: &Path) -> villa::Result<Option<Vec<u8>>> {
 }
 
 /// The file's text, or empty for a file that is not there yet.
-fn read_text(path: &Path) -> villa::Result<String> {
-    match read_file(path)? {
+fn read_text(reader: Option<&FileReader>, path: &Path) -> villa::Result<String> {
+    let bytes = match reader {
+        Some(r) => r(path)?,
+        None => read_file(path)?,
+    };
+    match bytes {
         Some(b) => String::from_utf8(b).map_err(|_| {
             villa::Error::invalid(format!(
                 "The settings file {} is not UTF-8.",
@@ -522,6 +535,8 @@ impl Settings {
         Settings {
             inner: Mutex::new(Inner {
                 cur: Arc::new(SettingsSnapshot::default()),
+                readers: BTreeMap::new(),
+                lenient: false,
                 files: BTreeMap::new(),
                 rules: BTreeMap::new(),
                 watchers: Vec::new(),
@@ -651,6 +666,51 @@ impl Settings {
         Ok(())
     }
 
+    /// Read the files of LEVEL with READER instead of the default reader (one reader for every file of the level, a
+    /// project's included). `set` reads through it too, so a file the reader refuses is not edited either.
+    pub fn read_files_with(&self, level: Level, reader: FileReader) {
+        self.lock().readers.insert(level, reader);
+    }
+
+    /// Skip a key no definition names without a problem: the hub reads only its own settings out of files the editor
+    /// reads too.
+    pub fn skip_unknown_keys(&self) {
+        self.lock().lenient = true;
+    }
+
+    /// Put VALUE for KEY at the file level LEVEL (the project's tag TAG, empty for user and machine) as if it had been
+    /// read from the file, at no line: what the owner kept from an earlier run. A [`OnError::LastGood`] key keeps it
+    /// when the file's entry is bad on the first read. Nothing is written.
+    pub fn seed(&self, key: &str, value: Value, level: Level, tag: &str) -> villa::Result<()> {
+        if !level.is_file() {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level has no file."
+            )));
+        }
+        let mut g = self.lock();
+        let Some(def) = g.cur.defs.get(key) else {
+            return Err(villa::Error::not_found(format!(
+                "There is no setting `{key}`."
+            )));
+        };
+        let Some(value) = def.fit(&value) else {
+            return Err(villa::Error::invalid(format!(
+                "The value does not fit the setting `{key}`."
+            )));
+        };
+        let mut next = (*g.cur).clone();
+        next.entries.insert(
+            (key.to_string(), level, tag.to_string()),
+            Entry {
+                value,
+                source: Source::Runtime,
+                remove: Vec::new(),
+            },
+        );
+        g.cur = Arc::new(next);
+        Ok(())
+    }
+
     /// The settings as they are now. Hold it for a command: nothing changes it.
     pub fn snapshot(&self) -> Arc<SettingsSnapshot> {
         Arc::clone(&self.lock().cur)
@@ -741,6 +801,30 @@ impl Settings {
         )
     }
 
+    /// Drop every override of the project PROJECT, or the ones for every project (None): the owner then sets the whole
+    /// set again. Watchers hear of each key that had one.
+    pub fn clear_overrides(&self, project: Option<&str>) {
+        let tag = project.unwrap_or(GLOBAL);
+        let mut g = self.lock();
+        let keys: Vec<String> = g
+            .cur
+            .entries
+            .keys()
+            .filter(|(_, l, t)| *l == Level::Override && t == tag)
+            .map(|(k, _, _)| k.clone())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let mut next = (*g.cur).clone();
+        next.entries
+            .retain(|(_, l, t), _| !(*l == Level::Override && t == tag));
+        next.generation += 1;
+        let generation = next.generation;
+        g.cur = Arc::new(next);
+        Self::announce(&mut g, keys, generation);
+    }
+
     /// An extension's override of KEY at a scoped LEVEL, for the stream, language, document or pane named SCOPE_ID (in
     /// memory; its provenance names the extension). An extension never sets a level the user's files hold, nor the
     /// built-in one: that is refused.
@@ -817,7 +901,7 @@ impl Settings {
         let mut next = (*g.cur).clone();
         if let Some(spec) = spec {
             // a file level is written first: a failed write leaves memory as it was
-            let text = file::edit(&read_text(&spec.path)?, key, &value)?;
+            let text = file::edit(&read_text(g.readers.get(&level), &spec.path)?, key, &value)?;
             eitri::replace_file(&spec.path, text.as_bytes())
                 .map_err(|e| fs_error(&spec.path, e))?;
             let parsed = file::read(
@@ -827,6 +911,7 @@ impl Settings {
                 &text,
                 &rules,
                 spec.root.as_deref(),
+                g.lenient,
             )
             .map_err(|p| {
                 villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
@@ -861,7 +946,7 @@ impl Settings {
         let mut next = (*g.cur).clone();
         let mut problems = Vec::new();
         for ((level, tag), spec) in g.files.clone() {
-            let text = match read_text(&spec.path) {
+            let text = match read_text(g.readers.get(&level), &spec.path) {
                 Ok(t) => t,
                 Err(e) => {
                     problems.push(format!("{}: {e}", spec.path.display()));
@@ -876,6 +961,7 @@ impl Settings {
                 &text,
                 &rules,
                 spec.root.as_deref(),
+                g.lenient,
             ) {
                 Ok(p) => p,
                 Err(problem) => {

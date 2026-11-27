@@ -21,7 +21,7 @@ pub use dromi::{Grant, checked_file, drop_grant, grant, put_grant};
 // ---- methods
 
 /// The hub's index and roots as the settings have them: `<state>/hub/history.db` and the home's CLIs that
-/// `drgnx-agents-history-providers` lists; with `drgnx-agents-history` off the index is deleted and the answer is
+/// `agents.history-providers` lists; with `agents.history` off the index is deleted and the answer is
 /// false.
 fn ready(f: &Front) -> Result<bool, Error> {
     let dirs = f
@@ -46,7 +46,7 @@ fn ready(f: &Front) -> Result<bool, Error> {
 
 /// The refusal while past sessions are off.
 fn off() -> Error {
-    err("past sessions are off (drgnx-agents-history)")
+    err("past sessions are off (agents.history)")
 }
 
 /// Scan on a blocking thread.

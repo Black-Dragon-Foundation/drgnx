@@ -3218,7 +3218,7 @@ pub fn lane_of(p: &StartParams) -> Result<forseti::Lane, Error> {
     Ok(forseti::Lane::Timing { pinned: None })
 }
 
-/// The hosts a container job's network grant reaches (its cell over the caps' `drgnx-agents-net-hosts`): what its
+/// The hosts a container job's network grant reaches (its cell over the caps' `agents.net-hosts`): what its
 /// proxy allows here, and what a runner's proxy gets for it. None without a grant.
 pub fn net_hosts_of(c: Option<&ContainerJob>) -> Vec<String> {
     c.and_then(|c| {

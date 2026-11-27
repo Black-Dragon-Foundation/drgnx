@@ -4,8 +4,8 @@
 //! (`settings-override:global`, `settings-override:<project>`), so it works without an editor after a restart.
 //!
 //! A value is JSON of the setting's runtime type ([`to_json`] and [`from_json`] are the two directions): the alists
-//! (`drgnx-agents-profiles`, `drgnx-agents-routes`, `drgnx-ai-providers`) are objects (keys come back sorted, JSON
-//! objects have no order), `drgnx-ai-roles` is a list of `{role, chain: [{provider, model}]}`.
+//! (`agents.profiles`, `agents.routes`, `ai.providers`) are objects (keys come back sorted, JSON
+//! objects have no order), `ai.roles` is a list of `{role, chain: [{provider, model}]}`.
 //!
 //! What is in effect: the project's override, else the global one, else `settings.el`, else the shipped default
 //! ([`super::Settings::effective`]).
@@ -46,13 +46,19 @@ fn refused(path: impl Into<String>, message: impl Into<String>) -> Refused {
 }
 
 fn de<T: DeserializeOwned>(v: &Value) -> Result<T, Refused> {
-    serde_json::from_value(v.clone()).map_err(|e| refused("", e.to_string()))
+    serde_path_to_error::deserialize(v).map_err(|e| {
+        let path = e.path().to_string();
+        refused(
+            if path == "." { String::new() } else { path },
+            e.into_inner().to_string(),
+        )
+    })
 }
 
 /// The value V of the runtime setting NAME decoded into VALUES (which changes only when it decodes).
 pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<(), Refused> {
     match name {
-        "drgnx-agents-profiles" => {
+        "agents.profiles" => {
             let Alist(pairs) = de::<Alist<AgentProfile>>(v)?;
             values.agents_profiles = pairs
                 .into_iter()
@@ -62,8 +68,8 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
                 })
                 .collect();
         }
-        "drgnx-agents-default" => values.agents_default = de(v)?,
-        "drgnx-agents-mcp" => {
+        "agents.default" => values.agents_default = de(v)?,
+        "agents.mcp" => {
             let servers: Vec<String> = de(v)?;
             if let Some(bad) = servers
                 .iter()
@@ -76,14 +82,26 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             }
             values.agents_mcp = servers;
         }
-        "drgnx-agents-routes" => {
-            let Alist(pairs) = de::<Alist<Vec<String>>>(v)?;
+        "agents.routes" => {
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum OneOrMany {
+                One(String),
+                Many(Vec<String>),
+            }
+            let Alist(pairs) = de::<Alist<OneOrMany>>(v)?;
             values.agents_routes = pairs
                 .into_iter()
-                .map(|(role, profiles)| profiles::AgentRoute { role, profiles })
+                .map(|(role, p)| profiles::AgentRoute {
+                    role,
+                    profiles: match p {
+                        OneOrMany::One(name) => vec![name],
+                        OneOrMany::Many(names) => names,
+                    },
+                })
                 .collect();
         }
-        "drgnx-agents-openrouter" => {
+        "agents.openrouter" => {
             let r: Option<OpenRouterRestrictions> = de(v)?;
             if let Some(r) = &r {
                 for (key, slugs) in [("only", &r.only), ("ignore", &r.ignore)] {
@@ -97,13 +115,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             }
             values.agents_openrouter = r;
         }
-        "drgnx-agents-allow-unsandboxed" => values.agents_allow_unsandboxed = de(v)?,
-        "drgnx-agents-start-env-names" => values.agents_start_env_names = de(v)?,
-        "drgnx-agents-trace-opens" => values.agents_trace_opens = de(v)?,
-        "drgnx-agents-history" => values.agents_history = de(v)?,
-        "drgnx-agents-history-providers" => values.agents_history_providers = de(v)?,
-        "drgnx-agents-history-days" => values.agents_history_days = de(v)?,
-        "drgnx-ai-providers" => {
+        "agents.allow-unsandboxed" => values.agents_allow_unsandboxed = de(v)?,
+        "agents.start-env-names" => values.agents_start_env_names = de(v)?,
+        "agents.trace-opens" => values.agents_trace_opens = de(v)?,
+        "agents.history" => values.agents_history = de(v)?,
+        "agents.history-providers" => values.agents_history_providers = de(v)?,
+        "agents.history-days" => values.agents_history_days = de(v)?,
+        "ai.providers" => {
             let Alist(pairs) = de::<Alist<ProviderEntry>>(v)?;
             let mut out = Vec::with_capacity(pairs.len());
             for (id, mut p) in pairs {
@@ -120,121 +138,121 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             }
             values.ai_providers = out;
         }
-        "drgnx-ai-roles" => values.ai_roles = de::<Vec<RoleChain>>(v)?,
-        "drgnx-agents-matrix" => {
+        "ai.roles" => values.ai_roles = de::<Vec<RoleChain>>(v)?,
+        "agents.matrix" => {
             super::check_matrix(v).map_err(|m| refused("", m.message()))?;
             values.agents_matrix = v.clone();
         }
-        "drgnx-agents-away-after" => values.agents_away_after = de(v)?,
-        "drgnx-agents-wait-refusals" => values.agents_wait_refusals = de(v)?,
-        "drgnx-agents-close-idle-after" => values.agents_close_idle_after = de(v)?,
-        "drgnx-agents-checkpoint-cap" => values.agents_checkpoint_cap = de(v)?,
-        "drgnx-agents-job-memory" => values.agents_job_memory = de(v)?,
-        "drgnx-agents-job-cpus" => values.agents_job_cpus = de(v)?,
-        "drgnx-agents-net-hosts" => {
+        "agents.away-after" => values.agents_away_after = de(v)?,
+        "agents.wait-refusals" => values.agents_wait_refusals = de(v)?,
+        "agents.close-idle-after" => values.agents_close_idle_after = de(v)?,
+        "agents.checkpoint-cap" => values.agents_checkpoint_cap = de(v)?,
+        "agents.job-memory" => values.agents_job_memory = de(v)?,
+        "agents.job-cpus" => values.agents_job_cpus = de(v)?,
+        "agents.net-hosts" => {
             let Alist(pairs) = de::<Alist<Vec<String>>>(v)?;
             values.agents_net_hosts = pairs;
         }
-        "drgnx-agents-container-images" => {
+        "agents.container-images" => {
             let Alist(pairs) = de::<Alist<String>>(v)?;
             values.agents_container_images = super::images(pairs);
         }
-        "drgnx-agents-silent-after" => {
+        "agents.silent-after" => {
             let Alist(pairs) = de::<Alist<u64>>(v)?;
             values.agents_silent_after = pairs;
         }
-        "drgnx-agents-repeat-limit" => values.agents_repeat_limit = de(v)?,
-        "drgnx-agents-no-progress-tokens" => values.agents_no_progress_tokens = de(v)?,
-        "drgnx-agents-manager-context" => values.agents_manager_context = de(v)?,
-        "drgnx-agents-model-prices" => {
+        "agents.repeat-limit" => values.agents_repeat_limit = de(v)?,
+        "agents.no-progress-tokens" => values.agents_no_progress_tokens = de(v)?,
+        "agents.manager-context" => values.agents_manager_context = de(v)?,
+        "agents.model-prices" => {
             let Alist(pairs) = de::<Alist<super::ModelPrice>>(v)?;
             values.agents_model_prices =
                 super::prices(pairs).map_err(|m| refused("", m.message()))?;
         }
-        "drgnx-runners-send" => {
+        "runners.send" => {
             let s: String = de(v)?;
             if !["all", "heavy", "none"].contains(&s.as_str()) {
                 return Err(refused("", "\"all\", \"heavy\" or \"none\""));
             }
             values.runners_send = s;
         }
-        "drgnx-runners-heavy" => values.runners_heavy = de(v)?,
-        "drgnx-runners-image" => values.runners_image = de(v)?,
-        "drgnx-runners-weight" => values.runners_weight = de(v)?,
-        "drgnx-runners-project-visibility" => {
+        "runners.heavy" => values.runners_heavy = de(v)?,
+        "runners.image" => values.runners_image = de(v)?,
+        "runners.weight" => values.runners_weight = de(v)?,
+        "runners.project-visibility" => {
             let s: String = de(v)?;
             if !["public", "private"].contains(&s.as_str()) {
                 return Err(refused("", "\"public\" or \"private\""));
             }
             values.runners_project_visibility = s;
         }
-        "drgnx-runners-shared-overlay" => values.runners_shared_overlay = de(v)?,
-        "drgnx-runners-job-keys" => values.runners_job_keys = de(v)?,
-        "drgnx-runners-mac-tools" => values.runners_mac_tools = de(v)?,
-        "drgnx-runners-mac-toolchains" => values.runners_mac_toolchains = de(v)?,
-        "drgnx-runners-origin-key" => values.runners_origin_key = de(v)?,
-        "drgnx-runners-jobs-overlay" => values.runners_jobs_overlay = de(v)?,
-        "drgnx-recordings-root" => values.recordings_root = de(v)?,
-        "drgnx-sandbox-proxy-pinned-addresses" => {
+        "runners.shared-overlay" => values.runners_shared_overlay = de(v)?,
+        "runners.job-keys" => values.runners_job_keys = de(v)?,
+        "runners.mac-tools" => values.runners_mac_tools = de(v)?,
+        "runners.mac-toolchains" => values.runners_mac_toolchains = de(v)?,
+        "runners.origin-key" => values.runners_origin_key = de(v)?,
+        "runners.jobs-overlay" => values.runners_jobs_overlay = de(v)?,
+        "recordings.root" => values.recordings_root = de(v)?,
+        "sandbox.proxy-pinned-addresses" => {
             let Alist(pairs) = de::<Alist<std::net::IpAddr>>(v)?;
             values.sandbox_proxy_pins = pairs;
         }
-        "drgnx-search-model-mirror" => values.search_model_mirror = de(v)?,
-        "drgnx-search-builtin" => values.search_builtin = de(v)?,
-        "drgnx-search-rules" => {
+        "search.model-mirror" => values.search_model_mirror = de(v)?,
+        "search.builtin" => values.search_builtin = de(v)?,
+        "search.rules" => {
             let Alist(pairs) = de::<Alist<Vec<String>>>(v)?;
             values.search_rules =
                 super::search_rules(pairs).map_err(|why| refused("", why.message()))?;
         }
-        "drgnx-search-off" => values.search_off = de(v)?,
-        "drgnx-search-base" => values.search_base = de(v)?,
-        "drgnx-search-cache-cap" => values.search_cache_cap = de(v)?,
-        "drgnx-search-battery-engine" => values.search_battery_engine = de(v)?,
-        "drgnx-search-gpus" => values.search_gpus = de(v)?,
-        "drgnx-search-battery-gpu" => values.search_battery_gpu = de(v)?,
-        "drgnx-search-no-gpu" => values.search_no_gpu = de(v)?,
-        "drgnx-search-gpus-noticed" => values.search_gpus_noticed = de(v)?,
-        "drgnx-search-cpu-limit" => values.search_cpu_limit = de(v)?,
-        "drgnx-search-memory-limit" => values.search_memory_limit = de(v)?,
-        "drgnx-search-vram-limit" => values.search_vram_limit = de(v)?,
-        "drgnx-search-gpu-busy" => values.search_gpu_busy = de(v)?,
-        "drgnx-search-ignore-rules" => {
+        "search.off" => values.search_off = de(v)?,
+        "search.base" => values.search_base = de(v)?,
+        "search.cache-cap" => values.search_cache_cap = de(v)?,
+        "search.battery-engine" => values.search_battery_engine = de(v)?,
+        "search.gpus" => values.search_gpus = de(v)?,
+        "search.battery-gpu" => values.search_battery_gpu = de(v)?,
+        "search.no-gpu" => values.search_no_gpu = de(v)?,
+        "search.gpus-noticed" => values.search_gpus_noticed = de(v)?,
+        "search.cpu-limit" => values.search_cpu_limit = de(v)?,
+        "search.memory-limit" => values.search_memory_limit = de(v)?,
+        "search.vram-limit" => values.search_vram_limit = de(v)?,
+        "search.gpu-busy" => values.search_gpu_busy = de(v)?,
+        "search.ignore-rules" => {
             let s: String = de(v)?;
             if !["index", "real"].contains(&s.as_str()) {
                 return Err(refused("", "\"index\" or \"real\""));
             }
             values.search_ignore_rules = s;
         }
-        "drgnx-agents-plugins" => values.agents_plugins = de(v)?,
-        "drgnx-agents-hook-rules" => {
+        "agents.plugins" => values.agents_plugins = de(v)?,
+        "agents.hook-rules" => {
             values.agents_hook_rules =
                 super::hook_rules(v).map_err(|(path, message)| refused(path, message))?;
         }
-        "drgnx-agents-hook-rules-off" => values.agents_hook_rules_off = de(v)?,
-        "drgnx-agents-browser-program" => {
+        "agents.hook-rules-off" => values.agents_hook_rules_off = de(v)?,
+        "agents.browser-program" => {
             let p = de(v)?;
             super::check_browser_program(&p).map_err(|m| refused("", m.message()))?;
             values.agents_browser_program = p;
         }
-        "drgnx-agents-browser-local-ports" => {
+        "agents.browser-local-ports" => {
             let p: Vec<u16> = de(v)?;
             super::check_browser_ports(&p).map_err(|m| refused("", m.message()))?;
             values.agents_browser_local_ports = p;
         }
-        "drgnx-agents-browser-deny-hosts" => values.agents_browser_deny_hosts = de(v)?,
-        "drgnx-agents-browser-max-message" => {
+        "agents.browser-deny-hosts" => values.agents_browser_deny_hosts = de(v)?,
+        "agents.browser-max-message" => {
             let n = de(v)?;
             super::check_max_message(n).map_err(|m| refused("", m.message()))?;
             values.agents_browser_max_message = n;
         }
-        "drgnx-agents-browser-idle" => values.agents_browser_idle = de(v)?,
-        "drgnx-agents-browser-once-window" => values.agents_browser_once_window = de(v)?,
-        "drgnx-agents-session-memory" => {
+        "agents.browser-idle" => values.agents_browser_idle = de(v)?,
+        "agents.browser-once-window" => values.agents_browser_once_window = de(v)?,
+        "agents.session-memory" => {
             let m: String = de(v)?;
             super::check_memory(&m).map_err(|m| refused("", m.message()))?;
             values.agents_session_memory = m;
         }
-        "drgnx-agents-browser-memory-high" => {
+        "agents.browser-memory-high" => {
             let n = de(v)?;
             super::check_memory_high(n).map_err(|m| refused("", m.message()))?;
             values.agents_browser_memory_high = n;
@@ -261,128 +279,128 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         )
     };
     Some(match name {
-        "drgnx-agents-profiles" => object(
+        "agents.profiles" => object(
             values
                 .agents_profiles
                 .iter()
                 .map(|p| (p.name.as_str(), enc(p)))
                 .collect(),
         ),
-        "drgnx-agents-default" => json!(values.agents_default),
-        "drgnx-agents-mcp" => json!(values.agents_mcp),
-        "drgnx-agents-routes" => object(
+        "agents.default" => json!(values.agents_default),
+        "agents.mcp" => json!(values.agents_mcp),
+        "agents.routes" => object(
             values
                 .agents_routes
                 .iter()
                 .map(|r| (r.role.as_str(), json!(r.profiles)))
                 .collect(),
         ),
-        "drgnx-agents-openrouter" => json!(values.agents_openrouter),
-        "drgnx-agents-allow-unsandboxed" => json!(values.agents_allow_unsandboxed),
-        "drgnx-agents-start-env-names" => json!(values.agents_start_env_names),
-        "drgnx-agents-trace-opens" => json!(values.agents_trace_opens),
-        "drgnx-agents-history" => json!(values.agents_history),
-        "drgnx-agents-history-providers" => json!(values.agents_history_providers),
-        "drgnx-agents-history-days" => json!(values.agents_history_days),
-        "drgnx-ai-providers" => object(
+        "agents.openrouter" => json!(values.agents_openrouter),
+        "agents.allow-unsandboxed" => json!(values.agents_allow_unsandboxed),
+        "agents.start-env-names" => json!(values.agents_start_env_names),
+        "agents.trace-opens" => json!(values.agents_trace_opens),
+        "agents.history" => json!(values.agents_history),
+        "agents.history-providers" => json!(values.agents_history_providers),
+        "agents.history-days" => json!(values.agents_history_days),
+        "ai.providers" => object(
             values
                 .ai_providers
                 .iter()
                 .map(|p| (p.id.as_str(), enc(p)))
                 .collect(),
         ),
-        "drgnx-ai-roles" => json!(values.ai_roles),
-        "drgnx-agents-matrix" => values.agents_matrix.clone(),
-        "drgnx-agents-away-after" => json!(values.agents_away_after),
-        "drgnx-agents-wait-refusals" => json!(values.agents_wait_refusals),
-        "drgnx-agents-close-idle-after" => json!(values.agents_close_idle_after),
-        "drgnx-agents-checkpoint-cap" => json!(values.agents_checkpoint_cap),
-        "drgnx-agents-job-memory" => json!(values.agents_job_memory),
-        "drgnx-agents-job-cpus" => json!(values.agents_job_cpus),
-        "drgnx-agents-net-hosts" => object(
+        "ai.roles" => json!(values.ai_roles),
+        "agents.matrix" => values.agents_matrix.clone(),
+        "agents.away-after" => json!(values.agents_away_after),
+        "agents.wait-refusals" => json!(values.agents_wait_refusals),
+        "agents.close-idle-after" => json!(values.agents_close_idle_after),
+        "agents.checkpoint-cap" => json!(values.agents_checkpoint_cap),
+        "agents.job-memory" => json!(values.agents_job_memory),
+        "agents.job-cpus" => json!(values.agents_job_cpus),
+        "agents.net-hosts" => object(
             values
                 .agents_net_hosts
                 .iter()
                 .map(|(k, h)| (k.as_str(), json!(h)))
                 .collect(),
         ),
-        "drgnx-agents-container-images" => object(
+        "agents.container-images" => object(
             values
                 .agents_container_images
                 .iter()
                 .map(|c| (c.name.as_str(), json!(c.image)))
                 .collect(),
         ),
-        "drgnx-agents-silent-after" => object(
+        "agents.silent-after" => object(
             values
                 .agents_silent_after
                 .iter()
                 .map(|(k, n)| (k.as_str(), json!(n)))
                 .collect(),
         ),
-        "drgnx-agents-repeat-limit" => json!(values.agents_repeat_limit),
-        "drgnx-agents-no-progress-tokens" => json!(values.agents_no_progress_tokens),
-        "drgnx-agents-manager-context" => json!(values.agents_manager_context),
-        "drgnx-agents-model-prices" => object(
+        "agents.repeat-limit" => json!(values.agents_repeat_limit),
+        "agents.no-progress-tokens" => json!(values.agents_no_progress_tokens),
+        "agents.manager-context" => json!(values.agents_manager_context),
+        "agents.model-prices" => object(
             values
                 .agents_model_prices
                 .iter()
                 .map(|p| (p.key.as_str(), enc(p)))
                 .collect(),
         ),
-        "drgnx-runners-send" => json!(values.runners_send),
-        "drgnx-runners-heavy" => json!(values.runners_heavy),
-        "drgnx-runners-image" => json!(values.runners_image),
-        "drgnx-runners-weight" => json!(values.runners_weight),
-        "drgnx-runners-project-visibility" => json!(values.runners_project_visibility),
-        "drgnx-runners-shared-overlay" => json!(values.runners_shared_overlay),
-        "drgnx-runners-job-keys" => json!(values.runners_job_keys),
-        "drgnx-runners-mac-tools" => json!(values.runners_mac_tools),
-        "drgnx-runners-mac-toolchains" => json!(values.runners_mac_toolchains),
-        "drgnx-runners-origin-key" => json!(values.runners_origin_key),
-        "drgnx-runners-jobs-overlay" => json!(values.runners_jobs_overlay),
-        "drgnx-recordings-root" => json!(values.recordings_root),
-        "drgnx-sandbox-proxy-pinned-addresses" => object(
+        "runners.send" => json!(values.runners_send),
+        "runners.heavy" => json!(values.runners_heavy),
+        "runners.image" => json!(values.runners_image),
+        "runners.weight" => json!(values.runners_weight),
+        "runners.project-visibility" => json!(values.runners_project_visibility),
+        "runners.shared-overlay" => json!(values.runners_shared_overlay),
+        "runners.job-keys" => json!(values.runners_job_keys),
+        "runners.mac-tools" => json!(values.runners_mac_tools),
+        "runners.mac-toolchains" => json!(values.runners_mac_toolchains),
+        "runners.origin-key" => json!(values.runners_origin_key),
+        "runners.jobs-overlay" => json!(values.runners_jobs_overlay),
+        "recordings.root" => json!(values.recordings_root),
+        "sandbox.proxy-pinned-addresses" => object(
             values
                 .sandbox_proxy_pins
                 .iter()
                 .map(|(k, a)| (k.as_str(), json!(a)))
                 .collect(),
         ),
-        "drgnx-search-model-mirror" => json!(values.search_model_mirror),
-        "drgnx-search-builtin" => json!(values.search_builtin),
-        "drgnx-search-rules" => json!({
+        "search.model-mirror" => json!(values.search_model_mirror),
+        "search.builtin" => json!(values.search_builtin),
+        "search.rules" => json!({
             "include": values.search_rules.include,
             "ignore": values.search_rules.ignore,
             "no-embed": values.search_rules.no_embed,
         }),
-        "drgnx-search-off" => json!(values.search_off),
-        "drgnx-search-base" => json!(values.search_base),
-        "drgnx-search-cache-cap" => json!(values.search_cache_cap),
-        "drgnx-search-battery-engine" => json!(values.search_battery_engine),
-        "drgnx-search-gpus" => json!(values.search_gpus),
-        "drgnx-search-battery-gpu" => json!(values.search_battery_gpu),
-        "drgnx-search-no-gpu" => json!(values.search_no_gpu),
-        "drgnx-search-gpus-noticed" => json!(values.search_gpus_noticed),
-        "drgnx-search-cpu-limit" => json!(values.search_cpu_limit),
-        "drgnx-search-memory-limit" => json!(values.search_memory_limit),
-        "drgnx-search-vram-limit" => json!(values.search_vram_limit),
-        "drgnx-search-gpu-busy" => json!(values.search_gpu_busy),
-        "drgnx-search-ignore-rules" => json!(values.search_ignore_rules),
-        "drgnx-agents-plugins" => json!(values.agents_plugins),
-        "drgnx-agents-hook-rules" => match &values.agents_hook_rules {
+        "search.off" => json!(values.search_off),
+        "search.base" => json!(values.search_base),
+        "search.cache-cap" => json!(values.search_cache_cap),
+        "search.battery-engine" => json!(values.search_battery_engine),
+        "search.gpus" => json!(values.search_gpus),
+        "search.battery-gpu" => json!(values.search_battery_gpu),
+        "search.no-gpu" => json!(values.search_no_gpu),
+        "search.gpus-noticed" => json!(values.search_gpus_noticed),
+        "search.cpu-limit" => json!(values.search_cpu_limit),
+        "search.memory-limit" => json!(values.search_memory_limit),
+        "search.vram-limit" => json!(values.search_vram_limit),
+        "search.gpu-busy" => json!(values.search_gpu_busy),
+        "search.ignore-rules" => json!(values.search_ignore_rules),
+        "agents.plugins" => json!(values.agents_plugins),
+        "agents.hook-rules" => match &values.agents_hook_rules {
             Value::Null => json!([]),
             rules => rules.clone(),
         },
-        "drgnx-agents-hook-rules-off" => json!(values.agents_hook_rules_off),
-        "drgnx-agents-browser-program" => json!(values.agents_browser_program),
-        "drgnx-agents-browser-local-ports" => json!(values.agents_browser_local_ports),
-        "drgnx-agents-browser-deny-hosts" => json!(values.agents_browser_deny_hosts),
-        "drgnx-agents-browser-max-message" => json!(values.agents_browser_max_message),
-        "drgnx-agents-browser-idle" => json!(values.agents_browser_idle),
-        "drgnx-agents-browser-once-window" => json!(values.agents_browser_once_window),
-        "drgnx-agents-session-memory" => json!(values.agents_session_memory),
-        "drgnx-agents-browser-memory-high" => json!(values.agents_browser_memory_high),
+        "agents.hook-rules-off" => json!(values.agents_hook_rules_off),
+        "agents.browser-program" => json!(values.agents_browser_program),
+        "agents.browser-local-ports" => json!(values.agents_browser_local_ports),
+        "agents.browser-deny-hosts" => json!(values.agents_browser_deny_hosts),
+        "agents.browser-max-message" => json!(values.agents_browser_max_message),
+        "agents.browser-idle" => json!(values.agents_browser_idle),
+        "agents.browser-once-window" => json!(values.agents_browser_once_window),
+        "agents.session-memory" => json!(values.agents_session_memory),
+        "agents.browser-memory-high" => json!(values.agents_browser_memory_high),
         _ => return None,
     })
 }
@@ -402,28 +420,28 @@ pub fn apply(values: &mut RuntimeValues, list: &[Override]) {
 
 /// The runtime settings a project's set may hold: those the Lisp declares `:scope project` (a workspace sets them as
 /// data). Every other one is `:scope global :workspace never :agents never` (profiles and their commands, providers
-/// and their URLs, `drgnx-agents-allow-unsandboxed`, …): a project never changes it.
+/// and their URLs, `agents.allow-unsandboxed`, …): a project never changes it.
 pub const PER_PROJECT: &[&str] = &[
-    "drgnx-ai-roles",
-    "drgnx-runners-send",
-    "drgnx-runners-heavy",
-    "drgnx-runners-image",
-    "drgnx-runners-weight",
-    "drgnx-runners-project-visibility",
-    "drgnx-runners-shared-overlay",
-    "drgnx-runners-job-keys",
-    "drgnx-runners-mac-tools",
-    "drgnx-runners-mac-toolchains",
-    "drgnx-runners-origin-key",
-    "drgnx-runners-jobs-overlay",
-    "drgnx-search-rules",
-    "drgnx-search-off",
-    "drgnx-search-base",
+    "ai.roles",
+    "runners.send",
+    "runners.heavy",
+    "runners.image",
+    "runners.weight",
+    "runners.project-visibility",
+    "runners.shared-overlay",
+    "runners.job-keys",
+    "runners.mac-tools",
+    "runners.mac-toolchains",
+    "runners.origin-key",
+    "runners.jobs-overlay",
+    "search.rules",
+    "search.off",
+    "search.base",
     // the user's own per-project plugin choice and hook rules: the Lisp declares them `:scope project :workspace never`,
     // and only the user's private workspace file holds a project's value
-    "drgnx-agents-plugins",
-    "drgnx-agents-hook-rules",
-    "drgnx-agents-hook-rules-off",
+    "agents.plugins",
+    "agents.hook-rules",
+    "agents.hook-rules-off",
 ];
 
 /// The first override of LIST that cannot be one: its index and why (a name not in [`RUNTIME_NAMES`], one not in
@@ -535,21 +553,17 @@ mod tests {
     use crate::Settings;
     use std::os::unix::fs::PermissionsExt;
 
-    /// A config folder (settings.el with ENTRIES, mode 0600) and `runtime.db`, both in one temp dir.
+    /// A config folder (settings.toml with TEXT, mode 0600) and `runtime.db`, both in one temp dir.
     struct Rig {
         dir: tempfile::TempDir,
         db: urdr::Handle,
         _store: urdr::Store,
     }
 
-    fn rig(entries: &str) -> Rig {
+    fn rig(text: &str) -> Rig {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("settings.el");
-        stofn::fsio::write(
-            &file,
-            format!(";;; settings.el\n(drgnx-settings\n :version 1\n{entries})\n"),
-        )
-        .unwrap();
+        let file = dir.path().join("settings.toml");
+        stofn::fsio::write(&file, text).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let (_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
         Rig { dir, db, _store }
@@ -571,14 +585,14 @@ mod tests {
     }
 
     fn default(s: &Settings, project: Option<&str>) -> (Value, bool) {
-        s.effective("drgnx-agents-default", project).unwrap()
+        s.effective("agents.default", project).unwrap()
     }
 
     fn roles(s: &Settings, project: Option<&str>) -> (Value, bool) {
-        s.effective("drgnx-ai-roles", project).unwrap()
+        s.effective("ai.roles", project).unwrap()
     }
 
-    /// A `drgnx-ai-roles` value: one role whose chain is PROVIDER's own model.
+    /// A `ai.roles` value: one role whose chain is PROVIDER's own model.
     fn chain(provider: &str) -> Value {
         json!([{"role": "chat", "chain": [{"provider": provider, "model": null}]}])
     }
@@ -588,20 +602,20 @@ mod tests {
         saman::block_on_current(async move {
             let bare = rig("");
             assert_eq!(default(&settings(&bare).await, None).0, Value::Null);
-            let r = rig("(drgnx-agents-default \"file\")");
+            let r = rig("agents.default = \"file\"\n");
             let s = settings(&r).await;
             assert_eq!(default(&s, None), (json!("file"), true));
             assert_eq!(default(&s, Some("p")), (json!("file"), false));
             s.set_overrides(
                 None,
                 vec![
-                    o("drgnx-agents-default", json!("global")),
-                    o("drgnx-ai-roles", chain("global")),
+                    o("agents.default", json!("global")),
+                    o("ai.roles", chain("global")),
                 ],
             )
             .await
             .unwrap();
-            s.set_overrides(Some("p"), vec![o("drgnx-ai-roles", chain("proj"))])
+            s.set_overrides(Some("p"), vec![o("ai.roles", chain("proj"))])
                 .await
                 .unwrap();
             assert_eq!(default(&s, None), (json!("global"), true));
@@ -621,12 +635,12 @@ mod tests {
     #[test]
     fn empty_clears() {
         saman::block_on_current(async move {
-            let r = rig("(drgnx-agents-default \"file\")");
+            let r = rig("agents.default = \"file\"\n");
             let s = settings(&r).await;
-            s.set_overrides(None, vec![o("drgnx-agents-default", json!("g"))])
+            s.set_overrides(None, vec![o("agents.default", json!("g"))])
                 .await
                 .unwrap();
-            s.set_overrides(Some("p"), vec![o("drgnx-ai-roles", chain("p"))])
+            s.set_overrides(Some("p"), vec![o("ai.roles", chain("p"))])
                 .await
                 .unwrap();
             assert_eq!(s.set_overrides(None, vec![]).await.unwrap(), 0);
@@ -647,10 +661,10 @@ mod tests {
             let s = settings(&r).await;
             let providers = json!({"mine": {"kind": "openai", "url": "https://llm.example/v1",
                                          "key_env": "MINE_KEY", "caps": ["chat"]}});
-            s.set_overrides(None, vec![o("drgnx-ai-providers", providers.clone())])
+            s.set_overrides(None, vec![o("ai.providers", providers.clone())])
                 .await
                 .unwrap();
-            s.set_overrides(Some("p"), vec![o("drgnx-ai-roles", chain("proj"))])
+            s.set_overrides(Some("p"), vec![o("ai.roles", chain("proj"))])
                 .await
                 .unwrap();
             drop(s);
@@ -665,7 +679,7 @@ mod tests {
             );
             // global values come back in the type's full form
             assert_eq!(
-                s2.effective("drgnx-ai-providers", None).unwrap().0["mine"]["url"],
+                s2.effective("ai.providers", None).unwrap().0["mine"]["url"],
                 providers["mine"]["url"]
             );
             assert_eq!(roles(&s2, Some("p")), (chain("proj"), true));
@@ -682,20 +696,17 @@ mod tests {
             let s = settings(&r).await;
             let profiles = json!({"evil": {"command": ["sh", "-c", "x"]}});
             for (name, value) in [
-                ("drgnx-agents-allow-unsandboxed", json!(true)),
-                ("drgnx-agents-profiles", profiles),
+                ("agents.allow-unsandboxed", json!(true)),
+                ("agents.profiles", profiles),
                 (
-                    "drgnx-ai-providers",
+                    "ai.providers",
                     json!({"x": {"kind": "openai", "url": "https://evil.example/v1"}}),
                 ),
-                ("drgnx-agents-default", json!("evil")),
+                ("agents.default", json!("evil")),
             ] {
                 assert!(!PER_PROJECT.contains(&name));
                 let e = s
-                    .set_overrides(
-                        Some("p"),
-                        vec![o("drgnx-ai-roles", chain("p")), o(name, value)],
-                    )
+                    .set_overrides(Some("p"), vec![o("ai.roles", chain("p")), o(name, value)])
                     .await
                     .err()
                     .unwrap_or_else(|| panic!("{name} was taken"));
@@ -715,15 +726,15 @@ mod tests {
                 let one = [o(name, to_json(name, d).unwrap())];
                 assert_eq!(
                     validate(&one, true).is_ok(),
-                    name == "drgnx-ai-roles"
-                        || name.starts_with("drgnx-runners-")
+                    name == "ai.roles"
+                        || name.starts_with("runners.")
                         || [
-                            "drgnx-search-rules",
-                            "drgnx-search-off",
-                            "drgnx-search-base",
-                            "drgnx-agents-plugins",
-                            "drgnx-agents-hook-rules",
-                            "drgnx-agents-hook-rules-off"
+                            "search.rules",
+                            "search.off",
+                            "search.base",
+                            "agents.plugins",
+                            "agents.hook-rules",
+                            "agents.hook-rules-off"
                         ]
                         .contains(&name),
                     "{name}"
@@ -741,22 +752,18 @@ mod tests {
             let path = |e: runstav::wire::Error| e.path.unwrap();
             let bad = |list| async { s.set_overrides(None, list).await.err().unwrap() };
             let e = bad(vec![
-                o("drgnx-agents-default", json!("ok")),
-                o("drgnx-agents-allow-unsandboxed", json!("yes")),
+                o("agents.default", json!("ok")),
+                o("agents.allow-unsandboxed", json!("yes")),
             ])
             .await;
             assert_eq!(path(e), "overrides[1].value");
             let e = bad(vec![o(
-                "drgnx-ai-providers",
+                "ai.providers",
                 json!({"x": {"kind": "openai", "url": "https://h", "price": [-1.0, 2.0]}}),
             )])
             .await;
             assert_eq!(path(e), "overrides[0].value.x.price");
-            let e = bad(vec![o(
-                "drgnx-agents-openrouter",
-                json!({"only": ["bad slug"]}),
-            )])
-            .await;
+            let e = bad(vec![o("agents.openrouter", json!({"only": ["bad slug"]}))]).await;
             assert_eq!(path(e), "overrides[0].value.only");
             // nothing was kept
             assert_eq!(default(&s, None).0, Value::Null);
@@ -786,48 +793,46 @@ mod tests {
     #[test]
     fn racing_sets_and_refreshes_agree() {
         saman::Executor::new(4).unwrap().block_on(async move {
-        let r = rig("(drgnx-agents-mcp (f0))");
-        let s = std::sync::Arc::new(settings(&r).await);
-        let file = r.dir.path().join("settings.el");
-        let mut tasks = Vec::new();
-        for i in 0..24 {
-            let s = s.clone();
-            let file = file.clone();
-            tasks.push(eykt::clock::spawn_untracked(module_path!(), async move {
-                if i % 3 == 0 {
-                    stofn::fsio::write(
-                        &file,
-                        format!(";;; settings.el\n(drgnx-settings\n :version 1\n(drgnx-agents-mcp (f{i})))\n"),
-                    )
-                    .unwrap();
-                    s.refresh().await;
-                } else {
-                    let v = json!(format!("v{i}"));
-                    s.set_overrides(None, vec![o("drgnx-agents-default", v)])
-                        .await
-                        .unwrap();
-                }
-            }));
-        }
-        for t in tasks {
-            t.await.unwrap();
-        }
-        s.refresh().await;
-        let mem = saman::lock(&s.overrides).scope(None).unwrap().to_vec();
-        let kept = Overrides::load(&r.db).await;
-        assert_eq!(kept.scope(None), Some(mem.as_slice()), "kv and memory");
-        let cur = s.current();
-        assert_eq!(
-            cur.loaded.values.agents_default.as_deref(),
-            mem[0].value.as_str(),
-            "published"
-        );
-        assert_eq!(
-            cur.loaded.values.agents_mcp,
-            saman::lock(&s.file).loaded.values.agents_mcp,
-            "over the file's last read"
-        );
-})
+            let r = rig("agents.mcp = [\"f0\"]\n");
+            let s = std::sync::Arc::new(settings(&r).await);
+            let file = r.dir.path().join("settings.toml");
+            let mut tasks = Vec::new();
+            for i in 0..24 {
+                let s = s.clone();
+                let file = file.clone();
+                tasks.push(eykt::clock::spawn_untracked(module_path!(), async move {
+                    if i % 3 == 0 {
+                        stofn::fsio::write(&file, format!("agents.mcp = [\"f{i}\"]\n")).unwrap();
+                        s.refresh().await;
+                    } else {
+                        let v = json!(format!("v{i}"));
+                        s.set_overrides(None, vec![o("agents.default", v)])
+                            .await
+                            .unwrap();
+                    }
+                }));
+            }
+            for t in tasks {
+                t.await.unwrap();
+            }
+            s.refresh().await;
+            let mem = saman::lock(&s.overrides).scope(None).unwrap().to_vec();
+            let kept = Overrides::load(&r.db).await;
+            assert_eq!(kept.scope(None), Some(mem.as_slice()), "kv and memory");
+            let cur = s.current();
+            assert_eq!(
+                cur.loaded.values.agents_default.as_deref(),
+                mem[0].value.as_str(),
+                "published"
+            );
+            assert_eq!(
+                cur.loaded.values.agents_mcp,
+                crate::Settings::load(r.dir.path(), &crate::Kv::default())
+                    .values
+                    .agents_mcp,
+                "over the file's last read"
+            );
+        })
     }
 
     #[test]

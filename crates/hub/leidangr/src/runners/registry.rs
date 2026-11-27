@@ -280,7 +280,7 @@ pub struct Cfg {
     pub bundles: PathBuf,
     /// The images a new runner pulls, by digest (`name@sha256:...`); the first benches it and runs its canary.
     pub images: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
-    /// The toolchains a Mac runner installs at `add` and `check` (every project's `drgnx-runners-mac-toolchains`).
+    /// The toolchains a Mac runner installs at `add` and `check` (every project's `runners.mac-toolchains`).
     pub toolchains: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
 }
 
@@ -1250,7 +1250,7 @@ impl Registry {
         let mut rec = self.record(name).await?;
         let img = rec.image.clone().ok_or_else(|| {
             refused(format!(
-                "{name} has no image to bench in: set drgnx-runners-image, then add it again"
+                "{name} has no image to bench in: set runners.image, then add it again"
             ))
         })?;
         // the sessions are free for one command only while serve isn't running on them

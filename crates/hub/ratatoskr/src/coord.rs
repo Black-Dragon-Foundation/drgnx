@@ -858,11 +858,11 @@ mod tests {
             std::fs::create_dir_all(&config).unwrap();
             std::fs::create_dir_all(&work).unwrap();
             let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
-            let file = config.join("settings.el");
+            let file = config.join("settings.toml");
             crate::fsio::write(
             &file,
             format!(
-                "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :command ({mock:?} \"acp\" \"--as\" \"claude\")))))\n"
+                "agents.profiles.mock-claude.command = [{mock:?}, \"acp\", \"--as\", \"claude\"]\n"
             ),
         )
         .unwrap();

@@ -2,13 +2,13 @@
 //! limits as well"). Each is enforced, not advisory, and hitting one slows indexing; it never fails it or falls back
 //! silently.
 //!
-//! - **CPU** (`drgnx-search-cpu-limit`, a percent of the machine's CPUs): the engine's `-t` threads, and `cpu.max` through
+//! - **CPU** (`search.cpu-limit`, a percent of the machine's CPUs): the engine's `-t` threads, and `cpu.max` through
 //!   a transient systemd scope (`systemd-run --user --scope -p CPUQuota=`) where the user's manager runs.
-//! - **Memory** (`drgnx-search-memory-limit`, MiB): `memory.max` through the same scope (`-p MemoryMax=`), and no swap.
-//! - **VRAM** (`drgnx-search-vram-limit`, MiB): the model, context and ubatch are sized to it ([`vram_need_mib`]) and the
+//! - **Memory** (`search.memory-limit`, MiB): `memory.max` through the same scope (`-p MemoryMax=`), and no swap.
+//! - **VRAM** (`search.vram-limit`, MiB): the model, context and ubatch are sized to it ([`vram_need_mib`]) and the
 //!   device's free memory is checked before a start ([`vram_check`]); a start that does not fit is refused with the
 //!   numbers, never started over the ceiling. No hard partitioning.
-//! - **GPU busy** (`drgnx-search-gpu-busy`, a percent): batches are paced ([`hrafn_embed::pace::rest_after`]).
+//! - **GPU busy** (`search.gpu-busy`, a percent): batches are paced ([`hrafn_embed::pace::rest_after`]).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -26,8 +26,8 @@ impl Limits {
     /// A percent is 1 to 100; anything else is an error naming the setting.
     pub fn check(&self) -> villa::Result<()> {
         for (name, v) in [
-            ("drgnx-search-cpu-limit", self.cpu_percent),
-            ("drgnx-search-gpu-busy", self.gpu_busy),
+            ("search.cpu-limit", self.cpu_percent),
+            ("search.gpu-busy", self.gpu_busy),
         ] {
             if v.is_some_and(|p| !(1..=100).contains(&p)) {
                 return Err(villa::Error::invalid(format!(
@@ -36,8 +36,8 @@ impl Limits {
             }
         }
         for (name, v) in [
-            ("drgnx-search-memory-limit", self.memory_mib),
-            ("drgnx-search-vram-limit", self.vram_mib),
+            ("search.memory-limit", self.memory_mib),
+            ("search.vram-limit", self.vram_mib),
         ] {
             if v == Some(0) {
                 return Err(villa::Error::invalid(format!("{name}: MiB over 0")));
@@ -128,7 +128,7 @@ pub fn vram_check(need: u64, free: Option<u64>, ceiling: Option<u64>) -> villa::
         && need > c
     {
         return Err(villa::Error::refused(format!(
-            "the engine needs about {need} MiB of video memory for this context and the limit is {c} MiB (drgnx-search-vram-limit): it is not started"
+            "the engine needs about {need} MiB of video memory for this context and the limit is {c} MiB (search.vram-limit): it is not started"
         )));
     }
     if let Some(f) = free
@@ -152,7 +152,7 @@ pub fn vram_over(
     let used = b.saturating_sub(a);
     (used > c).then(|| {
         format!(
-            "the engine took {used} MiB of video memory, over the limit of {c} MiB (drgnx-search-vram-limit): it is stopped"
+            "the engine took {used} MiB of video memory, over the limit of {c} MiB (search.vram-limit): it is stopped"
         )
     })
 }

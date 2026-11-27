@@ -594,14 +594,12 @@ pub fn add_sources(f: &dyn crate::host::Host, data: &Path) {
     queue.on_check_ended(Box::new(super::runs::on_check_ended(f.writer().db.clone())));
     queue.add_disk_source(Arc::new(
         RecordingsSource::new(
-            Box::new(
-                move || match settings.effective("drgnx-recordings-root", None) {
-                    Some((Value::String(p), _)) if Path::new(&p).is_absolute() => {
-                        Some(PathBuf::from(p))
-                    }
-                    _ => None,
-                },
-            ),
+            Box::new(move || match settings.effective("recordings.root", None) {
+                Some((Value::String(p), _)) if Path::new(&p).is_absolute() => {
+                    Some(PathBuf::from(p))
+                }
+                _ => None,
+            }),
             Box::new(|| {
                 spegill::status()
                     .filter(|s| s.mode == runstav::methods::hub::RecordingMode::Record)

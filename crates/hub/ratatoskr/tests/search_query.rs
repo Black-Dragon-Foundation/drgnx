@@ -127,15 +127,11 @@ fn project(root: &Root, name: &str) -> PathBuf {
     dir
 }
 
-/// The hub's `settings.el`.
+/// The hub's `settings.toml`.
 fn settings(root: &Root, body: &str) {
     let dir = root.dir.path().join("h/c");
     std::fs::create_dir_all(&dir).unwrap();
-    ratatoskr::fsio::write(
-        dir.join("settings.el"),
-        format!("(drgnx-settings\n :version 1\n {body})\n"),
-    )
-    .unwrap();
+    ratatoskr::fsio::write(dir.join("settings.toml"), format!("{body}\n")).unwrap();
 }
 
 /// The model volume's model in the hub's cache, where `Ready` is found.
@@ -233,7 +229,7 @@ fn agent_class_reaches_no_search_method() {
 fn mcp_search_answers_with_lag_line() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let root = Root::new();
-        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
         let proj = project(&root, "proj");
         let (_hub, mut c) = ready(&root, 1);
         let (_sid, sock) = session(&mut c, 1, &proj);
@@ -282,7 +278,7 @@ fn mcp_search_answers_with_lag_line() {
 fn mcp_search_is_pinned_to_the_jobs_root() {
     saman::Executor::new(2).unwrap().block_on(async move {
     let root = Root::new();
-    settings(&root, "(drgnx-agents-mcp (coordination search))");
+    settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
     let mine = project(&root, "mine");
     let other = root.dir.path().join("h/other");
     repo(
@@ -353,7 +349,7 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
 fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let root = Root::new();
-        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
         let proj = project(&root, "proj");
         let (mut hub, mut c) = ready(&root, 1);
         let (_sid, sock) = session(&mut c, 1, &proj);
@@ -383,7 +379,7 @@ fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
     })
 }
 
-/// Pattern C. With `search` not in `drgnx-agents-mcp` (the default is the coordination tools alone), the session has no
+/// Pattern C. With `search` not in `agents.mcp` (the default is the coordination tools alone), the session has no
 /// search socket, so the agent's MCP servers do not list one.
 #[test]
 fn agents_mcp_without_search_leaves_it_out() {
@@ -771,7 +767,7 @@ macro_rules! tool {
 fn an_mcp_query_with_a_worktree_answers_from_its_view() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let root = Root::new();
-        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, wt) = project_with_tree(&root);
         std::fs::remove_file(wt.join("core/hub.el")).unwrap();
         let (_hub, mut c) = ready(&root, 1);
@@ -833,7 +829,7 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
 fn an_mcp_worktree_outside_the_repository_is_refused() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let root = Root::new();
-        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, wt) = project_with_tree(&root);
         let other = root.dir.path().join("h/other");
         repo(
@@ -884,7 +880,7 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
 fn an_mcp_query_without_a_worktree_answers_as_before() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let root = Root::new();
-        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, wt) = project_with_tree(&root);
         let (_hub, mut c) = ready(&root, 1);
         seeded_answer(&mut c, &wt);

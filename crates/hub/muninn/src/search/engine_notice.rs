@@ -1,9 +1,9 @@
 //! The one-time notice for GPUs beyond the chosen one (the user, 2026-11-24).
 //!
 //! When the hub finds usable GPUs beyond the fastest, the editor shows one notice, once per set of GPUs: it names them
-//! and offers two commands, [`USE_COMMAND`] (turns `drgnx-search-gpus` to `"all"`) and [`DISMISS_COMMAND`]. It is a
+//! and offers two commands, [`USE_COMMAND`] (turns `search.gpus` to `"all"`) and [`DISMISS_COMMAND`]. It is a
 //! notice (`notice` event, tidindi's shape), never a prompt: nothing waits on it, and no daemon path asks a question.
-//! The answer is stored in `drgnx-search-gpus-noticed` as the key of the set it was given for ([`gpu_set_key`]), so it
+//! The answer is stored in `search.gpus-noticed` as the key of the set it was given for ([`gpu_set_key`]), so it
 //! does not show again after either answer; a different set of GPUs shows it once more.
 //!
 //! The pure parts are here ([`Offer`], [`answer_overrides`]); the hub sends the notice and applies the answer.
@@ -20,9 +20,9 @@ pub const USE_COMMAND: &str = "search-use-extra-gpus";
 /// The editor command that dismisses the notice (`search/extra-gpus` with `answer: "dismiss"`).
 pub const DISMISS_COMMAND: &str = "search-dismiss-extra-gpus";
 /// The setting that holds the answered set's key.
-pub const NOTICED: &str = "drgnx-search-gpus-noticed";
+pub const NOTICED: &str = "search.gpus-noticed";
 /// The setting the "use" answer turns on.
-pub const GPUS: &str = "drgnx-search-gpus";
+pub const GPUS: &str = "search.gpus";
 
 /// What the user answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +98,7 @@ pub fn clear_notice() -> Value {
     })
 }
 
-/// LIST (the global overrides) with the ANSWER for the set KEY: the noticed key always, and `drgnx-search-gpus` set to
+/// LIST (the global overrides) with the ANSWER for the set KEY: the noticed key always, and `search.gpus` set to
 /// `"all"` for a "use". A name appears once.
 pub fn answer_overrides(mut list: Vec<Override>, answer: Answer, key: &str) -> Vec<Override> {
     let mut put = |name: &str, value: Value| {

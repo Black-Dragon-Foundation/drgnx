@@ -403,7 +403,7 @@ fn a_start_over_the_video_memory_limit_is_refused_and_not_started() {
         spec.limits.vram_mib = Some(100);
         let e = LocalEngine::new(spec);
         let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
-        assert!(err.0.contains("drgnx-search-vram-limit"), "{}", err.0);
+        assert!(err.0.contains("search.vram-limit"), "{}", err.0);
         assert!(r.starts().is_empty(), "never started over the ceiling");
         assert_eq!(e.pid(), None);
     });

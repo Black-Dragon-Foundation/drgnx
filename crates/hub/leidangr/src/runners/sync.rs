@@ -7,7 +7,7 @@
 //!   pushed yet keeps the job `private`).
 //! - [`plan`]: an origin fetch, a resumable bundle, a push, or never, by the job's trust, the runner's and the gap.
 //! - [`overlay_for`]: what of the overlay a runner gets: never the lock's protected files; for a `shared` runner only
-//!   with `drgnx-runners-shared-overlay` on and every file passing the secret scan.
+//!   with `runners.shared-overlay` on and every file passing the secret scan.
 //! - [`make_bundle`] and [`send_bundle`]: the bundle of what a mirror lacks, in 1 MiB chunks from an offset.
 //!
 //! Git on the user's repository runs only through sleipnir's hardened git, and only reads it: no hook, fsmonitor,
@@ -75,7 +75,7 @@ fn present(git: &Git, refs: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// A project's visibility (`drgnx-runners-project-visibility`): the user's word, never guessed.
+/// A project's visibility (`runners.project-visibility`): the user's word, never guessed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Visibility {
@@ -195,7 +195,7 @@ pub struct Frozen {
     /// Commits of the job's history the public origin's refs don't reach.
     pub not_on_origin: u32,
     pub visibility: Visibility,
-    /// `drgnx-runners-shared-overlay`: a shared runner may get the overlay, once scanned.
+    /// `runners.shared-overlay`: a shared runner may get the overlay, once scanned.
     pub shared_overlay: bool,
     /// The bytes of the commit's tree (its blobs, as git lists them): the job's history class
     /// (`forseti::tree_bucket`).
@@ -497,7 +497,7 @@ fn protected(path: &[u8]) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncPlan {
     /// The runner fetches from the origin itself; CRED names the project's deploy key or token
-    /// (`drgnx-runners-origin-key`), none for a public origin.
+    /// (`runners.origin-key`), none for a public origin.
     Origin { url: String, cred: Option<String> },
     /// One resumable bundle of the BYTES of objects the mirror lacks (more than 8 MiB).
     Bundle { bytes: u64 },
@@ -589,7 +589,7 @@ pub fn missing_bytes(top: &Path, commit: &str, mirror_refs: &[String]) -> villa:
 
 /// What of JOB's overlay and extras a runner of trust RUNNER gets: never a file of the lock's protected paths
 /// (`.envrc`, `mise.toml`, `.claude`, `.codex`, `.gemini`, `.git/hooks`). A `shared` runner gets an overlay only with
-/// `drgnx-runners-shared-overlay` on and every file passing `looks_like_secret`; otherwise why the job runs elsewhere.
+/// `runners.shared-overlay` on and every file passing `looks_like_secret`; otherwise why the job runs elsewhere.
 pub fn overlay_for(job: &Frozen, runner: RunnerTrust) -> villa::Result<Vec<ManifestEntry>> {
     let path = |e: &ManifestEntry| match e {
         ManifestEntry::File { path, .. } | ManifestEntry::Deleted { path } => path.clone(),
@@ -609,7 +609,7 @@ pub fn overlay_for(job: &Frozen, runner: RunnerTrust) -> villa::Result<Vec<Manif
         let files = if n == 1 { "file" } else { "files" };
         return Err(villa::Error::invalid(format!(
             "runs here: {n} uncommitted {files}, and the project sends none to a shared runner \
-             (drgnx-runners-shared-overlay is off)"
+             (runners.shared-overlay is off)"
         )));
     }
     for e in &sent {

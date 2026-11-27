@@ -93,7 +93,7 @@ pub fn agent_slots(_front: &dyn Host) -> usize {
 pub const START_TRIES: i64 = 3;
 /// The most characters of a blocked task's reason that are kept.
 pub const BLOCK_REASON_MAX: usize = 500;
-/// The price the user configured for PROFILE's gateway provider (`drgnx-ai-providers` `:price`); none for a profile
+/// The price the user configured for PROFILE's gateway provider (`ai.providers` `:price`); none for a profile
 /// without a gateway or a provider without a price (a subscription profile stays unpriced).
 pub fn profile_price(front: &dyn Host, profile: &str) -> Option<(f64, f64)> {
     let p = front.settings().find_profile(profile)?;

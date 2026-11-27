@@ -1,7 +1,7 @@
 {"scenario": "work/presence-rows", "requires": ["v1", "test-hooks"], "doc": "Who is here on the view model: an editor that sends view/env for agents-here (a data class) and subscribes to its workspace's presence with that view gets an empty model and a reset of no rows naming it, then, once an agent reads a file under the root, a model diff and the agent's row (a:SID, holding no data of its own: what it says is the model's), and no path row (a read puts no badge)."}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

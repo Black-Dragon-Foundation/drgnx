@@ -89,7 +89,7 @@ impl Machine {
     }
 }
 
-/// A project's send mode (`drgnx-runners-send`): which of its jobs may leave this machine.
+/// A project's send mode (`runners.send`): which of its jobs may leave this machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SendMode {
@@ -137,28 +137,28 @@ pub struct Placement {
     pub send: SendMode,
     /// The starter's `machines` matrix cell allows sending it away.
     pub machines_cell: bool,
-    /// The image a runner runs a command job in (`drgnx-runners-image`), or a container job's own.
+    /// The image a runner runs a command job in (`runners.image`), or a container job's own.
     pub image: Option<String>,
-    /// The project's weight in fairness (`drgnx-runners-weight`).
+    /// The project's weight in fairness (`runners.weight`).
     pub weight: f64,
-    /// The project's visibility (`drgnx-runners-project-visibility`): with the commit on the origin, what makes a job
+    /// The project's visibility (`runners.project-visibility`): with the commit on the origin, what makes a job
     /// public.
     pub visibility: sync::Visibility,
-    /// The project lets a shared runner have its overlay, once scanned (`drgnx-runners-shared-overlay`).
+    /// The project lets a shared runner have its overlay, once scanned (`runners.shared-overlay`).
     pub shared_overlay: bool,
-    /// The name of the project's read-only deploy key or token (`drgnx-runners-origin-key`): a `mine` or `my-cloud`
+    /// The name of the project's read-only deploy key or token (`runners.origin-key`): a `mine` or `my-cloud`
     /// runner fetches a private origin with it. A key like any other: held in memory, sent in a `key` frame.
     pub origin_key: Option<String>,
     /// A test job's rows, when its suite supports row selection: a requeue then runs only the rows without a result.
     pub suite: Option<Suite>,
     /// The hosts (`host:port`) the job's network grant reaches: a container job's matrix cell over
-    /// `drgnx-agents-net-hosts`, as its proxy here would allow them. A runner's job proxy gets the same list; none: the
+    /// `agents.net-hosts`, as its proxy here would allow them. A runner's job proxy gets the same list; none: the
     /// job has no network.
     pub net_hosts: Vec<String>,
     /// The OS it needs (`exec/start`'s `os`): a `macos` job places only on a Mac runner.
     pub os: Os,
     /// The features it needs: for a Mac job, `xcode-clt` and a `brew:NAME` for each of its project's
-    /// `drgnx-runners-mac-tools`.
+    /// `runners.mac-tools`.
     pub features: Vec<String>,
     /// The jobs it needs (`exec/start`'s `needs`): it starts once each passed, and ends as infra if one did not.
     pub needs: Vec<String>,

@@ -4,8 +4,34 @@ How drgnx's settings work inside: the files, the layers and how they are applied
 The user's side is [docs/guide/settings.md](../guide/settings.md).
 
 > The runtime's settings standard (`skipan`: TOML files, the levels from built-in to pane, restrictions) is
-> [standards/settings.md](standards/settings.md). This page describes the Emacs-era `.eld` files, which the hub still
-> reads until it moves onto `skipan`.
+> [standards/settings.md](standards/settings.md). The hub now reads its settings through `skipan` (the next section).
+> The sections after it describe the Emacs-era `settings.el` files and their key names (`drgnx-<area>-<rest>`); they
+> are history until the editor moves over, and the hub reads none of them.
+
+## How the hub reads its settings (`hattr` over `skipan`)
+
+- **Files.** `<config>/settings.toml` (user), `<config>/machine.toml` (machine), the project's
+  `<worktree>/.drgnx/settings.toml` (project, the worktree served last) and
+  `<config>/projects/<id>/settings.toml` (project-local, never committed; `<id>` is the first 16 hex digits of the
+  sha256 of the main checkout's canonical path, `hattr::project::project_id`). The shipped defaults are
+  `crates/hub/hattr/src/settings/defaults.toml` (embedded as `DEFAULTS`).
+- **Names.** A key is `<area>.<rest>` (`search.battery-gpu`, `runners.jobs-overlay`, `recordings.root`); the 67 runtime
+  settings are the `RUNTIME` list in `hattr`. Provider and profile fields stay snake_case.
+- **The store.** `hattr::Settings` holds the stack, serves a root (`serve`, which attaches the two project levels),
+  keeps the last good values in `runtime.db` (kv) and answers `RuntimeValues`. A file that does not parse or a value of
+  the wrong kind is a `Problem` (one notice, the last good value stays).
+- **Overrides.** `config/settings` sets the override level and persists it as `settings-override:*`.
+  `Settings::set_overrides` is the trusted internal path.
+- **Trust.** `hattr::trust::CLASSES` lists the keys a repository's project file may not set (Deny) and the ones that
+  must stay inside the project (`search.base`); each skipped key gives one notice. norn's agent deny-list
+  (`deny::NAMES`) mirrors the Deny keys, and a test checks it. A `config/settings` override of a trust key is not
+  applied at once: it is held (`Settings::ask_overrides`), the call answers `pending`, and the user's UI answers with
+  `config/settings-confirm` (`allow` true or false; user class only, so an agent connection gets `not-allowed`).
+  Nothing pending is stored in kv. A pending entry expires after `PENDING_WAIT` (120 s) with a notice; expiry is
+  checked lazily, at the next `config/settings`, `config/changed` or confirm.
+- **Migration.** `hattr::migrate::convert_el` turns an old `settings.el` into TOML (keys renamed, alists as tables,
+  comments kept; `:caps ()` is left out rather than written as `[]`). The install migration uses it; nothing else
+  reads `huginn` data in the hub.
 
 ## The data subset
 

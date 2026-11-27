@@ -5,7 +5,7 @@ use super::*;
 use gleipnir::check::Check;
 use gleipnir::{Context, Layers, Net, Rule, Spec, Target, validate};
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 
 struct Fx {
     _dir: tempfile::TempDir,
@@ -77,37 +77,25 @@ fn spec(write: Vec<PathBuf>, binds: Vec<Bind>, target: Target) -> Spec {
 #[test]
 fn a_stow_link_target_is_closed() {
     let fx = Fx::new();
-    fx.file("dot/settings.el");
+    fx.file("dot/settings.toml");
     fx.file("config/config.el");
-    fx.file("dot/my.el");
-    fx.file("dot/sub/x.el");
-    // A relative stow link, a dangling one, a self-loop, and a user Lisp file through a link.
-    fx.link("config/settings.el", "../dot/settings.el");
+    fx.file("dot/sub/m.toml");
+    // A relative stow link, a dangling one and a self-loop.
+    fx.link("config/settings.toml", "../dot/settings.toml");
     fx.link("config/custom.el", "../dot/not-yet-custom.el");
     fx.link("config/described.el", "described.el");
-    fx.link("config/my.el", &fx.p("dot/my.el").to_string_lossy());
-    // `..` is collapsed before any lookup, as Emacs does: `lisp/../top.el` is `config/top.el`, whatever `lisp` is.
-    fx.link("config/lisp", "../dot/sub");
     // Inside a link's target, `..` is the kernel's: from the true folder (`lnk` is `sub/deeper`, so `lnk/..` is `sub`).
     fs::create_dir(fx.p("dot/sub/deeper")).unwrap();
     fx.link("dot/lnk", "sub/deeper");
-    fx.link("dot/up", "lnk/../x.el");
-    let files = [
-        PathBuf::from("my.el"),
-        PathBuf::from("lisp/../top.el"),
-        fx.p("dot/up"),
-        fx.p("home/lisp/init.el"),
-    ];
-    let got = closed_config_targets(&fx.p("config-link"), &files);
+    fx.link("config/machine.toml", "../dot/lnk/../m.toml");
+    let got = closed_config_targets(&fx.p("config-link"));
     let mut want = vec![
-        fx.p("dot/settings.el"),
+        fx.p("dot/settings.toml"),
+        fx.p("dot/sub/m.toml"),
+        fx.p("config/projects"),
         fx.p("config/config.el"),
         fx.p("dot/not-yet-custom.el"),
         fx.p("config/workspaces"),
-        fx.p("dot/my.el"),
-        fx.p("config/top.el"),
-        fx.p("dot/sub/x.el"),
-        fx.p("home/lisp/init.el"),
     ];
     want.sort();
     assert_eq!(got, want);
@@ -146,7 +134,15 @@ fn a_per_file_workspace_link_is_closed() {
     fx.file("dot/ws/proj.el");
     fx.file("config/workspaces/plain.el");
     fx.link("config/workspaces/proj.el", "../../dot/ws/proj.el");
-    let got = closed_config_targets(&fx.p("config"), &[]);
+    // the project-local file of a project, linked alone: `projects/<id>/settings.toml`, two levels down
+    fx.file("dot/p/settings.toml");
+    fs::create_dir_all(fx.p("config/projects/abc")).unwrap();
+    fx.link(
+        "config/projects/abc/settings.toml",
+        "../../../dot/p/settings.toml",
+    );
+    let got = closed_config_targets(&fx.p("config"));
+    assert!(got.contains(&fx.p("dot/p/settings.toml")), "{got:?}");
     assert!(got.contains(&fx.p("dot/ws/proj.el")), "{got:?}");
     assert!(
         !got.contains(&fx.p("config/workspaces/plain.el")),
@@ -165,14 +161,22 @@ fn a_per_file_workspace_link_is_closed() {
 #[test]
 fn a_write_root_holding_a_target_is_refused() {
     let fx = Fx::new();
-    fx.file("dot/settings.el");
-    fx.link("config/settings.el", "../dot/settings.el");
-    let ctx = fx.ctx(closed_config_targets(&fx.p("config"), &[]));
+    fx.file("dot/settings.toml");
+    fx.link("config/settings.toml", "../dot/settings.toml");
+    let ctx = fx.ctx(closed_config_targets(&fx.p("config")));
     for target in [Target::LinuxBwrap, Target::LinuxReduced, Target::Macos] {
         let r = validate(spec(vec![fx.p("dot")], vec![], target), &ctx, target).unwrap_err();
         assert_eq!(r.rule, Rule::ExposesUser, "{target:?}: {}", r.message);
-        assert!(r.message.contains("dot/settings.el"), "{}", r.message);
+        assert!(r.message.contains("dot/settings.toml"), "{}", r.message);
     }
+    // the folder of the project-local files is closed too: a job may not be given it as a write root
+    let r = validate(
+        spec(vec![fx.p("config")], vec![], Target::LinuxBwrap),
+        &ctx,
+        Target::LinuxBwrap,
+    )
+    .unwrap_err();
+    assert_eq!(r.rule, Rule::ExposesUser, "{}", r.message);
     validate(
         spec(vec![fx.p("w")], vec![], Target::LinuxBwrap),
         &ctx,
@@ -182,54 +186,19 @@ fn a_write_root_holding_a_target_is_refused() {
 }
 
 #[test]
-fn the_user_lisp_files_come_from_settings_el() {
-    let fx = Fx::new();
-    let text = r#"(drgnx-settings :version 1
-  (:mode emacs-lisp-mode (drgnx-user-lisp-files ("decoy.el")))
-  (drgnx-user-lisp-files '(("~/lisp/init.el" :on nil) "rel.el" "" ("~bob/x.el") "~" "/abs/y.el"
-                           ("dotted.el" . x) 7 (8))))"#;
-    let settings = fx.p("config/settings.el");
-    crate::fsio::write(&settings, text).unwrap();
-    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
-    let home = fx.p("home");
-    assert_eq!(
-        read_user_lisp_files(&fx.p("config"), &home),
-        [
-            home.join("lisp/init.el"),
-            fx.p("config/rel.el"),
-            home.clone(),
-            PathBuf::from("/abs/y.el"),
-        ]
-    );
-    // None set, a value that is no list, no file: none.
-    for text in [
-        "(drgnx-settings :version 1)",
-        "(drgnx-settings :version 1 (drgnx-user-lisp-files nil))",
-    ] {
-        crate::fsio::write(&settings, text).unwrap();
-        assert_eq!(
-            read_user_lisp_files(&fx.p("config"), &home),
-            [] as [PathBuf; 0]
-        );
-    }
-    assert!(read_user_lisp_files(&fx.p("nope"), &home).is_empty());
-}
-
-#[test]
 fn pins_only_existing_files() {
     let fx = Fx::new();
+    // Emacs's folder settings are not drgnx's: never pinned.
     fx.file("w/.dir-locals.el");
     fs::create_dir(fx.p("w/.drgnx")).unwrap();
     fx.file("w/target.el");
     fx.file("outside/x.el");
-    // In w2: one link into a write root (pinned at its target), one out of them (not writable: not pinned).
-    fx.link(
-        "w2/.dir-locals-2.el",
-        &fx.p("w/target.el").to_string_lossy(),
-    );
-    fx.link("w2/.dir-locals.el", &fx.p("outside/x.el").to_string_lossy());
-    fx.link("w2/.drgnx", "dangling");
-    let roots = [fx.p("w"), fx.p("w2"), fx.p("w")];
+    // w2's `.drgnx` is a link into a write root (pinned at its target), w3's one out of them (not writable: not
+    // pinned).
+    fx.link("w2/.drgnx", &fx.p("w/target.el").to_string_lossy());
+    fs::create_dir(fx.p("w3")).unwrap();
+    fx.link("w3/.drgnx", &fx.p("outside/x.el").to_string_lossy());
+    let roots = [fx.p("w"), fx.p("w2"), fx.p("w3"), fx.p("w")];
     let ro = |p: PathBuf| Bind {
         mode: Mode::Ro,
         source: p.clone(),
@@ -237,11 +206,7 @@ fn pins_only_existing_files() {
     };
     assert_eq!(
         settings_pins(&roots),
-        [
-            ro(fx.p("w/.dir-locals.el")),
-            ro(fx.p("w/.drgnx")),
-            ro(fx.p("w/target.el")),
-        ]
+        [ro(fx.p("w/.drgnx")), ro(fx.p("w/target.el"))]
     );
     assert!(settings_pins(&[fx.p("outside")]).is_empty());
 }
@@ -266,10 +231,9 @@ fn the_bwrap_argv_has_the_ro_binds() {
     };
     let root = at("--bind-fd", &fx.p("w"));
     // Each pin after its root, so it covers it.
-    assert!(at("--ro-bind-fd", &fx.p("w/.dir-locals.el")) > root);
     assert!(at("--ro-bind-fd", &fx.p("w/.drgnx")) > root);
     assert!(
-        !argv.iter().any(|a| a.ends_with(".dir-locals-2.el")),
+        !argv.iter().any(|a| a.ends_with(".dir-locals.el")),
         "{argv:?}"
     );
 }
@@ -277,12 +241,12 @@ fn the_bwrap_argv_has_the_ro_binds() {
 #[test]
 fn the_seatbelt_profile_denies_case_insensitively() {
     let fx = Fx::new();
-    fx.file("w/.dir-locals.el");
+    fs::create_dir(fx.p("w/.drgnx")).unwrap();
     let roots = vec![fx.p("w")];
     let s = spec(roots.clone(), settings_pins(&roots), Target::Macos);
     let valid = validate(s, &fx.ctx(vec![]), Target::Macos).expect("valid");
     let profile = gleipnir::sbpl::profile(&valid, &gleipnir::sbpl::MacContext::default()).unwrap();
-    let pin = fx.p("w/.dir-locals.el");
+    let pin = fx.p("w/.drgnx");
     let deny = format!(
         "(deny file-write*\n  (subpath {})\n  (regex ",
         gleipnir::sbpl::quote(pin.to_str().unwrap()).unwrap()
@@ -293,10 +257,7 @@ fn the_seatbelt_profile_denies_case_insensitively() {
     // The regex after it takes every case of the name (`s` also as U+017F, as APFS folds it).
     let regex = &profile[at + deny.len()..];
     let regex = &regex[..regex.find('\n').unwrap_or(regex.len())];
-    assert!(
-        regex.contains(r"\\.[Dd][Ii][Rr]-[Ll][Oo][Cc][Aa][Ll](s|S|ſ)\\.[Ee][Ll]"),
-        "{regex}"
-    );
+    assert!(regex.contains(r"\\.[Dd][Rr][Gg][Nn][Xx]"), "{regex}");
     // After the write root's allow: SBPL's last match decides.
     let allow = profile.find("(allow file-write*").expect("an allow");
     assert!(at > allow, "{profile}");
@@ -316,7 +277,7 @@ fn reduced_tier_says_it_cannot_pin() {
     }
     let c = check(BackendKind::Reduced);
     assert_eq!(pins_note(BackendKind::Reduced), Some(REDUCED_CANNOT_PIN));
-    assert!(REDUCED_CANNOT_PIN.contains("the review gate guards them"));
+    assert!(REDUCED_CANNOT_PIN.contains("the review gate guards it"));
     // GL-T8-2, GL-T5-3: the reduced tier's two accepted gaps are named in the same note
     assert!(
         REDUCED_CANNOT_PIN.contains("not isolated"),

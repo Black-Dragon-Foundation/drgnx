@@ -1430,7 +1430,7 @@ mod tests {
 
     #[test]
     fn spans_cover_the_datum() {
-        let text = "; settings\n(drgnx-settings :version 1\n  (fill-column 100)\n  (tab-width 4 :merge keep)\n  \
+        let text = "; settings\n(settings :version 1\n  (fill-column 100)\n  (tab-width 4 :merge keep)\n  \
                     (foo '(a . b))\n  (bar #'ignore)\n  (s \"é\\n\\x41\") (c ?\\C-a ? ) (v [1 2.5 #x1F])\n  \
                     (d (a . (b c))) (q 'x) (sym foo\\ bar) (n -0.0e+NaN) (e ()))\n42";
         let nodes = read(text).expect("the sample reads");

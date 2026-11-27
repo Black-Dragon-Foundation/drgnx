@@ -359,7 +359,7 @@ pub(crate) mod graph_plan_tests {
             .set_overrides(
                 None,
                 vec![crate::settings::overrides::Override {
-                    name: "drgnx-agents-profiles".into(),
+                    name: "agents.profiles".into(),
                     value: profiles,
                     source: "test".into(),
                 }],

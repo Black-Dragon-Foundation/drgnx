@@ -135,7 +135,7 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
             ..Hooks::default()
         };
         if let Some((serde_json::Value::String(m), _)) =
-            f.settings.effective("drgnx-agents-job-memory", None)
+            f.settings.effective("agents.job-memory", None)
         {
             hooks.memory = m;
         }
@@ -208,12 +208,12 @@ async fn placement(
         };
         std::iter::once("xcode-clt".to_string())
             .chain(
-                list("drgnx-runners-mac-tools")
+                list("runners.mac-tools")
                     .iter()
                     .map(|t| format!("brew:{t}")),
             )
             .chain(
-                list("drgnx-runners-mac-toolchains")
+                list("runners.mac-toolchains")
                     .iter()
                     .map(|t| format!("tool:{t}")),
             )
@@ -231,19 +231,18 @@ async fn placement(
                 .map(|f| f.to_string()),
         )
         .collect();
-    let send = setting("drgnx-runners-send")
+    let send = setting("runners.send")
         .and_then(|v| v.as_str().and_then(queue::SendMode::parse))
         .unwrap_or_default();
-    let image = setting("drgnx-runners-image").and_then(|v| v.as_str().map(String::from));
-    let weight = setting("drgnx-runners-weight")
+    let image = setting("runners.image").and_then(|v| v.as_str().map(String::from));
+    let weight = setting("runners.weight")
         .and_then(|v| v.as_f64())
         .unwrap_or(1.0);
-    let visibility = setting("drgnx-runners-project-visibility")
+    let visibility = setting("runners.project-visibility")
         .and_then(|v| v.as_str().map(crate::runners::sync::Visibility::parse))
         .unwrap_or_default();
-    let shared_overlay =
-        setting("drgnx-runners-shared-overlay").and_then(|v| v.as_bool()) == Some(true);
-    let origin_key = setting("drgnx-runners-origin-key")
+    let shared_overlay = setting("runners.shared-overlay").and_then(|v| v.as_bool()) == Some(true);
+    let origin_key = setting("runners.origin-key")
         .and_then(|v| v.as_str().map(String::from))
         .filter(|s| !s.is_empty());
     // the project's heavy patterns mark a job whose command line holds one; nothing else marks a job heavy
@@ -254,7 +253,7 @@ async fn placement(
         .collect::<Vec<_>>()
         .join(" ");
     let marked = os == forseti::Os::Macos
-        || setting("drgnx-runners-heavy")
+        || setting("runners.heavy")
             .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
             .unwrap_or_default()
             .iter()
@@ -326,7 +325,7 @@ async fn placement(
     })
 }
 
-/// The keys REQUESTED by name, when each is on the project's `drgnx-runners-job-keys` list and, for a session's job,
+/// The keys REQUESTED by name, when each is on the project's `runners.job-keys` list and, for a session's job,
 /// the matrix's `job.keys` allows it (an Ask refuses the start with its card, as `code.edit`'s does).
 async fn job_keys(
     f: &Front,
@@ -345,7 +344,7 @@ async fn job_keys(
     }
     let list = f
         .settings
-        .effective("drgnx-runners-job-keys", None)
+        .effective("runners.job-keys", None)
         .and_then(|(v, _)| serde_json::from_value::<Vec<String>>(v).ok())
         .unwrap_or_default();
     crate::runners::keys::on_the_project_list(&names, &list)

@@ -5,7 +5,7 @@
 //! - **Holders.** At a cache's first open every repo store on disk (`<state>/code/*.db`) is registered as a holder
 //!   (MP-21); each refresh then reports its store's live key set (`hrafn::hold`).
 //! - **The sweep.** At most once per [`CACHE_SWEEP`] (beside the projects' tree sweep): holders whose checkout is gone
-//!   past `TREE_IDLE` are released, then each cache is collected down to `drgnx-search-cache-cap` bytes of unheld
+//!   past `TREE_IDLE` are released, then each cache is collected down to `search.cache-cap` bytes of unheld
 //!   keys (nil: twice the held bytes, at least 1 GiB).
 
 use super::project::TREE_IDLE;
@@ -118,7 +118,7 @@ impl Caches {
         out
     }
 
-    /// `drgnx-search-cache-cap`: the bytes of unheld keys a collection keeps (none: MP-7's rule).
+    /// `search.cache-cap`: the bytes of unheld keys a collection keeps (none: MP-7's rule).
     pub fn set_cap(&self, cap: Option<u64>) {
         *saman::lock(&self.cap) = cap;
     }

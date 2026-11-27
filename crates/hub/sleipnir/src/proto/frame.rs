@@ -437,7 +437,7 @@ pub enum Frame {
         #[serde(default)]
         net_hosts: Vec<String>,
         /// Names the job's proxy resolves to a fixed address instead of asking DNS (the hub's
-        /// `drgnx-sandbox-proxy-pinned-addresses`); an older hub sends none.
+        /// `sandbox.proxy-pinned-addresses`); an older hub sends none.
         #[serde(default)]
         pins: Vec<(String, std::net::IpAddr)>,
         /// The row parser (`sleipnir::linux::parse::PARSERS`: `exit`, `regex:PATTERN`, `tap`, `junit`).

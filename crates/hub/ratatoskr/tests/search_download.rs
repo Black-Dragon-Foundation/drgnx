@@ -383,15 +383,8 @@ fn mirror_setting_used() {
     saman::block_on_current(async move {
         let r = rig(&[]);
         let config = TempDir::new().unwrap();
-        let file = config.path().join("settings.el");
-        ratatoskr::fsio::write(
-            &file,
-            format!(
-                "(drgnx-settings\n :version 1\n (drgnx-search-model-mirror \"{}\"))\n",
-                r.base
-            ),
-        )
-        .unwrap();
+        let file = config.path().join("settings.toml");
+        ratatoskr::fsio::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let loaded = settings::load::load(config.path(), &Default::default());
         assert_eq!(loaded.problems, []);
@@ -587,15 +580,8 @@ fn no_download_on_an_idle_path() {
     let root = support::Root::new();
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
-    let file = conf.join("settings.el");
-    ratatoskr::fsio::write(
-        &file,
-        format!(
-            "(drgnx-settings\n :version 1\n (drgnx-search-model-mirror \"{}\"))\n",
-            r.base
-        ),
-    )
-    .unwrap();
+    let file = conf.join("settings.toml");
+    ratatoskr::fsio::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     install_builtin(&root);
     let proj = root.dir.path().join("h/proj");
@@ -666,12 +652,10 @@ fn an_install_end_reopens_the_open_projects() {
     let root = support::Root::new();
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
-    let file = conf.join("settings.el");
+    let file = conf.join("settings.toml");
     ratatoskr::fsio::write(
         &file,
-        format!(
-            "(drgnx-settings\n :version 1\n (drgnx-search-model-mirror \"http://127.0.0.1:{port}\"))\n"
-        ),
+        format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
     )
     .unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();

@@ -66,7 +66,7 @@ impl Fx {
         let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
         let cmd = |kind: &str, log: &str, extra: &str| {
             format!(
-                "({mock:?} \"acp\" \"--as\" \"{kind}\" \"--state\" {:?} \"--log\" {:?}{extra})",
+                "[{mock:?}, \"acp\", \"--as\", \"{kind}\", \"--state\", {:?}, \"--log\", {:?}{extra}]",
                 p("state"),
                 p(log)
             )
@@ -76,7 +76,7 @@ impl Fx {
             (
                 "mock-claude-refusing",
                 "claude",
-                cmd("claude", "b.log", " \"--refuse-mode\" \"default\""),
+                cmd("claude", "b.log", ", \"--refuse-mode\", \"default\""),
             ),
             ("mock-gemini", "gemini", cmd("gemini", "g.log", "")),
             ("mock-codex", "codex", cmd("codex", "c.log", "")),
@@ -88,24 +88,19 @@ impl Fx {
                 // Claude Code reads a resumed conversation under its config dir: the fixture's own home
                 let env = if *provider == "claude" {
                     format!(
-                        " :env (\"CLAUDE_CONFIG_DIR={}\")",
+                        ", env = [\"CLAUDE_CONFIG_DIR={}\"]",
                         p("home/.claude").display()
                     )
                 } else {
                     String::new()
                 };
-                format!("(\"{name}\" :provider {provider} :command {c}{env})")
+                format!(
+                    "agents.profiles.{name} = {{ provider = \"{provider}\", command = {c}{env} }}"
+                )
             })
             .collect();
-        let file = p("config").join("settings.el");
-        crate::fsio::write(
-            &file,
-            format!(
-                "(drgnx-settings :version 1 (drgnx-agents-profiles ({})))\n",
-                list.join(" ")
-            ),
-        )
-        .unwrap();
+        let file = p("config").join("settings.toml");
+        crate::fsio::write(&file, format!("{}\n", list.join("\n"))).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 

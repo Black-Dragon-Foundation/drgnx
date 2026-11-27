@@ -65,7 +65,7 @@ impl fmt::Display for InstallError {
             Self::PlatformNotPinned(p) => write!(
                 f,
                 "this platform ({p}) has no pinned download yet; install a distro package or set \
-`drgnx-agents-browser-program`"
+`agents.browser-program`"
             ),
             Self::NotHttps(u) => write!(f, "refusing a download that is not https: {u}"),
             Self::Network(m) => write!(f, "download failed: {m}"),

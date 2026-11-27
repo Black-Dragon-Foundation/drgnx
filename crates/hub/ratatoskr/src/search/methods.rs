@@ -5,14 +5,14 @@
 //!   second until the project is dropped. The watcher is the host's (`notify`); without one a query diffs the blobs.
 //! - **Rules.** What is indexed follows three layers (`hrafn::rules`): the built-in defaults, the repo's
 //!   `.drgnx/search.toml` (read as data by tier 1 at every listing, not here; one that does not read is an error the
-//!   listing reports, never the defaults) and the user's `drgnx-search-rules` for the project (the editor sends them
+//!   listing reports, never the defaults) and the user's `search.rules` for the project (the editor sends them
 //!   per project; read here when the project opens). `search/why` says which layer decided a file.
 //! - **A query** refreshes tier 1 when the files changed, picks the model (`search::prefer`: a server that answers and
 //!   covers 95 % of the chunks, else the built-in model), embeds the question with it and asks `hrafn::search`. With no
 //!   model the answer is keyword, symbol and path results at once, and says why.
 //! - **The embedders** of a project are the local engine (when the `embed` role names it and its download was
 //!   consented and is in place), the servers the gateway has, and the built-in model's worker (when
-//!   `drgnx-search-builtin` is on and the model is `Ready`). A change in that set opens the project again.
+//!   `search.builtin` is on and the model is `Ready`). A change in that set opens the project again.
 
 use super::engine_pool::EnginePool;
 use super::manage::{PauseWhy, RootState};
@@ -529,7 +529,7 @@ impl Hub {
             .collect())
     }
 
-    /// The checkout `drgnx-search-base` names for ROOT's project, when it does; `Err` (naming git) when the project
+    /// The checkout `search.base` names for ROOT's project, when it does; `Err` (naming git) when the project
     /// cannot be read.
     async fn base_for(front: &Front, root: &Path) -> Result<Option<PathBuf>, String> {
         let names = Self::project_names(root).await?;
@@ -538,14 +538,14 @@ impl Hub {
             .find_map(|p| {
                 front
                     .settings
-                    .effective("drgnx-search-base", Some(p))
+                    .effective("search.base", Some(p))
                     .filter(|(_, seen)| *seen)
                     .map(|(v, _)| v)
             })
             .and_then(|v| v.as_str().map(PathBuf::from)))
     }
 
-    /// The project's user layer (`drgnx-search-rules`) and `drgnx-search-off`, as the editor sent them for the project;
+    /// The project's user layer (`search.rules`) and `search.off`, as the editor sent them for the project;
     /// `Err` (naming git) when the project cannot be read: never the global settings in its place. The repo's layer
     /// (`.drgnx/search.toml`, in the base checkout) is not read here: tier 1 reads it at every listing.
     async fn config_for(&self, front: &Front, root: &Path) -> Result<Config, String> {
@@ -560,13 +560,13 @@ impl Hub {
                     .map(|(v, _)| v)
             })
         };
-        cfg.user = get("drgnx-search-rules")
+        cfg.user = get("search.rules")
             .and_then(|v| {
                 serde_json::from_value::<std::collections::BTreeMap<String, Vec<String>>>(v).ok()
             })
             .and_then(|m| crate::settings::search_rules(m.into_iter().collect()).ok())
             .unwrap_or_default();
-        if get("drgnx-search-off").and_then(|v| v.as_bool()) == Some(true) {
+        if get("search.off").and_then(|v| v.as_bool()) == Some(true) {
             cfg.off = true;
         }
         Ok(cfg)
@@ -581,7 +581,7 @@ impl Hub {
     /// The project of ROOT, opened if it is not (and opened again when its embedders changed).
     pub async fn project(&self, front: &Front, root: &Path) -> Result<Arc<Project>, Error> {
         let dirs = self.dirs()?;
-        // `drgnx-search-cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
+        // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
         // so a project opened below shares these caches
         let caches = super::caches::Caches::shared(&paths::state_dir(&dirs.env));
         caches.set_cap(front.settings.current().loaded.values.search_cache_cap);
@@ -636,7 +636,7 @@ impl Hub {
             .collect::<Vec<_>>()
             .join(",");
         let mut open = self.projects.lock().await;
-        // `drgnx-search-battery-engine` as it is now: a change counts from the next pass of tier 2
+        // `search.battery-engine` as it is now: a change counts from the next pass of tier 2
         let battery_engine = front.settings.current().loaded.values.search_battery_engine;
         if let Some(o) = open.get(&id)
             && o.sig == sig
@@ -757,7 +757,7 @@ impl Hub {
 
     fn builtin_reason(&self, front: &Front) -> String {
         if !Self::builtin_on(front) {
-            return "the built-in model is off (drgnx-search-builtin)".into();
+            return "the built-in model is off (search.builtin)".into();
         }
         let Ok(dirs) = self.dirs() else {
             return "the built-in model is not set up".into();

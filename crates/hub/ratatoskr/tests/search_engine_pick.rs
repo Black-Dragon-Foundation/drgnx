@@ -636,7 +636,7 @@ fn settings_are_parsed_and_refused_by_name() {
             parse_gpu_set(Some(bad))
                 .unwrap_err()
                 .to_string()
-                .contains("drgnx-search-gpus"),
+                .contains("search.gpus"),
             "{bad}"
         );
     }
@@ -645,14 +645,14 @@ fn settings_are_parsed_and_refused_by_name() {
         parse_battery_gpu(Some("both"))
             .unwrap_err()
             .to_string()
-            .contains("drgnx-search-battery-gpu")
+            .contains("search.battery-gpu")
     );
     assert_eq!(parse_no_gpu(Some("cpu-idle")), Ok(NoGpu::CpuIdle));
     assert!(
         parse_no_gpu(Some("always"))
             .unwrap_err()
             .to_string()
-            .contains("drgnx-search-no-gpu")
+            .contains("search.no-gpu")
     );
 }
 
@@ -754,7 +754,7 @@ fn the_video_memory_limit_sizes_checks_and_stops() {
         .unwrap_err()
         .to_string();
     assert!(
-        over.contains("drgnx-search-vram-limit") && over.contains("1024"),
+        over.contains("search.vram-limit") && over.contains("1024"),
         "{over}"
     );
     let held = engine_limits::vram_check(small, Some(100), None)
@@ -782,7 +782,7 @@ fn limits_outside_their_range_are_refused_by_name() {
         .check()
         .unwrap_err()
         .to_string()
-        .contains("drgnx-search-cpu-limit")
+        .contains("search.cpu-limit")
     );
     assert!(
         Limits {
@@ -792,7 +792,7 @@ fn limits_outside_their_range_are_refused_by_name() {
         .check()
         .unwrap_err()
         .to_string()
-        .contains("drgnx-search-gpu-busy")
+        .contains("search.gpu-busy")
     );
     assert!(
         Limits {
@@ -802,7 +802,7 @@ fn limits_outside_their_range_are_refused_by_name() {
         .check()
         .unwrap_err()
         .to_string()
-        .contains("drgnx-search-memory-limit")
+        .contains("search.memory-limit")
     );
     assert!(
         Limits {

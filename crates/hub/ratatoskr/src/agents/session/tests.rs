@@ -23,7 +23,7 @@ fn editor_endpoint_is_dropped() {
                 .set_overrides(
                     None,
                     vec![crate::settings::overrides::Override {
-                        name: "drgnx-agents-start-env-names".into(),
+                        name: "agents.start-env-names".into(),
                         value: list,
                         source: "test".into(),
                     }],

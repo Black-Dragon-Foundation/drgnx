@@ -675,7 +675,7 @@ pub struct StartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<AbsPath>,
     /// Variables an editor module adds to the agent's environment, after the profile's and the lock's.  A name must be
-    /// on `drgnx-agents-start-env-names` and must not look like a credential, else `invalid-params` at `env[i].name`.
+    /// on `agents.start-env-names` and must not look like a credential, else `invalid-params` at `env[i].name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Bounded<Vec<EnvVar>, 8>>,
 }
