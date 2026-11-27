@@ -93,7 +93,8 @@ fn sites_of(text: &str, patterns: &[&str]) -> Vec<(usize, String)> {
     found
 }
 
-/// The non-test sources of this crate and of `eykt` (where the clock, the watchdog and the snapshots live), as (path
+/// The non-test sources of this crate, of `eykt` (where the clock, the watchdog and the snapshots live) and of `dromi`
+/// (the sandbox, which spawns the helper's stdout pump), as (path
 /// under the crate's `src/`, text), in path order.
 fn hub_sources() -> Vec<(String, String)> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -101,6 +102,7 @@ fn hub_sources() -> Vec<(String, String)> {
     for (prefix, src) in [
         ("", manifest.join("src")),
         ("eykt/", manifest.join("../eykt/src")),
+        ("dromi/", manifest.join("../dromi/src")),
     ] {
         let mut files = Vec::new();
         sources(&src, &mut files);
@@ -161,7 +163,7 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
         2,
         "the gateway's listeners: their events reach clients through gateway::run_events",
     ),
-    ("sandbox.rs", 1, "the sandbox binary's stdout"),
+    ("dromi/lib.rs", 1, "the sandbox binary's stdout"),
     (
         "sequencer.rs",
         1,
