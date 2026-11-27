@@ -246,6 +246,9 @@ pub struct RunnerArgs {
     pub allowed: Vec<Feature>,
     /// The render node a `render` job gets (`/dev/dri/renderD128`): the one the probe found; none: `render` is refused.
     pub render_node: Option<String>,
+    /// A job's `/tmp` on disk (a pack's `tmp = "disk"`): this host folder, mounted `rw,Z` at `/tmp` in place of the
+    /// default tmpfs, so a big fixture is no memory and no tmpfs quota ([[fedora45-tmp-usrquota]]). A runner only.
+    pub tmp: Option<PathBuf>,
 }
 
 /// The variable that holds a job's deadline, in epoch seconds.
@@ -262,6 +265,7 @@ impl RunnerArgs {
             job_labels: true,
             allowed: vec![],
             render_node: None,
+            tmp: None,
         }
     }
 
@@ -275,6 +279,7 @@ impl RunnerArgs {
             job_labels: true,
             allowed: vec![],
             render_node: None,
+            tmp: None,
         }
     }
 }
@@ -731,13 +736,22 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         "--cap-drop=all",
         "--security-opt=no-new-privileges",
         "--read-only",
-        "--tmpfs",
-        "/tmp",
-        "--pids-limit",
     ]
     .iter()
     .map(OsString::from)
     .collect();
+    match &ra.tmp {
+        None => {
+            a.push("--tmpfs".into());
+            a.push("/tmp".into());
+        }
+        // `tmp = "disk"`: a folder of the job's own, in no memory
+        Some(t) => {
+            a.push("-v".into());
+            a.push(format!("{}:/tmp:rw,Z", mount_source(t)?).into());
+        }
+    }
+    a.push("--pids-limit".into());
     a.push(caps.pids.to_string().into());
     a.push("--memory".into());
     a.push(caps.memory.clone().into());
@@ -2467,6 +2481,29 @@ mod tests {
                 }]
             });
             assert!(on_runner(&r, &rcaps()).is_err(), "{bad:?}");
+        }
+    }
+
+    /// [D] (`tmp = "disk"`) A job's `/tmp` is a tmpfs unless its pack puts it on disk: then a host folder is mounted
+    /// there `rw,Z` and the tmpfs is gone, so a big fixture is no memory. The folder must be a plain absolute path.
+    #[test]
+    fn tmp_on_disk_mounts_a_host_folder_in_place_of_the_tmpfs() {
+        let r = with_runner(|_| {});
+        let a = on_runner(&r, &rcaps()).unwrap();
+        let tmpfs = a.iter().position(|s| s == "--tmpfs").unwrap();
+        assert_eq!(a[tmpfs + 1], "/tmp");
+        assert!(!a.iter().any(|s| s.ends_with(":/tmp:rw,Z")), "{a:?}");
+        let mut ra = RunnerArgs::runner("drgnx-run", "hub1", "drgnx-runner-work-x1a.slice");
+        ra.tmp = Some("/r/jobs/x1a.1/tmp".into());
+        let a = strs(argv(&r, &rcaps(), &ra).unwrap());
+        assert!(!a.iter().any(|s| s == "--tmpfs"), "{a:?}");
+        assert!(
+            a.iter().any(|s| s == "/r/jobs/x1a.1/tmp:/tmp:rw,Z"),
+            "{a:?}"
+        );
+        for bad in ["rel/tmp", "/r/a:b", "/r/a,b"] {
+            ra.tmp = Some(bad.into());
+            assert!(argv(&r, &rcaps(), &ra).is_err(), "{bad:?}");
         }
     }
 

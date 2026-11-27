@@ -40,6 +40,20 @@ names a `select` dialect (`libtest-exact`, `nextest`, or `args:TEMPLATE`) and ha
 
 `timebox`, `stall` and `silent` each need a `why`: a limit nobody explains becomes a mystery.
 
+A job that sits at its memory cap with almost no CPU for five minutes ends as `infra: thrash` (not red, not rerun):
+it is swapping its own pages, and more time would not help. Nothing to configure.
+
+## Where `/tmp` lives
+
+A job's `/tmp` is a memory-backed folder by default, which counts against its memory cap. A stage that writes a lot
+there sets `tmp = "disk"`: `/tmp` is then a folder of the job's own on the runner's disk, removed with the job.
+
+## Stages on the host
+
+A stage with `host = true` runs on the runner's machine with no container (a benchmark that needs the real hardware).
+It runs only on your own runners, and only after you allow it: `drgnx jobs allow PROJECT host STAGE`. Until then the
+job waits and `jobs why` names that command. It may not use artifacts or keys.
+
 ## Presets
 
 A stage may name a `preset`: a toolchain's defaults as data. A preset says which commands the image needs (`tools`),
@@ -63,6 +77,10 @@ Built in (one file each, shipped with the hub):
 - `cmake`: the build folder through `-B`; a compiler cache.
 - `zig`: the two cache and output folders through flags.
 - `plain`: nothing, results by exit status.
+
+A preset may also give `unit-from-argv`, a regular expression over a process's command line whose captures name the
+unit it works on in `drgnx jobs peaks` (`cargo`: the crate and its kind; `cmake`: the source file). Without it a
+process's unit is its first path argument.
 
 A project adds its own under `.drgnx/presets/NAME.toml` (same schema); one of the same name as a built-in wins and
 `jobs pack show` lists it. Adding a language is adding a file.

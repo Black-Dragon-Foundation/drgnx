@@ -7,8 +7,10 @@ use crate::model::{Expected, Grant, JobSpec, Verdict};
 
 /// With no history at all, a job is expected to take this long.
 pub const DEFAULT_MINUTES: f64 = 10.0;
-/// The runs a median is taken over.
+/// The runs a median (the time, the CPU, the wall, the disk) is taken over.
 pub const LAST_RUNS: usize = 5;
+/// The runs the memory's p95 is taken over, and so how many a key keeps: a peak is rare, so it needs a longer look.
+pub const MEMORY_RUNS: usize = 10;
 
 /// One finished run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,11 +93,11 @@ fn normalise(arg: &str, tree: &str) -> String {
     replace_through(&a, "/.claude/tmp", false, "{tmp}")
 }
 
-/// The last [`LAST_RUNS`] undisturbed rows, newest first.
-fn last_undisturbed(rows: &[HistRow]) -> Vec<&HistRow> {
+/// The last N undisturbed rows, newest first.
+fn last_undisturbed(rows: &[HistRow], n: usize) -> Vec<&HistRow> {
     let mut good: Vec<&HistRow> = rows.iter().filter(|r| !r.disturbed).collect();
     good.sort_by_key(|r| std::cmp::Reverse(r.at));
-    good.truncate(LAST_RUNS);
+    good.truncate(n);
     good
 }
 
@@ -109,8 +111,10 @@ fn median(mut xs: Vec<f64>) -> f64 {
     }
 }
 
-/// Time (minutes, × `ratio`), mean CPU and p95 peak memory (nearest rank) of non-empty `rows`.
-fn from_rows(rows: &[&HistRow], ratio: f64) -> Expected {
+/// Time (minutes, × `ratio`), mean CPU and IO of the newest [`LAST_RUNS`] of non-empty `rows` (newest first), and the
+/// p95 peak memory (nearest rank) of all of them (up to [`MEMORY_RUNS`]).
+fn from_rows(all: &[&HistRow], ratio: f64) -> Expected {
+    let rows = &all[..all.len().min(LAST_RUNS)];
     let minutes = median(rows.iter().map(|r| r.wall_s / 60.0).collect()) * ratio;
     let cpu = rows
         .iter()
@@ -123,7 +127,7 @@ fn from_rows(rows: &[&HistRow], ratio: f64) -> Expected {
         })
         .sum::<f64>()
         / rows.len() as f64;
-    let mut peaks: Vec<u64> = rows.iter().map(|r| r.mem_peak_mib).collect();
+    let mut peaks: Vec<u64> = all.iter().map(|r| r.mem_peak_mib).collect();
     peaks.sort_unstable();
     let rank = (peaks.len() * 95).div_ceil(100).max(1);
     Expected {
@@ -152,8 +156,8 @@ fn io_p95_mbps(rows: &[&HistRow]) -> Option<f64> {
 
 /// The expected time, CPU and memory:
 ///
-/// - the median of the last 5 undisturbed `rows` (this machine's), with their mean CPU (cores) and the p95 of their
-///   peak memory;
+/// - the median of the last 5 undisturbed `rows` (this machine's), with their mean CPU (cores) and the p95 of the
+///   peak memory of the last 10;
 /// - else the same from `other` machines' rows, the time × `speed_ratio`;
 /// - else `suite_default` minutes;
 /// - else 10 minutes.
@@ -165,11 +169,11 @@ pub fn expected(
     speed_ratio: f64,
     suite_default: Option<f64>,
 ) -> Expected {
-    let own = last_undisturbed(rows);
+    let own = last_undisturbed(rows, MEMORY_RUNS);
     if !own.is_empty() {
         return from_rows(&own, 1.0);
     }
-    let elsewhere = last_undisturbed(other);
+    let elsewhere = last_undisturbed(other, MEMORY_RUNS);
     if !elsewhere.is_empty() {
         return from_rows(&elsewhere, speed_ratio);
     }
@@ -185,9 +189,9 @@ pub fn expected(
 /// × `speed_ratio`; none without history. The progress guard's wall is three of it, capped by the pack
 /// (`sleipnir::linux::progress::wall_limit`).
 pub fn wall_p95_s(rows: &[HistRow], other: &[HistRow], speed_ratio: f64) -> Option<u64> {
-    let (runs, ratio) = match last_undisturbed(rows) {
+    let (runs, ratio) = match last_undisturbed(rows, LAST_RUNS) {
         own if !own.is_empty() => (own, 1.0),
-        _ => (last_undisturbed(other), speed_ratio),
+        _ => (last_undisturbed(other, LAST_RUNS), speed_ratio),
     };
     let mut walls: Vec<f64> = runs.iter().map(|r| r.wall_s).collect();
     if walls.is_empty() {
@@ -202,7 +206,7 @@ pub fn wall_p95_s(rows: &[HistRow], other: &[HistRow], speed_ratio: f64) -> Opti
 /// measured it, else `declared` (the pack's or the starter's `disk_gib`). History replaces the declared value once
 /// it has a measurement.
 pub fn disk_need_gib(rows: &[HistRow], declared: u32) -> u64 {
-    let mut sizes: Vec<u64> = last_undisturbed(rows)
+    let mut sizes: Vec<u64> = last_undisturbed(rows, LAST_RUNS)
         .iter()
         .filter_map(|r| r.disk_gib)
         .collect();
@@ -303,9 +307,31 @@ mod tests {
         assert_eq!(wall_p95_s(&[], &[], 2.0), None);
     }
 
+    /// [D] pure (Task 32): the expected memory is the p95 of the last 10 undisturbed runs' peaks, a peak 8 runs back
+    /// still counts, the 11th does not, and the time stays the median of the last 5.
+    #[test]
+    fn expected_memory_is_learned_from_the_last_runs() {
+        let mut rows: Vec<HistRow> = (1..=12).map(|i| row(10.0, 1.0, 1000, i, false)).collect();
+        rows[3].mem_peak_mib = 7000; // the 4th of 12: 9th newest, inside the last 10
+        let e = expected(&rows, &[], 1.0, None);
+        assert_eq!(e.mem_p95_mib, Some(7000));
+        rows[1].mem_peak_mib = 9000; // the 2nd of 12: 11th newest, outside
+        let e = expected(&rows, &[], 1.0, None);
+        assert_eq!(e.mem_p95_mib, Some(7000));
+        assert_eq!(e.minutes, 10.0);
+    }
+
+    /// [D] pure (Task 32): a stage with no history has no learned memory, so admission falls back to the declared one.
+    #[test]
+    fn no_history_falls_back_to_the_declared_memory() {
+        let e = expected(&[], &[], 1.0, Some(5.0));
+        assert_eq!(e.mem_p95_mib, None);
+        assert!(!e.known());
+    }
+
     #[test]
     fn expected_uses_median_of_last_5_undisturbed() {
-        // [D] pure: the oldest run and the disturbed one are left out.
+        // [D] pure: the time and CPU leave the oldest run and the disturbed one out; the memory's p95 keeps the oldest.
         let rows = [
             row(100.0, 1.0, 9000, 1, false), // older than the last 5
             row(10.0, 1.0, 1000, 2, false),
@@ -318,7 +344,7 @@ mod tests {
         let e = expected(&rows, &[], 1.6, Some(99.0));
         assert_eq!(e.minutes, 11.0);
         assert_eq!(e.cpu, 1.0);
-        assert_eq!(e.mem_p95_mib, Some(3000));
+        assert_eq!(e.mem_p95_mib, Some(9000));
         assert!(e.known());
         // An even count takes the middle two.
         let e = expected(&rows[1..3], &[], 1.6, None);

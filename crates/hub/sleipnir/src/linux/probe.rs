@@ -401,6 +401,19 @@ impl Probe {
         }
     }
 
+    /// The timing lane needs the cpuset controller in the user's slice: refused with the reason when the manager's
+    /// `cgroup.controllers` lacks it, so an island job never runs on the whole machine unasked.
+    pub fn island_cpuset(&self) -> villa::Result<()> {
+        let have = crate::fsio::read_to_string(self.manager.join("cgroup.controllers"))
+            .map_err(|e| villa::Error::unavailable(format!("the user slice's controllers: {e}")))?;
+        if have.split_whitespace().any(|c| c == "cpuset") {
+            return Ok(());
+        }
+        Err(villa::Error::refused(
+            "an island needs the cpuset controller, which this user's slice lacks, and without it the timing job would run on the whole machine: add `cpuset` to `Delegate=` in /etc/systemd/system/user@.service.d/delegate.conf (`Delegate=memory pids cpu cpuset io`), run `systemctl daemon-reload`, then log in again",
+        ))
+    }
+
     /// Whether systemd applies `AllowedCPUs` on our slices: set it on our own probe slice and read `cpuset.cpus`
     /// back. A user manager started before cpuset was delegated accepts the property and never writes the file (and
     /// `user@.service`'s `cgroup.subtree_control` still says `cpuset`), so only the read-back tells.
@@ -580,6 +593,10 @@ pub struct CgroupStat {
     pub oom_kill: u64,
     /// `memory.events`' `oom_group_kill`.
     pub oom_group_kill: u64,
+    /// `memory.events`' `max`: how often the cgroup hit its `memory.max` (the kernel reclaimed to stay under it).
+    pub max_events: u64,
+    /// `memory.max` (0 when it is `max`, no limit, or unreadable).
+    pub limit: u64,
     /// `cpu.stat`'s `usage_usec`.
     pub cpu_usec: u64,
     /// `io.stat`: bytes read and written, over every device.
@@ -607,6 +624,8 @@ impl CgroupStat {
             peak: read("memory.peak").map(|s| num(&s)).unwrap_or(0),
             oom_kill: key(&events, "oom_kill"),
             oom_group_kill: key(&events, "oom_group_kill"),
+            max_events: key(&events, "max"),
+            limit: read("memory.max").map(|s| num(&s)).unwrap_or(0),
             cpu_usec: key(&read("cpu.stat").unwrap_or_default(), "usage_usec"),
             io_bytes: io_bytes(&read("io.stat").unwrap_or_default()),
             memory_pressure: read("memory.pressure")
@@ -1302,6 +1321,41 @@ mod tests {
 
     // [D] pure (a fixture /dev and /sys): `kvm` for /dev/kvm, `gpu` for a render node of a real driver or NVIDIA's
     // control device with a card; a vgem or vkms node, NVIDIA's control device alone, or nothing gives none
+    /// [D] (perf-exclusive.sh) A user slice without the cpuset controller refuses an island with the reason and the
+    /// fix; one with it is fine.
+    #[test]
+    fn an_island_without_cpuset_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let mgr = d.path().join("mgr");
+        fs::create_dir_all(&mgr).unwrap();
+        let p = Probe {
+            name: "m".into(),
+            proc_root: d.path().join("proc"),
+            sys_root: d.path().join("sys"),
+            manager: mgr.clone(),
+            runtime_dir: d.path().join("run"),
+            folder: d.path().to_path_buf(),
+            slice_root: "t".into(),
+            scheduler: "me".into(),
+            profile: Profile::Dedicated,
+        };
+        crate::fsio::write(mgr.join("cgroup.controllers"), "cpu memory pids io\n").unwrap();
+        let e = p.island_cpuset().unwrap_err().to_string();
+        assert!(
+            e.contains("cpuset") && e.contains("Delegate=") && e.contains("whole machine"),
+            "{e}"
+        );
+        crate::fsio::write(
+            mgr.join("cgroup.controllers"),
+            "cpuset cpu io memory pids\n",
+        )
+        .unwrap();
+        p.island_cpuset().unwrap();
+        // a manager that can't be read is no cpuset either
+        fs::remove_file(mgr.join("cgroup.controllers")).unwrap();
+        assert!(p.island_cpuset().is_err());
+    }
+
     #[test]
     fn devices_are_the_gpu_and_kvm_this_user_can_open() {
         let d = tempfile::tempdir().unwrap();

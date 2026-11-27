@@ -928,6 +928,7 @@ impl Front {
             | Params::JobsStatus(_)
             | Params::JobsWhy(_)
             | Params::JobsHistory(_)
+            | Params::JobsPeaks(_)
             | Params::JobsPin(_)
             | Params::JobsArtifacts(_)
             | Params::JobsRetire(_)

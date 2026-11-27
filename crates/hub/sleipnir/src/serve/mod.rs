@@ -365,8 +365,10 @@ pub struct Serve<W: Write> {
     stop_admitting: bool,
     level2_since: Option<Instant>,
     last_kill: Option<Instant>,
-    /// The jobs the ladder paused, until the pressure is gone.
-    paused: BTreeSet<String>,
+    /// The jobs the ladder paused, the oldest first, until the pressure is gone.
+    paused: Vec<String>,
+    /// The calm ticks counted toward the next resume.
+    resume: forseti::Resume,
     /// The hub's head reserved here (its last `head` frame), which a grow leaves its room.
     head: Option<admit::HeadHere>,
     /// The CPU weights set on job slices (the others are at systemd's default).
@@ -480,6 +482,13 @@ pub fn run<R: Read + Send + 'static, W: Write>(cfg: Config, input: R, output: W)
     }
 }
 
+/// A `serve` that ends lets the jobs it paused go on.
+impl<W: Write> Drop for Serve<W> {
+    fn drop(&mut self) {
+        self.resume_all(false);
+    }
+}
+
 impl<W: Write> Serve<W> {
     /// `serve` on this machine's platform.
     pub fn new(cfg: Config, output: W) -> villa::Result<Serve<W>> {
@@ -498,6 +507,15 @@ impl<W: Write> Serve<W> {
         output: W,
         platform: Box<dyn Platform>,
     ) -> villa::Result<Serve<W>> {
+        // git run in a cache or job folder climbs to a repository above the runner folder (the 2026-11-12 reset of the
+        // org folder): the folder is in no git work tree
+        if let Some(tree) = crate::sync::git::git_above(&cfg.root) {
+            return Err(villa::Error::refused(format!(
+                "the runner folder {} is inside the git work tree {}: a git run in a cache would climb into it; choose a folder outside every repository",
+                cfg.root.display(),
+                tree.display()
+            )));
+        }
         fs::create_dir_all(attempts::jobs(&cfg.root))
             .map_err(|e| villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e))?;
         let scheduler = cfg.scheduler();
@@ -530,7 +548,8 @@ impl<W: Write> Serve<W> {
             stop_admitting: false,
             level2_since: None,
             last_kill: None,
-            paused: BTreeSet::new(),
+            paused: Vec::new(),
+            resume: forseti::Resume::default(),
             head: None,
             weights: BTreeMap::new(),
             io_weights: BTreeMap::new(),
@@ -560,6 +579,8 @@ impl<W: Write> Serve<W> {
             s.platform.island_check(i)?;
         }
         s.load_running();
+        // a ladder that is gone pauses nothing more: what an earlier `serve` left paused goes on
+        s.resume_all(true);
         // a timing job that ended while no `serve` ran (killed, a restart) gave nothing back: the work slice's CPUs
         // come back here, before anything else starts
         s.island_sync();
@@ -854,16 +875,13 @@ impl<W: Write> Serve<W> {
         let event = self.platform.pressure();
         let level = event.unwrap_or_else(|| forseti::ladder_level(m, &self.limits));
         self.stop_admitting = level != Level::Normal;
+        // paused builds go on one per tick, the oldest first, after three calm ticks in a row
+        let calm = forseti::calm(level, m, &self.limits);
+        if let Some(id) = self.resume.step(calm, &mut self.paused) {
+            self.unpause(&id);
+        }
         if level < Level::Pressure {
             self.level2_since = None;
-            // the pressure is gone: the paused builds go on
-            for id in std::mem::take(&mut self.paused) {
-                if let Err(e) = self.platform.unpause(&id) {
-                    crate::eline!("sleipnir serve: {e}");
-                } else {
-                    self.mark(&id, "resumed", "");
-                }
-            }
             return;
         }
         let since = *self.level2_since.get_or_insert_with(Instant::now);
@@ -903,19 +921,49 @@ impl<W: Write> Serve<W> {
         }
     }
 
+    /// Lets job ID go on after a pause.
+    fn unpause(&mut self, id: &str) {
+        match self.platform.unpause(id) {
+            Ok(()) => self.mark(id, "resumed", ""),
+            Err(e) => crate::eline!("sleipnir serve: {e}"),
+        }
+    }
+
+    /// Lets every job go on that is paused: what this `serve` paused, and (at its start) what an earlier one left
+    /// paused, which its attempt's `disturbed` mark says.
+    fn resume_all(&mut self, left: bool) {
+        for id in std::mem::take(&mut self.paused) {
+            self.unpause(&id);
+        }
+        if left {
+            let ids: Vec<String> = self
+                .live
+                .values()
+                .filter(|l| {
+                    crate::fsio::read_to_string(l.dir.join(jobexec::DISTURBED))
+                        .is_ok_and(|s| s.trim() == "paused")
+                })
+                .map(|l| l.meta.r.job.clone())
+                .collect();
+            for id in ids {
+                self.unpause(&id);
+            }
+        }
+    }
+
     /// Pauses job ID once, marking its attempt disturbed first.
     fn pause(&mut self, id: &str) {
         let Some(l) = self.live.values().find(|l| l.meta.r.job == id) else {
             return;
         };
-        if self.paused.contains(id) {
+        if self.paused.iter().any(|p| p == id) {
             return;
         }
         note("paused mark", jobexec::disturbed(&l.dir, "paused"));
         match self.platform.pause(id) {
             Ok(()) => {
                 crate::eline!("sleipnir serve: the ladder pauses {id}");
-                self.paused.insert(id.to_string());
+                self.paused.push(id.to_string());
                 self.mark(id, "paused", "memory pressure");
             }
             Err(e) => crate::eline!("sleipnir serve: {e}"),
@@ -1646,6 +1694,7 @@ impl<W: Write> Serve<W> {
             mem_peak_mib: 0,
             io_mib: 0,
             mem_overshoot_mib: None,
+            peaks: vec![],
             disturbed: false,
             log: dir.join(LOG).display().to_string(),
         };

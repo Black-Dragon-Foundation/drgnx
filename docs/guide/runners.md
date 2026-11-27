@@ -92,6 +92,14 @@ On an NVIDIA machine drgnx reads the card through the driver's own library (noth
 through the kernel's files: utilisation, memory used and total, temperature and power, for all the cards together. A
 runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says nothing is wrong.
 
+## Memory peaks
+
+Every runner job records its biggest processes by memory peak, sampled from its cgroup every 50 ms and read once more
+as each process ends, so a short-lived compiler shows too. `drgnx jobs peaks [JOB] [--top N] [--over 3G]` lists them
+biggest first, by command and the unit it worked on (a crate, a source file; the preset says how, `unit-from-argv`),
+for one job or for every job. `--over 3G` lists only the units above that size. The hub also learns a stage's expected
+memory from the p95 of its last 10 runs' peaks, so the declared memory is only the first guess.
+
 ## Projects
 
 A runner takes only jobs of a **registered project**. You register a repository once, through the hub's methods:
