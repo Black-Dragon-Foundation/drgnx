@@ -69,13 +69,14 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   `gix-ignore` with no `git` process (`records::ignore::GitIgnore`). A git-ignored folder is not entered at all (the
   org folder's repositories, `.claude/worktrees/`), so its files are not listed one by one. A file already adopted
   that is now skipped is forgotten at the next full import, like a deleted one; a sync never reads or rewrites a file
-  over the limit. `--path` on a skipped file is refused (`FILE is over 2 MiB` / `FILE is git-ignored`).
+  over the limit, nor one that became git-ignored (its adoption mark holds the root whose rules are asked). `--path` on a skipped file is refused (`FILE is over 2 MiB` / `FILE is git-ignored`).
 - **Not for this project.** `records/forget-root {root}` (the user only; `ratatoskr graph forget-root ROOT`) retires
   every record of a file under ROOT, with the links and rulings those files made and their marks (base, view,
   adoption), and turns ROOT's `records.adopt` off. It answers `{pieces, files}`. No file is read, written or touched:
   their bytes and times stay as they were. While `records.adopt` is off, an import of ROOT or of a folder inside it is
   refused (`not-allowed`); `records/import {root, adopt: true}` (`import-records --adopt`) turns it on again and adopts
-  the root afresh (a new backup, a new notice). `records.adopt` is a project setting kept in the graph store
+  the root afresh (a new backup, a new notice). An import of a folder above a forgotten one adopts nothing under the
+  forgotten folder (and lists nothing of it as skipped). `records.adopt` is a project setting kept in the graph store
   (`kv` `setting:records-adopt:ROOT`, absent when on), like the store's other settings.
 
 - **Forgetting moved files.** `ratatoskr graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes]` retires
@@ -219,7 +220,8 @@ A merge-gate check that ended and a recording that finished each become one `run
 - **Gate checks.** The hub subscribes `Queue::on_check_ended` when the disk sources are added. A check with
   `role: gate` makes a run titled `check <tag or tree>: <verdict>`; an author's check (an agent's or the user's tip)
   makes none. The run keeps the verdict, the times, the tree, the commit, the artifact keys and each stage's name,
-  verdict, test counts (`[ran, failed]`) and duration; not the job ids or logs.
+  verdict, test counts (`[ran, failed]`), duration and machine (`local` or a runner's name); not the job ids or logs.
+  Two deliveries of one check's end make one run: the writer looks again before it creates.
 - **Recordings.** The recordings source reads each manifest it lists: a `complete` one makes a run titled `recording
   <dir>: complete`, with the manifest's provenance, adapters and providers, its spend (`cost_usd`) and `replay`, the
   command that replays it (`DRGNX_REPLAY=<dir> ratatoskr serve`). An `incomplete` one makes none yet; a manifest of

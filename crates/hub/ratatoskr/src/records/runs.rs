@@ -242,7 +242,10 @@ pub(crate) async fn write(db: &CoordDb, r: &RunRecord, seen: Seen) -> villa::Res
         ends.into_iter().map(|(n, _)| n).collect::<Vec<_>>(),
     );
     db.write(hub(), move |tx| {
-        let n = put(tx, &wid, &title, project, data, old.as_ref())?;
+        // the run may have been made since it was looked at (a second delivery of the same end): the writer is
+        // serial, so what is there now decides between creating and updating
+        let now = entity::by_id(tx.sql(), &wid)?;
+        let n = put(tx, &wid, &title, project, data, now.as_ref())?;
         for end in ends {
             link::add(tx, n, "ran_for", end, None, Origin::Recorded, None)?;
         }
