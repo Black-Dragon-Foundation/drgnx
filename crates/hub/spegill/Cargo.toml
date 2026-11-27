@@ -1,0 +1,32 @@
+[package]
+name = "spegill"
+description = "Spegill, the hub's mirror: recording a run (the gateway's tap, the agents' lines, the worktree's changes) and replaying one"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# A test build of the hub: the manifest says `build: test`.
+test-hooks = []
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+vitni = { path = "../vitni", version = "0.1.0" }
+hattr = { path = "../hattr", version = "0.1.0" }  # the agent profiles a replay rewrites
+runstav = { path = "../runstav", version = "0.1.0" }
+bifrost = { path = "../bifrost", version = "0.1.0" }  # the gateway's tap
+hermod = { path = "../hermod", version = "0.1.0" }  # the agents' line tap
+mimir = { path = "../mimir", version = "0.1.0" }  # the MCP calls' results
+draugr = { path = "../draugr", version = "0.1.0" }
+stund = { path = "../stund", version = "0.1.0" }
+http = "1"
+villa.workspace = true
+saman.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -60,6 +60,7 @@ stofn = { clean = true }
 eykt = { clean = true }
 vitni = { clean = true }
 hattr = { clean = true }
+spegill = { clean = true }
 vegvisir = { clean = true }
 hrafn-embed = { clean = true }
 hermod = { clean = true }
@@ -264,4 +265,10 @@ dev = true
 [[layer]]
 crate = "hattr"
 may_not_depend = ["ratatoskr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+# spegill went before kall (the hub settings' rewrite goes first): its row does not name kall.
+[[layer]]
+crate = "spegill"
+may_not_depend = ["ratatoskr", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
 dev = true
