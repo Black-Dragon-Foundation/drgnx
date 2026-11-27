@@ -220,10 +220,12 @@ fn only_runtime_names_decode() {
     // and their CLIs)
     // (search's include and exclude globs became one setting, the rules: 56 less one; then the vector caches' cap; then the battery rule for the local sources; then the engine's seven: GPUs, battery GPU, no-GPU choice, CPU, memory, VRAM and GPU-busy limits)
     // (then the runners' jobs overlay folder: 65 and one)
-    assert_eq!(RUNTIME_NAMES.len(), 66);
+    // (then the folder of recorded runs the disk register counts: 67)
+    assert_eq!(RUNTIME_NAMES.len(), 67);
     assert!(RUNTIME_NAMES.iter().all(|n| {
         n.starts_with("drgnx-agents-")
             || n.starts_with("drgnx-ai-")
+            || n.starts_with("drgnx-recordings-")
             || n.starts_with("drgnx-runners-")
             || n.starts_with("drgnx-sandbox-")
             || n.starts_with("drgnx-search-")

@@ -172,6 +172,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "Option<String>",
         OnError::Strict,
     ),
+    setting("drgnx-recordings-root", "Option<String>", OnError::Strict),
     setting(
         "drgnx-sandbox-proxy-pinned-addresses",
         "ProxyPins",
@@ -322,6 +323,8 @@ pub struct RuntimeValues {
     pub runners_origin_key: Option<String>,
     /// A project's pack overlay: a folder on the user's machine with its own `jobs.toml` (per project).
     pub runners_jobs_overlay: Option<String>,
+    /// The folder of recorded runs the disk register counts (an absolute path; none: no recordings are counted).
+    pub recordings_root: Option<String>,
     pub sandbox_proxy_pins: ProxyPins,
     /// Where models come from instead of the Hugging Face host.
     pub search_model_mirror: Option<String>,
@@ -631,6 +634,7 @@ pub(crate) fn decode(name: &str, node: &Node, values: &mut RuntimeValues) -> Res
         "drgnx-runners-mac-toolchains" => values.runners_mac_toolchains = de(node)?,
         "drgnx-runners-origin-key" => values.runners_origin_key = de(node)?,
         "drgnx-runners-jobs-overlay" => values.runners_jobs_overlay = de(node)?,
+        "drgnx-recordings-root" => values.recordings_root = de(node)?,
         "drgnx-sandbox-proxy-pinned-addresses" => {
             let profiles::Alist(pairs) = de::<profiles::Alist<std::net::IpAddr>>(node)?;
             values.sandbox_proxy_pins = pairs;

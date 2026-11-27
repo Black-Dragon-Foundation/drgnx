@@ -90,12 +90,57 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<RecordingCom
 
 /// Bytes as `1.5 MiB`.
 fn human(bytes: u64) -> String {
-    unimplemented!("{bytes}")
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut v = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while v >= 1024.0 && unit + 1 < UNITS.len() {
+        v /= 1024.0;
+        unit += 1;
+    }
+    format!("{v:.1} {}", UNITS[unit])
 }
 
 /// ROWS as the table `recording list` prints: a header, then a line each; SIZES adds the size column.
 pub(crate) fn render(rows: &[Listing], sizes: bool) -> String {
-    unimplemented!("{} {sizes}", rows.len())
+    let mut table: Vec<Vec<String>> = Vec::new();
+    let mut head = vec!["DIR", "STATUS", "PROVENANCE", "STARTED"];
+    if sizes {
+        head.push("SIZE");
+    }
+    head.push("STATE");
+    table.push(head.into_iter().map(String::from).collect());
+    for r in rows {
+        let mut line = vec![
+            r.name.clone(),
+            r.status.clone(),
+            r.provenance.clone(),
+            r.started.clone(),
+        ];
+        if sizes {
+            line.push(human(r.bytes));
+        }
+        line.push(r.state.to_string());
+        table.push(line);
+    }
+    let cols = table[0].len();
+    let widths: Vec<usize> = (0..cols)
+        .map(|c| table.iter().map(|l| l[c].len()).max().unwrap_or(0))
+        .collect();
+    let mut out = String::new();
+    for line in &table {
+        for (c, cell) in line.iter().enumerate() {
+            if c + 1 == cols {
+                out.push_str(cell);
+            } else {
+                out.push_str(&format!("{cell:<w$}  ", w = widths[c]));
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// The command; the exit status.

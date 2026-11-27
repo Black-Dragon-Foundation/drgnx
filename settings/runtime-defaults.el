@@ -125,6 +125,7 @@
  (drgnx-runners-mac-toolchains nil)
  (drgnx-runners-origin-key nil)
  (drgnx-runners-jobs-overlay nil)
+ (drgnx-recordings-root nil)
  (drgnx-search-model-mirror nil)
  (drgnx-search-builtin t)
  (drgnx-search-rules nil)
