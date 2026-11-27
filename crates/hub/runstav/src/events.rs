@@ -104,6 +104,9 @@ pub struct CardChoice {
 #[serde(deny_unknown_fields)]
 pub struct JobChanged {
     pub id: String,
+    /// The job's status as of this change: a subscriber waits for `done` on the event, not on a clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

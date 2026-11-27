@@ -687,6 +687,36 @@ impl St {
         })
     }
 
+    /// The machine-local paths SPEC holds exclusively: its `state`, and the folders of its `locked` caches
+    /// ([`forseti::caches::locked_state`], from `derived.caches`).
+    fn held_paths(spec: &JobSpec) -> Vec<PathBuf> {
+        let mut paths = spec.state.clone();
+        paths.extend(forseti::caches::locked_state(
+            &spec.project.0,
+            spec.role,
+            &spec.derived.caches,
+        ));
+        paths
+    }
+
+    /// The path of SPEC that a job past the queue holds, and that job: the second job naming a path waits for the first
+    /// and holds nothing (`WaitReason::State`).
+    fn state_holder(&self, id: &str, spec: &JobSpec) -> Option<(PathBuf, JobId)> {
+        let mine = Self::held_paths(spec);
+        if mine.is_empty() {
+            return None;
+        }
+        self.jobs
+            .values()
+            .filter(|j| j.state != QState::Queued && j.s.id != id)
+            .find_map(|j| {
+                let theirs = Self::held_paths(&j.s.spec);
+                mine.iter()
+                    .find(|p| theirs.contains(p))
+                    .map(|p| (p.clone(), JobId(j.s.id.clone())))
+            })
+    }
+
     /// What SPEC's history expects on MACHINE: its runs there, else its runs elsewhere (`forseti::expected`); unknown
     /// without any. Admission sizes the grant and the start gap from it.
     fn expected_on(&self, spec: &JobSpec, machine: &str) -> Expected {
@@ -2500,9 +2530,27 @@ impl Queue {
         // whose need hasn't ended waits and holds nothing (no slot, no reservation, no offer)
         let mut queued: Vec<Job> = vec![];
         let mut failed: Vec<(String, u32, JobId)> = vec![];
+        // a path held exclusively (a `locked` cache, `state`): one job at a time; of two queued jobs naming one, the
+        // first by id goes on and the other waits for it, as it waits for a running holder
+        let mut held: BTreeMap<PathBuf, JobId> = BTreeMap::new();
+        let mut state_waits: Vec<(String, PathBuf, JobId)> = vec![];
         for j in st.jobs.values().filter(|j| j.state == QState::Queued) {
             match st.need_state(&j.s.spec) {
-                forseti::NeedState::Met => queued.push(Self::forseti_job(j)),
+                forseti::NeedState::Met => {
+                    let mine = St::held_paths(&j.s.spec);
+                    let ahead = st.state_holder(&j.s.id, &j.s.spec).or_else(|| {
+                        mine.iter()
+                            .find_map(|p| held.get(p).map(|h| (p.clone(), h.clone())))
+                    });
+                    if let Some((dir, holder)) = ahead {
+                        state_waits.push((j.s.id.clone(), dir, holder));
+                        continue;
+                    }
+                    for p in mine {
+                        held.insert(p, JobId(j.s.id.clone()));
+                    }
+                    queued.push(Self::forseti_job(j));
+                }
                 forseti::NeedState::Waiting(_) => {}
                 forseti::NeedState::Failed { job, .. } => {
                     failed.push((j.s.id.clone(), j.attempt, job))
@@ -2540,6 +2588,11 @@ impl Queue {
         for (id, n) in waits {
             if let Some(j) = st.jobs.get_mut(&id) {
                 j.waiting = Some(wait_text(&WaitReason::Needs(n)));
+            }
+        }
+        for (id, dir, holder) in state_waits {
+            if let Some(j) = st.jobs.get_mut(&id) {
+                j.waiting = Some(wait_text(&WaitReason::State { dir, holder }));
             }
         }
         // a consumer lifts what it needs, queued or running: eviction reads a running job's priority
@@ -5868,6 +5921,62 @@ mod tests {
                 Some("r1"),
                 "the index allows its platform"
             );
+        })
+    }
+
+    // [D] pure: a second job naming a `locked` cache of the same project and role waits as `state`, holding nothing,
+    // while the first runs; a `shared` cache and a locked cache of another role never make it wait
+    #[test]
+    fn a_locked_cache_makes_the_second_job_wait_as_state() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let cache = |sharing| forseti::CacheSpec {
+                name: "cc".into(),
+                inside: "/cc".into(),
+                kind: None,
+                sharing,
+                budget_gib: None,
+                env: vec![],
+                readonly_env: vec![],
+            };
+            let with = |id: &str, sharing, role| {
+                let mut s = job(id, Priority::P3, 64);
+                s.spec.project = ProjectId::from("p1");
+                s.spec.role = role;
+                s.spec.derived.caches = vec![cache(sharing)];
+                s
+            };
+            q.submit(
+                with("x1", forseti::Sharing::Locked, forseti::Role::Gate),
+                100,
+            );
+            q.tick(100);
+            assert!(q.row("x1").unwrap().machine.is_some());
+            q.submit(
+                with("x2", forseti::Sharing::Locked, forseti::Role::Gate),
+                101,
+            );
+            q.submit(
+                with("x3", forseti::Sharing::Shared, forseti::Role::Gate),
+                101,
+            );
+            q.submit(
+                with("x4", forseti::Sharing::Locked, forseti::Role::Author),
+                101,
+            );
+            q.tick(101);
+            let why = q.row("x2").unwrap().waiting.unwrap_or_default();
+            assert!(
+                q.row("x2").unwrap().machine.is_none()
+                    && why.contains("cache/p1/gate/cc")
+                    && why.contains("held by job x1"),
+                "{why}"
+            );
+            assert!(q.row("x3").unwrap().machine.is_some(), "shared never waits");
+            assert!(q.row("x4").unwrap().machine.is_some(), "another role");
         })
     }
 

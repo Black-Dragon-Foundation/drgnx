@@ -1739,7 +1739,7 @@ result is (`event(NAME).check`):
 | `lease-released` | the hub's housekeeping | `{task, agent, job}` |
 | `fallback` | the gateway (the front), jobs (the backend) | `{agent, from, to, why}`, from a job with `job` and `task` too |
 | `card` | jobs | `{id, job, task, kind, title}` |
-| `job` | jobs | `{id}`: its status, tasks or open cards changed |
+| `job` | jobs | `{id, status}`: its status, tasks or open cards changed; `status` is the job's status then |
 | `budget` | the gateway | `{job, spent, budget}` |
 | `request` | the gateway | `{job, task, agent, provider, model, status, input, output, cost}` |
 | `gateway/need-keys` | the gateway | `{providers: [Id]}`: a request needed these providers' keys, which the hub does not hold (at most once a minute each; a subscriber that connects later gets the pending ones after its `subscribe` answer) |
