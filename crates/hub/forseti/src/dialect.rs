@@ -1,9 +1,9 @@
 //! Selector dialects: how a set of row names becomes the argv items that select them (docs/develop/forseti.md,
 //! "Dialects"). A dialect is a plugin a toolchain preset names (`[units] dialect`); nothing here is a default. Pure.
 //!
-//! - `libtest-exact`: `--exact a b c` (libtest takes several filters).
-//! - `nextest`: `-E 'test(=a) | test(=b)'`.
-//! - `args`: one argv item per unit, from a template (`./{dir}/...`, `--filter={name}`).
+//! - `args`: one argv item per unit, from a template (`./{dir}/...`, `--filter={name}`). It is the only dialect: a
+//!   tool's own selection syntax is a template in its preset (a tool's exact-match flag goes before `{rows}` in the
+//!   stage's `run`). The old tool-named dialects are refused with a message that says so.
 //!
 //! A selector is always argv items, never shell text. Every row name is checked first ([`check_name`]): a name that
 //! could be read as an option or break out of an expression is refused.
@@ -54,10 +54,14 @@ pub enum DialectSpec {
 /// The dialect SPEC names; an unknown name is refused.
 pub fn dialect(spec: &DialectSpec) -> villa::Result<Box<dyn Dialect>> {
     match spec {
-        DialectSpec::Named(n) if n == LibtestExact.name() => Ok(Box::new(LibtestExact)),
-        DialectSpec::Named(n) if n == Nextest.name() => Ok(Box::new(Nextest)),
+        DialectSpec::Named(n) if matches!(n.as_str(), "libtest-exact" | "nextest") => {
+            Err(villa::Error::invalid(format!(
+                "the selector dialect {n:?} is gone: a selection is an `args:TEMPLATE`, one argv item per row \
+                 (`args:{{name}}` with the tool's own exact-match flag before `{{rows}}`)"
+            )))
+        }
         DialectSpec::Named(n) => Err(villa::Error::invalid(format!(
-            "no selector dialect named {n:?} (libtest-exact, nextest; `args` takes a template)"
+            "no selector dialect named {n:?} (the only one is `args:TEMPLATE`)"
         ))),
         DialectSpec::Args { template } => Ok(Box::new(Args::new(template)?)),
     }
@@ -76,67 +80,12 @@ pub fn by_name(s: &str) -> villa::Result<Box<dyn Dialect>> {
 /// The class of a selection SELECT of the dialect named DIALECT (none: no dialect: `all` or `other`), for a history
 /// key: it needs no template, so it is a plain function of the names.
 pub fn class_of(dialect: Option<&str>, select: Option<&str>) -> &'static str {
-    let Some(sel) = select else {
+    if select.is_none() {
         return "all";
-    };
+    }
     match dialect {
-        Some(n) if n == LibtestExact.name() => LibtestExact.class(Some(sel)),
-        Some(n) if n == Nextest.name() => Nextest.class(Some(sel)),
         Some("args") => "units",
         _ => "other",
-    }
-}
-
-/// cargo's libtest: `--exact a b c`.
-pub struct LibtestExact;
-
-impl Dialect for LibtestExact {
-    fn name(&self) -> &str {
-        "libtest-exact"
-    }
-
-    fn selector(&self, rows: &[String]) -> villa::Result<Vec<String>> {
-        let mut out = vec!["--exact".to_string()];
-        for r in rows {
-            check_name(r)?;
-            out.push(r.clone());
-        }
-        Ok(out)
-    }
-
-    fn class(&self, select: Option<&str>) -> &'static str {
-        match select {
-            None => "all",
-            Some(s) if s.starts_with("--exact") => "test-set",
-            Some(_) => "other",
-        }
-    }
-}
-
-/// nextest: `-E 'test(=a) | test(=b)'`.
-pub struct Nextest;
-
-impl Dialect for Nextest {
-    fn name(&self) -> &str {
-        "nextest"
-    }
-
-    fn selector(&self, rows: &[String]) -> villa::Result<Vec<String>> {
-        let mut terms = Vec::with_capacity(rows.len());
-        for r in rows {
-            check_name(r)?;
-            terms.push(format!("test(={r})"));
-        }
-        Ok(vec!["-E".to_string(), terms.join(" | ")])
-    }
-
-    fn class(&self, select: Option<&str>) -> &'static str {
-        match select {
-            None => "all",
-            Some(s) if s.starts_with("package(") => "package",
-            Some(s) if s.starts_with("test(=") => "test-set",
-            Some(_) => "other",
-        }
     }
 }
 
@@ -201,20 +150,25 @@ mod tests {
     }
 
     #[test]
-    fn nextest_filterset_renders_exact_names() {
-        // [D] pure
-        assert_eq!(
-            Nextest.selector(&v(&["a::b", "c"])).unwrap(),
-            v(&["-E", "test(=a::b) | test(=c)"])
-        );
+    fn the_old_tool_named_dialects_are_refused_with_their_replacement() {
+        // [D] pure (Task B4)
+        for old in ["libtest-exact", "nextest"] {
+            for r in [by_name(old), dialect(&DialectSpec::Named(old.into()))] {
+                let e = r.err().expect("refused").to_string();
+                assert!(e.contains(old) && e.contains("args:"), "{e}");
+            }
+        }
+        assert!(by_name("args:{name}").is_ok());
+        assert!(by_name("ert").is_err());
     }
 
     #[test]
-    fn libtest_exact_renders_exact_names() {
-        // [D] pure
+    fn a_test_name_template_selects_each_name_whole() {
+        // [D] pure: what a tool's exact-match selection becomes, the flag being in the stage's argv
+        let exact = Args::new("{name}").unwrap();
         assert_eq!(
-            LibtestExact.selector(&v(&["a", "b::c"])).unwrap(),
-            v(&["--exact", "a", "b::c"])
+            exact.selector(&v(&["a", "b::c"])).unwrap(),
+            v(&["a", "b::c"])
         );
     }
 
@@ -249,11 +203,6 @@ mod tests {
             &"x".repeat(MAX_NAME + 1),
         ] {
             assert!(
-                LibtestExact.selector(&v(&[bad])).is_err(),
-                "libtest {bad:?}"
-            );
-            assert!(Nextest.selector(&v(&[bad])).is_err(), "nextest {bad:?}");
-            assert!(
                 Args::new("--filter={name}")
                     .unwrap()
                     .selector(&v(&[bad]))
@@ -266,10 +215,7 @@ mod tests {
     #[test]
     fn selection_classes_are_the_dialects_own() {
         // [D] pure
-        assert_eq!(Nextest.class(None), "all");
-        assert_eq!(Nextest.class(Some("package(=a) | package(=b)")), "package");
-        assert_eq!(Nextest.class(Some("test(=a)")), "test-set");
-        assert_eq!(LibtestExact.class(Some("--exact a")), "test-set");
+        assert_eq!(Args::new("{name}").unwrap().class(None), "all");
         assert_eq!(Args::new("{name}").unwrap().class(Some("x")), "units");
         for c in ["all", "package", "test-set", "units", "other"] {
             assert!(CLASSES.contains(&c));
@@ -281,16 +227,10 @@ mod tests {
         // [D] pure: the same selection text in two dialects is two classes' worth of history, and the key names the
         // dialect: see `history::tests`
         assert_ne!(
-            class_of(Some("nextest"), Some("--exact a")),
-            class_of(Some("libtest-exact"), Some("--exact a"))
+            class_of(Some("args"), Some("--exact a")),
+            class_of(Some("other"), Some("--exact a"))
         );
         assert_eq!(class_of(None, None), "all");
         assert!(dialect(&DialectSpec::Named("ert".into())).is_err());
-        assert_eq!(
-            dialect(&DialectSpec::Named("nextest".into()))
-                .unwrap()
-                .name(),
-            "nextest"
-        );
     }
 }

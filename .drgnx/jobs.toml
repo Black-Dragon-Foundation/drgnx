@@ -90,10 +90,10 @@ run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; exec "$@"',
   "{art:hub-grammars}",
   "cargo", "nextest", "run", "--locked", "--no-fail-fast", "--retries", "0", "--workspace",
-  "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
+  "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "--exact", "{rows}",
 ]
 parser = "junit"
-select = "nextest"
+select = "args:{name}"
 class = "io-heavy"
 caches = ["cargo-home", "sccache"]
 mem = [2048, 12288]

@@ -28,7 +28,22 @@ pub use forseti::artifact::FIELDS;
 
 /// The row parsers a stage may name (`sleipnir::linux::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
-pub const PARSERS: [&str; 6] = ["exit", "regex", "tap", "junit", "libtest", "libtest-json"];
+pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
+
+/// Why the parser P is refused: the removed tool-named parsers say what replaces them.
+pub fn parser_refusal(p: &str) -> String {
+    if matches!(p.split(':').next(), Some("libtest" | "libtest-json")) {
+        format!(
+            "the row parser `{p}` is gone: read a test tool's output as a JUnit report (`junit`) or by a `regex:PATTERN` \
+             over its lines"
+        )
+    } else {
+        format!(
+            "no row parser `{p}` (the parsers are {})",
+            PARSERS.join(", ")
+        )
+    }
+}
 
 const TOP: &[&str] = &[
     "jobs",
@@ -512,13 +527,7 @@ fn entry(
         if base == "ktap" {
             cx.err(line_of("parser", t), format!("`parser = \"ktap\"` {LATER}"));
         } else if !PARSERS.contains(&base) {
-            cx.err(
-                line_of("parser", t),
-                format!(
-                    "no row parser `{p}` (the parsers are {})",
-                    PARSERS.join(", ")
-                ),
-            );
+            cx.err(line_of("parser", t), parser_refusal(p));
         }
     }
     let select = t.get("select").and_then(str_of).map(String::from);
@@ -1447,7 +1456,7 @@ class = "normal"
 mem = [512, 4096]
 split = "units"
 needs = ["unit"]
-select = "nextest"
+select = "args:{name}"
 
 [[stage]]
 name = "on-host"

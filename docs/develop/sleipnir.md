@@ -108,8 +108,9 @@ runner list shows what it exposes; a Linux runner's `account:admin` is a login i
 **Toolchains** (`darwin::tools`, `sleipnir tools --root DIR PIN...`). The hub runs it at `runner add` and
 `runner check`, as the runner account and outside any job (mise downloads from hosts a job isn't granted). For each pin
 (`rust@1.95`) the user's Homebrew `mise` runs `install` and then `env --json` in the root, with mise's data, state,
-config and cache folders and Rust's `RUSTUP_HOME`/`CARGO_HOME` all under the root, so nothing lands in the account's
-home; the record `<root>/tools/env/<pin>.json` keeps the folders mise put on `PATH` and its other variables (never
+config and cache folders all under the root, and the HOME mise runs with (`<root>/tools/home`) too, so nothing lands in the
+account's home and a tool that keeps its own home in `$HOME` keeps it there. No language is special: what a pin exports
+(`CARGO_HOME`, `GOPATH`, …) is whatever `mise env` reports for it. The record `<root>/tools/env/<pin>.json` keeps the folders mise put on `PATH` and its other variables (never
 mise's own or the job's). It prints the outcomes and the features as JSON. A job placed with `tool:` features reads
 `<root>/tools` (never writes it), gets each record's folders first on its `PATH` and its variables where the job sets
 none; a feature without a record fails the launch with its name.
@@ -482,8 +483,6 @@ are the job slice's (`cpu.stat`, `memory.peak`).
 | `regex:PATTERN` | one row per match; the pattern's named groups `name` and `verdict` (`pass`, `fail`, `skip`, `crash`) |
 | `tap` | TAP's `ok` / `not ok` lines, `# SKIP` and `# TODO` directives; `Bail out!` is one anonymous crash, never a pass |
 | `junit` | JUnit XML (nextest, pytest, gotestsum, Gradle, CTest): the row is `classname::name`; `<failure>` fails, `<error>` is a failure of class `error`, `<skipped>` skips; `flakyFailure` and `rerunFailure` give no verdict, and a flaky pass keeps its excerpt |
-| `libtest` | libtest's `test NAME ... ok / FAILED / ignored`; a test binary that died on a signal is a crash |
-| `libtest-json` | libtest's JSON events (`--format json`); cargo's own lines are skipped |
 
 The parser is a name, never a default: a job without one has none. A row repeated inside one report keeps its worst
 verdict; the same row from two sources (`merge`) is an error. The fixtures are written in the tools' shapes

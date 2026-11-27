@@ -66,9 +66,9 @@ fn every_drgnx_check_stage_has_a_stage() {
     let quick = p.pipelines.iter().find(|x| x.name == "quick").unwrap();
     assert_eq!(quick.stages, ["fmt", "clippy", "build"]);
     assert!(p.pipelines.iter().any(|x| x.name == "full"));
-    // the nextest stage reads its rows through the nextest dialect and the junit parser
+    // the nextest stage selects its rows with an args template (one exact name an item) and reads them as JUnit
     let n = p.entry("nextest").unwrap();
-    assert_eq!(n.select.as_deref(), Some("nextest"));
+    assert_eq!(n.select.as_deref(), Some("args:{name}"));
     assert_eq!(n.parser.as_deref(), Some("junit"));
     assert_eq!(n.class, vordr::jobs::Class::IoHeavy);
     // the toolchain is an image artifact of the pack, whose key follows the container build's inputs

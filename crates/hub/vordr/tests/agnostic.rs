@@ -1,7 +1,7 @@
 //! The agnosticism line (docs/plans: "Projects, stages, presets"): product code of the runner's machine and the hub's
 //! pack holds no project name and no tool name. A tool's variable, flag, folder and output come from its preset
-//! (`vordr/presets/`, which this scan never reads); the named plugins below are the only product files that may name a
-//! tool, each because it reads that tool's own format.
+//! (`vordr/presets/`, which this scan never reads); the overlay below lists the only product files that may name a
+//! tool, each with a reason and an owner. Tests, fixtures and presets are exempt.
 
 use std::path::{Path, PathBuf};
 
@@ -14,41 +14,47 @@ const TREES: [&str; 4] = [
 ];
 
 /// What product code must not hold: a tool's name, its variable prefixes and its build folder.
-const DENY: [&str; 6] = ["cargo", "nextest", "CARGO_", "RUSTC", "sccache", "/target"];
+const DENY: [&str; 10] = [
+    "cargo",
+    "nextest",
+    "CARGO_",
+    "RUSTC",
+    "RUSTUP",
+    "sccache",
+    "/target",
+    "libtest",
+    "Cargo.toml",
+    "package.json",
+];
 
-/// The named plugins, each with the reason it may name a tool (path under `crates/hub/`).
-const PLUGINS: [(&str, &str); 8] = [
+/// The overlay: the files that may name a tool, each with the reason and its owner (path under `crates/hub/`). The
+/// runner's own formats are generic (`exit`, `regex`, `tap`, `junit`, the `args` template, the `lines` unit listing);
+/// a tool's output, selection and unit listing are turned into them by its preset.
+const PLUGINS: [(&str, &str); 6] = [
     (
         "forseti/src/dialect.rs",
-        "the `nextest` selector dialect names its tool's syntax",
+        "refuses the removed tool-named dialects, naming the `args` template (owner: runners B4)",
+    ),
+    (
+        "sleipnir/src/linux/parse/mod.rs",
+        "refuses the removed tool-named parsers, naming `junit` and `regex` (owner: runners B4)",
+    ),
+    (
+        "vordr/src/jobs.rs",
+        "the same refusal of the removed parser names, for a pack and a preset (owner: runners B4)",
     ),
     (
         "vordr/src/units.rs",
-        "the registry of the unit readers, one per named file",
-    ),
-    (
-        "vordr/src/units/cargo_metadata.rs",
-        "reads `cargo metadata`'s JSON",
-    ),
-    (
-        "vordr/src/units/lines.rs",
-        "a general reader: no tool is named, listed so a note never turns into a hit",
-    ),
-    (
-        "vordr/src/units/npm_workspaces.rs",
-        "reads the workspaces' package.json files",
+        "refuses the removed tool-named unit readers, naming `lines` (owner: runners B4)",
     ),
     (
         "vordr/src/rows.rs",
-        "reads libtest's and ERT's own output (Task 7 moves it into the parser registry)",
-    ),
-    (
-        "sleipnir/src/darwin/tools.rs",
-        "the macOS tool homes (Task 32's host stages move them into presets)",
+        "reads libtest's and ERT's own output for the hub's evidence rows (owner: Task 7, which moves it into the \
+         parser registry)",
     ),
     (
         "ratatoskr/src/runners/cloud/user_data.rs",
-        "the cloud machine's cache warm-up (the cloud runner, after launch, moves it into a preset)",
+        "the cloud machine's cache warm-up (owner: the cloud runner, after launch, which moves it into a preset)",
     ),
 ];
 

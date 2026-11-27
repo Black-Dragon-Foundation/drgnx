@@ -294,8 +294,9 @@ mod tests {
             probe: false,
         };
         assert_eq!(
-            c.selector(&crate::dialect::LibtestExact).unwrap(),
-            s(&["--exact", "a", "b.c", "d+e"])
+            c.selector(&crate::dialect::Args::new("--only={name}").unwrap())
+                .unwrap(),
+            s(&["--only=a", "--only=b.c", "--only=d+e"])
         );
         let all = chunks(&names(500), 800.0, 60, None, &[], &[]);
         assert!(
