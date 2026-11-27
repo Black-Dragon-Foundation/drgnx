@@ -128,6 +128,7 @@ lexopt.workspace = true
 sha2.workspace = true  # the merge gate's diff hashes
 stofn = { path = "../stofn", version = "0.1.0" }  # the shims (fsio, proc, soft), the shell environment, the unpacker and the helpers that need no clock
 eykt = { path = "../eykt", version = "0.1.0" }  # the clock (one virtual clock per process), the stall watchdog, the ordered disk writer, the step snapshots, the project of a folder
+vitni = { path = "../vitni", version = "0.1.0" }  # the hub log, runtime.db (schema and opener) and its kv calls
 http-body-util.workspace = true  # the download's body
 http = "1"                # the download's request (already in the tree through hyper)
 # a plugin's HTTPS to the address the hub judged (plugins::hub_io); all three already in the tree through bifrost
