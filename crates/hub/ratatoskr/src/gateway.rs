@@ -348,7 +348,11 @@ impl Gate {
         }
         let found: Vec<(String, Kind, String)> = read(&self.providers)
             .values()
-            .filter(|p| matches!(p.kind, Kind::Tei | Kind::Ollama) && p.caps.embed)
+            .filter(|p| {
+                matches!(p.kind, Kind::Tei | Kind::Ollama)
+                    && p.caps.embed
+                    && chain.iter().any(|s| s.provider == p.id)
+            })
             .map(|p| (p.id.clone(), p.kind, p.base.to_string()))
             .collect();
         if found.is_empty() {
@@ -2004,8 +2008,12 @@ mod tests {
                  "messages": false, "caps": ["embed"]}]))
             .unwrap();
             g.apply(&t).unwrap();
-            assert_eq!(g.embedders(&[]).unwrap().len(), 1);
-            assert_eq!(g.embedders(&[]).unwrap().len(), 1);
+            let chain = [crate::settings::ChainStep {
+                provider: "tei".into(),
+                model: None,
+            }];
+            assert_eq!(g.embedders(&chain).unwrap().len(), 1);
+            assert_eq!(g.embedders(&chain).unwrap().len(), 1);
             assert_eq!(read(&g.regs.0).len(), 1, "the one token forwards");
             assert_eq!(g.status().registrations, 0);
         })

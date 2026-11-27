@@ -1,0 +1,528 @@
+//! `records/write` and a new plan's view file: specs, decisions and plans written through the graph, one transaction
+//! as the caller, the file created from the render and adopted, later changes reaching it at the next sync.
+
+use super::paths;
+use super::{
+    Piece, ViewEvent, Views, adopted_key, apply_acts, data_of, diff, link_structure, pieces,
+};
+use crate::coord::fail;
+use crate::dispatch::Caller;
+use crate::host::Host;
+use crate::runner::effects::Scope;
+use norn::store::CoordDb;
+use runstav::methods::plans::{PlanWritten, TaskId, WriteParams};
+use runstav::methods::records::{DocKind, RecordKind, RecordWrite, RecordWritten, SectionId};
+use runstav::wire::{Error, ErrorCode};
+use saga::import::{self, AnyDoc};
+use saga::spec::{SectionEdit, SpecEdits};
+use std::path::{Path, PathBuf};
+use urdr::graph::TxMeta;
+use urdr::graph::entity;
+
+/// Who writes and what they may reach.
+pub struct Actor {
+    /// The `tx` row of the write.
+    pub meta: TxMeta,
+    /// An agent (its checks apply); the user's writes are not checked.
+    pub agent: bool,
+    pub scope: Scope,
+    /// The project's root: where a new file may go.
+    pub root: Option<PathBuf>,
+    /// The matrix lets this agent approve (`task.done`).
+    pub may_approve: bool,
+}
+
+fn invalid(msg: impl ToString) -> Error {
+    Error {
+        code: ErrorCode::InvalidParams,
+        message: msg.to_string(),
+        path: None,
+    }
+}
+
+fn refuse(msg: impl ToString) -> Error {
+    Error {
+        code: ErrorCode::NotAllowed,
+        message: msg.to_string(),
+        path: None,
+    }
+}
+
+/// The actor of caller C writing as METHOD, with SCOPE (`effects::scope_of`) and the project named PROJECT (a user's
+/// new record needs one; an agent's is its own).
+pub async fn actor_for(
+    f: &dyn Host,
+    c: &Caller,
+    scope: Scope,
+    project: Option<&str>,
+    method: &str,
+) -> Result<Actor, Error> {
+    let agent = c.class == runstav::registry::Class::Agent;
+    let root = match (&scope, project) {
+        (Scope::Project { root, .. }, _) => root.clone(),
+        (Scope::Anyone, Some(id)) => {
+            let id = id.to_owned();
+            let path: Option<String> = f
+                .writer()
+                .db
+                .read(move |c| {
+                    Ok(entity::by_id(c, &id)?
+                        .filter(|e| e.kind == "project" && e.retired_tx.is_none())
+                        .and_then(|e| {
+                            e.data
+                                .get("path")
+                                .and_then(|p| p.as_str().map(str::to_owned))
+                        }))
+                })
+                .await
+                .map_err(fail)?;
+            path.map(PathBuf::from)
+        }
+        (Scope::Anyone, None) => None,
+    };
+    let may_approve = !agent || crate::runner::effects::may_approve(f, c).await.is_ok();
+    Ok(Actor {
+        meta: crate::coord::tx_meta(c, method),
+        agent,
+        scope,
+        root,
+        may_approve,
+    })
+}
+
+fn kinds(k: DocKind) -> (RecordKind, &'static str) {
+    match k {
+        DocKind::Spec => (RecordKind::Specs, "spec"),
+        DocKind::Decision => (RecordKind::Decisions, "decision"),
+    }
+}
+
+/// The graph's `done` as the file's word for the kind; any other word as given.
+fn file_word(status: &str, k: DocKind) -> String {
+    match (status, k) {
+        ("done", DocKind::Spec) => "approved".into(),
+        ("done", DocKind::Decision) => "accepted".into(),
+        (w, _) => w.to_owned(),
+    }
+}
+
+fn approves(word: &str) -> bool {
+    import::spec_status(word) == "done"
+}
+
+/// The refusal of a text only the user may write (`matrix: …`).
+fn user_only(texts: &[&str]) -> Result<(), Error> {
+    if texts.iter().any(|t| saga::merge::touches_user_only(t)) {
+        return Err(refuse(
+            "that text sets a field only the user may set (`matrix`): an agent does not write it",
+        ));
+    }
+    Ok(())
+}
+
+async fn version_of(db: &CoordDb, path: &Path) -> Result<u64, Error> {
+    let key = import::source_key(path);
+    db.read(move |c| {
+        let v: i64 = c.query_row(
+            "select coalesce(max(updated_tx), 0) from entity where source = ?1 and retired_tx is null",
+            [&key],
+            |r| r.get(0),
+        )?;
+        Ok(v as u64)
+    })
+    .await
+    .map_err(fail)
+}
+
+/// The record file and kind a head id names.
+pub(super) async fn locate(db: &CoordDb, id: &str) -> Result<(PathBuf, DocKind), Error> {
+    let id = id.to_owned();
+    let found = db
+        .read(move |c| {
+            Ok(entity::by_id(c, &id)?
+                .filter(|e| e.retired_tx.is_none())
+                .map(|e| {
+                    (
+                        e.kind.clone(),
+                        e.data["records"]["role"].as_str().unwrap_or("").to_owned(),
+                        e.data["records"]["file"].as_str().unwrap_or("").to_owned(),
+                    )
+                }))
+        })
+        .await
+        .map_err(fail)?;
+    match found {
+        Some((kind, role, file)) if role == "head" && !file.is_empty() => match kind.as_str() {
+            "spec" => Ok((PathBuf::from(file), DocKind::Spec)),
+            "decision" => Ok((PathBuf::from(file), DocKind::Decision)),
+            _ => Err(invalid("that is not a spec or a decision record")),
+        },
+        _ => Err(invalid("no such spec or decision record")),
+    }
+}
+
+fn key_of(p: &Piece) -> String {
+    p.data["records"]["key"].as_str().unwrap_or("").to_owned()
+}
+
+async fn written(db: &CoordDb, path: &Path, tx: u64) -> Result<RecordWritten, Error> {
+    let ps = pieces(db, path).await?;
+    let head = ps
+        .first()
+        .ok_or_else(|| invalid("the record has no pieces"))?;
+    Ok(RecordWritten {
+        record: head.id.clone(),
+        path: path.to_string_lossy().into_owned(),
+        tx,
+        version: version_of(db, path).await?,
+        sections: ps
+            .iter()
+            .filter(|p| p.role == "section")
+            .map(|p| SectionId {
+                key: key_of(p),
+                id: p.id.clone(),
+            })
+            .collect(),
+    })
+}
+
+/// The graph's text of a record file: its pieces' bodies in order.
+fn text_of(ps: &[Piece]) -> String {
+    ps.iter().map(|p| p.body.as_str()).collect()
+}
+
+/// Make the graph hold TEXT (a record file's text) as the pieces of PATH, in one transaction as ACTOR's meta; with
+/// ADOPT (the root it is adopted under) the file is marked adopted in the same one.  Answers the tx id.
+async fn apply_text(
+    db: &CoordDb,
+    actor: &Actor,
+    path: &Path,
+    rk: RecordKind,
+    parse: &'static str,
+    text: &str,
+    adopt: Option<&Path>,
+) -> Result<u64, Error> {
+    let doc: AnyDoc = import::parse(parse, text).ok_or_else(|| invalid("unknown record kind"))?;
+    let ops = import::ops(&doc, path);
+    let data: Vec<serde_json::Value> = ops.iter().map(|o| data_of(o, path, rk)).collect();
+    // the mark holds the root the file is adopted under, as an import's does (the sync asks that root's git rules)
+    let mark = adopt.map(|root| (adopted_key(path), root.to_string_lossy().into_owned()));
+    db.write(actor.meta.clone(), move |tx| {
+        let acts = diff(tx.sql(), &ops, &data)?;
+        apply_acts(acts, &ops, &data, Some(&mut *tx))?;
+        link_structure(tx, &ops)?;
+        if let Some((k, root)) = &mark {
+            tx.sql().execute(
+                "insert or replace into kv (key, value) values (?1, ?2)",
+                (k, root),
+            )?;
+        }
+        Ok(tx.id() as u64)
+    })
+    .await
+    .map_err(fail)
+}
+
+/// Create the file at REL under the actor's root with TEXT, adopt it and put it in the graph.  A failed import removes
+/// the file again.
+async fn create_file(
+    db: &CoordDb,
+    actor: &Actor,
+    rel: &str,
+    rk: RecordKind,
+    text: &str,
+) -> Result<(PathBuf, u64), Error> {
+    let root = actor
+        .root
+        .as_deref()
+        .ok_or_else(|| invalid("a new record needs a project with a root folder"))?;
+    let file = paths::planning_path(root, rel, rk).map_err(invalid)?;
+    actor.scope.allows_path(&file).map_err(fail)?;
+    paths::create_new_file(root, &file, text).map_err(invalid)?;
+    let parse = super::parse_of(rk);
+    match apply_text(db, actor, &file, rk, parse, text, Some(root)).await {
+        Ok(tx) => Ok((file, tx)),
+        Err(e) => {
+            crate::soft::done(std::fs::remove_file(&file), "std::fs::remove_file");
+            Err(e)
+        }
+    }
+}
+
+/// The sync after a write: the file takes the graph's change and a hand edit is merged; the events it makes.
+async fn sync_after(
+    db: &CoordDb,
+    views: &Views,
+    path: &Path,
+    rk: RecordKind,
+) -> Result<Vec<ViewEvent>, Error> {
+    let (fl, _acts, flagged) = views.sync_flagged(db, path).await?;
+    Ok(Views::events_of(path, rk, &fl, flagged))
+}
+
+/// `records/write`: as [`write_core_events`], the events dropped (tests).
+#[cfg(any(test, feature = "test-support"))]
+pub async fn write_core(
+    db: &CoordDb,
+    views: &Views,
+    actor: &Actor,
+    p: RecordWrite,
+) -> Result<RecordWritten, Error> {
+    write_core_events(db, views, actor, p).await.map(|x| x.0)
+}
+
+pub async fn write_core_events(
+    db: &CoordDb,
+    views: &Views,
+    actor: &Actor,
+    p: RecordWrite,
+) -> Result<(RecordWritten, Vec<ViewEvent>), Error> {
+    let (rk, parse) = kinds(p.kind);
+    if actor.agent {
+        let mut texts: Vec<&str> = p
+            .sections
+            .0
+            .iter()
+            .flat_map(|s| [s.heading.as_str(), s.body.as_str()])
+            .collect();
+        texts.extend(p.title.iter().map(|t| t.as_str()));
+        user_only(&texts)?;
+    }
+    let sections: Vec<(String, String)> = p
+        .sections
+        .0
+        .iter()
+        .map(|s| (s.heading.as_str().to_owned(), s.body.as_str().to_owned()))
+        .collect();
+    match &p.record {
+        None => {
+            if p.base_version != 0 {
+                return Err(invalid("a new record has base_version 0"));
+            }
+            let rel = p
+                .path
+                .as_ref()
+                .ok_or_else(|| invalid("a new record needs a path"))?;
+            let title = p
+                .title
+                .as_ref()
+                .ok_or_else(|| invalid("a new record needs a title"))?;
+            let status = p.status.as_ref().map_or("proposed", |s| s.as_str());
+            if actor.agent && !actor.may_approve && approves(status) {
+                return Err(refuse(
+                    "an agent may not approve a record: it starts proposed and the user approves it",
+                ));
+            }
+            let word = file_word(status, p.kind);
+            // the sections are checked as an edit of an empty spec would check them
+            let blank = saga::spec::new_text(title.as_str(), &word, &[]);
+            let edits = SpecEdits {
+                sections: p
+                    .sections
+                    .0
+                    .iter()
+                    .map(|s| SectionEdit {
+                        key: None,
+                        heading: s.heading.as_str().to_owned(),
+                        body: s.body.as_str().to_owned(),
+                        after: None,
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            saga::spec::edit(&blank, &edits).map_err(|e| invalid(e.to_string()))?;
+            let text = saga::spec::new_text(title.as_str(), &word, &sections);
+            let (file, tx) = create_file(db, actor, rel.as_str(), rk, &text).await?;
+            let events = sync_after(db, views, &file, rk).await?;
+            Ok((written(db, &file, tx).await?, events))
+        }
+        Some(id) => {
+            let (file, kind) = locate(db, id.as_str()).await?;
+            if kind != p.kind {
+                return Err(invalid("that record is of the other kind"));
+            }
+            actor.scope.allows_path(&file).map_err(fail)?;
+            let ps = pieces(db, &file).await?;
+            let current = version_of(db, &file).await?;
+            if p.base_version != current {
+                return Err(invalid(format!(
+                    "held: the record changed since version {} (now {current}); read it again",
+                    p.base_version
+                )));
+            }
+            let old = text_of(&ps);
+            let old_done = ps.first().and_then(|h| h.status.as_deref()) == Some("done");
+            let edits = SpecEdits {
+                title: p.title.as_ref().map(|t| t.as_str().to_owned()),
+                status: p.status.as_ref().map(|s| file_word(s.as_str(), p.kind)),
+                sections: p
+                    .sections
+                    .0
+                    .iter()
+                    .map(|s| SectionEdit {
+                        key: s.key.as_ref().map(|k| k.as_str().to_owned()),
+                        heading: s.heading.as_str().to_owned(),
+                        body: s.body.as_str().to_owned(),
+                        after: s.after.as_ref().map(|a| a.as_str().to_owned()),
+                    })
+                    .collect(),
+                remove: p
+                    .remove
+                    .iter()
+                    .flat_map(|r| r.0.iter().map(|k| k.as_str().to_owned()))
+                    .collect(),
+            };
+            let new = saga::spec::edit(&old, &edits).map_err(|e| invalid(e.to_string()))?;
+            if actor.agent && !actor.may_approve && !old_done {
+                let now = saga::spec::parse(&new).status;
+                if now.as_deref().is_some_and(approves) {
+                    return Err(refuse(
+                        "an agent may not approve a record: the user does (the status stays proposed)",
+                    ));
+                }
+            }
+            let tx = apply_text(db, actor, &file, rk, parse, &new, None).await?;
+            let events = sync_after(db, views, &file, rk).await?;
+            Ok((written(db, &file, tx).await?, events))
+        }
+    }
+}
+
+/// A new plan with a view file at REL: the file made from the tasks (`saga::plan::new_text`), adopted and imported as
+/// the caller; the answer names the imported ids.
+pub async fn create_plan_core(
+    db: &CoordDb,
+    views: &Views,
+    actor: &Actor,
+    p: &WriteParams,
+    rel: &str,
+) -> Result<PlanWritten, Error> {
+    let title = p
+        .title
+        .as_ref()
+        .ok_or_else(|| invalid("a new plan needs a title"))?;
+    let tasks: Vec<saga::plan::NewTask> = p
+        .tasks
+        .0
+        .iter()
+        .map(|t| saga::plan::NewTask {
+            number: t.number.as_str().to_owned(),
+            title: t
+                .title
+                .as_ref()
+                .map(|x| x.as_str().to_owned())
+                .unwrap_or_default(),
+            body: t
+                .body
+                .as_ref()
+                .map(|b| b.as_str().to_owned())
+                .unwrap_or_default(),
+            steps: t
+                .steps
+                .iter()
+                .flat_map(|s| s.0.iter().map(|s| (s.done, s.text.as_str().to_owned())))
+                .collect(),
+            depends: t
+                .blocks
+                .iter()
+                .flat_map(|b| b.0.iter().map(|n| n.as_str().to_owned()))
+                .collect(),
+            role: t.role.as_ref().map(|r| r.as_str().to_owned()),
+            model: t.model.as_ref().map(|m| m.as_str().to_owned()),
+            interfaces: t.interfaces.as_ref().map(|i| i.as_str().to_owned()),
+        })
+        .collect();
+    let text = saga::plan::new_text(title.as_str(), &tasks);
+    let (file, tx) = create_file(db, actor, rel, RecordKind::Plans, &text).await?;
+    sync_after(db, views, &file, RecordKind::Plans).await?;
+    let ps = pieces(db, &file).await?;
+    let plan = ps
+        .first()
+        .ok_or_else(|| invalid("the plan has no pieces"))?
+        .id
+        .clone();
+    Ok(PlanWritten {
+        plan,
+        tx,
+        tasks: ps
+            .iter()
+            .filter(|p| p.role == "task")
+            .map(|p| TaskId {
+                number: p.data["number"].as_str().unwrap_or("").to_owned(),
+                id: p.id.clone(),
+            })
+            .collect(),
+    })
+}
+
+/// Whether the record write P is in SCOPE (refused when not), and whether every piece of the record it changes was
+/// created by C itself (an outside agent's own record: [`crate::runner::effects::may_change`]).  A new record is the
+/// caller's own.
+async fn own_of_record(
+    f: &dyn Host,
+    c: &Caller,
+    p: &RecordWrite,
+    scope: &Scope,
+) -> Result<bool, Error> {
+    let Some(id) = &p.record else {
+        scope
+            .allows_project(p.project.as_ref().map(|i| i.as_str()))
+            .map_err(fail)?;
+        return Ok(true);
+    };
+    let (file, _) = locate(&f.writer().db, id.as_str()).await?;
+    scope.allows_path(&file).map_err(fail)?;
+    let Some(actor) = c
+        .sid
+        .as_deref()
+        .filter(|s| crate::outside::is_ext(s))
+        .map(str::to_owned)
+    else {
+        return Ok(true);
+    };
+    let key = import::source_key(&file);
+    f.writer()
+        .db
+        .read(move |conn| {
+            let mut st =
+                conn.prepare("select n from entity where source = ?1 and retired_tx is null")?;
+            let ns = st
+                .query_map([&key], |r| r.get(0))?
+                .collect::<Result<Vec<i64>, _>>()?;
+            crate::outside::own_record(conn, &ns, &actor)
+        })
+        .await
+        .map_err(fail)
+}
+
+pub async fn records_write(
+    f: &dyn Host,
+    c: &Caller,
+    p: RecordWrite,
+) -> Result<RecordWritten, Error> {
+    let scope = crate::runner::effects::scope_of(f, c).await?;
+    // the scope first: a record outside the caller's project is refused before the matrix is asked (no card)
+    let own = own_of_record(f, c, &p, &scope).await?;
+    let record = p
+        .record
+        .as_ref()
+        .map(|i| i.as_str())
+        .or(p.path.as_ref().map(|r| r.as_str()))
+        .unwrap_or_default();
+    let change = norn::grants::Change::of("records/write", record, &p);
+    crate::runner::effects::may_change(f, c, None, own, change).await?;
+    let actor = actor_for(
+        f,
+        c,
+        scope,
+        p.project.as_ref().map(|i| i.as_str()),
+        "records/write",
+    )
+    .await?;
+    let (out, events) = write_core_events(&f.writer().db, f.records(), &actor, p).await?;
+    for e in events {
+        let (name, body) = e.parts();
+        f.broadcast(name, body);
+    }
+    Ok(out)
+}

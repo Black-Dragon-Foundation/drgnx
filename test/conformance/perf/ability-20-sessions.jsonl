@@ -4,7 +4,7 @@
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$ROOT/src/plugin.json", "json": {"name": "echo-ability", "version": "0.1.0", "abilities": [{"name": "echo", "description": "Returns its arguments.", "input_schema": {"type": "object"}}]}}
 {"do": "write_file", "path": "$ROOT/src/plugin.wasm", "text": "wasm-one"}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))) (drgnx-agents-matrix (:cells ((:action plugin.abilities :column (:role chat) :verdict allow)))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"plugin.abilities\", column = { role = \"chat\" }, verdict = \"allow\" }] }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "q", "hub": "h"}
@@ -13,7 +13,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"plugins": [{"name": "echo-ability", "state": "unapproved", "hash": "$capture:hash"}]}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "plugins/approve", "params": {"name": "echo-ability", "hash": "$hash"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"name": "echo-ability", "state": "approved"}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "config/settings", "params": {"overrides": [{"name": "drgnx-agents-plugins", "source": "row", "value": ["echo-ability"]}]}}}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 3, "method": "config/settings", "params": {"overrides": [{"name": "agents.plugins", "source": "row", "value": ["echo-ability"]}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"applied": 1}}, "within_ms": 10000}
 {"do": "measure", "name": "ping-no-sessions", "repeat": 200, "steps": [{"do": "send", "conn": "q", "json": {"id": 4, "method": "ping"}}, {"do": "expect", "conn": "q", "json": {"id": 4, "result": "$any"}, "within_ms": 5000}]}
 {"do": "send", "conn": "c", "json": {"id": 101, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "chat"}}}

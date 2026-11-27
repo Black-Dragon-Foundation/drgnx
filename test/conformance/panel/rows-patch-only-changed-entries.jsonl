@@ -1,7 +1,7 @@
 {"scenario": "panel/rows-patch-only-changed-entries", "requires": ["v1", "test-hooks"], "doc": "An editor that sends view/env for agent-panel/SID gets the session's transcript as rows: a reset first, then each turn's entries as an insert after the rows it already holds (the user's row and the agent's answer in one patch or in two: frames are timing), never the earlier turns' rows again; agents/panel/look changes what one connection's panel shows."}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

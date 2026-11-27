@@ -58,11 +58,7 @@ pub fn elapsed(started_ms: u64, now: f64) -> String {
     elapsed_ms(started_ms, (now * 1000.0).max(0.0) as u64)
 }
 
-/// `m:ss` from STARTED_MS to NOW_MS.
-pub fn elapsed_ms(started_ms: u64, now_ms: u64) -> String {
-    let secs = now_ms.saturating_sub(started_ms) / 1000;
-    format!("{}:{:02}", secs / 60, secs % 60)
-}
+pub use einherjar::session::rows::elapsed_ms;
 
 /// A span of SECS as the end lines say it: "30 s", "4 min".
 pub fn dur_text(secs: f64) -> String {

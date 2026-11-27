@@ -35,7 +35,7 @@ pub const LISTS_MAX: usize = 8;
 /// The face of a query's words in a row.
 const MATCH_FACE: &str = FaceId::QuickOpenMatch.name();
 
-/// The rule a listing follows: the call's when it says, else the setting `drgnx-search-ignore-rules` (SETTING, its
+/// The rule a listing follows: the call's when it says, else the setting `search.ignore-rules` (SETTING, its
 /// value); `index` when neither says `real`.
 pub fn ignore_of(asked: Option<GrepIgnore>, setting: Option<&Value>) -> Ignore {
     match asked {
@@ -50,7 +50,7 @@ pub fn ignore_of(asked: Option<GrepIgnore>, setting: Option<&Value>) -> Ignore {
 pub fn ignore_for(f: &Front, asked: Option<GrepIgnore>) -> Ignore {
     let setting = f
         .settings
-        .effective("drgnx-search-ignore-rules", None)
+        .effective("search.ignore-rules", None)
         .map(|(v, _)| v);
     ignore_of(asked, setting.as_ref())
 }
@@ -258,7 +258,7 @@ fn invalid(path: &str, message: &str) -> Error {
     }
 }
 
-/// The exclude globs of ROOT: the `ignore` lists of `.drgnx/search.toml` and of the setting `drgnx-search-rules` (a `!`
+/// The exclude globs of ROOT: the `ignore` lists of `.drgnx/search.toml` and of the setting `search.rules` (a `!`
 /// line takes nothing back here: a name list only drops what a glob names). The built-in defaults are left out of
 /// it: Quick Open still finds a licence text or an image by name.
 fn excludes(f: &Front, root: &std::path::Path) -> Vec<String> {
@@ -267,7 +267,7 @@ fn excludes(f: &Front, root: &std::path::Path) -> Vec<String> {
         .unwrap_or_default();
     let setting: Vec<String> = f
         .settings
-        .effective("drgnx-search-rules", None)
+        .effective("search.rules", None)
         .and_then(|(v, _)| v.get("ignore").cloned())
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();

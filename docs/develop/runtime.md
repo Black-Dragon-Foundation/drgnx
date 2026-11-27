@@ -822,7 +822,7 @@ while marked fails the run, so the mark goes as soon as its task lands. A row is
 | `file_grep` | `paths` (globs: `*` and `?` in a component, `**` for any depth), `absent` | no file matching the globs contains the text (bytes, binary files too: `runtime.db`, logs). Symlinks are skipped; a glob set that matches no file at all is an error |
 | `hello` | `conn`, `proof`, `proto`, `expect_class`, `expect_error`, `expect_result`, `capture` | the v1 macro: read the `challenge`, send `hello` with the proof, check the class and, for `valid`, the hub's proof. `proof` is `valid`, `wrong`, `none` or `replay:NAME`. `capture: NAME` keeps the line it sent; `replay:NAME` sends such a line again, as is. `expect_error: CODE` wants the refusal with that code; `expect_result` is a pattern for the reply. A connection is challenged once: a second `hello` on it uses the nonce the first one read |
 | `chmod` | `path`, `mode`, `owner` | change a mode (octal string) and/or the owner: `"other"` gives the path to uid and gid 65534, `"self"` back to the harness's (root does it itself; anyone else through passwordless `sudo -n chown`, so such a row needs `sudo`) |
-| `send` | `conn`, one of `json`, `raw`, `bytes` | write one line. `raw` is the text as is, plus `\n` unless `"no_newline": true`; `bytes` is `{fill, n, newline}`. In `json`, `{"$repeat": TEXT, "times": N}` is TEXT N times (a long string without a long row). `"eof": true` then closes the sending side (a client that vanished mid-line). A write the hub closed meanwhile is no error: the next `expect_closed` says so |
+| `send` | `conn`, one of `json`, `raw`, `bytes` | write one line. `raw` is the text as is, plus `\n` unless `"no_newline": true`; `bytes` is `{fill, n, newline}`. In `json`, `{"$repeat": TEXT, "times": N}` is TEXT N times (a long string without a long row). `"eof": true` then closes the sending side (a client that vanished mid-line). `"confirm": true` on a `config/settings` send makes the user's connection allow, with `config/settings-confirm`, every override the hub holds for it (a trust key): the answer then counts them as applied and has no `pending`. A write the hub closed meanwhile is no error: the next `expect_closed` says so |
 | `pause` | `conn` | stop reading the connection (what arrives stays in the socket): a client that stopped reading. The next step that reads it reads again |
 | `expect` | `conn`, `json` (pattern), `within_ms` (5000) | the first buffered or arriving line that matches; earlier non-matching lines stay buffered |
 | `expect_next` | as `expect` | the very next line must match |
@@ -1652,7 +1652,7 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   screen (never a key). `builtin_record(spec, embed_text_version)` is a model-table row's record: CLS, normalised, the row's
   dims, token limit and prefixes, and its pinned `.safetensors` sum.
 
-- **The download (`ratatoskr/src/search/`).** `download` fetches exactly a table row's files into `<cache>/models`, from
+- **The download (`muninn/src/search/`).** `download` fetches exactly a table row's files into `<cache>/models`, from
   `drgnx-search-model-mirror` or the Hugging Face host at `{base}/{repo}/resolve/{revision}/{file}`, and only with a `Consent`
   whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`). The target of `resolve/` is a
   signed URL on another host, so redirects are followed by hand: at most 3, to https only (plain http only between loopback
@@ -1770,7 +1770,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   the CPU path misses too, nothing embeds and only keyword and symbol results remain.
 - **Pacing (`hrafn_embed::pace`).** A batch's worst submit over 8 ms halves the token budget, under 4 ms doubles it, up to
   `TOKEN_CAP`; it starts at 2,048 and never stays below the chunk that leads the next batch.
-- **The embed worker (`ratatoskr embed-worker`, `ratatoskr/src/search/worker.rs`).** A child process, the only one
+- **The embed worker (`ratatoskr embed-worker`, `muninn/src/search/worker.rs`).** A child process, the only one
   that opens a GPU, started by `WorkerEmbedder` on demand: JSON lines in (`{"id", "kind": "doc"|"query", "texts"}`) and
   out (`{"id", "vectors"}` or `{"id", "error"}`), first `{"ready": {"device", "name", "why"}}`, and `{"fallback": {"from",
   "reason"}}` when a lost GPU sends the batch again on the CPU path. A query that arrives during a request is answered
@@ -1898,6 +1898,13 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `search.sock` beside `mcp.sock` (recorded in the session's row, so it is bound again at a restart and closed with the
   session): the tools `search` (`query`, `scope`, `k`), `symbols` (`name`, `match`, `kind`, `path`, `scope`, `k`) and
   `outline` (`path`, `docs`), pinned to the session's `cwd`; the paths a tool takes are relative and stay inside it.
+  **`worktree`:** every question tool (`search`, `symbols`, `outline`, `repo_map`, `find_usages`) takes an optional
+  absolute `worktree`, and its description says "pass your worktree when you work in one". It is accepted only when
+  `git worktree list` of the pinned root names it (`mcp::view_root`; a path with `..`, a relative one, another
+  repository or a plain folder is refused with `worktree: …` and the rule), so an agent still cannot ask about another
+  project. The question then goes to the hub with that worktree as its root, and `Project::view_for` answers from its
+  overlay ("Worktrees in the hub"); the lag line (or a structural answer's last line) says `worktree: N files differ
+  from the base`. Without it the tool answers as before.
   The agent's `mcpServers` list them as `drgnx-search`. `ratatoskr search mcp [ROOT]` serves the same tools on stdio
   for an agent outside drgnx, their questions going to the hub; `ratatoskr search index|query|symbols|outline` are
   terminal clients of the `search/*` methods, and `search list|status|pause|resume|stop|delete` manage every root's

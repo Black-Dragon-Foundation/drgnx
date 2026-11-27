@@ -73,7 +73,7 @@ this returns.
 
 ### Ratatoskr's side
 
-`ratatoskr/src/sandbox.rs`:
+`crates/hub/dromi/src/lib.rs`:
 
 - `context(env)` is the `Context`, every path taken to its true name on disk (a link resolved; a path that does
   not exist keeps the true name of its deepest existing ancestor):
@@ -171,21 +171,19 @@ this returns.
 - `ratatoskr sandbox check` and the doctor's `sandbox` section run [the check](#the-check); `sandbox::run_probe`
   spawns its probe, and `sandbox::check_blocking` gives it a runtime of its own. On the reduced tier both add
   `sandbox_settings::REDUCED_CANNOT_PIN` (the text line, and `pins_note` in the JSON; null elsewhere).
-- Your settings files (`ratatoskr/src/sandbox_settings.rs`, unified settings design §13), for phase 6's job
+- Your settings files (`crates/hub/dromi/src/sandbox_settings.rs`, unified settings design §13), for phase 6's job
   spec builder, which does not exist yet: it will add the first to its `Context.closed` and the second to its
   spec's `binds`:
-  - **The closed list.** `closed_config_targets(config_dir, user_lisp_files)` is the true path of `settings.el`,
-    `config.el`, `custom.el`, `described.el` and `workspaces/` in the config dir and of each user Lisp file (a
-    relative one in the config dir). Each name is taken as Emacs loads it: `..` collapsed first, as
-    `expand-file-name` does, then every link followed as the kernel does, a dangling one too (a stow link whose target
-    is not there yet names the place it would be made), 40 links at most (more: left out). Each entry of
-    `workspaces/` that is a link adds its target too (an unfolded stow tree links the files one by one). The config
-    dir itself is closed already; these entries close the places links lead to, so a write root that holds one is
-    refused as `ExposesUser` in every tier. `read_user_lisp_files(config_dir, home)` reads the paths from
-    `settings.el`'s global `drgnx-user-lisp-files` entry as data (`user_lisp_files` on a parsed `SettingsFile`):
-    `FILE` or `(FILE . PLIST)`, on or off, `~/` in the home; a file that does not read gives none.
-  - **The pins.** `settings_pins(write_roots)` is `Bind { mode: Ro, source: p, dest: p }` for each existing
-    `.dir-locals.el`, `.dir-locals-2.el` and `.drgnx` at the top of each write root, once each. bwrap binds them after
+  - **The closed list.** `closed_config_targets(config_dir)` is the true path of `settings.toml`, `machine.toml`,
+    `config.el`, `custom.el`, `described.el`, `projects/` and `workspaces/` in the config dir. Each name is taken as
+    Emacs loads it: `..` collapsed first, as `expand-file-name` does, then every link followed as the kernel does, a
+    dangling one too (a stow link whose target is not there yet names the place it would be made), 40 links at most
+    (more: left out). Each entry of `workspaces/` that is a link adds its target too, and so does each one in
+    `projects/` and `projects/<id>/` (an unfolded stow tree links the files one by one). The config dir itself is
+    closed already; these entries close the places links lead to, so a write root that holds one is refused as
+    `ExposesUser` in every tier.
+  - **The pins.** `settings_pins(write_roots)` is `Bind { mode: Ro, source: p, dest: p }` for the existing `.drgnx`
+    at the top of each write root, once each. bwrap binds them after
     the roots (read-only mounts over the writable root: a write is EROFS, an unlink or rename EBUSY); Seatbelt denies
     their writes in every case of the name. A missing one is not pinned (bwrap cannot bind it); one that is a link is
     pinned at its target when that lies in a write root, else not at all (it is not writable); the link itself, like a

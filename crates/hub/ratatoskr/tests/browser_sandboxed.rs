@@ -521,7 +521,7 @@ fn the_check_takes_a_screenshot() {
     let program = data_dir().join("fake-chromium-png.sh");
     c.call(
         "config/settings",
-        json!({"overrides": [{"name": "drgnx-agents-browser-program", "source": "row",
+        json!({"overrides": [{"name": "agents.browser-program", "source": "row",
                               "value": program.to_str().unwrap()}]}),
         Duration::from_secs(10),
     )

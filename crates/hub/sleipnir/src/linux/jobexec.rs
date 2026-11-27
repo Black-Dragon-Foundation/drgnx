@@ -598,7 +598,7 @@ mod tests {
             log: log.to_path_buf(),
             state_logs: vec![],
             keyed: false,
-            parser: Parser::Libtest,
+            parser: Parser::Tap,
             expect: Expect::default(),
             grant: Grant {
                 cores: 1,
@@ -654,7 +654,7 @@ mod tests {
     fn disturbed_red_is_suspect() {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("a3f.1.log");
-        crate::fsio::write(&log, "test a ... ok\ntest b ... FAILED\n").unwrap();
+        crate::fsio::write(&log, "ok 1 a\nnot ok 2 b\n").unwrap();
         let s = spec(&log);
         let st = CgroupStat::default();
         let exited = |c: i32| Seen {
@@ -673,7 +673,7 @@ mod tests {
         );
         assert!(r.disturbed);
         assert_eq!(r.failing, ["b"], "the rows are still reported");
-        crate::fsio::write(&log, "test a ... ok\n").unwrap();
+        crate::fsio::write(&log, "ok 1 a\n").unwrap();
         let r = judge(&exited(0));
         assert_eq!((r.verdict, r.disturbed), (Verdict::Pass, true));
         kill_reason(d.path(), EVICTED).unwrap();
@@ -691,7 +691,7 @@ mod tests {
     fn a_written_kill_reason_wins() {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("a3f.1.log");
-        crate::fsio::write(&log, "test a ... ok\ntest b ... FAILED\n").unwrap();
+        crate::fsio::write(&log, "ok 1 a\nnot ok 2 b\n").unwrap();
         let s = spec(&log);
         let st = CgroupStat::default();
         let killed = Seen {

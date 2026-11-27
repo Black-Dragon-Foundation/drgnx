@@ -28,7 +28,22 @@ pub use forseti::artifact::FIELDS;
 
 /// The row parsers a stage may name (`sleipnir::linux::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
-pub const PARSERS: [&str; 6] = ["exit", "regex", "tap", "junit", "libtest", "libtest-json"];
+pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
+
+/// Why the parser P is refused: the removed tool-named parsers say what replaces them.
+pub fn parser_refusal(p: &str) -> String {
+    if matches!(p.split(':').next(), Some("libtest" | "libtest-json")) {
+        format!(
+            "the row parser `{p}` is gone: read a test tool's output as a JUnit report (`junit`) or by a `regex:PATTERN` \
+             over its lines"
+        )
+    } else {
+        format!(
+            "no row parser `{p}` (the parsers are {})",
+            PARSERS.join(", ")
+        )
+    }
+}
 
 const TOP: &[&str] = &[
     "jobs",
@@ -42,7 +57,20 @@ const TOP: &[&str] = &[
     "defaults",
     "policy-files",
 ];
-const STAGE_ONLY: &[&str] = &["host", "split", "preset", "outputs-pool", "tmp"];
+const STAGE_ONLY: &[&str] = &[
+    "host",
+    "split",
+    "preset",
+    "outputs-pool",
+    "tmp",
+    "split-select",
+    "record-max-age",
+    "units",
+    "key-extra-deps",
+    "key-whole-tree",
+    "key-global-dirs",
+    "key-extra-files",
+];
 const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain", "path"];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib"];
@@ -512,13 +540,7 @@ fn entry(
         if base == "ktap" {
             cx.err(line_of("parser", t), format!("`parser = \"ktap\"` {LATER}"));
         } else if !PARSERS.contains(&base) {
-            cx.err(
-                line_of("parser", t),
-                format!(
-                    "no row parser `{p}` (the parsers are {})",
-                    PARSERS.join(", ")
-                ),
-            );
+            cx.err(line_of("parser", t), parser_refusal(p));
         }
     }
     let select = t.get("select").and_then(str_of).map(String::from);
@@ -1447,7 +1469,7 @@ class = "normal"
 mem = [512, 4096]
 split = "units"
 needs = ["unit"]
-select = "nextest"
+select = "args:{name}"
 
 [[stage]]
 name = "on-host"

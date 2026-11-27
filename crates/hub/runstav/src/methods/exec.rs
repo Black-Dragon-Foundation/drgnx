@@ -164,7 +164,7 @@ pub struct StartParams {
     /// The machine: `auto` (the default: whichever allowed machine finishes it first), `local`, or a runner's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Id>,
-    /// The job is heavy: under the project's `drgnx-runners-send heavy` (the default) only heavy jobs leave this
+    /// The job is heavy: under the project's `runners.send heavy` (the default) only heavy jobs leave this
     /// machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy: Option<bool>,
@@ -227,9 +227,9 @@ pub struct StartParams {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RowsParam {
-    /// One of `exit`, `regex:PATTERN`, `tap`, `junit`, `libtest`, `libtest-json`.
+    /// One of `exit`, `regex:PATTERN`, `tap`, `junit`.
     pub parser: Bounded<String, 256>,
-    /// The selector dialect (`libtest-exact`, `nextest`, `args:TEMPLATE`); none: the job cannot select rows, and a
+    /// The selector dialect (`args:TEMPLATE`); none: the job cannot select rows, and a
     /// requeue runs it whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialect: Option<Bounded<String, 256>>,

@@ -836,12 +836,12 @@ mod tests {
             .await;
             let me = w.agent("s1");
             for name in [
-                "load-path",
-                "drgnx-agents-allow-unsandboxed",
-                "safe-local-variable-values",
+                "runners.job-keys",
+                "agents.allow-unsandboxed",
+                "agents.profiles",
                 "after-save-hook",
                 "python-shell-interpreter",
-                "eval",
+                "ai.providers",
             ] {
                 let out = w
                     .call(&me, "settings_change", change("global", name, "nil"))
@@ -861,7 +861,7 @@ mod tests {
             };
             let change = Change {
                 scope: SettingScope::Global,
-                name: "load-path".into(),
+                name: "agents.profiles".into(),
                 value: "nil".into(),
                 reason: "r".into(),
                 root: None,
@@ -1073,7 +1073,7 @@ mod tests {
             // a card that is not a settings card, and one whose change does not check
             assert!(card_request(&json!({"session": "s1", "target": "beta"})).is_none());
             let mut bad = data.clone();
-            bad["setting"]["name"] = json!("load-path");
+            bad["setting"]["name"] = json!("agents.profiles");
             assert!(card_request(&bad).unwrap().is_err());
             let mut bad = data.clone();
             bad["session"] = json!("");
@@ -1309,8 +1309,8 @@ mod tests {
         saman::block_on_current(async {
             let hub = EditorHub {
                 known: vec![
-                    json!({"name": "drgnx-agents-default", "value": "claude", "source": "hub"}),
-                    json!({"name": "drgnx-ai-providers", "value": [{"id": "x", "key": concat!("sk-or-", "v1-0a1b2c3d4e5f60718293a4b5c6d7e8f9")}], "source": "hub"}),
+                    json!({"name": "agents.default", "value": "claude", "source": "hub"}),
+                    json!({"name": "ai.providers", "value": [{"id": "x", "key": concat!("sk-or-", "v1-0a1b2c3d4e5f60718293a4b5c6d7e8f9")}], "source": "hub"}),
                 ],
                 ..EditorHub::default()
             };
@@ -1337,17 +1337,13 @@ mod tests {
                 out.structured["settings"][1]["value"][0]["key"],
                 "[redacted]"
             );
-            assert!(
-                out.text.contains("drgnx-agents-default = claude"),
-                "{}",
-                out.text
-            );
+            assert!(out.text.contains("agents.default = claude"), "{}", out.text);
             assert!(out.text.contains(NO_EDITOR), "{}", out.text);
             let out = w
                 .call(
                     &me,
                     "settings_get",
-                    json!({"scope": "global", "names": ["drgnx-agents-default"]}),
+                    json!({"scope": "global", "names": ["agents.default"]}),
                 )
                 .await;
             assert_eq!(out.structured["settings"].as_array().unwrap().len(), 1);

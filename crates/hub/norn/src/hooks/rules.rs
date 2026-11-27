@@ -1,4 +1,4 @@
-//! The user's hook rules (`drgnx-agents-hook-rules`): match a point, tool kinds, path globs and a command regex,
+//! The user's hook rules (`agents.hook-rules`): match a point, tool kinds, path globs and a command regex,
 //! then deny or annotate. This is the setting's schema: `parse_rules` checks a value when the setting is applied.
 
 use std::fmt;

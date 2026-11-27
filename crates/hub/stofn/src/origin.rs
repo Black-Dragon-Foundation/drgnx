@@ -1,6 +1,21 @@
-//! Who a prompt is from.
+//! Who a prompt is from, and who holds a session's running turn.
 
 use serde::{Deserialize, Serialize};
+
+/// Who asked a pause after the tool call: each source's hold on a running turn lifts by that source only (a budget
+/// raise must not lift the supervisor's pause).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldSource {
+    Budget,
+    Supervisor,
+    Manager,
+    Revert,
+    Wheel,
+    /// `agents/pause`.
+    User,
+    /// A move to another profile.
+    Move,
+}
 
 /// Who a prompt is from.  A peer's or the hub's words are never the user's approval.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,7 +3,16 @@
 //! Summary level.
 
 use super::*;
+use crate::front::Front;
+use crate::settings::AgentProfile;
+use hermod::Event;
+use runstav::methods::history::RestoreLevel;
+use runstav::methods::matrix::Role;
+use runstav::wire::Error;
+use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 /// A front whose settings hold the mock profiles, in a folder of its own: `mock-claude` (log `a.log`) and
 /// `mock-claude-refusing` (its `default` mode refused, log `b.log`) on one `--state` folder, `mock-gemini`
@@ -54,10 +63,10 @@ impl Fx {
     /// The settings file with every mock profile but WITHOUT.
     pub fn write_settings(&self, without: Option<&str>) {
         let p = |s: &str| self.dir.path().join(s);
-        let mock = crate::embed::tests::mock_binary();
+        let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
         let cmd = |kind: &str, log: &str, extra: &str| {
             format!(
-                "({mock:?} \"acp\" \"--as\" \"{kind}\" \"--state\" {:?} \"--log\" {:?}{extra})",
+                "[{mock:?}, \"acp\", \"--as\", \"{kind}\", \"--state\", {:?}, \"--log\", {:?}{extra}]",
                 p("state"),
                 p(log)
             )
@@ -67,7 +76,7 @@ impl Fx {
             (
                 "mock-claude-refusing",
                 "claude",
-                cmd("claude", "b.log", " \"--refuse-mode\" \"default\""),
+                cmd("claude", "b.log", ", \"--refuse-mode\", \"default\""),
             ),
             ("mock-gemini", "gemini", cmd("gemini", "g.log", "")),
             ("mock-codex", "codex", cmd("codex", "c.log", "")),
@@ -79,24 +88,19 @@ impl Fx {
                 // Claude Code reads a resumed conversation under its config dir: the fixture's own home
                 let env = if *provider == "claude" {
                     format!(
-                        " :env (\"CLAUDE_CONFIG_DIR={}\")",
+                        ", env = [\"CLAUDE_CONFIG_DIR={}\"]",
                         p("home/.claude").display()
                     )
                 } else {
                     String::new()
                 };
-                format!("(\"{name}\" :provider {provider} :command {c}{env})")
+                format!(
+                    "agents.profiles.{name} = {{ provider = \"{provider}\", command = {c}{env} }}"
+                )
             })
             .collect();
-        let file = p("config").join("settings.el");
-        crate::fsio::write(
-            &file,
-            format!(
-                "(drgnx-settings :version 1 (drgnx-agents-profiles ({})))\n",
-                list.join(" ")
-            ),
-        )
-        .unwrap();
+        let file = p("config").join("settings.toml");
+        crate::fsio::write(&file, format!("{}\n", list.join("\n"))).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 

@@ -1,9 +1,13 @@
 use super::*;
+use crate::front::Front;
 use crate::settings::AgentProfile;
-use runstav::methods::matrix::Role;
+use runstav::methods::jobs::MergeGate;
+use runstav::methods::matrix::{Role, Unit};
+use runstav::methods::say::{SayById, SayRevise};
 use serde_json::{Value, json};
 use skuld::{Bound, Partial, every_order};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 fn profile(name: &str, command: &str) -> AgentProfile {
     AgentProfile {
@@ -826,7 +830,7 @@ async fn feed(f: &Arc<Front>, live: &mut BTreeMap<String, Planning>, ev: SayEven
         return;
     };
     let fx = p.core.step(ev);
-    perform(f, live, "s1", fx).await;
+    perform(&f.host(), live, "s1", fx).await;
 }
 
 fn job_of(live: &BTreeMap<String, Planning>) -> String {

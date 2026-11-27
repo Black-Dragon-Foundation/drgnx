@@ -54,7 +54,7 @@ pub enum Action {
     #[serde(rename = "job.container")]
     JobContainer,
     // a job names keys: they reach the job's own process only, and only names on the project's
-    // `drgnx-runners-job-keys` list (a plain comment: a doc comment on one variant makes the schema a `oneOf`)
+    // `runners.job-keys` list (a plain comment: a doc comment on one variant makes the schema a `oneOf`)
     #[serde(rename = "job.keys")]
     JobKeys,
     #[serde(rename = "network")]

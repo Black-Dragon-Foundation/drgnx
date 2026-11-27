@@ -1,6 +1,6 @@
 {"scenario": "agents/probe-answers", "requires": ["v1", "test-hooks"], "doc": "agents/probe starts the profile's agent (a mock ACP agent), asks it initialize and answers ok with the name and version the agent gave; no session is made."}
 {"do": "root"}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/probe", "params": {"profile": "mock-claude"}}}

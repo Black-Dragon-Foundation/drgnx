@@ -553,7 +553,7 @@ mod sync_rows {
     }
 
     /// [C] An uncommitted file keeps a public job off the shared runner while the project's
-    /// `drgnx-runners-shared-overlay` is off; on, a file that looks like a secret still does, naming it; a clean
+    /// `runners.shared-overlay` is off; on, a file that looks like a secret still does, naming it; a clean
     /// overlay goes, the job reads it, and its result comes back as the shared runner's.
     #[test]
     #[ignore = "fleet"]
@@ -569,7 +569,7 @@ mod sync_rows {
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             q.submit(job("xoff", "cat note.txt", p.freeze(false), &img), now());
-            stays_here(&q, "xoff", "drgnx-runners-shared-overlay");
+            stays_here(&q, "xoff", "runners.shared-overlay");
             // split, so the repository's own secret check passes this file
             let key = concat!("AKIA", "IOSFODNN7EXAMPLE");
             ratatoskr::fsio::write(
@@ -593,7 +593,7 @@ mod sync_rows {
             let log = ratatoskr::fsio::read_to_string(dir.path().join("exec/xon/log"))
                 .unwrap_or_default();
             assert!(log.contains("overlay!"), "{log}");
-            stays_here(&q, "xoff", "drgnx-runners-shared-overlay");
+            stays_here(&q, "xoff", "runners.shared-overlay");
         })
     }
 
@@ -855,6 +855,64 @@ mod pool_rows {
             p.commit("lock.txt", "v2\n");
             let other = pooled("xpl3c", install, p.freeze(false), &img, "/src/c", lock());
             assert_eq!(run(&q, &mut events, &mut outcomes, other).await, "Pass");
+        })
+    }
+
+    /// A stage job like [`pooled`] whose pass is recorded per unit: its units are the two folders `u1` and `u2`, listed
+    /// by the runner in the job's container as `lines`, and its "tool" counts its own runs in `$OUT/log` (it expects
+    /// N earlier ones).
+    fn recorded(id: &str, n: u32, frozen: Frozen, img: &str) -> Submit {
+        use ratatoskr::runners::check::PackJob;
+        use ratatoskr::runners::frozen::FrozenFiles;
+        use ratatoskr::runners::unitcache::UnitCache;
+        let script =
+            format!("[ \"$(cat $OUT/log 2>/dev/null | wc -l)\" = {n} ] && echo ran >> $OUT/log");
+        let files = FrozenFiles::new(&frozen).unwrap().listing().to_vec();
+        let mut s = pooled(id, &script, frozen.clone(), img, "/src/a", Reuse::Always);
+        s.place.pack = Some(PackJob {
+            stage: "units".into(),
+            units: Some(UnitCache {
+                list: vec!["sh".into(), "-c".into(), "printf 'u1 u1\\nu2 u2\\n'".into()],
+                reader: "lines".into(),
+                template: s.spec.command.clone(),
+                tree_key: frozen.input_key.clone(),
+                files: Some(Arc::new(files)),
+                ..UnitCache::default()
+            }),
+            ..PackJob::default()
+        });
+        s
+    }
+
+    /// [C] a second check of an unchanged tree runs no unit, and a change to one unit runs again: the runner lists the
+    /// units in its container, the hub keys them and answers with what to run (`units-plan`), and a pass records them.
+    /// The tool counts its runs, so a run that should have been skipped fails the next one's count.
+    #[test]
+    #[ignore = "fleet"]
+    fn fleet_a_second_check_of_an_unchanged_tree_runs_no_unit() {
+        saman::block_on_current(async move {
+            let (prefix, hub) = ("flun1", "hubun1");
+            let root = root("r1", "fl-un1");
+            let img = image("r1");
+            let dir = tempfile::tempdir().unwrap();
+            let p = Project::new(dir.path(), "r1");
+            p.commit("u1/f", "one\n");
+            p.commit("u2/f", "two\n");
+            let (q, mut events, _child) =
+                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+            let mut outcomes = vec![];
+            ready(&q, &mut events, &mut outcomes).await;
+            // the first check runs the stage once (no earlier run) and records both units
+            let first = recorded("xun1a", 0, p.freeze(false), &img);
+            assert_eq!(run(&q, &mut events, &mut outcomes, first).await, "Pass");
+            // the same tree: every unit has a record, so the stage does not run (it would find one earlier run, not
+            // the zero it expects, and end red)
+            let second = recorded("xun1b", 0, p.freeze(false), &img);
+            assert_eq!(run(&q, &mut events, &mut outcomes, second).await, "Pass");
+            // one unit changed: the stage runs again, after exactly the one earlier run
+            p.commit("u2/f", "two, changed\n");
+            let third = recorded("xun1c", 1, p.freeze(false), &img);
+            assert_eq!(run(&q, &mut events, &mut outcomes, third).await, "Pass");
         })
     }
 }

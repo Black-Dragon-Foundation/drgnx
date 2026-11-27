@@ -10926,7 +10926,7 @@
             "description": "A brainstorm's design document."
           },
           "env": {
-            "description": "Variables an editor module adds to the agent's environment, after the profile's and the lock's.  A name must be\non `drgnx-agents-start-env-names` and must not look like a credential, else `invalid-params` at `env[i].name`.",
+            "description": "Variables an editor module adds to the agent's environment, after the profile's and the lock's.  A name must be\non `agents.start-env-names` and must not look like a credential, else `invalid-params` at `env[i].name`.",
             "items": {
               "$ref": "#/$defs/EnvVar"
             },
@@ -13408,7 +13408,7 @@
             "description": "One runtime setting's value.",
             "properties": {
               "name": {
-                "description": "A runtime setting's name (`drgnx-ai-providers`, …); another name is refused.",
+                "description": "A runtime setting's name (`ai.providers`, …); another name is refused.",
                 "maxLength": 128,
                 "type": "string"
               },
@@ -13467,6 +13467,68 @@
         "type": "object"
       },
       "result": {
+        "$defs": {
+          "SettingPending": {
+            "additionalProperties": false,
+            "description": "An override the hub holds for the user: what the client's card shows.",
+            "properties": {
+              "id": {
+                "description": "What `config/settings-confirm` names.",
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "new": {
+                "$ref": "#/$defs/SettingValue"
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SettingValue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The value in force now, and where it comes from."
+              },
+              "old_from": {
+                "type": "string"
+              },
+              "origin": {
+                "description": "Who asked: the override's `source`.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The project, or none for all projects.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "old_from",
+              "new",
+              "origin"
+            ],
+            "type": "object"
+          },
+          "SettingValue": {
+            "description": "JSON of the setting's runtime type (an alist is an object): at most 64 KiB (65536 bytes as JSON)",
+            "type": [
+              "object",
+              "array",
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
@@ -13474,12 +13536,63 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "pending": {
+            "description": "The overrides of trust keys the hub holds for the user's answer (`config/settings-confirm`); the value of\nsuch a key is unchanged until then.",
+            "items": {
+              "$ref": "#/$defs/SettingPending"
+            },
+            "type": "array"
           }
         },
         "required": [
           "applied"
         ],
         "title": "SettingsApplied",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the user's answer to an override `config/settings` held (its `pending` id): allowed, the value applies; denied, it is dropped with a notice; an id nothing waits on (answered, timed out after two minutes, lost in a restart) is refused",
+      "name": "config/settings-confirm",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "allow": {
+            "description": "Whether the user allows it.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The `pending` id of a held override.",
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "allow"
+        ],
+        "title": "SettingsConfirmParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "applied": {
+            "description": "Whether the value was applied.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "applied"
+        ],
+        "title": "SettingsConfirmed",
         "type": "object"
       },
       "writes": false
@@ -17747,7 +17860,7 @@
             "description": "`exec/start`'s `rows`: the parser that reads the rows from the job's log, the dialect that renders a selection, and\nthe rows in listing order.",
             "properties": {
               "dialect": {
-                "description": "The selector dialect (`libtest-exact`, `nextest`, `args:TEMPLATE`); none: the job cannot select rows, and a\nrequeue runs it whole.",
+                "description": "The selector dialect (`args:TEMPLATE`); none: the job cannot select rows, and a\nrequeue runs it whole.",
                 "maxLength": 256,
                 "type": [
                   "string",
@@ -17764,7 +17877,7 @@
                 "type": "array"
               },
               "parser": {
-                "description": "One of `exit`, `regex:PATTERN`, `tap`, `junit`, `libtest`, `libtest-json`.",
+                "description": "One of `exit`, `regex:PATTERN`, `tap`, `junit`.",
                 "maxLength": 256,
                 "type": "string"
               }
@@ -17830,7 +17943,7 @@
             ]
           },
           "heavy": {
-            "description": "The job is heavy: under the project's `drgnx-runners-send heavy` (the default) only heavy jobs leave this\nmachine.",
+            "description": "The job is heavy: under the project's `runners.send heavy` (the default) only heavy jobs leave this\nmachine.",
             "type": [
               "boolean",
               "null"
@@ -30178,6 +30291,101 @@
         "user",
         "agent"
       ],
+      "doc": "whether every unit of the project file's gate stages has a pass record at a tree (a worktree, or a commit frozen from the repository): the missing units, and with run the stages submitted for them",
+      "name": "jobs/green",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/green`'s params: a worktree, or a commit frozen from the repository directly (one of the two); with `run`,\nthe stages with a missing record are submitted (a plain, cached check) and the hub asks again.",
+        "properties": {
+          "commit": {
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run": {
+            "type": "boolean"
+          },
+          "tag": {
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AbsPath"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "GreenParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "GreenMissing": {
+            "additionalProperties": false,
+            "description": "One gate unit without a usable pass record (`unit` is empty for a stage that lists none).",
+            "properties": {
+              "stage": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "stage",
+              "unit"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/green`'s answer: what is still missing (none: green) and the stages `run` submitted.",
+        "properties": {
+          "missing": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/GreenMissing"
+            },
+            "type": "array"
+          },
+          "ran": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "GreenAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
       "doc": "a job name's expected minutes and p95 memory on each machine, from its recent runs",
       "name": "jobs/history",
       "params": {
@@ -30537,6 +30745,37 @@
         "type": "boolean"
       },
       "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the pass records unused for 14 days dropped now (the hub also does it daily); the user's connection only",
+      "name": "jobs/records-prune",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/records-prune`'s answer: how many pass records went.",
+        "properties": {
+          "pruned": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pruned"
+        ],
+        "title": "RecordsPruned",
+        "type": "object"
+      },
+      "writes": false
     },
     {
       "classes": [
@@ -40295,7 +40534,7 @@
       "classes": [
         "user"
       ],
-      "doc": "answer the one-time notice about GPUs beyond the chosen one: use turns drgnx-search-gpus to all, dismiss leaves it; either is stored (drgnx-search-gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
+      "doc": "answer the one-time notice about GPUs beyond the chosen one: use turns search.gpus to all, dismiss leaves it; either is stored (search.gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
       "name": "search/extra-gpus",
       "params": {
         "$defs": {
@@ -40304,7 +40543,7 @@
             "oneOf": [
               {
                 "const": "use",
-                "description": "Turn `drgnx-search-gpus` to `\"all\"`.",
+                "description": "Turn `search.gpus` to `\"all\"`.",
                 "type": "string"
               },
               {

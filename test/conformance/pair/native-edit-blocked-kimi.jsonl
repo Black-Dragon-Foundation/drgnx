@@ -2,7 +2,7 @@
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "set -e; mkdir -p $ROOT/project $HOME/.local/bin $HOME/.local/lib/node_modules/kimi-code; cp $MOCK $HOME/.local/lib/node_modules/kimi-code/ratatoskr-mock; ln -s $HOME/.local/lib/node_modules/kimi-code/ratatoskr-mock $HOME/.local/bin/ratatoskr-mock; echo readme > $ROOT/project/README"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-kimi\" :provider kimi :command (\"ratatoskr-mock\" \"acp\" \"--as\" \"kimi\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-kimi = { command = [\"ratatoskr-mock\", \"acp\", \"--as\", \"kimi\"], provider = \"kimi\" } }\n"}
 {"do": "start", "hub": "h", "env": {"PATH": "$HOME/.local/bin:/usr/bin:/bin"}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-kimi", "cwd": "$ROOT/project"}}}

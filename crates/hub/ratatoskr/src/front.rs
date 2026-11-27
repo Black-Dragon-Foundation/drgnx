@@ -38,6 +38,8 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use urdr::graph::OpenOutcome;
 
+mod hosts;
+
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.
 pub const JOB_AGENTS: &str = "every session runs in the job sandbox; where it cannot, none starts";
@@ -126,6 +128,16 @@ pub struct Front {
     conns: Mutex<HashMap<u64, Arc<Outbox>>>,
 }
 
+/// The records views' port: a synced file's paragraph comments find their paragraphs again.
+fn reanchor<'a>(
+    db: &'a norn::store::CoordDb,
+    path: &'a std::path::Path,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<usize, norn::store::CoordError>> + Send + 'a>,
+> {
+    Box::pin(crate::work::comments::reanchor(db, path))
+}
+
 impl Front {
     /// The front on the main SOCKET with the user's CAP, reading through WORK_DB and writing through COORD_DB; no graph
     /// store (the tests' fronts on a schema-6 file).
@@ -155,6 +167,7 @@ impl Front {
             editors: editors.clone(),
             settings: settings.clone(),
             front: std::sync::OnceLock::new(),
+            cell: Arc::default(),
         });
         let tool_hub = hub.clone();
         let uid = rustix::process::geteuid().as_raw();
@@ -177,6 +190,8 @@ impl Front {
         let presence = Arc::<crate::work::presence::Live>::default();
         let pair = crate::pair::door::Door::new(editors.clone(), presence.clone());
         let follows = crate::editor::follow::Follows::new(editors.clone());
+        let records = crate::records::Views::default();
+        records.set_reanchor(Arc::new(reanchor));
         Front {
             cap,
             pid: std::process::id(),
@@ -208,6 +223,7 @@ impl Front {
                 budgets,
                 matrix,
                 presence,
+                records,
                 ..Default::default()
             },
             browser_nevers: crate::browser::nevers::Nevers::default(),
@@ -386,6 +402,9 @@ impl Front {
     /// read did not have go to the subscribers as notices.
     pub async fn refresh_settings(&self) {
         let before = self.settings.current();
+        for n in self.settings.expire(eykt::clock::now()) {
+            self.broadcast("notice", n);
+        }
         for n in self.settings.refresh().await {
             self.broadcast("notice", n);
         }
@@ -435,15 +454,56 @@ impl Front {
             })
             .collect();
         let project = p.project.map(|p| p.into_inner());
-        let applied = self
+        for n in self.settings.expire(eykt::clock::now()) {
+            self.broadcast("notice", n);
+        }
+        // a trust key's override is held for the user, never applied by this call
+        let out = self
             .settings
-            .set_overrides(project.as_deref(), list)
+            .ask_overrides(project.as_deref(), list)
             .await?;
+        self.settings_moved();
+        Ok(runstav::methods::config::SettingsApplied {
+            applied: out.applied,
+            pending: out
+                .pending
+                .into_iter()
+                .map(|p| runstav::methods::config::SettingPending {
+                    id: p.id,
+                    key: p.key,
+                    old: p.old.map(runstav::methods::config::SettingValue),
+                    old_from: p.old_from,
+                    new: runstav::methods::config::SettingValue(p.new),
+                    origin: p.origin,
+                    project: p.project,
+                })
+                .collect(),
+        })
+    }
+
+    /// `config/settings-confirm`: the user's answer to a held override.
+    pub(crate) async fn config_settings_confirm(
+        &self,
+        p: runstav::methods::config::SettingsConfirmParams,
+    ) -> Result<runstav::methods::config::SettingsConfirmed, Error> {
+        let done = self.settings.confirm(p.id.as_str(), p.allow).await?;
+        for n in done.notices {
+            self.broadcast("notice", n);
+        }
+        if done.applied {
+            self.settings_moved();
+        }
+        Ok(runstav::methods::config::SettingsConfirmed {
+            applied: done.applied,
+        })
+    }
+
+    /// What follows a change of the overrides: the gateway's table, the plugin list, the answers.
+    fn settings_moved(&self) {
         self.apply_settings();
         // the plugin list is a setting: a running session's snapshot says when the set it started with has moved
         self.mcp.plugins_refresh();
         self.writer.signals.answers_changed();
-        Ok(runstav::methods::config::SettingsApplied { applied })
     }
 
     /// `status.store`: with the hub's graph writer, its opening rule's last answer (a failed migration's reason in
@@ -648,6 +708,9 @@ impl Front {
             Params::GatewayKeysHeld(_) => Ok(json!(self.gate.keys_held())),
             Params::GatewaySetBudget(p) => arm!(self.gate.set_budget(p).await.map(|b| json!(b))),
             Params::ConfigSettings(p) => arm!(self.config_settings(p).await.map(|r| json!(r))),
+            Params::ConfigSettingsConfirm(p) => {
+                arm!(self.config_settings_confirm(p).await.map(|r| json!(r)))
+            }
             Params::ConfigChanged(_) => arm!({
                 self.refresh_settings().await;
                 Ok(json!(true))
@@ -932,6 +995,8 @@ impl Front {
             | Params::JobsPin(_)
             | Params::JobsArtifacts(_)
             | Params::JobsRetire(_)
+            | Params::JobsGreen(_)
+            | Params::JobsRecordsPrune(_)
             | Params::RunnersTelemetrySubscribe(_)
             | Params::RunnersTelemetryRange(_)
             | Params::WorkConclusions(_)
@@ -1669,7 +1734,10 @@ mod tests {
             .expect("front.rs has its tests");
         let handlers = [
             ("crate::agent_core::serve(", include_str!("agent_core.rs")),
-            ("crate::graph::serve(", include_str!("graph.rs")),
+            (
+                "crate::graph::serve(",
+                include_str!("../../stjorn/src/graph.rs"),
+            ),
             ("coord::serve(&self.writer", include_str!("coord.rs")),
         ];
         let mut all = Vec::new();

@@ -32,9 +32,14 @@ check = ["unit"]
 
 ## Rows and parsers
 
-A stage's `parser` is one of `exit`, `regex:PATTERN` (named groups `name` and `verdict`), `tap`, `junit`, `libtest`,
-`libtest-json`. Without one the exit code decides. To run only some rows (a requeue after a lost machine), the stage
-names a `select` dialect (`libtest-exact`, `nextest`, or `args:TEMPLATE`) and has one argv item `{rows}`.
+A stage's `parser` is one of `exit`, `regex:PATTERN` (named groups `name` and `verdict`), `tap`, `junit`. Without
+one the exit code decides. The runner knows no tool: a test tool's output is read as a JUnit report (most tools write
+one, or have a reporter for it) or by a `regex:PATTERN` over its lines; the old `libtest` and `libtest-json` parsers are
+refused with this advice. To run only some rows (a requeue after a lost machine), the stage names `select = "args:TEMPLATE"`
+(one argv item per row: `{name}` is the row's whole name; with the `junit` parser a row is `classname::name`, and `{class}`
+is the `classname` the report gave it (nextest's binary id) and `{test}` the testcase name, never a split of the row's name;
+a row with no reported class has an empty `{class}` and the whole name as `{test}`;
+the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). The old `libtest-exact` and `nextest` dialects are refused the same way.
 
 ## Limits need a reason
 
@@ -92,6 +97,29 @@ the tool rebuilds only what changed (a gate never borrows an author's folder, an
 reused only for the same lock files). When every folder is in use the job waits, and `jobs why` says which output.
 A stage that must always build from scratch sets `outputs-pool = false`. A job with keys always gets fresh folders.
 
+## Pass records
+
+A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go package, a
+Gradle module; the whole project when its preset lists none): "this unit of this stage passed at this key". The units
+come from the preset's `[units]`, or from the stage's own `units = { command, reader }` (`dialect` and `name` too: how a
+run is limited to some units, and how a result row names its unit).
+
+- The key of a unit is a hash of the stage and its options, the toolchain's identity, the stage's resolved entry, the
+  stage's global files (those outside every unit's folder), the unit's own files and those of the units it uses. Files
+  the stage's `inputs` do not name, and files matching `key-ignore`, never enter it. A changed or untracked file counts
+  by its content.
+- Extras for what a lister cannot see: `key-extra-deps` (`[unit, uses]` pairs), `key-whole-tree` (units that depend on
+  every file), `key-global-dirs` (folders that are global even under a unit) and `key-extra-files`.
+- Only units without a record run. A stage whose preset has no selection `dialect`, or that sets `split-select = "all"`
+  (cargo's clippy and build: feature unification), runs whole and records every unit that had none when it passes.
+  The preset's `pass-exits` count as a pass, and a red run still records the units whose tests all passed.
+- Records are written only on a pass and only for runs on your own runners; a shared or cloud runner's never counts. A
+  stage's `record-max-age` (`deny = 24h`) makes older records count as missing. Records unused for 14 days are dropped
+  daily; `ratatoskr jobs records prune` does it now.
+- `--fresh` ignores the records and still writes them. A stage filtered with `STAGE=ROW` is never skipped and never
+  recorded.
+- The `[gate]` (`stages`, `max-age`) is what `ratatoskr jobs green` asks the records about ([jobs](jobs.md)).
+
 ## Your own overlay
 
 The project setting `jobs-overlay` names a folder on your machine with its own `jobs.toml`. Its entries are added to the
@@ -112,8 +140,7 @@ reserved: a pack that uses one is refused with "not built yet (after launch)" an
 
 drgnx builds and tests itself with this file: `.drgnx/jobs.toml` in this repository. Its toolchain is an `image` artifact
 (the container `test/container/Containerfile.rust` builds, keyed by the files its tag hashes), `CARGO_HOME` and sccache
-are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser and the `nextest`
-dialect), `doctest`, `deny`, `xtask` and `measure` (the timing lane). Two pipelines: `quick` (`fmt clippy build`) and
+are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser and `select = "args:--filterset=binary_id(={class}) & test(={test})"`), `doctest`, `deny`, `xtask` and `measure` (the timing lane). Two pipelines: `quick` (`fmt clippy build`) and
 `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).

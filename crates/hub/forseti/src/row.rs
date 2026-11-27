@@ -47,6 +47,10 @@ pub struct Row {
     /// A few lines of the failure, as the tool printed them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
+    /// The test's group as its report names it (a JUnit `classname`: for nextest, the binary id): set only by the `junit`
+    /// parser. The row's name is `classname::test`; a selector template's `{class}` is this and `{test}` the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classname: Option<String>,
 }
 
 impl Row {
@@ -69,7 +73,13 @@ impl Row {
             class,
             missing: Vec::new(),
             excerpt: None,
+            classname: None,
         }
+    }
+
+    pub fn with_classname(mut self, classname: &str) -> Row {
+        self.classname = Some(classname.to_string());
+        self
     }
 
     pub fn with_excerpt(mut self, excerpt: impl Into<String>) -> Row {

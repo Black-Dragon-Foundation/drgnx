@@ -14,7 +14,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT", "kind": "container", "image": "tools", "env": [{"name": "A", "value": "1"}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params"}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 5, "method": "config/settings", "params": {"overrides": [{"name": "drgnx-ai-providers", "source": "row", "value": {"acme": {"kind": "openai", "url": "https://api.acme.invalid/v1", "caps": ["chat"], "key_env": "CARGO_ACCESS"}}}]}}}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 5, "method": "config/settings", "params": {"overrides": [{"name": "ai.providers", "source": "row", "value": {"acme": {"kind": "openai", "url": "https://api.acme.invalid/v1", "caps": ["chat"], "key_env": "CARGO_ACCESS"}}}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": "$any"}}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT", "env": [{"name": "JOB_VAR", "value": "x"}, {"name": "CARGO_ACCESS", "value": "x"}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params", "path": "env[1].name"}}, "within_ms": 10000}

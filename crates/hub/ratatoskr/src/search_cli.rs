@@ -633,7 +633,7 @@ pub fn render_why(a: &w::WhyAnswer) -> String {
     let (layer, source) = match a.layer {
         w::WhyLayer::Builtin => ("built-in", "built-in defaults"),
         w::WhyLayer::Repo => ("repo", ".drgnx/search.toml"),
-        w::WhyLayer::User => ("user", "drgnx-search-rules"),
+        w::WhyLayer::User => ("user", "search.rules"),
     };
     let list = match a.list {
         w::WhyList::Include => "include",
@@ -1098,7 +1098,7 @@ mod tests {
                 w::WhyList::NoEmbed,
                 Some("*.json")
             )),
-            "indexed without vectors by user rule \"*.json\" (drgnx-search-rules, no-embed)\n"
+            "indexed without vectors by user rule \"*.json\" (search.rules, no-embed)\n"
         );
         assert_eq!(
             render_why(&a(

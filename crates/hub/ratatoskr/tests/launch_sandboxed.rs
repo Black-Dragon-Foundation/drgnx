@@ -293,7 +293,7 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
                                 "caps": ["chat"], "messages": true}});
     c.call(
         "config/settings",
-        json!({"overrides": [{"name": "drgnx-ai-providers", "source": "row", "value": provider}]}),
+        json!({"overrides": [{"name": "ai.providers", "source": "row", "value": provider}]}),
         within,
     )
     .expect("the provider table");

@@ -286,7 +286,31 @@ mod tests {
                 env: vec![("CI".into(), "1".into())],
                 net_hosts: vec!["crates.io:443".into()],
                 pins: vec![("registry.corp".into(), "10.0.0.5".parse().unwrap())],
-                parser: "libtest".into(),
+                parser: "junit".into(),
+            },
+            Frame::UnitsAsk {
+                r: r(),
+                argv: vec!["cargo".into(), "metadata".into()],
+            },
+            Frame::Units {
+                r: r(),
+                text: "{\"packages\":[]}".into(),
+                err: None,
+            },
+            Frame::Units {
+                r: r(),
+                text: String::new(),
+                err: Some("cargo: not found".into()),
+            },
+            Frame::UnitsPlan {
+                r: r(),
+                argv: Some(vec!["cargo".into(), "test".into(), "-p".into(), "a".into()]),
+                skip: false,
+            },
+            Frame::UnitsPlan {
+                r: r(),
+                argv: None,
+                skip: true,
             },
             Frame::Started {
                 r: r(),

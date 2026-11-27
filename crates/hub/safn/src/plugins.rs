@@ -1,5 +1,5 @@
 //! The plugins as rows of the list: the hub's own account of them (`plugins/list`, read from memory), merged with which
-//! of the approved ones the user's `drgnx-agents-plugins` setting turns on.
+//! of the approved ones the user's `agents.plugins` setting turns on.
 
 use runstav::methods::extensions as w;
 use runstav::methods::plugins::{PluginRow, PluginState};

@@ -1856,13 +1856,13 @@ mod tests {
             (
                 "deny-listed under *",
                 agent_in("s2", Some(a), false),
-                new_at("option:global:drgnx-agents-allow-unsandboxed".into(), None),
+                new_at("option:global:agents.allow-unsandboxed".into(), None),
                 Err(options::DENIED),
             ),
             (
                 "deny-listed by prefix under *",
                 agent_in("s2", Some(a), false),
-                new_at("option:global:safe-local-variable-values".into(), None),
+                new_at("option:global::a-keyword".into(), None),
                 Err(options::DENIED),
             ),
             (
@@ -1904,7 +1904,7 @@ mod tests {
             (
                 "a proposed tx, deny-listed",
                 agent_in("s2", Some(a), true),
-                new_at("option:global:load-path".into(), None),
+                new_at("option:global:agents.hook-rules".into(), None),
                 Err(options::DENIED),
             ),
             (
@@ -2112,7 +2112,7 @@ mod tests {
             (
                 "control: the user, deny-listed",
                 user(),
-                new_at("option:global:load-path".into(), None),
+                new_at("option:global:agents.hook-rules".into(), None),
                 Ok(()),
             ),
             (

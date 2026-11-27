@@ -181,6 +181,7 @@ params! {
     GatewayRevokeKey(gateway::RevokeKeyParams),
     GatewaySetBudget(gateway::SetBudgetParams),
     ConfigSettings(config::SettingsParams),
+    ConfigSettingsConfirm(config::SettingsConfirmParams),
     ConfigChanged(Empty),
     GatewayEditorToken(Empty),
     GatewayKeysHeld(Empty),
@@ -473,6 +474,8 @@ params! {
     JobsPin(runners::JobsPinParams),
     JobsArtifacts(runners::ArtifactsParams),
     JobsRetire(runners::RetireParams),
+    JobsGreen(runners::GreenParams),
+    JobsRecordsPrune(Empty),
 }
 
 /// Every method, in no order.

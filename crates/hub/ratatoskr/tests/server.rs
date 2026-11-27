@@ -319,11 +319,11 @@ fn test_clock_emits_on_advance_only() {
     let socket = root.socket();
     let config = root.dir.path().join("h/c");
     std::fs::create_dir_all(&config).unwrap();
-    let settings = config.join("settings.el");
+    let settings = config.join("settings.toml");
     ratatoskr::fsio::write(
         &settings,
         format!(
-            "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock\" :command ({:?} \"acp\" \"--as\" \"claude\")))))\n",
+            "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\"]\n",
             mock_binary().display().to_string()
         ),
     )
@@ -388,11 +388,11 @@ fn every_snapshot_the_hub_builds_passes_the_registry_check() {
     let socket = root.socket();
     let config = root.dir.path().join("h/c");
     std::fs::create_dir_all(&config).unwrap();
-    let settings = config.join("settings.el");
+    let settings = config.join("settings.toml");
     ratatoskr::fsio::write(
         &settings,
         format!(
-            "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock\" :command ({:?} \"acp\" \"--as\" \"claude\")))))\n",
+            "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\"]\n",
             mock_binary().display().to_string()
         ),
     )

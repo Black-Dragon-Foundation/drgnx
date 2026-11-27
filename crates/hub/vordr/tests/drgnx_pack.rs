@@ -66,9 +66,12 @@ fn every_drgnx_check_stage_has_a_stage() {
     let quick = p.pipelines.iter().find(|x| x.name == "quick").unwrap();
     assert_eq!(quick.stages, ["fmt", "clippy", "build"]);
     assert!(p.pipelines.iter().any(|x| x.name == "full"));
-    // the nextest stage reads its rows through the nextest dialect and the junit parser
+    // the nextest stage selects rows and units with args templates (one nextest filterset an item) and reads JUnit
     let n = p.entry("nextest").unwrap();
-    assert_eq!(n.select.as_deref(), Some("nextest"));
+    assert_eq!(
+        n.select.as_deref(),
+        Some("args:--filterset=binary_id(={class}) & test(={test})")
+    );
     assert_eq!(n.parser.as_deref(), Some("junit"));
     assert_eq!(n.class, vordr::jobs::Class::IoHeavy);
     // the toolchain is an image artifact of the pack, whose key follows the container build's inputs
@@ -84,4 +87,42 @@ fn every_drgnx_check_stage_has_a_stage() {
             .iter()
             .any(|i| i.ends_with("rust-packages.sh"))
     );
+}
+
+/// [D] pure: drgnx's `[gate]` is `tooling/drgnx-green.sh`'s list: the shell asks for `fmt clippy build nextest conformance
+/// deny`, and `deny` counts for 24 hours. `conformance` is the one stage of the shell's list the file does not have yet
+/// (it comes with the stage words' task, which appends it to the gate: a `[gate]` cannot name a stage the file lacks).
+#[test]
+fn drgnx_gate_lists_drgnx_greens_stages() {
+    let p = pack();
+    let gate = p.gate.as_ref().expect("drgnx's file has a [gate]");
+    let mut names: Vec<&str> = gate.stages.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["build", "clippy", "deny", "fmt", "nextest"]);
+    assert_eq!(gate.max_age, [("deny".to_string(), 24 * 3600)]);
+}
+
+/// [D] pure: the stages the shell's result cache split per package split per unit here: clippy, build and nextest, with
+/// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore`
+#[test]
+fn drgnx_splits_clippy_build_and_nextest_per_unit() {
+    let p = pack();
+    for name in ["clippy", "build", "nextest"] {
+        let e = p.entry(name).unwrap();
+        assert_eq!(e.split.as_deref(), Some("units"), "{name}");
+        let c = p.resolve(name).unwrap();
+        for g in ["docs/**", "*.md", "crates/*/*.md"] {
+            assert!(
+                e.key_ignore.iter().any(|k| k == g),
+                "{name}: key-ignore {g}"
+            );
+        }
+        let all = matches!(
+            c.get("split-select"),
+            Some(forseti::Canon::Str(s)) if s == "all"
+        );
+        assert_eq!(all, name != "nextest", "{name}: split-select");
+    }
+    // fmt always runs and records: no split
+    assert_eq!(p.entry("fmt").unwrap().split, None);
 }

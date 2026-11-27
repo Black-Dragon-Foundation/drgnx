@@ -1,0 +1,856 @@
+//! Per-unit pass records: the key of a (stage, unit), which units still need to run, and which units a finished run
+//! may record (the result cache's equal for any toolchain; `docs/develop/check.md`, "Pass records"). Pure: the tree's
+//! files come as `(path, blob id)` pairs, the store as a closure, time as a parameter.
+//!
+//! A **unit** is what the stage's preset lists (a crate, a workspace package, a Go package, a Gradle module), or the
+//! whole project when it lists none ([`PROJECT`]). The key of a unit covers the stage, the platform, the resolved
+//! entry, the stage's global files (outside every unit's directory), the unit's own files and those of its dependency
+//! closure. Nothing here names a language or a tool.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sha2::{Digest, Sha256};
+
+use crate::artifact::{glob_match, inputs_match};
+use crate::cachekey::Feed;
+use crate::row::{Row, RowVerdict};
+
+/// The key's schema: a change here makes every record miss once.
+const SCHEMA: &str = "passkey-v1";
+
+/// The unit of a stage whose preset lists none: the project itself.
+pub const PROJECT: &str = ".";
+/// A record unused for this long is pruned.
+pub const PRUNE_DAYS: u64 = 14;
+
+/// The hash of a stage's resolved entry (TEXT, any stable rendering of it), for [`StageKey::entry_hash`].
+pub fn entry_hash(text: &str) -> String {
+    let mut f = Feed(Sha256::new());
+    f.str(text);
+    f.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A unit a preset's `[units]` lists: its name, its directory (relative to the project root) and the units it uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitDef {
+    pub name: String,
+    pub dir: String,
+    pub deps: Vec<String>,
+}
+
+/// The project file's extras for a stage's keys (the shell's `RC_EXTRA_DEPS`, `RC_WHOLE_TREE`, `RC_GLOBAL_DIRS` and
+/// `RC_EXTRA_FILES`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extras {
+    /// `(unit, dependency)`: an edge the unit lister does not know.
+    pub deps: Vec<(String, String)>,
+    /// Units whose key covers the whole tree.
+    pub whole_tree: Vec<String>,
+    /// Directories whose files are global even under a unit's directory.
+    pub global_dirs: Vec<String>,
+    /// Files that are global whether or not the stage's `inputs` match them.
+    pub files: Vec<String>,
+}
+
+/// What a stage contributes to every one of its keys.
+#[derive(Clone, Default)]
+pub struct StageKey<'a> {
+    /// The stage's name and its options (the selection words, the flags that change what it does).
+    pub stage: &'a str,
+    pub options: &'a str,
+    /// The image's platform digest and the toolchain identity, or the host identity for a `host` stage.
+    pub platform: &'a str,
+    /// The hash of the stage's resolved entry with its preset inlined.
+    pub entry_hash: &'a str,
+    /// The globs of the files the stage reads; none: the whole tree.
+    pub inputs: &'a [String],
+    /// The globs of the files that never enter a key.
+    pub key_ignore: &'a [String],
+}
+
+/// The key (a hex SHA-256) of every unit of a stage. A stage with no units, or one, is keyed on its inputs alone and
+/// has the one unit [`PROJECT`]. FILES is the frozen tree's listing, dirty and untracked files by their frozen
+/// content.
+pub fn unit_keys(
+    stage: &StageKey,
+    units: &[UnitDef],
+    files: &[(String, String)],
+    extras: &Extras,
+) -> BTreeMap<String, String> {
+    let read: Vec<&(String, String)> = files
+        .iter()
+        .filter(|(p, _)| !stage.key_ignore.iter().any(|g| glob_match(g, p)))
+        .collect();
+    let wanted = |p: &str| stage.inputs.is_empty() || inputs_match(stage.inputs, p);
+    let head = |f: &mut Feed| {
+        f.str(SCHEMA);
+        f.str(stage.stage);
+        f.str(stage.options);
+        f.str(stage.platform);
+        f.str(stage.entry_hash);
+    };
+    let feed_files = |f: &mut Feed, mut list: Vec<&(String, String)>| {
+        list.sort();
+        f.0.update((list.len() as u64).to_le_bytes());
+        for (p, b) in list {
+            f.str(p);
+            f.str(b);
+        }
+    };
+    let finish = |f: Feed| f.0.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let is_extra = |p: &str| extras.files.iter().any(|e| e == p);
+    if units.len() <= 1 {
+        let mut f = Feed(Sha256::new());
+        head(&mut f);
+        let mine = read
+            .iter()
+            .copied()
+            .filter(|(p, _)| wanted(p) || is_extra(p))
+            .collect();
+        feed_files(&mut f, mine);
+        return BTreeMap::from([(PROJECT.to_string(), finish(f))]);
+    }
+    let owned = |p: &str, u: &UnitDef| p.starts_with(&format!("{}/", u.dir));
+    let in_global_dir = |p: &str| {
+        extras
+            .global_dirs
+            .iter()
+            .any(|d| p == d || p.starts_with(&format!("{d}/")))
+    };
+    let global: Vec<&(String, String)> = read
+        .iter()
+        .copied()
+        .filter(|(p, _)| {
+            is_extra(p) || (wanted(p) && (in_global_dir(p) || !units.iter().any(|u| owned(p, u))))
+        })
+        .collect();
+    let mut out = BTreeMap::new();
+    for u in units {
+        let mut f = Feed(Sha256::new());
+        head(&mut f);
+        feed_files(&mut f, global.clone());
+        if extras.whole_tree.contains(&u.name) {
+            f.str("whole-tree");
+            let all = read.iter().copied().filter(|(p, _)| wanted(p)).collect();
+            feed_files(&mut f, all);
+        } else {
+            let members = closure(units, extras, &u.name);
+            for m in &members {
+                f.str(m);
+                let Some(mu) = units.iter().find(|x| &x.name == m) else {
+                    continue;
+                };
+                let mine = read
+                    .iter()
+                    .copied()
+                    .filter(|(p, _)| wanted(p) && owned(p, mu) && !in_global_dir(p))
+                    .collect();
+                feed_files(&mut f, mine);
+            }
+        }
+        f.str(&u.name);
+        out.insert(u.name.clone(), finish(f));
+    }
+    out
+}
+
+/// A unit and everything its key covers beyond its own files: its dependencies, those of its dependencies, and the
+/// extra edges. The unit itself is in the set.
+pub fn closure(units: &[UnitDef], extras: &Extras, name: &str) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![name.to_string()];
+    while let Some(n) = todo.pop() {
+        if !seen.insert(n.clone()) {
+            continue;
+        }
+        let own = units
+            .iter()
+            .filter(|u| u.name == n)
+            .flat_map(|u| u.deps.iter());
+        let extra = extras.deps.iter().filter(|(u, _)| *u == n).map(|(_, d)| d);
+        todo.extend(own.chain(extra).cloned());
+    }
+    seen
+}
+
+/// What a stage's run does about its records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// The cache is off for this check (the key material could not be built): everything runs, nothing is recorded.
+    Off,
+    /// Every unit has a usable record: nothing runs, every stage line says `cached`.
+    Cached,
+    /// Something runs. SELECT: the units to select through the dialect, or none when the stage runs whole. RECORD:
+    /// the units a pass records.
+    Run {
+        select: Option<Vec<String>>,
+        record: Vec<String>,
+    },
+}
+
+/// What a stage's plan reads.
+pub struct PlanIn<'a> {
+    /// The unit keys, or none when they could not be built.
+    pub keys: Option<&'a BTreeMap<String, String>>,
+    /// `--fresh`: the records are ignored (and still written).
+    pub fresh: bool,
+    /// The stage was filtered (`STAGE=SELECT`): never skipped, never recorded.
+    pub filtered: bool,
+    /// `record-max-age`, seconds: an older record counts as missing.
+    pub max_age: Option<u64>,
+    pub now: u64,
+    /// The preset has a selector dialect.
+    pub has_dialect: bool,
+    /// `split-select = "all"`: the stage runs whole (feature unification) and records the units that had none.
+    pub select_all: bool,
+    /// The `at` (seconds) of the usable record of (unit, key): one written by a `mine` runner, on a pass; none when
+    /// there is none.
+    pub have: &'a dyn Fn(&str, &str) -> Option<u64>,
+}
+
+/// The plan of one stage.
+pub fn plan(p: &PlanIn) -> Plan {
+    let Some(keys) = p.keys else {
+        return Plan::Off;
+    };
+    if p.filtered {
+        return Plan::Run {
+            select: None,
+            record: vec![],
+        };
+    }
+    if p.fresh {
+        return Plan::Run {
+            select: None,
+            record: keys.keys().cloned().collect(),
+        };
+    }
+    let missing: Vec<String> = keys
+        .iter()
+        .filter(|(u, k)| match (p.have)(u, k) {
+            Some(at) => !fresh_enough(at, p.now, p.max_age),
+            None => true,
+        })
+        .map(|(u, _)| u.clone())
+        .collect();
+    if missing.is_empty() {
+        return Plan::Cached;
+    }
+    Plan::Run {
+        select: (p.has_dialect && !p.select_all).then(|| missing.clone()),
+        record: missing,
+    }
+}
+
+/// One unit's share of a report: how many of its rows passed and how many failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitRows {
+    pub unit: String,
+    pub passed: u32,
+    pub failed: u32,
+}
+
+/// The unit a row belongs to: the text before the first `::` of its name, when a unit has that name or that
+/// directory.
+pub fn unit_of(row: &str, units: &[UnitDef]) -> Option<String> {
+    let (head, _) = row.split_once("::")?;
+    units
+        .iter()
+        .find(|u| u.name == head || u.dir == head)
+        .map(|u| u.name.clone())
+}
+
+/// The rows of a report grouped by unit (`::` rule of [`unit_of`]); a row no unit owns is left out.
+pub fn unit_rows(rows: &[Row], units: &[UnitDef]) -> Vec<UnitRows> {
+    let mut by: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    for r in rows {
+        let Some(u) = unit_of(&r.name, units) else {
+            continue;
+        };
+        let e = by.entry(u).or_default();
+        match r.verdict {
+            RowVerdict::Pass => e.0 += 1,
+            RowVerdict::Fail => e.1 += 1,
+            RowVerdict::Skip => {}
+        }
+    }
+    by.into_iter()
+        .map(|(unit, (passed, failed))| UnitRows {
+            unit,
+            passed,
+            failed,
+        })
+        .collect()
+}
+
+/// How a run ended.
+pub struct Outcome<'a> {
+    pub exit: i32,
+    /// The preset's `ok-exits`: codes besides 0 that count as a pass (cargo: nextest's 4, no tests matched).
+    pub ok_exits: &'a [i32],
+    /// The report's rows by unit.
+    pub rows: &'a [UnitRows],
+}
+
+/// The units RECORD (a plan's) that this outcome may record, each with its test count. A pass records every unit of
+/// RECORD (a unit with no rows has 0 tests); a red run records only the units whose rows all passed.
+pub fn recordable(record: &[String], o: &Outcome) -> Vec<(String, u32)> {
+    let pass = o.exit == 0 || o.ok_exits.contains(&o.exit);
+    record
+        .iter()
+        .filter_map(|u| {
+            let rows = o.rows.iter().find(|r| &r.unit == u);
+            let tests = rows.map_or(0, |r| r.passed);
+            let ok = match rows {
+                Some(r) => r.failed == 0 && (pass || r.passed > 0),
+                None => pass,
+            };
+            ok.then(|| (u.clone(), tests))
+        })
+        .collect()
+}
+
+/// The summary line of a stage, as the shell's `cache.txt` prints it: `STAGE: N cached, M ran: names`.
+pub fn cache_line(stage: &str, cached: usize, ran: &[String]) -> String {
+    format!(
+        "{stage}: {cached} cached, {} ran: {}",
+        ran.len(),
+        ran.join(" ")
+    )
+    .trim_end_matches(": ")
+    .to_string()
+}
+
+/// Whether a record written at AT still counts at NOW under MAX_AGE (none: forever).
+pub fn fresh_enough(at: u64, now: u64, max_age: Option<u64>) -> bool {
+    max_age.is_none_or(|m| now.saturating_sub(at) <= m)
+}
+
+/// Whether a record last used at LAST_HIT is pruned at NOW.
+pub fn prunable(last_hit: u64, now: u64) -> bool {
+    now.saturating_sub(last_hit) > PRUNE_DAYS * 24 * 3600
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::row::{Row, RowVerdict};
+
+    fn unit(name: &str, deps: &[&str]) -> UnitDef {
+        UnitDef {
+            name: name.into(),
+            dir: format!("crates/{name}"),
+            deps: deps.iter().map(|d| d.to_string()).collect(),
+        }
+    }
+
+    /// a <- b (b uses a), c alone.
+    fn units() -> Vec<UnitDef> {
+        vec![unit("a", &[]), unit("b", &["a"]), unit("c", &[])]
+    }
+
+    fn tree() -> Vec<(String, String)> {
+        [
+            ("Cargo.lock", "l1"),
+            ("README.md", "r1"),
+            ("crates/a/src/lib.rs", "a1"),
+            ("crates/a/notes.md", "an1"),
+            ("crates/b/src/lib.rs", "b1"),
+            ("crates/c/src/lib.rs", "c1"),
+            ("docs/guide.md", "g1"),
+            ("scripts/ci.sh", "s1"),
+        ]
+        .iter()
+        .map(|(p, b)| (p.to_string(), b.to_string()))
+        .collect()
+    }
+
+    fn with(files: &[(String, String)], path: &str, blob: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> =
+            files.iter().filter(|(p, _)| p != path).cloned().collect();
+        out.push((path.to_string(), blob.to_string()));
+        out
+    }
+
+    fn stage<'a>(inputs: &'a [String], ignore: &'a [String]) -> StageKey<'a> {
+        StageKey {
+            stage: "nextest",
+            options: "",
+            platform: "linux-x64:sha256:aa",
+            entry_hash: "e1",
+            inputs,
+            key_ignore: ignore,
+        }
+    }
+
+    fn keys(files: &[(String, String)], extras: &Extras) -> BTreeMap<String, String> {
+        unit_keys(&stage(&[], &[]), &units(), files, extras)
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    // [D] pure: a unit's key covers its files, its dependency closure's files and the global files
+    #[test]
+    fn a_unit_key_covers_its_closure_and_the_globals() {
+        let base = keys(&tree(), &Extras::default());
+        assert_eq!(
+            base.keys().cloned().collect::<Vec<_>>(),
+            strs(&["a", "b", "c"])
+        );
+        // a change in a: a and its dependent b move, c does not
+        let t = with(&tree(), "crates/a/src/lib.rs", "a2");
+        let k = keys(&t, &Extras::default());
+        assert_ne!(k["a"], base["a"]);
+        assert_ne!(k["b"], base["b"]);
+        assert_eq!(k["c"], base["c"]);
+        // a change in b moves b only
+        let t = with(&tree(), "crates/b/src/lib.rs", "b2");
+        let k = keys(&t, &Extras::default());
+        assert_eq!(k["a"], base["a"]);
+        assert_ne!(k["b"], base["b"]);
+        // a global file (outside every unit directory) moves every key
+        let t = with(&tree(), "Cargo.lock", "l2");
+        let k = keys(&t, &Extras::default());
+        assert!(base.keys().all(|u| k[u] != base[u]));
+        // the stage's name, platform and entry are in every key
+        let other = unit_keys(
+            &StageKey {
+                platform: "linux-arm64:sha256:bb",
+                ..stage(&[], &[])
+            },
+            &units(),
+            &tree(),
+            &Extras::default(),
+        );
+        assert!(base.keys().all(|u| other[u] != base[u]));
+        let other = unit_keys(
+            &StageKey {
+                entry_hash: "e2",
+                ..stage(&[], &[])
+            },
+            &units(),
+            &tree(),
+            &Extras::default(),
+        );
+        assert!(base.keys().all(|u| other[u] != base[u]));
+    }
+
+    // [D] pure: a global file the stage's inputs do not name changes nothing
+    #[test]
+    fn a_file_outside_the_stage_inputs_keeps_every_key() {
+        let inputs = strs(&["crates/**", "Cargo.lock"]);
+        let a = unit_keys(&stage(&inputs, &[]), &units(), &tree(), &Extras::default());
+        let t = with(&tree(), "scripts/ci.sh", "s2");
+        let b = unit_keys(&stage(&inputs, &[]), &units(), &t, &Extras::default());
+        assert_eq!(a, b);
+        let t = with(&tree(), "Cargo.lock", "l2");
+        let c = unit_keys(&stage(&inputs, &[]), &units(), &t, &Extras::default());
+        assert_ne!(a["c"], c["c"]);
+    }
+
+    // [D] pure: `key-ignore` files never enter a key, inside a unit's directory or outside
+    #[test]
+    fn an_ignored_file_change_keeps_every_key() {
+        let ignore = strs(&["docs/**", "*.md", "crates/*/*.md"]);
+        let a = unit_keys(&stage(&[], &ignore), &units(), &tree(), &Extras::default());
+        for (path, blob) in [
+            ("docs/guide.md", "g2"),
+            ("README.md", "r2"),
+            ("crates/a/notes.md", "an2"),
+        ] {
+            let t = with(&tree(), path, blob);
+            let b = unit_keys(&stage(&[], &ignore), &units(), &t, &Extras::default());
+            assert_eq!(a, b, "{path}");
+        }
+        // the same change without the ignore moves keys
+        let plain = keys(&tree(), &Extras::default());
+        let t = with(&tree(), "docs/guide.md", "g2");
+        assert_ne!(plain["a"], keys(&t, &Extras::default())["a"]);
+    }
+
+    // [D] pure: a dirty or untracked file is its frozen content: a new file in a unit moves it and its dependents
+    #[test]
+    fn a_dirty_file_changes_its_units_key_and_its_dependents() {
+        let base = keys(&tree(), &Extras::default());
+        let mut t = tree();
+        t.push(("crates/a/src/new.rs".into(), "n1".into()));
+        let k = keys(&t, &Extras::default());
+        assert_ne!(k["a"], base["a"]);
+        assert_ne!(k["b"], base["b"]);
+        assert_eq!(k["c"], base["c"]);
+        // the order the listing comes in is not part of the key
+        let mut shuffled = t.clone();
+        shuffled.reverse();
+        assert_eq!(keys(&shuffled, &Extras::default()), k);
+    }
+
+    // [D] pure: an extra edge, a whole-tree unit, a global directory and an extra file each widen a key
+    #[test]
+    fn extra_edges_and_whole_tree_units_widen_the_key() {
+        let base = keys(&tree(), &Extras::default());
+        // c uses a through an edge the lister does not know
+        let edge = Extras {
+            deps: vec![("c".into(), "a".into())],
+            ..Extras::default()
+        };
+        let t = with(&tree(), "crates/a/src/lib.rs", "a2");
+        assert_ne!(keys(&t, &edge)["c"], keys(&tree(), &edge)["c"]);
+        assert_eq!(keys(&t, &Extras::default())["c"], base["c"]);
+        // a whole-tree unit moves with any file
+        let whole = Extras {
+            whole_tree: strs(&["c"]),
+            ..Extras::default()
+        };
+        let t = with(&tree(), "crates/b/src/lib.rs", "b2");
+        assert_ne!(keys(&t, &whole)["c"], keys(&tree(), &whole)["c"]);
+        // a global directory under a unit's directory moves every key
+        let dirs = Extras {
+            global_dirs: strs(&["crates/a/src"]),
+            ..Extras::default()
+        };
+        let t = with(&tree(), "crates/a/src/lib.rs", "a2");
+        assert_ne!(keys(&t, &dirs)["c"], keys(&tree(), &dirs)["c"]);
+        // an extra file moves every key even where the stage's inputs do not match it
+        let inputs = strs(&["crates/**"]);
+        let file = Extras {
+            files: strs(&["scripts/ci.sh"]),
+            ..Extras::default()
+        };
+        let a = unit_keys(&stage(&inputs, &[]), &units(), &tree(), &file);
+        let t = with(&tree(), "scripts/ci.sh", "s2");
+        let b = unit_keys(&stage(&inputs, &[]), &units(), &t, &file);
+        assert_ne!(a["c"], b["c"]);
+    }
+
+    // [D] pure: a stage with no units has the one unit, the project, keyed on its inputs alone
+    #[test]
+    fn a_one_unit_stage_keys_on_its_inputs() {
+        let inputs = strs(&["src/**"]);
+        let files = vec![
+            ("src/a.rs".to_string(), "1".to_string()),
+            ("notes.txt".to_string(), "2".to_string()),
+        ];
+        let a = unit_keys(&stage(&inputs, &[]), &[], &files, &Extras::default());
+        assert_eq!(a.keys().cloned().collect::<Vec<_>>(), strs(&[PROJECT]));
+        let b = unit_keys(
+            &stage(&inputs, &[]),
+            &[],
+            &with(&files, "notes.txt", "3"),
+            &Extras::default(),
+        );
+        assert_eq!(a, b);
+        let c = unit_keys(
+            &stage(&inputs, &[]),
+            &[],
+            &with(&files, "src/a.rs", "9"),
+            &Extras::default(),
+        );
+        assert_ne!(a[PROJECT], c[PROJECT]);
+    }
+
+    #[test]
+    fn the_closure_follows_dependencies_and_extra_edges() {
+        let c = closure(&units(), &Extras::default(), "b");
+        assert_eq!(c.into_iter().collect::<Vec<_>>(), strs(&["a", "b"]));
+        let edge = Extras {
+            deps: vec![("c".into(), "b".into())],
+            ..Extras::default()
+        };
+        let c = closure(&units(), &edge, "c");
+        assert_eq!(c.into_iter().collect::<Vec<_>>(), strs(&["a", "b", "c"]));
+    }
+
+    fn ks(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(u, k)| (u.to_string(), k.to_string()))
+            .collect()
+    }
+
+    /// A store of (unit, key) -> at.
+    fn store(rows: &[(&str, &str, u64)]) -> BTreeMap<(String, String), u64> {
+        rows.iter()
+            .map(|(u, k, at)| ((u.to_string(), k.to_string()), *at))
+            .collect()
+    }
+
+    // [D] pure: only the units without a record run, selected through the dialect's names
+    #[test]
+    fn only_units_without_a_record_run() {
+        let keys = ks(&[("a", "ka"), ("b", "kb"), ("c", "kc")]);
+        let have = store(&[("a", "ka", 10), ("c", "OLD", 10)]);
+        let look = |u: &str, k: &str| have.get(&(u.to_string(), k.to_string())).copied();
+        let p = plan(&PlanIn {
+            keys: Some(&keys),
+            fresh: false,
+            filtered: false,
+            max_age: None,
+            now: 100,
+            has_dialect: true,
+            select_all: false,
+            have: &look,
+        });
+        assert_eq!(
+            p,
+            Plan::Run {
+                select: Some(strs(&["b", "c"])),
+                record: strs(&["b", "c"]),
+            }
+        );
+        // every unit has a record: nothing runs
+        let have = store(&[("a", "ka", 10), ("b", "kb", 10), ("c", "kc", 10)]);
+        let look = |u: &str, k: &str| have.get(&(u.to_string(), k.to_string())).copied();
+        let p = plan(&PlanIn {
+            keys: Some(&keys),
+            fresh: false,
+            filtered: false,
+            max_age: None,
+            now: 100,
+            has_dialect: true,
+            select_all: false,
+            have: &look,
+        });
+        assert_eq!(p, Plan::Cached);
+    }
+
+    // [D] pure: no dialect, or `split-select = "all"`: the stage runs whole and records the units that had none
+    #[test]
+    fn a_stage_without_a_dialect_runs_whole_and_records_every_unit() {
+        let keys = ks(&[("a", "ka"), ("b", "kb")]);
+        let have = store(&[("a", "ka", 10)]);
+        let look = |u: &str, k: &str| have.get(&(u.to_string(), k.to_string())).copied();
+        for (has_dialect, select_all) in [(false, false), (true, true)] {
+            let p = plan(&PlanIn {
+                keys: Some(&keys),
+                fresh: false,
+                filtered: false,
+                max_age: None,
+                now: 100,
+                has_dialect,
+                select_all,
+                have: &look,
+            });
+            assert_eq!(
+                p,
+                Plan::Run {
+                    select: None,
+                    record: strs(&["b"]),
+                },
+                "dialect {has_dialect}, select-all {select_all}"
+            );
+        }
+    }
+
+    // [D] pure: a record older than `record-max-age` is missing
+    #[test]
+    fn record_max_age_makes_an_old_record_missing() {
+        assert!(fresh_enough(100, 150, Some(60)));
+        assert!(!fresh_enough(100, 161, Some(60)));
+        assert!(fresh_enough(0, u64::MAX / 2, None));
+        let keys = ks(&[("a", "ka")]);
+        let have = store(&[("a", "ka", 0)]);
+        let look = |u: &str, k: &str| have.get(&(u.to_string(), k.to_string())).copied();
+        let p = plan(&PlanIn {
+            keys: Some(&keys),
+            fresh: false,
+            filtered: false,
+            max_age: Some(24 * 3600),
+            now: 25 * 3600,
+            has_dialect: true,
+            select_all: false,
+            have: &look,
+        });
+        assert_eq!(
+            p,
+            Plan::Run {
+                select: Some(strs(&["a"])),
+                record: strs(&["a"]),
+            }
+        );
+    }
+
+    // [D] pure: `--fresh` ignores the records and still records every unit
+    #[test]
+    fn fresh_ignores_the_records_but_writes_them() {
+        let keys = ks(&[("a", "ka"), ("b", "kb")]);
+        let have = store(&[("a", "ka", 10), ("b", "kb", 10)]);
+        let look = |u: &str, k: &str| have.get(&(u.to_string(), k.to_string())).copied();
+        let p = plan(&PlanIn {
+            keys: Some(&keys),
+            fresh: true,
+            filtered: false,
+            max_age: None,
+            now: 100,
+            has_dialect: true,
+            select_all: false,
+            have: &look,
+        });
+        assert_eq!(
+            p,
+            Plan::Run {
+                select: None,
+                record: strs(&["a", "b"]),
+            }
+        );
+    }
+
+    // [D] pure: a filtered stage is never skipped and never recorded
+    #[test]
+    fn a_filtered_stage_is_never_recorded() {
+        let keys = ks(&[("a", "ka")]);
+        let have = store(&[("a", "ka", 10)]);
+        let look = |u: &str, k: &str| have.get(&(u.to_string(), k.to_string())).copied();
+        let p = plan(&PlanIn {
+            keys: Some(&keys),
+            fresh: false,
+            filtered: true,
+            max_age: None,
+            now: 100,
+            has_dialect: true,
+            select_all: false,
+            have: &look,
+        });
+        assert_eq!(
+            p,
+            Plan::Run {
+                select: None,
+                record: vec![],
+            }
+        );
+    }
+
+    // [D] pure: when the key material could not be built the cache is off: everything runs, nothing is recorded
+    #[test]
+    fn a_key_failure_turns_the_cache_off_for_the_check() {
+        let look = |_: &str, _: &str| Some(1);
+        let p = plan(&PlanIn {
+            keys: None,
+            fresh: false,
+            filtered: false,
+            max_age: None,
+            now: 100,
+            has_dialect: true,
+            select_all: false,
+            have: &look,
+        });
+        assert_eq!(p, Plan::Off);
+    }
+
+    fn row(name: &str, verdict: RowVerdict) -> Row {
+        Row {
+            name: name.into(),
+            verdict,
+            class: None,
+            missing: vec![],
+            excerpt: None,
+            classname: None,
+        }
+    }
+
+    // [D] pure: rows belong to the unit named before `::`, by name or by directory
+    #[test]
+    fn a_row_belongs_to_the_unit_named_before_the_separator() {
+        let us = units();
+        assert_eq!(unit_of("a::front::tests::x", &us).as_deref(), Some("a"));
+        assert_eq!(unit_of("crates/b::TestB", &us).as_deref(), Some("b"));
+        assert_eq!(unit_of("zzz::t", &us), None);
+        assert_eq!(unit_of("no-separator", &us), None);
+        let rows = unit_rows(
+            &[
+                row("a::t1", RowVerdict::Pass),
+                row("a::t2", RowVerdict::Fail),
+                row("c::t1", RowVerdict::Pass),
+                row("zzz::t", RowVerdict::Pass),
+            ],
+            &us,
+        );
+        assert_eq!(
+            rows,
+            vec![
+                UnitRows {
+                    unit: "a".into(),
+                    passed: 1,
+                    failed: 1
+                },
+                UnitRows {
+                    unit: "c".into(),
+                    passed: 1,
+                    failed: 0
+                },
+            ]
+        );
+    }
+
+    // [D] pure: a red run still records the units whose tests all passed
+    #[test]
+    fn a_red_run_still_records_its_green_units() {
+        let rows = vec![
+            UnitRows {
+                unit: "a".into(),
+                passed: 5,
+                failed: 0,
+            },
+            UnitRows {
+                unit: "b".into(),
+                passed: 2,
+                failed: 1,
+            },
+        ];
+        let got = recordable(
+            &strs(&["a", "b", "c"]),
+            &Outcome {
+                exit: 100,
+                ok_exits: &[4],
+                rows: &rows,
+            },
+        );
+        // b failed; c has no rows (it did not run): only a
+        assert_eq!(got, vec![("a".to_string(), 5)]);
+    }
+
+    // [D] pure: a pass records every unit asked for, and the preset's `ok-exits` are a pass
+    #[test]
+    fn ok_exits_from_the_preset_are_a_pass() {
+        let rows = vec![UnitRows {
+            unit: "a".into(),
+            passed: 3,
+            failed: 0,
+        }];
+        for exit in [0, 4] {
+            let got = recordable(
+                &strs(&["a", "b"]),
+                &Outcome {
+                    exit,
+                    ok_exits: &[4],
+                    rows: &rows,
+                },
+            );
+            assert_eq!(
+                got,
+                vec![("a".to_string(), 3), ("b".to_string(), 0)],
+                "exit {exit}"
+            );
+        }
+        // an exit the preset does not list is a red: nothing without rows is recorded
+        let got = recordable(
+            &strs(&["a", "b"]),
+            &Outcome {
+                exit: 101,
+                ok_exits: &[4],
+                rows: &rows,
+            },
+        );
+        assert_eq!(got, vec![("a".to_string(), 3)]);
+    }
+
+    // [D] pure: records unused for 14 days are pruned
+    #[test]
+    fn records_unused_for_14_days_are_pruned() {
+        let day = 24 * 3600;
+        assert!(!prunable(100 * day, 113 * day));
+        assert!(prunable(100 * day, 115 * day));
+        assert_eq!(PRUNE_DAYS, 14);
+    }
+}

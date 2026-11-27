@@ -1,10 +1,11 @@
 //! The records' bytes on the disk register: both sources, against a temp state folder and a temp git repository.
 
 use super::*;
-use crate::runners::disk::DiskRegister;
+use crate::runners::disk::{DiskRegister, DiskSource};
 use forseti::disk::{DiskRules, Evicted, ItemKind, Why};
 use sleipnir::sync::guard::{self, Df};
 use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 

@@ -1,4 +1,4 @@
-//! Finding the browser an agent session gets, in the order of the design (§6.2): the `drgnx-agents-browser-program`
+//! Finding the browser an agent session gets, in the order of the design (§6.2): the `agents.browser-program`
 //! setting, a system headless shell, a system Chromium or Chrome, then the newest download of `drgnx browser install`.
 //! Pure lookups on the file system: nothing is started but the setting's own program, once, for `--version`.
 
@@ -33,7 +33,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
-    /// `drgnx-agents-browser-program`.
+    /// `agents.browser-program`.
     Setting,
     /// A distro package.
     System,
@@ -63,7 +63,7 @@ impl std::fmt::Display for NotFound {
 }
 
 const FIX: &str = "install a distro package (Fedora: `dnf install chromium-headless`), set \
-`drgnx-agents-browser-program`, or run `drgnx browser install`";
+`agents.browser-program`, or run `drgnx browser install`";
 
 /// Where the system paths live: `/` for real, a fixture folder in tests.
 struct Roots {
@@ -93,7 +93,7 @@ fn resolve_in(setting: Option<&str>, roots: &Roots, data_dir: &Path) -> Result<F
         if !runnable(&path) {
             return Err(NotFound {
                 fix: format!(
-                    "`drgnx-agents-browser-program` names {program}, which is not an executable file"
+                    "`agents.browser-program` names {program}, which is not an executable file"
                 ),
             });
         }
@@ -372,11 +372,7 @@ mod tests {
         );
         // a setting that cannot run is an error, not a silent fallback
         let nf = resolve_in(Some("/no/such/browser"), &r, &data).unwrap_err();
-        assert!(
-            nf.fix.contains("drgnx-agents-browser-program"),
-            "{}",
-            nf.fix
-        );
+        assert!(nf.fix.contains("agents.browser-program"), "{}", nf.fix);
     }
 
     #[test]

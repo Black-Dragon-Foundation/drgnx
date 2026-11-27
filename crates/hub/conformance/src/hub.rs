@@ -836,6 +836,77 @@ impl Conn {
         }
     }
 
+    /// The answer to the `config/settings` request ID: the overrides it holds for the user (`pending`: trust keys)
+    /// are allowed at once with `config/settings-confirm`, and the answer then reads as if they had applied
+    /// (`applied` is REQUESTED, the overrides the call sent, no `pending`). The lines that arrive meanwhile stay
+    /// buffered for the next `expect`.
+    pub fn settle_pending(
+        &mut self,
+        id: i64,
+        requested: i64,
+        within: Duration,
+    ) -> Result<(), String> {
+        let mut held = Vec::new();
+        let mut reply = self.answer(id, within, &mut held)?;
+        let pending = reply
+            .pointer("/result/pending")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut allowed = 0;
+        for (k, p) in pending.iter().enumerate() {
+            let confirm = 9_000_000 + k as i64;
+            let request = serde_json::json!({"id": confirm, "method": "config/settings-confirm",
+                "params": {"id": p["id"], "allow": true}});
+            self.send_line(&request.to_string(), true)?;
+            let answer = self.answer(confirm, within, &mut held)?;
+            if answer.pointer("/result/applied") != Some(&Value::Bool(true)) {
+                return Err(format!("the confirm of {p} was not applied: {answer}"));
+            }
+            allowed += 1;
+        }
+        if allowed > 0 {
+            reply["result"]["applied"] = requested.into();
+            if let Some(r) = reply["result"].as_object_mut() {
+                r.remove("pending");
+            }
+        }
+        self.buf.extend(held);
+        self.buf.push_back(reply.to_string());
+        Ok(())
+    }
+
+    /// The reply (a result or an error) to the request ID; the lines before it go to HELD.
+    fn answer(
+        &mut self,
+        id: i64,
+        within: Duration,
+        held: &mut Vec<String>,
+    ) -> Result<Value, String> {
+        let mut deadline = Deadline::new(within, self.hub_pid);
+        loop {
+            let left = deadline.left();
+            match self.fetch(left.min(SLICE)) {
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
+                Ok(Some(line)) => {
+                    let v = as_json(&line);
+                    let reply = v.get("result").is_some() || v.get("error").is_some();
+                    if reply && v.get("id").and_then(Value::as_i64) == Some(id) {
+                        return Ok(v);
+                    }
+                    held.push(line);
+                }
+                Ok(None) => return Err(format!("the connection closed before the answer to {id}")),
+                Err(_) => {
+                    return Err(format!(
+                        "no answer to {id} within {} ms",
+                        within.as_millis()
+                    ));
+                }
+            }
+        }
+    }
+
     /// The very next line must match.
     pub fn expect_next(
         &mut self,

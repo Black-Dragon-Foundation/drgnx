@@ -108,8 +108,9 @@ runner list shows what it exposes; a Linux runner's `account:admin` is a login i
 **Toolchains** (`darwin::tools`, `sleipnir tools --root DIR PIN...`). The hub runs it at `runner add` and
 `runner check`, as the runner account and outside any job (mise downloads from hosts a job isn't granted). For each pin
 (`rust@1.95`) the user's Homebrew `mise` runs `install` and then `env --json` in the root, with mise's data, state,
-config and cache folders and Rust's `RUSTUP_HOME`/`CARGO_HOME` all under the root, so nothing lands in the account's
-home; the record `<root>/tools/env/<pin>.json` keeps the folders mise put on `PATH` and its other variables (never
+config and cache folders all under the root, and the HOME mise runs with (`<root>/tools/home`) too, so nothing lands in the
+account's home and a tool that keeps its own home in `$HOME` keeps it there. No language is special: what a pin exports
+(`CARGO_HOME`, `GOPATH`, …) is whatever `mise env` reports for it. The record `<root>/tools/env/<pin>.json` keeps the folders mise put on `PATH` and its other variables (never
 mise's own or the job's). It prints the outcomes and the features as JSON. A job placed with `tool:` features reads
 `<root>/tools` (never writes it), gets each record's folders first on its `PATH` and its variables where the job sets
 none; a feature without a record fails the launch with its name.
@@ -482,8 +483,6 @@ are the job slice's (`cpu.stat`, `memory.peak`).
 | `regex:PATTERN` | one row per match; the pattern's named groups `name` and `verdict` (`pass`, `fail`, `skip`, `crash`) |
 | `tap` | TAP's `ok` / `not ok` lines, `# SKIP` and `# TODO` directives; `Bail out!` is one anonymous crash, never a pass |
 | `junit` | JUnit XML (nextest, pytest, gotestsum, Gradle, CTest): the row is `classname::name`; `<failure>` fails, `<error>` is a failure of class `error`, `<skipped>` skips; `flakyFailure` and `rerunFailure` give no verdict, and a flaky pass keeps its excerpt |
-| `libtest` | libtest's `test NAME ... ok / FAILED / ignored`; a test binary that died on a signal is a crash |
-| `libtest-json` | libtest's JSON events (`--format json`); cargo's own lines are skipped |
 
 The parser is a name, never a default: a job without one has none. A row repeated inside one report keeps its worst
 verdict; the same row from two sources (`merge`) is an error. The fixtures are written in the tools' shapes
@@ -899,6 +898,7 @@ does not parse.
 | `head` | hub → runner | the queue's head is reserved here: its start (`at`, 0 when no longer) and its memory and CPU need, which a grow here leaves |
 | `sync-have` / `sync-need` / `blob` / `bundle` / `origin-fetch` | both | the repository's mirror id, the commit, tree and overlay manifest (paths as raw bytes); the missing blobs and commit, and the mirror's ref tips; a blob's chunk at its offset of its total; a bundle chunk at its offset, each with the bundle's hash; a fetch from the project's origin (with `cred`: through the key of that name, sent before it) |
 | `start` / `started` | hub → runner / back | the image, plain variables, the allowed hosts, the pinned names (`pins`, `[[name, address]]`, none from an older hub), the row parser; the unit |
+| `units-ask` / `units` / `units-plan` | hub → runner / back / hub → runner | a stage that keeps pass records per unit: before `start` the hub sends the stage's units command (empty: nothing to list); at the start of the job the runner runs it in the job's container and answers its output as `NAME DIR DEP…` lines (or an `err`); the hub keys the units, asks its records, and answers the command to run in its place, `skip` (every unit has a record: nothing runs, the attempt passes without its row expectations), or none (run the job as it is). A runner that does not know `units-ask` runs the job whole |
 | `log` | runner → hub | the offset, then the bytes, read from the attempt's log file, never from a pipe |
 | `returned` | runner → hub | what the attempt gives back (`what`: `patch` or `outputs`), a chunk at its offset of its total, with the whole's sha256; the first chunk lists what was left out (`left`, `[[path, why]]`); `kept`: over its limit, no bytes, it stays on the runner |
 | `row` | runner → hub | a test row's name and verdict |
