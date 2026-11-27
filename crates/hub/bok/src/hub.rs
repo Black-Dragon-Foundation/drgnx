@@ -25,8 +25,8 @@ use super::session::Channel;
 use super::spec::{Choice, Kernelspec, Skipped, choose, discover, discover_with_skips};
 use super::tail::{self, Head, Tail};
 use super::wire::Message;
-use crate::agents::lock::LaunchPlan;
-use crate::debug::{Delivery, Sink};
+use kall::{Delivery, Sink};
+use las::LaunchPlan;
 
 /// The least time between two tails of one cell.
 pub const TAIL_EVERY: Duration = Duration::from_millis(50);

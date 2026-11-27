@@ -19,7 +19,7 @@ path = "src/main.rs"
 [features]
 # Every test-only surface (the `__test_flood` method, `--agent-socket`, `sandbox run`): off in the binary install.sh
 # builds. The migration's seams too (`DRGNX_TEST_MIGRATE7_FAIL`, `_PAUSE`).
-test-hooks = ["eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
+test-hooks = ["eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "bok/test-hooks","gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
 # The fuzz crate's entry into the session reducer (`agents::session::fuzz_apply`); off everywhere else.
 fuzzing = []
 # Builds the fleet rows (tests/fleet_link.rs, tests/fleet_runners.rs), which run only inside a fake-runner fleet's
@@ -66,10 +66,9 @@ memchr.workspace = true
 rodd = { path = "../../core/rodd", version = "0.1.0" }
 # the terminals (term): the worker's wire, records and scopes, without the engine
 glugg = { path = "../glugg", version = "0.1.0", default-features = false }
-getrandom.workspace = true   # the hub's instance id on view patches (view); a kernel connection's key (notebook)
-hmac.workspace = true         # a Jupyter message's signature, checked in constant time (notebook::wire)
-base64 = "0.23"                # decoding a kernel's images to check them (notebook::output); already in the tree through drgnx-term
-zeromq.workspace = true       # the Jupyter kernels' sockets (notebook), over ipc or loopback TCP
+getrandom.workspace = true   # the hub's instance id on view patches (view)
+base64 = "0.23"                # the embedding server's vectors (embed_serve)
+bok = { path = "../bok", version = "0.1.0" }  # the Jupyter notebooks (notebook re-exports it)
 draugr = { path = "../draugr", version = "0.1.0" }
 vor = { path = "../vor", version = "0.1.0" }
 jsonc-parser.workspace = true

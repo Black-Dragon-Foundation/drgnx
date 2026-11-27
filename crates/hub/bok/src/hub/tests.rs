@@ -4,10 +4,10 @@ use bytes::Bytes;
 use zeromq::{PubSocket, RouterSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
 use super::*;
-use crate::agents::lock::Enforced;
-use crate::notebook::session::frames;
-use crate::notebook::spec::private_folder;
-use crate::notebook::wire::{self, Key};
+use crate::session::frames;
+use crate::spec::private_folder;
+use crate::wire::{self, Key};
+use las::Enforced;
 
 mod views;
 
@@ -934,8 +934,8 @@ fn at_most_a_hundred_tails_a_second_go_for_a_notebook() {
 
 #[test]
 fn a_backed_up_editor_loses_events_not_its_subscription() {
-    let editors = crate::settings::agents::Editors::default();
-    let out = Arc::new(crate::conn::Outbox::new(5));
+    let editors = kall::editors::Editors::default();
+    let out = Arc::new(kall::Outbox::new(5));
     editors.subscribe(5, out.clone());
     let big = json!({"text": "x".repeat(1 << 20)});
     let mut sent = 0;

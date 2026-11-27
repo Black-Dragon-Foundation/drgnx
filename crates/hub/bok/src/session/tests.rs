@@ -6,8 +6,8 @@ use tokio::sync::Mutex;
 use zeromq::{PubSocket, RouterSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
 use super::*;
-use crate::notebook::spec::{Connection, private_folder};
-use crate::notebook::wire::Header;
+use crate::spec::{Connection, private_folder};
+use crate::wire::Header;
 
 struct Peer {
     shell: RouterSocket,

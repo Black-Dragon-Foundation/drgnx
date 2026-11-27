@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::notebook::spec::{Transport, private_folder};
+use crate::spec::{Transport, private_folder};
 
 /// The python of the pinned kernel venv.
 fn kernel_python() -> String {
@@ -165,7 +165,7 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
         for ch in ["shell", "iopub", "stdin", "control"] {
             let port = u16::try_from(body[format!("{ch}_port")].as_u64().unwrap()).unwrap();
             assert_eq!(
-                crate::debug::ports::exclusively_owned(port, &[pid]),
+                stofn::ports::exclusively_owned(port, &[pid]),
                 Ok(true),
                 "{ch} port {port}"
             );

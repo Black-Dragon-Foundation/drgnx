@@ -1,9 +1,9 @@
 use serde_json::json;
 
 use super::*;
-use crate::notebook::output::{Change, Router};
-use crate::notebook::session::Channel;
-use crate::notebook::wire::Message;
+use crate::output::{Change, Router};
+use crate::session::Channel;
+use crate::wire::Message;
 
 fn run_with(feed: impl FnOnce(&mut dyn FnMut(&str, serde_json::Value))) -> CellRun {
     let mut r = Router::new();

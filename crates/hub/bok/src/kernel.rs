@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use super::session::{Channel, Event, Limits, Session};
 use super::spec::{Connection, Interrupt, Kernelspec, Transport, private_folder};
 use super::wire::Message;
-use crate::debug::ports::Block;
+use stofn::ports::Block;
 
 /// The hub's variables a kernel inherits (a kernel is an ordinary session program, like the terminal's shell).
 const ENV_ALLOW: &[&str] = &[
@@ -105,12 +105,12 @@ pub enum KernelEvent {
 pub struct Refusal(pub &'static str);
 
 /// Refuse to start a kernel for a session whose launch is enforced by a sandbox.
-pub fn refuse_when_sealed(plan: &crate::agents::lock::LaunchPlan) -> Result<(), Refusal> {
+pub fn refuse_when_sealed(plan: &las::LaunchPlan) -> Result<(), Refusal> {
     match plan.enforced {
-        crate::agents::lock::Enforced::Yes => Err(Refusal(
+        las::Enforced::Yes => Err(Refusal(
             "a notebook kernel runs unconfined and is not started in a sealed session",
         )),
-        crate::agents::lock::Enforced::No(_) => Ok(()),
+        las::Enforced::No(_) => Ok(()),
     }
 }
 
@@ -252,7 +252,7 @@ impl Kernel {
                 // kernel's own before the hub connects to it
                 let block = match claimed {
                     Some(b) => b,
-                    None => crate::debug::ports::machine().claim()?,
+                    None => stofn::ports::machine().claim()?,
                 };
                 let p = block.ports();
                 let ports = [p[0], p[1], p[2], p[3], p[4]];
@@ -525,7 +525,7 @@ async fn tcp_listeners_are_the_kernels(ports: [u16; 5], pid: i32) -> villa::Resu
     crate::clock::blocking(move || {
         let mut all = true;
         for p in four {
-            match crate::debug::ports::exclusively_owned(p, &[pid]) {
+            match stofn::ports::exclusively_owned(p, &[pid]) {
                 Ok(true) => {}
                 Ok(false) => all = false,
                 Err(e) => return Err(e),

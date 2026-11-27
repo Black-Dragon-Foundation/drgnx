@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::mime::{Bundle, MAX_SIDE, Shown};
 use super::terminal::{Run, Style, Terminal};
 use super::*;
-use crate::notebook::wire::Message;
+use crate::wire::Message;
 
 fn term(s: &str) -> Terminal {
     let mut t = Terminal::default();
@@ -846,7 +846,7 @@ fn text_shown_has_no_control_or_bidi_characters_but_the_file_keeps_what_the_kern
 
 #[test]
 fn a_file_is_as_untrusted_as_a_kernel_and_its_outputs_go_through_the_same_caps() {
-    use crate::notebook::output::file::{MAX_RAW_OUTPUT, from_nbformat_raw};
+    use crate::output::file::{MAX_RAW_OUTPUT, from_nbformat_raw};
     // a traceback of two million empty entries builds two hundred
     let raw = format!(
         r#"{{"output_type": "error", "ename": "E", "evalue": "v", "traceback": [{}""]}}"#,

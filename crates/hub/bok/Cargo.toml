@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# The virtual clock's tests (a kernel's bounded exit wait). `ratatoskr/test-hooks` forwards to it.
+test-hooks = ["eykt/test-hooks"]
+
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }

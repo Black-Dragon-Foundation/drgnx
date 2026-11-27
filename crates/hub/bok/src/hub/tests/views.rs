@@ -35,7 +35,7 @@ fn a_message_that_answers_no_cell_goes_to_the_kernel_log_and_never_to_a_cell() {
 /// What the notebook holds of CELL's output as lines of text (what a full-output view shows).
 async fn held(w: &World, id: &str, cell: &str) -> Vec<String> {
     let run = w.hub.run_of(7, id, cell).await.unwrap();
-    crate::notebook::tail::lines(&run, 50)
+    crate::tail::lines(&run, 50)
         .1
         .into_iter()
         .map(|l| l.text)
