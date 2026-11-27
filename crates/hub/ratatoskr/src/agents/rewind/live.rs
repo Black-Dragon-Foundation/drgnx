@@ -7,7 +7,7 @@ use crate::agents::Hub;
 use crate::agents::session::attach_tests::Fx;
 use runstav::methods::agents::{SessionStatus, StartParams};
 use runstav::methods::matrix::{Role, Unit};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
 

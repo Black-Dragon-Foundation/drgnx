@@ -1,6 +1,11 @@
 use super::*;
 use crate::agents::queue::{Origin as QOrigin, Queue};
 use crate::agents::session::turn_core::{QueueEdit, TurnCore, TurnEffect, TurnEvent};
+use norn::store::CoordDb;
+use norn::write::work as w;
+use runstav::methods::comments::Anchor;
+use serde_json::json;
+use std::path::PathBuf;
 use urdr::graph::entity::{self, EntityNew, Origin};
 
 const SPEC: &str = "# Comments\n\n## Anchors\n\nComments are stored as record links and every one reaches the agent as a steer.\n\nA second paragraph about something else entirely, with its own words.\n";
@@ -219,7 +224,7 @@ fn comments_never_cancel_a_turn() {
     c.resume(q, false, None);
     c.ready(false);
     let turn = c
-        .next()
+        .start_next()
         .into_iter()
         .find_map(|e| match e {
             TurnEffect::StartTurn { turn, .. } => Some(turn),

@@ -1,7 +1,7 @@
 # The vector protocol, v1
 
 One machine's vectors served to another: `ratatoskr embed serve` on the machine that has them (a desktop with a GPU,
-a team's server, CI), a `vectors` provider on the machine that wants them. Code: `crates/hub/ratatoskr/src/embed_serve.rs`
+a team's server, CI), a `vectors` provider on the machine that wants them. Code: `crates/hub/muninn/src/embed_serve.rs`
 (the server, the wire types) and `src/search/remote.rs` (the client source, `RemoteVectors`).
 
 ## Serving

@@ -1,0 +1,3 @@
+clippy: 1 cached, 3 ran: app hub-core hub-wire
+build: 1 cached, 3 ran: app hub-core hub-wire
+nextest: 1 cached, 3 ran: app hub-core hub-wire

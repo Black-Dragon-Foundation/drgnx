@@ -30291,6 +30291,101 @@
         "user",
         "agent"
       ],
+      "doc": "whether every unit of the project file's gate stages has a pass record at a tree (a worktree, or a commit frozen from the repository): the missing units, and with run the stages submitted for them",
+      "name": "jobs/green",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/green`'s params: a worktree, or a commit frozen from the repository directly (one of the two); with `run`,\nthe stages with a missing record are submitted (a plain, cached check) and the hub asks again.",
+        "properties": {
+          "commit": {
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run": {
+            "type": "boolean"
+          },
+          "tag": {
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AbsPath"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "GreenParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "GreenMissing": {
+            "additionalProperties": false,
+            "description": "One gate unit without a usable pass record (`unit` is empty for a stage that lists none).",
+            "properties": {
+              "stage": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "stage",
+              "unit"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/green`'s answer: what is still missing (none: green) and the stages `run` submitted.",
+        "properties": {
+          "missing": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/GreenMissing"
+            },
+            "type": "array"
+          },
+          "ran": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "GreenAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
       "doc": "a job name's expected minutes and p95 memory on each machine, from its recent runs",
       "name": "jobs/history",
       "params": {
@@ -30650,6 +30745,37 @@
         "type": "boolean"
       },
       "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the pass records unused for 14 days dropped now (the hub also does it daily); the user's connection only",
+      "name": "jobs/records-prune",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/records-prune`'s answer: how many pass records went.",
+        "properties": {
+          "pruned": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pruned"
+        ],
+        "title": "RecordsPruned",
+        "type": "object"
+      },
+      "writes": false
     },
     {
       "classes": [

@@ -4,12 +4,16 @@
 
 use super::*;
 use crate::dispatch::Caller;
+use crate::front::Front;
 use crate::settings::overrides::Override;
 use brokkr::test_support::fixture;
+use mimir::{Tool, ToolResult};
 use norn::matrix::Role;
+use norn::matrix::Who;
 use runstav::proof::Cap;
 use serde_json::json;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -105,7 +109,7 @@ impl Rig {
     }
 
     fn ctx(&self, sid: &str, who: &Who) -> AbilityCtx {
-        AbilityCtx::new(&self.f, sid, who.clone())
+        AbilityCtx::new(&self.f.host(), sid, who.clone())
     }
 
     /// The matrix cards of the ability row: (id, state, title).

@@ -77,15 +77,15 @@ fn the_converted_defaults_read_as_the_runtime_values_the_old_reader_gave() {
 
 #[test]
 fn a_users_file_keeps_its_comments_and_renames_its_keys() {
-    let el = r#"(drgnx-settings
+    let el = r#"(settings
  :version 1
  ;; the work profile
- (drgnx-agents-profiles (("review" :command ("claude-agent-acp") :job-safe t)))
- (drgnx-agents-allow-unsandboxed t) ; only here
- (drgnx-search-battery-gpu "dgpu")
- (drgnx-ai-providers ((work :kind openai :url "https://llm.example/v1" :key-env "WORK_KEY" :price (3 . 15))))
- (drgnx-ai-roles ((chat (work . "m1") (ollama))))
- (drgnx-runners-jobs-overlay nil)
+ (agents.profiles (("review" :command ("claude-agent-acp") :job-safe t)))
+ (agents.allow-unsandboxed t) ; only here
+ (search.battery-gpu "dgpu")
+ (ai.providers ((work :kind openai :url "https://llm.example/v1" :key-env "WORK_KEY" :price (3 . 15))))
+ (ai.roles ((chat (work . "m1") (ollama))))
+ (runners.jobs-overlay nil)
  (drgnx-not-a-setting 1))
 "#;
     let c = convert_el(el).unwrap();
@@ -130,7 +130,7 @@ fn a_users_file_keeps_its_comments_and_renames_its_keys() {
 #[test]
 fn an_alist_key_becomes_the_tables_key() {
     let c = convert_el(
-        "(drgnx-settings (drgnx-agents-silent-after ((task . 5) (brainstorm . 7))) (drgnx-agents-net-hosts ((packages \"a:1\" \"b:2\"))))",
+        "(settings (agents.silent-after ((task . 5) (brainstorm . 7))) (agents.net-hosts ((packages \"a:1\" \"b:2\"))))",
     )
     .unwrap();
     let v = parse(&c.toml);
@@ -147,6 +147,6 @@ fn an_alist_key_becomes_the_tables_key() {
 #[test]
 fn a_file_that_is_not_the_settings_form_is_refused() {
     assert!(convert_el("(other 1)").is_err());
-    assert!(convert_el("(drgnx-settings").is_err());
-    assert!(convert_el("(drgnx-settings) (drgnx-settings)").is_err());
+    assert!(convert_el("(settings").is_err());
+    assert!(convert_el("(settings) (settings)").is_err());
 }

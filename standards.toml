@@ -65,7 +65,15 @@ safn = { clean = true }
 spegill = { clean = true }
 las = { clean = true }
 kanna = { clean = true }
+dromi = { clean = true }
 bok = { clean = true }
+muninn = { clean = true }
+skyggna = { clean = true }
+leidangr = { clean = true }
+stjorn = { clean = true }
+starf = { clean = true }
+fylgja = { clean = true }
+einherjar = { clean = true }
 vegvisir = { clean = true }
 hrafn-embed = { clean = true }
 hermod = { clean = true }
@@ -301,6 +309,48 @@ may_not_depend = ["ratatoskr", "dromi", "safn", "muninn", "skyggna", "bok", "lei
 dev = true
 
 [[layer]]
+crate = "dromi"
+may_not_depend = ["ratatoskr", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
 crate = "bok"
 may_not_depend = ["ratatoskr", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+# The rest of the split (one branch): each crate may use only the crates above it in the split's layer order
+# (stofn ... bok, then muninn, skyggna, leidangr, stjorn, starf, fylgja, einherjar), never ratatoskr.
+[[layer]]
+crate = "muninn"
+may_not_depend = ["ratatoskr", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "skyggna"
+may_not_depend = ["ratatoskr", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "leidangr"
+may_not_depend = ["ratatoskr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "stjorn"
+may_not_depend = ["ratatoskr", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "starf"
+may_not_depend = ["ratatoskr", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "fylgja"
+may_not_depend = ["ratatoskr", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "einherjar"
+may_not_depend = ["ratatoskr"]
 dev = true

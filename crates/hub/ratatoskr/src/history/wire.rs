@@ -22,6 +22,74 @@ pub struct Hubs {
     pub(crate) reverts: super::revert::Reverts,
 }
 
+/// The histories under the state folder as the sessions reach them (einherjar's port).
+pub struct Histories {
+    pub hubs: Arc<Hubs>,
+    pub state: PathBuf,
+}
+
+impl einherjar::history::EditHistory for Histories {
+    fn of_tree(&self, root: &Path) -> Option<Arc<dyn einherjar::history::TreeHistory>> {
+        let (hub, tree) = self.hubs.of_tree(&self.state, root).ok()?;
+        Some(Arc::new(InTree { hub, tree }))
+    }
+}
+
+/// One worktree's history: its hub and its tree.
+struct InTree {
+    hub: Arc<Hub>,
+    tree: Tree,
+}
+
+impl einherjar::history::TreeHistory for InTree {
+    fn attach_agent(&self, flight: Arc<super::Flight>) -> Box<dyn Send + Sync> {
+        Box::new(self.hub.attach_agent(&self.tree, flight))
+    }
+    fn claim(
+        &self,
+        named: &[String],
+        plain_git: bool,
+        sid: &str,
+        cause: verdandi::Cause,
+        end: f64,
+    ) -> verdandi::Result<()> {
+        self.hub
+            .claim(&self.tree, named, plain_git, sid, cause, end)
+            .map(drop)
+    }
+    fn newest_caused(&self, sid: &str, end: f64, step: Option<i64>) -> Option<i64> {
+        self.hub.with(|h| {
+            let op = h.last_caused_by(sid, end).ok().flatten()?;
+            let mine = step.is_none_or(|k| {
+                h.op(op)
+                    .is_ok_and(|r| r.cause.step.as_deref() == Some(k.to_string().as_str()))
+            });
+            mine.then_some(op.0)
+        })
+    }
+    fn boundary(&self, now: f64) -> verdandi::Result<i64> {
+        self.hub.boundary(now)
+    }
+    fn changes_since(&self, since: i64) -> verdandi::Result<(String, Vec<String>)> {
+        self.hub.changes_since(&self.tree, since)
+    }
+    fn note_cause(&self, cause: verdandi::Cause) {
+        self.hub.note_cause(cause);
+    }
+    fn on_agent_write(
+        &self,
+        rel: &str,
+        bytes: &[u8],
+        sid: &str,
+        cause: verdandi::Cause,
+        now: f64,
+    ) -> verdandi::Result<()> {
+        self.hub
+            .on_agent_write(&self.tree, rel, bytes, sid, cause, now)
+            .map(drop)
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     saman::lock(m)
 }
@@ -155,7 +223,7 @@ pub async fn register(f: &Front, _: &Caller, p: w::RegisterParams) -> Result<w::
 /// sandboxed agent touched (plain git never runs there; its steps' rescans record it).
 pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     let Some(dirs) = f.dirs.get() else { return };
-    // the folder is looked at off the hub's workers (a look that waits on the disk holds none: [`crate::disk`])
+    // the folder is looked at off the hub's workers (a look that waits on the disk holds none: `eykt::disk`)
     let r = root.to_path_buf();
     let git = crate::clock::blocking(move || git_dirs(&r).is_some())
         .await

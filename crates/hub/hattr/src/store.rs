@@ -226,6 +226,50 @@ impl Settings {
         saman::lock(&self.current).clone()
     }
 
+    /// The agent profile NAME: the user's, else the shipped one.
+    pub fn find_profile(&self, name: &str) -> Option<super::AgentProfile> {
+        let cur = self.current();
+        let v = &cur.loaded.values;
+        v.agents_profiles
+            .iter()
+            .chain(&defaults().profiles)
+            .find(|p| p.name == name)
+            .cloned()
+    }
+
+    /// The chain of a gateway profile kind (`ai.agent-gateway-chain`): its provider, with the profile's model;
+    /// `claude-openrouter` without a model follows the `agent` role; `kimi-moonshot` and `dsh-deepseek` (Kimi Code's
+    /// and DeepSeek Harness's own agents) go to Moonshot and DeepSeek.
+    pub fn gateway_chain(&self, p: &super::AgentProfile) -> Vec<(String, Option<String>)> {
+        let kind = p.ai.as_deref().unwrap_or_default();
+        let one = |id: &str, m: Option<String>| vec![(id.to_string(), m)];
+        match kind {
+            "claude-openrouter" if p.model.is_none() => {
+                let cur = self.current();
+                let roles = &cur.loaded.values.ai_roles;
+                let defaults = &defaults().roles;
+                roles
+                    .iter()
+                    .chain(defaults.iter())
+                    .find(|r| r.role == "agent")
+                    .map(|r| {
+                        r.chain
+                            .iter()
+                            .map(|s| (s.provider.clone(), s.model.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_else(|| one("openrouter", None))
+            }
+            "claude-openrouter" => one("openrouter", p.model.clone()),
+            "claude-ollama" => one("ollama", None),
+            "claude-anthropic" => one("anthropic", None),
+            // Kimi Code and DeepSeek Harness on their vendors' Messages APIs; the retired Claude kinds still run
+            "kimi-moonshot" | "claude-moonshot" => one("moonshot", p.model.clone()),
+            "dsh-deepseek" | "claude-deepseek" => one("deepseek", p.model.clone()),
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether [`Settings::open`] was called (the hub; a test front has no config folder).
     pub fn is_open(&self) -> bool {
         self.store.get().is_some()

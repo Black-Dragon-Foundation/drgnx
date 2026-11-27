@@ -1,0 +1,52 @@
+[package]
+name = "starf"
+description = "Starf, the hub's work facts: asks, comments, conclusions, presence, machines, the shell tracer's opens, the effects of a change on the tasks, and the timeline of every session's steps, without the hub's front"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# `RATATOSKR_TEST_ASKS_MARK_DELAY_MS`: the asks' shell looks at the log late, as on a loaded machine
+test-hooks = []
+# `timeline::Snap::for_test`: the hub's session tests build a snapshot taker
+test-support = []
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+vitni = { path = "../vitni", version = "0.1.0" }  # the writer of work.db (coord)
+hattr = { path = "../hattr", version = "0.1.0" }
+kall = { path = "../kall", version = "0.1.0" }
+leidangr = { path = "../leidangr", version = "0.1.0" }  # the machines' queue (runners::queue)
+stjorn = { path = "../stjorn", version = "0.1.0" }
+runstav = { path = "../runstav", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }
+norn = { path = "../norn", version = "0.1.0" }
+saga = { path = "../saga", version = "0.1.0" }  # the plans' and specs' text (task_effects, comments)
+gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the shell tracer (trace::shell)
+vegvisir = { path = "../vegvisir", version = "0.1.0" }  # a runner's facts (machines)
+verdandi = { path = "../verdandi", version = "0.1.0" }  # a conclusion's cause (conclusions)
+rusqlite.workspace = true
+similar = "2.7"
+sha2.workspace = true  # a comment anchor's key
+tokio.workspace = true
+serde_json.workspace = true
+saman.workspace = true
+villa.workspace = true
+stig.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+muninn = { path = "../muninn", version = "0.1.0" }  # a checkout's project id (presence's tests)
+tokio = { workspace = true, features = ["test-util"] }
+saman = { workspace = true, features = ["test-util"] }
+skuld = { path = "../skuld", version = "0.1.0" }
+tempfile.workspace = true
+proptest.workspace = true  # the shell-command parser never panics and is deterministic (work::shell_read)
+
+[lints]
+workspace = true

@@ -1,7 +1,7 @@
 //! The install migration's reader of the retired `settings.el`: Lisp data in, TOML text out. It is the only huginn
 //! reader left in the settings module; it goes when huginn does.
 //!
-//! The file is `(drgnx-settings :version 1 (NAME VALUE)…)`. `drgnx-<area>-<rest>` becomes `<area>.<rest>`. A value
+//! The file is `(settings :version 1 (NAME VALUE)…)`. `drgnx-<area>-<rest>` becomes `<area>.<rest>`. A value
 //! becomes the JSON of its runtime type: a list that starts with a keyword is a table (its keys without the colon, with
 //! `-` as `_`), a list of `(KEY …)` entries is a table by key, any other list is an array, `t` is `true`, and `nil` is
 //! what the setting's default says (`false`, `[]`, `{}`, or no entry). A comment above an entry, or after it on its
@@ -36,15 +36,13 @@ pub fn convert_el(text: &str) -> villa::Result<Converted> {
     let nodes = read_all(text.as_bytes(), Limits::default())
         .map_err(|r| villa::Error::invalid(format!("not Lisp data: {}", r.message)))?;
     let [top] = nodes.as_slice() else {
-        return Err(villa::Error::invalid(
-            "one (drgnx-settings …) form is expected",
-        ));
+        return Err(villa::Error::invalid("one (settings …) form is expected"));
     };
     let Datum::List(items) = &top.datum else {
-        return Err(villa::Error::invalid("(drgnx-settings …) is expected"));
+        return Err(villa::Error::invalid("(settings …) is expected"));
     };
-    if !matches!(items.first().map(|n| &n.datum), Some(Datum::Sym(s)) if s == "drgnx-settings") {
-        return Err(villa::Error::invalid("(drgnx-settings …) is expected"));
+    if !matches!(items.first().map(|n| &n.datum), Some(Datum::Sym(s)) if s == "settings") {
+        return Err(villa::Error::invalid("(settings …) is expected"));
     }
     let mut out = String::new();
     let mut skipped = Vec::new();
@@ -91,7 +89,7 @@ fn line(text: &str, n: &Node) -> usize {
     text[..n.span.start].matches('\n').count() + 1
 }
 
-/// `drgnx-search-gpus` as `search.gpus`, when that is a setting (or one of the shipped lists).
+/// `search.gpus` as `search.gpus`, when that is a setting (or one of the shipped lists).
 fn new_name(old: &str) -> Option<String> {
     let rest = old.strip_prefix("drgnx-")?;
     let (area, rest) = rest.split_once('-')?;

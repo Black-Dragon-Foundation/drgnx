@@ -40,6 +40,14 @@ pub trait Dialect: Send + Sync {
     fn name(&self) -> &str;
     /// The argv items that select ROWS (never shell text).
     fn selector(&self, rows: &[String]) -> villa::Result<Vec<String>>;
+    /// The argv items that select whole UNITS, each a `(name, dir)` (a pass record's units: a crate, a package, a
+    /// module), never shell text. A dialect whose rows are its units uses [`Dialect::selector`] on the names.
+    fn unit_selector(&self, _units: &[(String, String)]) -> villa::Result<Vec<String>> {
+        Err(villa::Error::invalid(format!(
+            "the dialect {} cannot select units",
+            self.name()
+        )))
+    }
     /// The class of a selection in this dialect's own syntax: one of [`CLASSES`]; `all` when none is selected.
     fn class(&self, select: Option<&str>) -> &'static str;
 }
@@ -130,6 +138,15 @@ impl Dialect for Nextest {
         Ok(vec!["-E".to_string(), terms.join(" | ")])
     }
 
+    fn unit_selector(&self, units: &[(String, String)]) -> villa::Result<Vec<String>> {
+        let mut terms = Vec::with_capacity(units.len());
+        for (name, _) in units {
+            check_name(name)?;
+            terms.push(format!("package(={name})"));
+        }
+        Ok(vec!["-E".to_string(), terms.join(" | ")])
+    }
+
     fn class(&self, select: Option<&str>) -> &'static str {
         match select {
             None => "all",
@@ -182,6 +199,10 @@ impl Dialect for Args {
         self.render(&units)
     }
 
+    fn unit_selector(&self, units: &[(String, String)]) -> villa::Result<Vec<String>> {
+        self.render(units)
+    }
+
     fn class(&self, select: Option<&str>) -> &'static str {
         if select.is_some() { "units" } else { "all" }
     }
@@ -206,6 +227,31 @@ mod tests {
         assert_eq!(
             Nextest.selector(&v(&["a::b", "c"])).unwrap(),
             v(&["-E", "test(=a::b) | test(=c)"])
+        );
+    }
+
+    #[test]
+    fn units_are_selected_by_package_or_by_template() {
+        // [D] pure: nextest selects whole packages, the `args` dialect renders each unit through its template, and a
+        // dialect whose rows are tests cannot select a unit
+        let units = [
+            ("a".to_string(), "crates/a".to_string()),
+            ("b".to_string(), "crates/b".to_string()),
+        ];
+        assert_eq!(
+            Nextest.unit_selector(&units).unwrap(),
+            v(&["-E", "package(=a) | package(=b)"])
+        );
+        let go = Args::new("./{dir}/...").unwrap();
+        assert_eq!(
+            go.unit_selector(&units).unwrap(),
+            v(&["./crates/a/...", "./crates/b/..."])
+        );
+        assert!(LibtestExact.unit_selector(&units).is_err());
+        assert!(
+            Nextest
+                .unit_selector(&[("a b".to_string(), "x".to_string())])
+                .is_err()
         );
     }
 

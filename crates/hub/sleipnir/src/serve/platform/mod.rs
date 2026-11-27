@@ -172,6 +172,10 @@ pub trait Platform {
     /// Starts the attempt (its `job.json` written, job-exec running past this `serve`): the name the attempt runs
     /// under (its unit) and job-exec's pid (0 when unknown).
     fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)>;
+    /// Runs ARGV (a stage's units command) as the attempt would run its command (REQ's image, source and mounts, with
+    /// no keys and no network) and returns its output, within a time limit. An error means the job runs with no pass
+    /// records.
+    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String>;
     /// Whether the attempt running under UNIT is still up.
     fn active(&self, unit: &str) -> bool;
     /// Kills job ID's command; job-exec sees it end and writes the verdict the reason written before names.

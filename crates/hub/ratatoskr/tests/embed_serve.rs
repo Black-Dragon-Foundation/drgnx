@@ -8,7 +8,7 @@
 //! test-pattern: handshake (C): a request is answered when the call returns; what TEI saw is read from its log after.
 #![cfg(feature = "test-hooks")]
 
-use crate::search_prefer::{Server, gate, tei};
+use crate::search_prefer::{Server, gate, tei, tei_chain};
 use bifrost::engine::{Ledger, SpendRow};
 use hrafn::{KeyKind, VectorCache};
 use hrafn_embed::fingerprint::Identity;
@@ -77,7 +77,7 @@ impl Machine {
             json!([tei(&format!("http://127.0.0.1:{}", tei_server.port))]),
         )
         .await;
-        let e = g.embedders(&[]).unwrap().remove(0);
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
         let id = DocEmbedder::probe(&e).await.unwrap();
         let state = tempfile::tempdir().unwrap();
         let caches = Caches::shared(state.path());

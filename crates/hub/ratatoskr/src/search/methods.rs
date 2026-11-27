@@ -114,6 +114,9 @@ pub struct Hub {
     probes: Mutex<HashMap<String, (tokio::time::Instant, Option<Identity>)>>,
     /// The vector server (`embed/serve-start`), while it runs.
     serve: tokio::sync::Mutex<Option<crate::embed_serve::Running>>,
+    /// Why the local engine is no source now, while the `embed` chain names it ([`Hub::engine`] sets it): a project's
+    /// pause and a query's notice say it.
+    engine_wait: Mutex<Option<String>>,
 }
 
 /// How long a call that only needs a server's fingerprint (a query, a project's signature) reuses a probe, so that
@@ -317,6 +320,7 @@ impl Hub {
     /// and the engine may run: its download was consented and its files are in the cache. None otherwise, so a chain
     /// that names it falls through.
     pub async fn engine(&self, front: &Front) -> Option<(String, Arc<EnginePool>)> {
+        *saman::lock(&self.engine_wait) = None;
         let id = {
             let current = front.settings.current();
             let values = &current.loaded.values;
@@ -353,6 +357,7 @@ impl Hub {
             }
             Err(why) => {
                 tracing::debug!("search: no local engine: {}", why.0);
+                *saman::lock(&self.engine_wait) = Some(why.0);
                 None
             }
         }
@@ -515,7 +520,9 @@ impl Hub {
     async fn project_names(root: &Path) -> Result<Vec<String>, String> {
         // git runs (up to 3 s): not on a runtime worker; a git that cannot answer is an error, never the global
         // settings in the project's place
-        let project = crate::graph::project_of(root).await?;
+        let project = eykt::project::project_of(root)
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(project
             .iter()
             .flat_map(|p| [p.id.clone(), p.slug.clone()])
@@ -635,6 +642,8 @@ impl Hub {
             && o.sig == sig
         {
             o.project.set_battery_engine(battery_engine);
+            o.project
+                .set_engine_wait(saman::lock(&self.engine_wait).clone());
             return Ok(o.project.clone());
         }
         let config = self
@@ -721,6 +730,7 @@ impl Hub {
             rows.push((real.clone(), Arc::downgrade(&state)));
         }
         project.set_battery_engine(battery_engine);
+        project.set_engine_wait(saman::lock(&self.engine_wait).clone());
         project.start_tier2();
         let weak = Arc::downgrade(&project);
         clock::spawn("search:driver", async move {
@@ -880,11 +890,12 @@ impl Hub {
                 None => None,
             },
             None => {
-                let mut why = self.builtin_reason(front);
-                if !down.is_empty() {
-                    why = format!("{why}; servers that did not answer: {}", down.join("; "));
-                }
-                notice = Some(why);
+                let engine_wait = saman::lock(&self.engine_wait).clone();
+                notice = Some(no_vectors_reason(
+                    engine_wait.as_deref(),
+                    || self.builtin_reason(front),
+                    &down,
+                ));
                 None
             }
         };
@@ -2084,11 +2095,28 @@ impl Hub {
     }
 }
 
+/// What a query's `vectors: not used` notice says: the engine's own wait when the chain names it (it is the source
+/// that would have answered), else the built-in model's state; then the servers that did not answer.
+pub fn no_vectors_reason(
+    engine_wait: Option<&str>,
+    builtin: impl FnOnce() -> String,
+    down: &[String],
+) -> String {
+    let mut why = match engine_wait {
+        Some(w) => format!("the engine waits: {w}"),
+        None => builtin(),
+    };
+    if !down.is_empty() {
+        why = format!("{why}; servers that did not answer: {}", down.join("; "));
+    }
+    why
+}
+
 /// Why a root waits, as the wire has it.
 fn wire_why(st: RootState) -> Option<w::PauseReason> {
     st.why().map(|why| w::PauseReason {
         name: why.name().to_owned(),
-        text: why.text().to_owned(),
+        text: why.text(),
     })
 }
 

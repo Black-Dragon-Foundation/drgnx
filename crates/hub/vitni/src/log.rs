@@ -97,6 +97,21 @@ pub fn rfc3339(secs: u64) -> String {
     )
 }
 
+/// Unix seconds of `YYYY-MM-DDTHH:MM:SSZ` (what [`rfc3339`] writes; `status.store.last_backup`).
+pub fn parse_rfc3339(t: &str) -> Option<u64> {
+    let (date, time) = t.strip_suffix('Z')?.split_once('T')?;
+    let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut c = time.split(':').map(|x| x.parse::<i64>().ok());
+    let (h, mi, s) = (c.next()??, c.next()??, c.next()??);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + s).ok()
+}
+
 fn today() -> String {
     let secs = crate::clock::wall()
         .duration_since(std::time::UNIX_EPOCH)

@@ -23,6 +23,7 @@ pub mod jobserver;
 pub mod learn;
 pub mod model;
 pub mod outputs;
+pub mod passkey;
 pub mod place;
 pub mod priority;
 pub mod reserve;

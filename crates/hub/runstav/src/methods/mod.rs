@@ -474,6 +474,8 @@ params! {
     JobsPin(runners::JobsPinParams),
     JobsArtifacts(runners::ArtifactsParams),
     JobsRetire(runners::RetireParams),
+    JobsGreen(runners::GreenParams),
+    JobsRecordsPrune(Empty),
 }
 
 /// Every method, in no order.

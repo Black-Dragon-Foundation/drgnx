@@ -1,0 +1,738 @@
+//! Jobs: the execution layer lives in `leidangr` (`leidangr::exec`); this module re-exports it, so every
+//! `crate::exec::…` path still holds.  What stays in the hub: the `exec/*` method handlers below (they read the front:
+//! its settings, its sessions' worktrees, the matrix), [`check`] (`jobs check`) and [`hostgrants`] (a session's
+//! networked job's host-port cards).
+
+pub use leidangr::exec::*;
+
+pub mod check;
+pub(crate) mod hostgrants;
+
+use crate::dispatch::Caller;
+use crate::front::Front;
+use crate::runners::local::Admission;
+use crate::runners::projects::Projects;
+use crate::runners::queue::{self, Machine, Placement, Queue};
+use runstav::methods::exec::{
+    ById, ExecKind, ExecRow, ExecStatus, Jobs, ListParams, LogParams, LogSlice, StartParams,
+    Started,
+};
+use runstav::wire::{Error, ErrorCode};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Open the runner on first use, from the front's folders, store and subscribers.
+/// Open the runner now (at the hub's start), so the jobs a hub before this one left running are watched again and
+/// their ends reach the sessions that started them.
+pub fn ensure_open(f: &Front) {
+    if let Err(e) = runner(f) {
+        tracing::warn!("jobs not re-attached: {}", e.message);
+    }
+}
+
+/// The queue of every machine, opening the runner first when it is not open yet.
+pub fn queue(f: &Front) -> Result<Arc<Queue>, Error> {
+    runner(f)?
+        .queue()
+        .ok_or_else(|| error(ErrorCode::Internal, "exec: the queue is not open yet"))
+}
+
+/// The project registry, opening the runner first when it is not open yet.
+pub async fn projects(f: &Front) -> Result<&Mutex<Projects>, Error> {
+    runner(f)?
+        .projects()
+        .await
+        .ok_or_else(|| error(ErrorCode::Internal, "exec: the jobs are not open yet"))
+}
+
+/// The edit histories a runner's returned changes are recorded in ([`Hooks::history`]): an applied patch is one
+/// version there.
+struct Histories {
+    hubs: Arc<crate::history::wire::Hubs>,
+    state: PathBuf,
+}
+
+impl ReturnedHistory for Histories {
+    fn record(
+        &self,
+        tree: &Path,
+        writes: &crate::runners::returned::Writes,
+        session: Option<&str>,
+        runner: &str,
+        at: f64,
+    ) -> Result<(), String> {
+        let (hub, tree) = self
+            .hubs
+            .of_tree(&self.state, tree)
+            .map_err(|e| e.message)?;
+        hub.on_returned_writes(&tree, writes, session, runner, at)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn patch_returned(&self, sid: &str, job: &str) -> bool {
+        crate::history::revert::patch_returned(&self.hubs, sid, job)
+    }
+}
+
+/// [`Hooks::cards`]' loop for job JOB of session SID (an `async fn`: the task it answers is itself awaitable).
+async fn cards_loop(
+    cards: hostgrants::Hub,
+    job: String,
+    sid: String,
+    web: Arc<gleipnir::net::proxy::WebState>,
+    events: tokio::sync::mpsc::Receiver<gleipnir::net::proxy::ProxyEvent>,
+) -> crate::clock::Spawned<()> {
+    hostgrants::start(cards, &job, &sid, web, events).await.0
+}
+
+fn runner(f: &Front) -> Result<&Runner, Error> {
+    let r = &f.core.exec;
+    if !r.is_open() {
+        let dirs = f
+            .dirs
+            .get()
+            .ok_or_else(|| error(ErrorCode::Internal, "exec: the store is not open yet"))?;
+        let settings = f.settings.clone();
+        let cards = hostgrants::Hub {
+            settings: f.settings.clone(),
+            writer: f.writer.clone(),
+            gate: f.core.matrix.clone(),
+            // read when the job starts, through the front the tools hold (it outlives the runner's hooks)
+            session: {
+                let tools = f.tool_hub.clone();
+                Arc::new(move |sid: &str| {
+                    let f = tools.front.get()?.upgrade()?;
+                    // an MCP session's columns are not held: the default (no role); browser.private asks anyway
+                    let who = f.core.agents.who(sid).unwrap_or_default();
+                    Some((
+                        who,
+                        crate::matrix_gate::ActionCtx::of_session(&f.core.runs.scopes(), sid),
+                    ))
+                })
+            },
+        };
+        let mut hooks = Hooks {
+            writer: Some(f.writer.clone()),
+            editors: Some(f.editors.clone()),
+            shell_env: f.shell_env.clone(),
+            nevers: Some(f.browser_nevers.clone()),
+            cards: Some(Arc::new(move |job: String, sid: String, web, events| {
+                let cards = cards.clone();
+                Box::pin(cards_loop(cards, job, sid, web, events))
+            })),
+            // read at each start, so a provider added since is left out too (as `Front::provider_key_envs`)
+            key_envs: Arc::new(move || {
+                crate::settings::providers::effective(
+                    &crate::settings::defaults().presets,
+                    &settings.current().loaded.values.ai_providers,
+                )
+                .into_iter()
+                .filter_map(|p| p.key_env.clone())
+                .collect()
+            }),
+            ..Hooks::default()
+        };
+        if let Some((serde_json::Value::String(m), _)) =
+            f.settings.effective("agents.job-memory", None)
+        {
+            hooks.memory = m;
+        }
+        hooks.runtime = f.core.agents.db().cloned();
+        hooks.history = Some(Arc::new(Histories {
+            hubs: f.core.history.clone(),
+            state: dirs.hub.clone(),
+        }));
+        // test-hooks: admission by this many slots (the fixed-slot path a macOS hub takes; 0: nothing is admitted)
+        #[cfg(feature = "test-hooks")]
+        if let Some(n) = std::env::var("DRGNX_TEST_JOB_SLOTS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+        {
+            hooks.admission = Admission::Fixed(n);
+        }
+        r.open(dirs.hub.join("exec"), hooks);
+        // the job keys' events go to the user's connections, their audit to the graph
+        if let Some(q) = r.queue() {
+            let editors = f.editors.clone();
+            q.keys()
+                .set_tell(move |event, data| editors.broadcast(event, data));
+            q.keys()
+                .set_sink(crate::runners::keys::graph_sink(f.writer.db.clone()));
+        }
+    }
+    Ok(r)
+}
+
+/// Where the request asks its job to run, and what its project's settings and the starter's `machines` cell say.
+async fn placement(
+    f: &Front,
+    c: &Caller,
+    p: &StartParams,
+    m: Machine,
+    runners: bool,
+) -> Result<Placement, Error> {
+    // the project's own value (the set the editor sent for it, under its id or slug), else the global one
+    let projects = match p.cwd.as_ref().map(|c| PathBuf::from(c.as_str())) {
+        // a git that cannot answer refuses the start: the global settings are never used in its project's place
+        Some(at) => eykt::project::project_of(&at)
+            .await
+            .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
+            .map(|r| vec![r.id, r.slug])
+            .unwrap_or_default(),
+        None => vec![],
+    };
+    let setting = |name: &str| {
+        projects
+            .iter()
+            .find_map(|pr| {
+                f.settings
+                    .effective(name, Some(pr))
+                    .filter(|(_, seen)| *seen)
+            })
+            .or_else(|| f.settings.effective(name, None))
+            .map(|(v, _)| v)
+    };
+    // a Mac job needs the Command Line Tools, the project's Homebrew packages and its toolchains; it can't run here,
+    // so it is heavy
+    let os = match p.os {
+        Some(runstav::methods::exec::JobOs::Macos) => forseti::Os::Macos,
+        _ => forseti::Os::Linux,
+    };
+    let features: Vec<String> = if os == forseti::Os::Macos {
+        let list = |name: &str| {
+            setting(name)
+                .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                .unwrap_or_default()
+        };
+        std::iter::once("xcode-clt".to_string())
+            .chain(
+                list("runners.mac-tools")
+                    .iter()
+                    .map(|t| format!("brew:{t}")),
+            )
+            .chain(
+                list("runners.mac-toolchains")
+                    .iter()
+                    .map(|t| format!("tool:{t}")),
+            )
+            .collect()
+    } else {
+        vec![]
+    };
+    // the features the request names (`jobs run --feature`): a machine without one never takes the job
+    let features: Vec<String> = features
+        .into_iter()
+        .chain(
+            p.features
+                .iter()
+                .flat_map(|f| f.iter())
+                .map(|f| f.to_string()),
+        )
+        .collect();
+    let send = setting("runners.send")
+        .and_then(|v| v.as_str().and_then(queue::SendMode::parse))
+        .unwrap_or_default();
+    let image = setting("runners.image").and_then(|v| v.as_str().map(String::from));
+    let weight = setting("runners.weight")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0);
+    let visibility = setting("runners.project-visibility")
+        .and_then(|v| v.as_str().map(crate::runners::sync::Visibility::parse))
+        .unwrap_or_default();
+    let shared_overlay = setting("runners.shared-overlay").and_then(|v| v.as_bool()) == Some(true);
+    let origin_key = setting("runners.origin-key")
+        .and_then(|v| v.as_str().map(String::from))
+        .filter(|s| !s.is_empty());
+    // the project's heavy patterns mark a job whose command line holds one; nothing else marks a job heavy
+    let line = p
+        .argv
+        .iter()
+        .map(|a| a.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let marked = os == forseti::Os::Macos
+        || setting("runners.heavy")
+            .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+            .unwrap_or_default()
+            .iter()
+            .any(|pat| !pat.is_empty() && line.contains(pat.as_str()));
+    // the starter's `machines` cell: a session's job leaves this machine only on an Allow (an Ask keeps it here); the
+    // user's always may. Asked only of a job that could leave at all, so a job that stays raises no card.
+    let could_leave = runners
+        && m != Machine::Local
+        && p.local_only != Some(true)
+        && (send == queue::SendMode::All
+            || (send == queue::SendMode::Heavy && (p.heavy == Some(true) || marked)));
+    let machines_cell = match &c.sid {
+        None => true,
+        Some(_) if !could_leave => true,
+        Some(sid) => {
+            let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
+            let cwd = p
+                .cwd
+                .as_ref()
+                .map(|c| PathBuf::from(c.as_str()))
+                .unwrap_or_default();
+            matches!(
+                decide_session_job(f, sid, &cwd, &argv, norn::matrix::Action::Machines).await,
+                crate::matrix_gate::Gate::Allow
+            )
+        }
+    };
+    Ok(Placement {
+        // a machine the user's connection named is theirs: the row says "pinned by you"
+        by_user: c.sid.is_none() && m != Machine::Auto,
+        machine: m,
+        heavy: p.heavy == Some(true) || marked,
+        keys: p
+            .keys
+            .iter()
+            .flat_map(|k| k.iter())
+            .map(|k| k.to_string())
+            .collect(),
+        local_only: p.local_only == Some(true),
+        background: p.background == Some(true),
+        writes: p
+            .writes
+            .iter()
+            .flat_map(|w| w.iter())
+            .map(|w| w.to_string())
+            .collect(),
+        priority: p.priority,
+        send,
+        machines_cell,
+        image,
+        weight,
+        visibility,
+        shared_overlay,
+        origin_key,
+        suite: suite_of(p),
+        net_hosts: vec![],
+        os,
+        features,
+        needs: p
+            .needs
+            .iter()
+            .flat_map(|n| n.iter())
+            .map(|n| n.as_str().to_string())
+            .collect(),
+        lane: lane_of(p)?,
+        unregistered: None,
+        pack_overlay: false,
+        pack: None,
+    })
+}
+
+/// The keys REQUESTED by name, when each is on the project's `runners.job-keys` list and, for a session's job,
+/// the matrix's `job.keys` allows it (an Ask refuses the start with its card, as `code.edit`'s does).
+async fn job_keys(
+    f: &Front,
+    c: &Caller,
+    p: &StartParams,
+    cwd: &std::path::Path,
+) -> Result<(), Error> {
+    let names: Vec<String> = p
+        .keys
+        .iter()
+        .flat_map(|k| k.iter())
+        .map(|k| k.to_string())
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let list = f
+        .settings
+        .effective("runners.job-keys", None)
+        .and_then(|(v, _)| serde_json::from_value::<Vec<String>>(v).ok())
+        .unwrap_or_default();
+    crate::runners::keys::on_the_project_list(&names, &list)
+        .map_err(|why| error(ErrorCode::InvalidParams, format!("keys: {why}")))?;
+    if let Some(sid) = &c.sid {
+        let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
+        gate_session_job(f, sid, cwd, &argv, norn::matrix::Action::JobKeys).await?;
+    }
+    Ok(())
+}
+
+/// A session's job runs commands in its worktree: the matrix's `code.edit` decides, as for the session's own tool
+/// calls.  An ask is refused here with its card, so the agent tries again once the user said yes.
+async fn gate_session_job(
+    f: &Front,
+    sid: &str,
+    cwd: &std::path::Path,
+    argv: &[String],
+    action: norn::matrix::Action,
+) -> Result<(), Error> {
+    use crate::matrix_gate::Gate;
+    match decide_session_job(f, sid, cwd, argv, action).await {
+        Gate::Allow => Ok(()),
+        Gate::Never(why) => Err(error(ErrorCode::NotAllowed, why)),
+        Gate::Ask(card) => Err(error(
+            ErrorCode::NotAllowed,
+            format!("running this job needs the user's yes (matrix card {card})"),
+        )),
+    }
+}
+
+/// The matrix's verdict on ACTION for the job SID starts.
+async fn decide_session_job(
+    f: &Front,
+    sid: &str,
+    cwd: &std::path::Path,
+    argv: &[String],
+    action: norn::matrix::Action,
+) -> crate::matrix_gate::Gate {
+    use crate::matrix_gate::ActionCtx;
+    let who = f.core.agents.who(sid).unwrap_or(norn::matrix::Who {
+        role: Some(runstav::methods::matrix::Role::Worker),
+        ..Default::default()
+    });
+    let command = argv.join(" ");
+    let ctx = ActionCtx {
+        facts: serde_json::from_value(
+            serde_json::json!({"command": command, "paths": [cwd.to_string_lossy()]}),
+        )
+        .unwrap_or_default(),
+        ..ActionCtx::of_session(&f.core.runs.scopes(), sid)
+    };
+    f.core
+        .matrix
+        .decide(&f.settings, &f.writer, who, action, ctx)
+        .await
+}
+
+pub async fn start(f: &Front, c: &Caller, p: StartParams) -> Result<Started, Error> {
+    start_as(f, c, p, None).await
+}
+
+// a job the hub starts for a command it doesn't trust: in `stjorn::host` (the orchestration gates make it)
+pub use stjorn::host::Sealed;
+
+/// `exec/start` of the sealed job S, made by the hub (P names no priority, keys or network).
+pub async fn start_sealed(f: &Front, s: &Sealed, mut p: StartParams) -> Result<Started, Error> {
+    if s.label.is_empty()
+        || !s
+            .label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(crate::agents::session::invalid(
+            "label",
+            "a sealed job's label: letters, digits, - and _",
+        ));
+    }
+    // a runner elsewhere would not run it in this sandbox
+    p.local_only = Some(true);
+    start_as(f, &crate::runner::user(), p, Some(s)).await
+}
+
+async fn start_as(
+    f: &Front,
+    c: &Caller,
+    p: StartParams,
+    gate: Option<&Sealed>,
+) -> Result<Started, Error> {
+    // a session's start is on its way until it answers: the merge gates wait for the run it brings (`orch::gates`)
+    let _starting = match (gate, &c.sid) {
+        (None, Some(sid)) => f
+            .core
+            .agents
+            .worktree(sid)
+            .map(|wt| f.core.exec.starting(wt)),
+        _ => None,
+    };
+    // `RATATOSKR_TEST_EXEC_START_DELAY_MS` (test-hooks): a session's start answers that late, as a slow machine's
+    #[cfg(feature = "test-hooks")]
+    if c.sid.is_some() && gate.is_none() {
+        static DELAY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let ms = *DELAY.get_or_init(|| {
+            std::env::var("RATATOSKR_TEST_EXEC_START_DELAY_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        });
+        if ms > 0 {
+            crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+    }
+    // the hub sets an agent's job's priority; only the user's connections choose one
+    if c.sid.is_some() && p.priority.is_some() {
+        return Err(crate::agents::session::invalid(
+            "priority",
+            "only the user's connections set a job's priority (background lowers it)",
+        ));
+    }
+    // an agent's job never changes the user's packages: the hub's rule, whatever the sandbox would let through (a
+    // gate's run is an agent's command)
+    if c.sid.is_some() || gate.is_some() {
+        let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
+        // nor pushes: a push goes through the session's shell tool, where the push gate and the matrix see it
+        if crate::orch::push::parse(&argv.join(" ")) != crate::orch::push::Parsed::NotPush {
+            return Err(error(
+                ErrorCode::NotAllowed,
+                "argv: a job never pushes; push from your shell tool, where the push gate judges each ref it sends",
+            ));
+        }
+        if let Some(why) = packages::changes_packages(&argv) {
+            return Err(error(
+                ErrorCode::NotAllowed,
+                format!(
+                    "argv: {why} changes your packages: an agent's job never installs, updates or removes your packages (suggest one with extensions_suggest)"
+                ),
+            ));
+        }
+    }
+    let r = runner(f)?;
+    let q = r
+        .open_queue()
+        .map_err(|e| error(ErrorCode::Internal, e.message))?;
+    let machine = machine(&p, &q)?;
+    let runners = q.runners() > 0;
+    let kind = match p.kind.unwrap_or(ExecKind::Other) {
+        ExecKind::Cargo => CheckKind::Cargo,
+        ExecKind::Ert => CheckKind::Ert,
+        ExecKind::Domr => CheckKind::Domr,
+        ExecKind::Other => CheckKind::Other,
+        ExecKind::Container => CheckKind::Container,
+    };
+    let user = user_job(&c.sid, kind, &p)?;
+    // a provider's key variable is refused as a key-like name is (the registry's check knows only the names)
+    let key_envs = f.provider_key_envs();
+    if let Some(i) = user.env.iter().position(|(n, _)| key_envs.contains(n)) {
+        return Err(crate::agents::session::invalid(
+            &format!("env[{i}].name"),
+            format!(
+                "{} is a provider's key variable and is not passed to a job",
+                user.env[i].0
+            ),
+        ));
+    }
+    let action = if kind == CheckKind::Container {
+        norn::matrix::Action::JobContainer
+    } else {
+        norn::matrix::Action::CodeEdit
+    };
+    let cwd = p
+        .cwd
+        .as_ref()
+        .map(|c| PathBuf::from(c.as_str()))
+        .ok_or_else(|| error(ErrorCode::InvalidParams, "cwd: the folder the job runs in"))?;
+    // A session's job works in the session's own worktree (or a folder inside it), whatever folder the request names.
+    // A gate's run works in its detached tree.
+    let worktree = match (gate, &c.sid) {
+        (Some(g), _) => Some(g.tree.clone()),
+        (None, Some(sid)) => Some(f.core.agents.worktree(sid).ok_or_else(|| {
+            error(
+                ErrorCode::NotAllowed,
+                format!("session {sid} is not held by this hub"),
+            )
+        })?),
+        (None, None) => None,
+    };
+    let cwd = match &worktree {
+        Some(wt) => confined(&cwd, wt)?,
+        None => cwd,
+    };
+    // each phase's real time, logged when the start took over a second (macOS round 5: an agent's start took ~15 s,
+    // and the review overtook it)
+    let mut phases = Phases::new();
+    if let Some(sid) = &c.sid {
+        let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
+        gate_session_job(f, sid, &cwd, &argv, action).await?;
+        phases.end("matrix");
+    }
+    job_keys(f, c, &p, &cwd).await?;
+    phases.end("keys");
+    // a confined user_u login can't run rootless podman: refused here, with the cause and an admin's fix
+    if kind == CheckKind::Container
+        && let Some(why) = sleipnir::linux::confined::refusal()
+    {
+        return Err(error(ErrorCode::NotAllowed, why));
+    }
+    // The Network cell: an Allow gives the job its proxy (never a network of its own), a Never leaves it with none, an
+    // Ask refuses the start with the card (the matrix keeps one open card per question, so a start while it is open
+    // finds it and makes no second).  A job the user starts has no cell: it gets the proxy only when it asks.
+    let net = match (&c.sid, kind) {
+        (Some(sid), CheckKind::Container) => {
+            use crate::matrix_gate::Gate;
+            let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
+            match decide_session_job(f, sid, &cwd, &argv, norn::matrix::Action::Network).await {
+                Gate::Allow => Some(crate::agents::launch::NetCell::ProviderAndPackages),
+                Gate::Never(_) => None,
+                Gate::Ask(card) => {
+                    return Err(error(
+                        ErrorCode::NotAllowed,
+                        format!("this job's network needs the user's yes (matrix card {card})"),
+                    ));
+                }
+            }
+        }
+        (None, CheckKind::Container) => {
+            (p.network == Some(true)).then_some(crate::agents::launch::NetCell::ProviderAndPackages)
+        }
+        _ => None,
+    };
+    let container = match (&p.image, kind) {
+        (Some(image), CheckKind::Container) => Some(ContainerJob {
+            image: image.to_string(),
+            caps: crate::settings::containers::caps(&f.settings.current().loaded.values),
+            net,
+        }),
+        (None, CheckKind::Container) => {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                "image: a container job names an image",
+            ));
+        }
+        _ => None,
+    };
+    phases.end("network");
+    let place = placement(f, c, &p, machine, runners).await?;
+    phases.end("placement");
+    // a Mac job runs on a Mac runner as a host job: never in a container, never on this machine
+    if place.os == forseti::Os::Macos && (container.is_some() || place.local_only) {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "os: a macos job runs on a Mac runner, never in a container or on this machine only",
+        ));
+    }
+    let spec = ExecSpec {
+        starter: match gate {
+            Some(g) => Starter::Sealed(format!("sealed-{}", g.label)),
+            None => c.sid.clone().map_or(Starter::User, Starter::Session),
+        },
+        cwd,
+        worktree,
+        argv: p.argv.iter().map(|a| a.to_string()).collect(),
+        timebox: requested_timebox(&p),
+        kind,
+        container,
+        user,
+        place,
+    };
+    let id = r
+        .start(spec)
+        .await
+        .map_err(|r| error(ErrorCode::InvalidParams, r.message))?;
+    phases.end("start");
+    phases.log_if_slow(&id);
+    let text = if r.is_queued(&id) {
+        let why = r
+            .get(&id)
+            .and_then(|row| {
+                row.waiting
+                    .or(row.machine.map(|m| format!("it runs on {m}")))
+            })
+            .unwrap_or_else(|| "it waits for room".into());
+        format!(
+            "job {id} is queued ({why}); it starts when a machine admits it: end your turn, you will be woken with the result"
+        )
+    } else {
+        format!("job {id} runs: end your turn; you will be woken with the result")
+    };
+    Ok(Started { text, id })
+}
+
+/// An `exec/start`'s phases in real time: each [`Phases::end`] closes one; [`Phases::log_if_slow`] logs them all when
+/// the whole start took over a second (a slow start lets a review overtake the run it should see).
+struct Phases {
+    began: std::time::Instant,
+    last: std::time::Instant,
+    done: Vec<(&'static str, Duration)>,
+}
+
+impl Phases {
+    fn new() -> Self {
+        let now = crate::clock::real_now();
+        Phases {
+            began: now,
+            last: now,
+            done: Vec::new(),
+        }
+    }
+
+    fn end(&mut self, phase: &'static str) {
+        let now = crate::clock::real_now();
+        self.done.push((phase, now - self.last));
+        self.last = now;
+    }
+
+    fn log_if_slow(&self, id: &str) {
+        let total = self.last - self.began;
+        if total > Duration::from_secs(1) {
+            let each: Vec<String> = self
+                .done
+                .iter()
+                .map(|(p, d)| format!("{p} {} ms", d.as_millis()))
+                .collect();
+            tracing::info!(
+                job = id,
+                "exec/start took {} ms: {}",
+                total.as_millis(),
+                each.join(", ")
+            );
+        }
+    }
+}
+
+pub async fn get(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
+    visible(runner(f)?, c, p.id.as_str())
+}
+
+pub async fn list(f: &Front, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
+    Ok(Jobs {
+        jobs: runner(f)?.list(
+            p.session.as_ref().map(|s| s.as_str()),
+            p.running == Some(true),
+        ),
+    })
+}
+
+pub async fn stop(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
+    let r = runner(f)?;
+    visible(r, c, p.id.as_str())?;
+    r.stop(p.id.as_str()).await
+}
+
+/// `exec/bump`: a queued job raised to priority 1 (classes `[User]`: the registry refuses every other connection).
+pub async fn bump(f: &Front, _: &Caller, p: ById) -> Result<ExecRow, Error> {
+    let id = p.id.as_str();
+    runner(f)?.bump(id).ok_or_else(|| {
+        error(
+            ErrorCode::InvalidParams,
+            format!("job {id} is not in the queue"),
+        )
+    })
+}
+
+pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error> {
+    let r = runner(f)?;
+    let row = visible(r, c, p.id.as_str())?;
+    let running = matches!(row.status, ExecStatus::Running | ExecStatus::Queued);
+    if let Some(bytes) = p.tail_bytes {
+        return Ok(LogSlice {
+            lines: r.log_tail(p.id.as_str(), bytes),
+            id: row.id,
+            from: None,
+            next: None,
+            running,
+        });
+    }
+    let from = p.from.unwrap_or(0);
+    let n = p.n.unwrap_or(200) as usize;
+    let mut lines = r.log_slice(p.id.as_str(), from as usize, n + 1);
+    let more = lines.len() > n;
+    lines.truncate(n);
+    Ok(LogSlice {
+        id: row.id,
+        from: Some(from),
+        next: more.then(|| from + n as u64),
+        lines,
+        running,
+    })
+}
+
+#[cfg(test)]
+mod tests;

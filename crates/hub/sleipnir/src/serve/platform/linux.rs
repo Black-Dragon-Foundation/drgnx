@@ -21,6 +21,8 @@ use std::time::Duration;
 
 /// How long the relay sidecar's image check or import may take.
 const PX_IMAGE_LIMIT: Duration = Duration::from_secs(60);
+/// How long a stage's units command may run before the job goes without pass records.
+const UNITS_LIMIT: Duration = Duration::from_secs(120);
 
 /// Linux: transient systemd user units in job slices, rootless podman containers, cgroups and PSI.
 pub struct LinuxPlatform {
@@ -478,6 +480,128 @@ impl Platform for LinuxPlatform {
             .and_then(|p| p.parse::<u32>().ok())
             .unwrap_or(0);
         Ok((unit, pid))
+    }
+
+    /// ARGV in the attempt's own container (its image, source, caches and outputs; no keys, no network), to completion:
+    /// its output. A host stage runs it in its folder. Bounded by [`UNITS_LIMIT`].
+    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
+        let (dir, meta) = (req.dir, req.meta);
+        let id = &meta.r.job;
+        let mut m = meta.clone();
+        m.spec.command = argv.to_vec();
+        m.spec.keys = vec![];
+        let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, "job.slice");
+        ra.allowed = podman::allowed_for(
+            meta.spec.project.as_str(),
+            &self.features,
+            &self.kvm_projects,
+        );
+        let plan = super::artifacts::prepare(
+            &self.root,
+            dir,
+            req.src,
+            &m.spec,
+            &m.grant,
+            &super::artifacts::Attempt {
+                id: &format!("{id}.{}", meta.r.attempt),
+                pooled: req.pooled,
+            },
+            &ra,
+        )?;
+        let out = match &plan {
+            super::artifacts::Plan::Host { argv, env, cwd } => {
+                let (Some(program), rest) = (argv.first(), argv.get(1..).unwrap_or_default())
+                else {
+                    return Err(villa::Error::invalid("the units command is empty"));
+                };
+                let env: Vec<(&str, &str)> =
+                    env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                match cwd {
+                    Some(c) => {
+                        let mut args = vec![
+                            "-c".to_string(),
+                            "cd \"$1\" && shift && exec \"$@\"".to_string(),
+                            "sh".to_string(),
+                            c.display().to_string(),
+                            program.clone(),
+                        ];
+                        args.extend(rest.iter().cloned());
+                        run::limited(Path::new("sh"), &args, &env, UNITS_LIMIT)?
+                    }
+                    None => run::limited(Path::new(program), rest, &env, UNITS_LIMIT)?,
+                }
+            }
+            super::artifacts::Plan::Run(r) => {
+                let Some(image) = req.image.clone() else {
+                    return Err(villa::Error::invalid(
+                        "a runner job is a container job: it needs an image",
+                    ));
+                };
+                let caps = job_caps(&m.grant, image, req.pins.clone());
+                let creq = ContainerReq {
+                    features: vec![],
+                    image: r.image.clone(),
+                    argv: r.argv.clone(),
+                    worktree: req.src.to_path_buf(),
+                    subdir: if meta.spec.cwd == Path::new(".") {
+                        PathBuf::new()
+                    } else {
+                        meta.spec.cwd.clone()
+                    },
+                    job: id.clone(),
+                    net: false,
+                    keys: None,
+                    runner: Some(RunnerMounts {
+                        writes_tree: false,
+                        outputs: r.outputs.clone(),
+                        caches: r.caches.clone(),
+                        git_ro: req.git_ro.map(Path::to_path_buf),
+                        jobserver: req.jobserver.map(Path::to_path_buf),
+                        uses: r.uses.clone(),
+                        out: r.out.clone(),
+                        env: r.env.clone(),
+                    }),
+                };
+                let mut args = vec![];
+                for a in
+                    podman::argv(&creq, &caps, &ra).map_err(|r| villa::Error::invalid(r.message))?
+                {
+                    args.push(
+                        a.into_string()
+                            .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
+                    );
+                }
+                let name = podman::name_of(&ra.name_prefix, id)
+                    .map_err(|r| villa::Error::invalid(r.message))?;
+                let out = run::limited(Path::new("podman"), &args, &[], UNITS_LIMIT);
+                // the listing's container is gone before the job's own starts under the same name
+                if let Err(e) = run::limited(
+                    Path::new("podman"),
+                    &["rm", "-f", &name],
+                    &[],
+                    run::SYSTEMCTL_LIMIT,
+                ) {
+                    crate::eline!("sleipnir serve: the units container {name}: {e}");
+                }
+                out?
+            }
+        };
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let tail: String = err
+                .chars()
+                .rev()
+                .take(400)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            return Err(villa::Error::unavailable(format!(
+                "the units command exited {}: {tail}",
+                out.status
+            )));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     fn active(&self, unit: &str) -> bool {
