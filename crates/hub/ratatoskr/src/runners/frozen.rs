@@ -1,0 +1,239 @@
+//! A frozen tree as the check graph reads it (docs/develop/hub.md, "Runners: checks"): the commit's files with the
+//! uncommitted changes laid over them, all as they were when the check was submitted. The committed files come from git
+//! and the changed ones from the hub's blob store, so an edit made in the worktree afterwards reaches neither the
+//! graph nor the job a runner syncs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use sha2::{Digest, Sha256 as Sha};
+use sleipnir::artifact::image::TreeFiles;
+use sleipnir::proto::ManifestEntry;
+
+use super::sync::{self, Frozen};
+
+/// What the overlay did to one path.
+enum Change {
+    /// The file's bytes are in the blob store under this sha256.
+    Put([u8; 32]),
+    Deleted,
+}
+
+/// A frozen tree: [`TreeFiles`] over its commit and its overlay.
+pub struct FrozenFiles {
+    top: PathBuf,
+    commit: String,
+    frozen: Frozen,
+    changed: BTreeMap<String, Change>,
+    paths: BTreeSet<String>,
+    /// `(path, git blob id)` of every file, the overlay's laid over the commit's.
+    listing: Vec<(String, String)>,
+}
+
+fn path_of(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw).into_owned()
+}
+
+impl FrozenFiles {
+    /// FROZEN's tree: its commit's listing read from git, the overlay's files read from the store.
+    pub fn new(frozen: &Frozen) -> villa::Result<FrozenFiles> {
+        let top = frozen.worktree.clone();
+        let committed = sync::tree_listing(&top, &frozen.tree)?;
+        let mut changed = BTreeMap::new();
+        for e in &frozen.manifest {
+            match e {
+                ManifestEntry::File { path, sha256, .. } => {
+                    changed.insert(path_of(path), Change::Put(sha256.0));
+                }
+                ManifestEntry::Deleted { path } => {
+                    changed.insert(path_of(path), Change::Deleted);
+                }
+            }
+        }
+        let mut by_path: BTreeMap<String, String> = committed.into_iter().collect();
+        for (path, change) in &changed {
+            match change {
+                Change::Deleted => {
+                    by_path.remove(path);
+                }
+                Change::Put(sha) => {
+                    let bytes = std::fs::read(sync::blob_path(frozen, sha))
+                        .map_err(|e| villa::Error::io(format!("{path}: {e}")))?;
+                    by_path.insert(path.clone(), sleipnir::sync::returned::blob_id(&bytes));
+                }
+            }
+        }
+        Ok(FrozenFiles {
+            top,
+            commit: frozen.commit.clone(),
+            frozen: frozen.clone(),
+            changed,
+            paths: by_path.keys().cloned().collect(),
+            listing: by_path.into_iter().collect(),
+        })
+    }
+
+    /// `(path, git blob id)` of the tree's files: what an artifact's `inputs` globs are matched on.
+    pub fn listing(&self) -> &[(String, String)] {
+        &self.listing
+    }
+
+    fn bytes(&self, path: &str) -> Option<Vec<u8>> {
+        match self.changed.get(path) {
+            Some(Change::Deleted) => None,
+            Some(Change::Put(sha)) => std::fs::read(sync::blob_path(&self.frozen, sha)).ok(),
+            None => self
+                .paths
+                .contains(path)
+                .then(|| {
+                    sync::show_file(&self.top, &self.commit, path)
+                        .ok()
+                        .flatten()
+                })
+                .flatten()
+                .map(String::into_bytes),
+        }
+    }
+}
+
+impl TreeFiles for FrozenFiles {
+    fn sha256(&self, path: &str) -> Option<String> {
+        let bytes = self.bytes(path)?;
+        Some(
+            Sha::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        )
+    }
+
+    fn text(&self, path: &str) -> Option<String> {
+        String::from_utf8(self.bytes(path)?).ok()
+    }
+
+    fn is_dir(&self, path: &str) -> bool {
+        let p = path.trim_end_matches('/');
+        p.is_empty()
+            || p == "."
+            || self
+                .paths
+                .range(format!("{p}/")..)
+                .next()
+                .is_some_and(|x| x.starts_with(&format!("{p}/")))
+    }
+
+    fn files_under(&self, dir: &str) -> Vec<String> {
+        let d = dir.trim_end_matches('/');
+        let prefix = if d.is_empty() || d == "." {
+            String::new()
+        } else {
+            format!("{d}/")
+        };
+        self.paths
+            .iter()
+            .filter_map(|p| p.strip_prefix(&prefix).map(String::from))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = crate::proc::Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A repository with a committed `.drgnx/jobs.toml` and `a`, and a worktree edit of `a`.
+    fn frozen_repo(t: &Path) -> (PathBuf, Frozen) {
+        let work = t.join("work");
+        std::fs::create_dir_all(work.join(".drgnx")).unwrap();
+        git(t, &["init", "-q", work.to_str().unwrap()]);
+        crate::fsio::write(work.join(".drgnx/jobs.toml"), "project = \"p\"\n").unwrap();
+        crate::fsio::write(work.join("a"), "one\n").unwrap();
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-qm", "first"]);
+        // an uncommitted edit and a new file: the overlay
+        crate::fsio::write(work.join("a"), "two\n").unwrap();
+        crate::fsio::write(work.join("new"), "n\n").unwrap();
+        let f = sync::freeze(
+            &work,
+            &[],
+            sync::Visibility::Private,
+            false,
+            &t.join("blobs"),
+        )
+        .unwrap();
+        (work, f)
+    }
+
+    /// [D] pure (temp repo, real git): the tree as frozen: the overlay over the commit, whatever the worktree holds later
+    #[test]
+    fn an_edit_after_submit_never_reaches_the_job() {
+        let t = tempfile::tempdir().unwrap();
+        let (work, frozen) = frozen_repo(t.path());
+        let files = FrozenFiles::new(&frozen).unwrap();
+        assert_eq!(
+            files.text("a").as_deref(),
+            Some("two\n"),
+            "the overlay is laid over the commit"
+        );
+        assert_eq!(files.text("new").as_deref(), Some("n\n"));
+        assert_eq!(
+            files.text(".drgnx/jobs.toml").as_deref(),
+            Some("project = \"p\"\n")
+        );
+        let before = files.sha256("a");
+        let listed = files.listing().to_vec();
+        // edits after the freeze: the changed file, the committed project file, a file deleted
+        crate::fsio::write(work.join("a"), "three\n").unwrap();
+        crate::fsio::write(work.join(".drgnx/jobs.toml"), "project = \"other\"\n").unwrap();
+        std::fs::remove_file(work.join("new")).unwrap();
+        assert_eq!(files.text("a").as_deref(), Some("two\n"));
+        assert_eq!(files.sha256("a"), before);
+        assert_eq!(files.text("new").as_deref(), Some("n\n"));
+        assert_eq!(
+            files.text(".drgnx/jobs.toml").as_deref(),
+            Some("project = \"p\"\n")
+        );
+        assert_eq!(files.listing(), listed.as_slice());
+        // and a second reader built from the same freeze agrees
+        let again = FrozenFiles::new(&frozen).unwrap();
+        assert_eq!(again.text("a").as_deref(), Some("two\n"));
+    }
+
+    /// [D] pure (temp repo, real git): folders and listings as `TreeFiles` has them
+    #[test]
+    fn folders_and_files_under_a_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let (_, frozen) = frozen_repo(t.path());
+        let files = FrozenFiles::new(&frozen).unwrap();
+        assert!(files.is_dir(".drgnx"));
+        assert!(files.is_dir("."));
+        assert!(!files.is_dir("a"));
+        assert!(!files.is_dir("missing"));
+        assert_eq!(files.files_under(".drgnx"), vec!["jobs.toml".to_string()]);
+        assert_eq!(files.files_under(".").len(), 3);
+    }
+}

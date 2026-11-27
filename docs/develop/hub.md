@@ -2,6 +2,18 @@
 
 User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-the-gateway).
 
+## Crates of the hub
+
+`ratatoskr` is being split into crates, one wave at a time (plan: the ratatoskr split). A crate depends only on the
+crates above it in this table, and `standards.toml` (`[[layer]]`) fails a back-edge, a dev-dependency back-edge too.
+`ratatoskr` re-exports each moved module under its old path (`ratatoskr::fsio`, `crate::soft`), so callers did not change.
+
+| Crate | What | Depends on |
+|---|---|---|
+| `stofn` | the standards shims (`soft`, `fsio`, `proc`), `shell_env`, the wire error helpers, `Origin`, `Caller` and `peer_allowed`, a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
+| `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`) and `project::project_of` | `eitri`, `gleipnir`, `norn`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
+| `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`) | `eitri`, `eykt`, `saman`, `stofn`, `urdr`, `villa` |
+
 ## Processes
 
 - **The client** (`core/drgnx-hub-client.el`, feature `drgnx-hub-client`): everything an editor, the CLI or the
@@ -19,7 +31,7 @@ User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-t
   and never a provider key (`drgnx-hub-ensure` unsets every provider's `:key-env` for the start). Keys come over the
   socket instead (`gateway/keys`, below). Its `PATH` is the starting Emacs's, until an Emacs that read the user's
   login shell (`core/drgnx-shell-env.el`, at start and Shell: Reload Environment) finds `PATH`
-  changed and sends `env/set`. The front serves `env/set` itself (`ratatoskr/src/shell_env.rs`): the variables
+  changed and sends `env/set`. The front serves `env/set` itself (`stofn/src/shell_env.rs`): the variables
   are an overlay in the hub's memory (`ShellEnv`), and every process the hub starts next (agent sessions, jobs, podman,
   git for plan runs) takes its environment from the process's with the overlay applied, so `PATH` is the login
   shell's directories, then the hub's own that the shell's do not name. The hub's own environment is never changed.
@@ -66,7 +78,8 @@ User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-t
   waits on anything that can hang. Last, it stops its store
   threads (runtime.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped,
   and that wait has no limit. Every 5 s while a thread is still stopping, the log names it as an error, with how many
-  requests it still has queued. A second SIGTERM or SIGINT during that wait ends the hub at once, and the log says
+  requests it still has queued, and for runtime.db's the request it runs now (where it was asked from, how long it has
+  run). A second SIGTERM or SIGINT during that wait ends the hub at once, and the log says
   which thread's queued writes were abandoned at the user's request; one that came before the wait began (while the
   hub ended its sessions or closed its connections) does not. Then the hub exits 0. The log is tracing JSON, one object per line, in `<state>/hub/log/hub-YYYY-MM-DD.jsonl` (UTC days, 0600,
   the newest 7 kept, written by tracing-appender's non-blocking worker). Warnings and errors also go to stderr, behind
@@ -88,7 +101,8 @@ User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-t
   cargo feature `test-hooks` (off in the binary install.sh builds) holds the test-only surfaces: the `__test_flood`
   method, `__test_matrix_ask {action, who, session?, plan?, facts?}` (the matrix gate asked as the hub's own callers
   ask it, answered `{gate, card?, why?}`: the browser card rows raise their cards with it), `--idle-tick-ms N` (the
-  restart-when-idle tick), `--test-clock`, `__test_advance`, `--test-sequencer` and
+  restart-when-idle tick), `--embed-idle-ms N` (the entity embedder's quiet time before a round, 60 s otherwise: a
+  scenario that waits for a round sets it short), `--test-clock`, `__test_advance`, `--test-sequencer` and
   `__test_barrier` ([Test hooks](#test-hooks)), `--test-hold-store` (at the hub's end runtime.db's thread is held by a
   job until the hub gets SIGUSR1, with one write queued behind it, so a test sees the end close its connections first
   and then write that queue, or a second SIGTERM abandon it; only SIGUSR1 releases the job, never the runtime's end),
@@ -215,7 +229,9 @@ build, becomes the baseline). Once another build is confirmed, the `notice` even
 `{source: "hub", severity: "warn", id: "restart-when-idle", life: "condition", text: "drgnx was updated; the hub
 restarts when its N running turns finish", command: "hub-restart-now"}` is sent (again when N changes), and the hub
 exits 75 the first time nothing is busy: **idle** is none of the hub's own sessions running a turn (an idle chat does
-not count), so a busy hub is never restarted.
+not count) and none with a closed step still to be written (`Session::steps_pending`: handed to the step writer, its
+row not yet in the `step` table), so a busy hub is never restarted and a restart never loses a turn's last anchors. A
+shutdown the user starts is unchanged: it does not wait.
 
 ### Ratatoskr's children (`draugr`)
 
@@ -656,7 +672,8 @@ last, events: [{id, at, agent, job, task, kind, summary, data?}]}`, after `since
 1000), `data` the parsed JSON object. `last` is the newest id answered, or `since` when there is none. `status` also
 says `gateway: {port?, registrations, requests,
 errors, fallbacks, bytes_in, bytes_out, providers, keys_held, keys_refused?, warnings}`, the front's own gateway
-([Registrations](#registrations)): `providers` is how many the table has, `keys_held` the providers whose key the hub
+([Registrations](#registrations)): `registrations` counts the agents' and editors' (the token the hub's own embedders
+use is not one), `providers` is how many the table has, `keys_held` the providers whose key the hub
 holds (never a key), `keys_refused` why it takes none (only when it could not be hardened), `errors` the requests answered with no status or one of 400 and up. The front also serves the
 gateway's methods, `gateway/{register,unregister,keys,set-budget}` and `spend`, the settings' (`config/settings`,
 `config/changed`) and `env/set`; the rest, next section.
@@ -1337,14 +1354,12 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `agents/history/resume` | user | `{id: string, profile?: string, provider: "claude" \| "gemini" \| "codex", route: "copy" \| "original"}` | `{route: "copy" \| "original", session: string}` | yes |
 | `agents/history/search` | user | `{query: string}` | `{hits?: [PastHit]}` | no |
 | `agents/history/status` | user | `{}` | `{drift?: [PastDrift], on: boolean, sessions: natnum}` | no |
-| `agents/history/subscribe` | user | `{limit?: natnum, query?: string, view: string, workspace?: AbsPath}` | `boolean` | no |
 | `agents/huddle/get` | user | `{id: Id}` | `Huddle` | no |
 | `agents/huddle/start` | user | `{clash?: string, sessions?: [Id]}` | `Huddle` | yes |
 | `agents/kill` | user | `{id: Id}` | `boolean` | yes |
 | `agents/list` | user, agent, service | `{}` | `{sessions?: [Snapshot]}` | no |
 | `agents/move` | user | `{id: Id, profile: string}` | `{id: string, name: string}` | yes |
 | `agents/pair` | user | `{id: Id, on: boolean}` | `boolean` | no |
-| `agents/panel/look` | user | `{bg_selected?: string, dear_cost?: number, ledger_open?: boolean, lens?: [string], lens_on?: natnum, older?: boolean, open?: [string], pins?: [string], rows?: [[natnum, boolean]], slow_secs?: number, view: string}` | `boolean` | no |
 | `agents/pause` | user | `{id: Id}` | `boolean` | yes |
 | `agents/permission` | user | `{id: Id, option?: string, request: RequestId}` | `boolean` | yes |
 | `agents/presence/get` | user | `{file: string}` | `{entries?: [PresenceEntry], file: string, rel?: string, repo?: string}` | no |
@@ -1352,9 +1367,6 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `agents/probe` | user | `{profile: string, wait_s?: natnum}` | `{agent?: AgentInfo, ok: boolean, stderr_tail?: string, why?: string}` | no |
 | `agents/role` | user | `{id: Id, role: "manager" \| "worker" \| "chat"}` | `boolean` | yes |
 | `agents/send` | user | `{id: Id, if_free?: boolean, intent?: "steer" \| "ask", text: Prompt}` | `boolean` | yes |
-| `agents/side/close` | user | `{view: string}` | `boolean` | no |
-| `agents/side/set` | user | `{refresh?: boolean, view: string}` | `boolean` | no |
-| `agents/side/subscribe` | user | `{view: string}` | `boolean` | no |
 | `agents/slice` | user | `{from_step: natnum, id: Id, n?: natnum}` | `{entries?: [[natnum, Entry]], id: string, next?: natnum, steps?: [Step]}` | no |
 | `agents/start` | user | `{about?: string, cwd?: AbsPath, document?: AbsPath, env?: [{name: EnvName, value: string}], job?: Id, profile: string, role?: "manager" \| "worker" \| "chat", task?: TaskRef}` | `{id: string, name: string}` | yes |
 | `agents/stop` | user | `{id: Id}` | `boolean` | yes |
@@ -1371,14 +1383,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `budget/raise` | user | `{card: natnum, limits?: [{amount: number, unit: "tokens" \| "count" \| "usd" \| "usd-est" \| "limit-share"}], resume?: boolean}` | `{held?: [BudgetHeld], resumed?: [string], view: BudgetView}` | yes |
 | `budget/set` | user | `{limits?: [{amount: number, unit: "tokens" \| "count" \| "usd" \| "usd-est" \| "limit-share"}], scope: {project: string} \| {spec: string} \| {plan: string} \| {run: Id} \| {task: string} \| {manager: Id} \| {worker: Id}}` | `{limits?: [Limit], remaining?: [Limit], scope: {project: string} \| {spec: string} \| {plan: string} \| {run: Id} \| {task: string} \| {manager: Id} \| {worker: Id}, spent?: [Limit]}` | yes |
 | `budget/tree` | user | `{after?: string, depth?: natnum, root?: {project: string} \| {spec: string} \| {plan: string} \| {run: Id} \| {task: string} \| {manager: Id} \| {worker: Id}}` | `{next?: string, nodes?: [BudgetNode]}` | no |
-| `budgets/page/close` | user | `{view: string}` | `boolean` | no |
-| `budgets/page/set` | user | `{refresh?: boolean, view: string}` | `boolean` | no |
-| `budgets/page/subscribe` | user | `{view: string}` | `boolean` | no |
-| `buffers/set` | user | `{ops: [{op: "reset"} \| {file?: string, id: string, modified?: boolean, name: string, op: "put"} \| {id: string, modified: boolean, op: "modified"} \| {id: string, op: "remove"} \| {ids?: [string], op: "scope"} \| {op: "filter", text?: string}], view: string}` | `boolean` | no |
 | `cards/settle` | user | `{card: natnum, choice: Text}` | `{settled: boolean}` | yes |
-| `changes/close` | user | `{view: string}` | `boolean` | no |
-| `changes/set` | user | `{filter?: {agent?: string, task?: string}, refresh?: boolean, view: string}` | `boolean` | no |
-| `changes/subscribe` | user | `{view: string}` | `boolean` | no |
 | `comments/add` | user | `{anchor: {heading?: [string], key?: string, quote?: string, state?: string}, record: string, text: string}` | `{anchor: Anchor, comment: string, sent_to?: string}` | yes |
 | `comments/list` | user | `{record: string}` | `{threads: [Thread]}` | no |
 | `comments/reply` | user | `{comment: string, text: string}` | `{at: number, author: string, id: string, text: string}` | yes |
@@ -1392,15 +1397,11 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `debug/bisect/states` | user | `{good?: {id: string, kind: string}, root: string}` | `{states: [any]}` | no |
 | `debug/breakpoint-locations` | user | `{line: natnum, path: string, session: string}` | `{locations: [BreakpointLocation]}` | no |
 | `debug/breakpoints` | user | `{kind?: string, op?: {adapter?: string, column?: natnum, condition?: string, enabled?: boolean, hit?: string, id?: natnum, instruction?: string, line?: natnum, log?: string, name?: string, offset?: integer, op: string, path?: string, triggered_by?: natnum}, path?: string, root: string, session?: string}` | `DebugBreakpointsView` | no |
-| `debug/children` | user | `{epoch?: natnum, reference: integer, session: string}` | `{variables: [DebugChild]}` | no |
 | `debug/compare` | user | `{fork: string, run: string}` | `DebugForkView` | no |
 | `debug/completions` | user | `{column: natnum, frame?: integer, session: string, text: string}` | `{targets: [CompletionTarget]}` | no |
 | `debug/configs` | user | `{adapters?: [JsonObject], file?: string, language?: string, root: string, user?: [JsonObject]}` | `{configs: [DebugConfig], error?: DebugFileError, last?: string}` | no |
 | `debug/control` | user | `{granularity?: string, op: string, session: string, thread?: integer}` | `boolean` | no |
-| `debug/data-breakpoint` | user | `{access_type?: string, data_id?: string, name?: string, node?: string, op: string, reference?: integer, session?: string, view?: string}` | `{breakpoints: [any], session: string}` | no |
 | `debug/disassemble` | user | `{count: natnum, instruction_offset?: integer, offset?: integer, reference: string, session: string}` | `{instructions: [DisassembledInstruction]}` | no |
-| `debug/evaluate` | user | `{context: string, expr: string, frame?: integer, session: string}` | `{epoch?: natnum, reference?: integer, result: string, type?: string}` | no |
-| `debug/expand` | user | `{node: string, open: boolean, view: string}` | `boolean` | no |
 | `debug/fork` | user | `{anyway?: boolean, at: {hit?: natnum, line?: natnum, path?: string, stop?: natnum}, change?: {code?: boolean, value?: {path: [string], text: string}}, confirm?: boolean, inputs?: [{id: string, value: string}], run: string, until?: DebugForkUntil}` | `{ask?: string, fork?: string, needs?: any}` | no |
 | `debug/fork/drop` | user | `{fork: string}` | `boolean` | no |
 | `debug/fork/run` | user | `{fork: string}` | `boolean` | no |
@@ -1419,17 +1420,11 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `debug/run/stop` | user | `{file?: string, run: string, stop: natnum}` | `{capture: any, run: string, snapshot?: string, source: any, stop: any}` | no |
 | `debug/runs/list` | user | `{root: string}` | `{runs: [any]}` | no |
 | `debug/select` | user | `{frame: integer, session: string, thread?: integer}` | `boolean` | no |
-| `debug/set-value` | user | `{node: string, value: string, view: string}` | `{value: string}` | no |
 | `debug/source` | user | `{ref: integer, session: string}` | `{mime?: string, text: string}` | no |
 | `debug/start` | user | `{adapters?: [JsonObject], col?: natnum, config: string, file?: string, inputs?: [{id: string, value: string}], language?: string, line?: natnum, no_debug?: boolean, root: string, selection?: string, terminal?: boolean, unsaved?: [string], user?: [JsonObject]}` | `{needs?: any, session?: string, sessions?: [string]}` | no |
 | `debug/trust` | user | `{root: string, trusted: boolean}` | `boolean` | no |
-| `debug/view` | user | `{filter?: string, indent?: natnum, root: string, session?: string, view: string}` | `boolean` | no |
-| `debug/watch` | user | `{expr?: string, index?: natnum, op: string, root: string, to?: natnum}` | `[string]` | no |
 | `debug/write-memory` | user | `{allow_partial?: boolean, data: string, offset?: integer, reference: string, session: string}` | `{offset?: integer, written?: natnum}` | no |
 | `decisions/effects` | user | `{decision: string}` | `{commits?: [string], decision: string, label: string, later_hunks?: [Hunk]}` | no |
-| `doc-comments/close` | user | `{view: string}` | `boolean` | no |
-| `doc-comments/set` | user | `{refresh?: boolean, view: string}` | `boolean` | no |
-| `doc-comments/subscribe` | user | `{record: string, view: string}` | `boolean` | no |
 | `embed/serve-start` | user | `{listen: string, no_embed?: boolean, plain?: boolean}` | `{cert_sha256?: string, token?: string, url: string}` | yes |
 | `embed/serve-stop` | user | `{}` | `boolean` | yes |
 | `embed/serve-token` | user | `{}` | `{token: string}` | yes |
@@ -1440,14 +1435,11 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `exec/get` | user | `{id: Id}` | `ExecRow` | no |
 | `exec/list` | user | `{running?: boolean, session?: Id}` | `{jobs?: [ExecRow]}` | no |
 | `exec/log` | user | `{from?: natnum, id: Id, n?: natnum, tail_bytes?: natnum}` | `{from?: natnum, id: string, lines?: [string], next?: natnum, running: boolean}` | no |
-| `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
+| `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], features?: [string], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {dialect?: string, listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
 | `exec/stop` | user | `{id: Id}` | `ExecRow` | yes |
-| `explorer/subscribe` | user | `{around?: AbsPath, compact?: boolean, exclude?: [string], expanded?: [AbsPath], indent?: natnum, only?: [AbsPath], roots: [AbsPath], view: string, window?: natnum}` | `{listing: natnum}` | no |
 | `extensions/details` | user, agent | `{id: string}` | `DetailsResult` | no |
-| `extensions/list` | user | `{dense?: boolean, generations?: [{copies?: string, current?: boolean, differs?: [string], in_use?: boolean, n: natnum, note?: string, size?: string, time?: string}], glyphs?: [{gui: string, kind: string, tty: string}], restart?: [string], sections: [{collapsed?: boolean, minus_updates?: boolean, name: string, search: {filters?: {archive?: string, bundled?: boolean, disabled?: boolean, enabled?: boolean, ids?: [string], installed?: boolean, keyword?: string, kind?: "package" \| "plugin" \| "module" \| "pack", packs?: boolean, plugins?: boolean, recommended?: natnum, unsigned?: boolean, updates?: boolean}, limit?: natnum, offset?: natnum, query?: string, sort?: "name" \| "downloads" \| "installed" \| "relevance" \| "updated"}, title: string}], view: string}` | `{sections: [ListTotal]}` | no |
 | `extensions/modules` | user | `{modules: [{doc?: string, flags?: [string], name: string, packages?: [string], state: "on" \| "off" \| "needs-package" \| "failed", summaries?: [[string]]}]}` | `{}` | no |
 | `extensions/recommended` | user | `{ids: [string], version: natnum}` | `{}` | no |
-| `extensions/rows` | user | `{ids: [string]}` | `{rows: [Row]}` | no |
 | `extensions/search` | user, agent | `{filters?: {archive?: string, bundled?: boolean, disabled?: boolean, enabled?: boolean, ids?: [string], installed?: boolean, keyword?: string, kind?: "package" \| "plugin" \| "module" \| "pack", packs?: boolean, plugins?: boolean, recommended?: natnum, unsigned?: boolean, updates?: boolean}, limit?: natnum, offset?: natnum, query?: string, sort?: "name" \| "downloads" \| "installed" \| "relevance" \| "updated"}` | `{rows: [Row], total: natnum}` | no |
 | `folds/load` | user | `{path: string, worktree: string}` | `{anchors: [Anchor]}` | no |
 | `folds/save` | user | `{anchors?: [{end: natnum, fold_kind?: string, hash: string, kind: "fold" \| "pin", name?: string, open?: boolean, start: natnum}], path: string, worktree: string}` | `boolean` | yes |
@@ -1470,7 +1462,6 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `git/commit` | user | `{all?: boolean, amend?: boolean, message: string, root: AbsPath}` | `{sha: string}` | yes |
 | `git/delete-branch` | user | `{branch: string, force?: boolean, root: AbsPath}` | `boolean` | yes |
 | `git/discard` | user | `{paths: [string], root: AbsPath}` | `boolean` | yes |
-| `git/letters` | user | `{root: AbsPath, shown?: [string], view: string}` | `boolean` | no |
 | `git/remote` | user | `{op: "push" \| "pull" \| "fetch" \| "sync" \| "publish", root: AbsPath}` | `{id: natnum}` | yes |
 | `git/remote-stop` | user | `{id: natnum}` | `boolean` | yes |
 | `git/stage` | user | `{paths: [string], root: AbsPath}` | `boolean` | yes |
@@ -1529,6 +1520,18 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `job/status` | user | `{decisions?: boolean, id?: Id}` | `JobSummary \| {jobs?: [JobSummary]}` | no |
 | `job/stop` | user | `{id: Id}` | `JobSummary` | yes |
 | `job/unblock` | user | `{task: TaskRef}` | `JobSummary` | yes |
+| `jobs/allow` | user | `{class: string, on?: boolean, project: string, value?: string}` | `{class: string, project: string, values?: [string]}` | yes |
+| `jobs/artifacts` | user, agent | `{kind?: string}` | `{artifacts?: [ArtifactLine]}` | no |
+| `jobs/check` | user, agent | `{fresh?: boolean, role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
+| `jobs/check-state` | user, agent | `{check: string}` | `{check: string, done: boolean, ended?: CheckEnded, stages?: [StageState]}` | no |
+| `jobs/history` | user, agent | `{job: string}` | `{lines?: [HistoryLine]}` | no |
+| `jobs/pin` | user, agent | `{id?: string, on?: boolean}` | `{pins?: [string]}` | no |
+| `jobs/project-add` | user | `{name?: string, path: AbsPath}` | `{id: string, name: string, origin: string, roots?: [string]}` | yes |
+| `jobs/project-list` | user | `{}` | `{projects?: [Project]}` | no |
+| `jobs/project-remove` | user | `{id: string}` | `boolean` | yes |
+| `jobs/retire` | user | `{paths: [AbsPath]}` | `{released: natnum}` | no |
+| `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine]}` | no |
+| `jobs/why` | user, agent | `{id: Id}` | `{steps?: [WhyStep]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
 | `machines/move` | user | `{machine: string, target: string}` | `{card?: string, moved: boolean, said: string}` | yes |
 | `machines/report` | user | `{machine: string, slots?: [{holder?: string, id: string, kind: string}], ttl: number}` | `{local: boolean, machine: string, slots?: [Slot]}` | no |
@@ -1540,12 +1543,9 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `messages/mark` | user | `{id: natnum, state: "delivered" \| "read" \| "acted"}` | `{changed: boolean}` | yes |
 | `messages/retract` | user | `{id: natnum}` | `{retracted: boolean, status: string}` | yes |
 | `messages/send` | user | `{answers?: natnum, job?: Id, question?: boolean, recipient: AgentName, seen?: natnum, sender?: AgentName, text: Text}` | `SendResult` | yes |
-| `minimap/bucket` | user | `{bucket: natnum, file: string, lines: natnum}` | `{buckets: natnum, start: natnum, text: string}` | no |
-| `minimap/watch` | user | `{coverage?: [string], density?: {error: string, warning: string}, file: string, heat?: string, on: boolean, profile?: string}` | `boolean` | no |
 | `notebook/clear` | user | `{cell?: string, id: string}` | `boolean` | no |
 | `notebook/close` | user | `{id: string}` | `boolean` | no |
 | `notebook/execute` | user | `{cells: [{id: string, source: string, type: string}], id: string}` | `boolean` | no |
-| `notebook/focus` | user | `{cell?: string, id: string}` | `boolean` | no |
 | `notebook/input` | user | `{id: string, request: string, value: string}` | `boolean` | no |
 | `notebook/interrupt` | user | `{id: string}` | `boolean` | no |
 | `notebook/kernels` | user | `{}` | `{kernels: [NotebookKernel], skipped: [NotebookSkipped]}` | no |
@@ -1558,10 +1558,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `notebook/start` | user | `{id: string, kernel?: string}` | `{kernel: string}` | no |
 | `notebook/sync` | user | `{cells: [{id: string, source: string, type: string}], id: string}` | `boolean` | no |
 | `notebook/tail` | user | `{cell: string, id: string}` | `NotebookTail` | no |
-| `notebook/view` | user | `{cell?: string, id: string, kind: "outline" \| "output" \| "log"}` | `{view: string}` | no |
 | `orch/evidence` | user | `{task: TaskRef}` | `{evidence: [any]}` | no |
-| `outline/scopes` | user | `{file?: string, line: natnum, path?: string, worktree_root?: string}` | `{scopes: [OutlineScope]}` | no |
-| `outline/set` | user | `{file?: string, folded?: [natnum], view: string}` | `boolean` | no |
 | `outside/bind` | user | `{kind: AgentKind, role: "manager" \| "worker" \| "chat", root: AbsPath}` | `{at: number, id: string, kind: string, role: "manager" \| "worker" \| "chat", root: string}` | yes |
 | `outside/bindings` | user | `{}` | `{bindings: [BindingRow]}` | no |
 | `outside/unbind` | user | `{id: Id}` | `boolean` | yes |
@@ -1579,57 +1576,42 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `plugins/list` | user | `{}` | `{plugins?: [PluginRow]}` | no |
 | `presence/set` | user | `{away: boolean}` | `boolean` | no |
 | `records/conflict` | user | `{id: Id}` | `{at: number, file: string, graph: string, id: string, path: string}` | no |
-| `records/import` | user | `{dry_run?: boolean, only?: "specs" \| "plans" \| "ledgers" \| "deferred" \| "build-board" \| "board" \| "decisions", path?: AbsPath, root: AbsPath}` | `{backup?: string, dry_run: boolean, files?: [ImportedFile], warnings?: [string]}` | yes |
+| `records/forget-root` | user | `{root: AbsPath}` | `{files: natnum, pieces: natnum}` | yes |
+| `records/import` | user | `{adopt?: boolean, dry_run?: boolean, only?: "specs" \| "plans" \| "ledgers" \| "deferred" \| "build-board" \| "board" \| "decisions", path?: AbsPath, root: AbsPath}` | `{backup?: string, dry_run: boolean, files?: [ImportedFile], warnings?: [string]}` | yes |
 | `records/read` | user | `{record: string}` | `RecordView` | no |
 | `records/resolve` | user | `{id: Id, keep: "file" \| "graph"}` | `{id: string, keep: "file" \| "graph", path: string}` | yes |
-| `records/status` | user | `{path?: AbsPath}` | `{views?: [ViewStatus]}` | no |
+| `records/status` | user | `{path?: AbsPath}` | `{skipped?: [Skipped], views?: [ViewStatus]}` | no |
 | `records/write` | user | `{base_version: natnum, kind: "spec" \| "decision", path?: string, project?: string, record?: string, remove?: [string], sections?: [{after?: string, body: Text, heading: string, key?: string}], status?: Status, title?: string}` | `{path: string, record: string, sections?: [SectionId], tx: natnum, version: natnum}` | yes |
 | `reports/get` | user | `{id?: string, task?: string}` | `{reports?: [Report]}` | no |
 | `restart` | user | `{}` | `boolean` | no |
-| `review-screen/close` | user | `{view: string}` | `boolean` | no |
-| `review-screen/set` | user | `{refresh?: boolean, view: string}` | `boolean` | no |
-| `review-screen/subscribe` | user | `{doc?: string, from?: string, session?: string, view: string}` | `boolean` | no |
 | `review/effects` | user | `{change: ChangeRef}` | `[TaskEffect]` | no |
 | `review/mark` | user | `{agent: AgentName, event?: {data?: JsonObject, job?: Id, kind: "start" \| "stop" \| "claim" \| "release" \| "status" \| "decision" \| "edit" \| "test" \| "question" \| "answer" \| "review" \| "message" \| "card" \| "accept" \| "revert" \| "comment" \| "job", summary?: Text}, hash: string, path: string, state: "accepted" \| "pending"}` | `boolean` | yes |
 | `runners/add` | user | `{accept?: "all" \| "heavy", allow_admin?: boolean, allow_own_account?: boolean, host: string, name?: Id, prefix?: string, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, root?: AbsPath, trust: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
 | `runners/audit` | user | `{job?: Id, key?: KeyName}` | `{rows?: [AuditRow]}` | no |
 | `runners/bench` | user | `{name: Id}` | `Runner` | yes |
 | `runners/check` | user | `{name: Id}` | `Runner` | yes |
+| `runners/disk` | user, agent | `{name?: Id}` | `{machines?: [MachineDisk]}` | no |
 | `runners/feature` | user | `{feature: string, name: Id, on: boolean, project: string}` | `Runner` | yes |
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
 | `runners/keys-held` | user | `{}` | `{names?: [KeyName]}` | no |
 | `runners/list` | user | `{}` | `{runners?: [Runner]}` | no |
+| `runners/pin` | user | `{id: string, name: Id, on: boolean}` | `boolean` | no |
 | `runners/probe-host` | user | `{host: string}` | `{effective: Effective, facts?: HostFacts, missing?: [Missing]}` | no |
+| `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |
 | `runners/remove` | user | `{confirm: boolean, name: Id}` | `{name: string}` | yes |
 | `runners/set` | user | `{accept?: "all" \| "heavy", island?: string, name: Id, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, trust?: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/telemetry/range` | user | `{from: natnum, ids?: [string], level: string, runner: Id, step_ms?: natnum, to: natnum}` | `{markers?: [TelemetryMarker], series?: [TelemetrySeries]}` | no |
+| `runners/telemetry/subscribe` | user | `{every_ms?: natnum, ids?: [string], level: string, runner: Id}` | `{every_ms: natnum, level: string, runner: Id, watch: natnum}` | no |
 | `runners/unbench` | user | `{name: Id}` | `Runner` | yes |
 | `say/end` | user | `{id: Id}` | `boolean` | yes |
 | `say/revise` | user | `{id: Id, text: Text}` | `boolean` | yes |
 | `say/start` | user | `{profile?: string, project?: Id, repo: AbsPath, text: Text}` | `{id: string}` | yes |
-| `scm/close` | user | `{view: string}` | `boolean` | no |
-| `scm/set` | user | `{active?: AbsPath, more?: AbsPath, refresh?: boolean, select?: {on: boolean, root: AbsPath}, toggle?: string, view: string, view_as?: "list" \| "tree"}` | `boolean` | no |
-| `scm/subscribe` | user | `{active?: AbsPath, roots: [AbsPath], view: string, view_as?: "list" \| "tree"}` | `boolean` | no |
-| `search/applied` | user | `{applied?: [string], change: natnum, inverse?: [{byte_end?: natnum, byte_start?: natnum, col: natnum, end_col: natnum, end_line: natnum, id: string, line: natnum, new: string, old: string}], not_open?: boolean, path: string, saved?: boolean, skipped?: [{id: string, why: string}], tick?: natnum}` | `boolean` | no |
-| `search/apply` | user | `{change: natnum, open?: [string], view: string}` | `boolean` | yes |
-| `search/buffer` | user | `{large?: boolean, mirror?: boolean, path: AbsPath, text?: string, tick?: natnum, version?: natnum, view: string}` | `boolean` | no |
 | `search/delete` | user | `{confirm: boolean, root: AbsPath}` | `{bytes: natnum, packs: natnum, root: string, vectors: natnum}` | yes |
-| `search/edit-doc` | user | `{context?: natnum, max?: natnum, view: string}` | `{lines: [EditLine], over?: boolean, skipped?: [EditSkip], total: natnum}` | no |
-| `search/edits` | user | `{edits?: [{col: natnum, end_col: natnum, end_line?: natnum, line: natnum, new: string, old: string, path: AbsPath}], ids?: [string], lines?: [{eol?: boolean, line: natnum, line_id: string, new?: [string], old: string, path: AbsPath}], off?: [string], replace?: string, root?: AbsPath, view: string}` | `{change: natnum, files: [FileEdits], skipped: [EditSkip]}` | no |
 | `search/embed-retry` | user | `{}` | `boolean` | no |
 | `search/embedders` | user | `{}` | `{builtin: BuiltinInfo, chain?: [ChainEntry], prefer?: string, servers: [ServerInfo]}` | no |
 | `search/export` | user | `{all_trees?: boolean, branch?: string, out?: AbsPath, root: AbsPath}` | `{keys: natnum, path: AbsPath, sha256: string, warning: string}` | yes |
 | `search/extra-gpus` | user | `{answer: "use" \| "dismiss"}` | `{changed: boolean, gpus: [string]}` | yes |
-| `search/files` | user | `{exclude?: [string], ignore?: "index" \| "real", n?: natnum, name?: boolean, query: string, root: AbsPath, view: string}` | `{query: natnum}` | no |
-| `search/fold` | user | `{node: string, open: boolean, view: string}` | `boolean` | no |
 | `search/forget-pin` | user | `{provider: string}` | `boolean` | yes |
-| `search/grep-look` | user | `{fill?: boolean, more?: boolean, upto?: string, view: string}` | `boolean` | no |
-| `search/grep-replace` | user | `{replace: string, view: string}` | `boolean` | no |
-| `search/grep-skipped` | user | `{skipped: [{id: string, why: string}], view: string}` | `boolean` | no |
-| `search/group` | user | `{group: "file" \| "tree" \| "symbol", sort?: "path" \| "count" \| "rank", view: string}` | `boolean` | no |
-| `search/handoff` | user | `{hidden?: boolean, ids?: [string], instruction: Prompt, mark?: {face: string, glyph: string, name: string}, off?: [string], to: {new: {profile: string}} \| {pair: {profile: string}} \| {session: {id: Id}}, view: string}` | `HandoffAnswer` | yes |
-| `search/handoff-context` | user | `{hidden?: boolean, ids?: [string], off?: [string], view: string}` | `{hidden?: [string], rows: [HandoffContextRow], tokens: natnum, total: natnum}` | no |
-| `search/handoff-mark` | user | `{handoff: string, mark: {face: string, glyph: string, name: string}}` | `boolean` | no |
-| `search/handoff-state` | user | `{handoff: string}` | `HandoffState` | no |
 | `search/import` | user | `{file: AbsPath, keep_all?: boolean, root?: AbsPath}` | `ImportAnswer` | yes |
 | `search/index` | user | `{now?: boolean, rebuild?: boolean, root: AbsPath}` | `{started: boolean}` | yes |
 | `search/list` | user | `{}` | `{roots: [RootInfo]}` | no |
@@ -1637,11 +1619,9 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/model-download` | user | `{consent: {bytes: natnum}, model: Id}` | `{started: boolean}` | yes |
 | `search/outline` | user | `{base?: boolean, docs?: boolean, path: string, root: AbsPath}` | `{entries: [OutlineEntry], fresh: Fresh, lang: string, path: string}` | no |
 | `search/pause` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
-| `search/preview` | user | `{off?: [string], path: AbsPath, replace?: string, view: string}` | `PreviewAnswer` | no |
 | `search/query` | user | `{base?: boolean, k?: natnum, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt}` | `QueryAnswer` | no |
 | `search/recent` | user | `{root: AbsPath}` | `{recent: [SearchSpec]}` | no |
 | `search/resume` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
-| `search/run` | user | `{context?: boolean, count?: boolean, group?: "file" \| "tree" \| "symbol", ignore?: "index" \| "real", off?: [string], root: AbsPath, search: {exclude?: [string], include?: [string], query: {case?: boolean, mode: "text", regexp?: boolean, text: string, word?: boolean} \| {case?: boolean, kinds?: [string], mode: "symbol", name: string} \| {mode: "meaning", question: string} \| {lang?: string, mode: "pattern", pattern: string}, replace?: string, scope?: {base?: string, changed_lines?: boolean, files?: [AbsPath], kind: "project" \| "file" \| "open" \| "changed" \| "staged" \| "branch"}}, sort?: "path" \| "count" \| "rank", view: string}` | `{run: natnum}` | no |
 | `search/saved/delete` | user | `{name: string, root: AbsPath}` | `boolean` | yes |
 | `search/saved/list` | user | `{root: AbsPath}` | `{problems?: [string], saved: [SavedSearch]}` | no |
 | `search/saved/put` | user | `{name: string, pinned?: boolean, root: AbsPath, search: {exclude?: [string], include?: [string], query: {case?: boolean, mode: "text", regexp?: boolean, text: string, word?: boolean} \| {case?: boolean, kinds?: [string], mode: "symbol", name: string} \| {mode: "meaning", question: string} \| {lang?: string, mode: "pattern", pattern: string}, replace?: string, scope?: {base?: string, changed_lines?: boolean, files?: [AbsPath], kind: "project" \| "file" \| "open" \| "changed" \| "staged" \| "branch"}}}` | `boolean` | yes |
@@ -1652,7 +1632,6 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/symbol-at` | user | `{file: string, line: natnum, root: AbsPath}` | `{name?: string}` | no |
 | `search/symbols` | user | `{base?: boolean, k?: natnum, kind?: [string], match?: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", name: string, path?: string, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{fresh: Fresh, matched: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", symbols: [SymbolHit]}` | no |
 | `search/typing` | user | `{}` | `{}` | no |
-| `search/undo` | user | `{change: natnum, open?: [string], view: string}` | `boolean` | yes |
 | `search/usages` | user | `{base?: boolean, k?: natnum, name: string, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{defined: [SymbolHit], fresh: Fresh, usages: [Usage]}` | no |
 | `search/why` | user | `{path: string, root: AbsPath}` | `{layer: "builtin" \| "repo" \| "user", list: "include" \| "ignore" \| "no-embed" \| "default", rule?: string, verdict: "index" \| "no-embed" \| "ignored"}` | no |
 | `settings/confirm` | user | `{error?: string, ok: boolean, tx: natnum}` | `{state: "accepted" \| "reverted" \| "blocked"}` | yes |
@@ -1685,27 +1664,13 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `term/visible` | user | `{id: string, visible: boolean}` | `boolean` | no |
 | `timeline/get` | user | `{before?: natnum, id: string, limit?: natnum, rollup?: boolean, scope: "session" \| "task" \| "plan" \| "project", since?: natnum}` | `{next?: natnum, rollup?: Rollup, steps?: [Step]}` | no |
 | `view/ack` | user | `{class: string, version: natnum, view: string}` | `boolean` | no |
-| `view/close` | user | `{view: string}` | `boolean` | no |
 | `view/env` | user | `{ascii?: boolean, attach?: boolean, badge?: [[natnum, natnum], [natnum, natnum], natnum], cell: [natnum, natnum], class: string, density?: "compact" \| "comfortable" \| "roomy", display: "gui" \| "tty", epoch: natnum, fonts?: [[string, string \| null, natnum, number, number, number, number, number]], glyphs?: [[string, string]], hc?: boolean, headless?: boolean, palette?: [[string, string]], reduced_motion?: boolean, rows_in_sja?: boolean, scale: number, tail?: [natnum, natnum], tty_widths?: [[natnum, natnum, natnum]], tz?: string, view: string, width_px: natnum}` | `boolean` | no |
-| `view/glyphs` | user | `{class: string, faces?: [{avg?: number, face: string, file?: string, index?: natnum, pad?: number, px?: number, role: string, wght?: number}], glyphs: [[string, string, number]], view: string}` | `boolean` | no |
-| `view/measured` | user | `{class: string, measured: [[string, string, number]], view: string}` | `boolean` | no |
 | `view/resync` | user | `{class?: string, model?: boolean, version?: natnum, view: string}` | `boolean` | no |
-| `view/window` | user | `{from: natnum, list: string, view: string}` | `boolean` | no |
-| `work/board/subscribe` | user | `{map: string, plans?: [string], view: string}` | `{hub: natnum}` | no |
 | `work/conclusions` | user | `{session: string}` | `{conclusions?: [Conclusion]}` | no |
 | `work/file-at` | user | `{path: string, seq: natnum, session: Id}` | `{bytes: string, seq: natnum}` | no |
 | `work/files` | user | `{session: Id}` | `{files: [EditedFile]}` | no |
-| `work/flow/subscribe` | user | `{detail?: string, job?: string, map: string, rules?: boolean, view: string}` | `{hub: natnum}` | no |
 | `work/hunks` | user | `{path: string, session: Id}` | `{diff: string}` | no |
-| `work/map/close` | user | `{view: string}` | `boolean` | no |
-| `work/map/set` | user | `{clear?: boolean, collapsed?: [natnum], density?: "compact" \| "comfortable" \| "roomy", filters?: {focus?: string, overlaps?: boolean, recent_days?: natnum, show?: "active" \| "completed" \| "all"}, mode?: "list" \| "graph", outline?: string, selected?: string, shown?: boolean, view: string, width_units?: natnum}` | `{version: natnum}` | no |
-| `work/map/subscribe` | user | `{collapsed?: [natnum], density?: "compact" \| "comfortable" \| "roomy", filters?: {focus?: string, overlaps?: boolean, recent_days?: natnum, show?: "active" \| "completed" \| "all"}, mode?: "list" \| "graph", outline?: string, selected?: string, view: string, width_units: natnum, workspace: {id: string, roots?: [string]}}` | `{hub: natnum, version: natnum}` | no |
-| `work/schedule/set` | user | `{group?: "plan" \| "machine", view: string, window?: {from: number, to: number}}` | `boolean` | no |
-| `work/schedule/subscribe` | user | `{group?: "plan" \| "machine", view: string, window: {from: number, to: number}}` | `{hub: natnum}` | no |
 | `work/target/set` | user | `{item: string, target_at?: number}` | `boolean` | yes |
-| `work/trail/close` | user | `{view: string}` | `boolean` | no |
-| `work/trail/set` | user | `{filter?: "all" \| "edits" \| "waits", follow?: boolean, view: string, window?: {from: number, to: number}}` | `boolean` | no |
-| `work/trail/subscribe` | user | `{filter?: "all" \| "edits" \| "waits", follow?: boolean, lanes?: [{label: string, session: string}], session?: string, view: string, window?: {from: number, to: number}}` | `{hub: natnum}` | no |
 <!-- hub-methods:end -->
 
 The Changes view's rows are the kit's (`view/changes.rs`, built per display class): a task is a section header with its file count, the agent's mark and name and a running status dot with its word; a file is a tree row (`+N −M`) that opens it; a hunk is a diff block (`c:hunk:T:F:H/0` head with Open, Comment and Revert, `/h0` the `@@` row, `/h0/0` the reason in the agent's words or "no reason recorded"), every row carrying `drgnx-hunk`.
@@ -1784,7 +1749,7 @@ result is (`event(NAME).check`):
 | `lease-released` | the hub's housekeeping | `{task, agent, job}` |
 | `fallback` | the gateway (the front), jobs (the backend) | `{agent, from, to, why}`, from a job with `job` and `task` too |
 | `card` | jobs | `{id, job, task, kind, title}` |
-| `job` | jobs | `{id}`: its status, tasks or open cards changed |
+| `job` | jobs | `{id, status}`: its status, tasks or open cards changed; `status` is the job's status then |
 | `budget` | the gateway | `{job, spent, budget}` |
 | `request` | the gateway | `{job, task, agent, provider, model, status, input, output, cost}` |
 | `gateway/need-keys` | the gateway | `{providers: [Id]}`: a request needed these providers' keys, which the hub does not hold (at most once a minute each; a subscriber that connects later gets the pending ones after its `subscribe` answer) |
@@ -2404,6 +2369,8 @@ sent_to?, anchor}`, `comments/reply {comment, text}` → the reply, `comments/li
 
 ### The Work map
 
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
+
 The Work space's map (`work::map`): the hub feeds the pure map core `vegvisir` from its sources, lays each map view
 out, and sends the connection that shows it the view's model and rows.
 
@@ -2451,6 +2418,8 @@ out, and sends the connection that shows it the view's model and rows.
   new hub's sessions and store, under the new hub's id.
 
 ### The trail and the Timeline
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
 
 The Work space's trail (one session's steps, its conclusions among them) and Timeline (a lane per agent session) as
 rows built in the hub (`work::trail`, pure part `vegvisir::trail`), per display class like the map's ("Rows" below).
@@ -2619,6 +2588,8 @@ it builds for Android too).
 
 ### The wire: envs, patches, resyncs (`view`)
 
+> Switched off in the ratatoskr split (Wave 0b): only the terminals' `view/env`, `view/resync` and `view/ack` are served; the rest of the view wire is reference code, see `crates/hub/ratatoskr/src/view/REPLACED.md`.
+
 The hub keeps, per (connection, view, display class), the env the editor sent, the version and rows it last sent,
 and the images that editor holds (`view::Store`, pure, tested in every order of envs, rows, resyncs and restarts).
 All of it is in memory only.
@@ -2701,6 +2672,8 @@ All of it is in memory only.
   carries.
 
 ### The native view model (`view-model`)
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
 
 A view whose keys move a selection (the Work map first) also sends its **model**: what the editor's replica (Sjá, in
 Nidhogg) needs to answer every key in-process, never from the hub. The hub keeps, per (connection, view), the model
@@ -2856,6 +2829,8 @@ gives `builtin.fingerprint` and `builtin.label`, each server's `fingerprint` (no
 and `prefer`, a fingerprint. The MCP and CLI clients print the label where they printed the model.
 
 ### Text search as rows (`search/run`)
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
 
 The Search view's results are a row stream under the rules above (`crates/hub/ratatoskr/src/view/search/`:
 `mod.rs` the runs, `rows.rs` the rows and the model, `run.rs` the match ids, the carried unticks and the files'
@@ -3013,6 +2988,8 @@ snapshots; the search itself is `hrafn::grep`).
 
 ### Search writes (`search/edits`, `search/apply`, `search/undo`)
 
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
+
 The Search view's one write path (`crates/hub/ratatoskr/src/view/search/edits.rs`, `apply.rs`): Replace All,
 Replace This, Undo Replace and Symbol mode's rename go through it, so a write never lands behind an open buffer.
 
@@ -3038,7 +3015,7 @@ Replace This, Undo Replace and Symbol mode's rename go through it, so a write ne
   in a worktree of its own from the project's HEAD (registered as a worker, so the Work space's review lists it), or a
   live session, which edits where it is. The brief is the instruction, the search and the replacement, then the
   matches by file as `path:line:col  in <definition>  <line>`, at most 300 lines or 32,000 characters (~8k tokens),
-  then "N more: call the `search_results` tool with handoff id h:N", the files changed since the search, and the rule
+  then (while the Search view was compiled; its `search_results` MCP tool is gone with it) "N more", the files changed since the search, and the rule
   to edit only those places and say which were skipped. Paths the index never reads (dot paths, secret-looking names)
   are left out unless `hidden` and named in the answer, `{handoff, session, worktree?, ids, sent, more, hidden?}`.
   `search_results {handoff, page?}` is the drgnx-search MCP server's tool: 100 rows a page, to the session the
@@ -3221,6 +3198,8 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
 
 ### Ranked file names as rows (`search/files`)
 
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
+
 Quick Open's and Find's candidates are a row stream too (`crates/hub/ratatoskr/src/view/files.rs`; the list
 and the ranking are `hrafn::rank`).
 
@@ -3249,6 +3228,8 @@ and the ranking are `hrafn::rank`).
   typed in one Quick Open rank one listing and the next Quick Open sees the files as they are.
 
 ### The Explorer's listing as a tree (`explorer/subscribe`)
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
 
 The Explorer's folders, listed by the hub as a model and rows (`crates/hub/ratatoskr/src/view/explorer.rs`).
 
@@ -3316,6 +3297,8 @@ The Explorer's folders, listed by the hub as a model and rows (`crates/hub/ratat
 
 ### The Buffers panel's rows (`buffers/set`)
 
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
+
 The Open list's rows, built by the hub from what the editor says is open (`crates/hub/ratatoskr/src/view/buffers.rs`;
 the editor's side is `wb/drgnx-buffers.el`).
 
@@ -3337,6 +3320,8 @@ the editor's side is `wb/drgnx-buffers.el`).
   again. The editor draws the right edge (the letter, ● or ×, the hover) for the rows drawn near what a window shows.
 
 ### The Source Control view (`scm/*`, `git/*`)
+
+> Switched off in the ratatoskr split (Wave 0b): the `scm/*` rows are reference code (`crates/hub/ratatoskr/src/view/REPLACED.md`); the `git/*` actions stay, in `git_actions.rs`.
 
 The side bar's Source Control rows: the repositories of the workspace, each one's changes and its commit graph, built
 by the hub (`crates/hub/ratatoskr/src/view/scm.rs` and `view/scm/`; the methods are
@@ -3379,6 +3364,8 @@ never a fixed time; the GUI scenario is `drgnx-scenario/scm-stage-and-commit-by-
 
 ### The Outline panel's rows (`outline/set`)
 
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
+
 The Outline section's rows: the definitions of the file in the editor, built by the hub with Hrafn's parse
 (`hrafn::symbols::outline_text`; `crates/hub/ratatoskr/src/view/outline.rs`; the editor's side is
 `wb/drgnx-outline.el`).
@@ -3410,6 +3397,8 @@ The Outline section's rows: the definitions of the file in the editor, built by 
   `PARSED_FILES` (8) parses are kept by file and a hash of their text, so a scroll or a moved point parses nothing again.
 
 ### The minimap's labels and folds (`minimap/watch`)
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
 
 `minimap/watch {file, on}` says the editor shows FILE (absolute, its true name) in a minimap, or no longer. While a
 connection watches it, the hub sends it the file's definitions as the minimap's `labels` layer (`view/minimap.rs`):
@@ -3478,6 +3467,8 @@ or killed and 30 s idle after a fold change, asks for it in `find-file-hook`, an
 its hash (module `editor/fold`, `drgnx-fold-remember`; [the guide](../guide/editing.md), "Folding").
 
 ### The agent panel's rows
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `agents/session/`).
 
 **Two views.** A panel is two hub views of one session (`view/panel.rs`): `agent-panel-top/SID` (`view_of_top`), the
 header, the chips and the strip, which the editor shows in the panel's header window; and `agent-panel/SID`
@@ -4520,8 +4511,15 @@ job's log cut mid-stream and reattached equals the runner's file byte for byte.
 One queue holds every job but the user's servers (`runners/queue.rs`), for this machine and the runners alike. The
 job layer (`exec/`) records a job's folder and meta as before, then `Queue::submit`s it: its forseti `JobSpec`, its
 `Placement {machine (auto | local | runner), heavy, keys, local_only, background, writes, priority, send, machines_cell,
-image, weight, visibility, shared_overlay, origin_key, suite, net_hosts, os, features}`, its frozen inputs (below) and what to start it
-from (`Pending`). `os` is the start's `os` (`macos`: a Mac runner's host job, counted heavy, refused for a container
+image, weight, visibility, shared_overlay, origin_key, suite, net_hosts, os, features, unregistered}`, its frozen inputs (below)
+and what to start it from (`Pending`). Before that, the job's tree is resolved in the project registry
+(`runners/projects.rs`, `runtime.db` tables `projects` and `project_clones`, migration 13): its clone's git common dir
+maps to a project id, re-checked by one `git cat-file -e` of the root commit recorded with the mapping; a clone not
+seen yet (or whose re-check failed) walks to its roots once (`git rev-list --max-parents=0 --all`) and maps when its
+origin equals a project's and a root is shared; no match, two, or a shallow clone leave `JobSpec.project` empty and
+`unregistered` holding why. Such a job is no runner's candidate and, while it waits, its row shows that text
+(`WaitReason::NotRegistered`). The registry is loaded from `runtime.db` at its first use, and written in order by a
+task of its own; `jobs/project-add`, `jobs/project-list` and `jobs/project-remove` are the user's. `os` is the start's `os` (`macos`: a Mac runner's host job, counted heavy, refused for a container
 or `local_only` job); a Mac job's `features` are `xcode-clt` and a `brew:NAME` for each of the project's
 `drgnx-runners-mac-tools`, which the Mac's probe offers by name and at major.minor (`brew:cmake`, `brew:cmake@3.31`),
 and a `tool:PIN` for each of its `drgnx-runners-mac-toolchains` (`tool:rust@1.95`). The registry installs every
@@ -4612,8 +4610,9 @@ verdict stands. When the rows came from more than one attempt the result carries
 words ("rows 1–212 on desktop (attempt 1), 213–240 on laptop (attempt 2)"), which the job layer puts first in the
 summary (the job folder's `split` file).
 
-`exec/start` takes the suite as `rows: {parser, listed}` (`StartParams.rows`, at most 20000 rows): the job's
-`Placement.suite`. A run on this machine runs once, whole: `{rows}` becomes the selector of every listed row.
+`exec/start` takes the suite as `rows: {parser, dialect?, listed}` (`StartParams.rows`, at most 20000 rows): the job's
+`Placement.suite`. A run on this machine runs once, whole: the argv item `{rows}` becomes the dialect's selector of every
+listed row.
 
 **Learned placement** (`forseti::learn`). A runner's `Pass` or `Red`, undisturbed and not a run of only some rows, is a
 history row (`rq_history`: key `forseti::history_key`, machine, wall, CPU, peak memory, verdict, time, and `warm` when
@@ -4623,7 +4622,7 @@ between machines from each new row (`Learned::observe_run`). A bundle the runner
 over the time from its sending to the runner's next `sync-need` (`Learned::observe_transfer`), and a candidate's
 transfer counts its overlay's bytes unless an attempt there synced the same inputs (the queue remembers the last 64
 input keys per runner). A start is warm on a runner whose last `ready` lists the job's slot
-(`sleipnir::sync::slot::SlotKey::of(spec)`) and holds its image; `serve` lists the slot folders under its root and the
+(`sleipnir::sync::slot::SlotFamily::of(spec)`) and holds its image; `serve` lists the slot folders under its root and the
 images its attempts ran in. Every candidate's estimate reads the job's history on every machine, and the pick is
 `forseti::pick_with` with what was learned and each candidate's warmth. After a restart `queue::kept` reads `rq_rows`
 and `rq_history` (oldest first) and `Queue::restore_kept` puts the rows back and learns again in the same order, so
@@ -4872,6 +4871,65 @@ of rotation, its reason on a line of its own. `runner remove` without `--yes` on
 Tests: `norn::write::runners::` [D]; `runners::registry::` and `runner_cli::` [D]; `work::machines::` [D]; conformance
 `runners/methods-are-user-only` [B]; `tests/fleet_registry.rs` [C]: add (probe, copy, pull, bench, link), the contract's
 refusal with its list, the hub's own machine, a removal that leaves nothing of ours.
+
+## Runners: resource telemetry
+
+`runners/telemetry.rs` (the relay), `runners/queue.rs`, `runners/methods.rs`, `runner_cli.rs` (Task 38; the runner's
+half is docs/develop/sleipnir.md, "Resource telemetry"). The hub holds no samples: a runner keeps its own history.
+
+- **`runners/telemetry/subscribe {runner, level, ids, every_ms}`** (user): the queue asks the runner to stream
+  (`telemetry-watch`) and the answer is the stream's id. Each batch the runner sends reaches the caller's connection
+  as the event `runners-telemetry` (`{watch, runner, every_ms, samples, markers}`); a connection that has gone is
+  unwatched at its next batch, and the runner told. A lost link ends its runner's streams.
+- **`runners/telemetry/range {runner, level, ids, from, to, step_ms}`** (user): asked of the runner
+  (`telemetry-range`, answered within 30 s); at most 366 days.
+- **CLI.** `runner top` subscribes to the runner, slot and job levels on one connection and redraws `format_top`;
+  `runner telemetry` calls the range and prints JSON (`--json`) or one line a series.
+- **Settings.** The rates are the runner's own (`runner.conf` `[telemetry]`), not hub settings: they differ per
+  machine and apply on the machine without the hub.
+
+Tests: `runners::telemetry::` and `runner_cli::` [D]; `runstav` `telemetry_tests` [D]; conformance
+`runners/telemetry-is-user-only` [B]; `tests/fleet_sync.rs` `telemetry_rows::` [C] (a synced job, so it holds a slot).
+
+## Runners: the disk
+
+`runners/disk.rs`, `runners/queue.rs`, `runners/local.rs` (editing-model design §4.8; the runner's half is
+docs/develop/sleipnir.md, "The disk guard in serve"). The queue holds a `DiskRegister`: per machine its last `disk`
+report, its items, the pins it was sent and the user's pins.
+
+- **Reports.** A runner sends `disk` after `hello-ok` (every item) and after each guard pass (what changed, what is
+  gone). `report` keeps them and writes `disk_items` in `runtime.db` (migration 12: machine, id, kind, owner, bytes,
+  last used, state, who pinned it).
+- **Pins.** After `hello-ok` and after each report the runner hears `pins`: active, what its open attempts use (their
+  folders `jobs/<job>.<attempt>`, and `slot:`/`build:` of their slot family, `sleipnir::sync::slot::SlotFamily::of(spec).id()`; a pin on a family covers its instances `<family>-<n>`); pinned, the
+  slots queued jobs will check out, and the user's pins (`pins_for`).
+- **Orders.** After a report, below the evict floor or over the owner's quota (`forseti::disk::owners_quota`: the
+  smaller of the runner's `runner.conf` quota and the hub's), `order` plans from the register and the runner hears
+  `evict` with a number; `runner reclaim` orders every item past its age and not pinned or in use. The runner re-checks
+  each item and answers `evicted`; `evicted` records each outcome in `disk_evictions` (machine, id, kind, owner, bytes,
+  why, when, the refusal) and drops the removed items. An `unknown` item (a folder the runner's register doesn't hold)
+  is reported and never ordered.
+- **Sources.** A hub-side producer (streams, backups, recordings) reports its bytes through `DiskSource`
+  (`Queue::add_disk_source`, one line per source in `server.rs`; none yet). Every ten minutes the queue plans the hub's
+  own disk (the exec folder's file system) over them as machine `hub`: each item is asked `live` first and removed only
+  through the source's `remove`, never by path.
+- **The laptop** (`local`). `local_limits`: the workstation profile with light jobs only (`light_only`: a heavy job
+  waits with `Mode`), 2 GiB kept for its user and the app gate. Every tick its ladder (`LocalRunner::ladder`,
+  `forseti::ladder_level` and `ladder_actions`) may stop our newest job in danger; the job is requeued through
+  `Ticked::evict`, as the user's own load (never `infra: killed`). Every ten minutes `LocalRunner::disk_pass` runs the
+  runner's guard in process over the exec folder (the same `Register`, `plan` and `apply`) and its report goes into
+  the register as machine `local`. Only a machine admitted live does either.
+
+Methods (`runstav::methods::runners`): `runners/disk {name?}` reads (the user and agents); `runners/reclaim {name,
+dry_run}` and `runners/pin {name, id, on}` are the user's alone. A pin on an `unknown` item or a source's item is
+refused; one on an item the hub hasn't heard of is not found. The CLI: `runner disk [NAME] [--json]` (per machine its
+free space, what drgnx keeps, the quota and btrfs's unallocated space; per kind its size and what may go; every item
+with its size and state), `runner reclaim NAME [--dry-run]`, `runner pin NAME ID on|off`.
+
+Tests: `runners::disk::` [D] (reports and orders, pins, every eviction recorded, a source item removed only through
+its source after `live`, a report-only item never ordered); `runners::local::` [D] (light jobs only, the 2 GiB and the
+app gate, the ladder, the local pass never removing what is in use); `runner_cli::runner_disk_prints_classes_sizes_and_states`
+[D]; conformance `runners/disk-user-only` [B]; `fleet_drills::drill::fleet_guard_evicts_an_idle_build_dir_on_order` [C].
 
 ## Extensions
 
@@ -5528,3 +5586,65 @@ planning stopped: say it again", and a proposal it made stays a job with its car
 | `say/end` | user | true, or false for a session that is not a planning session |
 
 Events: `say-proposal {id, job, started}`, `say-message {id, text}` (agent-written), `say-failed {id, why}`.
+
+## The artifact index (`runners::artifacts`) and the job pack (`runners::jobpack`)
+
+`runtime.db` table `artifacts` (migration 14) has one row per `(key, role)`: kind (`image` or `command`), use, the runner
+that holds it, the job that builds it, `building` or `present`, size, last use and pins. The queue holds the index under
+its own lock, so `want` is lock-then-recheck: a consumer submitted with an artifact use gets `Present` (affinity: the
+runner that holds it lacks no bytes), `Building` (it needs that job) or `Create` (the queue makes the build job, from the
+use's `build` spec, and the consumer needs it). Two submits of one key make one job.
+
+- **Roles**: a gate consumer matches only gate rows; an author consumer prefers a gate build. An artifact job takes its
+  consumer's role.
+- **A build that fails or is cancelled** clears its `building` row and fails its consumers through `needs` as
+  `infra: artifact KIND KEY12 failed (job J)`. A restart clears a `building` row whose job is gone.
+- **Images** (`runners::images`): the registry is asked for this tree's tag only, once per tag (`TagDigests`); a digest
+  means a pull by digest, none means the runner builds. The older image under another tag is never offered.
+- **Allow-lists** (`runners::allow`, `jobs/allow`): per project and class (`image`, `tool`, `host`, `fetch`), in
+  `runtime.db`'s `kv` as `allow/<project>/<class>`. An `image` entry is an index or a platform digest (an index allows
+  the platforms it lists). A job that pulls a digest its project has not allowed waits `NotAllowed` with the command that
+  allows it. Only the user's connection may call `jobs/allow`; an agent is refused, `host` included. `ptrace` is a runner
+  feature like `sandbox`: `runners/feature` refuses it on a `shared` or `my-cloud` runner, and the queue offers it only
+  on a `mine` one that has it enabled for the job's project.
+- **The pack** (`jobpack::discover`): an author's run reads `.drgnx/jobs.toml` from the frozen tree, a gate from the
+  base commit; then the overlay. A job from the overlay (`Placement::pack_overlay`) is held off every runner that is not
+  `mine`: "its overlay stays on your own runners". `jobpack::key_inputs` assembles an entry's key inputs.
+
+## Runners: checks (`runners::check`, `checks`, `frozen`; `exec::check`; `jobs_cli`)
+
+`jobs/check` turns a project file's stages into jobs of the queue. It is the one door for what `drgnx-check.sh` did by
+hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner jobs).
+
+- **One freeze per tree.** The handler freezes the worktree once (`sync::freeze`, plus the pack overlay's files,
+  `sync::freeze_pack_overlay`) and keeps it in `Inner.frozen` under the check's id; `submit_of` hands that freeze to every
+  job of the check instead of freezing again, and the `runners/check-ended` callback drops it. The project file, the
+  artifact inputs and the key listing are read from the freeze (`runners::frozen::FrozenFiles`: the commit's files with
+  the overlay's laid over them, the overlay's bytes from the blob store), so an edit made after the submit reaches
+  neither the graph nor the job a runner syncs (`an_edit_after_submit_never_reaches_the_job`).
+- **The graph** (`check::graph`, pure): `expand` turns the words (`STAGE`, `STAGE=ROWS`, a pipeline) into stages, each
+  after its `needs`, once each; every stage becomes a `Planned` job with its argv (`{rows}` kept as one item only when
+  rows are selected, through the stage's dialect), its toolchain's identity, the artifacts it uses (key and build spec)
+  and the fields its entry declares (`check::apply` puts them into the scheduler's `JobSpec`). `JobSpec.role` is `Gate`
+  only for a gate submission (`--role gate`, refused to an agent's session); a `--fresh` run and a timing run have no
+  identity.
+- **Identity** (`check::identity`): the stage, selector, cell, the frozen tree's key, the artifact keys, the environment
+  stamp (`exec::env_stamp` and the platform: the toolchain identity), the toolchain and the contention flags. A job
+  whose identity (and role) is one in flight **joins** it (`Checks::join`; the answer says `joined job J (started by WHO
+  at T UTC)`); an author's job whose identity passed in the last day **reuses** that pass (`Checks::reuse`, the
+  `cachekey` rules: never a gate's, a fresh or a timing job, a red, or a pass the job's `expect` no longer accepts).
+  Passes are in memory; the records that survive a restart are the gate's (Task 28).
+- **Ends.** `St::ended` is the one hook: it records an author's pass or red under the job's identity and gives every open
+  check the job's end. A check ends once, when every stage has an end; `Queue::take_check_ends` tells the callbacks
+  (`Queue::on_check_ended`; the event `runners/check-ended` to the editors) at the next tick or `jobs/check-state`.
+  The check's verdict is the worst stage (infra over fail over stopped over pass).
+- **The views.** `jobs/status` (the live jobs and each machine: free memory, reservations, pressure, the island's
+  holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue), `jobs/history`
+  (the runs of a stage by machine), `jobs/artifacts`, `jobs/pin` (the user's pin on an artifact key, kept through the
+  disk guard; an agent may only list), `jobs/retire` (a worktree's pins go). `jobs/check`, `check-state`, `status`,
+  `why`, `history`, `artifacts` and `pin` are for the user's and an agent's connections (an agent sees only its own jobs
+  in `status`); `jobs/retire` is the user's.
+- **`summary.txt`** (`jobs check --wait`): one `STAGE rc=N` line per stage, `rc=no-result` for a stage that never
+  reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result.
+- **The setting `drgnx-runners-jobs-overlay`** names the folder whose `jobs.toml` is added to the project file and whose
+  files are frozen beside the overlay (a job that reads them runs only on `mine` runners).

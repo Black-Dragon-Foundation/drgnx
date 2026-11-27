@@ -1,0 +1,5 @@
+{"scenario": "jobs/history-unknown-job", "requires": ["v1"], "doc": "jobs/history of a job name with no recorded runs answers an empty list."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/history", "params": {"job": "nope"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"lines": []}}, "within_ms": 5000}

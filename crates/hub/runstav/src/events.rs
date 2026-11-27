@@ -104,6 +104,9 @@ pub struct CardChoice {
 #[serde(deny_unknown_fields)]
 pub struct JobChanged {
     pub id: String,
+    /// The job's status as of this change: a subscriber waits for `done` on the event, not on a clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -264,6 +267,11 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "the runners changed (one added, removed, benched or back in rotation, its trust or state, its load): the whole list"
         ),
         event!(
+            "runners-telemetry",
+            crate::methods::runners::TelemetryBatch,
+            "a runner's resource samples and markers for a stream the connection subscribed to (runners/telemetry/subscribe), batched per 16 ms of the runner's clock"
+        ),
+        event!(
             "plugin",
             crate::methods::plugins::PluginChanged,
             "a plugin's state changed (installed, approved, changed on disk, disabled, broken or removed): its name and new state"
@@ -272,6 +280,11 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "runners/need-keys",
             crate::methods::runners::KeyNames,
             "a job needs keys the hub does not hold (names only; to user connections): answered only by a command the user runs"
+        ),
+        event!(
+            "runners/check-ended",
+            crate::methods::runners::CheckEnded,
+            "a check ended, once every stage's row is final: its verdict (the worst stage), the stages with their verdicts, machines and logs, and the artifact keys they used"
         ),
         event!(
             "agent-buffer",
@@ -454,11 +467,6 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "the hub asks the editor for advances it cannot read from a font file, [role, char] each: answered by view/glyphs"
         ),
         event!(
-            "git-letters-error",
-            crate::methods::git::LettersError,
-            "git/letters could not read a repository's status (git's complaint): the view keeps the rows it has; to the asking connection only"
-        ),
-        event!(
             "scm-remote",
             crate::methods::scm::RemoteEvent,
             "a git/remote command (push, pull, fetch, sync, publish) is running, done, failed (git's complaint) or stopped; to the asking connection only"
@@ -550,8 +558,10 @@ mod tests {
                     // agent system part 2
                     "machines-changed",
                     "runners-changed",
+                    "runners-telemetry",
                     "plugin",
                     "runners/need-keys",
+                    "runners/check-ended",
                     "agent-presence",
                     // agent system part 3
                     "agent-buffer",

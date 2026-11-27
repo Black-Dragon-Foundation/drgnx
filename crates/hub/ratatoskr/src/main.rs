@@ -98,6 +98,7 @@ fn main() -> ExitCode {
         Command::Browser(b) => return code(ratatoskr::browser::run(&Env::process(), b)),
         // No runtime either: the job commands are one call each to the running hub.
         Command::Job(j) => return code(ratatoskr::job_cli::run(&Env::process(), j)),
+        Command::Jobs(j) => return code(ratatoskr::jobs_cli::run(&Env::process(), j)),
         Command::Machines(m) => {
             return code(ratatoskr::machines_cli::run(&Env::process(), &m));
         }

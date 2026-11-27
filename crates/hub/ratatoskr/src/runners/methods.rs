@@ -1,14 +1,20 @@
 //! The `runners/*` methods: the handlers over the hub's [`Registry`] (docs/develop/hub.md, "Runners: the registry"),
 //! and the job keys' handover and audit (`runners/keys`, `runners/keys-held`, `runners/audit`; "Runners: keys").
-//! All are the user's alone (the method registry's classes). A change sends `runners-changed` with the whole list and
-//! tells the machine registry which runners there are.
+//! All are the user's alone (the method registry's classes) but `runners/disk`, which an agent may read; the disk's
+//! (`runners/disk`, `runners/reclaim`, `runners/pin`) go to the queue's disk register ("Runners: the disk"). A change
+//! sends `runners-changed` with the whole list and tells the machine registry which runners there are.
 
 use crate::dispatch::Caller;
 use crate::front::Front;
 use runstav::methods::Empty;
+use runstav::methods::jobs_q::{
+    AllowParams, Allowed, Project, ProjectAddParams, ProjectRemoveParams, Projects,
+};
 use runstav::methods::runners::{
-    AddParams, Audit, AuditParams, ByName, FeatureParams, KeyNames, KeysParams, ProbeParams,
-    Probed, RemoveParams, Removed, Runner, Runners, SetParams,
+    AddParams, Audit, AuditParams, ByName, DiskClass, DiskEntry, DiskParams, Disks, FeatureParams,
+    KeyNames, KeysParams, MachineDisk, PinParams, ProbeParams, Probed, ReclaimParams, Reclaimed,
+    RemoveParams, Removed, Runner, Runners, SetParams, TelemetryHistory, TelemetryRange,
+    TelemetrySubscribe, TelemetryWatching,
 };
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
@@ -20,6 +26,81 @@ fn error(code: ErrorCode, message: impl ToString) -> Error {
         message: message.to_string(),
         path: None,
     }
+}
+
+/// The wire's view of a registered project.
+fn project_view(p: crate::runners::projects::Project) -> Project {
+    Project {
+        id: p.id.0,
+        name: p.name,
+        origin: p.origin,
+        roots: p.roots,
+    }
+}
+
+/// `jobs/project-add`: the repository at the path registered (the user's alone; refusals are `invalid-params` at
+/// `path` with the reason and its fix).
+pub async fn project_add(f: &Front, _: &Caller, p: ProjectAddParams) -> Result<Project, Error> {
+    let projects = crate::exec::projects(f).await?;
+    let name = p.name.map(|n| n.into_inner());
+    let r = saman::lock(projects).add(std::path::Path::new(p.path.as_str()), name.as_deref());
+    r.map(project_view).map_err(|e| invalid_at(e, "path"))
+}
+
+/// A refused input as the wire says it: `invalid-params` at PATH, with the reason and its fix.
+fn invalid_at(e: villa::Error, path: &str) -> Error {
+    Error {
+        code: ErrorCode::InvalidParams,
+        message: e.message().to_string(),
+        path: Some(path.into()),
+    }
+}
+
+/// `jobs/project-list`: every registered project.
+pub async fn project_list(f: &Front, _: &Caller, _: Empty) -> Result<Projects, Error> {
+    let projects = crate::exec::projects(f).await?;
+    let list = saman::lock(projects).list();
+    Ok(Projects {
+        projects: list.into_iter().map(project_view).collect(),
+    })
+}
+
+/// `jobs/allow`: a value added to or removed from PROJECT's allow-list of a class, or the list read. The method is the
+/// user's alone (an agent connection is refused by its class before this runs), so no class needs a check of its own:
+/// `host` included.
+pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Error> {
+    let queue = crate::exec::queue(f)?;
+    let project = forseti::ProjectId(p.project.into_inner());
+    let class = p.class.into_inner();
+    let values = match p.value {
+        Some(v) => queue
+            .set_allow(&project, &class, v.as_str(), p.on)
+            .map_err(|e| invalid_at(e, "class"))?,
+        None => {
+            if !crate::runners::allow::CLASSES.contains(&class.as_str()) {
+                return Err(invalid_at(
+                    villa::Error::invalid(format!(
+                        "{class:?} is not an allow class: image, tool, host or fetch"
+                    )),
+                    "class",
+                ));
+            }
+            queue.allow_list(&project, &class)
+        }
+    };
+    Ok(Allowed {
+        project: project.0,
+        class,
+        values,
+    })
+}
+
+/// `jobs/project-remove`: a project and its clones' mappings removed.
+pub async fn project_remove(f: &Front, _: &Caller, p: ProjectRemoveParams) -> Result<bool, Error> {
+    let projects = crate::exec::projects(f).await?;
+    let id = forseti::ProjectId(p.id.into_inner());
+    let r = saman::lock(projects).remove(&id);
+    r.map(|()| true).map_err(|e| invalid_at(e, "id"))
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
@@ -352,6 +433,145 @@ pub async fn remove(f: &Front, _: &Caller, p: RemoveParams) -> Result<Removed, E
     Ok(Removed {
         name: p.name.as_str().to_string(),
     })
+}
+
+/// A disk error as the wire says it.
+fn disk_error(e: villa::Error) -> Error {
+    let code = match e.kind() {
+        villa::Kind::NotFound | villa::Kind::Refused | villa::Kind::Invalid => {
+            ErrorCode::InvalidParams
+        }
+        _ => ErrorCode::Internal,
+    };
+    error(code, e.message())
+}
+
+/// `runners/disk`: each runner's disk as it last reported it (the disk register, editing-model design §4.8).
+pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> {
+    let q = crate::exec::queue(f)?;
+    let now = crate::clock::wall_secs() as u64;
+    let machines = q
+        .disk_view(p.name.as_ref().map(|n| n.as_str()), now)
+        .into_iter()
+        .map(|v| MachineDisk {
+            name: v.machine,
+            free: v.free,
+            total: v.total,
+            ours: v.ours,
+            quota: v.quota,
+            btrfs_unallocated: v.btrfs_unallocated,
+            classes: v
+                .classes
+                .iter()
+                .map(|c| DiskClass {
+                    kind: c.kind.name().into(),
+                    items: c.items,
+                    bytes: c.bytes,
+                    evictable_bytes: c.evictable_bytes,
+                })
+                .collect(),
+            items: v
+                .items
+                .iter()
+                .map(|(i, s)| DiskEntry {
+                    id: i.id.clone(),
+                    kind: i.kind.name().into(),
+                    owner: i.owner.clone(),
+                    bytes: i.bytes,
+                    last_used: i.last_used,
+                    state: crate::runners::disk::state_word(*s).into(),
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(Disks { machines })
+}
+
+/// `runners/reclaim`: a runner's items past their age, not pinned or in use, ordered removed (or listed, dry).
+pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaimed, Error> {
+    let q = crate::exec::queue(f)?;
+    let now = crate::clock::wall_secs() as u64;
+    let plan = q
+        .disk_reclaim(p.name.as_str(), p.dry_run, now)
+        .map_err(disk_error)?;
+    Ok(Reclaimed {
+        ids: plan.into_iter().map(|e| e.id).collect(),
+        dry_run: p.dry_run,
+    })
+}
+
+/// `runners/pin`: an item on a runner's disk kept or let go; the runner hears its pins again.
+pub async fn pin(f: &Front, _: &Caller, p: PinParams) -> Result<bool, Error> {
+    let q = crate::exec::queue(f)?;
+    q.disk_pin(p.name.as_str(), p.id.as_str(), p.on)
+        .map_err(disk_error)?;
+    Ok(true)
+}
+
+/// The level a wire word names (the registry's check has refused any other).
+fn telemetry_level(word: &str) -> Result<sleipnir::proto::telemetry::Level, Error> {
+    sleipnir::proto::telemetry::Level::parse(word)
+        .ok_or_else(|| error(ErrorCode::InvalidParams, format!("no level {word}")))
+}
+
+/// `runners/telemetry/subscribe`: the caller's connection hears RUNNER's LEVEL samples as `runners-telemetry` events
+/// until it goes; the runner keeps one sampler for all its viewers, at the fastest rate any of them asked.
+pub async fn telemetry_subscribe(
+    f: &Front,
+    c: &Caller,
+    p: TelemetrySubscribe,
+) -> Result<TelemetryWatching, Error> {
+    let q = crate::exec::queue(f)?;
+    let level = telemetry_level(&p.level)?;
+    let editors = f.editors.clone();
+    let conn = c.conn_id;
+    let sink: crate::runners::telemetry::Sink =
+        Box::new(move |data| editors.send_to(conn, "runners-telemetry", data));
+    let watch = q
+        .telemetry_watch(p.runner.as_str(), level, p.ids.clone(), p.every_ms, sink)
+        .map_err(disk_error)?;
+    Ok(TelemetryWatching {
+        watch,
+        runner: p.runner,
+        level: p.level,
+        every_ms: p.every_ms,
+    })
+}
+
+/// How long a runner has to answer a range.
+const RANGE_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `runners/telemetry/range`: RUNNER's stored history, asked of the runner (it keeps it).
+pub async fn telemetry_range(
+    f: &Front,
+    _: &Caller,
+    p: TelemetryRange,
+) -> Result<TelemetryHistory, Error> {
+    let q = crate::exec::queue(f)?;
+    let level = telemetry_level(&p.level)?;
+    let rx = q
+        .telemetry_range(
+            p.runner.as_str(),
+            sleipnir::proto::telemetry::Range {
+                level,
+                ids: p.ids,
+                from: p.from,
+                to: p.to,
+                step_ms: p.step_ms,
+            },
+        )
+        .map_err(disk_error)?;
+    match stund::timeout(RANGE_WITHIN, rx).await {
+        Ok(Ok(h)) => Ok(h),
+        Ok(Err(_)) => Err(error(
+            ErrorCode::Internal,
+            format!("the link to {} ended before it answered", p.runner.as_str()),
+        )),
+        Err(_) => Err(error(
+            ErrorCode::Internal,
+            format!("{} did not answer within 30 s", p.runner.as_str()),
+        )),
+    }
 }
 
 /// `runners/keys`: job keys to the hub's memory, nowhere else (refused, taking nothing, while the hub can't keep other

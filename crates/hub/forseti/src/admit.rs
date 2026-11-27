@@ -2,6 +2,7 @@
 //! reservation, [`crate::backfill`]).
 
 use crate::backfill::{Reservation, backfill_ok};
+use crate::disk::disk_fits;
 use crate::model::{
     Expected, Grant, Job, JobId, Lane, Limits, MachineState, Priority, Range, RunningJob,
     WaitReason,
@@ -13,14 +14,18 @@ pub const START_GAP_S: u64 = 10;
 /// A job whose history peaks under this is small: two small jobs in a row start with no gap.
 pub const SMALL_PEAK_MIB: u64 = 1024;
 
-/// The memory one cargo compile unit is given ([`cargo_jobs`]).
-pub const CARGO_UNIT_MIB: u64 = 2560;
+/// The memory one unit of a job's work is given when its pack names none ([`jobs_for`]).
+pub const DEFAULT_UNIT_MIB: u64 = 1024;
 
-/// `CARGO_BUILD_JOBS` for a job of GRANT (design §3 #4): one unit per [`CARGO_UNIT_MIB`] of its cap, never more than
-/// its cores, at least one.
-pub fn cargo_jobs(grant: &Grant) -> u32 {
-    let by_mem = u32::try_from(grant.mem_cap_mib / CARGO_UNIT_MIB).unwrap_or(u32::MAX);
-    by_mem.min(grant.cores).max(1)
+/// `{jobs}` for a job of CORES and a memory cap of CAP_MIB whose units take UNIT_MIB each: one unit per UNIT_MIB of the
+/// cap, never more than its cores, at least one. The job's `unit_mib` ([`crate::Derived::unit_mib`]) is the pack's
+/// word; [`DEFAULT_UNIT_MIB`] without one.
+pub fn jobs_for(cores: u32, cap_mib: u64, unit_mib: u64) -> u32 {
+    let by_memory = cap_mib / unit_mib.max(1);
+    u32::try_from(by_memory)
+        .unwrap_or(u32::MAX)
+        .min(cores)
+        .max(1)
 }
 
 /// Whether EXP's history says the job peaks under [`SMALL_PEAK_MIB`].
@@ -116,9 +121,11 @@ fn timing(job: &Job, m: &MachineState) -> Result<(), WaitReason> {
 }
 
 /// Whether `job` may start on `m` now. The checks, in order: the timing lane ([`timing`]); the count (fixed
-/// slots); power; the gap since the last start; memory (`budget ≥ mem_min`); CPU (`budget ≥` the expected CPU, with
-/// overcommit while the running jobs are mostly idle); the PSI limits; the disk after the job's need. `_eff` is the
-/// job's effective priority; F1's checks don't read it.
+/// slots); a light-only machine refuses a heavy job (`Mode`); power; the gap since the last start; memory
+/// (`budget ≥ mem_min`); CPU (`budget ≥` the expected CPU, with overcommit while the running jobs are mostly idle);
+/// the PSI limits (memory, the user's apps, CPU for every job; IO only for an `io_heavy` job); the disk: the stop
+/// floor stays free after the job's need ([`disk_fits`]). `_eff` is the job's effective priority; F1's checks don't
+/// read it.
 pub fn admit(
     job: &Job,
     _eff: Priority,
@@ -134,6 +141,9 @@ pub fn admit(
         } else {
             Ok(())
         };
+    }
+    if limits.light_only && job.spec.heavy() {
+        return Err(WaitReason::Mode);
     }
     if limits.no_jobs_on_battery && !m.on_ac {
         return Err(WaitReason::OnBattery);
@@ -174,13 +184,20 @@ pub fn admit(
         pressure("app memory", value, limit)?;
     }
     pressure("cpu", m.psi.cpu_some10, limits.psi.cpu_some10)?;
-    pressure("io", m.psi.io_full10, limits.psi.io_full10)?;
-    let pct_gb = (m.disk_total_gb * u64::from(limits.disk_guard_pct)).div_ceil(100);
-    let guard = limits.disk_guard_gb.max(pct_gb);
-    if m.disk_free_gb < guard + u64::from(job.spec.disk_gib) {
+    if job.spec.derived.io_heavy {
+        pressure("io", m.psi.io_full10, limits.psi.io_full10)?;
+    }
+    // the warm build dir a job would reuse is known once slots are leased by tree key; until then none counts
+    if !disk_fits(
+        u64::from(job.spec.disk_gib),
+        m.disk_free_gb,
+        m.disk_unused_gib,
+        0,
+        &limits.disk,
+    ) {
         return Err(WaitReason::DiskLow);
     }
-    Ok(())
+    crate::io::fits(limits, &m.running, exp)
 }
 
 /// The grant at start (jobq §5.4):
@@ -254,17 +271,18 @@ mod tests {
     use crate::model::Profile;
 
     #[test]
-    fn cargo_jobs_follow_the_grant() {
-        // [D] pure (design §3 #4): a compile unit per 2.5 GiB of the cap, never more than the cores, at least one
-        let g = |cores, cap| Grant {
-            cores,
-            mem_cap_mib: cap,
-            reserve_mib: cap,
-        };
-        assert_eq!(cargo_jobs(&g(12, 6144)), 2);
-        assert_eq!(cargo_jobs(&g(2, 65_536)), 2);
-        assert_eq!(cargo_jobs(&g(12, 1024)), 1);
-        assert_eq!(cargo_jobs(&g(0, 0)), 1);
+    fn jobs_follow_the_grant_and_unit() {
+        // [D] pure (design §3 #4): a unit per UNIT_MIB of the cap, never more than the cores, at least one
+        assert_eq!(jobs_for(12, 6144, 2560), 2);
+        assert_eq!(jobs_for(12, 6144, 1024), 6);
+        assert_eq!(
+            jobs_for(12, 512, 1024),
+            1,
+            "a cap under one unit still runs one"
+        );
+        assert_eq!(jobs_for(2, 65_536, 2560), 2, "never more than the cores");
+        assert_eq!(jobs_for(0, 0, 0), 1, "a zero unit is never divided by");
+        assert_eq!(DEFAULT_UNIT_MIB, 1024);
     }
     use crate::model::Island;
     use crate::testkit::{job, machine, running};
@@ -274,6 +292,7 @@ mod tests {
             minutes: 10.0,
             cpu,
             mem_p95_mib: Some(p95),
+            io_p95_mbps: None,
         }
     }
 
@@ -347,7 +366,8 @@ mod tests {
                 &Expected {
                     minutes: 10.0,
                     cpu: 10.0,
-                    mem_p95_mib: Some(512)
+                    mem_p95_mib: Some(512),
+                    io_p95_mbps: None
                 },
                 &m,
                 &b,
@@ -464,8 +484,9 @@ mod tests {
 
     #[test]
     fn psi_limits_per_limits() {
-        // [D] pure: each reading below its limit, or a Pressure naming it.
-        let j = job("j", Priority::P3, 0);
+        // [D] pure: each reading below its limit, or a Pressure naming it (IO: for an IO-heavy job).
+        let mut j = job("j", Priority::P3, 0);
+        j.spec.derived.io_heavy = true;
         let exp = known(1.0, 512);
         let check = |profile: Profile, set: &dyn Fn(&mut MachineState)| {
             let lim = Limits::for_profile(profile, 32768, 16);
@@ -503,7 +524,7 @@ mod tests {
             Some("memory")
         );
         assert_eq!(
-            what(check(Profile::Workstation, &|m| m.psi.app_mem_some10 = Some(1.5))),
+            what(check(Profile::Workstation, &|m| m.psi.app_mem_some10 = Some(2.0))),
             Some("app memory")
         );
         assert_eq!(
@@ -513,23 +534,129 @@ mod tests {
     }
 
     #[test]
-    fn disk_guard_after_the_jobs_need() {
-        // [D] pure: 20 GB and 10 % stay free after the job's declared need.
+    fn admission_reads_the_stop_floor_and_the_running_jobs_unused_need() {
+        // [D] pure (§4.8): the stop floor (20 GB) stays free after the job's need and the running jobs' unused need,
+        // on a disk of any size (the old 10 % rule is gone)
         let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
         let exp = known(1.0, 512);
         let mut j = job("j", Priority::P3, 0);
         let mut m = machine(Profile::Dedicated);
-        let mut at = |total: u64, free: u64, need: u32| {
+        let mut at = |total: u64, free: u64, unused: u64, need: u32| {
             m.disk_total_gb = total;
             m.disk_free_gb = free;
+            m.disk_unused_gib = unused;
             j.spec.disk_gib = need;
             let b = budget(&m, &lim);
             admit(&j, Priority::P3, &exp, &m, &b, &lim)
         };
-        assert_eq!(at(100, 25, 5), Ok(()));
-        assert_eq!(at(100, 25, 6), Err(WaitReason::DiskLow));
-        assert_eq!(at(1000, 105, 5), Ok(()));
-        assert_eq!(at(1000, 104, 5), Err(WaitReason::DiskLow));
+        assert_eq!(at(100, 30, 0, 10), Ok(()));
+        assert_eq!(at(100, 30, 0, 11), Err(WaitReason::DiskLow));
+        assert_eq!(at(4000, 30, 0, 10), Ok(()));
+        assert_eq!(at(100, 30, 1, 10), Err(WaitReason::DiskLow));
+    }
+
+    #[test]
+    fn the_io_gate_holds_only_io_heavy_jobs() {
+        // [D] pure: IO pressure past the limit holds a job marked io_heavy and no other
+        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let mut m = machine(Profile::Dedicated);
+        m.psi.io_full10 = 50.0;
+        let b = budget(&m, &lim);
+        let light = job("l", Priority::P3, 0);
+        assert_eq!(
+            admit(&light, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            Ok(())
+        );
+        let mut heavy_io = job("h", Priority::P3, 0);
+        heavy_io.spec.derived.io_heavy = true;
+        assert!(matches!(
+            admit(&heavy_io, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            Err(WaitReason::Pressure { what: "io", .. })
+        ));
+    }
+
+    #[test]
+    fn an_io_threshold_setting_reaches_admission() {
+        // [D] pure: the runner's `--io-pct 35` (the desktop's) is the limit admission reads
+        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16)
+            .with_io_pct(Some(35.0))
+            .unwrap();
+        assert_eq!(lim.psi.io_full10, 35.0);
+        let mut j = job("h", Priority::P3, 0);
+        j.spec.derived.io_heavy = true;
+        let mut m = machine(Profile::Dedicated);
+        m.psi.io_full10 = 30.0;
+        let b = budget(&m, &lim);
+        assert_eq!(
+            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            Ok(())
+        );
+        m.psi.io_full10 = 35.0;
+        assert!(matches!(
+            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            Err(WaitReason::Pressure { what: "io", limit, .. }) if limit == 35.0
+        ));
+        let base = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        assert_eq!(base.with_io_pct(None).unwrap(), base);
+        for bad in [0.0, -1.0, 100.5, f64::NAN] {
+            assert!(base.with_io_pct(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_light_only_machine_refuses_a_heavy_job() {
+        // [D] pure: the laptop as a runner takes light jobs only
+        let mut lim = Limits::for_profile(Profile::Workstation, 32768, 16);
+        lim.light_only = true;
+        let m = machine(Profile::Workstation);
+        let b = budget(&m, &lim);
+        let light = job("l", Priority::P3, 0);
+        assert_eq!(
+            admit(&light, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            Ok(())
+        );
+        let mut heavy = job("h", Priority::P3, 0);
+        heavy.spec.weight = crate::model::Weight::Heavy;
+        assert_eq!(
+            admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            Err(WaitReason::Mode)
+        );
+        lim.light_only = false;
+        assert_eq!(
+            admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn app_pressure_holds_every_job_on_a_workstation() {
+        // [D] pure: the user's apps' memory pressure at the workstation's 2 % holds light and heavy jobs alike
+        let lim = Limits::for_profile(Profile::Workstation, 32768, 16);
+        let mut m = machine(Profile::Workstation);
+        let mut heavy = job("h", Priority::P1, 0);
+        heavy.spec.weight = crate::model::Weight::Heavy;
+        let light = job("l", Priority::P1, 0);
+        for app in [1.9, 2.0] {
+            m.psi.app_mem_some10 = Some(app);
+            let b = budget(&m, &lim);
+            for j in [&light, &heavy] {
+                let r = admit(j, Priority::P1, &known(1.0, 512), &m, &b, &lim);
+                if app < 2.0 {
+                    assert_eq!(r, Ok(()), "{app}");
+                } else {
+                    assert!(
+                        matches!(
+                            r,
+                            Err(WaitReason::Pressure {
+                                what: "app memory",
+                                ..
+                            })
+                        ),
+                        "{app}: {r:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -586,6 +713,7 @@ mod tests {
             minutes: 10.0,
             cpu: 1.0,
             mem_p95_mib: None,
+            io_p95_mbps: None,
         };
         assert_eq!(
             admit(&j, Priority::P3, &unknown, &m, &b, &lim),
@@ -652,6 +780,7 @@ mod tests {
             minutes: 10.0,
             cpu: 0.0,
             mem_p95_mib: None,
+            io_p95_mbps: None,
         };
         let g = size(&j, &unknown, &b, 1);
         assert_eq!((g.mem_cap_mib, g.reserve_mib), (8192, 1024));
@@ -713,6 +842,42 @@ mod tests {
         assert_eq!(
             admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
             Err(WaitReason::Threads)
+        );
+    }
+
+    #[test]
+    fn admission_counts_expected_io() {
+        // [D] pure (Task 10b): the running jobs' expected IO and this one's must fit what the device moves; a machine
+        // whose device is unknown counts nothing, and a job with no history counts nothing
+        let mut lim = Limits::for_profile(Profile::Dedicated, 32768, 24);
+        let mut m = machine(Profile::Dedicated);
+        let mut busy = running("r1", Priority::P3, m.now - 60, 512, 512);
+        busy.expected.io_p95_mbps = Some(80.0);
+        m.running = vec![busy];
+        let b = budget(&m, &lim);
+        let j = job("j", Priority::P3, 0);
+        let io = |mbps| Expected {
+            io_p95_mbps: Some(mbps),
+            ..known(1.0, 512)
+        };
+        assert_eq!(
+            admit(&j, Priority::P3, &io(30.0), &m, &b, &lim),
+            Ok(()),
+            "the device is unknown: nothing is counted"
+        );
+        lim.io_device_mbps = Some(100.0);
+        assert_eq!(
+            admit(&j, Priority::P3, &io(30.0), &m, &b, &lim),
+            Err(WaitReason::IoBandwidth {
+                need_mbps: 30.0,
+                free_mbps: 20.0
+            })
+        );
+        assert_eq!(admit(&j, Priority::P3, &io(15.0), &m, &b, &lim), Ok(()));
+        assert_eq!(
+            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            Ok(()),
+            "a job with no IO history is not held back"
         );
     }
 }

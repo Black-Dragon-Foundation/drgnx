@@ -1,0 +1,97 @@
+# Runners
+
+A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a Mac. You add one with
+`drgnx runner add HOST --trust mine` and list them with `drgnx runner list`. Your own machine runs light jobs too.
+What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
+
+## Disk
+
+Every runner keeps its own disk in order. drgnx removes only what it made there and recorded, and never anything in
+use: a running job's folder, its checkout and build folder, what a queued job will need, or what you pinned.
+
+- **Below 80 GB free** the runner removes what has gone unused longest: finished job folders and outputs, then build
+  folders unused for a day, then checkouts and caches unused for three days (recordings: 30 days), then images older
+  than the newest two of each name.
+- **Below 20 GB free** no new job starts there, and a running job that keeps filling the disk is stopped as
+  `infra: disk`, never a red test. It runs again elsewhere or later.
+- **Your quota.** To cap what drgnx keeps on a machine, put this in its `runner.conf` (in the runner's folder):
+
+  ```toml
+  [disk]
+  quota_gb = 200
+  ```
+
+  Over the quota drgnx removes whatever isn't in use or pinned, oldest first, until it is under.
+- **Slots and IO.** Several worktrees of one project each get their own checkout and build folder on a runner, as many
+  as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). To tell drgnx what your disk moves, so it
+  doesn't start jobs that would saturate it, put `[io] device_mbps = N` (MiB/s) in `runner.conf`. IO priority needs the
+  `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the
+  disk has none.
+- **Removal is gentle.** While the disk is busy (IO pressure above 20 %) the runner waits, up to a minute, before
+  each removal.
+- **Your laptop** runs light jobs only and keeps 2 GB of memory for you. When your apps need memory, no job starts;
+  when the machine runs short, drgnx stops its newest job and runs it again later.
+
+See and steer it from a terminal:
+
+| Command | What it does |
+|---|---|
+| `drgnx runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the use per kind (and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned` |
+| `drgnx runner reclaim NAME [--dry-run]` | removes now what is past its age and not pinned or in use; `--dry-run` only lists it |
+| `drgnx runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again |
+
+A folder in the runner's folder that drgnx didn't make or record is listed and kept. On a btrfs disk `runner disk`
+also shows the unallocated space, since the free space it reports may not all be usable.
+
+## Watching a runner
+
+Every runner samples itself: its CPU, memory, pressure, disk and network, and each running job's CPU, memory and IO,
+once a second (kept 14 days), and as fast as every 5 ms while you watch.
+
+| Command | What it does |
+|---|---|
+| `drgnx runner top [NAME] [--every MS]` | a live view of the machine, its slots and its jobs, redrawn until you end it (the first ready runner without a name) |
+| `drgnx runner telemetry NAME [--since 1h] [--level runner\|slot\|reservation\|job] [--ids A,B] [--step MS] [--json]` | the stored history, with each window's lowest and highest value kept so a short spike still shows; `--json` for scripts |
+
+To change the rates, put this in the runner's `runner.conf`; it applies within a second, with no restart:
+
+```toml
+[telemetry]
+store_ms = 1000      # the width of a stored point
+live_min_ms = 5      # the fastest a viewer may ask
+keep_days = 14
+disk_every_s = 60
+gpu = true           # off: the GPU is not read
+```
+
+On an NVIDIA machine drgnx reads the card through the driver's own library (nothing to install), on an AMD card
+through the kernel's files: utilisation, memory used and total, temperature and power, for all the cards together. A
+runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says nothing is wrong.
+
+## Projects
+
+A runner takes only jobs of a **registered project**. You register a repository once, through the hub's methods:
+
+| Method | Params | Does |
+|---|---|---|
+| `jobs/project-add` | `{path, name?}` | registers the repository `path` is in |
+| `jobs/project-list` | `{}` | the registered projects: id, name, origin, root commits |
+| `jobs/project-remove` | `{id}` | forgets a project and its clones |
+
+The hub records the repository's root commits (every one: a repository may have several), its origin URL and the name
+(default: the folder's), and gives the project an id. Every clone and worktree of that repository is that project: the
+hub maps a clone (by its git folder, which all its worktrees share) to the project the first time it sees it, by the
+same origin and a shared root commit, and afterwards checks the mapping with one object lookup, so a clone deleted and
+replaced by another repository at the same path is looked up again. A fork with another origin is another project (its
+caches are not the upstream's). Refused: a shallow clone (`git fetch --unshallow` first: its cut-off commit would look
+like a root), the same repository a second time, and a name already taken. Only you register or remove projects; an
+agent's connection is refused.
+
+Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`; `ptrace` and the others are only for a
+`mine` runner) and allow-lists (`drgnx jobs allow PROJECT image|tool|host|fetch VALUE`: what a project's jobs may pull
+or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
+id. Budgets, caches and fairness do too. A job's project comes
+only from this registry, never from its folder's name or from what its job pack says (a pack whose `project` is not the
+registered name is refused). A job whose tree is in no registered project still runs on this machine as before; it never
+goes to a runner, and while it waits its row says so, with the command that registers it (or, for a shallow clone or a
+clone that matches two projects, what to do).

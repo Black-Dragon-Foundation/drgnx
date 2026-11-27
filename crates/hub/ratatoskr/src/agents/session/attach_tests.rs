@@ -267,6 +267,14 @@ fn a_write_that_waits_on_the_disk_holds_no_worker() {
         crate::clock::spawn_untracked(module_path!(), async move { w.persist_queue() })
             .await
             .unwrap();
+        // the write is now waiting on the held disk (on the blocking pool); without this the assertion below only held
+        // when the write lost a race against the two tasks, so it failed under load
+        let slow = crate::clock::blocking(move || {
+            slow.reached();
+            slow
+        })
+        .await
+        .unwrap();
         // the state is free for the next reader, on a worker
         let r = s.clone();
         crate::clock::spawn_untracked(module_path!(), async move {
@@ -285,6 +293,41 @@ fn a_write_that_waits_on_the_disk_holds_no_worker() {
         landed.await;
         let written = crate::fsio::read_to_string(&queue).unwrap();
         assert!(written.contains("later"), "the queue written: {written}");
+    })
+}
+
+/// A turn counts as busy until its last step is written: restart-when-idle asks [`Agents::busy_count`], and a restart that
+/// began while the step writer still held a closed step lost its anchors ("the store is closed").  A step handed to the
+/// writer and not yet written (`sent` ahead of `written`) is busy; once the row is written the session is idle again.
+#[test]
+fn a_session_is_busy_until_its_last_step_is_written() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let p: runstav::methods::agents::StartParams =
+            serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
+        let agents = &fx.front.core.agents;
+        let sid = agents
+            .start(&fx.front, p, &crate::runner::user())
+            .await
+            .expect("a session")
+            .id;
+        let s = agents.find(&sid).unwrap();
+        s.steps_written().await;
+        assert_eq!(
+            agents.busy_count(),
+            0,
+            "an idle session with its steps written"
+        );
+        // a step closed and handed to the writer, its row not yet written
+        s.flow.sent.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            agents.busy_count(),
+            1,
+            "the last step is still to be written"
+        );
+        // the writer wrote it
+        s.flow.written.send_modify(|w| *w += 1);
+        assert_eq!(agents.busy_count(), 0, "written: idle again");
     })
 }
 

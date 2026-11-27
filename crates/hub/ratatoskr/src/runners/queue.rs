@@ -8,6 +8,7 @@
 //! writes why it waits. A runner's frames come back through [`Queue::on_link`]; its verdicts, losses and late results
 //! go to the job layer as [`Outcome`]s.
 
+use super::artifacts::{self, ArtifactIndex};
 use super::attempts::{self, Effect, Event as AEvent, Listed, Rows};
 use super::health::{self, Facts, StrikeCtx, Strikes};
 use super::keys::{self, Keys};
@@ -163,18 +164,54 @@ pub struct Placement {
     pub needs: Vec<String>,
     /// The lane (`exec/start`'s `lane` and `whole_machine`): work, or a timing run on the island or the whole machine.
     pub lane: forseti::Lane,
+    /// Why its tree is in no registered project (the hub's project registry, [`super::projects`]), with what to do;
+    /// none: it is in one, `JobSpec.project`. A runner never takes such a job: it runs here, or waits as
+    /// [`WaitReason::NotRegistered`].
+    pub unregistered: Option<String>,
+    /// The job reads the pack overlay's files (`jobs-overlay`): they stay on the user's own runners, so only a `mine`
+    /// runner takes it (`its overlay stays on your own runners`).
+    pub pack_overlay: bool,
+    /// What the job's pack entry declares (a check's stage, [`super::check::PackJob`]): the hub puts it in the job's
+    /// scheduler spec. None: the job is a command.
+    pub pack: Option<super::check::PackJob>,
 }
 
-/// What a command takes in place of the selector of the rows an attempt runs (`forseti::split::selector`, an Emacs
-/// regexp read from a string: `^\(a\|b\)$`).
+/// The argv item that stands for the selector of the rows an attempt runs: the whole item is replaced by the dialect's
+/// items (`forseti::dialect`), never text inside an item, so a row name is never read by a shell.
 pub const ROWS: &str = "{rows}";
 
-/// A test job whose suite supports row selection: the row parser that reads its log (`ert`, `cargo-test`, `plist`),
-/// and its rows in listing order. Its command holds [`ROWS`] where the selector goes.
+/// A test job whose suite supports row selection: the row parser that reads its log (`forseti`'s registry names:
+/// `libtest`, `junit`, `tap`, …), the selector dialect that renders a selection (none: it cannot select rows), and its
+/// rows in listing order. Its command holds [`ROWS`] as one item where the selector goes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Suite {
     pub parser: String,
+    #[serde(default)]
+    pub dialect: Option<String>,
     pub listed: Vec<String>,
+}
+
+impl Suite {
+    /// COMMAND with [`ROWS`] replaced by the selector of ROWS' names (every listed row on a first attempt).
+    pub fn expand(
+        &self,
+        command: &[String],
+        rows: &[String],
+    ) -> villa::Result<(Vec<String>, String)> {
+        let Some(name) = self.dialect.as_deref() else {
+            return Err(villa::Error::invalid("the suite names no selector dialect"));
+        };
+        let items = forseti::dialect::by_name(name)?.selector(rows)?;
+        let mut out = Vec::with_capacity(command.len() + items.len());
+        for a in command {
+            if a == ROWS {
+                out.extend(items.iter().cloned());
+            } else {
+                out.push(a.clone());
+            }
+        }
+        Ok((out, items.join(" ")))
+    }
 }
 
 impl Default for Placement {
@@ -201,6 +238,9 @@ impl Default for Placement {
             features: vec![],
             needs: vec![],
             lane: forseti::Lane::Work,
+            unregistered: None,
+            pack_overlay: false,
+            pack: None,
         }
     }
 }
@@ -248,11 +288,13 @@ pub fn blank_spec(name: &str) -> JobSpec {
         fresh: false,
         stop_on_red: false,
         project: forseti::ProjectId::default(),
+        role: Default::default(),
         trust: JobTrust::Private,
         keys: vec![],
         local_only: false,
         writes: vec![],
         derived: Default::default(),
+        artifacts: vec![],
     }
 }
 
@@ -323,7 +365,8 @@ pub enum Outcome {
 pub struct Ticked {
     pub starts: Vec<String>,
     pub outcomes: Vec<Outcome>,
-    /// Jobs here evicted for a whole-machine run's drain: the job layer stops each and starts it again.
+    /// Jobs here evicted for a whole-machine run's drain, or by this machine's ladder in danger: the job layer stops
+    /// each and starts it again.
     pub evict: Vec<String>,
 }
 
@@ -515,6 +558,9 @@ enum Db {
     Flush(tokio::sync::oneshot::Sender<()>),
 }
 
+/// How often this machine's disk guard passes, seconds (a runner's serve does it as often).
+const LOCAL_DISK_EVERY_S: u64 = 600;
+
 /// The ends the queue keeps for jobs that need them ([`St::ended`]).
 const ENDED_KEPT: usize = 4096;
 
@@ -554,6 +600,14 @@ struct St {
     /// The machine each session's next jobs go to, as the user moved the session (`machines/move`); kept in
     /// `asession.machine` and restored with the rest ([`Kept`]).
     prefs: BTreeMap<String, Machine>,
+    /// Every machine's disk as its runner reports it, the pins sent and the orders (editing-model design §4.8).
+    disk: super::disk::DiskRegister,
+    /// What each project allows its jobs to pull or run ([`super::allow`]).
+    allow: super::allow::Allow,
+    /// Who watches which runner's resource stream and who waits for its history (Task 38).
+    telemetry: super::telemetry::Relay,
+    /// When this machine's next disk pass is due (seconds since the epoch; every ten minutes).
+    local_disk_next: u64,
     /// This tick's drains (design §5.6): each machine a whole-machine timing run has, while it waits to start there
     /// or runs; no other job starts on it. The highest P1–P2 priority pending, while that holds every drain back.
     drains: BTreeMap<String, String>,
@@ -565,6 +619,14 @@ struct St {
     drain_off: BTreeMap<String, u64>,
     drain_gave_up: BTreeSet<String>,
     drain_evicted: BTreeSet<String>,
+    /// The artifacts that exist or are being built (`artifacts`, migration 14).
+    artifacts: ArtifactIndex,
+    /// The checks under way, the jobs in flight by identity and the author's recent passes ([`super::checks`]).
+    checks: super::checks::Checks,
+    /// Checks that ended and are not yet told ([`Queue::take_check_ends`]).
+    check_ends: Vec<runstav::methods::runners::CheckEnded>,
+    /// The last finished checks, so `jobs/check-state` answers after the end.
+    finished_checks: BTreeMap<String, runstav::methods::runners::CheckEnded>,
 }
 
 impl St {
@@ -598,6 +660,17 @@ impl St {
             return;
         }
         self.ended_seq += 1;
+        // an artifact job that passed is present where it ran; any other end clears its build
+        self.artifacts.job_ended(
+            &JobId(id.to_string()),
+            matches!(
+                verdict,
+                forseti::Verdict::Pass | forseti::Verdict::Cached(_)
+            ),
+            0,
+            crate::clock::wall_secs() as u64,
+        );
+        self.note_check_end(id, &verdict);
         self.ended.insert(id.to_string(), (self.ended_seq, verdict));
         while self.ended.len() > ENDED_KEPT {
             let Some(oldest) = self
@@ -612,6 +685,55 @@ impl St {
         }
     }
 
+    /// What job ID's end means for the checks: an author's pass is kept for reuse (a red or an infra end is kept as a
+    /// red, so it is never answered), and every check whose last stage this was is ready to be told.
+    fn note_check_end(&mut self, id: &str, verdict: &forseti::Verdict) {
+        let now = crate::clock::wall_secs() as u64;
+        let (machine, started) = self
+            .jobs
+            .get(id)
+            .map(|j| (j.machine.clone().unwrap_or_default(), j.submitted))
+            .unwrap_or_default();
+        let rows = self.rows.get(id).map(Rows::union).unwrap_or_default();
+        let ran = rows.len() as u32;
+        let failed = rows
+            .values()
+            .filter(|r| !matches!(r.verdict.as_str(), "pass" | "skip" | "skipped"))
+            .count() as u32;
+        let tests = (ran > 0).then_some((ran, failed));
+        if let Some((identity, forseti::Role::Author)) = self.checks.identity_of(id) {
+            let pass = matches!(
+                verdict,
+                forseti::Verdict::Pass | forseti::Verdict::Cached(_)
+            );
+            self.checks.record(
+                &identity,
+                id,
+                forseti::cachekey::Counts {
+                    ran,
+                    skipped: 0,
+                    failed,
+                    crashed: 0,
+                    counts_rows: ran > 0,
+                },
+                !pass,
+                now,
+            );
+        }
+        let ends = self.checks.ended(
+            id,
+            super::checks::JobEnd {
+                verdict: verdict.clone(),
+                tests,
+                machine,
+                started,
+                ended: now,
+                log: None,
+            },
+        );
+        self.check_ends.extend(ends);
+    }
+
     /// Where the needs of SPEC stand: a need in the queue is live, one that left it ended as it did.
     fn need_state(&self, spec: &JobSpec) -> forseti::NeedState {
         forseti::need_state(&spec.needs, &|n| {
@@ -623,6 +745,36 @@ impl St {
                 forseti::NeedSeen::Unknown
             }
         })
+    }
+
+    /// The machine-local paths SPEC holds exclusively: its `state`, and the folders of its `locked` caches
+    /// ([`forseti::caches::locked_state`], from `derived.caches`).
+    fn held_paths(spec: &JobSpec) -> Vec<PathBuf> {
+        let mut paths = spec.state.clone();
+        paths.extend(forseti::caches::locked_state(
+            &spec.project.0,
+            spec.role,
+            &spec.derived.caches,
+        ));
+        paths
+    }
+
+    /// The path of SPEC that a job past the queue holds, and that job: the second job naming a path waits for the first
+    /// and holds nothing (`WaitReason::State`).
+    fn state_holder(&self, id: &str, spec: &JobSpec) -> Option<(PathBuf, JobId)> {
+        let mine = Self::held_paths(spec);
+        if mine.is_empty() {
+            return None;
+        }
+        self.jobs
+            .values()
+            .filter(|j| j.state != QState::Queued && j.s.id != id)
+            .find_map(|j| {
+                let theirs = Self::held_paths(&j.s.spec);
+                mine.iter()
+                    .find(|p| theirs.contains(p))
+                    .map(|p| (p.clone(), JobId(j.s.id.clone())))
+            })
     }
 
     /// What SPEC's history expects on MACHINE: its runs there, else its runs elsewhere (`forseti::expected`); unknown
@@ -656,21 +808,24 @@ pub fn attempt_spec(spec: &JobSpec, suite: Option<&Suite>, rows: Option<&Rows>) 
         return out;
     };
     let done = rows.map(Rows::done).unwrap_or_default();
-    let sel = forseti::split::selector(&forseti::split::remaining_rows(&suite.listed, &done));
-    for a in &mut out.command {
-        *a = a.replace(ROWS, &sel);
-    }
-    out.select = Some(sel);
+    let remaining = forseti::split::remaining_rows(&suite.listed, &done);
+    // a name no dialect can render was refused at submit; if one gets here the job runs as it is
+    let Ok((command, select)) = suite.expand(&spec.command, &remaining) else {
+        return out;
+    };
+    out.command = command;
+    out.select = Some(select);
     out
 }
 
-/// Whether a job's suite supports row selection: a parser that reads rows, listed rows, and a command that takes the
-/// selector.
+/// Whether a job's suite supports row selection: a parser that reads rows, a dialect that renders the selection, listed
+/// rows, and a command with [`ROWS`] as one item.
 pub fn selects_rows(spec: &JobSpec, suite: Option<&Suite>) -> bool {
     suite.is_some_and(|s| {
         !matches!(s.parser.as_str(), "" | "exit")
+            && s.dialect.is_some()
             && !s.listed.is_empty()
-            && spec.command.iter().any(|a| a.contains(ROWS))
+            && spec.command.iter().any(|a| a == ROWS)
     })
 }
 
@@ -694,6 +849,9 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
         at: now,
         // set by the queue for a runner's start it knew to be warm (its slot and image there)
         warm: result["warm"].as_bool() == Some(true),
+        // the runner measures the job's folder at its end (build dir and outputs)
+        disk_gib: result["disk_gib"].as_u64(),
+        io_mib: result["io_mib"].as_u64().unwrap_or(0),
     })
 }
 
@@ -737,9 +895,11 @@ pub struct Kept {
     pub history: Vec<HistRow>,
     /// The machine the user moved each recorded session's next jobs to (`asession.machine`): (session, machine).
     pub prefs: Vec<(String, String)>,
+    /// The artifact index's rows (`artifacts`).
+    pub artifacts: Vec<artifacts::Row>,
 }
 
-/// What `rq_rows` and `rq_history` hold.
+/// What `rq_rows`, `rq_history` and `artifacts` hold.
 pub async fn kept(db: &urdr::Handle) -> Kept {
     let rows = db
         .read(|c| {
@@ -765,7 +925,7 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
     let history = db
         .read(|c| {
             let mut st = c.prepare(
-                "select key, machine, warm, wall, cpu, peak_mib, verdict, at from rq_history order by at, rowid",
+                "select key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib from rq_history order by at, rowid",
             )?;
             let rows = st
                 .query_map([], |r| {
@@ -778,6 +938,7 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
                         r.get::<_, Option<i64>>(5)?,
                         r.get::<_, String>(6)?,
                         r.get::<_, f64>(7)?,
+                        r.get::<_, i64>(8)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -789,7 +950,7 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
             vec![]
         })
         .into_iter()
-        .filter_map(|(key, machine, warm, wall_s, cpu_s, peak, verdict, at)| {
+        .filter_map(|(key, machine, warm, wall_s, cpu_s, peak, verdict, at, io_mib)| {
             Some(HistRow {
                 key,
                 machine,
@@ -801,6 +962,8 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
                 disturbed: false,
                 at: at.max(0.0) as u64,
                 warm,
+                disk_gib: None,
+                io_mib: io_mib.max(0) as u64,
             })
         })
         .collect();
@@ -818,10 +981,72 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
             tracing::warn!("runners: the sessions' machines in runtime.db: {e}");
             vec![]
         });
+    let artifacts = db
+        .read(|c| {
+            let mut st = c.prepare(
+                "select key, role, project, kind, use_, route, runner, job, state, size, made, last_used, pins \
+                 from artifacts",
+            )?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, i64>(9)?,
+                        r.get::<_, i64>(10)?,
+                        r.get::<_, i64>(11)?,
+                        r.get::<_, String>(12)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("runners: the artifacts in runtime.db: {e}");
+            vec![]
+        })
+        .into_iter()
+        .filter_map(
+            |(key, role, project, kind, use_, route, runner, job, state, size, made, used, pins)| {
+                Some(artifacts::Row {
+                    key: forseti::ArtifactKey(key),
+                    role: match role.as_str() {
+                        "gate" => forseti::Role::Gate,
+                        "author" => forseti::Role::Author,
+                        _ => return None,
+                    },
+                    project: forseti::ProjectId(project),
+                    kind,
+                    use_,
+                    route,
+                    runner,
+                    job: job.map(JobId),
+                    state: artifacts::State::from_name(&state)?,
+                    size: size.max(0) as u64,
+                    made: made.max(0) as u64,
+                    last_used: used.max(0) as u64,
+                    pins: pins
+                        .split('\n')
+                        .filter(|p| !p.is_empty())
+                        .map(String::from)
+                        .collect(),
+                })
+            },
+        )
+        .collect();
     Kept {
         rows,
         history,
         prefs,
+        artifacts,
     }
 }
 
@@ -860,7 +1085,12 @@ pub struct Queue {
     /// What each job here uses (MiB), read at each tick ([`Queue::read_local_use`]); none: the jobs here count as
     /// using nothing beyond their reservations.
     local_use: Mutex<Option<LocalUse>>,
+    /// Told of every check that ends ([`Queue::on_check_ended`]).
+    check_cb: Mutex<Vec<CheckEndedCb>>,
 }
+
+/// A listener of finished checks.
+type CheckEndedCb = Box<dyn Fn(&runstav::methods::runners::CheckEnded) + Send + Sync>;
 
 /// The reader of a job's use on this machine, by job id: its slice's memory less page cache, in MiB.
 pub type LocalUse = Box<dyn Fn(&str) -> Option<u64> + Send + Sync>;
@@ -989,6 +1219,10 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::State { dir, holder } => {
             format!("{} is held by job {holder}", dir.display())
         }
+        WaitReason::IoBandwidth {
+            need_mbps,
+            free_mbps,
+        } => format!("needs {need_mbps:.0} MiB/s of disk bandwidth; {free_mbps:.0} MiB/s is free"),
         WaitReason::IslandBusy => "the timing island is busy".into(),
         WaitReason::NoIsland => {
             "its machine has no timing island (a whole-machine run asks for whole_machine)".into()
@@ -1036,7 +1270,23 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::Matrix => "the matrix keeps it on this machine".into(),
         WaitReason::AwaitingConfirm => "its runner waits for your confirm".into(),
         WaitReason::NoRunner => "no machine may take it".into(),
+        WaitReason::NotRegistered(why) => why.clone(),
+        WaitReason::NotAllowed(why) => why.clone(),
     }
+}
+
+/// Why JOB may not be placed for its project's allow-lists, with the command that allows it: the digest it pulls is on
+/// no `image` list of its project (an index entry allows the platforms it lists). A job that pulls nothing is allowed.
+fn not_allowed(allow: &super::allow::Allow, job: &Job) -> Option<WaitReason> {
+    let image = job.spec.derived.build.as_ref()?.image.as_ref()?;
+    let digest = image.digest.as_deref()?;
+    let project = &job.spec.project;
+    (!allow.image_allowed(project, digest, image.index.as_deref())).then(|| {
+        WaitReason::NotAllowed(format!(
+            "it pulls {digest} from {}, which {project} does not allow: `drgnx jobs allow {project} image {digest}`",
+            image.repo
+        ))
+    })
 }
 
 /// The verdict in a runner's `result.json`.
@@ -1066,8 +1316,15 @@ impl Queue {
             tx
         });
         let (links, rx) = mpsc::unbounded_channel();
+        let mut st = St::default();
+        // the disk register writes its rows through the queue's store thread
+        if let Some(tx) = db.clone() {
+            st.disk = super::disk::DiskRegister::new().with_persist(move |op| {
+                crate::soft::done(tx.send(Db::Op(op)), "db send");
+            });
+        }
         let q = Queue {
-            st: Mutex::new(St::default()),
+            st: Mutex::new(st),
             local: cfg.local,
             hub_id: cfg.hub_id,
             exec_root: cfg.exec_root,
@@ -1077,6 +1334,7 @@ impl Queue {
             keys: Arc::default(),
             redact: Mutex::default(),
             local_use: Mutex::default(),
+            check_cb: Mutex::default(),
         };
         (Arc::new(q), rx)
     }
@@ -1365,6 +1623,37 @@ impl Queue {
         }
     }
 
+    /// The allow-lists as `runtime.db` holds them (`kv` rows `allow/<project>/<class>`), loaded once at the start.
+    pub fn load_allow(&self, rows: Vec<(String, String)>) {
+        self.lock().allow = super::allow::Allow::from_kv(rows);
+    }
+
+    /// VALUE added to (ON) or removed from PROJECT's CLASS allow-list, kept in `runtime.db`; the list after.
+    pub fn set_allow(
+        &self,
+        project: &ProjectId,
+        class: &str,
+        value: &str,
+        on: bool,
+    ) -> villa::Result<Vec<String>> {
+        let (list, json) = self.lock().allow.set(project, class, value, on)?;
+        let key = super::allow::kv_key(project.as_str(), class);
+        self.persist(Box::new(move |c| {
+            c.execute(
+                "insert into kv(key, value) values (?1, ?2) on conflict(key) do update set value = excluded.value",
+                [&key, &json],
+            )
+            .map(|_| ())?;
+            Ok(())
+        }));
+        Ok(list)
+    }
+
+    /// PROJECT's CLASS allow-list.
+    pub fn allow_list(&self, project: &ProjectId, class: &str) -> Vec<String> {
+        self.lock().allow.list(project, class)
+    }
+
     /// Runner NAME's opt-in features per project, as the registry's record has them.
     pub fn set_enabled(&self, name: &str, enabled: BTreeSet<(Feature, ProjectId)>) {
         if let Some(r) = self.lock().runners.get_mut(name) {
@@ -1646,18 +1935,17 @@ impl Queue {
             },
             a.runner.clone(),
         );
-        let Ok(parser) = serde_json::from_value::<parse::Parser>(Value::String(parser.into()))
-        else {
+        let Ok(parser) = parse::Parser::from_name(parser) else {
             return;
         };
         let mut log = std::fs::read(path).unwrap_or_default();
         log.truncate(log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1));
-        for (name, v) in parse::parse(parser, &log).rows {
-            let verdict = serde_json::to_value(v)
+        for row in parse::parse(&parser, &log).rows {
+            let verdict = serde_json::to_value(parse::RowVerdict::of(&row))
                 .ok()
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_default();
-            self.record_row(st, &r, &name, &verdict, &runner);
+            self.record_row(st, &r, &row.name, &verdict, &runner);
         }
     }
 
@@ -1668,7 +1956,7 @@ impl Queue {
             return;
         };
         let verdict = serde_json::to_string(&row.verdict).unwrap_or_default();
-        let (key, machine, warm, wall, cpu, peak, at) = (
+        let (key, machine, warm, wall, cpu, peak, at, io_mib) = (
             row.key.clone(),
             row.machine.clone(),
             row.warm,
@@ -1676,12 +1964,13 @@ impl Queue {
             row.cpu_s,
             row.mem_peak_mib as i64,
             row.at as f64,
+            row.io_mib as i64,
         );
         self.persist(Box::new(move |c| {
             c.execute(
-                "insert into rq_history(key, machine, warm, wall, cpu, peak_mib, verdict, at) \
-                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                (key, machine, warm, wall, cpu, peak, verdict, at),
+                "insert into rq_history(key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib) \
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                (key, machine, warm, wall, cpu, peak, verdict, at, io_mib),
             )?;
             Ok(())
         }));
@@ -1704,11 +1993,11 @@ impl Queue {
         for (sid, machine) in k.prefs {
             st.prefs.insert(sid, Machine::parse(Some(&machine)));
         }
-    }
-
-    /// The cores job ID was granted here, while it runs here.
-    pub fn local_cores(&self, id: &str) -> Option<u32> {
-        self.lock().local_running.get(id).map(|rj| rj.cores)
+        // a build whose job did not come back with the hub is cleared; one whose job did keeps its row
+        let live: Vec<JobId> = st.jobs.keys().map(|k| JobId(k.clone())).collect();
+        st.artifacts = ArtifactIndex::load(k.artifacts);
+        st.artifacts.restore(&live);
+        self.flush_artifacts(&mut st);
     }
 
     /// Count what each job here uses from now on, as READ says (design §0.3 R2, C1): the hub gives its jobs' slices.
@@ -1814,9 +2103,100 @@ impl Queue {
             s.spec.derived.tree_bucket = Some(forseti::tree_bucket(f.tree_bytes));
             self.put_input(f, now);
         }
+        // each artifact the job uses: present, building (the job needs that job) or to make (a job of its own, which the
+        // job needs): looked up and claimed in one step under the queue's lock, so two consumers of one key make one job
+        let mut builds: Vec<Submit> = vec![];
+        {
+            let mut st = self.lock();
+            for u in s.spec.artifacts.clone() {
+                match st
+                    .artifacts
+                    .want(&u.key, &s.spec.project, s.spec.role, &u.kind, &u.use_, now)
+                {
+                    artifacts::Want::Present { .. } => {}
+                    artifacts::Want::Building { job } => s.spec.needs.push(job),
+                    artifacts::Want::Create { job } => {
+                        s.spec.needs.push(job.clone());
+                        match u.build {
+                            Some(b) => {
+                                let mut spec = *b;
+                                spec.role = s.spec.role;
+                                spec.name = job.0.clone();
+                                builds.push(Submit {
+                                    id: job.0.clone(),
+                                    session: s.session.clone(),
+                                    own: s.own,
+                                    spec,
+                                    // a build is no stage of a check: nothing joins it or reuses it by a stage's identity
+                                    place: Placement {
+                                        pack: None,
+                                        ..s.place.clone()
+                                    },
+                                    pending: Value::Null,
+                                    inputs: s.inputs.clone(),
+                                });
+                            }
+                            // nothing says how to build it: the consumer ends as infra, naming the artifact
+                            None => st.ended(&job.0, forseti::Verdict::Cancelled),
+                        }
+                    }
+                }
+            }
+            self.flush_artifacts(&mut st);
+        }
         let j = QJob::new(s, now, QState::Queued, 0);
         self.put_job(&j, j.s.own);
-        self.lock().jobs.insert(j.s.id.clone(), j);
+        {
+            let mut st = self.lock();
+            if let Some(p) = &j.s.place.pack {
+                st.checks
+                    .enter(&j.s.id, &p.identity, p.role, j.s.session.clone(), now);
+            }
+            st.jobs.insert(j.s.id.clone(), j);
+        }
+        for b in builds {
+            self.enter(b, now);
+        }
+    }
+
+    /// Writes what the artifact index changed to `runtime.db`.
+    fn flush_artifacts(&self, st: &mut St) {
+        for change in st.artifacts.take_changes() {
+            self.persist(Box::new(move |c| {
+                match change {
+                    artifacts::Change::Put(r) => {
+                        let pins: Vec<&str> = r.pins.iter().map(String::as_str).collect();
+                        c.execute(
+                            "insert or replace into artifacts(key, role, project, kind, use_, route, runner, job, \
+                             state, size, made, last_used, pins) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
+                             ?11, ?12, ?13)",
+                            (
+                                r.key.0,
+                                r.role.name(),
+                                r.project.0,
+                                r.kind,
+                                r.use_,
+                                r.route,
+                                r.runner,
+                                r.job.map(|j| j.0),
+                                r.state.name(),
+                                r.size as i64,
+                                r.made as i64,
+                                r.last_used as i64,
+                                pins.join("\n"),
+                            ),
+                        )?;
+                    }
+                    artifacts::Change::Delete(key, role) => {
+                        c.execute(
+                            "delete from artifacts where key = ?1 and role = ?2",
+                            (key.0, role.name()),
+                        )?;
+                    }
+                }
+                Ok(())
+            }));
+        }
     }
 
     /// Wakes the queue's tick: a job may wait.
@@ -2202,10 +2582,14 @@ impl Queue {
 
     /// One tick at NOW: graces that ended, then every queued job in the queue's order, placed or told why it waits.
     pub fn tick(&self, now: u64) -> Ticked {
+        // the checks that ended since the last call are told before this one's own work
+        self.take_check_ends();
         let mut st = self.lock();
         let mut t = Ticked::default();
         // what the jobs here use now, from their slices: admission's budget and eviction read it
         self.count_local_use(&mut st);
+        // what the jobs that ended since the last tick did to the artifact index
+        self.flush_artifacts(&mut st);
         for (job, attempt) in st.attempts.graces_due(now) {
             let effects = st.attempts.step(
                 now,
@@ -2225,9 +2609,27 @@ impl Queue {
         // whose need hasn't ended waits and holds nothing (no slot, no reservation, no offer)
         let mut queued: Vec<Job> = vec![];
         let mut failed: Vec<(String, u32, JobId)> = vec![];
+        // a path held exclusively (a `locked` cache, `state`): one job at a time; of two queued jobs naming one, the
+        // first by id goes on and the other waits for it, as it waits for a running holder
+        let mut held: BTreeMap<PathBuf, JobId> = BTreeMap::new();
+        let mut state_waits: Vec<(String, PathBuf, JobId)> = vec![];
         for j in st.jobs.values().filter(|j| j.state == QState::Queued) {
             match st.need_state(&j.s.spec) {
-                forseti::NeedState::Met => queued.push(Self::forseti_job(j)),
+                forseti::NeedState::Met => {
+                    let mine = St::held_paths(&j.s.spec);
+                    let ahead = st.state_holder(&j.s.id, &j.s.spec).or_else(|| {
+                        mine.iter()
+                            .find_map(|p| held.get(p).map(|h| (p.clone(), h.clone())))
+                    });
+                    if let Some((dir, holder)) = ahead {
+                        state_waits.push((j.s.id.clone(), dir, holder));
+                        continue;
+                    }
+                    for p in mine {
+                        held.insert(p, JobId(j.s.id.clone()));
+                    }
+                    queued.push(Self::forseti_job(j));
+                }
                 forseti::NeedState::Waiting(_) => {}
                 forseti::NeedState::Failed { job, .. } => {
                     failed.push((j.s.id.clone(), j.attempt, job))
@@ -2235,7 +2637,11 @@ impl Queue {
             }
         }
         for (id, attempt, need) in failed {
-            let verdict = forseti::Verdict::Infra(format!("needed job {need} failed"));
+            // a consumer of an artifact that did not build names the artifact, as well as the job
+            let verdict = forseti::Verdict::Infra(match st.artifacts.of_job(&need) {
+                Some((kind, key)) => artifacts::failure_text(&kind, &key, &need),
+                None => format!("needed job {need} failed"),
+            });
             st.jobs.remove(&id);
             st.attempts.forget(&id);
             st.ended(&id, verdict.clone());
@@ -2263,6 +2669,11 @@ impl Queue {
                 j.waiting = Some(wait_text(&WaitReason::Needs(n)));
             }
         }
+        for (id, dir, holder) in state_waits {
+            if let Some(j) = st.jobs.get_mut(&id) {
+                j.waiting = Some(wait_text(&WaitReason::State { dir, holder }));
+            }
+        }
         // a consumer lifts what it needs, queued or running: eviction reads a running job's priority
         let all: Vec<Job> = st.jobs.values().map(Self::forseti_job).collect();
         let eff = forseti::effective_priorities(&all, &[], &[]);
@@ -2273,6 +2684,29 @@ impl Queue {
         }
         Self::drains(&mut st, &eff, now);
         t.evict = self.drain_evict(&mut st, &eff, now, &mut t.outcomes);
+        // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)
+        let running: Vec<RunningJob> = st.local_running.values().cloned().collect();
+        for id in self.local.ladder(&running, st.last_local_start, now) {
+            if !t.evict.contains(&id) {
+                t.evict.push(id);
+            }
+        }
+        // and its disk, every ten minutes: the runner's guard in process, its report into the register
+        if now >= st.local_disk_next {
+            st.local_disk_next = now + LOCAL_DISK_EVERY_S;
+            let pins = Self::disk_pins(&mut st, LOCAL);
+            if let Some((report, done)) = self.local.disk_pass(&pins, now) {
+                st.disk.report(LOCAL, &report, now);
+                if !done.is_empty() {
+                    st.disk.evicted(LOCAL, None, &done);
+                }
+            }
+            // the hub's own producers (§2.1's sources), on the hub folder's file system
+            if let Ok(df) = sleipnir::sync::guard::df(&self.exec_root) {
+                st.disk
+                    .run_sources(df, &forseti::disk::DiskRules::standard(), now);
+            }
+        }
         if queued.is_empty() {
             Self::tell_head(&mut st, None);
             return t;
@@ -2284,19 +2718,19 @@ impl Queue {
             .collect();
         let exp = |id: &JobId| expected[id];
         let order = forseti::queue_order(&queued, &eff, &exp, now);
-        let project: HashMap<JobId, String> = queued
+        let project: HashMap<JobId, ProjectId> = queued
             .iter()
-            .map(|j| (j.id.clone(), j.spec.project.0.clone()))
+            .map(|j| (j.id.clone(), j.spec.project.clone()))
             .collect();
-        let weights: HashMap<String, f64> = st
+        let weights: HashMap<ProjectId, f64> = st
             .jobs
             .values()
-            .map(|j| (j.s.spec.project.0.clone(), j.s.place.weight))
+            .map(|j| (j.s.spec.project.clone(), j.s.place.weight))
             .collect();
         let order = st.drr.order(
             &order,
             &eff,
-            &|j| project.get(j).cloned().unwrap_or_default(),
+            &|j| forseti::FairOwner::of(project.get(j).cloned().unwrap_or_default()),
             &HashMap::new(),
             &weights,
         );
@@ -2542,7 +2976,8 @@ impl Queue {
             state: RunnerState::Ready,
             accept: Accept::All,
             link_bps: None,
-            missing_bytes: 0,
+            // an artifact built on a runner is bytes this machine lacks
+            missing_bytes: artifact_gap(st, job, LOCAL),
             start_s: 0.0,
             wait_s: 0.0,
             speed: 1.0,
@@ -2551,11 +2986,30 @@ impl Queue {
         }];
         let need = need_of(job);
         let (mut held_off, mut no_room) = (None, None);
+        // a tree in no registered project has no project to key a runner's state, opt-ins or allow-lists on: here only
+        if q.s.place.unregistered.is_some() {
+            return (cands, held_off, no_room);
+        }
+        // a digest its project has not allowed is pulled nowhere, here included: it waits and says what allows it
+        if let Some(why) = not_allowed(&st.allow, job) {
+            held_off = Some(wait_text(&why));
+            cands.clear();
+            return (cands, held_off, no_room);
+        }
         for (name, r) in &st.runners {
             if r.r.trust == RunnerTrust::Shared
                 && let Some(why) = &q.shared_why
             {
                 held_off.get_or_insert_with(|| why.clone());
+                continue;
+            }
+            // the pack overlay's files go to the user's own runners only, never to a cloud machine or a shared one
+            if q.s.place.pack_overlay && r.r.trust != RunnerTrust::Mine {
+                held_off.get_or_insert_with(|| {
+                    wait_text(&WaitReason::Trust(
+                        "its overlay stays on your own runners".into(),
+                    ))
+                });
                 continue;
             }
             if fit
@@ -2571,7 +3025,7 @@ impl Queue {
             let missing_bytes = match &q.s.inputs {
                 Some(f) if !r.synced.contains(&f.input_key) => overlay_bytes(f),
                 _ => 0,
-            };
+            } + artifact_gap(st, job, name);
             cands.push(Candidate {
                 name: name.clone(),
                 local: false,
@@ -2640,7 +3094,7 @@ impl Queue {
         // the pick (with what placement learned and how warm each start would be; no history: the static rule), the
         // head's reservation, then this machine's own admission: held or refused on one machine, the job may still go
         // to another
-        let slot = sleipnir::sync::slot::SlotId::of(&job.spec).id();
+        let slot = sleipnir::sync::slot::SlotFamily::of(&job.spec).id();
         let image = q.s.place.image.clone();
         let warmth = |c: &Candidate| Self::warmth(st, &slot, image.as_deref(), c);
         let expect =
@@ -2731,12 +3185,23 @@ impl Queue {
                     at: Some(now),
                     small: forseti::admit::small(&st.expected_on(&job.spec, LOCAL)),
                 };
+                st.artifacts.running_on(&JobId(id.clone()), LOCAL);
                 self.put_job(&j, eff);
                 starts.push(id);
             }
             Placed::There(name, e, warm) => self.offer(st, job, eff, &name, (e, warm), now),
             Placed::Wait(r) => {
-                let why = forseti::place::why_here(job, &cands, &ctx).or(held_off);
+                // a runner could take it, but for its project: that comes first
+                let unregistered =
+                    q.s.place
+                        .unregistered
+                        .clone()
+                        .filter(|_| !st.runners.is_empty() && q.s.place.may_leave())
+                        .map(|why| wait_text(&WaitReason::NotRegistered(why)));
+                let why = unregistered
+                    .or_else(|| not_allowed(&st.allow, job).map(|w| wait_text(&w)))
+                    .or_else(|| forseti::place::why_here(job, &cands, &ctx))
+                    .or(held_off);
                 // trust alone keeps it off every runner: the design's "runs here: …" words say why
                 if let Some(why) = why {
                     q.waiting = Some(why);
@@ -2823,6 +3288,7 @@ impl Queue {
         q.machine = Some(name.into());
         q.waiting = None;
         let j = q.clone();
+        st.artifacts.running_on(&JobId(id.clone()), name);
         st.attempts.step(
             now,
             AEvent::Placed {
@@ -3013,6 +3479,7 @@ impl Queue {
     }
 
     fn link_lost(&self, st: &mut St, runner: &str, now: u64, out: &mut Vec<Outcome>) {
+        st.telemetry.lost(runner);
         // a link lost while jobs ran is a strike the second time in a day
         let ran = st
             .attempts
@@ -3080,6 +3547,8 @@ impl Queue {
                 if st.head_told.as_ref().is_some_and(|(m, ..)| m == runner) {
                     st.head_told = None;
                 }
+                // and hears what to keep on its disk
+                Self::send_pins(st, runner);
                 AEvent::Hello {
                     runner: runner.into(),
                     listed: attempts.iter().map(Listed::from).collect(),
@@ -3335,6 +3804,31 @@ impl Queue {
                 }
                 return;
             }
+            Frame::Disk(rep) => {
+                st.disk.report(runner, &rep, now);
+                Self::send_pins(st, runner);
+                // below the floor or over the quota: the order follows the report
+                if let Some((order, plan)) =
+                    st.disk
+                        .order(runner, &forseti::disk::DiskRules::standard(), now)
+                {
+                    Self::send_order(st, runner, order, &plan);
+                }
+                return;
+            }
+            Frame::Evicted { order, done } => {
+                st.disk.evicted(runner, order, &done);
+                return;
+            }
+            f @ (Frame::Telemetry { .. } | Frame::TelemetryRanged { .. }) => {
+                // a viewer that is gone: its runner stops sending
+                for (id, gone) in st.telemetry.heard(runner, f) {
+                    if let Some(r) = st.runners.get(&gone) {
+                        r.session.send(Frame::TelemetryUnwatch { id });
+                    }
+                }
+                return;
+            }
             f => match f.job() {
                 Some(r) => AEvent::FrameFrom {
                     runner: runner.into(),
@@ -3349,6 +3843,168 @@ impl Queue {
         for j in jobs {
             self.put_attempts(st, &j);
         }
+    }
+
+    /// What RUNNER's disk must keep: active, what its open attempts use (their folders, slots and build dirs); pinned,
+    /// the slots the queued jobs will check out (§4.8), and the user's pins ([`super::disk::DiskRegister::pins_for`]).
+    fn disk_pins(st: &mut St, runner: &str) -> forseti::disk::Pins {
+        let mut running = BTreeSet::new();
+        let mut needed = BTreeSet::new();
+        for (id, j) in &st.jobs {
+            let sid =
+                j.s.inputs
+                    .is_some()
+                    .then(|| sleipnir::sync::slot::SlotFamily::of(&j.s.spec).id());
+            // the artifacts a job names are kept while it is queued (pinned) or running (active), in the role's partition
+            let arts: Vec<String> =
+                j.s.spec
+                    .artifacts
+                    .iter()
+                    .flat_map(|u| forseti::artifact::item_ids(j.s.spec.project.as_str(), &u.key))
+                    .collect();
+            match st.attempts.current(id) {
+                Some((n, a)) if a.runner == runner && a.state.open() => {
+                    running.extend(arts);
+                    running.insert(format!("jobs/{id}.{n}"));
+                    if let Some(sid) = sid {
+                        running.insert(format!("slot:{sid}"));
+                        running.insert(format!("build:{sid}"));
+                    }
+                }
+                _ if matches!(j.state, QState::Queued) => {
+                    needed.extend(arts);
+                    needed.extend(sid.map(|s| format!("slot:{s}")))
+                }
+                _ => {}
+            }
+        }
+        st.disk.pins_for(runner, &needed, &running)
+    }
+
+    /// RUNNER hears its pins.
+    fn send_pins(st: &mut St, runner: &str) {
+        let pins = Self::disk_pins(st, runner);
+        if let Some(r) = st.runners.get(runner) {
+            r.session.send(Frame::Pins { pins });
+        }
+    }
+
+    /// RUNNER hears eviction order ORDER: PLAN's items, with the reasons they go for.
+    fn send_order(st: &St, runner: &str, order: u64, plan: &[forseti::disk::Evict]) {
+        let mut why: Vec<String> = plan.iter().map(|e| e.why.text()).collect();
+        why.sort();
+        why.dedup();
+        if let Some(r) = st.runners.get(runner) {
+            r.session.send(Frame::Evict {
+                order,
+                ids: plan.iter().map(|e| e.id.clone()).collect(),
+                why: why.join(", "),
+            });
+        }
+    }
+
+    /// A viewer for RUNNER's LEVEL samples (IDS, none: all) every EVERY_MS at most: its batches go to SINK, which says
+    /// false once the viewer is gone. The watch's id.
+    pub fn telemetry_watch(
+        &self,
+        runner: &str,
+        level: sleipnir::proto::telemetry::Level,
+        ids: Vec<String>,
+        every_ms: u64,
+        sink: super::telemetry::Sink,
+    ) -> villa::Result<u64> {
+        let mut st = self.lock();
+        let Some(r) = st.runners.get(runner) else {
+            return Err(villa::Error::not_found(format!("no runner {runner}")));
+        };
+        let session = r.session.clone();
+        let id = st.telemetry.watch(runner, sink);
+        if !session.send(Frame::TelemetryWatch {
+            id,
+            level,
+            ids,
+            every_ms,
+        }) {
+            st.telemetry.unwatch(id);
+            return Err(villa::Error::unavailable(format!(
+                "{runner} is not connected"
+            )));
+        }
+        Ok(id)
+    }
+
+    /// The viewer under ID is done: its runner stops sending.
+    pub fn telemetry_unwatch(&self, id: u64) {
+        let mut st = self.lock();
+        if let Some(runner) = st.telemetry.unwatch(id)
+            && let Some(r) = st.runners.get(&runner)
+        {
+            r.session.send(Frame::TelemetryUnwatch { id });
+        }
+    }
+
+    /// RUNNER's stored history RANGE asks for: the receiver of the answer (it closes when the link is lost).
+    pub fn telemetry_range(
+        &self,
+        runner: &str,
+        range: sleipnir::proto::telemetry::Range,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
+    {
+        let mut st = self.lock();
+        let Some(r) = st.runners.get(runner) else {
+            return Err(villa::Error::not_found(format!("no runner {runner}")));
+        };
+        let session = r.session.clone();
+        let (id, rx) = st.telemetry.range(runner);
+        if !session.send(Frame::TelemetryRange { id, range }) {
+            st.telemetry.forget(id);
+            return Err(villa::Error::unavailable(format!(
+                "{runner} is not connected"
+            )));
+        }
+        Ok(rx)
+    }
+
+    /// Every machine's disk, or MACHINE's, as `runners/disk` shows it.
+    pub fn disk_view(&self, machine: Option<&str>, now: u64) -> Vec<super::disk::DiskView> {
+        self.lock().disk.view(machine, now)
+    }
+
+    /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.
+    pub fn disk_pin(&self, machine: &str, id: &str, on: bool) -> villa::Result<()> {
+        let mut st = self.lock();
+        st.disk.user_pin(machine, id, on)?;
+        Self::send_pins(&mut st, machine);
+        Ok(())
+    }
+
+    /// The user's `runner reclaim`: MACHINE's items past their age and not pinned or in use, ordered removed (DRY_RUN:
+    /// only listed). What goes, in order.
+    pub fn disk_reclaim(
+        &self,
+        machine: &str,
+        dry_run: bool,
+        now: u64,
+    ) -> villa::Result<Vec<forseti::disk::Evict>> {
+        let mut st = self.lock();
+        if st.disk.machine(machine).is_none() {
+            return Err(villa::Error::not_found(format!(
+                "no disk report from {machine}"
+            )));
+        }
+        Self::disk_pins(&mut st, machine);
+        let Some((order, plan)) = st.disk.reclaim(machine, dry_run, now) else {
+            return Ok(vec![]);
+        };
+        if !dry_run {
+            Self::send_order(&st, machine, order, &plan);
+        }
+        Ok(plan)
+    }
+
+    /// A hub-side producer's items join the disk register (`R/server.rs`, one line per source).
+    pub fn add_disk_source(&self, s: Arc<dyn super::disk::DiskSource>) {
+        self.lock().disk.add_source(s);
     }
 
     /// What JOB's ATTEMPT on RUNNER returned to put back, when it declared `writes` or `outputs`.
@@ -4045,6 +4701,7 @@ fn advertised(
             (Feature::Sandbox, None),
             (Feature::Udmabuf, Some("udmabuf")),
             (Feature::Render, Some("gpu")),
+            (Feature::Ptrace, None),
         ] {
             if on(feature) && device.is_none_or(has) {
                 f.push(feature.name().into());
@@ -4061,6 +4718,7 @@ fn need_of(job: &Job) -> forseti::Need {
         minutes: forseti::history::DEFAULT_MINUTES,
         cpu: f64::from(job.spec.cores.min),
         mem_p95_mib: None,
+        io_p95_mbps: None,
     };
     forseti::Need::of(job, &unknown)
 }
@@ -4068,6 +4726,17 @@ fn need_of(job: &Job) -> forseti::Need {
 /// Whether NEED fits budget B.
 fn fits(need: &forseti::Need, b: &forseti::Budget) -> bool {
     b.mem_mib >= need.mem_mib as i64 && b.cpu >= need.cpu
+}
+
+/// The bytes of the artifacts JOB uses that are present on a runner other than ON: what ON lacks for them.
+fn artifact_gap(st: &St, job: &Job, on: &str) -> u64 {
+    job.spec
+        .artifacts
+        .iter()
+        .filter_map(|a| st.artifacts.present_on(&a.key))
+        .filter(|(runner, _)| runner != on)
+        .map(|(_, size)| size)
+        .sum()
 }
 
 /// The bytes of F's overlay and extras: what a runner that never synced these inputs lacks at least.
@@ -4094,6 +4763,7 @@ fn runner_state(name: &str, now: u64, running: Vec<RunningJob>) -> forseti::Mach
         psi: forseti::Psi::default(),
         disk_free_gb: 0,
         disk_total_gb: 0,
+        disk_unused_gib: 0,
         on_ac: true,
         last_start: None,
         last_start_small: false,
@@ -4120,6 +4790,7 @@ impl OnMachine {
                 minutes: self.expected_s / 60.0,
                 cpu: f64::from(self.cores),
                 mem_p95_mib: None,
+                io_p95_mbps: None,
             },
             restartable: self.restartable,
             evicted_once: false,
@@ -4157,6 +4828,7 @@ fn running(id: &str, eff: Priority, now: u64, reserve_mib: u64, cores: u32) -> R
             minutes: forseti::history::DEFAULT_MINUTES,
             cpu: f64::from(cores),
             mem_p95_mib: None,
+            io_p95_mbps: None,
         },
         restartable: true,
         evicted_once: false,
@@ -4246,6 +4918,399 @@ pub async fn stored(db: &urdr::Handle) -> (Vec<Stored>, Vec<StoredAttempt>) {
     (jobs, attempts)
 }
 
+/// How many finished checks the queue keeps to answer `jobs/check-state` after the end.
+const CHECKS_KEPT: usize = 256;
+
+/// Who may hold a pin of the user's (`jobs pin`).
+const USER_PIN: &str = "user";
+
+/// The checks and `jobs` views of the queue (docs/develop/hub.md, "Runners: checks").
+impl Queue {
+    /// Calls CB with every check that ends, once, when its last stage's row is final.
+    pub fn on_check_ended(&self, cb: CheckEndedCb) {
+        saman::lock(&self.check_cb).push(cb);
+    }
+
+    /// The checks that ended since the last call, told to their callbacks and returned. A stage's log is the job's own.
+    pub fn take_check_ends(&self) -> Vec<runstav::methods::runners::CheckEnded> {
+        let mut ends = {
+            let mut st = self.lock();
+            let ends = std::mem::take(&mut st.check_ends);
+            for e in &ends {
+                st.finished_checks.insert(e.check.clone(), e.clone());
+            }
+            while st.finished_checks.len() > CHECKS_KEPT {
+                let Some(k) = st.finished_checks.keys().next().cloned() else {
+                    break;
+                };
+                st.finished_checks.remove(&k);
+            }
+            ends
+        };
+        for e in &mut ends {
+            for s in &mut e.stages {
+                if s.log.is_none() {
+                    let log = self.exec_root.join(&s.job).join("log");
+                    if log.exists() {
+                        s.log = Some(log.display().to_string());
+                    }
+                }
+            }
+        }
+        if !ends.is_empty() {
+            let cbs = saman::lock(&self.check_cb);
+            for e in &ends {
+                for cb in cbs.iter() {
+                    cb(e);
+                }
+            }
+        }
+        ends
+    }
+
+    /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
+    pub fn find_live(&self, identity: &str, role: forseti::Role) -> Option<super::checks::LiveJob> {
+        self.lock().checks.join(identity, role)
+    }
+
+    /// The author's pass of IDENTITY to reuse, judged under WANT.
+    pub fn reusable(
+        &self,
+        identity: &str,
+        want: &forseti::cachekey::Want,
+        now: u64,
+    ) -> Option<forseti::cachekey::Cached> {
+        self.lock().checks.reuse(identity, want, now)
+    }
+
+    /// A check under way. ENDS are the stages that already ended (a reused pass): a check with none left ends at once.
+    pub fn open_check(
+        &self,
+        rec: super::checks::CheckRec,
+        mut ends: BTreeMap<String, super::checks::JobEnd>,
+    ) {
+        let mut st = self.lock();
+        // a stage's job that ended before the check was opened (a fast one) is told as it ended
+        let now = crate::clock::wall_secs() as u64;
+        for s in &rec.stages {
+            if let Some((_, v)) = st.ended.get(&s.job).filter(|_| !ends.contains_key(&s.job)) {
+                ends.insert(
+                    s.job.clone(),
+                    super::checks::JobEnd {
+                        verdict: v.clone(),
+                        tests: None,
+                        machine: String::new(),
+                        started: now,
+                        ended: now,
+                        log: None,
+                    },
+                );
+            }
+        }
+        if let Some(done) = st.checks.open_with(rec, ends) {
+            st.check_ends.push(done);
+        }
+    }
+
+    /// `jobs/check-state`: where CHECK stands.
+    pub fn check_state(&self, check: &str) -> Option<runstav::methods::runners::CheckState> {
+        use runstav::methods::runners::{CheckState, StageState, Verdict};
+        let st = self.lock();
+        let state_of = |v: Verdict, why: Option<&forseti::Verdict>| match (v, why) {
+            (Verdict::Pass, _) => "pass".to_string(),
+            (Verdict::Fail, _) => "fail".to_string(),
+            (Verdict::Stopped, _) => "stopped".to_string(),
+            (Verdict::Infra, Some(w)) => format!("infra: {w}"),
+            (Verdict::Infra, None) => "infra".to_string(),
+        };
+        let from_ended = |e: &runstav::methods::runners::CheckEnded| CheckState {
+            check: e.check.clone(),
+            done: true,
+            stages: e
+                .stages
+                .iter()
+                .map(|s| StageState {
+                    stage: s.stage.clone(),
+                    job: s.job.clone(),
+                    state: state_of(s.verdict, None),
+                    rc: Some(super::check::rc_text(s.verdict, None)),
+                    log: s.log.clone(),
+                })
+                .collect(),
+            ended: Some(e.clone()),
+        };
+        if let Some(e) = st.finished_checks.get(check) {
+            return Some(from_ended(e));
+        }
+        if let Some(e) = st.check_ends.iter().find(|e| e.check == check) {
+            return Some(from_ended(e));
+        }
+        let (rec, ends) = st.checks.open_checks().find(|(r, _)| r.check == check)?;
+        let stages = rec
+            .stages
+            .iter()
+            .map(|s| {
+                if let Some(end) = ends.get(&s.job) {
+                    let row = super::checks::stage_row(s, end);
+                    return StageState {
+                        stage: s.stage.clone(),
+                        job: s.job.clone(),
+                        state: state_of(row.verdict, Some(&end.verdict)),
+                        rc: Some(super::check::rc_text(row.verdict, None)),
+                        log: None,
+                    };
+                }
+                let state = match st.jobs.get(&s.job) {
+                    Some(j) if j.state == QState::Queued => format!(
+                        "queued: {}",
+                        j.waiting.clone().unwrap_or_else(|| "waits for room".into())
+                    ),
+                    Some(j) => format!("running on {}", j.machine.clone().unwrap_or_default()),
+                    // it left the queue and its end is on its way to the check
+                    None => "ending".to_string(),
+                };
+                StageState {
+                    stage: s.stage.clone(),
+                    job: s.job.clone(),
+                    state,
+                    rc: None,
+                    log: None,
+                }
+            })
+            .collect();
+        Some(CheckState {
+            check: check.to_string(),
+            done: false,
+            stages,
+            ended: None,
+        })
+    }
+
+    /// Jobs waiting at least ten minutes that were not said yet, once each.
+    pub fn wait_notices(&self, now: u64) -> Vec<super::checks::Notice> {
+        let mut st = self.lock();
+        let waiting: Vec<(String, u64, String)> = st
+            .jobs
+            .values()
+            .filter(|j| j.state == QState::Queued)
+            .map(|j| {
+                (
+                    j.s.id.clone(),
+                    j.submitted,
+                    j.waiting
+                        .clone()
+                        .unwrap_or_else(|| "it waits for room".into()),
+                )
+            })
+            .collect();
+        st.checks.waited(&waiting, now)
+    }
+
+    /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
+    pub fn why(&self, id: &str) -> Vec<runstav::methods::runners::WhyStep> {
+        let st = self.lock();
+        let view = |j: &str| -> Option<super::checks::JobView> {
+            let q = st.jobs.get(j)?;
+            let needs: Vec<String> =
+                q.s.spec
+                    .needs
+                    .iter()
+                    .map(|n| n.0.clone())
+                    .filter(|n| st.jobs.contains_key(n))
+                    .collect();
+            let text = match (&q.state, needs.first()) {
+                (QState::Queued, Some(n)) => format!("waits for job {n}"),
+                (QState::Queued, None) => q
+                    .waiting
+                    .clone()
+                    .unwrap_or_else(|| "waits for a machine with room".into()),
+                (_, _) => format!("runs on {}", q.machine.clone().unwrap_or_default()),
+            };
+            let joined =
+                q.s.place
+                    .pack
+                    .as_ref()
+                    .and_then(|p| st.checks.join(&p.identity, p.role))
+                    .filter(|l| l.id != q.s.id);
+            let text = match joined {
+                Some(l) => format!("{text} ({})", l.joined_line()),
+                None => text,
+            };
+            let eta_s = (q.state != QState::Queued)
+                .then(|| {
+                    st.expected_on(&q.s.spec, q.machine.as_deref().unwrap_or(LOCAL))
+                        .minutes
+                })
+                .filter(|m| *m > 0.0)
+                .map(|m| (m * 60.0) as u64);
+            Some(super::checks::JobView { text, needs, eta_s })
+        };
+        super::checks::why(id, &view)
+    }
+
+    /// `jobs/status`'s machine block: each machine's memory, reservations, pressure, island and disk.
+    pub fn machine_block(&self, now: u64) -> Vec<runstav::methods::runners::MachineLine> {
+        use runstav::methods::runners::MachineLine;
+        let disks = self.disk_view(None, now);
+        let disk_of = |name: &str| -> Vec<(String, u64)> {
+            disks
+                .iter()
+                .filter(|d| d.machine == name)
+                .flat_map(|d| {
+                    d.classes
+                        .iter()
+                        .map(|c| (c.kind.name().to_string(), c.bytes))
+                })
+                .collect()
+        };
+        let st = self.lock();
+        let mut lines = vec![];
+        let running: Vec<RunningJob> = st.local_running.values().cloned().collect();
+        let reserved: u64 = running.iter().map(|r| r.reserve_mib).sum();
+        let mut local = MachineLine {
+            name: LOCAL.to_string(),
+            free_mib: 0,
+            reserved_mib: reserved,
+            running: running.len() as u32,
+            psi: None,
+            island: None,
+            disk: disk_of(LOCAL),
+        };
+        if let Some((m, _)) = self.local.state(&running, st.last_local_start, now) {
+            local.free_mib = m.mem_available_mib;
+            local.psi = Some((m.psi.mem_some10, m.psi.cpu_some10, m.psi.io_full10));
+            local.island = m
+                .island
+                .as_ref()
+                .and_then(|i| i.busy.as_ref().map(|j| j.0.clone()));
+        }
+        lines.push(local);
+        for (name, r) in &st.runners {
+            let on: Vec<&OnMachine> = st.on.values().filter(|o| &o.machine == name).collect();
+            lines.push(MachineLine {
+                name: name.clone(),
+                free_mib: r.ready.as_ref().map_or(0, |rd| rd.available_mib),
+                reserved_mib: on.iter().map(|o| o.reserve_mib).sum(),
+                running: on.len() as u32,
+                psi: None,
+                island: None,
+                disk: disk_of(name),
+            });
+        }
+        lines
+    }
+
+    /// `jobs/history`: the runs of the job named NAME on each machine: how many, how long, the p95 of its memory.
+    pub fn history_by_name(&self, name: &str) -> Vec<runstav::methods::runners::HistoryLine> {
+        let st = self.lock();
+        let mut by_machine: BTreeMap<String, Vec<&HistRow>> = BTreeMap::new();
+        for (key, machines) in &st.history {
+            let mut parts = key.split('\u{1f}');
+            let named = parts.nth(2) == Some(name) && key.contains("suite");
+            if !named {
+                continue;
+            }
+            for (m, rows) in machines {
+                by_machine.entry(m.clone()).or_default().extend(rows.iter());
+            }
+        }
+        by_machine
+            .into_iter()
+            .map(|(machine, rows)| {
+                let runs = rows.len() as u32;
+                let minutes =
+                    rows.iter().map(|r| r.wall_s).sum::<f64>() / f64::from(runs.max(1)) / 60.0;
+                let mut peaks: Vec<u64> = rows.iter().map(|r| r.mem_peak_mib).collect();
+                peaks.sort_unstable();
+                let p95 = (!peaks.is_empty()).then(|| {
+                    peaks[((peaks.len() as f64 * 0.95).ceil() as usize).clamp(1, peaks.len()) - 1]
+                });
+                runstav::methods::runners::HistoryLine {
+                    machine,
+                    runs,
+                    minutes,
+                    mem_p95_mib: p95,
+                }
+            })
+            .collect()
+    }
+
+    /// `jobs/artifacts`: the artifacts the queue knows, of KIND when given.
+    pub fn artifact_lines(
+        &self,
+        kind: Option<&str>,
+    ) -> Vec<runstav::methods::runners::ArtifactLine> {
+        let st = self.lock();
+        st.artifacts
+            .rows()
+            .filter(|r| kind.is_none_or(|k| r.kind == k))
+            .map(|r| runstav::methods::runners::ArtifactLine {
+                key: r.key.0.clone(),
+                kind: r.kind.clone(),
+                name: r.use_.clone(),
+                bytes: r.size,
+                holder: r.runner.clone().unwrap_or_default(),
+                last_use: r.last_used,
+                pinned: !r.pins.is_empty(),
+            })
+            .collect()
+    }
+
+    /// `jobs pin add|rm ID`: the user's pin on the artifacts whose key starts with ID (at least 6 digits), kept through the
+    /// disk guard. False: no artifact has that key (the caller tries the disk's items).
+    pub fn pin_artifact(&self, id: &str, on: bool) -> villa::Result<bool> {
+        if id.len() < 6 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(false);
+        }
+        let mut st = self.lock();
+        let keys: BTreeSet<forseti::ArtifactKey> = st
+            .artifacts
+            .rows()
+            .filter(|r| r.key.0.starts_with(id))
+            .map(|r| r.key.clone())
+            .collect();
+        if keys.len() > 1 {
+            return Err(villa::Error::invalid(format!(
+                "{id} starts {} artifact keys: give more digits",
+                keys.len()
+            )));
+        }
+        let Some(key) = keys.into_iter().next() else {
+            return Ok(false);
+        };
+        if on {
+            st.artifacts.pin(&key, USER_PIN);
+        } else {
+            st.artifacts.unpin(&key, USER_PIN);
+        }
+        self.flush_artifacts(&mut st);
+        Ok(true)
+    }
+
+    /// The user's pins now: artifact keys.
+    pub fn pins(&self) -> Vec<String> {
+        let st = self.lock();
+        st.artifacts
+            .rows()
+            .filter(|r| r.pins.contains(USER_PIN))
+            .map(|r| r.key.0.clone())
+            .collect()
+    }
+
+    /// `jobs retire`: the queue lets go of what the retired worktrees held (a task's pins on its evidence, named by the
+    /// worktree's path); how many pins went.
+    pub fn retire(&self, paths: &[String]) -> u32 {
+        let mut st = self.lock();
+        let n = st.artifacts.unpin_where(|why| {
+            paths
+                .iter()
+                .any(|p| why == p || why.starts_with(&format!("{p}/")))
+        });
+        self.flush_artifacts(&mut st);
+        n
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4254,33 +5319,42 @@ mod tests {
     #[test]
     fn a_requeue_runs_only_the_rows_without_a_result() {
         let mut spec = blank_spec("x1");
-        spec.command = vec!["sh".into(), "-c".into(), format!("run '{ROWS}'")];
+        spec.command = vec!["run".into(), ROWS.into()];
         let listed: Vec<String> = (1..=5).map(|i| format!("t{i}")).collect();
         let suite = Suite {
-            parser: "plist".into(),
+            parser: "libtest".into(),
+            dialect: Some("libtest-exact".into()),
             listed: listed.clone(),
         };
-        let all = forseti::split::selector(&listed);
         let first = attempt_spec(&spec, Some(&suite), None);
-        assert_eq!(first.command[2], format!("run '{all}'"));
-        assert_eq!(first.select.as_deref(), Some(all.as_str()));
+        assert_eq!(
+            first.command,
+            ["run", "--exact", "t1", "t2", "t3", "t4", "t5"]
+        );
+        assert_eq!(first.select.as_deref(), Some("--exact t1 t2 t3 t4 t5"));
         let mut rows = Rows::default();
         rows.record(1, "t1", "pass", "desktop");
         rows.record(1, "t3", "fail", "desktop");
-        let rest = forseti::split::selector(&["t2".into(), "t4".into(), "t5".into()]);
         let second = attempt_spec(&spec, Some(&suite), Some(&rows));
-        assert_eq!(second.command[2], format!("run '{rest}'"));
-        assert_eq!(second.select.as_deref(), Some(rest.as_str()));
-        // the whole job again, as it is: no place for the selector, a parser that reads no rows, or no suite
+        assert_eq!(second.command, ["run", "--exact", "t2", "t4", "t5"]);
+        assert_eq!(second.select.as_deref(), Some("--exact t2 t4 t5"));
+        // the whole job again, as it is: no place for the selector (a placeholder inside an item is no place), a parser
+        // that reads no rows, no dialect, or no suite
         let mut no_place = spec.clone();
-        no_place.command[2] = "run all".into();
+        no_place.command[1] = format!("all-{ROWS}");
         let exit = Suite {
             parser: "exit".into(),
-            listed,
+            dialect: Some("libtest-exact".into()),
+            listed: listed.clone(),
+        };
+        let no_dialect = Suite {
+            dialect: None,
+            ..suite.clone()
         };
         for (s, su) in [
             (&no_place, Some(&suite)),
             (&spec, Some(&exit)),
+            (&spec, Some(&no_dialect)),
             (&spec, None),
         ] {
             assert!(!selects_rows(s, su));
@@ -4354,7 +5428,8 @@ mod tests {
                     place: Placement {
                         heavy: true,
                         suite: Some(Suite {
-                            parser: "plist".into(),
+                            parser: "libtest".into(),
+                            dialect: Some("libtest-exact".into()),
                             listed,
                         }),
                         ..Placement::default()
@@ -4368,7 +5443,7 @@ mod tests {
             assert_eq!(q.row("x1").and_then(|r| r.machine), Some("r1".into()));
             // every listed row reached the hub's copy before the link was lost
             std::fs::create_dir_all(dir.path().join("x1")).unwrap();
-            let rows = "(:name \"t1\" :verdict pass)\n(:name \"t2\" :verdict skip)\n(:name \"t3\" :verdict pass)\n";
+            let rows = "test t1 ... ok\ntest t2 ... ignored\ntest t3 ... ok\n";
             crate::fsio::write(dir.path().join("x1/log"), rows).unwrap();
             let out = q.on_link(
                 LinkEvent::Lost {
@@ -4422,7 +5497,7 @@ mod tests {
             assert!(fresh.lock().history.is_empty());
             let mut spec = blank_spec("x1");
             spec.command = vec!["make".into(), "check".into()];
-            let ran = |verdict: &str, wall: f64, disturbed: bool| json!({"verdict": verdict, "wall_s": wall, "cpu_s": wall, "mem_peak_mib": 100, "disturbed": disturbed});
+            let ran = |verdict: &str, wall: f64, disturbed: bool| json!({"verdict": verdict, "wall_s": wall, "cpu_s": wall, "mem_peak_mib": 100, "io_mib": 1200, "disturbed": disturbed});
             let q = queue(Some(db.clone()));
             {
                 let mut st = q.lock();
@@ -4440,7 +5515,26 @@ mod tests {
             let st = again.lock();
             assert_eq!(st.learned, live);
             assert_eq!(st.history_of(&forseti::history_key(&spec)).len(), 2);
+            assert!(
+                st.history_of(&forseti::history_key(&spec))
+                    .iter()
+                    .all(|r| r.io_mib == 1200),
+                "the IO a job read and wrote survives a restart"
+            );
         })
+    }
+
+    // [D] pure (Task 10b): what a result says its cgroup read and wrote becomes the job's expected IO, per runner
+    #[test]
+    fn an_offer_carries_the_jobs_expected_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        let spec = blank_spec("x1");
+        let ran = |io: u64| json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 100, "io_mib": io});
+        let mut st = q.lock();
+        assert_eq!(st.expected_on(&spec, "r1").io_p95_mbps, None);
+        q.record_run(&mut st, &spec, "r1", &ran(1200), 10);
+        assert_eq!(st.expected_on(&spec, "r1").io_p95_mbps, Some(20.0));
     }
 
     // [D] pure (design §0.3 R6): admission reads the job's history. A runner's offer carries what the job's runs there
@@ -5150,6 +6244,31 @@ mod tests {
         q.row("x1").unwrap().machine
     }
 
+    // [D] pure: a job whose tree is in no registered project never goes to a runner, even one that is free while this
+    // machine is busy: it waits saying why; the same job of a registered project goes
+    #[test]
+    fn an_unregistered_job_waits_as_not_registered() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let mut s = job("x1", Priority::P3, 64);
+            s.place.unregistered = Some("its tree is in no registered project".into());
+            q.submit(s, 100);
+            assert_eq!(placed(&q, 100), None);
+            assert_eq!(
+                q.row("x1").unwrap().waiting.as_deref(),
+                Some("its tree is in no registered project")
+            );
+            let mut s = job("x2", Priority::P3, 64);
+            s.spec.project = ProjectId::from("p1");
+            q.submit(s, 101);
+            q.tick(101);
+            assert_eq!(q.row("x2").unwrap().machine.as_deref(), Some("r1"));
+        });
+    }
+
     // [D] pure: an opt-in feature (`render`, with the GPU its probe found) is offered to a job of the project it was
     // enabled for, on a `mine` runner only; the same enabling on `my-cloud` or `shared` offers nothing
     #[test]
@@ -5227,6 +6346,129 @@ mod tests {
             assert_eq!(placed(&q, 100), None);
             enable(&q, &[(Feature::Udmabuf, "drgnx")]);
             assert_eq!(placed(&q, 101).as_deref(), Some("r1"));
+        })
+    }
+
+    // [D] pure: a job that pulls an image digest its project has not allowed waits `not allowed` with the command that
+    // allows it; allowing it (or its index) places it; another project's list does not help
+    #[test]
+    fn an_image_not_on_the_list_waits_not_allowed_with_a_card() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let mut s = job("x1", Priority::P3, 64);
+            s.spec.project = ProjectId::from("drgnx");
+            s.spec.derived.build = Some(forseti::ArtifactBuild {
+                kind: "image".into(),
+                key: forseti::ArtifactKey("a".repeat(64)),
+                name: "ci".into(),
+                steps: vec![],
+                keep: None,
+                image: Some(forseti::ImageBuild {
+                    containerfile: "Containerfile".into(),
+                    context: ".".into(),
+                    repo: "registry.example/img".into(),
+                    digest: Some("sha256:plat".into()),
+                    index: Some("sha256:idx".into()),
+                    allow: vec![],
+                }),
+            });
+            q.submit(s, 100);
+            assert_eq!(placed(&q, 100), None);
+            let why = q.row("x1").unwrap().waiting.unwrap();
+            assert!(
+                why.contains("sha256:plat")
+                    && why.contains("drgnx jobs allow drgnx image sha256:plat"),
+                "{why}"
+            );
+            q.set_allow(&ProjectId::from("other"), "image", "sha256:idx", true)
+                .unwrap();
+            assert_eq!(placed(&q, 101), None, "another project's list");
+            q.set_allow(&ProjectId::from("drgnx"), "image", "sha256:idx", true)
+                .unwrap();
+            assert_eq!(
+                placed(&q, 102).as_deref(),
+                Some("r1"),
+                "the index allows its platform"
+            );
+        })
+    }
+
+    // [D] pure: a second job naming a `locked` cache of the same project and role waits as `state`, holding nothing,
+    // while the first runs; a `shared` cache and a locked cache of another role never make it wait
+    #[test]
+    fn a_locked_cache_makes_the_second_job_wait_as_state() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let cache = |sharing| forseti::CacheSpec {
+                name: "cc".into(),
+                inside: "/cc".into(),
+                kind: None,
+                sharing,
+                budget_gib: None,
+                env: vec![],
+                readonly_env: vec![],
+            };
+            let with = |id: &str, sharing, role| {
+                let mut s = job(id, Priority::P3, 64);
+                s.spec.project = ProjectId::from("p1");
+                s.spec.role = role;
+                s.spec.derived.caches = vec![cache(sharing)];
+                s
+            };
+            q.submit(
+                with("x1", forseti::Sharing::Locked, forseti::Role::Gate),
+                100,
+            );
+            q.tick(100);
+            assert!(q.row("x1").unwrap().machine.is_some());
+            q.submit(
+                with("x2", forseti::Sharing::Locked, forseti::Role::Gate),
+                101,
+            );
+            q.submit(
+                with("x3", forseti::Sharing::Shared, forseti::Role::Gate),
+                101,
+            );
+            q.submit(
+                with("x4", forseti::Sharing::Locked, forseti::Role::Author),
+                101,
+            );
+            q.tick(101);
+            let why = q.row("x2").unwrap().waiting.unwrap_or_default();
+            assert!(
+                q.row("x2").unwrap().machine.is_none()
+                    && why.contains("cache/p1/gate/cc")
+                    && why.contains("held by job x1"),
+                "{why}"
+            );
+            assert!(q.row("x3").unwrap().machine.is_some(), "shared never waits");
+            assert!(q.row("x4").unwrap().machine.is_some(), "another role");
+        })
+    }
+
+    // [D] pure: `ptrace` is offered only by a `mine` runner whose user enabled it for the job's project; a shared or
+    // my-cloud runner never offers it, even if the opt-in row is there
+    #[test]
+    fn ptrace_is_offered_only_on_mine_for_its_project() {
+        saman::block_on_current(async move {
+            let (_d, q) = feature_queue(&["podman"], &["ptrace"], "drgnx");
+            assert_eq!(placed(&q, 100), None, "not enabled");
+            enable(&q, &[(Feature::Ptrace, "other")]);
+            assert_eq!(placed(&q, 101), None, "another project's opt-in");
+            enable(&q, &[(Feature::Ptrace, "drgnx")]);
+            assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
+            for t in [RunnerTrust::MyCloud, RunnerTrust::Shared] {
+                let (_d, q) = feature_queue(&["podman"], &["ptrace"], "drgnx");
+                q.set_runner("r1", t, Accept::All);
+                enable(&q, &[(Feature::Ptrace, "drgnx")]);
+                assert_eq!(placed(&q, 100), None, "{t:?}");
+            }
         })
     }
 
@@ -5503,6 +6745,7 @@ mod tests {
             extras: vec![],
             input_key: key.into(),
             blobs: PathBuf::from("/nonexistent"),
+            pack_overlay: vec![],
             origin_url: None,
             not_on_origin: 0,
             visibility: sync::Visibility::Private,
@@ -5579,7 +6822,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(dir.path(), None, true);
             let j = job("x1", Priority::P3, 64);
-            let slot = sleipnir::sync::slot::SlotId::of(&j.spec).id();
+            let slot = sleipnir::sync::slot::SlotFamily::of(&j.spec).id();
             for r in ["r1", "r2"] {
                 add(&q, r, 600);
                 hello(&q, r, true, 100);
@@ -5854,5 +7097,96 @@ mod tests {
                 assert!(priority_of(s, true, from) <= priority_of(s, false, from));
             }
         }
+    }
+    fn present(key: &str, kind: &str, runner: &str, size: u64) -> artifacts::Row {
+        artifacts::Row {
+            key: forseti::ArtifactKey(key.into()),
+            role: forseti::Role::Author,
+            project: forseti::ProjectId("p".into()),
+            kind: kind.into(),
+            use_: "ro".into(),
+            route: None,
+            runner: Some(runner.into()),
+            job: None,
+            state: artifacts::State::Present,
+            size,
+            made: 1,
+            last_used: 2,
+            pins: BTreeSet::new(),
+        }
+    }
+
+    fn with_artifacts(rows: Vec<artifacts::Row>) -> (tempfile::TempDir, Arc<Queue>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        q.restore_kept(Kept {
+            rows: vec![],
+            history: vec![],
+            prefs: vec![],
+            artifacts: rows,
+        });
+        (dir, q)
+    }
+
+    /// [D] pure
+    #[test]
+    fn artifacts_lists_key_kind_size_holder() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let (_d, q) = with_artifacts(vec![
+            present(&a, "image", "box", 3 << 20),
+            present(&b, "command", "laptop", 5),
+        ]);
+        let all = q.artifact_lines(None);
+        assert_eq!(all.len(), 2);
+        let img = all.iter().find(|l| l.key == a).unwrap();
+        assert_eq!(
+            (
+                img.kind.as_str(),
+                img.bytes,
+                img.holder.as_str(),
+                img.last_use,
+                img.pinned
+            ),
+            ("image", 3 << 20, "box", 2, false)
+        );
+        let only = q.artifact_lines(Some("command"));
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].key, b);
+    }
+
+    /// [D] pure: the user's pin is on the row the disk guard reads, and goes with `rm`
+    #[test]
+    fn pin_add_keeps_an_item_through_the_guard() {
+        let a = "a".repeat(64);
+        let (_d, q) = with_artifacts(vec![present(&a, "image", "box", 9)]);
+        assert!(q.pins().is_empty());
+        // a key prefix of 6 digits pins it; a short or non-hex id matches nothing
+        assert!(!q.pin_artifact("aaa", true).unwrap());
+        assert!(!q.pin_artifact("zzzzzz", true).unwrap());
+        assert!(q.pin_artifact("aaaaaa", true).unwrap());
+        assert_eq!(q.pins(), vec![a.clone()]);
+        assert!(
+            q.artifact_lines(None)[0].pinned,
+            "the row the guard reads is pinned"
+        );
+        assert!(q.pin_artifact("aaaaaa", false).unwrap());
+        assert!(q.pins().is_empty());
+        assert!(!q.artifact_lines(None)[0].pinned);
+    }
+
+    /// [D] pure: a retired worktree's pins go, the user's stay
+    #[test]
+    fn retire_lets_go_of_the_pins_a_worktree_held() {
+        let a = "a".repeat(64);
+        let (_d, q) = with_artifacts(vec![present(&a, "image", "box", 9)]);
+        {
+            let mut st = q.lock();
+            st.artifacts.pin(&forseti::ArtifactKey(a.clone()), "/w/one");
+            st.artifacts.pin(&forseti::ArtifactKey(a.clone()), "user");
+        }
+        assert_eq!(q.retire(&["/w/two".into()]), 0);
+        assert_eq!(q.retire(&["/w/one".into()]), 1);
+        assert_eq!(q.pins(), vec![a], "the user's pin stays");
     }
 }

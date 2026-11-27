@@ -11,18 +11,29 @@
 //!   their audit (`key_sent`, `key_use`); [`redact`]: their bytes masked in what a runner returns.
 //! - [`returned`]: what a runner returns, checked before it touches the user's tree (paths, archives, patches), and
 //!   what a `shared` runner's results may not do.
+//! - [`projects`]: the projects the user registered, and which clone here belongs to which: a job's project id.
 //! - [`cloud`]: cloud machines: the providers over plain HTTPS (AWS first), their credentials by command.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod allow;
+pub mod artifacts;
 pub mod attempts;
+pub mod check;
+pub mod checks;
 pub mod cloud;
+pub mod disk;
+pub mod frozen;
 pub mod health;
+pub mod images;
+pub mod jobpack;
+pub mod jobs;
 pub mod keys;
 pub mod link;
 pub mod local;
 pub mod methods;
+pub mod projects;
 pub mod queue;
 pub mod redact;
 #[cfg(all(unix, not(target_os = "android")))]
@@ -30,6 +41,7 @@ pub mod registry;
 pub mod returned;
 pub mod ssh_config;
 pub mod sync;
+pub mod telemetry;
 pub mod transport;
 
 /// The longest runner name: it names the runner's folder under `$XDG_RUNTIME_DIR/drgnx-runners/`, which holds the

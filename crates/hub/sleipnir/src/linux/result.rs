@@ -13,6 +13,22 @@ pub struct RowResult {
     pub verdict: RowVerdict,
     pub attempt: u32,
     pub machine: String,
+    /// A few lines of the failure, as the tool printed them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
+}
+
+impl RowResult {
+    /// ROW as attempt ATTEMPT on MACHINE reported it.
+    pub fn of(row: &forseti::Row, attempt: u32, machine: &str) -> RowResult {
+        RowResult {
+            name: row.name.clone(),
+            verdict: RowVerdict::of(row),
+            attempt,
+            machine: machine.to_string(),
+            excerpt: row.excerpt.clone(),
+        }
+    }
 }
 
 /// An attempt's result.
@@ -30,6 +46,10 @@ pub struct ResultJson {
     pub wall_s: f64,
     pub cpu_s: f64,
     pub mem_peak_mib: u64,
+    /// What the job read and wrote on disk, MiB (its cgroup's `io.stat`, over every device; rounded up); 0: not
+    /// measured. The hub's history turns it into the job's expected MiB/s.
+    #[serde(default)]
+    pub io_mib: u64,
     /// A watched job's (a Mac's: no kernel cap) peak past its grant, MiB; none where the kernel enforces the cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_overshoot_mib: Option<u64>,
@@ -79,6 +99,7 @@ mod tests {
                 verdict: RowVerdict::Fail,
                 attempt: 1,
                 machine: "desk".into(),
+                excerpt: None,
             }],
             failing: vec!["a::b".into()],
             machine: "desk".into(),
@@ -90,6 +111,7 @@ mod tests {
             wall_s: 1.5,
             cpu_s: 0.25,
             mem_peak_mib: 300,
+            io_mib: 12,
             mem_overshoot_mib: None,
             disturbed: false,
             log: "/r/jobs/a.1/a.1.log".into(),
@@ -106,6 +128,7 @@ mod tests {
                 "failing",
                 "grant",
                 "infra",
+                "io_mib",
                 "log",
                 "machine",
                 "mem_peak_mib",

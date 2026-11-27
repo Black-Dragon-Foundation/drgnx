@@ -243,7 +243,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.extensions.configure(&env);
     front.search.bind(&front);
     front.debug.bind(&front);
-    front.core.views.bind(&front);
+    front.core.git.bind(&front);
     if let Some(d) = front.dirs.get() {
         front
             .search
@@ -279,15 +279,12 @@ pub async fn run(args: ServeArgs) -> Exit {
         "orch:evidence",
         crate::orch::evidence::run(front.clone(), front.core.exec.subscribe()),
     );
-    // `RATATOSKR_SEED_SCENE=1` (test-hooks): one plan run for the look scenes, once, into a fresh store; `map` seeds
-    // the same run with the Work map's graph (the mockup's) in place of the Flow's one agent
+    // `RATATOSKR_SEED_SCENE=1` (test-hooks): one plan run for the look scenes, once, into a fresh store
     #[cfg(feature = "test-hooks")]
-    if let Some(mode) = std::env::var_os("RATATOSKR_SEED_SCENE").filter(|v| v == "1" || v == "map")
-    {
+    if std::env::var_os("RATATOSKR_SEED_SCENE").is_some_and(|v| v == "1") {
         let f = front.clone();
-        let map = mode == "map";
         crate::clock::spawn("orch:scene", async move {
-            if let Err(e) = crate::orch::scene::seed(&f, map).await {
+            if let Err(e) = crate::orch::scene::seed(&f).await {
                 tracing::warn!("the scene's plan run was not seeded: {e}");
             }
         });
@@ -314,9 +311,6 @@ pub async fn run(args: ServeArgs) -> Exit {
     crate::debug::fork_seal::sweep(&crate::debug::fork_seal::forks_root(
         &front.shell_env.paths_env(),
     ));
-    // the Work map follows the store's records and the clock's minutes while a map is open
-    crate::clock::spawn("map:run", crate::work::map::run(front.clone()));
-    crate::clock::spawn("trail:run", crate::work::trail::run(front.clone()));
     // the editors' buffer views follow the presence model from now on
     front.core.buffers.bind(&front);
     // an edit step's file is checked against the other worktrees' from now on
@@ -463,6 +457,11 @@ pub async fn run(args: ServeArgs) -> Exit {
     crate::clock::spawn("supervisor:run", crate::supervisor::run(front.clone()));
     crate::clock::spawn("manager:run", crate::manager::run(front.clone()));
     #[cfg(feature = "test-hooks")]
+    front.search.embed.idle_ms.store(
+        args.embed_idle_ms.unwrap_or(0),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    #[cfg(feature = "test-hooks")]
     let tick = args.idle_tick_ms.map_or(idle::TICK, Duration::from_millis);
     #[cfg(not(feature = "test-hooks"))]
     let tick = idle::TICK;
@@ -570,14 +569,15 @@ pub async fn run(args: ServeArgs) -> Exit {
         hold_store(&runtime).await;
     }
     // the store threads stop once what is queued to them is written: no write is dropped, however long it takes
-    let queue = runtime.clone();
+    let (queue, now) = (runtime.clone(), runtime.clone());
     stop_threads(
         vec![
             Stopping::start(
                 "runtime.db's thread",
                 move || queue.queued(),
                 move || store.shutdown(),
-            ),
+            )
+            .running(move || now.running()),
             Stopping::start(
                 "work.db's writer thread",
                 move || graph_queue.queued(),
@@ -672,10 +672,15 @@ async fn reap_recorded(db: &urdr::Handle) -> villa::Result<()> {
 /// How often, in real time, the hub's end says which store thread is still stopping.
 const STOP_NOTE_EVERY: Duration = Duration::from_secs(5);
 
-/// A store thread being stopped: its name, how much it still has queued, and the blocking join, run off the runtime.
+/// What a store thread runs now: the place its request was asked from and for how long (none: nothing, or unknown).
+type RunningNow = Box<dyn Fn() -> Option<(String, Duration)> + Send>;
+
+/// A store thread being stopped: its name, how much it still has queued, what it runs now, and the blocking join, run
+/// off the runtime.
 struct Stopping {
     what: &'static str,
     queued: Box<dyn Fn() -> usize + Send>,
+    running: Option<RunningNow>,
     join: saman::Task<()>,
 }
 
@@ -689,8 +694,18 @@ impl Stopping {
         Stopping {
             what,
             queued: Box::new(queued),
+            running: None,
             join: saman::spawn_blocking("server:stop-store", stop),
         }
+    }
+
+    /// RUNNING says what the thread runs now, so a note of a slow stop names the request that holds it.
+    fn running(
+        mut self,
+        running: impl Fn() -> Option<(String, Duration)> + Send + 'static,
+    ) -> Stopping {
+        self.running = Some(Box::new(running));
+        self
     }
 }
 
@@ -727,12 +742,19 @@ async fn stop_threads(mut threads: Vec<Stopping>, term: &mut Signal, int: &mut S
         };
         for t in threads.iter().filter(|t| !t.join.is_finished()) {
             let queued = (t.queued)();
+            let now = t
+                .running
+                .as_ref()
+                .and_then(|r| r())
+                .map_or_else(String::new, |(at, age)| {
+                    format!(", running the request from {at} for {} ms", age.as_millis())
+                });
             match signal {
                 None => tracing::error!(
                     thread = t.what,
                     queued,
-                    "{} is still stopping, {queued} more queued: the hub ends once its queue is written (SIGTERM \
-                     or SIGINT abandons it)",
+                    "{} is still stopping, {queued} more queued{now}: the hub ends once its queue is written \
+                     (SIGTERM or SIGINT abandons it)",
                     t.what
                 ),
                 Some(sig) => tracing::error!(
@@ -1007,7 +1029,13 @@ fn embed_idle(front: &Arc<Front>) {
         let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
         let entries = crate::embed::ordered(&steps, providers, engine, builtin, search_builtin);
         let mut guard = guard;
-        let driver = guard.get_or_insert_with(|| crate::embed::Driver::new(now));
+        let driver = guard.get_or_insert_with(|| {
+            let d = crate::embed::Driver::new(now);
+            match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
+                0 => d,
+                ms => d.with_idle(Duration::from_millis(ms)),
+            }
+        });
         if retry {
             driver.retry_now(now);
         }

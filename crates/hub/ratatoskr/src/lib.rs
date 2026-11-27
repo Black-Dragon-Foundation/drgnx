@@ -26,6 +26,8 @@
 //!   excise, scrub, grants, sql, compact, proposed), a client of the running hub.
 //! - [`job_cli`]: `ratatoskr job …`, plan runs from a terminal (propose, approve, status, stop, resume), a client of
 //!   the running hub.
+//! - [`jobs_cli`]: `ratatoskr jobs …`, the runners' jobs from a terminal (status, why, log, stop, check, run, pin,
+//!   artifacts, pack, retire), a client of the running hub.
 //! - [`machines_cli`]: `ratatoskr machines report …`, a machine's slots from jobq, a client of the running hub.
 //! - [`runner_cli`]: `ratatoskr runner …`, the runners from a terminal, a client of the running hub.
 //! - [`plugins`]: the installed plugins, the user's approval of their files by hash, which run for a project, and the
@@ -96,8 +98,9 @@ pub mod exec;
 pub mod extensions;
 pub mod forecast;
 pub mod front;
-pub mod fsio;
+pub use stofn::{fsio, proc, shell_env, soft};
 pub mod gateway;
+pub mod git_actions;
 pub mod graph;
 pub mod graph_cli;
 pub mod hello;
@@ -105,8 +108,9 @@ pub mod history;
 pub mod hook_points;
 pub mod idle;
 pub mod job_cli;
+pub mod jobs_cli;
 pub mod lock;
-pub mod log;
+pub use vitni::log;
 pub mod machines_cli;
 pub mod manager;
 pub mod matrix_gate;
@@ -120,14 +124,13 @@ pub mod parse_worker;
 pub mod peer;
 pub mod plugins;
 pub mod plugins_cli;
-pub mod proc;
 pub mod recording;
 pub mod recording_cli;
 pub mod records;
 pub mod runner;
 pub mod runner_cli;
 pub mod runners;
-pub mod runtime_db;
+pub use vitni::runtime_db;
 pub mod sandbox;
 pub mod sandbox_settings;
 pub mod say;
@@ -139,8 +142,6 @@ pub mod server;
 pub mod sessions;
 pub mod settings;
 pub mod shape;
-pub mod shell_env;
-pub mod soft;
 pub mod stages;
 pub mod stall;
 pub mod store;
@@ -150,7 +151,6 @@ pub mod supervisor;
 pub mod term;
 pub mod timeline;
 pub mod version;
-pub mod view;
 pub mod work;
 
 /// How the process ends (design 3.2): supervisors restart on 75 and never on 1, 2 or 3.

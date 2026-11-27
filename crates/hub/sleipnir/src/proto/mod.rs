@@ -7,6 +7,7 @@
 
 mod codec;
 mod frame;
+pub mod telemetry;
 
 pub use codec::{CodecError, FrameReader, FrameWriter, MAX_CHUNK, MAX_LINE};
 pub use frame::{
@@ -72,11 +73,13 @@ mod tests {
             fresh: false,
             stop_on_red: false,
             project: "p".into(),
+            role: Default::default(),
             trust: JobTrust::PrivateKeys,
             keys: vec!["TOKEN".into()],
             local_only: false,
             writes: vec![],
             derived: Default::default(),
+            artifacts: vec![],
         }
     }
 
@@ -88,6 +91,37 @@ mod tests {
             name: "TOKEN".into(),
             value: KeyValue::new(SecretString::from(SECRET)),
         })
+    }
+
+    /// A disk report with every field filled.
+    fn disk_report() -> forseti::disk::DiskReport {
+        use forseti::disk::{ClassUse, DiskItem, DiskReport, ItemKind};
+        DiskReport {
+            free: 90 << 30,
+            total: 1 << 40,
+            ours: 30 << 30,
+            quota: Some(200_000_000_000),
+            btrfs_unallocated: Some(7 << 30),
+            classes: vec![ClassUse {
+                kind: ItemKind::BuildDir,
+                items: 1,
+                bytes: 5 << 30,
+                evictable_bytes: 5 << 30,
+            }],
+            changed: vec![DiskItem {
+                id: "build:s1".into(),
+                kind: ItemKind::BuildDir,
+                owner: "p".into(),
+                machine: String::new(),
+                bytes: 5 << 30,
+                last_used: 100,
+                created: 50,
+                name: None,
+                budget_bytes: Some(1 << 30),
+                trust: forseti::JobTrust::Private,
+            }],
+            gone: vec!["slot:old".into()],
+        }
     }
 
     /// One of every frame, with its fields filled.
@@ -154,6 +188,7 @@ mod tests {
                     minutes: 2.0,
                     cpu: 1.0,
                     mem_p95_mib: Some(700),
+                    io_p95_mbps: None,
                 }),
             },
             Frame::Admit { r: r(), grant },
@@ -217,7 +252,7 @@ mod tests {
                 env: vec![("CI".into(), "1".into())],
                 net_hosts: vec!["crates.io:443".into()],
                 pins: vec![("registry.corp".into(), "10.0.0.5".parse().unwrap())],
-                parser: "cargo-test".into(),
+                parser: "libtest".into(),
             },
             Frame::Started {
                 r: r(),
@@ -267,6 +302,91 @@ mod tests {
             Frame::Preempting { at: 5 },
             Frame::Draining,
             Frame::Idle { since: 6 },
+            Frame::Disk(disk_report()),
+            Frame::Pins {
+                pins: forseti::disk::Pins {
+                    active: ["slot:s1".to_string()].into(),
+                    pinned: ["artifacts/a".to_string()].into(),
+                    learned_at: Some(9),
+                },
+            },
+            Frame::Evict {
+                order: 3,
+                ids: vec!["build:s1".into(), "image:ab12".into()],
+                why: "reclaim".into(),
+            },
+            Frame::Evicted {
+                order: Some(3),
+                done: vec![
+                    forseti::disk::Evicted {
+                        id: "build:s1".into(),
+                        kind: forseti::disk::ItemKind::BuildDir,
+                        bytes: 5 << 30,
+                        why: forseti::disk::Why::Ordered("reclaim".into()),
+                        at: 10,
+                        refused: None,
+                    },
+                    forseti::disk::Evicted {
+                        id: "image:ab12".into(),
+                        kind: forseti::disk::ItemKind::Image,
+                        bytes: 1 << 30,
+                        why: forseti::disk::Why::Floor,
+                        at: 11,
+                        refused: Some("in use".into()),
+                    },
+                ],
+            },
+            Frame::TelemetryWatch {
+                id: 4,
+                level: telemetry::Level::Slot,
+                ids: vec!["s1-0".into()],
+                every_ms: 5,
+            },
+            Frame::TelemetryUnwatch { id: 4 },
+            Frame::Telemetry {
+                id: 4,
+                every_ms: 5,
+                samples: vec![telemetry::Sample {
+                    at_ms: 1_700_000_000_123,
+                    level: telemetry::Level::Job,
+                    id: "a3f".into(),
+                    values: [("cpu".to_string(), 1.5), ("mem_mib".to_string(), 812.0)].into(),
+                }],
+                markers: vec![telemetry::Marker {
+                    at_ms: 1_700_000_000_100,
+                    id: "a3f".into(),
+                    kind: "admitted".into(),
+                    detail: String::new(),
+                }],
+            },
+            Frame::TelemetryRange {
+                id: 5,
+                range: telemetry::Range {
+                    level: telemetry::Level::Runner,
+                    ids: vec![],
+                    from: 1,
+                    to: 2,
+                    step_ms: 1000,
+                },
+            },
+            Frame::TelemetryRanged {
+                id: 5,
+                ranged: telemetry::Ranged {
+                    series: vec![telemetry::Series {
+                        level: telemetry::Level::Runner,
+                        id: "runner".into(),
+                        metric: "cpu".into(),
+                        points: vec![telemetry::Point {
+                            t: 1,
+                            min: 0.5,
+                            max: 3.0,
+                            mean: 1.0,
+                            last: 2.0,
+                        }],
+                    }],
+                    markers: vec![],
+                },
+            },
             Frame::Ping { at: 7 },
             Frame::Pong { at: 8 },
             Frame::Bye { why: "done".into() },

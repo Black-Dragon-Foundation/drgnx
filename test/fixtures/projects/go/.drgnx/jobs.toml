@@ -1,0 +1,33 @@
+jobs = 1
+project = "fixture-go"
+
+# The image digests of these fixtures are placeholders until the desktop's registry pins the real ones.
+[toolchains.go]
+image = "docker.io/library/golang:1.24@sha256:0000000000000000000000000000000000000000000000000000000000000003"
+
+[[stage]]
+name = "build"
+preset = "go"
+toolchain = "go"
+run = ["go", "build", "./..."]
+inputs = ["go.mod", "**/*.go"]
+
+[[stage]]
+name = "test"
+preset = "go"
+toolchain = "go"
+run = ["go", "test", "./..."]
+inputs = ["go.mod", "**/*.go"]
+needs = ["build"]
+split = "units"
+
+[[stage]]
+name = "lint"
+preset = "go"
+toolchain = "go"
+run = ["go", "vet", "./..."]
+inputs = ["go.mod", "**/*.go"]
+class = "light"
+
+[gate]
+stages = ["build", "test", "lint"]

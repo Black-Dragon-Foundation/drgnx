@@ -8,6 +8,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use mimir::BoxFuture;
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
+use super::gitfacts::{Facts, GitRun};
 use super::guard::{CoordTool, guarded, line, lisp_trim, text_cut};
 use super::{Coord, Ctx, Identity};
 use crate::read::agents::{Agent, agent};
@@ -348,14 +350,29 @@ async fn git(dir: &Path, args: &[&str]) -> Option<String> {
 
 /// The git worktree DIR is in (its truename), or `None` — `None` too for the home folder itself: a repository of
 /// dotfiles holds no project (`drgnx-coord-mcp--worktree`).
-async fn worktree(dir: &Path) -> Option<PathBuf> {
-    let top = truename(Path::new(
-        &git(dir, &["rev-parse", "--show-toplevel"]).await?,
-    ));
+fn worktree_of(facts: &Facts) -> Option<PathBuf> {
+    let top = truename(Path::new(facts.top.as_deref()?));
     if home_dir().as_ref() == Some(&top) {
         None
     } else {
         Some(top)
+    }
+}
+
+/// [`git`] as the [`GitRun`] the facts are read through.
+pub fn real_git() -> GitRun {
+    Arc::new(|dir, args| {
+        Box::pin(async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            git(&dir, &args).await
+        })
+    })
+}
+
+/// Reads the git facts of the folder a bridge started in, in the background: the first `hello` finds them kept.
+pub fn warm_git(coord: &Coord, who: &Identity) {
+    if let Ok(start) = start_dir(who) {
+        coord.git().warm(&start);
     }
 }
 
@@ -367,10 +384,11 @@ fn start_dir(who: &Identity) -> Result<PathBuf, String> {
 }
 
 /// The folder the agent may report about (`drgnx-coord-mcp--home`): the git worktree of the folder it started in,
-/// else that folder.  Returns (start, home).
-async fn home(who: &Identity) -> Result<(PathBuf, PathBuf), String> {
+/// else that folder.  Returns (start, home).  From the kept git facts ([`GitFacts`]): no git on this path after the
+/// folder's first fill.
+async fn home(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf), String> {
     let start = start_dir(who)?;
-    let home = worktree(&start).await.unwrap_or_else(|| start.clone());
+    let home = worktree_of(&coord.git().get(&start).await).unwrap_or_else(|| start.clone());
     Ok((start, home))
 }
 
@@ -393,7 +411,7 @@ async fn where_(coord: &Coord, who: &Identity, me: &str) -> Result<(PathBuf, Pat
         let root = row.worktree.map_or_else(|| cwd.clone(), PathBuf::from);
         return Ok((cwd, root));
     }
-    let (start, home) = home(who).await?;
+    let (start, home) = home(coord, who).await?;
     Ok(where_registered(coord, me, start, home).await)
 }
 
@@ -516,11 +534,15 @@ async fn hello_register(
     me: &str,
     args: HelloArgs,
 ) -> Result<String, String> {
-    let (start, home) = home(who).await?;
+    let (start, home) = home(coord, who).await?;
     // not given: the one an earlier hello registered (when still valid), else where the agent started
     let cwd = match args.cwd.as_deref() {
         Some(given) => local(given, &start)?,
-        None => where_registered(coord, me, start, home.clone()).await.0,
+        None => {
+            where_registered(coord, me, start.clone(), home.clone())
+                .await
+                .0
+        }
     };
     if !under(&cwd, &home) {
         return Err(format!(
@@ -534,23 +556,22 @@ async fn hello_register(
     }
     let kind = who.outside_kind().map(str::to_owned);
     let task = own_task(coord, who, args.task.as_deref()).await?;
-    let worktree = worktree(&cwd).await.as_deref().map(path_text);
+    // the folder's git facts: kept, so this call spawns no git (only a folder's first fill waits)
+    let facts = coord.git().get(&cwd).await;
+    let worktree = worktree_of(&facts).as_deref().map(path_text);
     let old = agent_row(coord, me).await.map_err(err)?;
     let fresh = match &old {
         None => true,
         Some(old) => old.base.is_none() || old.worktree != worktree,
     };
     let base = if fresh {
-        match worktree {
-            Some(_) => git(&cwd, &["rev-parse", "HEAD"]).await,
-            None => None,
-        }
+        worktree.as_ref().and(facts.head.clone())
     } else {
         old.as_ref().and_then(|o| o.base.clone())
     };
     let branch = match line(args.branch.as_deref(), 200) {
         Some(b) => Some(b),
-        None if worktree.is_some() => git(&cwd, &["branch", "--show-current"]).await,
+        None if worktree.is_some() => facts.branch.clone(),
         None => None,
     };
     let name = line(args.name.as_deref(), 80)

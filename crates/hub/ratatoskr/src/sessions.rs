@@ -1148,7 +1148,6 @@ impl Sessions {
         let ctx = Arc::new(crate::search::mcp::SearchCtx {
             root: PathBuf::from(cwd),
             backend: Arc::new(crate::search::mcp::HubBackend(front)),
-            session: Some(row.sid.clone()),
         });
         let list = self
             .search_tools
@@ -1394,6 +1393,7 @@ impl Sessions {
     {
         let _counted = Counted::new(&self.outside);
         let _bound = bound;
+        norn::tools::report::warm_git(&self.tools, &who);
         let id = who.id().unwrap_or_default().to_owned();
         tracing::info!(identity = id, "an outside agent's bridge attached");
         let list = self.outside_list_for(&who);

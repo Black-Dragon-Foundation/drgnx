@@ -39,11 +39,13 @@ pub(crate) fn spec(name: &str) -> JobSpec {
         fresh: false,
         stop_on_red: false,
         project: "alpha".into(),
+        role: Default::default(),
         trust: JobTrust::Private,
         keys: vec![],
         local_only: false,
         writes: vec![],
         derived: Default::default(),
+        artifacts: vec![],
     }
 }
 
@@ -73,6 +75,7 @@ pub(crate) fn machine(profile: Profile) -> MachineState {
         psi: Psi::default(),
         disk_free_gb: 500,
         disk_total_gb: 1000,
+        disk_unused_gib: 0,
         on_ac: true,
         last_start: None,
         last_start_small: false,
@@ -111,5 +114,6 @@ pub(crate) fn expected_min(minutes: f64) -> Expected {
         minutes,
         cpu: 1.0,
         mem_p95_mib: Some(1024),
+        io_p95_mbps: None,
     }
 }

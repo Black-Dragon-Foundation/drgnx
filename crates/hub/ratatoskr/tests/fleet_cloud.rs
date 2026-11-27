@@ -536,11 +536,13 @@ mod cloud {
             fresh: false,
             stop_on_red: false,
             project: "p".into(),
+            role: Default::default(),
             trust: JobTrust::Private,
             keys: vec![],
             local_only: false,
             writes: vec![],
             derived: Default::default(),
+            artifacts: vec![],
             os: Default::default(),
         };
         Submit {

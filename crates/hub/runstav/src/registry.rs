@@ -423,11 +423,6 @@ mod tests {
         ]);
         // the vector server: a listener, its token
         want.extend(["embed/serve-start", "embed/serve-stop", "embed/serve-token"]);
-        // the Search view's saved searches: the hub's state, and the project's file on a click
-        // the Search view's writes: project files, on disk or through the editor
-        want.extend(["search/apply", "search/undo"]);
-        // Ask an Agent: a worktree, a session and its brief
-        want.extend(["search/handoff"]);
         want.extend([
             "search/saved/delete",
             "search/saved/put",
@@ -443,6 +438,8 @@ mod tests {
             "runners/set",
             "runners/unbench",
         ]);
+        // the project registry's changes
+        want.extend(["jobs/allow", "jobs/project-add", "jobs/project-remove"]);
         // paragraph comments: a thread, a reply, a resolve
         want.extend(["comments/add", "comments/reply", "comments/resolve"]);
         // say's: a planning session, the proposal it writes, its end
@@ -520,7 +517,7 @@ mod tests {
     ];
 
     /// The agent core's methods that write (agent system part 1, Task 0), besides `agents/*` and `job/*`.
-    const CORE_WRITES: [&str; 17] = [
+    const CORE_WRITES: [&str; 18] = [
         "agents/move",
         "agents/role",
         "exec/bump",
@@ -536,6 +533,7 @@ mod tests {
         "records/import",
         "records/resolve",
         "records/write",
+        "records/forget-root",
         // the user's bindings of outside agents
         "outside/bind",
         "outside/unbind",
@@ -589,8 +587,7 @@ mod tests {
     const EMACS_ERA_MARK: &str = "Emacs-era, re-decide at B1: ";
 
     /// The methods that served a client with buffers (the audit's section 5): kept, and marked.
-    const EMACS_ERA: [&str; 17] = [
-        "buffers/set",
+    const EMACS_ERA: [&str; 16] = [
         "config/changed",
         "config/settings",
         "env/set",
@@ -954,6 +951,20 @@ mod tests {
             .expect("a call without a project is refused");
         assert_eq!(e.code, ErrorCode::InvalidParams);
         assert_eq!(e.path.as_deref(), Some("project"));
+    }
+
+    // `host` (and every allow class) is the user's alone: no agent or service connection may allow or read a list
+    #[test]
+    fn an_agent_cannot_allow_host() {
+        let m = find("jobs/allow").unwrap();
+        assert!(m.allows(Class::User));
+        assert!(!m.allows(Class::Agent) && !m.allows(Class::Service));
+        assert!(
+            (m.decode)(&json!({"project": "p1", "class": "host", "value": "make-docs"})).is_ok()
+        );
+        // a read needs no value; an unknown member is refused
+        assert!((m.decode)(&json!({"project": "p1", "class": "image"})).is_ok());
+        assert!((m.decode)(&json!({"project": "p1", "class": "host", "bogus": 1})).is_err());
     }
 
     #[test]

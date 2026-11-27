@@ -26,44 +26,35 @@ pub struct HistRow {
     pub at: u64,
     /// It found its slot and images in place (a warm start).
     pub warm: bool,
+    /// What it left on the disk, GB: its build dir plus its outputs, measured at its end (none: not measured).
+    #[serde(default)]
+    pub disk_gib: Option<u64>,
+    /// What the job's cgroup read and wrote, MiB (`io.stat`); 0: not measured.
+    #[serde(default)]
+    pub io_mib: u64,
 }
 
 /// The key runs of the same work share: the kind, then the suite (a check's stage), the class of the rows selected
-/// ([`selector_class`]) and the tree's size bucket (`Derived::tree_bucket`), or else the command with paths
-/// normalised (the job's tree and any `.claude/worktrees/<name>` path become `{tree}`, a `.claude/tmp` path `{tmp}`),
-/// so a command run from two worktrees has one history.
+/// (the selector dialect and the class it gives the selection, [`crate::dialect::class_of`]) and the tree's size bucket
+/// (`Derived::tree_bucket`), or else the command with paths normalised (the job's tree and any
+/// `.claude/worktrees/<name>` path become `{tree}`, a `.claude/tmp` path `{tmp}`), so a command run from two worktrees
+/// has one history.
 pub fn history_key(spec: &JobSpec) -> String {
     const SEP: char = '\u{1f}';
     let kind = spec.kind.name();
     if let Some(suite) = &spec.suite {
-        let class = selector_class(spec.select.as_deref());
+        let dialect = spec.derived.dialect.as_deref();
+        let class = crate::dialect::class_of(dialect, spec.select.as_deref());
         let bucket = spec
             .derived
             .tree_bucket
             .map_or(String::new(), |b| b.to_string());
-        return format!("{kind}{SEP}suite{SEP}{suite}{SEP}{class}{SEP}{bucket}");
+        let dialect = dialect.unwrap_or("");
+        return format!("{kind}{SEP}suite{SEP}{suite}{SEP}{dialect}{SEP}{class}{SEP}{bucket}");
     }
     let tree = spec.tree.to_string_lossy();
     let args: Vec<String> = spec.command.iter().map(|a| normalise(a, &tree)).collect();
     format!("{kind}{SEP}cmd{SEP}{}", args.join(&SEP.to_string()))
-}
-
-/// The class of a row selector, so selections of one shape share a history: `all` (none), `alt` (an alternation,
-/// `\|`), `prefix` (one `^name/` or `^name-` prefix: letters, digits and `-`, then `/` or `-`), `other`.
-pub fn selector_class(select: Option<&str>) -> &'static str {
-    let Some(s) = select else {
-        return "all";
-    };
-    if s.contains(r"\|") {
-        return "alt";
-    }
-    let prefix = s.strip_prefix('^').is_some_and(|rest| {
-        let name = rest.trim_end_matches(['/', '-']);
-        name.len() + 1 == rest.len()
-            && !name.is_empty()
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    });
-    if prefix { "prefix" } else { "other" }
 }
 
 /// The start of the path that contains byte `at`: the arg's start, or just after a space, `=` or `:`.
@@ -139,7 +130,24 @@ fn from_rows(rows: &[&HistRow], ratio: f64) -> Expected {
         minutes,
         cpu,
         mem_p95_mib: Some(peaks[rank - 1]),
+        io_p95_mbps: io_p95_mbps(rows),
     }
+}
+
+/// The p95 (nearest rank) of the bandwidth of the `rows` that measured their IO: `io_mib ÷ wall_s`, MiB/s; none when
+/// no row did.
+fn io_p95_mbps(rows: &[&HistRow]) -> Option<f64> {
+    let mut v: Vec<f64> = rows
+        .iter()
+        .filter(|r| r.io_mib > 0 && r.wall_s > 0.0)
+        .map(|r| r.io_mib as f64 / r.wall_s)
+        .collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f64::total_cmp);
+    let rank = (v.len() * 95).div_ceil(100).max(1);
+    Some(v[rank - 1])
 }
 
 /// The expected time, CPU and memory:
@@ -169,6 +177,7 @@ pub fn expected(
         minutes: suite_default.unwrap_or(DEFAULT_MINUTES),
         cpu: 0.0,
         mem_p95_mib: None,
+        io_p95_mbps: None,
     }
 }
 
@@ -189,10 +198,49 @@ pub fn wall_p95_s(rows: &[HistRow], other: &[HistRow], speed_ratio: f64) -> Opti
     Some((walls[rank - 1] * ratio).ceil() as u64)
 }
 
+/// A job's disk need, GB: the p95 (nearest rank) of its build dir plus outputs over the last 5 undisturbed `rows` that
+/// measured it, else `declared` (the pack's or the starter's `disk_gib`). History replaces the declared value once
+/// it has a measurement.
+pub fn disk_need_gib(rows: &[HistRow], declared: u32) -> u64 {
+    let mut sizes: Vec<u64> = last_undisturbed(rows)
+        .iter()
+        .filter_map(|r| r.disk_gib)
+        .collect();
+    if sizes.is_empty() {
+        return u64::from(declared);
+    }
+    sizes.sort_unstable();
+    let rank = (sizes.len() * 95).div_ceil(100).max(1);
+    sizes[rank - 1]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testkit::spec;
+
+    /// [D] pure (old Task 48): the p95 of what the job left on the disk replaces the pack's need once measured.
+    #[test]
+    fn history_replaces_the_packs_need() {
+        assert_eq!(disk_need_gib(&[], 7), 7);
+        let mut rows: Vec<HistRow> = (0..5)
+            .map(|i| HistRow {
+                disk_gib: Some(10 + i),
+                ..row(1.0, 1.0, 512, 100 + i, false)
+            })
+            .collect();
+        assert_eq!(disk_need_gib(&rows, 7), 14);
+        rows[4].disturbed = true;
+        assert_eq!(disk_need_gib(&rows, 7), 13, "a disturbed run says little");
+        for r in &mut rows {
+            r.disk_gib = None;
+        }
+        assert_eq!(
+            disk_need_gib(&rows, 7),
+            7,
+            "no measurement: the declared need"
+        );
+    }
 
     fn row(wall_min: f64, cpu: f64, peak: u64, at: u64, disturbed: bool) -> HistRow {
         HistRow {
@@ -210,7 +258,31 @@ mod tests {
             disturbed,
             at,
             warm: true,
+            disk_gib: None,
+            io_mib: 0,
         }
+    }
+
+    /// [D] pure (Task 10b): the expected IO is the p95 (nearest rank) of the rows' MiB per second; a row that did not
+    /// measure its IO counts for nothing, and a job with none has none.
+    #[test]
+    fn expected_io_is_the_p95_of_the_measured_runs() {
+        let io = |wall_min: f64, io_mib: u64, at: u64| HistRow {
+            io_mib,
+            ..row(wall_min, 1.0, 512, at, false)
+        };
+        let rows = [
+            io(1.0, 600, 1),  // 10 MiB/s
+            io(2.0, 2400, 2), // 20
+            io(1.0, 3000, 3), // 50
+            io(1.0, 0, 4),    // not measured
+        ];
+        let e = expected(&rows, &[], 1.0, None);
+        assert_eq!(e.io_p95_mbps, Some(50.0));
+        let e = expected(&rows[3..], &[], 1.0, None);
+        assert_eq!(e.io_p95_mbps, None);
+        let e = expected(&[], &[], 1.0, None);
+        assert_eq!(e.io_p95_mbps, None);
     }
 
     /// [D] pure (design §5.7, the wall): the p95 of the last 5 undisturbed runs' wall time here, else elsewhere's ×
@@ -319,35 +391,34 @@ mod tests {
         assert_ne!(history_key(&s), k);
     }
 
-    #[test]
-    fn ert_prefixes_of_one_class_share_a_key() {
-        // [D] pure (design §5.3 item 5): `ert=^drgnx-fold/` and `ert=^drgnx-marks/` share a p95.
-        let at = |sel: &str| {
-            let mut s = spec("j");
-            s.suite = Some("ert".into());
-            s.select = Some(sel.into());
-            history_key(&s)
-        };
-        assert_eq!(at("^drgnx-fold/"), at("^drgnx-marks/"));
-        assert_eq!(at("^drgnx-fold-"), at("^drgnx-marks/"));
-        assert_eq!(selector_class(Some("^drgnx-fold/")), "prefix");
-        assert_eq!(selector_class(None), "all");
+    fn keyed(dialect: Option<&str>, sel: Option<&str>) -> String {
+        let mut s = spec("j");
+        s.suite = Some("tests".into());
+        s.derived.dialect = dialect.map(String::from);
+        s.select = sel.map(String::from);
+        history_key(&s)
     }
 
     #[test]
-    fn an_alternation_is_another_class() {
-        // [D] pure
-        let at = |sel: Option<&str>| {
-            let mut s = spec("j");
-            s.suite = Some("ert".into());
-            s.select = sel.map(String::from);
-            history_key(&s)
-        };
-        assert_eq!(selector_class(Some(r"^drgnx-a/\|^drgnx-b/")), "alt");
-        assert_eq!(selector_class(Some("moved-down$")), "other");
-        assert_ne!(at(Some(r"^drgnx-a/\|^drgnx-b/")), at(Some("^drgnx-a/")));
-        assert_ne!(at(None), at(Some("^drgnx-a/")));
-        assert_ne!(at(Some("moved-down$")), at(Some("^drgnx-a/")));
+    fn selections_of_one_class_share_a_key() {
+        // [D] pure: two nextest filtersets of tests share a p95; a package selection, and all rows, are other classes
+        let a = keyed(Some("nextest"), Some("test(=a::one) | test(=a::two)"));
+        assert_eq!(a, keyed(Some("nextest"), Some("test(=b::x)")));
+        assert_ne!(a, keyed(Some("nextest"), Some("package(=a)")));
+        assert_ne!(a, keyed(Some("nextest"), None));
+    }
+
+    #[test]
+    fn two_dialects_never_share_a_key() {
+        // [D] pure: the same selection text under two dialects is two histories (the dialect is in the key)
+        assert_ne!(
+            keyed(Some("nextest"), Some("--exact a")),
+            keyed(Some("libtest-exact"), Some("--exact a"))
+        );
+        assert_ne!(
+            keyed(Some("nextest"), None),
+            keyed(Some("libtest-exact"), None)
+        );
     }
 
     #[test]

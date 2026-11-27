@@ -137,6 +137,8 @@ pub enum Command {
     Browser(crate::browser::BrowserCommand),
     /// `job …`: plan runs, a client of the running hub (`crate::job_cli`).
     Job(crate::job_cli::JobCommand),
+    /// `jobs …`: the runners' jobs, a client of the running hub (`crate::jobs_cli`).
+    Jobs(crate::jobs_cli::JobsCommand),
     /// `machines report …`: a machine's slots, from jobq (`crate::machines_cli`).
     Machines(crate::machines_cli::MachinesCommand),
     /// `runner …`: the runners, a client of the running hub (`crate::runner_cli`).
@@ -249,6 +251,8 @@ pub struct ServeArgs {
     pub supervisor: Supervisor,
     /// `--idle-tick-ms N` (test-hooks only): the restart-when-idle tick, 2 s otherwise.
     pub idle_tick_ms: Option<u64>,
+    /// `--embed-idle-ms N` (test-hooks only): the entity embedder's quiet time before a round, 60 s otherwise.
+    pub embed_idle_ms: Option<u64>,
     /// `--agent-socket SID[:JOB]` (test-hooks only, and only with `--foreground`): the hello task serves them.
     pub agent_sockets: Vec<AgentSocket>,
     /// `--gateway-port N` (test-hooks only): the gateway's loopback port, instead of the kept or a free one.
@@ -317,6 +321,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                             ));
                         }
                         a.idle_tick_ms = Some(ms);
+                    }
+                    #[cfg(feature = "test-hooks")]
+                    Long("embed-idle-ms") => {
+                        let ms: u64 = p.value().map_err(e)?.parse().map_err(e)?;
+                        if ms == 0 {
+                            return Err(villa::Error::invalid(
+                                "--embed-idle-ms takes a number above 0",
+                            ));
+                        }
+                        a.embed_idle_ms = Some(ms);
                     }
                     #[cfg(feature = "test-hooks")]
                     Long("agent-socket") => {
@@ -467,6 +481,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         }
         "browser" => crate::browser::parse(p.raw_args().map_err(e)?).map(Command::Browser),
         "job" => crate::job_cli::parse(p.raw_args().map_err(e)?).map(Command::Job),
+        "jobs" => crate::jobs_cli::parse(p.raw_args().map_err(e)?).map(Command::Jobs),
         "machines" => crate::machines_cli::parse(p.raw_args().map_err(e)?).map(Command::Machines),
         "runner" => crate::runner_cli::parse(p.raw_args().map_err(e)?).map(Command::Runner),
         "packs" => crate::packs_cli::parse(p.raw_args().map_err(e)?).map(Command::Packs),
@@ -1348,6 +1363,14 @@ mod tests {
             }))
         );
         assert!(p(&["serve", "--idle-tick-ms", "0"]).is_err());
+        assert_eq!(
+            p(&["serve", "--embed-idle-ms", "1000"]),
+            Ok(Command::Serve(ServeArgs {
+                embed_idle_ms: Some(1000),
+                ..ServeArgs::default()
+            }))
+        );
+        assert!(p(&["serve", "--embed-idle-ms", "0"]).is_err());
         assert_eq!(
             p(&["serve", "--gateway-port", "4100", "--test-ignore-shutdown"]),
             Ok(Command::Serve(ServeArgs {

@@ -5,20 +5,27 @@
 //! and carry out what they return. `docs/develop/forseti.md` describes each rule and where its numbers come from.
 
 pub mod admit;
+pub mod artifact;
 pub mod backfill;
 pub mod bisect;
 pub mod cachekey;
+pub mod caches;
 pub mod classify;
 pub mod cost;
+pub mod dialect;
+pub mod disk;
 pub mod drain;
 pub mod evict;
 pub mod fair;
 pub mod history;
+pub mod io;
+pub mod jobserver;
 pub mod learn;
 pub mod model;
 pub mod place;
 pub mod priority;
 pub mod reserve;
+pub mod row;
 pub mod safety;
 pub mod sim;
 pub mod split;
@@ -26,13 +33,20 @@ pub mod split;
 #[cfg(test)]
 mod testkit;
 
-pub use admit::{Budget, admit, budget, head_protection, oom_rerun, size};
+pub use admit::{Budget, admit, budget, head_protection, jobs_for, oom_rerun, size};
+pub use artifact::{
+    ArtifactBuild, ArtifactKey, Canon, ImageBuild, Keep, KeyInputs, SCHEDULING_ONLY, artifact_key,
+    toolchain_identity,
+};
+pub use caches::{CacheSpec, Sharing};
+pub use dialect::{Dialect, DialectSpec};
+pub use row::{Row, RowClass, RowVerdict};
 // `backfill::Reservation` stays in its module: at the root it would shadow the two schedulers' `Reservation`.
 pub use backfill::{Need, backfill_ok, budget_at, expected_end, reservation};
 pub use classify::{ExitEvidence, classify};
 pub use drain::{drain_abandon, drain_may_evict_p5, drain_may_start, drain_paused};
 pub use evict::{may_evict, preempt_victims};
-pub use fair::Drr;
+pub use fair::{Drr, FairOwner};
 pub use history::{HistRow, expected, history_key};
 pub use learn::{Ewma, Learned, Warmth};
 pub use model::*;

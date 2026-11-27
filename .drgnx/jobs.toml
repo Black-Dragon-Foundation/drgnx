@@ -1,0 +1,140 @@
+# drgnx's own job pack (docs/guide/job-packs.md): what `ratatoskr jobs check` runs on this tree. It names no machine:
+# anything about one machine (the timing island, a runner's name) is in the user's own overlay (`jobs-overlay`).
+jobs = 1
+project = "drgnx"
+
+# The toolchain is the image test/container/Containerfile.rust builds: an `image` artifact whose key follows the files
+# `test/container/image-tag.sh` hashes, so a change to any of them is a new image on every runner.
+[toolchains.ci-rust]
+image = { artifact = "ci-rust-image" }
+
+[caches.cargo-home]
+kind = "packages"
+sharing = "shared"
+env = { CARGO_HOME = "{cache:cargo-home}" }
+
+[caches.sccache]
+kind = "compiler"
+sharing = "shared"
+budget-gib = 20
+env = { SCCACHE_DIR = "{cache:sccache}", RUSTC_WRAPPER = "sccache" }
+
+[[artifact]]
+name = "ci-rust-image"
+kind = "image"
+dir = "test/container"
+path = "test/container/Containerfile.rust"
+inputs = [
+  "test/container/Containerfile.rust",
+  "test/container/rust-packages.sh",
+  "test/container/rust-version",
+  "test/container/nidhogg.sh",
+  "test/container/zig.sh",
+]
+
+# The pack-built grammars and the pinned models the tests read: fetched once per set of pins, then used read-only.
+[[artifact]]
+name = "hub-grammars"
+kind = "command"
+toolchain = "ci-rust"
+inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.eld"]
+steps = [["bash", "test/packs/hub-grammars.sh", "{build}"]]
+keep = { from = "{build}", paths = ["."] }
+class = "io-heavy"
+mem = [512, 4096]
+
+[[artifact]]
+name = "test-models"
+kind = "command"
+toolchain = "ci-rust"
+inputs = [".github/ci/models.sh", ".github/ci/models.txt"]
+steps = [["bash", ".github/ci/models.sh", "{build}"]]
+keep = { from = "{build}", paths = ["."] }
+class = "io-heavy"
+mem = [256, 1024]
+
+[[stage]]
+name = "fmt"
+toolchain = "ci-rust"
+run = ["cargo", "fmt", "--check"]
+class = "light"
+mem = [256, 1024]
+caches = ["cargo-home"]
+env = { CARGO_TERM_COLOR = "never" }
+
+[[stage]]
+name = "clippy"
+toolchain = "ci-rust"
+run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
+caches = ["cargo-home", "sccache"]
+mem = [2048, 12288]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
+
+[[stage]]
+name = "build"
+toolchain = "ci-rust"
+run = ["cargo", "build", "--locked", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
+caches = ["cargo-home", "sccache"]
+mem = [2048, 12288]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
+
+[[stage]]
+name = "nextest"
+toolchain = "ci-rust"
+needs = ["build"]
+uses = [
+  { artifact = "hub-grammars", use = "ro" },
+  { artifact = "test-models", use = "ro" },
+]
+run = [
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; exec "$@"',
+  "{art:hub-grammars}",
+  "cargo", "nextest", "run", "--locked", "--no-fail-fast", "--retries", "0", "--workspace",
+  "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
+]
+parser = "junit"
+select = "nextest"
+class = "io-heavy"
+caches = ["cargo-home", "sccache"]
+mem = [2048, 12288]
+expect = { min-ran = 1 }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}" }
+
+[[stage]]
+name = "doctest"
+toolchain = "ci-rust"
+needs = ["build"]
+run = ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--doc", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
+caches = ["cargo-home", "sccache"]
+mem = [2048, 8192]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
+
+[[stage]]
+name = "deny"
+toolchain = "ci-rust"
+run = ["cargo", "deny", "--locked", "check"]
+class = "light"
+caches = ["cargo-home"]
+mem = [256, 1024]
+
+[[stage]]
+name = "xtask"
+toolchain = "ci-rust"
+run = ["cargo", "xtask", "standards"]
+caches = ["cargo-home", "sccache"]
+mem = [1024, 4096]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
+
+# A timing run takes the machine's island when it has one: `cargo xtask measure` refuses to run on any other cores.
+[[stage]]
+name = "measure"
+toolchain = "ci-rust"
+lane = "timing"
+run = ["cargo", "xtask", "measure", "records_org_scale"]
+caches = ["cargo-home", "sccache"]
+mem = [2048, 8192]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}", DRGNX_PERF_ISLAND = "{island}" }
+
+[pipelines]
+quick = ["fmt", "clippy", "build"]
+full = ["fmt", "clippy", "build", "nextest", "doctest", "deny", "xtask"]

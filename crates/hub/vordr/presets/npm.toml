@@ -1,0 +1,24 @@
+# npm: a reused node_modules (a bind mount), only for the same lockfile hash.
+tools = ["node", "npm"]
+
+[outputs.node_modules]
+path = "node_modules"
+point = { mount = true }
+mtime = false
+reuse = { lock = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"] }
+trim = { unread-days = 7 }
+
+[caches.npm]
+kind = "packages"
+env = { npm_config_cache = "{cache:npm}" }
+
+[units]
+command = ["true"]
+reader = "npm-workspaces"
+dialect = "args:--workspace={name}"
+name = "the workspace name"
+
+[results]
+parser = "junit"
+report = "junit.xml"
+unit = "workspace"

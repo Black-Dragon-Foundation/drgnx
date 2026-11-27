@@ -1244,7 +1244,7 @@ impl Runner<'_> {
             }
         };
         let who = str_of(&step.obj, "as").unwrap_or("user");
-        let conn = match who {
+        let mut conn = match who {
             "user" | "service" | "raw" => Conn::open(&path, Duration::from_secs(2))?,
             "other-uid" => {
                 if !crate::scenario::sudo_available() {
@@ -1258,6 +1258,7 @@ impl Runner<'_> {
                 ));
             }
         };
+        conn.hub_pid = Some(hub.pid);
         self.conns.insert(name.clone(), conn);
         if who == "user" {
             let cap = self.hubs[idx].cap();
@@ -1757,11 +1758,13 @@ impl Runner<'_> {
                 .wait_exit(within)?
         } else if let Some(h) = str_of(&step.obj, "hub") {
             let i = self.hub_index(Some(h))?;
+            // the time the hub is blocked on the disk is not charged ([`hub::Deadline`])
+            let mut hub_deadline = hub::Deadline::new(within, Some(self.hubs[i].pid));
             loop {
                 if let Some(s) = self.hubs[i].exited() {
                     break s;
                 }
-                if Instant::now() > deadline {
+                if hub_deadline.left().is_zero() {
                     return Err(format!(
                         "the hub is still running after {} ms; its log:\n{}",
                         within.as_millis(),

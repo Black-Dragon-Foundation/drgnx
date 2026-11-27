@@ -10,6 +10,7 @@
 //! `timed-out`, written before the hub kills it) and, once it ended, `result.json`.  A folder without `result.json` is
 //! running; the hub's monitor (or, after a restart, the re-attached one) writes the result once.
 
+pub(crate) mod check;
 pub mod container;
 pub(crate) mod hostgrants;
 pub mod keys;
@@ -24,6 +25,7 @@ use crate::agents::lock::{Enforced, LaunchPlan};
 use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::runners::local::{Admission, LocalRunner};
+use crate::runners::projects::Projects;
 use crate::runners::queue::{
     self, Machine, Origin, Outcome, Placement, Queue, QueueCfg, Submit, priority_of,
 };
@@ -346,7 +348,15 @@ struct Inner {
     unsettled: Arc<Unsettled>,
     /// Who launches a job a `start` enters: see [`Admit`].
     admit: Mutex<Admit>,
+    /// The project registry, read from `runtime.db` at its first use ([`Inner::projects`]).
+    projects: tokio::sync::OnceCell<Mutex<Projects>>,
+    /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
+    /// when the check ends ([`check::start`]).
+    frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
 }
+
+/// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
+type Who = (forseti::ProjectId, Option<String>);
 
 /// The jobs whose `start` is between entering the queue and its own tick (`owned`: that `start` launches them), and
 /// those another tick (the queue's own, every 2 s) admitted in that window (`claimed`: the `start` takes them back).
@@ -484,9 +494,14 @@ impl Pending {
 }
 
 impl ExecSpec {
-    /// The scheduler's view of this job: its command, folders, time box and memory range, its project (the
-    /// worktree's folder name, until Urdr names projects to the hub) and its placement's marks.
-    fn forseti_spec(&self, id: &str, memory: &str) -> forseti::JobSpec {
+    /// The scheduler's view of this job: its command, folders, time box and memory range, its PROJECT (the
+    /// registry's id for its tree, [`crate::runners::projects`]; empty: none) and its placement's marks.
+    fn forseti_spec(
+        &self,
+        id: &str,
+        memory: &str,
+        project: &forseti::ProjectId,
+    ) -> forseti::JobSpec {
         let mut s = queue::blank_spec(id);
         s.command = self.argv.clone();
         s.tree = self.worktree.clone().unwrap_or_else(|| self.cwd.clone());
@@ -499,13 +514,7 @@ impl ExecSpec {
         (s.derived.stall_s, s.derived.silent_s) = (self.user.stall_s, self.user.silent_s);
         s.mem_mib.max =
             mem_mib(self.user.memory_max.as_deref().unwrap_or(memory)).max(s.mem_mib.min);
-        // the project id is the old folder rule until the project registry (runners Task 46)
-        s.project = forseti::ProjectId(
-            s.tree
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        );
+        s.project = project.clone();
         s.local_only = self.place.local_only;
         s.lane = self.place.lane.clone();
         s.keys = self.place.keys.clone();
@@ -524,13 +533,18 @@ impl ExecSpec {
             .collect();
         // a test job whose parser counts rows passes only if it ran some: a run of 0 tests (a selector that matched
         // nothing) proves nothing
-        if self
-            .place
-            .suite
-            .as_ref()
-            .is_some_and(|x| matches!(x.parser.as_str(), "ert" | "cargo-test"))
-        {
-            s.expect.min_ran = Some(1);
+        if let Some(x) = &self.place.suite {
+            if !matches!(x.parser.as_str(), "" | "exit") {
+                s.expect.min_ran = Some(1);
+            }
+            s.derived.dialect = x
+                .dialect
+                .as_deref()
+                .map(|d| d.split_once(':').map_or(d, |(n, _)| n).to_string());
+        }
+        // a stage of a check: its project file's fields are the job's
+        if let Some(pack) = &self.place.pack {
+            crate::runners::check::apply(pack, &mut s);
         }
         s
     }
@@ -824,6 +838,28 @@ impl Runner {
             if hooks.systemd && hooks.admission == crate::runners::local::Admission::Live {
                 queue.read_local_use(crate::runners::local::local_use());
             }
+            // the allow-lists, as `runtime.db` keeps them
+            if let Some(handle) = hooks.runtime.clone() {
+                let q = queue.clone();
+                crate::clock::spawn("runners:allow-load", async move {
+                    let rows = handle
+                        .read(|c| {
+                            let mut s =
+                                c.prepare("select key, value from kv where key like 'allow/%'")?;
+                            let rows = s
+                                .query_map([], |r| {
+                                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                                })?
+                                .collect::<Result<Vec<_>, _>>()?;
+                            Ok(rows)
+                        })
+                        .await;
+                    match rows {
+                        Ok(rows) => q.load_allow(rows),
+                        Err(e) => tracing::warn!("runners: the allow-lists in runtime.db: {e}"),
+                    }
+                });
+            }
             let inner = Arc::new(Inner {
                 root,
                 hooks,
@@ -836,7 +872,20 @@ impl Runner {
                 events: self.events.clone(),
                 unsettled: self.unsettled.clone(),
                 admit: Mutex::default(),
+                projects: tokio::sync::OnceCell::new(),
+                frozen: Mutex::default(),
             });
+            // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
+            let weak = Arc::downgrade(&inner);
+            let editors = inner.hooks.editors.clone();
+            inner.queue.on_check_ended(Box::new(move |e| {
+                if let Some(i) = weak.upgrade() {
+                    saman::lock(&i.frozen).remove(&e.check);
+                }
+                if let Some(ed) = &editors {
+                    ed.broadcast("runners/check-ended", json!(e));
+                }
+            }));
             fresh = Some(links);
             inner
         });
@@ -859,6 +908,11 @@ impl Runner {
     /// This machine's job slots in the queue: `(all, free)` ([`Queue::local_slots`]); none before the runner is open.
     pub fn slot_counts(&self) -> Option<(usize, usize)> {
         self.inner.get().map(|i| i.queue.local_slots())
+    }
+
+    /// The project registry; none before the runner is open.
+    pub async fn projects(&self) -> Option<&Mutex<Projects>> {
+        Some(self.inner.get()?.projects().await)
     }
 
     /// Every machine's queue (the runners register in it); none before the runner is open.
@@ -1334,6 +1388,23 @@ impl Inner {
         Ok(spec)
     }
 
+    /// The project registry, read from `runtime.db` the first time it is asked for.
+    async fn projects(&self) -> &Mutex<Projects> {
+        self.projects
+            .get_or_init(|| async { Mutex::new(Projects::open(self.hooks.runtime.clone()).await) })
+            .await
+    }
+
+    /// SPEC's project, by the clone its tree is in: the registry's id, or none and why.
+    async fn who(&self, spec: &ExecSpec) -> Who {
+        let tree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
+        let mut p = saman::lock(self.projects().await);
+        let r = p.resolve(&tree);
+        r.for_job(&tree, &|i| {
+            p.get(i).map_or_else(|| i.0.clone(), |x| x.name.clone())
+        })
+    }
+
     async fn start(self: Arc<Self>, spec: ExecSpec) -> Result<String, Refusal> {
         let facts = if spec.starter == Starter::User && spec.user.no_timebox {
             None
@@ -1389,7 +1460,8 @@ impl Inner {
         // this start owns the job until its own tick: a tick of the queue's in between (its first, before this start
         // runs) leaves it claimed for this start rather than launching it on another task
         saman::lock(&self.admit).owned.insert(id.clone());
-        if let Err(e) = self.enqueue(&id, &dir, &spec) {
+        let who = self.who(&spec).await;
+        if let Err(e) = self.enqueue(&id, &dir, &spec, &who) {
             saman::lock(&self.admit).owned.remove(&id);
             crate::soft::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
             return Err(e);
@@ -1425,12 +1497,13 @@ impl Inner {
         r.map(|()| id)
     }
 
-    /// Record job ID as queued: a meta saying it waits, and its place in the queue (what to start is kept there).
-    fn enqueue(&self, id: &str, dir: &Path, spec: &ExecSpec) -> Result<(), Refusal> {
+    /// Record job ID as queued: a meta saying it waits, and its place in the queue (what to start is kept there). WHO is
+    /// its project and, when its tree is in none, why ([`crate::runners::projects::Resolved::for_job`]).
+    fn enqueue(&self, id: &str, dir: &Path, spec: &ExecSpec, who: &Who) -> Result<(), Refusal> {
         let _only_when_used_elsewhere = &dir;
         // a job may need only jobs the queue knows, never one that waits on it
         self.queue
-            .check_needs(&spec.forseti_spec(id, &self.hooks.memory))
+            .check_needs(&spec.forseti_spec(id, &self.hooks.memory, &who.0))
             .map_err(|e| refusal(e.message()))?;
         let started = now();
         let session = spec.starter.session();
@@ -1459,13 +1532,15 @@ impl Inner {
         self.live
             .describe(id, spec.user.name.as_deref(), &spec.argv, started);
         // the tick wakes after start's own: a job admitted at once is start's to launch
-        self.queue.enter(self.submit_of(id, spec), started as u64);
+        self.queue
+            .enter(self.submit_of(id, spec, who), started as u64);
         Ok(())
     }
 
-    /// Job ID with SPEC as the queue takes it.
-    fn submit_of(&self, id: &str, spec: &ExecSpec) -> Submit {
+    /// Job ID with SPEC, of project WHO, as the queue takes it.
+    fn submit_of(&self, id: &str, spec: &ExecSpec, who: &Who) -> Submit {
         let mut place = spec.place.clone();
+        place.unregistered = who.1.clone();
         if place.image.is_none() {
             place.image = spec.container.as_ref().and_then(|c| {
                 container::resolve(&c.caps, &c.image)
@@ -1482,23 +1557,32 @@ impl Inner {
             tracing::info!("job {id} runs on this machine only: it reaches {h}, a pinned name");
             place.local_only = true;
         }
-        let fspec = spec.forseti_spec(id, &self.hooks.memory);
+        let fspec = spec.forseti_spec(id, &self.hooks.memory, &who.0);
         // inputs frozen at submit, for a job a runner could take: what it syncs, whatever the worktree holds later.
         // One that can't be frozen (not a git worktree, a submodule's change) stays on this machine.
         let mut inputs = None;
-        if self.queue.runners() > 0 && place.may_leave() {
+        if self.queue.runners() > 0 && place.may_leave() && place.unregistered.is_none() {
             let store = self.root.with_file_name("runner-store");
-            match sync::freeze(
-                &fspec.tree,
-                &[],
-                place.visibility,
-                place.shared_overlay,
-                &store,
-            ) {
-                Ok(f) => inputs = Some(f),
-                Err(why) => {
-                    tracing::info!("job {id} runs on this machine only: {why}");
-                    place.local_only = true;
+            // a stage of a check: the check's own freeze, made once for all its jobs
+            let shared = place
+                .pack
+                .as_ref()
+                .and_then(|p| saman::lock(&self.frozen).get(&p.check).cloned());
+            if let Some(f) = shared {
+                inputs = Some((*f).clone());
+            } else {
+                match sync::freeze(
+                    &fspec.tree,
+                    &[],
+                    place.visibility,
+                    place.shared_overlay,
+                    &store,
+                ) {
+                    Ok(f) => inputs = Some(f),
+                    Err(why) => {
+                        tracing::info!("job {id} runs on this machine only: {why}");
+                        place.local_only = true;
+                    }
                 }
             }
         }
@@ -1552,8 +1636,9 @@ impl Inner {
             };
             let started = self.meta(&id).map_or(now(), |m| m.started);
             let spec = p.into_spec();
+            let who = self.who(&spec).await;
             self.queue
-                .submit(self.submit_of(&id, &spec), started as u64);
+                .submit(self.submit_of(&id, &spec, &who), started as u64);
             if self.hooks.runtime.is_some() {
                 self.queue.flush().await;
                 if let Err(e) = std::fs::remove_file(&file) {
@@ -1810,22 +1895,6 @@ impl Inner {
 
     /// The `podman run` of a container job.  The container is the sandbox, so the starter's Gleipnir spec is not used;
     /// the hub pulls the image first, the job never does.
-    /// `CARGO_BUILD_JOBS` for local job ID from its grant (its cores and SPEC's memory cap, design §3 #4); None when
-    /// the queue holds no grant for it.
-    fn cargo_jobs(&self, id: &str, spec: &ExecSpec) -> Option<u32> {
-        let memory = spec
-            .user
-            .memory_max
-            .as_deref()
-            .unwrap_or(self.hooks.memory.as_str());
-        let grant = forseti::Grant {
-            cores: self.queue.local_cores(id)?,
-            mem_cap_mib: mem_mib(memory),
-            reserve_mib: 0,
-        };
-        Some(forseti::admit::cargo_jobs(&grant))
-    }
-
     /// The cgroup folder of local job ID's slice, for the progress guard: the test hook's, else its
     /// `drgnx-job-<id>.slice` when systemd runs the jobs; none: no slice to read.
     fn guard_slice_dir(&self, id: &str) -> Option<PathBuf> {
@@ -1890,7 +1959,7 @@ impl Inner {
             .map_err(|_| refusal("the job's folder is outside its worktree"))?;
         let req = container::ContainerReq {
             features: vec![],
-            image: job.image.clone(),
+            image: job.image.as_str().into(),
             argv: spec.argv.clone(),
             worktree,
             subdir,
@@ -1962,13 +2031,7 @@ impl Inner {
         }
         // the container runs in the job's slice beside its scope, so the slice holds all the job uses
         let slice = self.hooks.systemd.then(|| unit::job_slice_name(id));
-        // cargo in the container builds as many units at once as the job's grant allows, unless the job says otherwise
-        let cargo_jobs = if spec.user.env.iter().any(|(k, _)| k == "CARGO_BUILD_JOBS") {
-            0
-        } else {
-            self.cargo_jobs(id, spec).unwrap_or(0)
-        };
-        let args = match container::argv(&req, &caps, &owner, slice.as_deref(), cargo_jobs) {
+        let args = match container::argv(&req, &caps, &owner, slice.as_deref()) {
             Ok(a) => a,
             Err(e) => {
                 if let Some(r) = relay {
@@ -2169,15 +2232,6 @@ impl Inner {
             .memory_max
             .as_deref()
             .unwrap_or(self.hooks.memory.as_str());
-        // cargo builds as many units at once as the job's grant allows (design §3 #4), unless the job says otherwise
-        if status.is_none()
-            && !inner.env.iter().any(|(k, _)| k == "CARGO_BUILD_JOBS")
-            && let Some(n) = self.cargo_jobs(id, &spec)
-        {
-            inner
-                .env
-                .push(("CARGO_BUILD_JOBS".into(), n.to_string().into()));
-        }
         // the job's deadline, so a harness can dump its state before its time box ends (design §5.7); a container
         // job's podman passes it in
         if status.is_none()
@@ -3052,6 +3106,14 @@ pub fn queue(f: &Front) -> Result<Arc<Queue>, Error> {
         .ok_or_else(|| error(ErrorCode::Internal, "exec: the queue is not open yet"))
 }
 
+/// The project registry, opening the runner first when it is not open yet.
+pub async fn projects(f: &Front) -> Result<&Mutex<Projects>, Error> {
+    runner(f)?
+        .projects()
+        .await
+        .ok_or_else(|| error(ErrorCode::Internal, "exec: the jobs are not open yet"))
+}
+
 fn runner(f: &Front) -> Result<&Runner, Error> {
     let r = &f.core.exec;
     if r.inner.get().is_none() {
@@ -3193,6 +3255,16 @@ async fn placement(
     } else {
         vec![]
     };
+    // the features the request names (`jobs run --feature`): a machine without one never takes the job
+    let features: Vec<String> = features
+        .into_iter()
+        .chain(
+            p.features
+                .iter()
+                .flat_map(|f| f.iter())
+                .map(|f| f.to_string()),
+        )
+        .collect();
     let send = setting("drgnx-runners-send")
         .and_then(|v| v.as_str().and_then(queue::SendMode::parse))
         .unwrap_or_default();
@@ -3282,6 +3354,9 @@ async fn placement(
             .map(|n| n.as_str().to_string())
             .collect(),
         lane: lane_of(p)?,
+        unregistered: None,
+        pack_overlay: false,
+        pack: None,
     })
 }
 
@@ -3341,18 +3416,19 @@ fn pinned_host(hosts: &[String], pins: &[(String, std::net::IpAddr)]) -> Option<
 fn suite_of(p: &StartParams) -> Option<queue::Suite> {
     p.rows.as_ref().map(|r| queue::Suite {
         parser: r.parser.to_string(),
+        dialect: r.dialect.as_ref().map(|d| d.to_string()),
         listed: r.listed.iter().map(|l| l.to_string()).collect(),
     })
 }
 
 /// ARGV as a run on this machine takes it: [`queue::ROWS`] becomes the selector of every row of SUITE (a job here
-/// runs once, whole).
+/// runs once, whole). A suite with no dialect, or a name its dialect refuses, leaves ARGV as it is.
 fn local_argv(argv: &[String], suite: Option<&queue::Suite>) -> Vec<String> {
     let Some(s) = suite else {
         return argv.to_vec();
     };
-    let all = forseti::split::selector(&s.listed);
-    argv.iter().map(|a| a.replace(queue::ROWS, &all)).collect()
+    s.expand(argv, &s.listed)
+        .map_or_else(|_| argv.to_vec(), |(argv, _)| argv)
 }
 
 /// The keys REQUESTED by name, when each is on the project's `drgnx-runners-job-keys` list and, for a session's job,

@@ -28,3 +28,46 @@ fn a_write_without_progress_for_60_s_is_a_stall() {
         Duration::from_millis(300)
     ));
 }
+
+/// An output whose reader has gone: every write is `EPIPE`.
+struct Gone;
+
+impl AsyncWrite for Gone {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::task::Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+/// [D] The peer closing the channel is its end whichever way this end learns of it: the reader's end of file, or the
+/// writer's broken pipe when it had a frame to write as the peer's side closed.  Which comes first is a race, so both
+/// are `Eof`; any other failed write stays an `Io`.
+#[test]
+fn a_broken_pipe_on_the_channel_is_its_peer_closing_not_an_io_failure() {
+    saman::Executor::new(1).unwrap().block_on(async {
+        let shell: Shell<tokio::io::DuplexStream> =
+            Shell::new(Config::new(Side::Sidecar), Log::default());
+        // an input that stays open: only the writer can end the channel
+        let (held, input) = tokio::io::duplex(64);
+        shell.send(Frame::empty(0, Kind::Beat));
+        assert_eq!(shell.run(input, Gone).await, End::Eof);
+        drop(held);
+    })
+}

@@ -1755,6 +1755,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "eykt"
+version = "0.1.0"
+dependencies = [
+ "eitri",
+ "gleipnir",
+ "libc",
+ "norn",
+ "rustix",
+ "saman",
+ "skuld",
+ "stofn",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5754,6 +5774,7 @@ dependencies = [
  "bytes",
  "draugr",
  "eitri",
+ "eykt",
  "fastwebsockets",
  "ferja",
  "flate2",
@@ -5781,7 +5802,6 @@ dependencies = [
  "mimir",
  "minni",
  "norn",
- "notify",
  "openssh",
  "proptest",
  "pulldown-cmark",
@@ -5809,6 +5829,7 @@ dependencies = [
  "skuld",
  "sleipnir",
  "stig",
+ "stofn",
  "stund",
  "subtle",
  "tar",
@@ -5825,6 +5846,7 @@ dependencies = [
  "vegvisir",
  "verdandi",
  "villa",
+ "vitni",
  "vor",
  "vordr",
  "xxhash-rust",
@@ -6983,7 +7005,10 @@ dependencies = [
  "gleipnir",
  "hlaup",
  "libc",
+ "libloading",
  "proptest",
+ "quick-xml 0.42.0",
+ "regex",
  "rustix",
  "saman",
  "secrecy",
@@ -7166,6 +7191,28 @@ dependencies = [
  "rustix",
  "tempfile",
  "villa",
+]
+
+[[package]]
+name = "stofn"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "flate2",
+ "libc",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "stig",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "villa",
+ "zip",
 ]
 
 [[package]]
@@ -8155,6 +8202,24 @@ name = "villa"
 version = "0.1.0"
 
 [[package]]
+name = "vitni"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "eitri",
+ "eykt",
+ "saman",
+ "skuld",
+ "stofn",
+ "tempfile",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "urdr",
+ "villa",
+]
+
+[[package]]
 name = "vor"
 version = "0.1.0"
 dependencies = [
@@ -8173,9 +8238,11 @@ dependencies = [
 name = "vordr"
 version = "0.1.0"
 dependencies = [
+ "forseti",
  "serde",
  "serde_json",
  "skuld",
+ "toml_edit",
  "villa",
 ]
 
