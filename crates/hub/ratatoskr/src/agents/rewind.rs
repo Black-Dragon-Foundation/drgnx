@@ -152,12 +152,7 @@ pub(crate) fn point_for(steps: &[PointStep], seq: i64, level: RestoreLevel) -> P
     }
 }
 
-/// The step a rewind or a fork goes back to: step SEQ of hub session SID.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Target {
-    pub sid: String,
-    pub seq: i64,
-}
+pub(crate) use starf::timeline::Target;
 
 /// A rewind of a session with no `asession` row (a finished one): there is no conversation to swap.
 pub(crate) const SESSION_GONE: &str = "session-gone";

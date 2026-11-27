@@ -6094,6 +6094,7 @@ dependencies = [
  "skyggna",
  "sleipnir",
  "spegill",
+ "starf",
  "stig",
  "stjorn",
  "stofn",
@@ -7521,6 +7522,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "starf"
+version = "0.1.0"
+dependencies = [
+ "eykt",
+ "gleipnir",
+ "hattr",
+ "kall",
+ "leidangr",
+ "muninn",
+ "norn",
+ "proptest",
+ "runstav",
+ "rusqlite",
+ "saga",
+ "saman",
+ "serde_json",
+ "sha2 0.11.1",
+ "similar",
+ "skuld",
+ "stig",
+ "stjorn",
+ "stofn",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "vegvisir",
+ "verdandi",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7578,6 +7612,7 @@ dependencies = [
  "spegill",
  "stig",
  "stofn",
+ "stund",
  "tempfile",
  "tokio",
  "tokio-rustls",

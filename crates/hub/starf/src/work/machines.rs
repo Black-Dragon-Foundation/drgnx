@@ -10,7 +10,7 @@
 use crate::agents::session::invalid;
 use crate::clock;
 use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use runstav::methods::Empty;
 use runstav::methods::work::{Machine, MachineReport, MachinesList, MoveParams, MoveResult, Slot};
 use runstav::wire::Error;
@@ -124,8 +124,8 @@ impl Machines {
 }
 
 /// The local pool as slots: one per agent-job slot, the busy ones held by "a job" (the pool does not say which).
-fn local_slots(f: &Front) -> Vec<Slot> {
-    let Some((total, free)) = f.core.exec.slot_counts() else {
+fn local_slots(f: &dyn Host) -> Vec<Slot> {
+    let Some((total, free)) = f.exec().slot_counts() else {
         return Vec::new();
     };
     (0..total)
@@ -138,10 +138,10 @@ fn local_slots(f: &Front) -> Vec<Slot> {
 }
 
 /// Bring the registry up to date (the local pool, expiries) and tell the subscribers when the list changed.
-fn refresh(f: &Front) -> Vec<Machine> {
+fn refresh(f: &dyn Host) -> Vec<Machine> {
     let local = local_slots(f);
     let (list, changed) = {
-        let mut g = f.core.machines.lock();
+        let mut g = f.machines().lock();
         let before = g.list();
         g.expire(clock::wall_secs());
         g.set_local(local);
@@ -162,15 +162,15 @@ fn refresh(f: &Front) -> Vec<Machine> {
 
 /// The local slots the hub starts with, read once the job pool is open and before anything is served: they are the
 /// list's first state, not a change, so the first sweep sends no `machines-changed`.
-pub fn seed(f: &Front) {
-    f.core.machines.lock().set_local(local_slots(f));
+pub fn seed(f: &dyn Host) {
+    f.machines().lock().set_local(local_slots(f));
 }
 
 /// The hub's runners are these (`runners/*`): they join the list after `local`, and the subscribers hear of a change.
-pub fn set_runners(f: &Front, runners: Vec<(String, RunnerFact, u32)>) {
+pub fn set_runners(f: &dyn Host, runners: Vec<(String, RunnerFact, u32)>) {
     let names: Vec<String> = runners.into_iter().map(|r| r.0).collect();
     let (list, changed) = {
-        let mut g = f.core.machines.lock();
+        let mut g = f.machines().lock();
         let before = g.list();
         g.set_runners(names);
         let after = g.list();
@@ -183,11 +183,11 @@ pub fn set_runners(f: &Front, runners: Vec<(String, RunnerFact, u32)>) {
 }
 
 /// `machines/report`. The caller is a user connection (the registry's class table).
-pub async fn report(f: &Front, _: &Caller, p: MachineReport) -> Result<Machine, Error> {
+pub async fn report(f: &dyn Host, _: &Caller, p: MachineReport) -> Result<Machine, Error> {
     let name = p.machine.clone();
     refresh(f);
     let (list, changed) = {
-        let mut g = f.core.machines.lock();
+        let mut g = f.machines().lock();
         let before = g.list();
         g.report(p, clock::wall_secs());
         let after = g.list();
@@ -209,7 +209,7 @@ pub async fn report(f: &Front, _: &Caller, p: MachineReport) -> Result<Machine, 
 }
 
 /// `machines/list`.
-pub async fn list(f: &Front, _: &Caller, _: Empty) -> Result<MachinesList, Error> {
+pub async fn list(f: &dyn Host, _: &Caller, _: Empty) -> Result<MachinesList, Error> {
     Ok(MachinesList {
         machines: refresh(f),
     })
@@ -218,7 +218,7 @@ pub async fn list(f: &Front, _: &Caller, _: Empty) -> Result<MachinesList, Error
 /// The sweeper: expired reports leave the list, and a job starting or ending is seen in the local slots, even when
 /// nobody asks. Runs for the life of the hub. It waits on the clock only (an advance waits for a woken task to wait
 /// on the clock again, and a task parked on a channel would be named busy).
-pub async fn run(f: Arc<Front>) {
+pub async fn run(f: Arc<dyn Host>) {
     loop {
         clock::sleep(SWEEP).await;
         refresh(&f);
@@ -241,13 +241,12 @@ pub fn move_card(job: &str, name: &str, to: &str, on: &str) -> norn::write::card
 
 /// `machines/move`: a session's next jobs go to the machine; a waiting job is placed there; a running one is asked
 /// about on a card (nothing stops). A machine that can't take it, or a target the hub doesn't hold, is refused.
-pub async fn move_to(f: &Front, _: &Caller, p: MoveParams) -> Result<MoveResult, Error> {
+pub async fn move_to(f: &dyn Host, _: &Caller, p: MoveParams) -> Result<MoveResult, Error> {
     use crate::runners::queue::{Machine as To, Moved};
     let to = To::parse(Some(p.machine.as_str()));
-    let exec = &f.core.exec;
+    let exec = &f.exec();
     if let Some(sid) = p.target.strip_prefix("session:") {
-        f.core
-            .agents
+        f.agents()
             .find(sid)
             .map_err(|_| invalid("target", format!("no session {sid}")))?;
         exec.prefer(sid, to).map_err(|e| invalid("machine", e))?;
@@ -286,7 +285,7 @@ pub async fn move_to(f: &Front, _: &Caller, p: MoveParams) -> Result<MoveResult,
             let card = move_card(id, &name, &to, &on);
             let at = clock::wall_secs();
             let made = f
-                .writer
+                .writer()
                 .db
                 .write(
                     urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "machines/move"),
@@ -294,7 +293,7 @@ pub async fn move_to(f: &Front, _: &Caller, p: MoveParams) -> Result<MoveResult,
                 )
                 .await
                 .map_err(|e| crate::agents::session::internal(e.to_string()))?;
-            f.writer.signals.wrote();
+            f.writer().signals.wrote();
             MoveResult {
                 moved: false,
                 card: Some(made.to_string()),
@@ -306,9 +305,9 @@ pub async fn move_to(f: &Front, _: &Caller, p: MoveParams) -> Result<MoveResult,
 
 /// Card CARD was settled: a move card's Restart restarts its job on its machine (Keep leaves it running). What went
 /// wrong is the log's; the card is answered either way.
-pub async fn card_settled(f: &Front, card: i64) {
+pub async fn card_settled(f: &dyn Host, card: i64) {
     let Ok(Some(c)) = f
-        .writer
+        .writer()
         .db
         .read(move |c| norn::read::cards::card(c, card))
         .await
@@ -323,7 +322,7 @@ pub async fn card_settled(f: &Front, card: i64) {
         return;
     };
     let to_m = crate::runners::queue::Machine::parse(Some(to));
-    match f.core.exec.restart_on(job, to_m).await {
+    match f.exec().restart_on(job, to_m).await {
         Ok(now) => tracing::info!("job {job}: restarted on {to} as job {now}"),
         Err(e) => tracing::warn!("job {job}: not restarted on {to}: {e}"),
     }

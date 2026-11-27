@@ -234,6 +234,8 @@ pub trait Agents: Send + Sync {
     fn record_role<'a>(&'a self, sid: &'a str, role: &'a str) -> Boxed<'a, ()>;
     /// Session SID's rows leave the store.
     fn delete_row<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()>;
+    /// The sessions the store records, each with its worktree.
+    fn recorded(&self) -> Boxed<'_, Vec<(String, PathBuf)>>;
 }
 
 /// One session (`agents::session::Session`).
@@ -267,6 +269,14 @@ pub trait AgentSession: Send + Sync {
     ) -> Boxed<'_, Result<crate::hook_points::Site, String>>;
     fn pair_read(&self, path: String) -> Boxed<'_, Result<String, String>>;
     fn pair_write(&self, w: norn::tools::pair::PairWrite) -> Boxed<'_, Result<String, String>>;
+    /// CONCLUSION was recorded by this session's current step (its next write names it as the reason).
+    fn conclusion_recorded(&self, conclusion: &str);
+    /// No turn runs and none is queued.
+    fn is_free(&self) -> bool;
+    /// The rows of the steps it closed are written.
+    fn steps_written(&self) -> Boxed<'_, ()>;
+    /// The command of its shell step running now.
+    fn open_shell_command(&self) -> Option<String>;
 }
 
 /// The timeline (`timeline::Timeline`).
@@ -294,4 +304,8 @@ pub trait History: Send + Sync {
         state: PathBuf,
         trees: Vec<PathBuf>,
     ) -> Boxed<'static, Vec<(String, String)>>;
+    /// The newest history record session SID made of the text of REL in the tree at TREE (the comments' writer).
+    fn newest_write(&self, tree: &Path, rel: &str, sid: &str) -> Option<i64>;
+    /// The files session SID edited (its worktree's changes since its base; none: no record).
+    fn edited_files<'a>(&'a self, sid: &'a str) -> Boxed<'a, Vec<String>>;
 }

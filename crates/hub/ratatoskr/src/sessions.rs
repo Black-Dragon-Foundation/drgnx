@@ -35,7 +35,6 @@ use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -473,16 +472,7 @@ pub fn owner_alive(row: &Row) -> bool {
         .is_some_and(|start| start == row.owner_start)
 }
 
-/// PATH bound as a session socket: a stale one removed first, then mode 0600 (its directory is 0700 already).
-pub fn bind_socket(path: &Path) -> io::Result<UnixListener> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
-}
+pub use stofn::socket::bind_socket;
 
 /// A session's directory gone with what is in it, unless its agent `hub.sock` is still there (13b's: the stop
 /// removes it).
@@ -1463,6 +1453,7 @@ mod tests {
     use crate::store::WorkDb;
     use runstav::proof::Cap;
     use serde_json::{Value, json};
+    use std::os::unix::fs::PermissionsExt;
 
     struct Hub {
         dir: tempfile::TempDir,

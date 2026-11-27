@@ -2,14 +2,14 @@
 //! project) each spend ten times a second for 20 seconds; once a second the hub flushes the changed scopes into
 //! `budget` events.  Two rows: a scope has at most one event a second (`events-per-scope-per-sec`, 1) and one flush
 //! costs at most 4 ms at the 95th percentile (`budget-event-patch`).  Ignored in normal runs; the perf lane runs it:
-//! `cargo test --release -p ratatoskr --bench budget_event -- --ignored --nocapture --test-threads 1`.
+//! `cargo test --release -p stjorn --bench budget_event -- --ignored --nocapture --test-threads 1`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ratatoskr::budget::Budgets;
 use runstav::methods::matrix::Unit;
 use runstav::methods::timeline::BudgetScope;
+use stjorn::budget::Budgets;
 
 fn scope(kind: &str, id: &str) -> BudgetScope {
     serde_json::from_value(serde_json::json!({ kind: id })).unwrap()
@@ -52,7 +52,7 @@ fn budget_event() {
     }
     per_flush.sort();
     let p95 = per_flush[(per_flush.len() * 95).div_ceil(100) - 1];
-    ratatoskr::soft::out_line(&format!(
+    stofn::soft::out_line(&format!(
         "budget-event: events-per-scope-per-sec {worst_per_scope}, flush p95 {:?} over {} scopes",
         p95,
         30 + 3 + 1
@@ -98,7 +98,7 @@ fn budget_tree() {
     }
     times.sort();
     let p95 = times[(times.len() * 95).div_ceil(100) - 1];
-    ratatoskr::soft::out_line(&format!(
+    stofn::soft::out_line(&format!(
         "budget-tree-open: first page p95 {p95:?} over {} scopes",
         1 + 9 + 90 + runs
     ));

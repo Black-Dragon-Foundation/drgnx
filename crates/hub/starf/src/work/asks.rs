@@ -14,7 +14,7 @@
 
 use crate::coord::Writer;
 use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use norn::store::{CoordError, Tx};
 use norn::write::work::AskNew;
 use runstav::registry::Class;
@@ -441,7 +441,7 @@ impl Asks {
 }
 
 /// The hub's own author: `("hub", System)`.
-pub(crate) fn hub() -> Caller {
+pub fn hub() -> Caller {
     Caller {
         class: Class::Service,
         sid: None,
@@ -566,16 +566,20 @@ struct Shell {
 impl Shell {
     /// The sessions' writes since the last look, as events; the first look only sets the mark. The conclusions they
     /// recorded go to the stamp core at once (their calls answer only after this).
-    async fn tail(&mut self, front: &Front) -> Vec<AskEv> {
+    async fn tail(&mut self, front: &dyn Host) -> Vec<AskEv> {
         let since = self.seen;
-        match front.writer.db.read(move |c| read_written(c, since)).await {
+        match front
+            .writer()
+            .db
+            .read(move |c| read_written(c, since))
+            .await
+        {
             Ok(seen) => {
                 self.seen = Some(seen.last);
                 // the recording session's next write names it as its reason (in this turn, from this step on)
                 for r in seen.recorded.iter().filter(|r| call_of(r).is_some()) {
                     if let Ok(s) = front
-                        .core
-                        .agents
+                        .agents()
                         .find(r.session.trim_start_matches("session:"))
                     {
                         s.conclusion_recorded(&r.conclusion);
@@ -585,9 +589,9 @@ impl Shell {
                     .recorded
                     .iter()
                     .filter_map(call_of)
-                    .flat_map(|ev| front.core.stamps.step(ev))
+                    .flat_map(|ev| front.stamps().step(ev))
                     .collect();
-                crate::work::conclusions::put(&front.writer, due).await;
+                crate::work::conclusions::put(front.writer(), due).await;
                 seen.written.iter().filter_map(write_of).collect()
             }
             Err(e) => {
@@ -597,8 +601,8 @@ impl Shell {
         }
     }
 
-    async fn input(&mut self, front: &Front, i: Input) {
-        let w = &front.writer;
+    async fn input(&mut self, front: &dyn Host, i: Input) {
+        let w = &front.writer();
         let mut evs = self.tail(front).await;
         let mut reply = None;
         match i {
@@ -810,8 +814,8 @@ pub struct Started {
 
 /// The shell's first look at the store's log (the mark), taken before the hub serves (`server::run`): a conclusion or
 /// a write a session makes is always after the mark, never hidden by it. None when the inbox is taken already.
-pub async fn start(front: &Front) -> Option<Started> {
-    let asks = &front.core.asks;
+pub async fn start(front: &dyn Host) -> Option<Started> {
+    let asks = &front.asks();
     let rx = saman::lock(&asks.rx).take()?;
     let mut sh = Shell {
         core: AskCore::new(),
@@ -834,7 +838,7 @@ pub async fn start(front: &Front) -> Option<Started> {
 }
 
 /// The shell's task: every input in the order it came, the store's log read before each.
-pub async fn run(front: Arc<Front>, started: Started) {
+pub async fn run(front: Arc<dyn Host>, started: Started) {
     let Started { mut sh, mut rx } = started;
     while let Some(i) = rx.recv().await {
         sh.input(&front, i).await;

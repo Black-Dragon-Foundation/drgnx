@@ -3,7 +3,7 @@
 
 use ratatoskr::work::shell_read::parse;
 
-const CORPUS: &str = include_str!("../src/work/shell_read/corpus.txt");
+const CORPUS: &str = include_str!("../../starf/src/work/shell_read/corpus.txt");
 
 /// A shell step's command parses in 200 µs at the 95th percentile (globs are expanded by `resolve`, not here).
 #[test]

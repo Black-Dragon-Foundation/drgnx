@@ -12,7 +12,7 @@
 
 use crate::coord::Writer;
 use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use norn::store::{CoordError, Tx};
 use norn::write::work::{Source, StepDetail};
 use runstav::methods::work as wire;
@@ -538,13 +538,13 @@ fn wire_source(s: &Source) -> wire::ConclusionSource {
 /// `work/conclusions`: SESSION's decisions and findings in the order they were recorded, numbered from 1, each with
 /// its step and the steps it rests on.
 pub async fn get(
-    f: &Front,
+    f: &dyn Host,
     _: &Caller,
     p: wire::ConclusionsParams,
 ) -> Result<wire::Conclusions, runstav::wire::Error> {
     let sid = p.session.clone();
     let (all, steps) = f
-        .writer
+        .writer()
         .db
         .read(move |c| read_session(c, &sid))
         .await

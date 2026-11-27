@@ -1,7 +1,7 @@
 //! Stofn: the foundation the hub's other crates stand on. The standards shims over `annall`, `eitri` and `draugr`
 //! ([`soft`], [`fsio`], [`proc`]), the shell environment, and the helpers that need no clock: the wire errors, who a
 //! prompt is from, who calls, what the matrix's gate decided ([`gate`]), a checkout's git folders, the running executable's path, a debug session's ports, a
-//! connected peer's process ([`peer`]) and the archive unpacker.  It depends on no crate above it (`standards.toml`, `[[layer]]`).
+//! connected peer's process ([`peer`]), a session socket's bind ([`socket`]) and the archive unpacker.  It depends on no crate above it (`standards.toml`, `[[layer]]`).
 
 pub mod caller;
 pub mod errors;
@@ -14,5 +14,6 @@ pub mod peer;
 pub mod ports;
 pub mod proc;
 pub mod shell_env;
+pub mod socket;
 pub mod soft;
 pub mod unpack;

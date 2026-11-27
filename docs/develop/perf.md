@@ -1167,10 +1167,10 @@ Recorded runs' hub rows are the bench `crates/hub/skyggna/benches/debug_record.r
 percentile). It is `#[ignore]`d and measures and prints; run it optimized and alone on a pinned host:
 `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p skyggna --bench debug_record -- --ignored --nocapture --test-threads 1`.
 
-The budget event's hub rows are the bench `crates/hub/ratatoskr/benches/budget_event.rs`: 30 agents spending ten times
+The budget event's hub rows are the bench `crates/hub/stjorn/benches/budget_event.rs`: 30 agents spending ten times
 a second under 3 runs and a plan; a scope has at most one `budget` event a second (`budget-event`, 1) and one flush costs
 at most 4 ms at the 95th percentile (`budget-event-patch`). Run:
-`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --bench budget_event -- --ignored --nocapture --test-threads 1`.
+`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p stjorn --bench budget_event -- --ignored --nocapture --test-threads 1`.
 
 The budget tree's hub row is the same bench's second test, `budget_tree`: 500 scopes, the first page of 200 nodes built
 (`tree_scopes` and `node`) within 20 ms (`budget-tree-open`, `:first-page`).

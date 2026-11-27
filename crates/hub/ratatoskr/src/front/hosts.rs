@@ -1,5 +1,5 @@
 //! The front as the moved crates' host: `stjorn`'s [`Host`] and its ports (the sessions, the timeline, the edit
-//! history), so a `&Front` is a `&dyn Host` at every call.
+//! history), and `starf`'s host, so a `&Front` is a `&dyn Host` of either at every call.
 
 use super::Front;
 use crate::agents::session::{self, Session};
@@ -11,7 +11,7 @@ use runstav::wire::Error;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use stjorn::host::{AgentSession, Agents, Boxed, History, Host, Timeline};
 use stofn::caller::Caller;
 use stofn::origin::{HoldSource, Origin};
@@ -118,6 +118,33 @@ impl Host for Front {
     }
     fn history(&self) -> &dyn History {
         self
+    }
+}
+
+impl starf::host::Host for Front {
+    fn timelines(&self) -> &starf::timeline::Timeline {
+        &self.core.timeline
+    }
+    fn machines(&self) -> &starf::work::machines::Machines {
+        &self.core.machines
+    }
+    fn asks(&self) -> &starf::work::asks::Asks {
+        &self.core.asks
+    }
+    fn stamps(&self) -> &Arc<starf::work::conclusions::Stamps> {
+        &self.core.stamps
+    }
+    fn presence(&self) -> &Arc<starf::work::presence::Live> {
+        &self.core.presence
+    }
+    fn traces(&self) -> &Arc<starf::work::trace::Traces> {
+        &self.core.traces
+    }
+    fn me(&self) -> Weak<dyn starf::host::Host> {
+        match self.tool_hub.front.get() {
+            Some(w) => w.clone(),
+            None => Weak::<Front>::new(),
+        }
     }
 }
 
@@ -231,6 +258,9 @@ impl Agents for Front {
             }
         })
     }
+    fn recorded(&self) -> Boxed<'_, Vec<(String, PathBuf)>> {
+        Box::pin(session::recorded(&self.core.agents))
+    }
 }
 
 impl AgentSession for Held {
@@ -315,6 +345,18 @@ impl AgentSession for Held {
     fn pair_write(&self, w: norn::tools::pair::PairWrite) -> Boxed<'_, Result<String, String>> {
         Box::pin(self.0.pair_write(w))
     }
+    fn conclusion_recorded(&self, conclusion: &str) {
+        self.0.conclusion_recorded(conclusion);
+    }
+    fn is_free(&self) -> bool {
+        self.0.is_free()
+    }
+    fn steps_written(&self) -> Boxed<'_, ()> {
+        Box::pin(self.0.steps_written())
+    }
+    fn open_shell_command(&self) -> Option<String> {
+        self.0.open_shell_command()
+    }
 }
 
 impl Timeline for Front {
@@ -361,6 +403,26 @@ impl History for Front {
             })
             .await
             .unwrap_or_default()
+        })
+    }
+    fn newest_write(&self, tree: &Path, rel: &str, sid: &str) -> Option<i64> {
+        let state = self.dirs.get()?.hub.clone();
+        let (hub, tree) = self.core.history.of_tree(&state, tree).ok()?;
+        let text = hub.text(&tree, rel).ok()??;
+        let len = text.chars().count();
+        let spans = hub.blame(&tree, rel, 0..len).ok()?;
+        spans
+            .iter()
+            .filter(|b| b.session.as_deref() == Some(sid))
+            .map(|b| b.record)
+            .max()
+    }
+    fn edited_files<'a>(&'a self, sid: &'a str) -> Boxed<'a, Vec<String>> {
+        Box::pin(async move {
+            match crate::work::edits::edited(self, sid).await {
+                Ok(Some(c)) => c.files.into_iter().map(|c| c.path).collect(),
+                _ => Vec::new(),
+            }
         })
     }
 }

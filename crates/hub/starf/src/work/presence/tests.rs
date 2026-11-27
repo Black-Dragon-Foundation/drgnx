@@ -827,7 +827,7 @@ fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
         .unwrap();
     assert_eq!(users.0, "src/a.rs");
     assert_eq!(agents, users, "the worktree's file is the user's file");
-    let (_, id) = crate::search::project::project_id(&wt).unwrap();
+    let (_, id) = muninn::search::project::project_id(&wt).unwrap();
     assert_eq!(agents.1, id, "the code index's project id");
     assert!(
         live.rel_and_repo(&root.join("loose.txt").to_string_lossy())

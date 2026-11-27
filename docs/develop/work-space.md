@@ -466,7 +466,7 @@ Layer 1 of "reads through shell commands" (the files a command names; labelled "
   exist yet) and **only paths under the roots are kept**: a `..`, a symlink or a `cd` that leaves the workspace is
   dropped. A read of something missing is not a read, and a read of a directory is a listing.
 - Tests: `work::shell_read::tests` (class `det`, pattern D, with a property test over the corpus and random words),
-  the corpus in `src/work/shell_read/corpus.txt`, and the timing row `shell_parse_within_200_us`
+  the corpus in `crates/hub/starf/src/work/shell_read/corpus.txt`, and the timing row `shell_parse_within_200_us`
   (`tests/work_timing.rs`, listed in `test/timing-rust.txt`, 200 µs at p95).
 
 Layer 2 (the files a command's processes opened; labelled "seen open") is Gleipnir's tracer

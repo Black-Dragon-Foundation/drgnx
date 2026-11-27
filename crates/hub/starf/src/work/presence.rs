@@ -17,7 +17,7 @@
 //! of the reader and the step writer does not matter. Live entries are never rebuilt after a restart.
 
 use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use runstav::methods::work::{
     FilePresence, PresenceEntry, PresenceFiles, PresenceGet, PresenceMode as Mode,
     PresenceSource as Source, PresenceSubscribe,
@@ -526,7 +526,7 @@ pub struct Live {
     editors: OnceLock<Arc<crate::settings::agents::Editors>>,
     /// Each folder's checkout ([`checkout_of`]), at most [`CHECKOUTS_MAX`] (emptied when full).
     checkouts: Mutex<BTreeMap<PathBuf, Option<(PathBuf, String)>>>,
-    /// Told the files each change touched, at once (the editors' buffer views, [`crate::editor`]).
+    /// Told the files each change touched, at once (the editors' buffer views, `ratatoskr::editor`).
     listener: OnceLock<Listener>,
 }
 
@@ -731,8 +731,8 @@ impl Live {
 
     /// The model rebuilt from the store, before the recorded sessions resume: their steps' read, search and edit
     /// details (a shell step's command is not kept, so its files come back only with its next step).
-    pub async fn rebuild_from_store(&self, front: &Front) {
-        let sessions = crate::agents::session::recorded(&front.core.agents).await;
+    pub async fn rebuild_from_store(&self, front: &dyn Host) {
+        let sessions = front.agents().recorded().await;
         if sessions.is_empty() {
             return;
         }
@@ -741,7 +741,7 @@ impl Live {
             .map(|(s, _)| format!("session:{s}"))
             .collect();
         let rows = front
-            .writer
+            .writer()
             .db
             .read(move |c| {
                 let mut q = c.prepare(
@@ -803,12 +803,12 @@ pub fn touches_of_step(
 /// `agents/presence/subscribe`: CALLER's connection gets `agent-presence` for P's files from now on, and the answer is
 /// who is in them now.
 pub async fn subscribe(
-    f: &Front,
+    f: &dyn Host,
     c: &Caller,
     p: PresenceSubscribe,
 ) -> Result<PresenceFiles, runstav::wire::Error> {
-    let live = &f.core.presence;
-    crate::soft::done(live.editors.set(f.editors.clone()), "presence");
+    let live = &f.presence();
+    crate::soft::done(live.editors.set(f.editors().clone()), "presence");
     let at = crate::clock::wall_secs();
     // the names asked, by their true names (the model's keys): a root's files are named as the model has them, a
     // single file as it was asked
@@ -849,13 +849,11 @@ pub async fn subscribe(
 
 /// `agents/presence/get`: who is in P's file now, by whichever of its names P gives.
 pub async fn get(
-    f: &Front,
+    f: &dyn Host,
     _: &Caller,
     p: PresenceGet,
 ) -> Result<FilePresence, runstav::wire::Error> {
-    Ok(f.core
-        .presence
-        .file_asked(&p.file, crate::clock::wall_secs()))
+    Ok(f.presence().file_asked(&p.file, crate::clock::wall_secs()))
 }
 
 #[cfg(test)]

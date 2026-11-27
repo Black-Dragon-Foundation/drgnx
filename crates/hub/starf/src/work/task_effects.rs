@@ -10,7 +10,7 @@
 
 use crate::agents::session::{internal, invalid};
 use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use runstav::methods::work::{ChangeRef, Effect, EffectsParams, TaskEffect, TaskState};
 use runstav::wire::Error;
 use saga::plan::{PlanDoc, TaskDoc};
@@ -249,8 +249,8 @@ fn state_of(status: &str, job_status: &str) -> Option<TaskState> {
 }
 
 /// Every run task under way or queued, with its session (the latest `works_on` link to it).
-async fn rows(f: &Front) -> Result<Vec<Row>, Error> {
-    f.writer
+async fn rows(f: &dyn Host) -> Result<Vec<Row>, Error> {
+    f.writer()
         .db
         .read(|c| {
             let mut st = c.prepare(
@@ -293,7 +293,7 @@ fn true_path(p: &Path) -> PathBuf {
 }
 
 /// The tasks under way or queued; with FILES, each with its agent's edited and read files.
-async fn live(f: &Front, files: bool) -> Result<Vec<Live>, Error> {
+async fn live(f: &dyn Host, files: bool) -> Result<Vec<Live>, Error> {
     let mut out = Vec::new();
     for r in rows(f).await? {
         let Some(state) = state_of(&r.status, &r.job_status) else {
@@ -305,12 +305,10 @@ async fn live(f: &Front, files: bool) -> Result<Vec<Live>, Error> {
             .map(|s| s.trim_start_matches("session:").to_owned());
         let (mut edits, mut reads) = (Vec::new(), Vec::new());
         if files && let Some(sid) = &sid {
-            if let Ok(Some(c)) = crate::work::edits::edited(f, sid).await {
-                edits = c.files.into_iter().map(|c| c.path).collect();
-            }
-            if let Some(tree) = f.core.agents.worktree(sid) {
+            edits = f.history().edited_files(sid).await;
+            if let Some(tree) = f.agents().worktree(sid) {
                 let tree = true_path(&tree);
-                for (file, entries) in f.core.presence.all_now() {
+                for (file, entries) in f.presence().all_now() {
                     if entries.iter().any(|e| e.session == *sid)
                         && let Ok(rel) = Path::new(&file).strip_prefix(&tree)
                     {
@@ -340,7 +338,7 @@ fn old_text(doc: &Path, from: &str) -> Result<String, Error> {
     if !(from.len() == 40 || from.len() == 64) || !from.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid("from", "a git blob id (40 or 64 hex digits)"));
     }
-    let main = crate::work::presence::main_checkout(doc)
+    let main = stjorn::checkout::main_checkout(doc)
         .ok_or_else(|| invalid("doc", "the document is not in a git repository"))?;
     let out = crate::proc::Command::new("git")
         .args(["cat-file", "blob", from])
@@ -357,10 +355,10 @@ fn old_text(doc: &Path, from: &str) -> Result<String, Error> {
 }
 
 /// The plan files a spec at SPEC is the source of (`derives` links from a plan to the spec's record).
-async fn plans_of_spec(f: &Front, spec: &Path) -> Result<Vec<PathBuf>, Error> {
+async fn plans_of_spec(f: &dyn Host, spec: &Path) -> Result<Vec<PathBuf>, Error> {
     let source = saga::import::source_key(spec);
     let ids: Vec<(String, Option<String>)> = f
-        .writer
+        .writer()
         .db
         .read(move |c| {
             let mut st = c.prepare(
@@ -392,7 +390,7 @@ async fn plans_of_spec(f: &Front, spec: &Path) -> Result<Vec<PathBuf>, Error> {
 }
 
 /// `review/effects`.
-pub async fn effects(f: &Front, _: &Caller, p: EffectsParams) -> Result<Vec<TaskEffect>, Error> {
+pub async fn effects(f: &dyn Host, _: &Caller, p: EffectsParams) -> Result<Vec<TaskEffect>, Error> {
     match p.change {
         ChangeRef::Code(c) => {
             let tasks = live(f, true).await?;

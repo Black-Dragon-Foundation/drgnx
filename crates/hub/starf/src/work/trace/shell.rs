@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use crate::work::presence::{Live, PresenceEv};
 use gleipnir::trace::{self as gt, Handed, ListenOptions, Offer, Scope};
 use std::collections::{HashMap, HashSet};
@@ -154,7 +154,7 @@ pub struct SessionTrace {
     learned: Arc<Mutex<BTreeSet<String>>>,
     presence: Arc<Live>,
     writer: crate::coord::Writer,
-    front: Weak<Front>,
+    front: Weak<dyn Host>,
     socket: Option<PathBuf>,
     server: Mutex<Option<crate::clock::Spawned<()>>>,
 }
@@ -171,7 +171,7 @@ impl Traces {
     /// `trace.sock` in RUN (the session dir) at once, before the agent starts: call it inside the runtime.
     pub fn open(
         &self,
-        front: &Front,
+        front: &dyn Host,
         sid: &str,
         dir: &Path,
         run: &Path,
@@ -192,14 +192,14 @@ impl Traces {
             rules: Rules::new(vec![root], home.as_deref(), &[]),
             probe: Mutex::new(FsProbe::default()),
             learned,
-            presence: front.core.presence.clone(),
-            writer: front.writer.clone(),
-            front: front.tool_hub.front.get().cloned().unwrap_or_default(),
+            presence: front.presence().clone(),
+            writer: front.writer().clone(),
+            front: front.me(),
             socket: socket.clone(),
             server: Mutex::new(None),
         });
         if let Some(sock) = &socket {
-            let listener = crate::sessions::bind_socket(sock)?;
+            let listener = stofn::socket::bind_socket(sock)?;
             let me = st.clone();
             *lock(&st.server) = Some(crate::clock::spawn_untracked(
                 module_path!(),
@@ -270,7 +270,7 @@ impl SessionTrace {
     /// The command of the session's shell step running now.
     fn open_command(&self) -> Option<String> {
         let front = self.front.upgrade()?;
-        front.core.agents.find(&self.sid).ok()?.open_shell_command()
+        front.agents().find(&self.sid).ok()?.open_shell_command()
     }
 
     fn apply(&self, ev: TraceEv) {
