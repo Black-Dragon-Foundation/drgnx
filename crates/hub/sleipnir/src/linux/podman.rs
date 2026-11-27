@@ -29,8 +29,7 @@ fn refuse(message: impl Into<String>) -> Refusal {
 
 /// Where the source (the worktree, a slot, a private copy) appears inside the container.
 pub const WORK: &str = "/work";
-/// Where a runner job's target dir appears; `CARGO_TARGET_DIR` names it.
-pub const TARGET: &str = "/target";
+pub use forseti::outputs::OUTPUTS_INSIDE;
 /// Where `drgnx-key` appears.
 pub const KEY_HELPER: &str = "/run/drgnx/key";
 /// The abstract socket name a keyed job's sidecar listens on for `drgnx-key`, in the namespace the job joins.
@@ -137,14 +136,14 @@ pub struct ContainerReq {
 pub struct RunnerMounts {
     /// The source is the job's private copy, which it may write.
     pub writes_tree: bool,
-    /// The slot's target dir.
-    pub target: PathBuf,
+    /// The build-output folders the job's stage declares, each `rw,Z` at its own fixed path inside.
+    pub outputs: Vec<OutputMount>,
     pub caches: Vec<CacheMount>,
     /// A `git = "ro"` job's read-only git dir, outside the slot: mounted `ro` at [`GIT_DIR_INSIDE`], with `GIT_DIR` and
     /// `GIT_WORK_TREE` naming it.
     pub git_ro: Option<PathBuf>,
     /// The machine's jobserver fifo, for a job that takes part: bind-mounted at [`JOBSERVER_INSIDE`], with `MAKEFLAGS`
-    /// and `CARGO_MAKEFLAGS` naming it.
+    /// naming it.
     pub jobserver: Option<PathBuf>,
     /// The artifacts the job uses, each read-only at its own path under [`ART_INSIDE`].
     pub uses: Vec<UseMount>,
@@ -155,14 +154,20 @@ pub struct RunnerMounts {
     pub env: Vec<(String, String)>,
 }
 
+/// One build-output folder of the job: a host folder at its fixed path inside ([`forseti::outputs::inside_of`]). How the
+/// tool finds it (an env var or a flag) is the stage's `env` and argv, expanded from `{out:NAME}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputMount {
+    pub host: PathBuf,
+    pub inside: String,
+}
+
 /// The variables the argv builder sets itself: a job's `env` never names one.
-const RESERVED_ENV: [&str; 7] = [
-    "CARGO_TARGET_DIR",
+const RESERVED_ENV: [&str; 5] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_NO_LAZY_FETCH",
     "MAKEFLAGS",
-    "CARGO_MAKEFLAGS",
     DEADLINE_ENV,
 ];
 
@@ -791,10 +796,18 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 }
                 .into(),
             );
-            a.push("-v".into());
-            a.push(format!("{}:{TARGET}:rw,Z", mount_source(&m.target)?).into());
-            a.push("-e".into());
-            a.push(format!("CARGO_TARGET_DIR={TARGET}").into());
+            // the stage's declared outputs, each at its fixed path; how the tool finds one is the stage's own `env`
+            // and argv (from its preset), never the builder's
+            for o in &m.outputs {
+                if !(under(OUTPUTS_INSIDE, &o.inside) || under(WORK, &o.inside)) {
+                    return Err(refuse(format!(
+                        "an output's path inside the container is not under {OUTPUTS_INSIDE} or {WORK}: {:?}",
+                        o.inside
+                    )));
+                }
+                a.push("-v".into());
+                a.push(format!("{}:{}:rw,Z", mount_source(&o.host)?, o.inside).into());
+            }
             if let Some(g) = &m.git_ro {
                 a.push("-v".into());
                 a.push(format!("{}:{GIT_DIR_INSIDE}:ro,z", mount_source(g)?).into());
@@ -806,10 +819,8 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             if let Some(j) = &m.jobserver {
                 a.push("-v".into());
                 a.push(format!("{}:{JOBSERVER_INSIDE}:rw,Z", mount_source(j)?).into());
-                for var in ["MAKEFLAGS", "CARGO_MAKEFLAGS"] {
-                    a.push("-e".into());
-                    a.push(format!("{var}=--jobserver-auth=fifo:{JOBSERVER_INSIDE}").into());
-                }
+                a.push("-e".into());
+                a.push(format!("MAKEFLAGS=--jobserver-auth=fifo:{JOBSERVER_INSIDE}").into());
             }
             for c in &m.caches {
                 let inside = &c.inside;
@@ -818,7 +829,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     || inside.split('/').any(|p| p == "..")
                     || [
                         WORK,
-                        TARGET,
+                        OUTPUTS_INSIDE,
                         "/run/drgnx",
                         "/tmp",
                         ART_INSIDE,
@@ -1361,7 +1372,10 @@ mod tests {
             worktree: "/r/slots/k1".into(),
             runner: Some(RunnerMounts {
                 writes_tree: false,
-                target: "/r/slots/k1-target".into(),
+                outputs: vec![OutputMount {
+                    host: "/r/slots/k1-target".into(),
+                    inside: "/outputs/target".into(),
+                }],
                 caches: vec![CacheMount {
                     host: "/r/cache/p/public/cargo".into(),
                     inside: "/cache/cargo".into(),
@@ -1859,13 +1873,12 @@ mod tests {
                 .any(|w| w == ["-v", "/r/jobserver/pool:/jobserver:rw,Z"]),
             "{a:?}"
         );
-        for var in ["MAKEFLAGS", "CARGO_MAKEFLAGS"] {
-            assert!(
-                a.windows(2)
-                    .any(|w| w == ["-e", &format!("{var}=--jobserver-auth=fifo:/jobserver")]),
-                "{var}: {a:?}"
-            );
-        }
+        // one standard variable: a tool that reads another name takes it from its preset's `env`
+        assert!(
+            a.windows(2)
+                .any(|w| w == ["-e", "MAKEFLAGS=--jobserver-auth=fifo:/jobserver"]),
+            "{a:?}"
+        );
         let none = on_runner(&runner_req(&["make"]), &rcaps()).unwrap();
         assert!(!none.iter().any(|s| s.contains("jobserver")), "{none:?}");
     }
@@ -1885,15 +1898,13 @@ mod tests {
             mounts(&a),
             [
                 "/r/slots/k1:/work:ro,z",
-                "/r/slots/k1-target:/target:rw,Z",
+                "/r/slots/k1-target:/outputs/target:rw,Z",
                 "/r/cache/p/public/cargo:/cache/cargo:rw,Z",
                 "/r/bin/0.1.0/drgnx-key:/run/drgnx/key:ro,Z",
             ]
         );
-        assert!(
-            a.windows(2)
-                .any(|w| w == ["-e", "CARGO_TARGET_DIR=/target"])
-        );
+        // the output's variable is the stage's own `env` (from its preset): the builder sets none
+        assert!(!a.iter().any(|s| s.contains("TARGET_DIR")), "{a:?}");
         // the job's deadline passes through from job-exec's environment (design §5.7)
         assert!(
             a.windows(2).any(|w| w == ["-e", "DRGNX_JOB_DEADLINE"]),
@@ -1912,13 +1923,17 @@ mod tests {
         let a = on_runner(&r, &rcaps()).unwrap();
         assert_eq!(
             mounts(&a),
-            ["/r/slots/k1:/work:rw,Z", "/r/slots/k1-target:/target:rw,Z"]
+            [
+                "/r/slots/k1:/work:rw,Z",
+                "/r/slots/k1-target:/outputs/target:rw,Z"
+            ]
         );
-        // a cache that would shadow the source, the target or our sockets, or climb out, is refused
+        // a cache that would shadow the source, an output or our sockets, or climb out, is refused
         for inside in [
             "/work",
             "/work/x",
-            "/target",
+            "/outputs",
+            "/outputs/target",
             "/run/drgnx/x",
             "cache",
             "/a/../work",
@@ -2568,6 +2583,68 @@ mod tests {
         );
     }
 
+    /// [D] A stage that declares no outputs gets no build folder: no output mount, no variable for one.
+    #[test]
+    fn a_stage_without_outputs_mounts_no_build_folder() {
+        let r = with_runner(|m| m.outputs.clear());
+        let a = on_runner(&r, &rcaps()).unwrap();
+        let mounts: Vec<&String> = a
+            .windows(2)
+            .filter(|w| w[0] == "-v")
+            .map(|w| &w[1])
+            .collect();
+        assert!(
+            !mounts
+                .iter()
+                .any(|m| m.contains(":/target") || m.contains(":/outputs")),
+            "{mounts:?}"
+        );
+        assert!(!a.iter().any(|s| s.contains("TARGET_DIR")), "{a:?}");
+    }
+
+    /// [D] The builder names no tool: a `plain` stage's argv holds no tool variable (the preset's `env` is where a
+    /// tool's variable comes from, and only a stage that names the preset gets it), whatever outputs it mounts.
+    #[test]
+    fn no_tool_env_in_any_argv_without_a_preset() {
+        let r = with_runner(|m| {
+            m.outputs = vec![
+                OutputMount {
+                    host: "/r/o/one".into(),
+                    inside: "/outputs/one".into(),
+                },
+                OutputMount {
+                    host: "/r/o/two".into(),
+                    inside: "/work/two".into(),
+                },
+            ]
+        });
+        let a = on_runner(&r, &rcaps()).unwrap();
+        assert!(!a.iter().any(|s| s.contains("CARGO_")), "{a:?}");
+        let mounts: Vec<&String> = a
+            .windows(2)
+            .filter(|w| w[0] == "-v")
+            .map(|w| &w[1])
+            .collect();
+        assert!(mounts.iter().any(|m| *m == "/r/o/one:/outputs/one:rw,Z"));
+        assert!(mounts.iter().any(|m| *m == "/r/o/two:/work/two:rw,Z"));
+        // an output may not shadow our sockets or climb out
+        for inside in [
+            "/run/drgnx",
+            "/etc",
+            "/a/../work",
+            "outputs/x",
+            "/outputs:x",
+        ] {
+            let r = with_runner(|m| {
+                m.outputs = vec![OutputMount {
+                    host: "/r/o/one".into(),
+                    inside: inside.into(),
+                }]
+            });
+            assert!(on_runner(&r, &rcaps()).is_err(), "{inside}");
+        }
+    }
+
     /// [D] A job's variables are plain names of its own: the argv builder's and drgnx's are refused, and no `DRGNX_`
     /// name is ever written by the builder itself.
     #[test]
@@ -2575,7 +2652,7 @@ mod tests {
         let r = with_runner(|m| m.env = vec![("RUSTFLAGS".into(), "-Dwarnings".into())]);
         let a = on_runner(&r, &rcaps()).unwrap();
         assert!(a.iter().any(|s| s == "RUSTFLAGS=-Dwarnings"), "{a:?}");
-        for bad in ["DRGNX_X", "MAKEFLAGS", "CARGO_TARGET_DIR", "A B", "1A", ""] {
+        for bad in ["DRGNX_X", "MAKEFLAGS", "A B", "1A", ""] {
             let r = with_runner(|m| m.env = vec![(bad.into(), "v".into())]);
             assert!(on_runner(&r, &rcaps()).is_err(), "{bad:?}");
         }

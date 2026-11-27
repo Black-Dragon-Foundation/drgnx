@@ -12,6 +12,7 @@ use super::attempts::COLLECTED;
 use super::{Event, Next, Serve};
 use crate::proto::Frame;
 use crate::sync::guard::{self as sg, Df, Evict, Evicted, Pins, Why};
+use crate::sync::outputs;
 use crate::sync::register::{Register, blocks_bytes, epoch_s};
 use crate::sync::slot::{self, SlotFamily};
 use forseti::disk::{DiskItem, DiskReport, DiskRules, ItemKind, classes, owners_quota};
@@ -40,6 +41,8 @@ pub(super) struct DiskState {
     pub reported: BTreeMap<String, DiskItem>,
     /// Items gone since the last report.
     pub gone: BTreeSet<String>,
+    /// What evictions really gave back, per kind (the plan counts with it).
+    pub ratios: sg::Ratios,
 }
 
 impl DiskState {
@@ -61,6 +64,7 @@ impl DiskState {
             pending: vec![],
             reported: BTreeMap::new(),
             gone: BTreeSet::new(),
+            ratios: sg::Ratios::default(),
         }
     }
 }
@@ -95,10 +99,26 @@ impl<W: Write> Serve<W> {
     /// The rules this runner's passes keep: §4.8's, with the owner's cap from its own `runner.conf` (the hub's own
     /// cap applies to its orders, [`owners_quota`]).
     pub(super) fn disk_rules(&self) -> DiskRules {
+        let storage = self.platform.storage();
+        // a hosted runner's small disk gets floors that scale to it
+        // (read only for a hosted runner: a pass's own `df` reads are the guard's to count)
+        let total_gb = if storage.hosted {
+            self.platform
+                .df(&self.cfg.root)
+                .map_or(0, |d| d.total / sg::GB)
+        } else {
+            0
+        };
         DiskRules {
             quota_gb: owners_quota(self.platform.disk_quota_gb(), None),
-            ..DiskRules::standard()
+            ..DiskRules::for_machine(total_gb, storage.hosted)
         }
+    }
+
+    /// Every filesystem the runner's folders live on: the runner folder's first, then the image store's graph root.
+    fn fs_now(&self) -> Vec<forseti::disk::FsReading> {
+        self.platform
+            .fs_readings(std::slice::from_ref(&self.cfg.root))
     }
 
     /// What is in use now: the live attempts' job folders, their slots and build dirs, and what the hub's pins say is
@@ -184,24 +204,63 @@ impl<W: Write> Serve<W> {
         }
         let root = self.cfg.root.clone();
         let rules = self.disk_rules();
+        // a timer pass also trims the output pool: below the floor every unheld folder, above it one a day each
+        let mut trim_below = None;
         let (number, plan) = match order {
             Some((n, p)) => (Some(n), p),
             None => {
-                let Ok(reg) = Register::open(&root) else {
+                let Ok(mut reg) = Register::open(&root) else {
                     return Next::Go;
                 };
                 let Ok(df) = self.platform.df(&root) else {
                     return Next::Go;
                 };
+                trim_below = Some(df.below_evict(&rules));
+                // what slots left under `slots-target/` from before is registered idle and goes at the next pass
+                if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
+                    crate::eline!("sleipnir serve: the legacy build dirs: {e}");
+                }
                 let items = reg.items();
                 let ours = items.iter().map(|i| i.bytes).sum();
-                (
-                    None,
-                    sg::plan(df, ours, &items, &self.disk.pins, &rules, epoch_s()),
-                )
+                // btrfs under 16 GiB unallocated plans as if below the floor, whatever `df` says
+                let forced = self.fs_now().iter().any(|r| {
+                    r.btrfs.as_ref().is_some_and(|b| {
+                        forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor
+                    })
+                });
+                let extra = sg::Extra {
+                    force_floor: forced,
+                    ratios: Some(&self.disk.ratios),
+                };
+                let mut plan =
+                    sg::plan_with(df, ours, &items, &self.disk.pins, &rules, epoch_s(), &extra);
+                if forced {
+                    // `apply` stops a floor eviction once `df` says the floor is met: these are ordered by btrfs's
+                    // allocation, which `df` does not show
+                    for e in &mut plan {
+                        if e.why == Why::Floor {
+                            e.why = Why::Ordered("btrfs under 16 GiB unallocated".into());
+                        }
+                    }
+                }
+                plan.extend(
+                    items
+                        .iter()
+                        .filter(|i| i.kind == ItemKind::BuildDir && i.last_used == 0)
+                        .filter(|i| !plan.iter().any(|e| e.id == i.id))
+                        .map(|i| Evict {
+                            id: i.id.clone(),
+                            why: Why::Ordered("a build dir from before the output pool".into()),
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                (None, plan)
             }
         };
-        if plan.is_empty() && number.is_none() {
+        let pool = trim_below
+            .filter(|_| root.join("pool").is_dir())
+            .and_then(|below| self.pool().map(|p| (p, below)));
+        if plan.is_empty() && number.is_none() && pool.is_none() {
             return Next::Go;
         }
         let live = self.live_ids();
@@ -214,6 +273,7 @@ impl<W: Write> Serve<W> {
                     &mut || sg::df(&root),
                     &mut io_full10_now,
                     &rules,
+                    pool,
                 );
                 // the loop may have ended meanwhile: nothing then waits for the answer
                 if tx.send(Event::Guarded(number, done)).is_err() {
@@ -239,6 +299,7 @@ impl<W: Write> Serve<W> {
                     .map_or(0.0, |m| m.psi.io_full10)
             },
             &rules,
+            pool,
         );
         self.guarded(number, done)
     }
@@ -249,6 +310,9 @@ impl<W: Write> Serve<W> {
         self.disk.guarding = false;
         self.disk.last_pass = Instant::now();
         for e in done.iter().filter(|e| e.refused.is_none()) {
+            if let Some(freed) = e.freed {
+                self.disk.ratios.observe(e.kind, e.bytes, freed);
+            }
             self.mark(&e.id, "evicted", &e.why.text());
             self.disk.gone.insert(e.id.clone());
             if let Some(sid) = e.id.strip_prefix("slot:") {
@@ -314,6 +378,7 @@ impl<W: Write> Serve<W> {
         );
         gone.retain(|id| !now.contains_key(id));
         let rules = self.disk_rules();
+        let storage = self.platform.storage();
         let report = DiskReport {
             free: df.avail,
             total: df.total,
@@ -323,6 +388,9 @@ impl<W: Write> Serve<W> {
             classes: classes(&items, epoch_s(), &self.disk.pins, &rules),
             changed,
             gone: gone.into_iter().collect(),
+            fs: self.fs_now(),
+            ephemeral: storage.ephemeral,
+            hosted: storage.hosted,
         };
         self.disk.reported = now;
         Some(report)
@@ -414,12 +482,13 @@ fn run_pass(
     df: &mut dyn FnMut() -> std::io::Result<Df>,
     io: &mut dyn FnMut() -> f64,
     rules: &DiskRules,
+    pool: Option<(outputs::Pool, bool)>,
 ) -> Vec<Evicted> {
     let Ok(mut reg) = Register::open(root) else {
         return vec![];
     };
     let root: PathBuf = root.to_path_buf();
-    sg::apply(
+    let done = sg::apply(
         &mut reg,
         plan,
         &|id| in_use(&root, live, id),
@@ -439,5 +508,21 @@ fn run_pass(
                 e.why.text()
             ),
         },
-    )
+    );
+    // the output pool's folders are trimmed, never removed (below the floor: all of them)
+    if let Some((mut pool, below_floor)) = pool {
+        match pool.trim_pass(below_floor, epoch_s()) {
+            Ok(trimmed) => {
+                for t in trimmed {
+                    crate::eline!(
+                        "sleipnir serve: the disk guard trimmed {} ({} bytes)",
+                        t.id,
+                        t.freed
+                    );
+                }
+            }
+            Err(e) => crate::eline!("sleipnir serve: the disk guard's pool trim: {e}"),
+        }
+    }
+    done
 }

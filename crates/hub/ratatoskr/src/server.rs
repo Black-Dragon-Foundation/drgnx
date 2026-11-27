@@ -146,7 +146,7 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     // a recorded or replayed run: the recorder, or the replayer the providers are pointed at, before any setting is read
-    if let Err(e) = crate::recording::start(&env).await {
+    if let Err(e) = crate::recording::start(&env, crate::version::COMMIT).await {
         tracing::error!("cannot start: {e}");
         return Exit::CannotStart;
     }

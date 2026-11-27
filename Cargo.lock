@@ -5854,6 +5854,7 @@ dependencies = [
  "skald",
  "skuld",
  "sleipnir",
+ "spegill",
  "stig",
  "stofn",
  "stund",
@@ -7124,6 +7125,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "spegill"
+version = "0.1.0"
+dependencies = [
+ "bifrost",
+ "draugr",
+ "eykt",
+ "hattr",
+ "hermod",
+ "http",
+ "mimir",
+ "runstav",
+ "saman",
+ "serde_json",
+ "stofn",
+ "stund",
+ "tracing",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8264,6 +8286,7 @@ dependencies = [
 name = "vordr"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "forseti",
  "serde",
  "serde_json",

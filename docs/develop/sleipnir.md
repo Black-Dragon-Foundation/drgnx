@@ -221,8 +221,8 @@ exactly this set (`RunnerMounts`), nothing else:
 | Mount | Inside | Mode |
 |---|---|---|
 | the source: the slot, or a writer's private copy | `/work` | `ro,z` (`rw,Z` for a `writes_tree` copy) |
-| the slot's target dir | `/target` (`CARGO_TARGET_DIR`) | `rw,Z` |
-| each cache the suite declares | its own absolute path, never under `/work`, `/target`, `/tmp` or `/run/drgnx` | `rw,Z` |
+| each output the stage's preset declares | `/outputs/NAME` (an env or flag point) or `/work/PATH` (a mount point); none for a stage with no outputs | `rw,Z` |
+| each cache the suite declares | its own absolute path, never under `/work`, `/outputs`, `/tmp` or `/run/drgnx` | `rw,Z` |
 | `drgnx-key` | `/run/drgnx/key` | `ro,Z` |
 
 A keyed job (`KeyMounts.vars`, each `(key name, variable)`) runs as `drgnx-key exec NAME=VAR… -- CMD`: `drgnx-key` is
@@ -545,7 +545,7 @@ directories are siblings under the runner folder:
 |---|---|---|
 | `slots/<id>-<n>/` | the checkout | read-only (a writer gets a private copy) |
 | `slots-git/<id>-<n>/` | its git dir: index, config, `used`, `worktree`, the locks; objects come from the mirror (`objects/info/alternates`) | never |
-| `slots-target/<id>-<n>/` | its `CARGO_TARGET_DIR` | read-write, one job at a time |
+| `slots-target/<id>-<n>/` | the older layout's build folder: no job writes it any more; the guard removes what is left | never |
 
 `lease(root, key, inputs, worktree, limit, move_to)` picks the instance, in order: one already at `inputs` (the
 same tree shares it); the one `worktree` last leased (its build dir is warm); a new instance while the family has
@@ -601,8 +601,9 @@ Locks can't be handed to job-exec: a systemd-run unit inherits no file descripto
 child forked by another thread shares until it execs: a `try_*` can see a lock held a moment after its holder let it
 go. So the locks' test (`tests/slot_locks.rs`) runs alone in its own binary, where no other thread spawns git.
 
-`register(reg, paths, key, n, now)` puts the instance's slot (`slot:<id>-<n>`, at `slots/<id>-<n>`) and its build dir
-(`build:<id>-<n>`, at `slots-target/<id>-<n>`) in the disk register on lease, and touches both on every use.
+`register(reg, paths, key, n, now)` puts the instance's slot (`slot:<id>-<n>`, at `slots/<id>-<n>`) in the disk register
+on lease, and touches it on every use. A slot owns its checkout only: build output is the stage's declared outputs
+(`forseti::outputs`), never a slot's folder. The `slots-target/` folders of the older layout are removed by the guard.
 
 A job whose pack says `git = "ro"` (`Derived::git_ro`) gets a git dir outside the slot (`slot::git_ro`, in the attempt's
 folder): `HEAD` at the commit, a copy of the slot's index, the mirror's objects by `objects/info/alternates` and its
@@ -719,8 +720,8 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   (`ImageRef::Id`), so a registry's older image under another tag never runs for a newer key.
 - **Toolchains are images by digest.** `Derived::toolchain` is the platform digest (`toolchain_identity`): it is in the
   key and in the slot family, and no host path is mounted for a tool.
-- **Placeholders** (`artifact::expand`), expanded on the runner where the paths are: `{src}`, `{out}`, `{build}`,
-  `{art:NAME}` (`/art/NAME`, read-only), `{cache:NAME}`, `{gate:NAME}`, `{input.NAME}`, `{jobs}`, `{deadline}`,
+- **Placeholders** (`artifact::expand`), expanded on the runner where the paths are: `{src}`, `{out}`, `{build}` (an
+  artifact build's build folder), `{out:NAME}` (a declared output's path inside), `{art:NAME}` (`/art/NAME`, read-only), `{cache:NAME}`, `{gate:NAME}`, `{input.NAME}`, `{jobs}`, `{deadline}`,
   `{island}` and `{key:NAME}`. An unknown or unset one is refused by name and nothing expands to an empty string; `{{`
   and `}}` are literal braces. A key is only the whole value of an environment entry and goes through
   `drgnx-key exec NAME=VAR`: its value is in no argv, stamp, evidence or log.
@@ -737,12 +738,16 @@ what an author's run wrote**: an author's job writes its own partition and also 
 of the path is one component: letters, digits, `_`, `-` and `.` (not first) stay, and every other byte is `%XX`. So
 no two words share a folder, and none leaves its parent.
 
-`mounts_for(job, suite_caches)` gives the job's mounts, all read-write. The target dir comes first, at `/target`
-inside:
+`mounts_for(job, outputs, suite_caches)` gives the job's mounts, all read-write. One output mount per declared output
+comes first (none for a stage that declares none), at the path `forseti::outputs::inside_of` names, the same for every
+job:
 
-- `public` and `private` jobs build into the slot's target dir;
-- a `private+keys` job gets a fresh one in its own job folder (`jobs/<id>/target`). A keyed release job never runs
-  what an unkeyed job's `build.rs` left.
+- `public` and `private` jobs build into the attempt's output folders (`jobs/<id>/outputs/NAME`);
+- a `private+keys` job gets fresh ones in its own job folder. A keyed release job never runs what an unkeyed job's
+  build script left.
+
+How the tool finds an output is the stage's own `env` and argv, from its preset (`{out:NAME}` is the inside path); the
+argv builder sets no tool variable. An artifact build also gets its build folder (`{build}`, `/outputs/build`).
 
 Then comes one mount per declared cache, by its `Sharing`. `shared` (cargo home, ccache) is one folder for the project's
 jobs of that trust and role. `locked` is the same folder, and the hub lets one job hold it at a time (it waits as
@@ -751,6 +756,43 @@ cache fail. A cache's budget is its `budget_gib` (`CacheSpec::budget_bytes`; the
 `forseti::disk::COMPILER_CACHE_GB`, 15); none means only its age and the floor decide. A cache's `env` variables are set
 in the job, and its `readonly_env` ones only for an author, pointing at the gate's partition. `register(reg, job, suite_caches, mounts, now)` puts each cache in the disk register with
 its budget (`cache:<path under the runner folder>`).
+
+### The output pool (`sync::outputs`)
+
+A stage's declared outputs (`forseti::OutputDecl`, from its preset) are **pooled** by default: a job borrows a folder
+that an earlier job built in, so the tool rebuilds only what differs. A stage opts out with `outputs-pool = false`
+(`Derived::unpooled`); a `private+keys` job always gets fresh folders; a stage that declares no output holds none.
+
+The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/<output>/oK`, K up to `outputs_max`
+(`runner.conf` `[outputs] outputs_max`, 6) a partition. Each holds `data/` (what the tool sees), `hold` (its lock) and
+`meta.json`. Partitions keep a gate away from an author's folders, a toolchain from another's, and a lock-keyed output
+(`reuse = lock`, a `node_modules`) to the same lock files (the hash of their blob ids, `lock_hash`).
+
+- **Borrow.** `<partition>/lock` is taken, briefly, by every borrow and trim. A folder is held while anyone holds a
+  shared lock on its `hold` file: `serve` from the borrow, and the job's `job-exec` for its whole life (`hold_for_job`,
+  named in the attempt's `pool-hold` file), so a restarted `serve` frees nothing a running job uses. The choice is the
+  folder that last built the same worktree, else the least recently used, else a new one while fewer than `outputs_max`
+  exist. Several outputs are borrowed in name order, all or none.
+- **Waiting.** At the offer, a pooled job whose output's partition has every folder held is refused with
+  `WaitReason::OutputBusy` (`jobs why` names the output). An output tied to lock files is not asked then (the lock files
+  are not read yet); a job that finds one busy at its start builds in folders of its own.
+- **Stale mtimes.** For an output whose preset says `mtime = true`, each source file whose blob id differs from the
+  folder's manifest (or is new) gets mtime now at borrow, so a tool that trusts mtimes never takes old output for
+  current. The manifest is cleared at borrow and written at release (`finish`, on a pass or a red): a folder a crash
+  left, or one whose job ended otherwise, is touched whole at the next borrow. A fresh empty folder touches nothing.
+- **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
+  (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
+  empty mountpoint in the source.
+- **Trimming.** Each folder is a register `Cache` item `output:<partition>/<output>/oK` with `output_cap_gb`
+  (`[outputs] output_cap_gb`, 80) as its budget. The guard never plans or removes one (`remove` refuses); a timer pass
+  runs `Pool::trim_pass`: below the evict floor every unheld folder is trimmed with `unread_days = 1`, above it the
+  one trimmed longest ago, if that was over a day ago. A trim removes files under the preset's `dirs` unread for
+  `unread_days`, then, over the cap, the `drop_order` entries in order (an output with no rule is emptied); a held
+  folder is skipped, and each removal is paced like any other.
+- **The old layout.** `slots-target/<id>` left from before is registered at a guard pass as an idle build dir (last used
+  at the epoch) and removed at that pass unless a job holds it. A slot no longer has a build folder.
+
+`runner disk` lists a folder as `pool <output>/oK`.
 
 ### The disk register (`sync::register`)
 
@@ -949,6 +991,24 @@ so the report carries btrfs's unallocated bytes too: the device sizes under `/sy
 `disk_total` of `allocation/{data,metadata,system}`, for the file system that holds the runner root
 (`/proc/self/mountinfo`, the longest mount point).
 
+### Disk health on every filesystem (`sync::fs`)
+
+`sync::fs` (under `sync`, so the hub links it too) maps each root (`mountinfo`, or `mount` on a Mac; an overlay
+follows its `upperdir`) to its mount and reads it through a `Ctx` (`/proc` and `/sys` roots, `statvfs`, the quota
+lookup, outside tools), so a row drives each adapter over a fixture tree. The common readings (bytes, root-reserved
+blocks, inodes, a read-only flip from `statvfs` or the mount's `ro`, the device's mean time per IO from `diskstats`,
+an NVMe's hwmon temperature) come first, then the adapter of the type: `btrfs` (`allocation`: devices less every
+class's `disk_total`, the reclaim counters, `dynamic_reclaim`), `ext4`, `xfs` (the directory's `statvfs` under a
+project quota), `zfs`, `bcachefs`, `f2fs`, `apfs`, `tmpfs` (memory), `network`, and `provider` (the interface the
+cloud runner fills). A missing file reads as unknown, never an error. A user quota (`quotactl`) is not read yet.
+The levels, the btrfs notice and its 24 h memory (`NoticeMemory`), the hosted floors and `merged_ids` are pure
+`forseti::disk`. `tool::limited` refuses `sudo`, `doas`, `pkexec` and `balance`: a note carries its command for the
+user. In `serve::disk`, btrfs under 16 GiB plans with `Extra::force_floor` (the floor evictions are then ordered, as
+`df` doesn't show the shortage), `apply` records `Evicted::freed` as the `df` change around each removal, and the
+`Ratios` kept per kind scale what the quota counts a removal to give back. `plan_with` takes the merged set
+(`Pins::merged`) first, then build output idle over two hours. A read-only tree is made writable by its owner to be
+emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_evictions.freed` (migration 16).
+
 ### Platforms (`serve::platform`)
 
 `serve`'s protocol loop never calls the machine itself: everything it asks of it goes through a `Platform`, so one
@@ -977,7 +1037,7 @@ it, and an attempt goes from offer to `finished` through its `launch`, `active` 
 | `job.json`, `log`, `result.json`, `kill_reason` | job-exec's (above) |
 | `helper.sock`, `helper.pid`, `helper.log`, `disk-start`, `key-use`, `key-timeout` | the job helper's (above) |
 | `drgnx-key`, `net-allow`, `key-use.sent` | the job's own copy of the bundle's `drgnx-key`, the hub's allow-list, the `key-use` lines sent |
-| `src/`, `target/` | an attempt the hub synced nothing for: its (empty) source; the target dir |
+| `src/`, `outputs/` | an attempt the hub synced nothing for: its (empty) source; its output folders, one per declared output |
 | `tree/` | a synced job that writes its tree: its private copy of the slot |
 | `base/`, `returned.patch`, `returned.tar` | a job that declares `writes`: the slot as it started from, which its changes are read against; what was sent back (below) |
 | `cancelled`, `collected` | the hub cancelled it; the hub has its result (`done`), so the folder may go |

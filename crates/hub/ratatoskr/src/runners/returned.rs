@@ -83,7 +83,7 @@ pub fn never_returned(rel: &Path) -> Option<&'static str> {
     for c in rel.components() {
         let c = c.as_os_str();
         if c == "target" {
-            return Some("a cargo target folder");
+            return Some("a build output folder");
         }
         if BUILD_TREES.iter().any(|b| c == *b) {
             return Some("a build tree");
