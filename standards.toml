@@ -70,6 +70,7 @@ bok = { clean = true }
 muninn = { clean = true }
 skyggna = { clean = true }
 leidangr = { clean = true }
+stjorn = { clean = true }
 vegvisir = { clean = true }
 hrafn-embed = { clean = true }
 hermod = { clean = true }
@@ -329,4 +330,9 @@ dev = true
 [[layer]]
 crate = "leidangr"
 may_not_depend = ["ratatoskr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "stjorn"
+may_not_depend = ["ratatoskr", "starf", "fylgja", "einherjar"]
 dev = true

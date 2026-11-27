@@ -1097,7 +1097,7 @@ impl Sessions {
             }
         };
         let ctx = Arc::new(crate::abilities::AbilityCtx::new(
-            &front,
+            &front.host(),
             &row.sid,
             who.clone(),
         ));

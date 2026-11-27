@@ -520,7 +520,9 @@ impl Hub {
     async fn project_names(root: &Path) -> Result<Vec<String>, String> {
         // git runs (up to 3 s): not on a runtime worker; a git that cannot answer is an error, never the global
         // settings in the project's place
-        let project = crate::graph::project_of(root).await?;
+        let project = eykt::project::project_of(root)
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(project
             .iter()
             .flat_map(|p| [p.id.clone(), p.slug.clone()])

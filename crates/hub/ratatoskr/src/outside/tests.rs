@@ -2,11 +2,21 @@
 //! (Tasks 8, 10 and 11).  Each test has its own temp folder: the hub's `work.db` and two git repositories.
 
 use super::*;
+use crate::dispatch::Caller;
+use crate::front::Front;
+use crate::runner::effects::Scope;
 use crate::runner::effects::tests::front_in;
+use norn::bindings;
 use norn::matrix::Role;
 use norn::tools::Hub as _;
-use runstav::methods::Params;
+use norn::tools::Identity;
+use runstav::methods::outside::{BindParams, BindingRow, UnbindParams};
+use runstav::methods::{Empty, Params};
+use runstav::registry::Class;
+use runstav::wire::ErrorCode;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn git(dir: &Path, args: &[&str]) {
     let ok = crate::proc::Command::new("git")
@@ -146,7 +156,7 @@ impl World {
 
     /// The project of ROOT, registered as the hub does: its id.
     async fn project(&self, root: &Path) -> String {
-        let p = crate::graph::project_of(root).await.unwrap().unwrap();
+        let p = eykt::project::project_of(root).await.unwrap().unwrap();
         let id = p.id.clone();
         self.f
             .writer

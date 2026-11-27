@@ -23,8 +23,8 @@
 //!   the trace budget.
 
 pub mod asks;
-pub mod bases;
-pub mod budget_detail;
+pub use stjorn::bases;
+pub use stjorn::budget_detail;
 pub mod changes;
 pub mod comments;
 pub mod conclusions;

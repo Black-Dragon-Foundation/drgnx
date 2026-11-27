@@ -14,20 +14,8 @@
 use super::super::queue::{Origin, Queue, Queued};
 use runstav::methods::agents::SessionStatus;
 
-/// Who asked a pause after the tool call: each source's hold on a running turn lifts by that source only (a budget
-/// raise must not lift the supervisor's pause).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HoldSource {
-    Budget,
-    Supervisor,
-    Manager,
-    Revert,
-    Wheel,
-    /// `agents/pause`.
-    User,
-    /// A move to another profile.
-    Move,
-}
+// who holds a running turn: in `stofn`, so the budget, the supervisor and the manager (`stjorn`) name it too
+pub use stofn::origin::HoldSource;
 
 /// What happens to a session.
 #[derive(Clone, Debug, PartialEq, Eq)]

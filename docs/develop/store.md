@@ -853,7 +853,7 @@ is `Ready { 16 }` and one above it is read-only. Tests: `tests/entity_vec_finger
 ## Parsed entities (Task 15a)
 
 The tracker scan reads plans, specs, ledgers and git; what it finds reaches the graph through two front methods
-(`norn/src/parsed.rs`, `ratatoskr/src/graph.rs`; class `user`, hub.md's table). Each is one request of the
+(`norn/src/parsed.rs`, `stjorn/src/graph.rs`; class `user`, hub.md's table). Each is one request of the
 graph writer, with the deny-list in force when the writer runs it: the list is read inside the writer's closure,
 after the git resolution, so a revoke or deny entry applied meanwhile (whose `apply` the writer runs first, or
 after) is never undone by a write that checked the older list.
@@ -893,7 +893,7 @@ already collected by a put writes nothing either. A denied repository or task is
 ## The store's methods (Task 15b)
 
 Every other `graph/*` method and `tasks/*` are the front's, class `user` only (hub.md's table;
-`ratatoskr/src/graph.rs`). Writes go through the front's writer as the user's tx (`actor user`, class `user`,
+`stjorn/src/graph.rs`). Writes go through the front's writer as the user's tx (`actor user`, class `user`,
 tool the method's name); another class is `not-allowed` at the registry, and `graph/grants` refuses one again itself.
 
 - **Reads:** `graph/entity {id, as_of?, include?: [links|notes|history]}` → `{entity, by: {created, updated},

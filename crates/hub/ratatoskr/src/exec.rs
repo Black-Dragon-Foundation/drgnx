@@ -76,6 +76,17 @@ impl ReturnedHistory for Histories {
     }
 }
 
+/// [`Hooks::cards`]' loop for job JOB of session SID (an `async fn`: the task it answers is itself awaitable).
+async fn cards_loop(
+    cards: hostgrants::Hub,
+    job: String,
+    sid: String,
+    web: Arc<gleipnir::net::proxy::WebState>,
+    events: tokio::sync::mpsc::Receiver<gleipnir::net::proxy::ProxyEvent>,
+) -> crate::clock::Spawned<()> {
+    hostgrants::start(cards, &job, &sid, web, events).await.0
+}
+
 fn runner(f: &Front) -> Result<&Runner, Error> {
     let r = &f.core.exec;
     if !r.is_open() {
@@ -109,7 +120,7 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
             nevers: Some(f.browser_nevers.clone()),
             cards: Some(Arc::new(move |job: String, sid: String, web, events| {
                 let cards = cards.clone();
-                Box::pin(async move { hostgrants::start(cards, &job, &sid, web, events).await.0 })
+                Box::pin(cards_loop(cards, job, sid, web, events))
             })),
             // read at each start, so a provider added since is left out too (as `Front::provider_key_envs`)
             key_envs: Arc::new(move || {
@@ -165,9 +176,9 @@ async fn placement(
     // the project's own value (the set the editor sent for it, under its id or slug), else the global one
     let projects = match p.cwd.as_ref().map(|c| PathBuf::from(c.as_str())) {
         // a git that cannot answer refuses the start: the global settings are never used in its project's place
-        Some(at) => crate::graph::project_of(&at)
+        Some(at) => eykt::project::project_of(&at)
             .await
-            .map_err(|e| error(ErrorCode::Internal, e))?
+            .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
             .map(|r| vec![r.id, r.slug])
             .unwrap_or_default(),
         None => vec![],
@@ -397,15 +408,8 @@ pub async fn start(f: &Front, c: &Caller, p: StartParams) -> Result<Started, Err
     start_as(f, c, p, None).await
 }
 
-/// A job the hub starts for a command it doesn't trust (`orch::gates`' runs: the command an agent ran, or the pack's
-/// over a tree an agent wrote; a bisect's predicate).  It runs in an agent's sandbox (the Session launch shape) with
-/// the tree TREE its only writable folder, on this machine, as [`Starter::Sealed`] `sealed-LABEL`: no session holds
-/// it, so its events reach no agent; the hub's own decision, so no matrix cell is asked.
-pub struct Sealed {
-    /// Letters, digits, `-` and `_`: the job's sandbox folders are keyed by it.
-    pub label: String,
-    pub tree: PathBuf,
-}
+// a job the hub starts for a command it doesn't trust: in `stjorn::host` (the orchestration gates make it)
+pub use stjorn::host::Sealed;
 
 /// `exec/start` of the sealed job S, made by the hub (P names no priority, keys or network).
 pub async fn start_sealed(f: &Front, s: &Sealed, mut p: StartParams) -> Result<Started, Error> {

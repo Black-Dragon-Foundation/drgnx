@@ -477,7 +477,7 @@ impl Hub for ToolHub {
 
     fn escalated(&self, sid: &str) {
         if let Some(f) = self.front() {
-            f.core.huddles.escalated(&f, sid);
+            f.core.huddles.escalated(&f.host(), sid);
         }
     }
 

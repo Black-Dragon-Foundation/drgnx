@@ -6095,6 +6095,7 @@ dependencies = [
  "sleipnir",
  "spegill",
  "stig",
+ "stjorn",
  "stofn",
  "stund",
  "tar",
@@ -7535,6 +7536,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "stjorn"
+version = "0.1.0"
+dependencies = [
+ "brokkr",
+ "bytes",
+ "dromi",
+ "eitri",
+ "eykt",
+ "forseti",
+ "gix-ignore",
+ "gleipnir",
+ "hattr",
+ "hrafn",
+ "http",
+ "http-body-util",
+ "huginn",
+ "hyper",
+ "hyper-util",
+ "kall",
+ "kanna",
+ "las",
+ "leidangr",
+ "libc",
+ "mimir",
+ "norn",
+ "rcgen",
+ "regex",
+ "ring",
+ "runstav",
+ "rustix",
+ "rustls",
+ "rustls-platform-verifier",
+ "saga",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skuld",
+ "sleipnir",
+ "spegill",
+ "stig",
+ "stofn",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "toml_edit",
+ "tracing",
+ "urdr",
+ "verdandi",
+ "villa",
+ "vitni",
+ "vordr",
+]
+
+[[package]]
 name = "stofn"
 version = "0.1.0"
 dependencies = [
@@ -7547,6 +7603,7 @@ dependencies = [
  "rustix",
  "saman",
  "serde",
+ "skuld",
  "stig",
  "tar",
  "tempfile",

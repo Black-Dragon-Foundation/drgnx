@@ -65,8 +65,9 @@ const EMIT_EVERY: Duration = Duration::from_millis(50);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// A Stop that the agent has not answered by then ends its process.
 const STOP_ANSWER: Duration = Duration::from_secs(2);
-/// A session's network: the provider's alone, through its proxy (`super::net`); `Open` is never granted here.
-pub(crate) const SESSION_NET: launch::NetCell = launch::NetCell::ProviderOnly;
+// a session's network, its budget scope and a new id: in `stjorn::runner` (the plan runner and the hook points read
+// them too)
+pub(crate) use stjorn::runner::{SESSION_NET, new_sid, scope_of};
 /// How long a give waits for the editor's `agents/wheel/saved`.
 const WHEEL_SAVE_WAIT: Duration = Duration::from_secs(5);
 
@@ -1455,13 +1456,7 @@ fn answer_read(resp: hermod::Responder<ReadTextFileResponse>, got: Result<String
 }
 
 pub(crate) fn find_profile(front: &Front, name: &str) -> Option<AgentProfile> {
-    let cur = front.settings.current();
-    let v = &cur.loaded.values;
-    v.agents_profiles
-        .iter()
-        .chain(&crate::settings::defaults().profiles)
-        .find(|p| p.name == name)
-        .cloned()
+    front.settings.find_profile(name)
 }
 
 /// A launch ready to spawn: the process, the sandbox helper's status pipe, and whether the lock is enforced.
@@ -1959,43 +1954,15 @@ async fn session_project(front: &Front, sid: &str, cwd: &Path) -> Result<Option<
         return Ok(Some(p));
     }
     // a git that cannot answer refuses the launch: its project's hooks are never left out unseen
-    crate::graph::project_of(cwd)
+    eykt::project::project_of(cwd)
         .await
         .map(|p| p.map(|r| r.id))
-        .map_err(internal)
+        .map_err(|e| internal(e.to_string()))
 }
 
-/// The chain of a gateway profile kind (`drgnx-ai-agent-gateway-chain`): its provider, with the profile's model;
-/// `claude-openrouter` without a model follows the `agent` role; `kimi-moonshot` and `dsh-deepseek` (Kimi Code's and
-/// DeepSeek Harness's own agents) go to Moonshot and DeepSeek.
+/// The chain of a gateway profile kind (`hattr`'s `Settings::gateway_chain`).
 pub(crate) fn gateway_chain(front: &Front, p: &AgentProfile) -> Vec<(String, Option<String>)> {
-    let kind = p.ai.as_deref().unwrap_or_default();
-    let one = |id: &str, m: Option<String>| vec![(id.to_string(), m)];
-    match kind {
-        "claude-openrouter" if p.model.is_none() => {
-            let cur = front.settings.current();
-            let roles = &cur.loaded.values.ai_roles;
-            let defaults = &crate::settings::defaults().roles;
-            roles
-                .iter()
-                .chain(defaults.iter())
-                .find(|r| r.role == "agent")
-                .map(|r| {
-                    r.chain
-                        .iter()
-                        .map(|s| (s.provider.clone(), s.model.clone()))
-                        .collect()
-                })
-                .unwrap_or_else(|| one("openrouter", None))
-        }
-        "claude-openrouter" => one("openrouter", p.model.clone()),
-        "claude-ollama" => one("ollama", None),
-        "claude-anthropic" => one("anthropic", None),
-        // Kimi Code and DeepSeek Harness on their vendors' Messages APIs; the retired Claude kinds still run
-        "kimi-moonshot" | "claude-moonshot" => one("moonshot", p.model.clone()),
-        "dsh-deepseek" | "claude-deepseek" => one("deepseek", p.model.clone()),
-        _ => Vec::new(),
-    }
+    front.settings.gateway_chain(p)
 }
 
 /// Whether a session's launch is sandboxed: always in a shipped build; a test build's launch is the unsandboxed
@@ -2060,17 +2027,6 @@ async fn gateway_env(
     Ok(Some((env, r.token, relayed)))
 }
 
-/// The budget scope of a session.
-pub(crate) fn scope_of(role: Role, sid: &str) -> runstav::methods::timeline::BudgetScope {
-    use runstav::methods::timeline::BudgetScope;
-    let id = runstav::types::Id::new(sid).expect("a session id is an id");
-    if role == Role::Manager {
-        BudgetScope::Manager(id)
-    } else {
-        BudgetScope::Worker(id)
-    }
-}
-
 pub(crate) async fn open(
     hub: &super::Hub,
     front: &Front,
@@ -2078,14 +2034,6 @@ pub(crate) async fn open(
     caller: &Caller,
 ) -> Result<Started, Error> {
     open_as(hub, front, p, caller, None, None).await
-}
-
-/// A new session id.
-pub(crate) fn new_sid() -> Result<String, Error> {
-    Ok(format!(
-        "a{}",
-        &runstav::proof::nonce().map_err(|e| internal(format!("no session id: {e}")))?[..12]
-    ))
 }
 
 /// [`open`] for a worker a manager started (Task 25): PARENT is the manager's session id, so the worker's budget comes
@@ -5697,7 +5645,10 @@ impl Session {
             None => {
                 let p = match ActionCtx::of_session(&self.scopes, &self.id).project {
                     Some(p) => Some(p),
-                    None => crate::graph::project_of(&self.cwd).await?.map(|r| r.id),
+                    None => eykt::project::project_of(&self.cwd)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map(|r| r.id),
                 };
                 crate::soft::done(self.project.set(p.clone()), "session");
                 p
@@ -6130,7 +6081,7 @@ impl Session {
             content,
             step: self.current_step(),
         };
-        let out = crate::hook_points::after_edit(&front, self, &edit).await;
+        let out = crate::hook_points::after_edit(&front, &*self.port(), &edit).await;
         self.note_all(&out.annotations);
         if let Some((_, reason)) = crate::hook_points::refusal_of(&out) {
             return Err(crate::hook_points::refusal_message(&reason));
@@ -6277,7 +6228,7 @@ impl Session {
                 content: Some(content.clone()),
                 step: None,
             };
-            let out = crate::hook_points::after_edit(&front, self, &edit).await;
+            let out = crate::hook_points::after_edit(&front, &*self.port(), &edit).await;
             self.note_all(&out.annotations);
             if let Some((_, reason)) = crate::hook_points::refusal_of(&out) {
                 return Err((-32000, crate::hook_points::refusal_message(&reason)));
@@ -6364,7 +6315,7 @@ impl Session {
                     content: None,
                     step: None,
                 };
-                let out = crate::hook_points::after_edit(&front, &me, &edit).await;
+                let out = crate::hook_points::after_edit(&front, &*me.port(), &edit).await;
                 me.note_all(&out.annotations);
                 if let Some((hook, reason)) = crate::hook_points::refusal_of(&out) {
                     me.mark_refused(&id, &hook, &reason);

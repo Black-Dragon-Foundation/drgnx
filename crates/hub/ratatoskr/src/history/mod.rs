@@ -17,7 +17,7 @@
 //! - [`hunk`]: one hunk of an agent's record reverted with later typing kept, and who undid each hunk:
 //!   `history/op/hunks`, `history/revert/hunk`.
 
-pub mod backup;
+pub use stjorn::history_backup as backup;
 pub mod blob;
 pub mod branches;
 mod capture;

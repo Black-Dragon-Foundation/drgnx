@@ -95,7 +95,8 @@ fn sites_of(text: &str, patterns: &[&str]) -> Vec<(usize, String)> {
 
 /// The non-test sources of this crate, of `eykt` (where the clock, the watchdog and the snapshots live), of `dromi`
 /// (the sandbox, which spawns the helper's stdout pump) and of the crates split out of the hub that run its tasks
-/// (`skyggna`, the debugger; `leidangr`, the jobs and runners; `muninn`, the search index), as (path under the crate's `src/`, text), in path order.
+/// (`skyggna`, the debugger; `leidangr`, the jobs and runners; `muninn`, the search index; `stjorn`, the control layer),
+/// as (path under the crate's `src/`, text), in path order.
 fn hub_sources() -> Vec<(String, String)> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
@@ -106,6 +107,7 @@ fn hub_sources() -> Vec<(String, String)> {
         ("skyggna/", manifest.join("../skyggna/src")),
         ("leidangr/", manifest.join("../leidangr/src")),
         ("muninn/", manifest.join("../muninn/src")),
+        ("stjorn/", manifest.join("../stjorn/src")),
     ] {
         let mut files = Vec::new();
         sources(&src, &mut files);
@@ -150,7 +152,7 @@ const RAW_SPAWN: &[&str] = &["tokio::spawn(", "tokio::task::spawn(", "spawn_untr
 /// the sequencer a write from a task without an origin is counted as unnamed, and a gated test fails on it.
 const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     // never write to a client
-    ("budget.rs", 1, "saves the budgets"),
+    ("stjorn/budget.rs", 1, "saves the budgets"),
     (
         "exec/hostgrants.rs",
         1,
