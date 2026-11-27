@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The tracer, written into the replay's tree.
-pub const TRACER: &str = include_str!("../../../../../etc/debug-origin.py");
+pub const TRACER: &str = include_str!("../../../../etc/debug-origin.py");
 /// What turns it on at the interpreter's start (Python imports `sitecustomize` from the path).
 pub const SITECUSTOMIZE: &str = "import drgnx_origin\ndrgnx_origin.from_env()\n";
 /// The folder of the replay's tree the tracer is written to, and its records file.

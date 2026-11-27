@@ -14,8 +14,8 @@
 //! `PATH`. CodeLLDB and lldb-dap also break on a value change (a data breakpoint).
 use super::adapters::{self, Found, Table, Transport};
 use super::breakpoints::Op as BpOp;
+use super::launchers::Spawned;
 use super::session::{Op, Request, Start, Stop};
-use super::wire::Spawned;
 use super::{BoxFut, Connected, Debug, Launcher, Opened, Sink, Terminals};
 use serde_json::{Value, json};
 use std::ffi::OsString;

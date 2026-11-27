@@ -26,9 +26,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// debugpy's shim.
-pub const SHIM_PY: &str = include_str!("../../../../../etc/debug-fork-shim.py");
+pub const SHIM_PY: &str = include_str!("../../../../etc/debug-fork-shim.py");
 /// js-debug's shim.
-pub const SHIM_JS: &str = include_str!("../../../../../etc/debug-fork-shim.js");
+pub const SHIM_JS: &str = include_str!("../../../../etc/debug-fork-shim.js");
 /// How long the sandbox has to say it started.
 pub const STATUS_WITHIN: Duration = Duration::from_secs(10);
 
@@ -150,6 +150,7 @@ impl Trees for DirTrees {
                     &snap.tree,
                     None,
                     &[],
+                    &|p| las::restorable(p, &[]),
                 )
             })
             .await
@@ -369,7 +370,7 @@ fn seatbelt(spec: Spec, ctx: gleipnir::Context) -> super::blocked::Seal {
     Arc::new(move |d: draugr::Spec| {
         let (spec, ctx) = (spec.clone(), ctx.clone());
         Box::pin(async move {
-            let sb = crate::agents::launch::detect()
+            let sb = dromi::detect()
                 .await
                 .map_err(|r| r.message)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -601,7 +602,7 @@ impl SealedLauncher {
 impl Launcher for SealedLauncher {
     fn connect(&self) -> BoxFut<'_, villa::Result<Connected>> {
         Box::pin(async move {
-            let sb = crate::agents::launch::detect()
+            let sb = dromi::detect()
                 .await
                 .map_err(|r| villa::Error::unavailable(r.message))?;
             if sb.tier() != gleipnir::Tier::Full {

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::Debug;
 
 /// The program run in the debuggee.
-const PROGRAM: &str = include_str!("../../../../../etc/debug-hot-reload.py");
+const PROGRAM: &str = include_str!("../../../../etc/debug-hot-reload.py");
 
 /// The adapter types that can take it.
 const PYTHON: &[&str] = &["debugpy", "python"];

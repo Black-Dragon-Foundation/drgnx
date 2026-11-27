@@ -2,16 +2,16 @@
 //! nothing changed since the last (content-addressed: at most 150 ms at the 95th percentile), and `debug-capture`, a
 //! stop kept in the run file (the capture cut to 64 KB, its frame appended and the block flushed: at most 1 ms at the
 //! 95th percentile).  Ignored in normal runs; the combined gate pass runs it under the perf lock:
-//! `cargo test --release -p ratatoskr --bench debug_record -- --ignored --nocapture --test-threads 1`.  It
+//! `cargo test --release -p skyggna --bench debug_record -- --ignored --nocapture --test-threads 1`.  It
 //! measures and prints; the pass judges.  The project and the stop are made here from fixed arithmetic.
 
 use std::time::Duration;
 
-use ratatoskr::debug::record::capture;
-use ratatoskr::debug::runfile::{CAP, Frame, RunFile, RunStop};
-use ratatoskr::debug::session::{ScopeVars, Stop};
-use ratatoskr::timeline::snapshot::take_kept;
+use eykt::snapshot::take_kept;
 use serde_json::json;
+use skyggna::record::capture;
+use skyggna::runfile::{CAP, Frame, RunFile, RunStop};
+use skyggna::session::{ScopeVars, Stop};
 
 fn p95(mut v: Vec<Duration>) -> Duration {
     v.sort();
@@ -33,7 +33,7 @@ fn debug_launch_snapshot() {
         let body: String = (0..40)
             .map(|l| format!("def f_{i}_{l}(x):\n    return x * {l} + {i}\n"))
             .collect();
-        ratatoskr::fsio::write(dir.join(format!("m{i}.py")), body).unwrap();
+        stofn::fsio::write(dir.join(format!("m{i}.py")), body).unwrap();
     }
     let state = d.path().join("checkpoints");
     let first = stund::real::instant();
@@ -46,7 +46,7 @@ fn debug_launch_snapshot() {
             t.elapsed()
         })
         .collect();
-    ratatoskr::soft::out_line(&format!(
+    stofn::soft::out_line(&format!(
         "debug-launch-snapshot: 5000 files, first {:.1} ms, unchanged p95 {:.1} ms (budget 150)",
         ms(cold),
         ms(p95(runs))
@@ -87,7 +87,7 @@ fn a_stop(epoch: u64) -> Stop {
 fn debug_capture() {
     let d = tempfile::tempdir().unwrap();
     // sealed as the hub writes it (the capture's budget includes the encryption)
-    let key = ratatoskr::debug::runkey::random_key();
+    let key = skyggna::runkey::random_key();
     let mut file = RunFile::create(&d.path().join("r.drun"), CAP, &key).unwrap();
     let stops: Vec<Stop> = (0..200).map(a_stop).collect();
     let runs: Vec<Duration> = stops
@@ -114,7 +114,7 @@ fn debug_capture() {
             t.elapsed()
         })
         .collect();
-    ratatoskr::soft::out_line(&format!(
+    stofn::soft::out_line(&format!(
         "debug-capture: 200 stops (8 threads, 20 frames, 240 variables), p95 {:.3} ms (budget 1), file {} kB",
         ms(p95(runs)),
         file.size() / 1024

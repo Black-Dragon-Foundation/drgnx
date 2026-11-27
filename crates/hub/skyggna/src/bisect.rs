@@ -238,7 +238,15 @@ impl Stage {
         };
         std::fs::create_dir_all(&dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
-        crate::timeline::snapshot::restore_into(&self.root, &self.source, &dir, tree, None, &[])?;
+        crate::timeline::snapshot::restore_into(
+            &self.root,
+            &self.source,
+            &dir,
+            tree,
+            None,
+            &[],
+            &|p| las::restorable(p, &[]),
+        )?;
         Ok(dir)
     }
 

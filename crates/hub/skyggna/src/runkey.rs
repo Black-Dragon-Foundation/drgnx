@@ -222,7 +222,7 @@ pub mod secret {
     //! hub never calls Unlock and never a Prompt's `Prompt`; a prompt handed back (the collection locked meanwhile) is
     //! dismissed. A plain session: the secret goes over the user's own bus, as the bus itself is the boundary.
     use super::{ACCOUNT, Key, KeyStore, SERVICE, Unavailable, key_of, random_key};
-    use crate::debug::BoxFut;
+    use crate::BoxFut;
     use std::collections::HashMap;
     use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
@@ -376,7 +376,7 @@ pub mod keychain {
     //! The login Keychain, with user interaction off around each call: a locked keychain, or an item another program
     //! made, is an error, never a dialog.
     use super::{ACCOUNT, Key, KeyStore, SERVICE, Unavailable, key_of, random_key};
-    use crate::debug::BoxFut;
+    use crate::BoxFut;
     use security_framework::os::macos::keychain::SecKeychain;
 
     pub struct Keychain;

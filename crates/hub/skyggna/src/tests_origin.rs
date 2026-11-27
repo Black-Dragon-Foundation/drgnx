@@ -5,7 +5,7 @@ use super::BoxFut;
 use super::origin::{self, Link, Replay, Traced, trail};
 use std::path::{Path, PathBuf};
 
-const STOCK: &str = include_str!("../../tests/fixtures/origin/stock.py");
+const STOCK: &str = include_str!("../tests/fixtures/origin/stock.py");
 
 /// The replay of a script: python3 runs it in a folder of its own with the tracer on.
 struct Direct {
@@ -265,7 +265,7 @@ fn the_card_shows_each_link_by_level() {
 
 #[test]
 fn a_js_files_stores_name_their_target_reads_and_pure_value() {
-    let text = include_str!("../../tests/fixtures/origin/stock.js");
+    let text = include_str!("../tests/fixtures/origin/stock.js");
     let files = vec![("/p/stock.js".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/stock.js").unwrap();
     let got: Vec<(u32, String, Vec<String>, Option<String>)> =

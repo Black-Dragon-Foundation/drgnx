@@ -53,7 +53,7 @@ impl Runs for OneRun {
 fn pin_hub() {
     let hub = skuld::workspace_bin("ratatoskr", None, None);
     assert!(hub.is_file(), "{} is not built", hub.display());
-    crate::idle::pin_exe_for_test(std::fs::canonicalize(&hub).unwrap());
+    stofn::exe::pin_exe_for_test(std::fs::canonicalize(&hub).unwrap());
 }
 
 /// A tools folder as Debug: Install Adapter makes it: `venv/` with debugpy, `js-debug/`. The venv is a real one
@@ -504,7 +504,7 @@ impl super::origin::Replay for Traces {
 fn a_python_trail_is_traced_in_sealed_replays() {
     saman::block_on_current(async move {
         // the origin fixture, stopped at its first pass of `return shortfall` (line 16)
-        let text = include_str!("../../tests/fixtures/origin/stock.py");
+        let text = include_str!("../tests/fixtures/origin/stock.py");
         let f = fixture_at(
             "stock.py",
             text,
@@ -553,7 +553,7 @@ fn a_python_trail_is_traced_in_sealed_replays() {
 fn a_js_trail_is_traced_by_logpoints_in_sealed_replays() {
     saman::block_on_current(async move {
         // the JS origin fixture, stopped at its first pass of `return shortfall` (line 17)
-        let text = include_str!("../../tests/fixtures/origin/stock.js");
+        let text = include_str!("../tests/fixtures/origin/stock.js");
         let f = fixture_at(
             "stock.js",
             text,

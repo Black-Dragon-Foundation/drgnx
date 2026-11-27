@@ -12,14 +12,15 @@ use runstav::methods::history::{AgentLines, BlameCommit, HeadHunk, HunkMark, Hun
 /// which a file opens lean or in chunks and draws none.  Large-files v2's cost registry replaces this one constant.
 pub const MAX_BYTES: usize = 50 * 1024 * 1024;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// A test's own limit (a test thread's, so parallel tests do not see it).
     static TEST_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
-/// Run F with the limit at LIMIT bytes on this thread: a test of the guard needs no 50 MiB text.
-#[cfg(test)]
+/// Run F with the limit at LIMIT bytes on this thread: a test of the guard needs no 50 MiB text (other crates' tests:
+/// the `test-support` feature).
+#[cfg(any(test, feature = "test-support"))]
 pub fn with_limit<R>(limit: usize, f: impl FnOnce() -> R) -> R {
     TEST_LIMIT.with(|l| l.set(Some(limit)));
     let out = f();
@@ -29,7 +30,7 @@ pub fn with_limit<R>(limit: usize, f: impl FnOnce() -> R) -> R {
 
 /// Whether a text of LEN bytes gets marks: the one named check every mark builder asks.
 pub fn within_limit(len: usize) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(limit) = TEST_LIMIT.with(std::cell::Cell::get) {
         return len <= limit;
     }

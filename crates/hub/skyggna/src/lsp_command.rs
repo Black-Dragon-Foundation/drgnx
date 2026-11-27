@@ -551,7 +551,7 @@ impl LspLauncher {
                     pid: proc.child.id(),
                     session: vars.session.clone(),
                 });
-                Ok(super::wire::over_tcp(stream, Box::new(proc)))
+                Ok(super::launchers::over_tcp(stream, Box::new(proc)))
             }
             Err(e) => {
                 Proc::signal(&mut proc, Sig::Kill);
@@ -660,7 +660,8 @@ impl LspLauncher {
                 ))
             })?;
         super::blocked::wait_owned(port, proc.child.id(), self.within.port).await?;
-        let stream = super::wire::connect_tcp(SocketAddr::from(([127, 0, 0, 1], port))).await?;
+        let stream =
+            super::launchers::connect_tcp(SocketAddr::from(([127, 0, 0, 1], port))).await?;
         Ok((port, stream))
     }
 
@@ -692,8 +693,9 @@ impl Launcher for LspLauncher {
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             // the port may have been freed and bound by another process since: only the server's own listener is joined
             super::blocked::wait_owned(port, pid, self.within.port).await?;
-            let stream = super::wire::connect_tcp(SocketAddr::from(([127, 0, 0, 1], port))).await?;
-            Ok(super::wire::over_tcp(
+            let stream =
+                super::launchers::connect_tcp(SocketAddr::from(([127, 0, 0, 1], port))).await?;
+            Ok(super::launchers::over_tcp(
                 stream,
                 Box::new(super::session::NoProc),
             ))

@@ -379,7 +379,7 @@ impl Store {
             if let Some(dir) = f.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            crate::records::write_atomic(&f, &text)
+            crate::fsio::write_atomic(&f, &text)
         });
     }
 

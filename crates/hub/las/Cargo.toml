@@ -14,6 +14,8 @@ runstav = { path = "../runstav", version = "0.1.0" }
 norn = { path = "../norn", version = "0.1.0" }  # the matrix's effective cells
 gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the trace scope
 hermod = { path = "../hermod", version = "0.1.0" }  # the ACP launch spec
+eykt = { path = "../eykt", version = "0.1.0" }  # restorable: the snapshots' secret excludes
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["sync"] }  # restorable: the returned patch's glob
 serde_json.workspace = true
 sha2.workspace = true
 stig.workspace = true

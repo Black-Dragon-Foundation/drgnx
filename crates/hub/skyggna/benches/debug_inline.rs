@@ -1,12 +1,12 @@
 //! Inline values' hub row (spec §12, §8): `debug-inline`, a stop's values for a 2,000-line Python file stopped in a
 //! 200-line function with 40 locals, the parse cached (at most 8 ms at the 95th percentile; the first parse is
 //! printed). Ignored in normal runs; the combined gate pass runs it under the perf lock:
-//! `cargo test --release -p ratatoskr --bench debug_inline -- --ignored --nocapture --test-threads 1`.  It measures
+//! `cargo test --release -p skyggna --bench debug_inline -- --ignored --nocapture --test-threads 1`.  It measures
 //! and prints; the pass judges.  The file and the variables are made here from fixed arithmetic.
 
 use std::time::Duration;
 
-use ratatoskr::debug::inline::{Inline, Var};
+use skyggna::inline::{Inline, Var};
 
 fn p95(mut v: Vec<Duration>) -> Duration {
     v.sort();
@@ -65,7 +65,7 @@ fn debug_inline() {
         std::hint::black_box(s);
     }
     assert_eq!(inline.parses(), 1);
-    ratatoskr::soft::out_line(&format!(
+    stofn::soft::out_line(&format!(
         "debug-inline first_ms {:.3} p95_ms {:.3} (budget 8)",
         ms(first),
         ms(p95(times))

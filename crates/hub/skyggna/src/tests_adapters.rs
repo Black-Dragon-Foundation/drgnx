@@ -187,7 +187,7 @@ fn a_tcp_adapters_port_taken_by_a_stranger_is_never_connected_to() {
         stranger.set_nonblocking(true).unwrap();
         let port = stranger.local_addr().unwrap().port();
         let dir = tempfile::tempdir().unwrap();
-        let l = super::wire::Spawned {
+        let l = super::launchers::Spawned {
             argv: vec!["/bin/sh".into(), "-c".into(), "exec sleep 30".into()],
             env: vec![("PATH".into(), "/usr/bin:/bin".into())],
             cwd: dir.path().to_path_buf(),

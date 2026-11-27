@@ -278,7 +278,7 @@ pub fn plan(
 }
 
 /// The Node preload, written into each session's tmp (the program reads it there, inside the sandbox).
-pub const PRELOAD: &str = include_str!("../../../../../etc/debug-node-preload.js");
+pub const PRELOAD: &str = include_str!("../../../../etc/debug-node-preload.js");
 /// Its name in the session's tmp.
 pub const PRELOAD_NAME: &str = "drgnx-debug-preload.js";
 /// The process groups of every session's adapter and program, as they start: the macOS fork row's lsof sweep reads
@@ -537,7 +537,7 @@ impl Launcher for Blocked {
             };
             let connected =
                 match wait_owned(self.plan.port, adapter_pid, DEBUGGEE_LISTEN_WITHIN).await {
-                    Ok(()) => super::wire::connect_tcp(local(self.plan.port)).await,
+                    Ok(()) => super::launchers::connect_tcp(local(self.plan.port)).await,
                     Err(e) => Err(why_not_listening(
                         e,
                         adapter_pid,
@@ -599,7 +599,7 @@ impl Launcher for Blocked {
                     }
                 }));
             }
-            Ok(super::wire::over_tcp(s, Box::new(pair)))
+            Ok(super::launchers::over_tcp(s, Box::new(pair)))
         })
     }
 
@@ -610,8 +610,8 @@ impl Launcher for Blocked {
                 .ok_or("the session's adapter is not running")
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             wait_owned(self.plan.port, group, DEBUGGEE_LISTEN_WITHIN).await?;
-            Ok(super::wire::over_tcp(
-                super::wire::connect_tcp(local(self.plan.port)).await?,
+            Ok(super::launchers::over_tcp(
+                super::launchers::connect_tcp(local(self.plan.port)).await?,
                 Box::new(NoProc),
             ))
         })

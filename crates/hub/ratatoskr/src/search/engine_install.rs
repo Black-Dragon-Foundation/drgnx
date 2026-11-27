@@ -111,7 +111,7 @@ fn unpack(asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
         if file.ends_with(".zip") {
             stofn::unpack::unpack(&path, &staging, limits)
         } else {
-            crate::debug::install::unpack_tgz(&path, &staging, limits, None)
+            stofn::unpack::unpack_tgz(&path, &staging, limits, None)
         }
         .map_err(|e| format!("{file}: {e}"))
     };

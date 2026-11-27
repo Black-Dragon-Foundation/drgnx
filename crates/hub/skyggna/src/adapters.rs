@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// The table drgnx ships.
-pub const BUILTIN: &str = include_str!("../../../../../etc/debug-adapters.eld");
+pub const BUILTIN: &str = include_str!("../../../../etc/debug-adapters.eld");
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

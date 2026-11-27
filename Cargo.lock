@@ -4231,6 +4231,7 @@ name = "las"
 version = "0.1.0"
 dependencies = [
  "brokkr",
+ "eykt",
  "gleipnir",
  "hattr",
  "hermod",
@@ -4238,6 +4239,7 @@ dependencies = [
  "runstav",
  "serde_json",
  "sha2 0.11.1",
+ "sleipnir",
  "stig",
  "stofn",
  "tempfile",
@@ -5958,7 +5960,6 @@ dependencies = [
  "hulda",
  "hyper",
  "hyper-util",
- "jsonc-parser",
  "kall",
  "kanna",
  "las",
@@ -5986,7 +5987,6 @@ dependencies = [
  "saga",
  "saman",
  "secrecy",
- "security-framework",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -5994,6 +5994,7 @@ dependencies = [
  "similar",
  "skald",
  "skuld",
+ "skyggna",
  "sleipnir",
  "spegill",
  "stig",
@@ -6017,11 +6018,8 @@ dependencies = [
  "vitni",
  "vor",
  "vordr",
- "xxhash-rust",
- "zbus",
  "zeroize",
  "zip",
- "zstd",
 ]
 
 [[package]]
@@ -7165,6 +7163,53 @@ dependencies = [
  "stund",
  "tokio",
  "villa",
+]
+
+[[package]]
+name = "skyggna"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "dromi",
+ "eitri",
+ "eykt",
+ "flate2",
+ "gleipnir",
+ "hrafn",
+ "huginn",
+ "jsonc-parser",
+ "kall",
+ "kanna",
+ "las",
+ "libc",
+ "regex",
+ "ring",
+ "rodd",
+ "runstav",
+ "rustix",
+ "saman",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skald",
+ "skuld",
+ "stig",
+ "stofn",
+ "stund",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tree-sitter",
+ "villa",
+ "vor",
+ "xxhash-rust",
+ "zbus",
+ "zeroize",
+ "zip",
+ "zstd",
 ]
 
 [[package]]

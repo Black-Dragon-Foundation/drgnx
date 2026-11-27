@@ -9,7 +9,7 @@
 //!   --no-deps`, so only the pinned file is accepted.
 //! - **A system package** (`:system`): never run; the error says the command.
 
-use crate::browser::install::fetch;
+use kanna::install::fetch;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;

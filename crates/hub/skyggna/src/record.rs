@@ -837,7 +837,7 @@ impl Records {
         let mut sealed = meta.clone();
         sealed.start = seal_start(&key, &meta.start);
         let text = serde_json::to_string(&sealed).unwrap_or_default();
-        if let Err(e) = crate::records::write_atomic(&self.file(&meta.id, "json"), &text) {
+        if let Err(e) = crate::fsio::write_atomic(&self.file(&meta.id, "json"), &text) {
             tracing::warn!(target: "drgnx::debug", "run {}: {e}", meta.id);
         }
         true
