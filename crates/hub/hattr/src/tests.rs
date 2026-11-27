@@ -13,7 +13,7 @@ fn config(entries: &str) -> tempfile::TempDir {
 
 fn write(dir: &Path, entries: &str) {
     let file = dir.join("settings.el");
-    crate::fsio::write(
+    stofn::fsio::write(
         &file,
         format!(";;; settings.el\n(drgnx-settings\n :version 1\n{entries})\n"),
     )
@@ -350,7 +350,7 @@ fn a_broken_file_gives_strict_defaults_and_last_good() {
     assert!(good.values.agents_allow_unsandboxed);
     assert_eq!(ids(&good)[0], "mine");
     // the same file, broken: an unbalanced paren
-    crate::fsio::write(
+    stofn::fsio::write(
         dir.path().join("settings.el"),
         "(drgnx-settings :version 1\n (drgnx-agents-allow-unsandboxed t)\n (drgnx-ai-providers ((other :kind openai :url \"https://o.example\")))\n",
     )
@@ -399,7 +399,7 @@ fn a_group_writable_file_is_refused() {
         l.problems[0].text
     );
     std::fs::remove_dir(&file).unwrap();
-    crate::fsio::write(&file, vec![b' '; (load::MAX_BYTES + 1) as usize]).unwrap();
+    stofn::fsio::write(&file, vec![b' '; (load::MAX_BYTES + 1) as usize]).unwrap();
     let l = Settings::load(dir.path(), &Kv::default());
     assert!(
         l.problems[0].text.contains("over 1 MiB"),
@@ -554,7 +554,7 @@ fn refresh_reads_again_only_when_the_stamp_changed() {
     saman::block_on_current(async move {
         let dir = config(" (drgnx-agents-mcp (bogus))\n");
         let db_dir = tempfile::tempdir().unwrap();
-        let (_store, db) = crate::runtime_db::open(db_dir.path()).unwrap();
+        let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
         let s = Settings::new();
         assert!(s.refresh().await.is_empty(), "nothing before open");
         s.open(dir.path().to_path_buf(), db.clone());
@@ -576,9 +576,7 @@ fn refresh_reads_again_only_when_the_stamp_changed() {
             "the same problem is not told again"
         );
         assert_eq!(s.current().status().presets, 17);
-        let kept = crate::gateway::kv_get(&db, load::KV_LAST_GOOD)
-            .await
-            .unwrap();
+        let kept = vitni::kv::kv_get(&db, load::KV_LAST_GOOD).await.unwrap();
         assert!(kept.contains("m.example"), "{kept}");
     })
 }

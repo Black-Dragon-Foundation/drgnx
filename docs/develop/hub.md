@@ -13,6 +13,7 @@ crates above it in this table, and `standards.toml` (`[[layer]]`) fails a back-e
 | `stofn` | the standards shims (`soft`, `fsio`, `proc`), `shell_env`, the wire error helpers, `Origin`, `Caller` and `peer_allowed`, a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
 | `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`) and `project::project_of` | `eitri`, `gleipnir`, `norn`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
 | `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`) | `eitri`, `eykt`, `saman`, `stofn`, `urdr`, `villa` |
+| `hattr` | the settings the hub reads itself (`settings.el` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps); the hub's `settings::agents` (the editors the agents' settings tools ask) stays in `ratatoskr` | `eitri`, `eykt`, `hrafn`, `huginn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `urdr`, `villa`, `vitni` |
 
 ## Processes
 
@@ -4052,8 +4053,8 @@ Ratatoskr reads `<config>/settings.el` itself, and the shipped `settings/runtime
 time (`include_str!`): the hub and the editor are built from one checkout, so with no editor connected the hub still
 has every preset and built-in profile (unified settings design §11.1; amends runtime design §5.9). Both are read as
 data with `huginn` ([settings.md](settings.md#the-data-subset)): never loaded, never written. The code is
-`crates/hub/ratatoskr/src/settings/` (`mod.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
-reading and fallbacks; `profiles.rs`, `providers.rs`: the types).
+the `hattr` crate, `crates/hub/hattr/src/` (`lib.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
+reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub re-exports as `settings`.
 
 - **Only the runtime settings.** `settings::RUNTIME` lists them with their Rust type and fallback: the
   `drgnx-agents-{profiles,default,mcp,routes,openrouter,allow-unsandboxed}` (`strict`) and `drgnx-ai-{providers,roles}`
