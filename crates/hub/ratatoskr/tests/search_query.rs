@@ -265,7 +265,7 @@ fn mcp_search_answers_with_lag_line() {
         assert!(text.starts_with("core/hub.el:"), "{text}");
         let last = text.trim_end().lines().last().unwrap();
         assert!(
-            last.starts_with("vectors: not used (built-in model not downloaded"),
+            last.starts_with("vectors: not used (the engine waits: the engine is not installed"),
             "{last}"
         );
         assert!(
@@ -442,6 +442,9 @@ fn typing_method_holds_tier2() {
 #[test]
 fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
     let root = Root::new();
+    // a source to hold: the default `embed` chain names only the engine, so with nothing installed tier 2 has no
+    // source and ends idle before it reads the disk
+    install_model(&root);
     ratatoskr::fsio::write(
         root.dir.path().join("q/statvfs"),
         "1000000000 2199023255552\n",

@@ -26,4 +26,4 @@
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "index_delete", "arguments": {}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 9, "error": {"code": -32602, "message": "Unknown tool: index_delete"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "search/list"}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"roots": [{"why": {"name": "no-embedder"}}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"roots": [{"why": {"name": "engine"}}]}}}
