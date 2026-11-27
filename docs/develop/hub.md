@@ -4,9 +4,13 @@ User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-t
 
 ## Crates of the hub
 
-`ratatoskr` is being split into crates, one wave at a time (plan: the ratatoskr split). A crate depends only on the
-crates above it in this table, and `standards.toml` (`[[layer]]`) fails a back-edge, a dev-dependency back-edge too.
-`ratatoskr` re-exports each moved module under its old path (`ratatoskr::fsio`, `crate::soft`), so callers did not change.
+`ratatoskr` is split into the crates below (plan: the ratatoskr split). A crate depends only on the crates above it
+in this table, and `standards.toml` (`[[layer]]`) fails a back-edge, a dev-dependency back-edge too. `ratatoskr`
+re-exports each moved module under its old path (`ratatoskr::fsio`, `crate::soft`), so callers did not change. What
+stays in `ratatoskr` is the server, the front and the method handlers that take it, the command lines, the gateway,
+the sessions' MCP sockets, the edit history (until B1a Task 15b) and the tests that build a front; its `lib.rs` lists
+them. The crates below `ratatoskr` reach the front through the `Host` traits of `stjorn`, `starf` and `einherjar` and
+their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
 
 | Crate | What | Depends on |
 |---|---|---|
