@@ -152,6 +152,20 @@ fn named_by(c: &urdr::Connection, wt: &str) -> Result<Vec<i64>, CoordError> {
 /// The run R as a live entity with its links: its id.  A run already there with the same fields and links is left
 /// alone (no tx).
 pub(crate) async fn record_run(db: &CoordDb, r: &RunRecord) -> villa::Result<String> {
+    let seen = look(db, r).await?;
+    write(db, r, seen).await
+}
+
+/// What the graph held of a run when it was looked at: the entity, the ends it should link to (with whether each is
+/// linked) and its project's `n`.
+pub(crate) struct Seen {
+    old: Option<entity::Ent>,
+    ends: Vec<(i64, bool)>,
+    project: Option<i64>,
+}
+
+/// Look at what the graph has of R.
+pub(crate) async fn look(db: &CoordDb, r: &RunRecord) -> villa::Result<Seen> {
     let id = run_id(r.source, &r.key);
     let (rid, rr) = (id.clone(), r.clone());
     // what the graph has now, and the ends this run should link to
@@ -202,6 +216,13 @@ pub(crate) async fn record_run(db: &CoordDb, r: &RunRecord) -> villa::Result<Str
         }
         None => None,
     };
+    Ok(Seen { old, ends, project })
+}
+
+/// Write R as it was SEEN (nothing when the graph already holds it): its id.
+pub(crate) async fn write(db: &CoordDb, r: &RunRecord, seen: Seen) -> villa::Result<String> {
+    let id = run_id(r.source, &r.key);
+    let Seen { old, ends, project } = seen;
     let mut data = data_of(r);
     if let Some(o) = &old {
         keep_marks(&mut data, &o.data);
@@ -221,7 +242,10 @@ pub(crate) async fn record_run(db: &CoordDb, r: &RunRecord) -> villa::Result<Str
         ends.into_iter().map(|(n, _)| n).collect::<Vec<_>>(),
     );
     db.write(hub(), move |tx| {
-        let n = put(tx, &wid, &title, project, data, old.as_ref())?;
+        // the run may have been made since it was looked at (a second delivery of the same end): the writer is
+        // serial, so what is there now decides between creating and updating
+        let now = entity::by_id(tx.sql(), &wid)?;
+        let n = put(tx, &wid, &title, project, data, now.as_ref())?;
         for end in ends {
             link::add(tx, n, "ran_for", end, None, Origin::Recorded, None)?;
         }

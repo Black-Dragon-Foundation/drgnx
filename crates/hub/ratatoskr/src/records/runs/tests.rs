@@ -524,6 +524,27 @@ fn graph_read_neighbors_of_a_commit_include_its_runs() {
     })
 }
 
+// [D] a temp work.db; the order is forced: both deliveries look before either writes
+#[test]
+fn two_deliveries_of_one_check_end_make_one_run_and_no_error() {
+    saman::block_on_current(async {
+        let w = W::new().await;
+        let r = sent(|f| f(&end(CheckRole::Gate))).remove(0);
+        let first = look(&w.db, &r).await.unwrap();
+        let second = look(&w.db, &r).await.unwrap();
+        let x = write(&w.db, &r, first).await.unwrap();
+        let y = write(&w.db, &r, second)
+            .await
+            .expect("the second delivery finds the run already there");
+        assert_eq!(x, y);
+        assert_eq!(
+            w.count("select count(*) from entity where kind = 'run'")
+                .await,
+            1
+        );
+    })
+}
+
 // [D] a temp work.db
 #[test]
 fn compaction_drops_old_stages_and_keeps_the_run() {
