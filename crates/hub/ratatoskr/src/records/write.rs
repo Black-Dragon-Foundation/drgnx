@@ -192,7 +192,7 @@ fn text_of(ps: &[Piece]) -> String {
 }
 
 /// Make the graph hold TEXT (a record file's text) as the pieces of PATH, in one transaction as ACTOR's meta; with
-/// ADOPT the file is marked adopted in the same one.  Answers the tx id.
+/// ADOPT (the root it is adopted under) the file is marked adopted in the same one.  Answers the tx id.
 async fn apply_text(
     db: &CoordDb,
     actor: &Actor,
@@ -200,20 +200,21 @@ async fn apply_text(
     rk: RecordKind,
     parse: &'static str,
     text: &str,
-    adopt: bool,
+    adopt: Option<&Path>,
 ) -> Result<u64, Error> {
     let doc: AnyDoc = import::parse(parse, text).ok_or_else(|| invalid("unknown record kind"))?;
     let ops = import::ops(&doc, path);
     let data: Vec<serde_json::Value> = ops.iter().map(|o| data_of(o, path, rk)).collect();
-    let mark = adopt.then(|| adopted_key(path));
+    // the mark holds the root the file is adopted under, as an import's does (the sync asks that root's git rules)
+    let mark = adopt.map(|root| (adopted_key(path), root.to_string_lossy().into_owned()));
     db.write(actor.meta.clone(), move |tx| {
         let acts = diff(tx.sql(), &ops, &data)?;
         apply_acts(acts, &ops, &data, Some(&mut *tx))?;
         link_structure(tx, &ops)?;
-        if let Some(k) = &mark {
+        if let Some((k, root)) = &mark {
             tx.sql().execute(
                 "insert or replace into kv (key, value) values (?1, ?2)",
-                (k, "1"),
+                (k, root),
             )?;
         }
         Ok(tx.id() as u64)
@@ -239,7 +240,7 @@ async fn create_file(
     actor.scope.allows_path(&file).map_err(fail)?;
     paths::create_new_file(root, &file, text).map_err(invalid)?;
     let parse = super::parse_of(rk);
-    match apply_text(db, actor, &file, rk, parse, text, true).await {
+    match apply_text(db, actor, &file, rk, parse, text, Some(root)).await {
         Ok(tx) => Ok((file, tx)),
         Err(e) => {
             crate::soft::done(std::fs::remove_file(&file), "std::fs::remove_file");
@@ -380,7 +381,7 @@ pub(crate) async fn write_core_events(
                     ));
                 }
             }
-            let tx = apply_text(db, actor, &file, rk, parse, &new, false).await?;
+            let tx = apply_text(db, actor, &file, rk, parse, &new, None).await?;
             let events = sync_after(db, views, &file, rk).await?;
             Ok((written(db, &file, tx).await?, events))
         }
@@ -685,6 +686,26 @@ mod tests {
             assert_eq!(key_id(&r, "section goals"), key_id(&r2, "section goals"));
             assert_eq!(key_id(&r, "section data"), key_id(&r2, "section data"));
             assert!(r2.version > r.version);
+        })
+    }
+
+    /// A file adopted by a write that became git-ignored is not rewritten by the sync after the next write (RF5).
+    #[test]
+    fn a_written_file_that_became_git_ignored_is_not_rewritten() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let r = created(&f).await;
+            let before = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            crate::fsio::write(f.root.join(".gitignore"), format!("{SPEC_PATH}\n")).unwrap();
+            let edit = w(json!({"record": r.record, "kind": "spec",
+            "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
+            "base_version": r.version}));
+            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
+            assert_eq!(
+                crate::fsio::read_to_string(file_of(&f)).unwrap(),
+                before,
+                "never rewritten"
+            );
         })
     }
 

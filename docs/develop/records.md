@@ -69,7 +69,7 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   `gix-ignore` with no `git` process (`records::ignore::GitIgnore`). A git-ignored folder is not entered at all (the
   org folder's repositories, `.claude/worktrees/`), so its files are not listed one by one. A file already adopted
   that is now skipped is forgotten at the next full import, like a deleted one; a sync never reads or rewrites a file
-  over the limit, nor one that became git-ignored (its adoption mark holds the root whose rules are asked). `--path` on a skipped file is refused (`FILE is over 2 MiB` / `FILE is git-ignored`).
+  over the limit, nor one that became git-ignored (its adoption mark holds the root whose rules are asked, whether an import or a `records/write` adopted it). `--path` on a skipped file is refused (`FILE is over 2 MiB` / `FILE is git-ignored`).
 - **Not for this project.** `records/forget-root {root}` (the user only; `ratatoskr graph forget-root ROOT`) retires
   every record of a file under ROOT, with the links and rulings those files made and their marks (base, view,
   adoption), and turns ROOT's `records.adopt` off. It answers `{pieces, files}`. No file is read, written or touched:
