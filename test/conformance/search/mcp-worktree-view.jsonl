@@ -1,6 +1,6 @@
 {"scenario": "search/mcp-worktree-view", "requires": ["v1"], "doc": "Hrafn H1: the MCP search tools take the agent's own worktree. A session pinned to a project's main checkout passes `worktree` (an absolute path `git worktree list` names for that project) and the answer is that worktree's (the lag line says worktree); a path the list does not name (another repository, a plain folder, a path with .., a relative path) is refused with the rule, and the tool schema carries the argument."}
 {"do": "root"}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-mcp (coordination search)))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.mcp = [\"coordination\", \"search\"]\n"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b topic $ROOT/wt && printf 'fn beta_only() {}\\n' > $ROOT/wt/b.rs && mkdir -p $ROOT/other && cd $ROOT/other && git init -q && printf 'fn gamma() {}\\n' > g.rs && git add g.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}

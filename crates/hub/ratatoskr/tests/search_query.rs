@@ -767,7 +767,7 @@ macro_rules! tool {
 fn an_mcp_query_with_a_worktree_answers_from_its_view() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let root = Root::new();
-        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, wt) = project_with_tree(&root);
         std::fs::remove_file(wt.join("core/hub.el")).unwrap();
         let (_hub, mut c) = ready(&root, 1);
@@ -829,7 +829,7 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
 fn an_mcp_worktree_outside_the_repository_is_refused() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let root = Root::new();
-        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, wt) = project_with_tree(&root);
         let other = root.dir.path().join("h/other");
         repo(
@@ -880,7 +880,7 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
 fn an_mcp_query_without_a_worktree_answers_as_before() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let root = Root::new();
-        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, wt) = project_with_tree(&root);
         let (_hub, mut c) = ready(&root, 1);
         seeded_answer(&mut c, &wt);
