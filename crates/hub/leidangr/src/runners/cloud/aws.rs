@@ -1312,23 +1312,27 @@ pub(super) mod tests {
     impl Mock {
         pub(in crate::runners::cloud) fn start() -> Mock {
             use std::io::BufRead;
-            let mut child = crate::proc::Command::new(crate::embed::tests::mock_binary())
-                .args([
-                    "cloud",
-                    "--listen",
-                    "127.0.0.1:0",
-                    "--podman-remote",
-                    "none",
-                ])
-                .args(["--prefix", "t", "--run", "r1", "--hub", "hub-1"])
-                .arg("--parent")
-                .arg(std::process::id().to_string())
-                .spawn(
-                    crate::proc::Io::Null,
-                    crate::proc::Io::Pipe,
-                    crate::proc::Io::Inherit,
-                )
-                .unwrap();
+            let mut child = crate::proc::Command::new(skuld::workspace_bin_built(
+                "domr",
+                "ratatoskr-mock",
+                None,
+            ))
+            .args([
+                "cloud",
+                "--listen",
+                "127.0.0.1:0",
+                "--podman-remote",
+                "none",
+            ])
+            .args(["--prefix", "t", "--run", "r1", "--hub", "hub-1"])
+            .arg("--parent")
+            .arg(std::process::id().to_string())
+            .spawn(
+                crate::proc::Io::Null,
+                crate::proc::Io::Pipe,
+                crate::proc::Io::Inherit,
+            )
+            .unwrap();
             let mut line = String::new();
             std::io::BufReader::new(child.stdout.take().unwrap())
                 .read_line(&mut line)

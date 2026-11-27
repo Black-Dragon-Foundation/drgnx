@@ -2,9 +2,9 @@
 //! /tmp/glp-XXXXXX and never reach `~`; the real runs are `tests/launch_sandboxed.rs`.
 
 use super::*;
-use crate::agents::lock::Enforced;
-use crate::sandbox::{context_for, session_spec};
+use crate::{context_for, session_spec};
 use gleipnir::{Mode, Net, Target, Tier};
+use las::Enforced;
 use std::fs;
 
 struct Fx {
@@ -444,7 +444,7 @@ fn a_chat_is_not_a_worker_and_a_bad_session_id_is_refused() {
 /// dir, the network provider-only, and nothing is made in the project.
 #[test]
 fn a_chat_in_a_project_reads_it_and_writes_only_its_scratch() {
-    use crate::agents::lock::PROTECTED_RO;
+    use las::PROTECTED_RO;
     let fx = Fx::new();
     let env = fx.env();
     let project = fx.p("proj");
@@ -582,7 +582,7 @@ fn a_project_chat_keeps_its_claude_project_folder_apart_from_yours() {
 /// B3: the lock's real list is relative; it is pinned inside the worktree, missing entries included.
 #[test]
 fn the_real_protected_list_is_pinned_in_the_worktree() {
-    use crate::agents::lock::PROTECTED_RO;
+    use las::PROTECTED_RO;
     let fx = Fx::new();
     fs::create_dir_all(fx.p("wt/.git")).unwrap();
     let mut plan = fx.plan(".claude");
@@ -605,7 +605,7 @@ fn the_real_protected_list_is_pinned_in_the_worktree() {
 /// B3: a linked worktree has `.git` as a file, so `.git/hooks` has no place to be pinned; the rest still are.
 #[test]
 fn a_linked_worktrees_missing_hooks_dir_is_left_out() {
-    use crate::agents::lock::PROTECTED_RO;
+    use las::PROTECTED_RO;
     let fx = Fx::new();
     crate::fsio::write(fx.p("wt/.git"), "gitdir: /elsewhere").unwrap();
     let mut plan = fx.plan(".claude");
@@ -653,10 +653,10 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
     // the run root, the data dir's downloaded browsers and the two hub-owned CLI homes: nothing else of the state folder
     let mut open = vec![
         fs::canonicalize(state.join("hub")).unwrap().join("runs"),
-        crate::sandbox::true_name(&paths::data_dir(&env).join("browsers")).unwrap(),
+        crate::true_name(&paths::data_dir(&env).join("browsers")).unwrap(),
         // Kimi Code's and DeepSeek Harness's hub-owned homes
-        crate::sandbox::true_name(&state.join("agents").join("kimi-code")).unwrap(),
-        crate::sandbox::true_name(&state.join("agents").join("dsh")).unwrap(),
+        crate::true_name(&state.join("agents").join("kimi-code")).unwrap(),
+        crate::true_name(&state.join("agents").join("dsh")).unwrap(),
     ];
     open.sort();
     assert_eq!(ctx.open_inside_closed, open);
@@ -690,7 +690,7 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
 /// source repository's `.git` is nowhere in the spec, readable or writable.
 #[test]
 fn a_snapshot_workers_git_folder_is_its_own_and_the_source_repo_is_not_given() {
-    use crate::agents::lock::PROTECTED_RO;
+    use las::PROTECTED_RO;
     let fx = Fx::new();
     let env = fx.env();
     let source = fx.p("repo/.git");
@@ -769,7 +769,7 @@ fn a_snapshot_workers_git_folder_is_its_own_and_the_source_repo_is_not_given() {
     // the stubs the hub made for the lock's files go with the session, unless the agent filled them
     assert!(wt.join(".envrc").is_file() && wt.join("mise.toml").is_file());
     crate::fsio::write(wt.join("mise.toml"), "[tools]\n").unwrap();
-    crate::sandbox::remove_stubs(&scratch_path(&env, "S1"), &wt);
+    crate::remove_stubs(&scratch_path(&env, "S1"), &wt);
     assert!(!wt.join(".envrc").exists(), "an empty stub is removed");
     assert!(wt.join("mise.toml").exists(), "a file with content stays");
 }
@@ -839,7 +839,7 @@ impl Tools {
         env: &Env,
         argv: &[&str],
         tier: Tier,
-    ) -> Result<crate::sandbox::SessionSpec, gleipnir::Refusal> {
+    ) -> Result<crate::SessionSpec, gleipnir::Refusal> {
         let target = match tier {
             Tier::Full => Target::LinuxBwrap,
             Tier::Reduced => Target::LinuxReduced,
@@ -851,7 +851,7 @@ impl Tools {
         let scratch = scratch_dir(env, &shape.sid).unwrap();
         let built = session_spec(env, &ctx, &plan, &shape, &scratch, tier, target)?;
         let valid = gleipnir::validate(built.spec, &ctx, target)?;
-        Ok(crate::sandbox::SessionSpec {
+        Ok(crate::SessionSpec {
             spec: valid.spec().clone(),
             program: built.program,
         })
@@ -1057,15 +1057,15 @@ fn the_cdp_secret_is_never_in_argv_or_logs() {
     let program = fx.p("chrome/chrome");
     fs::create_dir_all(program.parent().unwrap()).unwrap();
     crate::fsio::write(&program, "#!/bin/sh\n").unwrap();
-    let secret = crate::browser::Secret([0xc3; 32]);
+    let secret = kanna::Secret([0xc3; 32]);
     let hex = secret.hex();
     let shape = SessionShape {
         sockets: vec![],
-        browser: Some(crate::sandbox::BrowserShape {
+        browser: Some(crate::BrowserShape {
             program,
-            kind: crate::browser::resolve::Kind::Full,
-            web_port: crate::sandbox::WEB_PORT,
-            cdp_port: crate::sandbox::CDP_PORT,
+            kind: kanna::resolve::Kind::Full,
+            web_port: crate::WEB_PORT,
+            cdp_port: crate::CDP_PORT,
             local_ports: vec![3000],
             max_message: 1 << 20,
             secret,
@@ -1097,7 +1097,7 @@ fn the_cdp_secret_is_never_in_argv_or_logs() {
     let b = built.spec.browser.as_ref().unwrap();
     assert!(b.host_args.iter().all(|a| !a.contains(&hex)));
     // the prepared launch's argv (bwrap's, the helper's): where this host has a full tier to prepare it on
-    let helper = crate::sandbox::helper_at(&std::env::current_exe().unwrap());
+    let helper = crate::helper_at(&std::env::current_exe().unwrap());
     let Ok(sb) = Sandbox::detect(Tier::Full, helper, None) else {
         crate::soft::err_line("no bubblewrap here: the argv half is the sandbox lane's");
         return;
@@ -1143,7 +1143,7 @@ fn a_replayed_launch_sees_the_recording_and_its_scratch_dir() {
         sockets: vec![],
         browser: None,
     };
-    let dirs = crate::recording::ReplayDirs {
+    let dirs = spegill::ReplayDirs {
         read: vec!["/rec/run".into(), "/bin/dir".into()],
         write: vec!["/scratch/replay".into()],
     };

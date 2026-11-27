@@ -13,6 +13,8 @@
 //!   what a `shared` runner's results may not do.
 //! - [`projects`]: the projects the user registered, and which clone here belongs to which: a job's project id.
 //! - [`cloud`]: cloud machines: the providers over plain HTTPS (AWS first), their credentials by command.
+//!
+//! The `runner/*` and `jobs/*` method handlers stay in `ratatoskr` (`runners::{methods, jobs}`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,11 +31,9 @@ pub mod green;
 pub mod health;
 pub mod images;
 pub mod jobpack;
-pub mod jobs;
 pub mod keys;
 pub mod link;
 pub mod local;
-pub mod methods;
 pub mod projects;
 pub mod queue;
 pub mod records;

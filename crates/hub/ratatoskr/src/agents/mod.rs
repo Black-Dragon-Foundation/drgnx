@@ -21,7 +21,7 @@ pub mod explain;
 pub mod grants;
 pub mod handoff;
 pub mod identity;
-pub mod launch;
+pub use dromi::launch;
 pub use las as lock;
 pub mod net;
 pub mod past;

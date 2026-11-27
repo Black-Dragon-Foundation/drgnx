@@ -10,9 +10,12 @@
 //! `timed-out`, written before the hub kills it) and, once it ended, `result.json`.  A folder without `result.json` is
 //! running; the hub's monitor (or, after a restart, the re-attached one) writes the result once.
 
-pub(crate) mod check;
+//!
+//! The `exec/*` method handlers, `check` (`jobs check`) and `hostgrants` (a session's host-port cards) stay in
+//! `ratatoskr`'s `exec`; they reach this module through its re-export.
+
 pub mod container;
-pub(crate) mod hostgrants;
+pub mod ends;
 pub mod keys;
 pub mod net;
 pub mod packages;
@@ -22,8 +25,6 @@ pub mod unit;
 
 use crate::agents::launch::{self, NetCell};
 use crate::agents::lock::{Enforced, LaunchPlan};
-use crate::dispatch::Caller;
-use crate::front::Front;
 use crate::runners::local::{Admission, LocalRunner};
 use crate::runners::projects::Projects;
 use crate::runners::queue::{
@@ -32,10 +33,7 @@ use crate::runners::queue::{
 use crate::runners::sync;
 use crate::sandbox::SessionShape;
 use gleipnir::{Refusal, Rule};
-use runstav::methods::exec::{
-    ById, ExecDone, ExecKind, ExecRow, ExecStatus, ExecSummary, Jobs, ListParams, LogParams,
-    LogSlice, StartParams, Started,
-};
+use runstav::methods::exec::{ExecDone, ExecKind, ExecRow, ExecStatus, ExecSummary, StartParams};
 use runstav::wire::{Error, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -214,8 +212,8 @@ impl Live {
     }
 
     /// Job ID of SESSION runs, as a start records it (for the tests of the modules that read the running jobs).
-    #[cfg(test)]
-    pub(crate) fn started(&self, id: &str, session: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn started(&self, id: &str, session: &str) {
         self.add(id, Some(session.to_string()));
     }
 
@@ -267,9 +265,9 @@ pub struct Hooks {
     /// The hub's host addresses and never-set (the browser's watches), which a networked job's proxy judges
     /// `host.drgnx.internal` by; none: fresh empty sets (tests).
     pub nevers: Option<crate::browser::nevers::Nevers>,
-    /// What a session's networked job asks the user through (a host port on a card, [`hostgrants`]); none: its
-    /// proxy's refusals ask nothing.
-    pub cards: Option<hostgrants::Hub>,
+    /// What a session's networked job asks the user through (a host port on a card, `ratatoskr::exec::hostgrants`);
+    /// none: its proxy's refusals ask nothing.
+    pub cards: Option<Cards>,
     /// The providers' key variables (`key_env`) as the settings say now: never in a user's job's environment.
     pub key_envs: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// The cgroup folder of a local job's slice, by job id, for the progress guard; none: the job's
@@ -280,10 +278,39 @@ pub struct Hooks {
     pub guard_read: Option<GuardRead>,
     /// The projects' edit histories and the state folder they live in: a runner's applied changes are one version
     /// there. None: they are applied unrecorded (tests).
-    pub history: Option<(Arc<crate::history::wire::Hubs>, PathBuf)>,
+    pub history: Option<Arc<dyn ReturnedHistory>>,
     /// Unit tests: a session's job runs as the user's do (they have no sandbox helper).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub plain_sessions: bool,
+}
+
+/// [`Hooks::cards`]: for job JOB of session SID, the loop that turns its proxy's EVENTS into cards, the session's
+/// grants set on WEB first; answers the loop's task (abort it when the job ends).
+pub type Cards = Arc<
+    dyn Fn(
+            String,
+            String,
+            Arc<gleipnir::net::proxy::WebState>,
+            tokio::sync::mpsc::Receiver<gleipnir::net::proxy::ProxyEvent>,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::clock::Spawned<()>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// [`Hooks::history`]: the projects' edit histories, where a runner's applied changes are one version.
+pub trait ReturnedHistory: Send + Sync {
+    /// The WRITES about to be applied to TREE, recorded as one version of SESSION's (or RUNNER's) at AT.
+    fn record(
+        &self,
+        tree: &Path,
+        writes: &crate::runners::returned::Writes,
+        session: Option<&str>,
+        runner: &str,
+        at: f64,
+    ) -> Result<(), String>;
+    /// Whether job JOB's patch is held for session SID, whose revert runs now (the revert lists it).
+    fn patch_returned(&self, sid: &str, job: &str) -> bool;
 }
 
 impl Default for Hooks {
@@ -301,7 +328,7 @@ impl Default for Hooks {
                 .ok()
                 .and_then(|e| e.parent().map(|d| d.join("drgnx-key"))),
             // tests and the conformance lane admit by count, never by the machine they happen to run on
-            admission: if cfg!(any(test, feature = "test-hooks")) {
+            admission: if cfg!(any(test, feature = "test-hooks", feature = "test-support")) {
                 Admission::Fixed(crate::runners::local::FIXED_SLOTS)
             } else {
                 Admission::default()
@@ -314,7 +341,7 @@ impl Default for Hooks {
             guard_slice: None,
             guard_read: None,
             history: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             plain_sessions: false,
         }
     }
@@ -332,15 +359,17 @@ struct End {
     rows: Vec<vordr::rows::Row>,
 }
 
-struct Inner {
-    root: PathBuf,
+/// The open runner's state ([`Runner::inner`]); `jobs check` (in `ratatoskr`) reads its root, queue and the frozen
+/// trees, and asks it for ids and a job's project.
+pub struct Inner {
+    pub root: PathBuf,
     hooks: Hooks,
     seq: AtomicU64,
     finishing: Mutex<HashSet<String>>,
     live: Arc<Live>,
     events: tokio::sync::broadcast::Sender<JobEvent>,
     /// Every machine's queue (`runners::queue`): this machine's admission and the runners'.
-    queue: Arc<Queue>,
+    pub queue: Arc<Queue>,
     /// The running networked jobs' stop doors: a graceful hub stop ends each `infra: proxy` ([`Runner::end_networked`]).
     nets: Mutex<std::collections::HashMap<String, NetStop>>,
     /// The running jobs that write a progress file (`--progress FILE`): the file and what the editors were sent of it.
@@ -351,12 +380,12 @@ struct Inner {
     /// The project registry, read from `runtime.db` at its first use ([`Inner::projects`]).
     projects: tokio::sync::OnceCell<Mutex<Projects>>,
     /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
-    /// when the check ends ([`check::start`]).
-    frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
+    /// when the check ends (`ratatoskr`'s `exec::check::start`).
+    pub frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
 }
 
 /// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
-type Who = (forseti::ProjectId, Option<String>);
+pub type Who = (forseti::ProjectId, Option<String>);
 
 /// The jobs whose `start` is between entering the queue and its own tick (`owned`: that `start` launches them), and
 /// those another tick (the queue's own, every 2 s) admitted in that window (`claimed`: the `start` takes them back).
@@ -496,7 +525,7 @@ impl Pending {
 impl ExecSpec {
     /// The scheduler's view of this job: its command, folders, time box and memory range, its PROJECT (the
     /// registry's id for its tree, [`crate::runners::projects`]; empty: none) and its placement's marks.
-    fn forseti_spec(
+    pub fn forseti_spec(
         &self,
         id: &str,
         memory: &str,
@@ -613,7 +642,7 @@ impl Default for Runner {
 }
 
 /// A session's `exec/start` on its way, in its worktree: dropped (answered or refused), it is not.
-pub(crate) struct Starting<'a> {
+pub struct Starting<'a> {
     runner: &'a Runner,
     worktree: PathBuf,
 }
@@ -655,7 +684,7 @@ pub fn moved_line(files: &[String]) -> String {
 
 /// The Emacs build and the Rust toolchain on this machine (`emacs`, `rustc`, `cargo` `--version`'s first lines, `none`
 /// for one that is missing), read once: as `core/drgnx-affected.el`'s stamp.
-pub(crate) fn env_stamp() -> &'static str {
+pub fn env_stamp() -> &'static str {
     static STAMP: OnceLock<String> = OnceLock::new();
     STAMP.get_or_init(|| {
         let tool = |p: &str| {
@@ -707,7 +736,7 @@ async fn facts_of(spec: &ExecSpec) -> Option<(vordr::facts::Facts, Snap)> {
 }
 
 /// This machine's platform in a job's facts: `OS-ARCH/local`.
-pub(crate) fn local_platform() -> String {
+pub fn local_platform() -> String {
     format!("{}-{}/local", std::env::consts::OS, std::env::consts::ARCH)
 }
 
@@ -922,10 +951,21 @@ impl Runner {
         self.inner.get().map(|i| i.queue.clone())
     }
 
-    fn inner(&self) -> Result<&Arc<Inner>, Refusal> {
+    /// The open runner's state, or why there is none yet.
+    pub fn inner(&self) -> Result<&Arc<Inner>, Refusal> {
         self.inner
             .get()
             .ok_or_else(|| setup("jobs are not open yet"))
+    }
+
+    /// Whether [`Runner::open`] ran.
+    pub fn is_open(&self) -> bool {
+        self.inner.get().is_some()
+    }
+
+    /// Every machine's queue, or the refusal that says the jobs are not open yet.
+    pub fn open_queue(&self) -> Result<Arc<Queue>, Refusal> {
+        Ok(self.inner()?.queue.clone())
     }
 
     /// Start a job; answers its id.  A session's job runs in that session's sandbox (its worktree, writable, is the
@@ -1126,7 +1166,7 @@ impl Runner {
     }
 
     /// A session's `exec/start` in WORKTREE is on its way until the answer drops.
-    pub(crate) fn starting(&self, worktree: PathBuf) -> Starting<'_> {
+    pub fn starting(&self, worktree: PathBuf) -> Starting<'_> {
         saman::lock(&self.starting).push(worktree.clone());
         Starting {
             runner: self,
@@ -1383,7 +1423,8 @@ impl Inner {
         rows
     }
 
-    fn new_id(&self) -> String {
+    /// A new job id (`x` + the ms + a counter); a check's id is one with `c` for `j`.
+    pub fn new_id(&self) -> String {
         let ms = (now() * 1000.0) as u64;
         format!("x{ms:x}{:x}", self.seq.fetch_add(1, Ordering::Relaxed))
     }
@@ -1425,7 +1466,7 @@ impl Inner {
     }
 
     /// SPEC's project, by the clone its tree is in: the registry's id, or none and why.
-    async fn who(&self, spec: &ExecSpec) -> Who {
+    pub async fn who(&self, spec: &ExecSpec) -> Who {
         let tree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
         let mut p = saman::lock(self.projects().await);
         let r = p.resolve(&tree);
@@ -1871,19 +1912,16 @@ impl Inner {
         crate::soft::done(
             crate::clock::blocking(move || {
                 let record = |tree: &Path, writes: &crate::runners::returned::Writes| {
-                    let Some((hubs, state)) = &history else {
+                    let Some(history) = &history else {
                         return Ok(());
                     };
-                    let (hub, tree) = hubs.of_tree(state, tree).map_err(|e| e.message)?;
-                    hub.on_returned_writes(&tree, writes, session.as_deref(), &runner, now())
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
+                    history.record(tree, writes, session.as_deref(), &runner, now())
                 };
                 // a patch that comes while its session's revert runs is kept, and the revert lists it
                 let patch = crate::runners::queue::returned_file(&dir, "patch", "");
                 let held = match (&history, &session) {
-                    (Some((hubs, _)), Some(sid)) if patch.metadata().is_ok_and(|m| m.len() > 0) => {
-                        crate::history::revert::patch_returned(hubs, sid, &id)
+                    (Some(history), Some(sid)) if patch.metadata().is_ok_and(|m| m.len() > 0) => {
+                        history.patch_returned(sid, &id)
                     }
                     _ => false,
                 };
@@ -2060,8 +2098,7 @@ impl Inner {
             if let (Some(_), Starter::Session(sid), Some(cards), Some(events)) =
                 (n, &spec.starter, &self.hooks.cards, jn.take_events())
             {
-                let (task, _) =
-                    hostgrants::start(cards.clone(), id, sid, jn.web().clone(), events).await;
+                let task = cards(id.to_string(), sid.clone(), jn.web().clone(), events).await;
                 jn.set_asker(task);
             }
             relay = Some(jn);
@@ -3069,11 +3106,12 @@ fn user_env(source: Vec<(OsString, OsString)>, key_envs: &[String]) -> Vec<(OsSt
 /// Tests and `test-hooks` builds with `DRGNX_TEST_PLAIN_JOBS` set: the conformance container has no sandbox helper;
 /// unit tests ask for it in their `Hooks`.
 fn unsandboxed_for_tests(_hooks: &Hooks) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if _hooks.plain_sessions {
         return true;
     }
-    cfg!(any(test, feature = "test-hooks")) && std::env::var_os("DRGNX_TEST_PLAIN_JOBS").is_some()
+    cfg!(any(test, feature = "test-hooks", feature = "test-support"))
+        && std::env::var_os("DRGNX_TEST_PLAIN_JOBS").is_some()
 }
 
 /// The rows of the whole log at PATH (`vordr::rows`), read a line at a time; none when it cannot be read.
@@ -3127,7 +3165,8 @@ fn tool_env(shell: &crate::shell_env::ShellEnv) -> Vec<(String, String)> {
         .collect()
 }
 
-fn error(code: ErrorCode, message: impl ToString) -> Error {
+/// A method's error: CODE and MESSAGE (the handlers in `ratatoskr::exec` answer with it too).
+pub fn error(code: ErrorCode, message: impl ToString) -> Error {
     Error {
         code,
         message: message.to_string(),
@@ -3135,103 +3174,8 @@ fn error(code: ErrorCode, message: impl ToString) -> Error {
     }
 }
 
-/// Open the runner on first use, from the front's folders, store and subscribers.
-/// Open the runner now (at the hub's start), so the jobs a hub before this one left running are watched again and
-/// their ends reach the sessions that started them.
-pub fn ensure_open(f: &Front) {
-    if let Err(e) = runner(f) {
-        tracing::warn!("jobs not re-attached: {}", e.message);
-    }
-}
-
-/// The queue of every machine, opening the runner first when it is not open yet.
-pub fn queue(f: &Front) -> Result<Arc<Queue>, Error> {
-    runner(f)?
-        .queue()
-        .ok_or_else(|| error(ErrorCode::Internal, "exec: the queue is not open yet"))
-}
-
-/// The project registry, opening the runner first when it is not open yet.
-pub async fn projects(f: &Front) -> Result<&Mutex<Projects>, Error> {
-    runner(f)?
-        .projects()
-        .await
-        .ok_or_else(|| error(ErrorCode::Internal, "exec: the jobs are not open yet"))
-}
-
-fn runner(f: &Front) -> Result<&Runner, Error> {
-    let r = &f.core.exec;
-    if r.inner.get().is_none() {
-        let dirs = f
-            .dirs
-            .get()
-            .ok_or_else(|| error(ErrorCode::Internal, "exec: the store is not open yet"))?;
-        let settings = f.settings.clone();
-        let mut hooks = Hooks {
-            writer: Some(f.writer.clone()),
-            editors: Some(f.editors.clone()),
-            shell_env: f.shell_env.clone(),
-            nevers: Some(f.browser_nevers.clone()),
-            cards: Some(hostgrants::Hub {
-                settings: f.settings.clone(),
-                writer: f.writer.clone(),
-                gate: f.core.matrix.clone(),
-                // read when the job starts, through the front the tools hold (it outlives the runner's hooks)
-                session: {
-                    let tools = f.tool_hub.clone();
-                    Arc::new(move |sid: &str| {
-                        let f = tools.front.get()?.upgrade()?;
-                        // an MCP session's columns are not held: the default (no role); browser.private asks anyway
-                        let who = f.core.agents.who(sid).unwrap_or_default();
-                        Some((
-                            who,
-                            crate::matrix_gate::ActionCtx::of_session(&f.core.runs.scopes(), sid),
-                        ))
-                    })
-                },
-            }),
-            // read at each start, so a provider added since is left out too (as `Front::provider_key_envs`)
-            key_envs: Arc::new(move || {
-                crate::settings::providers::effective(
-                    &crate::settings::defaults().presets,
-                    &settings.current().loaded.values.ai_providers,
-                )
-                .into_iter()
-                .filter_map(|p| p.key_env.clone())
-                .collect()
-            }),
-            ..Hooks::default()
-        };
-        if let Some((serde_json::Value::String(m), _)) =
-            f.settings.effective("drgnx-agents-job-memory", None)
-        {
-            hooks.memory = m;
-        }
-        hooks.runtime = f.core.agents.db().cloned();
-        hooks.history = Some((f.core.history.clone(), dirs.hub.clone()));
-        // test-hooks: admission by this many slots (the fixed-slot path a macOS hub takes; 0: nothing is admitted)
-        #[cfg(feature = "test-hooks")]
-        if let Some(n) = std::env::var("DRGNX_TEST_JOB_SLOTS")
-            .ok()
-            .and_then(|n| n.parse().ok())
-        {
-            hooks.admission = Admission::Fixed(n);
-        }
-        r.open(dirs.hub.join("exec"), hooks);
-        // the job keys' events go to the user's connections, their audit to the graph
-        if let Some(q) = r.queue() {
-            let editors = f.editors.clone();
-            q.keys()
-                .set_tell(move |event, data| editors.broadcast(event, data));
-            q.keys()
-                .set_sink(crate::runners::keys::graph_sink(f.writer.db.clone()));
-        }
-    }
-    Ok(r)
-}
-
 /// The request's `machine`: `auto` (the default), `local`, or a runner the queue knows; any other name is refused.
-fn machine(p: &StartParams, q: &Queue) -> Result<Machine, Error> {
+pub fn machine(p: &StartParams, q: &Queue) -> Result<Machine, Error> {
     let m = Machine::parse(p.machine.as_ref().map(|m| m.as_str()));
     if let Machine::Runner(n) = &m
         && !q.has_runner(n)
@@ -3244,170 +3188,9 @@ fn machine(p: &StartParams, q: &Queue) -> Result<Machine, Error> {
     Ok(m)
 }
 
-/// Where the request asks its job to run, and what its project's settings and the starter's `machines` cell say.
-async fn placement(
-    f: &Front,
-    c: &Caller,
-    p: &StartParams,
-    m: Machine,
-    runners: bool,
-) -> Result<Placement, Error> {
-    // the project's own value (the set the editor sent for it, under its id or slug), else the global one
-    let projects = match p.cwd.as_ref().map(|c| PathBuf::from(c.as_str())) {
-        // a git that cannot answer refuses the start: the global settings are never used in its project's place
-        Some(at) => crate::graph::project_of(&at)
-            .await
-            .map_err(|e| error(ErrorCode::Internal, e))?
-            .map(|r| vec![r.id, r.slug])
-            .unwrap_or_default(),
-        None => vec![],
-    };
-    let setting = |name: &str| {
-        projects
-            .iter()
-            .find_map(|pr| {
-                f.settings
-                    .effective(name, Some(pr))
-                    .filter(|(_, seen)| *seen)
-            })
-            .or_else(|| f.settings.effective(name, None))
-            .map(|(v, _)| v)
-    };
-    // a Mac job needs the Command Line Tools, the project's Homebrew packages and its toolchains; it can't run here,
-    // so it is heavy
-    let os = match p.os {
-        Some(runstav::methods::exec::JobOs::Macos) => forseti::Os::Macos,
-        _ => forseti::Os::Linux,
-    };
-    let features: Vec<String> = if os == forseti::Os::Macos {
-        let list = |name: &str| {
-            setting(name)
-                .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
-                .unwrap_or_default()
-        };
-        std::iter::once("xcode-clt".to_string())
-            .chain(
-                list("drgnx-runners-mac-tools")
-                    .iter()
-                    .map(|t| format!("brew:{t}")),
-            )
-            .chain(
-                list("drgnx-runners-mac-toolchains")
-                    .iter()
-                    .map(|t| format!("tool:{t}")),
-            )
-            .collect()
-    } else {
-        vec![]
-    };
-    // the features the request names (`jobs run --feature`): a machine without one never takes the job
-    let features: Vec<String> = features
-        .into_iter()
-        .chain(
-            p.features
-                .iter()
-                .flat_map(|f| f.iter())
-                .map(|f| f.to_string()),
-        )
-        .collect();
-    let send = setting("drgnx-runners-send")
-        .and_then(|v| v.as_str().and_then(queue::SendMode::parse))
-        .unwrap_or_default();
-    let image = setting("drgnx-runners-image").and_then(|v| v.as_str().map(String::from));
-    let weight = setting("drgnx-runners-weight")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(1.0);
-    let visibility = setting("drgnx-runners-project-visibility")
-        .and_then(|v| v.as_str().map(crate::runners::sync::Visibility::parse))
-        .unwrap_or_default();
-    let shared_overlay =
-        setting("drgnx-runners-shared-overlay").and_then(|v| v.as_bool()) == Some(true);
-    let origin_key = setting("drgnx-runners-origin-key")
-        .and_then(|v| v.as_str().map(String::from))
-        .filter(|s| !s.is_empty());
-    // the project's heavy patterns mark a job whose command line holds one; nothing else marks a job heavy
-    let line = p
-        .argv
-        .iter()
-        .map(|a| a.to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let marked = os == forseti::Os::Macos
-        || setting("drgnx-runners-heavy")
-            .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
-            .unwrap_or_default()
-            .iter()
-            .any(|pat| !pat.is_empty() && line.contains(pat.as_str()));
-    // the starter's `machines` cell: a session's job leaves this machine only on an Allow (an Ask keeps it here); the
-    // user's always may. Asked only of a job that could leave at all, so a job that stays raises no card.
-    let could_leave = runners
-        && m != Machine::Local
-        && p.local_only != Some(true)
-        && (send == queue::SendMode::All
-            || (send == queue::SendMode::Heavy && (p.heavy == Some(true) || marked)));
-    let machines_cell = match &c.sid {
-        None => true,
-        Some(_) if !could_leave => true,
-        Some(sid) => {
-            let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-            let cwd = p
-                .cwd
-                .as_ref()
-                .map(|c| PathBuf::from(c.as_str()))
-                .unwrap_or_default();
-            matches!(
-                decide_session_job(f, sid, &cwd, &argv, norn::matrix::Action::Machines).await,
-                crate::matrix_gate::Gate::Allow
-            )
-        }
-    };
-    Ok(Placement {
-        // a machine the user's connection named is theirs: the row says "pinned by you"
-        by_user: c.sid.is_none() && m != Machine::Auto,
-        machine: m,
-        heavy: p.heavy == Some(true) || marked,
-        keys: p
-            .keys
-            .iter()
-            .flat_map(|k| k.iter())
-            .map(|k| k.to_string())
-            .collect(),
-        local_only: p.local_only == Some(true),
-        background: p.background == Some(true),
-        writes: p
-            .writes
-            .iter()
-            .flat_map(|w| w.iter())
-            .map(|w| w.to_string())
-            .collect(),
-        priority: p.priority,
-        send,
-        machines_cell,
-        image,
-        weight,
-        visibility,
-        shared_overlay,
-        origin_key,
-        suite: suite_of(p),
-        net_hosts: vec![],
-        os,
-        features,
-        needs: p
-            .needs
-            .iter()
-            .flat_map(|n| n.iter())
-            .map(|n| n.as_str().to_string())
-            .collect(),
-        lane: lane_of(p)?,
-        unregistered: None,
-        pack_overlay: false,
-        pack: None,
-    })
-}
-
 /// The lane `exec/start` asks for (`lane`, `whole_machine`): a timing run is an island run unless it asks for the whole
 /// machine, which needs the timing lane and a named machine (design §5.6).
-pub(crate) fn lane_of(p: &StartParams) -> Result<forseti::Lane, Error> {
+pub fn lane_of(p: &StartParams) -> Result<forseti::Lane, Error> {
     use runstav::methods::exec::JobLane;
     let timing = p.lane == Some(JobLane::Timing);
     if p.whole_machine != Some(true) {
@@ -3437,7 +3220,7 @@ pub(crate) fn lane_of(p: &StartParams) -> Result<forseti::Lane, Error> {
 
 /// The hosts a container job's network grant reaches (its cell over the caps' `drgnx-agents-net-hosts`): what its
 /// proxy allows here, and what a runner's proxy gets for it. None without a grant.
-fn net_hosts_of(c: Option<&ContainerJob>) -> Vec<String> {
+pub fn net_hosts_of(c: Option<&ContainerJob>) -> Vec<String> {
     c.and_then(|c| {
         c.net
             .map(|n| crate::sandbox::allowed_hosts(n, &c.caps.net_hosts))
@@ -3446,7 +3229,7 @@ fn net_hosts_of(c: Option<&ContainerJob>) -> Vec<String> {
 }
 
 /// The first of HOSTS (`host:port`) whose name PINS pins (names compared as hosts are: case and a trailing dot aside).
-fn pinned_host(hosts: &[String], pins: &[(String, std::net::IpAddr)]) -> Option<String> {
+pub fn pinned_host(hosts: &[String], pins: &[(String, std::net::IpAddr)]) -> Option<String> {
     let norm = |n: &str| n.trim_end_matches('.').to_ascii_lowercase();
     hosts
         .iter()
@@ -3458,7 +3241,7 @@ fn pinned_host(hosts: &[String], pins: &[(String, std::net::IpAddr)]) -> Option<
 }
 
 /// The request's `rows` as the queue's suite.
-fn suite_of(p: &StartParams) -> Option<queue::Suite> {
+pub fn suite_of(p: &StartParams) -> Option<queue::Suite> {
     p.rows.as_ref().map(|r| queue::Suite {
         parser: r.parser.to_string(),
         dialect: r.dialect.as_ref().map(|d| d.to_string()),
@@ -3468,7 +3251,7 @@ fn suite_of(p: &StartParams) -> Option<queue::Suite> {
 
 /// ARGV as a run on this machine takes it: [`queue::ROWS`] becomes the selector of every row of SUITE (a job here
 /// runs once, whole). A suite with no dialect, or a name its dialect refuses, leaves ARGV as it is.
-fn local_argv(argv: &[String], suite: Option<&queue::Suite>) -> Vec<String> {
+pub fn local_argv(argv: &[String], suite: Option<&queue::Suite>) -> Vec<String> {
     let Some(s) = suite else {
         return argv.to_vec();
     };
@@ -3476,369 +3259,8 @@ fn local_argv(argv: &[String], suite: Option<&queue::Suite>) -> Vec<String> {
         .map_or_else(|_| argv.to_vec(), |(argv, _)| argv)
 }
 
-/// The keys REQUESTED by name, when each is on the project's `drgnx-runners-job-keys` list and, for a session's job,
-/// the matrix's `job.keys` allows it (an Ask refuses the start with its card, as `code.edit`'s does).
-async fn job_keys(
-    f: &Front,
-    c: &Caller,
-    p: &StartParams,
-    cwd: &std::path::Path,
-) -> Result<(), Error> {
-    let names: Vec<String> = p
-        .keys
-        .iter()
-        .flat_map(|k| k.iter())
-        .map(|k| k.to_string())
-        .collect();
-    if names.is_empty() {
-        return Ok(());
-    }
-    let list = f
-        .settings
-        .effective("drgnx-runners-job-keys", None)
-        .and_then(|(v, _)| serde_json::from_value::<Vec<String>>(v).ok())
-        .unwrap_or_default();
-    crate::runners::keys::on_the_project_list(&names, &list)
-        .map_err(|why| error(ErrorCode::InvalidParams, format!("keys: {why}")))?;
-    if let Some(sid) = &c.sid {
-        let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-        gate_session_job(f, sid, cwd, &argv, norn::matrix::Action::JobKeys).await?;
-    }
-    Ok(())
-}
-
-/// A session's job runs commands in its worktree: the matrix's `code.edit` decides, as for the session's own tool
-/// calls.  An ask is refused here with its card, so the agent tries again once the user said yes.
-async fn gate_session_job(
-    f: &Front,
-    sid: &str,
-    cwd: &std::path::Path,
-    argv: &[String],
-    action: norn::matrix::Action,
-) -> Result<(), Error> {
-    use crate::matrix_gate::Gate;
-    match decide_session_job(f, sid, cwd, argv, action).await {
-        Gate::Allow => Ok(()),
-        Gate::Never(why) => Err(error(ErrorCode::NotAllowed, why)),
-        Gate::Ask(card) => Err(error(
-            ErrorCode::NotAllowed,
-            format!("running this job needs the user's yes (matrix card {card})"),
-        )),
-    }
-}
-
-/// The matrix's verdict on ACTION for the job SID starts.
-async fn decide_session_job(
-    f: &Front,
-    sid: &str,
-    cwd: &std::path::Path,
-    argv: &[String],
-    action: norn::matrix::Action,
-) -> crate::matrix_gate::Gate {
-    use crate::matrix_gate::ActionCtx;
-    let who = f.core.agents.who(sid).unwrap_or(norn::matrix::Who {
-        role: Some(runstav::methods::matrix::Role::Worker),
-        ..Default::default()
-    });
-    let command = argv.join(" ");
-    let ctx = ActionCtx {
-        facts: serde_json::from_value(
-            serde_json::json!({"command": command, "paths": [cwd.to_string_lossy()]}),
-        )
-        .unwrap_or_default(),
-        ..ActionCtx::of_session(&f.core.runs.scopes(), sid)
-    };
-    f.core
-        .matrix
-        .decide(&f.settings, &f.writer, who, action, ctx)
-        .await
-}
-
-pub async fn start(f: &Front, c: &Caller, p: StartParams) -> Result<Started, Error> {
-    start_as(f, c, p, None).await
-}
-
-/// A job the hub starts for a command it doesn't trust (`orch::gates`' runs: the command an agent ran, or the pack's
-/// over a tree an agent wrote; a bisect's predicate).  It runs in an agent's sandbox (the Session launch shape) with
-/// the tree TREE its only writable folder, on this machine, as [`Starter::Sealed`] `sealed-LABEL`: no session holds
-/// it, so its events reach no agent; the hub's own decision, so no matrix cell is asked.
-pub struct Sealed {
-    /// Letters, digits, `-` and `_`: the job's sandbox folders are keyed by it.
-    pub label: String,
-    pub tree: PathBuf,
-}
-
-/// `exec/start` of the sealed job S, made by the hub (P names no priority, keys or network).
-pub async fn start_sealed(f: &Front, s: &Sealed, mut p: StartParams) -> Result<Started, Error> {
-    if s.label.is_empty()
-        || !s
-            .label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return Err(crate::agents::session::invalid(
-            "label",
-            "a sealed job's label: letters, digits, - and _",
-        ));
-    }
-    // a runner elsewhere would not run it in this sandbox
-    p.local_only = Some(true);
-    start_as(f, &crate::runner::user(), p, Some(s)).await
-}
-
-async fn start_as(
-    f: &Front,
-    c: &Caller,
-    p: StartParams,
-    gate: Option<&Sealed>,
-) -> Result<Started, Error> {
-    // a session's start is on its way until it answers: the merge gates wait for the run it brings (`orch::gates`)
-    let _starting = match (gate, &c.sid) {
-        (None, Some(sid)) => f
-            .core
-            .agents
-            .worktree(sid)
-            .map(|wt| f.core.exec.starting(wt)),
-        _ => None,
-    };
-    // `RATATOSKR_TEST_EXEC_START_DELAY_MS` (test-hooks): a session's start answers that late, as a slow machine's
-    #[cfg(feature = "test-hooks")]
-    if c.sid.is_some() && gate.is_none() {
-        static DELAY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-        let ms = *DELAY.get_or_init(|| {
-            std::env::var("RATATOSKR_TEST_EXEC_START_DELAY_MS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0)
-        });
-        if ms > 0 {
-            crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
-        }
-    }
-    // the hub sets an agent's job's priority; only the user's connections choose one
-    if c.sid.is_some() && p.priority.is_some() {
-        return Err(crate::agents::session::invalid(
-            "priority",
-            "only the user's connections set a job's priority (background lowers it)",
-        ));
-    }
-    // an agent's job never changes the user's packages: the hub's rule, whatever the sandbox would let through (a
-    // gate's run is an agent's command)
-    if c.sid.is_some() || gate.is_some() {
-        let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-        // nor pushes: a push goes through the session's shell tool, where the push gate and the matrix see it
-        if crate::orch::push::parse(&argv.join(" ")) != crate::orch::push::Parsed::NotPush {
-            return Err(error(
-                ErrorCode::NotAllowed,
-                "argv: a job never pushes; push from your shell tool, where the push gate judges each ref it sends",
-            ));
-        }
-        if let Some(why) = packages::changes_packages(&argv) {
-            return Err(error(
-                ErrorCode::NotAllowed,
-                format!(
-                    "argv: {why} changes your packages: an agent's job never installs, updates or removes your packages (suggest one with extensions_suggest)"
-                ),
-            ));
-        }
-    }
-    let r = runner(f)?;
-    let q = r
-        .inner()
-        .map_err(|e| error(ErrorCode::Internal, e.message))?
-        .queue
-        .clone();
-    let machine = machine(&p, &q)?;
-    let runners = q.runners() > 0;
-    let kind = match p.kind.unwrap_or(ExecKind::Other) {
-        ExecKind::Cargo => CheckKind::Cargo,
-        ExecKind::Ert => CheckKind::Ert,
-        ExecKind::Domr => CheckKind::Domr,
-        ExecKind::Other => CheckKind::Other,
-        ExecKind::Container => CheckKind::Container,
-    };
-    let user = user_job(&c.sid, kind, &p)?;
-    // a provider's key variable is refused as a key-like name is (the registry's check knows only the names)
-    let key_envs = f.provider_key_envs();
-    if let Some(i) = user.env.iter().position(|(n, _)| key_envs.contains(n)) {
-        return Err(crate::agents::session::invalid(
-            &format!("env[{i}].name"),
-            format!(
-                "{} is a provider's key variable and is not passed to a job",
-                user.env[i].0
-            ),
-        ));
-    }
-    let action = if kind == CheckKind::Container {
-        norn::matrix::Action::JobContainer
-    } else {
-        norn::matrix::Action::CodeEdit
-    };
-    let cwd = p
-        .cwd
-        .as_ref()
-        .map(|c| PathBuf::from(c.as_str()))
-        .ok_or_else(|| error(ErrorCode::InvalidParams, "cwd: the folder the job runs in"))?;
-    // A session's job works in the session's own worktree (or a folder inside it), whatever folder the request names.
-    // A gate's run works in its detached tree.
-    let worktree = match (gate, &c.sid) {
-        (Some(g), _) => Some(g.tree.clone()),
-        (None, Some(sid)) => Some(f.core.agents.worktree(sid).ok_or_else(|| {
-            error(
-                ErrorCode::NotAllowed,
-                format!("session {sid} is not held by this hub"),
-            )
-        })?),
-        (None, None) => None,
-    };
-    let cwd = match &worktree {
-        Some(wt) => confined(&cwd, wt)?,
-        None => cwd,
-    };
-    // each phase's real time, logged when the start took over a second (macOS round 5: an agent's start took ~15 s,
-    // and the review overtook it)
-    let mut phases = Phases::new();
-    if let Some(sid) = &c.sid {
-        let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-        gate_session_job(f, sid, &cwd, &argv, action).await?;
-        phases.end("matrix");
-    }
-    job_keys(f, c, &p, &cwd).await?;
-    phases.end("keys");
-    // a confined user_u login can't run rootless podman: refused here, with the cause and an admin's fix
-    if kind == CheckKind::Container
-        && let Some(why) = sleipnir::linux::confined::refusal()
-    {
-        return Err(error(ErrorCode::NotAllowed, why));
-    }
-    // The Network cell: an Allow gives the job its proxy (never a network of its own), a Never leaves it with none, an
-    // Ask refuses the start with the card (the matrix keeps one open card per question, so a start while it is open
-    // finds it and makes no second).  A job the user starts has no cell: it gets the proxy only when it asks.
-    let net = match (&c.sid, kind) {
-        (Some(sid), CheckKind::Container) => {
-            use crate::matrix_gate::Gate;
-            let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-            match decide_session_job(f, sid, &cwd, &argv, norn::matrix::Action::Network).await {
-                Gate::Allow => Some(NetCell::ProviderAndPackages),
-                Gate::Never(_) => None,
-                Gate::Ask(card) => {
-                    return Err(error(
-                        ErrorCode::NotAllowed,
-                        format!("this job's network needs the user's yes (matrix card {card})"),
-                    ));
-                }
-            }
-        }
-        (None, CheckKind::Container) => {
-            (p.network == Some(true)).then_some(NetCell::ProviderAndPackages)
-        }
-        _ => None,
-    };
-    let container = match (&p.image, kind) {
-        (Some(image), CheckKind::Container) => Some(ContainerJob {
-            image: image.to_string(),
-            caps: crate::settings::containers::caps(&f.settings.current().loaded.values),
-            net,
-        }),
-        (None, CheckKind::Container) => {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "image: a container job names an image",
-            ));
-        }
-        _ => None,
-    };
-    phases.end("network");
-    let place = placement(f, c, &p, machine, runners).await?;
-    phases.end("placement");
-    // a Mac job runs on a Mac runner as a host job: never in a container, never on this machine
-    if place.os == forseti::Os::Macos && (container.is_some() || place.local_only) {
-        return Err(error(
-            ErrorCode::InvalidParams,
-            "os: a macos job runs on a Mac runner, never in a container or on this machine only",
-        ));
-    }
-    let spec = ExecSpec {
-        starter: match gate {
-            Some(g) => Starter::Sealed(format!("sealed-{}", g.label)),
-            None => c.sid.clone().map_or(Starter::User, Starter::Session),
-        },
-        cwd,
-        worktree,
-        argv: p.argv.iter().map(|a| a.to_string()).collect(),
-        timebox: requested_timebox(&p),
-        kind,
-        container,
-        user,
-        place,
-    };
-    let id = r
-        .start(spec)
-        .await
-        .map_err(|r| error(ErrorCode::InvalidParams, r.message))?;
-    phases.end("start");
-    phases.log_if_slow(&id);
-    let text = if r.is_queued(&id) {
-        let why = r
-            .get(&id)
-            .and_then(|row| {
-                row.waiting
-                    .or(row.machine.map(|m| format!("it runs on {m}")))
-            })
-            .unwrap_or_else(|| "it waits for room".into());
-        format!(
-            "job {id} is queued ({why}); it starts when a machine admits it: end your turn, you will be woken with the result"
-        )
-    } else {
-        format!("job {id} runs: end your turn; you will be woken with the result")
-    };
-    Ok(Started { text, id })
-}
-
-/// An `exec/start`'s phases in real time: each [`Phases::end`] closes one; [`Phases::log_if_slow`] logs them all when
-/// the whole start took over a second (a slow start lets a review overtake the run it should see).
-struct Phases {
-    began: std::time::Instant,
-    last: std::time::Instant,
-    done: Vec<(&'static str, Duration)>,
-}
-
-impl Phases {
-    fn new() -> Self {
-        let now = crate::clock::real_now();
-        Phases {
-            began: now,
-            last: now,
-            done: Vec::new(),
-        }
-    }
-
-    fn end(&mut self, phase: &'static str) {
-        let now = crate::clock::real_now();
-        self.done.push((phase, now - self.last));
-        self.last = now;
-    }
-
-    fn log_if_slow(&self, id: &str) {
-        let total = self.last - self.began;
-        if total > Duration::from_secs(1) {
-            let each: Vec<String> = self
-                .done
-                .iter()
-                .map(|(p, d)| format!("{p} {} ms", d.as_millis()))
-                .collect();
-            tracing::info!(
-                job = id,
-                "exec/start took {} ms: {}",
-                total.as_millis(),
-                each.join(", ")
-            );
-        }
-    }
-}
-
 /// The time box a request asks for: its `timebox_s`, else an hour (a job that asked for none ignores it).
-fn requested_timebox(p: &StartParams) -> Duration {
+pub fn requested_timebox(p: &StartParams) -> Duration {
     Duration::from_secs(p.timebox_s.unwrap_or(3600))
 }
 
@@ -3848,7 +3270,7 @@ fn requested_timebox(p: &StartParams) -> Duration {
 /// The progress guard's limits for a local job SPEC, or none when it has no guard: a job with a time box that names
 /// its limits, runs a container or runs a test suite (the editor's servers and the user's own commands are never
 /// judged by their output). Its wall is its time box, which ends it first as `timed out`.
-fn guard_of(spec: &ExecSpec) -> Option<GuardLimits> {
+pub fn guard_of(spec: &ExecSpec) -> Option<GuardLimits> {
     let t = spec.time_box()?;
     let named = spec.user.stall_s.is_some() || spec.user.silent_s.is_some();
     (named || spec.container.is_some() || spec.place.suite.is_some()).then(|| GuardLimits {
@@ -3858,7 +3280,7 @@ fn guard_of(spec: &ExecSpec) -> Option<GuardLimits> {
     })
 }
 
-fn user_job(sid: &Option<String>, kind: CheckKind, p: &StartParams) -> Result<UserJob, Error> {
+pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &StartParams) -> Result<UserJob, Error> {
     if sid.is_some()
         && let Some(field) = p.user_only_field()
     {
@@ -3896,7 +3318,7 @@ fn user_job(sid: &Option<String>, kind: CheckKind, p: &StartParams) -> Result<Us
 }
 
 /// CWD (a true name) when it is WORKTREE or inside it, else a refusal that says so.
-fn confined(cwd: &Path, worktree: &Path) -> Result<PathBuf, Error> {
+pub fn confined(cwd: &Path, worktree: &Path) -> Result<PathBuf, Error> {
     let real = |p: &Path| {
         std::fs::canonicalize(p).map_err(|_| {
             error(
@@ -3920,13 +3342,13 @@ fn confined(cwd: &Path, worktree: &Path) -> Result<PathBuf, Error> {
     }
 }
 
-fn no_job(id: &str) -> Error {
+pub fn no_job(id: &str) -> Error {
     error(ErrorCode::InvalidParams, format!("no job {id}"))
 }
 
 /// Job ID's row, when CALLER may see it: an agent only its own session's jobs (the user's hold the editor's argv, folders
 /// and logs, and ids are easy to guess); the user and services every job.
-fn visible(r: &Runner, c: &Caller, id: &str) -> Result<ExecRow, Error> {
+pub fn visible(r: &Runner, c: &stofn::caller::Caller, id: &str) -> Result<ExecRow, Error> {
     let row = r.get(id).ok_or_else(|| no_job(id))?;
     if matches!(c.class, runstav::registry::Class::Agent)
         && (c.sid.is_none() || row.session != c.sid)
@@ -3937,63 +3359,6 @@ fn visible(r: &Runner, c: &Caller, id: &str) -> Result<ExecRow, Error> {
         ));
     }
     Ok(row)
-}
-
-pub async fn get(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
-    visible(runner(f)?, c, p.id.as_str())
-}
-
-pub async fn list(f: &Front, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
-    Ok(Jobs {
-        jobs: runner(f)?.list(
-            p.session.as_ref().map(|s| s.as_str()),
-            p.running == Some(true),
-        ),
-    })
-}
-
-pub async fn stop(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
-    let r = runner(f)?;
-    visible(r, c, p.id.as_str())?;
-    r.stop(p.id.as_str()).await
-}
-
-/// `exec/bump`: a queued job raised to priority 1 (classes `[User]`: the registry refuses every other connection).
-pub async fn bump(f: &Front, _: &Caller, p: ById) -> Result<ExecRow, Error> {
-    let id = p.id.as_str();
-    runner(f)?.bump(id).ok_or_else(|| {
-        error(
-            ErrorCode::InvalidParams,
-            format!("job {id} is not in the queue"),
-        )
-    })
-}
-
-pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error> {
-    let r = runner(f)?;
-    let row = visible(r, c, p.id.as_str())?;
-    let running = matches!(row.status, ExecStatus::Running | ExecStatus::Queued);
-    if let Some(bytes) = p.tail_bytes {
-        return Ok(LogSlice {
-            lines: r.log_tail(p.id.as_str(), bytes),
-            id: row.id,
-            from: None,
-            next: None,
-            running,
-        });
-    }
-    let from = p.from.unwrap_or(0);
-    let n = p.n.unwrap_or(200) as usize;
-    let mut lines = r.log_slice(p.id.as_str(), from as usize, n + 1);
-    let more = lines.len() > n;
-    lines.truncate(n);
-    Ok(LogSlice {
-        id: row.id,
-        from: Some(from),
-        next: more.then(|| from + n as u64),
-        lines,
-        running,
-    })
 }
 
 #[cfg(test)]

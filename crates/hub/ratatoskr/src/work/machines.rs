@@ -400,4 +400,19 @@ mod tests {
         assert!(reg.expire(f64::MAX).is_empty());
         assert_eq!(reg.list()[0].slots.len(), 1);
     }
+
+    /// [D] pure: the card a move of a running job opens names the job, where it would go and where it runs, and offers
+    /// Restart or Keep (the queue's side: `leidangr`'s `move_on_a_running_job_opens_a_card_and_stops_nothing`).
+    #[test]
+    fn the_move_card_asks_restart_or_keep() {
+        let card = move_card("x1", "make x1", "r2", "r1");
+        assert_eq!(
+            card.title.as_deref(),
+            Some("Restart make x1 on r2? It stops the run on r1")
+        );
+        assert_eq!(
+            card.data.unwrap(),
+            serde_json::json!({"job": "x1", "machine": "r2", "choices": ["restart", "keep"]})
+        );
+    }
 }

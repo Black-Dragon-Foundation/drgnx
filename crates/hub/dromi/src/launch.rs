@@ -6,16 +6,21 @@
 //! with the session's browser when it has one.  [`kind`] picks one.  No code path
 //! starts a session unsandboxed: `Unsandboxed` is never granted here, and a host with no sandbox refuses the launch.
 
-use crate::agents::lock::LaunchPlan;
-use crate::sandbox::{self, SessionShape};
+//!
+//! It lives here, beside the sandbox it launches in, so the jobs (`leidangr`) and the sessions reach it from below;
+//! the hub reaches it as `agents::launch`.
+
+use crate as sandbox;
+use crate::SessionShape;
 use gleipnir::{Refusal, Sandbox};
+use las::LaunchPlan;
 use runstav::methods::matrix::Role;
 use runstav::paths::{self, Env};
 use std::path::{Path, PathBuf};
 
-// the sandbox's tier check, the Network cell, and the scratch dir live in `dromi` with the sandbox they serve
-pub use dromi::{NetCell, detect, pick, scratch_dir, scratch_path};
-use dromi::{refusal, setup_at as setup};
+// the sandbox's tier check, the Network cell, and the scratch dir are the crate's own
+pub use crate::{NetCell, detect, pick, scratch_dir, scratch_path};
+use crate::{refusal, setup_at as setup};
 
 /// What a worker's or manager's launch asks of the sandbox.
 #[derive(Debug, Clone)]
@@ -199,16 +204,13 @@ pub fn kind(role: Role, cwd: &Path, scratch: &Path) -> Kind {
 /// Validate and prepare `shape` for `plan` on this host, in the sandbox [`detect`] finds.  Nothing is spawned.
 pub async fn launch(env: &Env, plan: &LaunchPlan, shape: &SessionShape) -> Result<Launch, Refusal> {
     let sb = detect().await?;
-    let shape = with_replay_dirs(shape, crate::recording::replay_dirs().as_ref());
+    let shape = with_replay_dirs(shape, spegill::replay_dirs().as_ref());
     launch_on(env, &sb, plan, &shape)
 }
 
 /// SHAPE with a replay's directories added (the recording and the replayer's directory readable, its scratch directory
 /// writable): the replayed agent runs in the same sandbox as the live one did.  No replay: SHAPE as it is.
-pub fn with_replay_dirs(
-    shape: &SessionShape,
-    dirs: Option<&crate::recording::ReplayDirs>,
-) -> SessionShape {
+pub fn with_replay_dirs(shape: &SessionShape, dirs: Option<&spegill::ReplayDirs>) -> SessionShape {
     let mut s = shape.clone();
     if let Some(d) = dirs {
         s.read.extend(d.read.iter().cloned());

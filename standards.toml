@@ -68,6 +68,7 @@ kanna = { clean = true }
 dromi = { clean = true }
 bok = { clean = true }
 skyggna = { clean = true }
+leidangr = { clean = true }
 vegvisir = { clean = true }
 hrafn-embed = { clean = true }
 hermod = { clean = true }
@@ -317,4 +318,9 @@ dev = true
 [[layer]]
 crate = "skyggna"
 may_not_depend = ["ratatoskr", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "leidangr"
+may_not_depend = ["ratatoskr", "stjorn", "starf", "fylgja", "einherjar"]
 dev = true

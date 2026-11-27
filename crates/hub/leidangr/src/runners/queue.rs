@@ -7515,15 +7515,7 @@ mod tests {
                 q.move_job("x1", Machine::Runner("r1".into())),
                 Ok(Moved::Same)
             );
-            let card = crate::work::machines::move_card("x1", "make x1", "r2", "r1");
-            assert_eq!(
-                card.title.as_deref(),
-                Some("Restart make x1 on r2? It stops the run on r1")
-            );
-            assert_eq!(
-                card.data.unwrap(),
-                json!({"job": "x1", "machine": "r2", "choices": ["restart", "keep"]})
-            );
+            // (the card it opens: `ratatoskr::work::machines`' row `the_move_card_asks_restart_or_keep`)
             // only the card's Restart requeues: the attempt on r1 is cancelled there, and the job goes to r2
             q.restart_on("x1", Machine::Runner("r2".into()), 102)
                 .unwrap();

@@ -95,7 +95,7 @@ fn sites_of(text: &str, patterns: &[&str]) -> Vec<(usize, String)> {
 
 /// The non-test sources of this crate, of `eykt` (where the clock, the watchdog and the snapshots live), of `dromi`
 /// (the sandbox, which spawns the helper's stdout pump) and of the crates split out of the hub that run its tasks
-/// (`skyggna`, the debugger), as (path under the crate's `src/`, text), in path order.
+/// (`skyggna`, the debugger; `leidangr`, the jobs and runners), as (path under the crate's `src/`, text), in path order.
 fn hub_sources() -> Vec<(String, String)> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
@@ -104,6 +104,7 @@ fn hub_sources() -> Vec<(String, String)> {
         ("eykt/", manifest.join("../eykt/src")),
         ("dromi/", manifest.join("../dromi/src")),
         ("skyggna/", manifest.join("../skyggna/src")),
+        ("leidangr/", manifest.join("../leidangr/src")),
     ] {
         let mut files = Vec::new();
         sources(&src, &mut files);
@@ -155,7 +156,7 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
         "drains the proxy's asks of a job no session started",
     ),
     (
-        "exec/net.rs",
+        "leidangr/exec/net.rs",
         3,
         "the relay sidecar's channel, its log and its reports",
     ),

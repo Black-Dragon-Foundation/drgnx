@@ -185,7 +185,7 @@ The owner's end runs where the job's proxy is (the hub, or a runner's job helper
   stdout), waits up to 10 s for the exit, runs `podman rm -f name`, kills what still runs, and answers the exit code
   (a signal `n` as `128 + n`; none when it did not exit in time).
 
-## The hub's networked jobs (`ratatoskr/src/exec/net.rs`)
+## The hub's networked jobs (`leidangr/src/exec/net.rs`)
 
 `net::prepare_net` starts a networked container job's relay before the job, under Q8 (design §5.2): the sidecar's
 image (`image::ensure_image` from `drgnx-px-<arch>-linux-musl` in `Hooks::px_dir`, the hub binary's folder), then

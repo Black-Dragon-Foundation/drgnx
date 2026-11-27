@@ -25,8 +25,6 @@ pub const VERSION_DEADLINE: Duration = Duration::from_secs(5);
 /// The `notice` event's id (the editor's notices replace by id).
 pub const NOTICE_ID: &str = "restart-when-idle";
 
-#[cfg(test)]
-pub(crate) use stofn::exe::pin_exe_for_test;
 pub use stofn::exe::{resolve_exe, start_exe};
 
 /// What identifies a file's content for the watch.

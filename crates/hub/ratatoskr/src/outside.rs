@@ -38,10 +38,9 @@ pub(crate) fn outside_methods() -> Vec<&'static str> {
 /// The refusal of an outside caller with no live binding (or no attached bridge).
 pub(crate) const NOT_BOUND: &str = "this outside agent is not bound here";
 
-/// Whether SID names an outside agent (`ext:KIND:PID-HASH`): only ever honoured through [`Bound`].
-pub(crate) fn is_ext(sid: &str) -> bool {
-    sid.starts_with("ext:")
-}
+// whether SID names an outside agent (`ext:KIND:PID-HASH`): only ever honoured through [`Bound`]; the writer's `tx`
+// rows read it too
+pub(crate) use vitni::coord::is_ext;
 
 fn refuse(msg: impl ToString) -> Error {
     Error {

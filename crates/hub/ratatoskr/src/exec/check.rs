@@ -8,6 +8,7 @@ use crate::runners::checks::{CheckRec, JobEnd, StageRec};
 use crate::runners::frozen::FrozenFiles;
 use crate::runners::images::{Registry, TagDigests};
 use crate::runners::jobpack::{self, Source};
+use crate::runners::sync;
 use runstav::methods::runners::{CheckParams, CheckRole, CheckStarted, StageStarted};
 use serde_json::json;
 use sleipnir::artifact::image::TreeFiles;
