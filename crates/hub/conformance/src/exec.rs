@@ -1451,8 +1451,25 @@ impl Runner<'_> {
             .get("eof")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        // `"confirm": true` on a `config/settings` send: the user allows what the hub holds for them at once
+        let confirm = step
+            .obj
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            .then(|| {
+                step.obj
+                    .get("json")
+                    .and_then(|j| j.get("id"))
+                    .and_then(Value::as_i64)
+            })
+            .flatten();
+        let within = ms(&step.obj, "within_ms", 5000);
         let conn = self.conn(step)?;
         conn.send_bytes(&data)?;
+        if let Some(id) = confirm {
+            conn.settle_pending(id, within)?;
+        }
         if eof {
             conn.close_write()?;
         }

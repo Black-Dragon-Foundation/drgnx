@@ -15,7 +15,7 @@
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"pending": "$capture:tx"}, "isError": "$absent"}}, "within_ms": 3000}
 {"do": "sql_expect", "sql": "select state, tool from tx where id = $tx and actor = 'agent:$sid'", "rows": [["proposed", "mcp:settings_change"]]}
 {"do": "sql_expect", "sql": "select json_extract(data, '$.value') from entity where id = 'option:global:fill-column'", "rows": [["100"]]}
-{"do": "file", "path": "$ROOT/work/alpha/.drgnx/settings.el", "exists": false}
+{"do": "file", "path": "$ROOT/work/alpha/.drgnx/settings.toml", "exists": false}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "settings/confirm", "params": {"tx": "$tx", "ok": false, "error": "the user said no"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"state": "reverted"}}}
 {"do": "sql_expect", "sql": "select state from tx where id = $tx", "rows": [["reverted"]]}

@@ -1,6 +1,6 @@
-{"scenario": "mcp/search-tools-read-the-index-only", "requires": ["v1"], "doc": "Hrafn redesign §11A: agents get the index's list and status, and nothing that changes it. A session whose profile has the search tools (drgnx-agents-mcp holds search) gets a search.sock whose tools/list is the eight search tools, index_list and index_status among them; index_status answers its folder's state and why it waits (no embedder), index_list names the root; tools/call of a pause, resume, stop or delete is -32602 Unknown tool, and the root is not paused."}
+{"scenario": "mcp/search-tools-read-the-index-only", "requires": ["v1"], "doc": "Hrafn redesign §11A: agents get the index's list and status, and nothing that changes it. A session whose profile has the search tools (agents.mcp holds search) gets a search.sock whose tools/list is the eight search tools, index_list and index_status among them; index_status answers its folder's state and why it waits (no embedder), index_list names the root; tools/call of a pause, resume, stop or delete is -32602 Unknown tool, and the root is not paused."}
 {"do": "root"}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-mcp (coordination search)))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.mcp = [\"coordination\", \"search\"]\n"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
