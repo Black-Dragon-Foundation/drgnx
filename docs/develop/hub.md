@@ -1531,6 +1531,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/check` | user, agent | `{fresh?: boolean, role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
 | `jobs/check-state` | user, agent | `{check: string}` | `{check: string, done: boolean, ended?: CheckEnded, stages?: [StageState]}` | no |
 | `jobs/history` | user, agent | `{job: string}` | `{lines?: [HistoryLine]}` | no |
+| `jobs/peaks` | user, agent | `{job?: string, over_mib?: natnum, top?: natnum}` | `{lines?: [PeakLine]}` | no |
 | `jobs/pin` | user, agent | `{id?: string, on?: boolean}` | `{pins?: [string]}` | no |
 | `jobs/project-add` | user | `{name?: string, path: AbsPath}` | `{id: string, name: string, origin: string, roots?: [string]}` | yes |
 | `jobs/project-list` | user | `{}` | `{projects?: [Project]}` | no |

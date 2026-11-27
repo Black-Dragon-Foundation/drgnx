@@ -17,6 +17,9 @@ use std::rc::Rc;
 struct Calls {
     launched: Vec<(String, PathBuf)>,
     killed: Vec<String>,
+    /// The jobs the ladder paused and let go on, in order.
+    paused: Vec<String>,
+    unpaused: Vec<String>,
     cleanups: usize,
     /// The island set on (its CPUs) or off, in order.
     islands: Vec<Option<String>>,
@@ -115,6 +118,7 @@ impl Platform for Fake {
             mem_peak_mib: 0,
             io_mib: 0,
             mem_overshoot_mib: None,
+            peaks: vec![],
             disturbed: false,
             log: String::new(),
         }
@@ -130,10 +134,12 @@ impl Platform for Fake {
         self.calls.borrow_mut().killed.push(id.to_string());
         Ok(())
     }
-    fn pause(&self, _id: &str) -> villa::Result<()> {
+    fn pause(&self, id: &str) -> villa::Result<()> {
+        self.calls.borrow_mut().paused.push(id.to_string());
         Ok(())
     }
-    fn unpause(&self, _id: &str) -> villa::Result<()> {
+    fn unpause(&self, id: &str) -> villa::Result<()> {
+        self.calls.borrow_mut().unpaused.push(id.to_string());
         Ok(())
     }
     fn grow_candidate(&self, _id: &str, _cap_mib: u64, _max_mib: u64) -> Option<resize::Sized> {
@@ -256,8 +262,41 @@ fn serve_full(
     reserve_mib: Option<u64>,
     island: Option<&str>,
 ) -> (Serve<Out>, Out, Rc<RefCell<Calls>>, Up) {
+    serve_up(
+        d,
+        profile,
+        pressure,
+        reserve_mib,
+        island,
+        Rc::new(RefCell::new(BTreeSet::new())),
+    )
+}
+
+/// [`serve_full`] over the attempt units UP says are running: a `serve` started again beside what an earlier one left.
+fn serve_up(
+    d: &Path,
+    profile: Profile,
+    pressure: Rc<Cell<Option<Level>>>,
+    reserve_mib: Option<u64>,
+    island: Option<&str>,
+    up: Up,
+) -> (Serve<Out>, Out, Rc<RefCell<Calls>>, Up) {
+    try_serve_up(d, profile, pressure, reserve_mib, island, up).unwrap()
+}
+
+/// A started `serve`, its output, the fake platform's calls and the fake's state.
+type Started = (Serve<Out>, Out, Rc<RefCell<Calls>>, Up);
+
+/// [`serve_up`], as the `Result` of starting.
+fn try_serve_up(
+    d: &Path,
+    profile: Profile,
+    pressure: Rc<Cell<Option<Level>>>,
+    reserve_mib: Option<u64>,
+    island: Option<&str>,
+    up: Up,
+) -> villa::Result<Started> {
     let calls = Rc::new(RefCell::new(Calls::default()));
-    let up = Rc::new(RefCell::new(BTreeSet::new()));
     let runtime = d.join("run");
     fs::create_dir_all(&runtime).unwrap();
     let fake = Fake {
@@ -279,8 +318,38 @@ fn serve_full(
         features: vec![],
     };
     let out = Out::default();
-    let s = Serve::with_platform(cfg, out.clone(), Box::new(fake)).unwrap();
-    (s, out, calls, up)
+    let s = Serve::with_platform(cfg, out.clone(), Box::new(fake))?;
+    Ok((s, out, calls, up))
+}
+
+/// [D] (container-git-reset-org-folder: git climbing out of a cache reset the org folder) A runner folder inside a
+/// git work tree is refused when `serve` starts, naming the work tree; the same folder elsewhere starts.
+#[test]
+fn a_runner_root_inside_a_git_tree_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir_all(d.path().join(".git")).unwrap();
+    let up = Rc::new(RefCell::new(BTreeSet::new()));
+    let Err(e) = try_serve_up(d.path(), Profile::Dedicated, Rc::default(), None, None, up) else {
+        panic!("a runner folder in a git work tree started");
+    };
+    let e = e.to_string();
+    assert!(
+        e.contains("git work tree") && e.contains(&d.path().display().to_string()),
+        "{e}"
+    );
+    let clean = tempfile::tempdir().unwrap();
+    let up = Rc::new(RefCell::new(BTreeSet::new()));
+    assert!(
+        try_serve_up(
+            clean.path(),
+            Profile::Dedicated,
+            Rc::default(),
+            None,
+            None,
+            up
+        )
+        .is_ok()
+    );
 }
 
 fn jr() -> JobRef {
@@ -610,6 +679,64 @@ fn a_restart_restores_the_work_slices_cpus() {
     up.borrow_mut().clear();
     let (_s2, _, calls2, _) = serve_island(d.path(), "0-5,12-17");
     assert_eq!(calls2.borrow().islands, vec![None]);
+}
+
+/// [D] (mem-guard.sh's resume) The ladder lets paused jobs go on one per tick, the oldest paused first (not the first
+/// by name), after three calm ticks; while the pressure holds nothing resumes.
+#[test]
+fn the_ladder_resumes_one_paused_job_per_tick_oldest_first() {
+    let d = tempfile::tempdir().unwrap();
+    let pressure = Rc::new(Cell::new(Some(Level::Pressure)));
+    let (mut s, _, calls, _) = serve_with(d.path(), Profile::Dedicated, pressure.clone());
+    s.paused = vec!["zed".into(), "amy".into()];
+    s.ready();
+    s.ready();
+    s.ready();
+    assert!(calls.borrow().unpaused.is_empty(), "under pressure");
+    pressure.set(Some(Level::Normal));
+    s.ready();
+    s.ready();
+    assert!(calls.borrow().unpaused.is_empty(), "two calm ticks");
+    s.ready();
+    assert_eq!(calls.borrow().unpaused, ["zed"]);
+    s.ready();
+    assert_eq!(calls.borrow().unpaused, ["zed", "amy"]);
+    assert!(s.paused.is_empty());
+}
+
+/// [D] A `serve` that stops lets what it paused go on, and a `serve` that starts lets go on what an earlier one left
+/// paused (its attempt's `disturbed` mark says `paused`): a frozen job never waits for a ladder that is gone.
+#[test]
+fn serve_start_resumes_what_was_paused() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, calls, up) = serve(d.path());
+    s.handle(Frame::Hello {
+        version: PROTO_VERSION,
+        hub_id: "hubA".into(),
+    });
+    out.take();
+    offer(&mut s);
+    s.handle(Frame::Start {
+        r: jr(),
+        image: Some("img".into()),
+        env: vec![],
+        net_hosts: vec![],
+        pins: vec![],
+        parser: String::new(),
+    });
+    // still running: no result yet, its unit up; the ladder had paused it, then this serve was killed
+    let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+    fs::remove_file(dir.join(crate::linux::result::RESULT)).unwrap();
+    crate::linux::jobexec::disturbed(&dir, "paused").unwrap();
+    s.paused = vec!["j9".into()];
+    drop(s);
+    assert_eq!(calls.borrow().unpaused, ["j9"], "a stop lets its pauses go");
+    let (_s2, _, calls2, _) = serve_up(d.path(), Profile::Dedicated, Rc::default(), None, None, up);
+    assert_eq!(
+        calls2.borrow().unpaused,
+        ["j1"],
+        "a start lets the left one go"
+    );
 }
 
 /// Item REL of KIND, last used at LAST_USED (epoch seconds), made under the runner folder of D and registered.

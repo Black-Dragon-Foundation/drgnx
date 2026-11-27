@@ -308,6 +308,17 @@ pub struct Derived {
     /// work, and nothing it does can change the slot's history. The pack declares it (`git = "ro"`).
     #[serde(default)]
     pub git_ro: bool,
+    /// A `host = true` stage: it runs on the machine, not in a container, in its own transient cgroup scope under the
+    /// same ladder, guard and IO budget. It places only on a `mine` runner whose project has the `host` allow.
+    #[serde(default)]
+    pub host: bool,
+    /// The job's `/tmp` is a folder of its job folder on disk (`tmp = "disk"`), not a tmpfs.
+    #[serde(default)]
+    pub tmp_disk: bool,
+    /// How `peaks` names a process's unit: a regex over its joined argv (the preset's `unit-from-argv`); none: its
+    /// first path argument.
+    #[serde(default)]
+    pub unit_from_argv: Option<String>,
     /// The job takes part in the machine's jobserver ([`crate::jobserver`]): it gets its fifo and `MAKEFLAGS`, so its
     /// build parallelism follows the budget while it runs. The pack declares it.
     #[serde(default)]

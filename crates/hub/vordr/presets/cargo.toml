@@ -1,5 +1,7 @@
 # The Rust toolchain: one reused `target` folder, cargo's registry as a packages cache, sccache as the compiler cache.
 tools = ["cargo", "rustc"]
+# the memory peaks name a rustc by its crate and kind: `hrafn:lib`
+unit-from-argv = '--crate-name (\S+)(?:.* --crate-type (\S+))?'
 jobs-env = "CARGO_BUILD_JOBS"
 
 [outputs.target]

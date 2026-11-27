@@ -188,6 +188,7 @@
   "jobs/check": ["user", "agent"],
   "jobs/check-state": ["user", "agent"],
   "jobs/history": ["user", "agent"],
+  "jobs/peaks": ["user", "agent"],
   "jobs/pin": ["user", "agent"],
   "jobs/project-add": ["user"],
   "jobs/project-list": ["user"],
