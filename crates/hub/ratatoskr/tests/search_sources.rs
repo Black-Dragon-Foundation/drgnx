@@ -8,7 +8,7 @@
 //! test-pattern: pure (D): time is the `now` each call is given, nothing sleeps.
 #![cfg(feature = "test-hooks")]
 
-use crate::search_prefer::{Server, gate, tei};
+use crate::search_prefer::{Server, gate, tei, tei_chain};
 use hrafn::{CodeStore, KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::embed::is_loopback;
@@ -223,7 +223,7 @@ fn lookup_before_embed() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = g.embedders(&[]).unwrap().remove(0);
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
         let id = DocEmbedder::probe(&e).await.unwrap();
         let state = tempfile::tempdir().unwrap();
         let cache = Caches::shared(state.path()).get(&id).await.unwrap();
@@ -425,7 +425,7 @@ fn untrusted_remote_never_receives_text() {
         }
         let dir = tempfile::tempdir().unwrap();
         let g = gate(dir.path(), json!([tei("http://192.0.2.1:9")])).await;
-        let e = g.embedders(&[]).unwrap().remove(0);
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
         let s = DocSource::new(Arc::new(e));
         assert_eq!((s.kind(), s.may_send_text()), (SourceKind::Embed, false));
         let dir2 = tempfile::tempdir().unwrap();
@@ -435,7 +435,7 @@ fn untrusted_remote_never_receives_text() {
             json!([tei(&format!("http://127.0.0.1:{}", near.port))]),
         )
         .await;
-        let e = g.embedders(&[]).unwrap().remove(0);
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
         let s = DocSource::new(Arc::new(e));
         assert_eq!(
             (s.kind(), s.may_send_text(), s.max_batch()),
