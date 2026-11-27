@@ -59,6 +59,15 @@ pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     eitri::read_string(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
 }
 
+/// The file at PATH inside the kernel pseudo-filesystem ROOT (`/sys`, `/proc`, or a test's stand-in tree) as text: the
+/// kernel's own links are followed (`/sys/class/drm/card0` is a link), and a path that resolves outside ROOT is refused.
+/// Never for a hub file ([`read_to_string`] follows no link).
+pub fn read_sys_to_string(root: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    eitri::read_under_string(root.as_ref(), path.as_ref(), MAX_TEXT).map_err(io_of)
+}
+
 /// The file at PATH as bytes (at most [`MAX_TEXT`]).
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     #[cfg(any(test, feature = "test-support"))]

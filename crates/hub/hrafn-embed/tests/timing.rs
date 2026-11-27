@@ -82,7 +82,13 @@ fn vram_mb() -> u64 {
         return 0;
     };
     let used = cards.flatten().filter_map(|c| {
-        eitri::read_string(&c.path().join("device/mem_info_vram_used"), 1 << 28).ok()
+        // `class/drm/cardN/device` is a link the kernel owns
+        eitri::read_under_string(
+            std::path::Path::new("/sys"),
+            &c.path().join("device/mem_info_vram_used"),
+            1 << 28,
+        )
+        .ok()
     });
     used.filter_map(|s| s.trim().parse::<u64>().ok())
         .sum::<u64>()

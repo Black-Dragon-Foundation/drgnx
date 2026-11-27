@@ -253,6 +253,11 @@ impl Machine {
     /// This machine: the GPUs sysfs lists (vendor ids), their memory, `nvidia-smi` for NVIDIA, `/sys/class/kfd` for the
     /// AMD cards' gfx targets.
     pub fn read() -> Machine {
+        Machine::read_from(Path::new("/sys"))
+    }
+
+    /// [`Machine::read`] with SYS as the sysfs root (a test's stand-in tree).
+    pub fn read_from(sys: &Path) -> Machine {
         let mut m = Machine {
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
@@ -269,7 +274,7 @@ impl Machine {
             });
             return m;
         }
-        let mut cards: Vec<_> = std::fs::read_dir("/sys/class/drm")
+        let mut cards: Vec<_> = std::fs::read_dir(sys.join("class/drm"))
             .into_iter()
             .flatten()
             .flatten()
@@ -281,15 +286,16 @@ impl Machine {
             .map(|e| e.path())
             .collect();
         cards.sort();
+        // `class/drm/cardN` and its `device` are links the kernel owns
         let read = |p: &Path| {
-            crate::fsio::read_to_string(p)
+            crate::fsio::read_sys_to_string(sys, p)
                 .ok()
                 .map(|s| s.trim().to_owned())
         };
         let smi = nvidia_smi();
         m.nvidia_driver = smi.first().and_then(|r| r.driver);
         let (mut nv, mut amd) = (0, 0);
-        let gfx = kfd_gfx();
+        let gfx = kfd_gfx(sys);
         for c in cards {
             let id = read(&c.join("device/vendor")).unwrap_or_default();
             let vram = read(&c.join("device/mem_info_vram_total"))
@@ -380,8 +386,8 @@ pub fn nvidia_compute_caps() -> Vec<Option<(u32, u32)>> {
 }
 
 /// The gfx name of each GPU node of `/sys/class/kfd/kfd/topology/nodes`, in node order (a CPU node says 0).
-fn kfd_gfx() -> Vec<String> {
-    let mut nodes: Vec<_> = std::fs::read_dir("/sys/class/kfd/kfd/topology/nodes")
+fn kfd_gfx(sys: &Path) -> Vec<String> {
+    let mut nodes: Vec<_> = std::fs::read_dir(sys.join("class/kfd/kfd/topology/nodes"))
         .into_iter()
         .flatten()
         .flatten()
@@ -394,7 +400,7 @@ fn kfd_gfx() -> Vec<String> {
     });
     nodes
         .iter()
-        .filter_map(|n| crate::fsio::read_to_string(n.join("properties")).ok())
+        .filter_map(|n| crate::fsio::read_sys_to_string(sys, n.join("properties")).ok())
         .filter_map(|props| {
             props.lines().find_map(|l| {
                 l.strip_prefix("gfx_target_version ")
@@ -871,4 +877,49 @@ pub fn assets_to_install(picks: &[VendorPick], cfg: &Config) -> Vec<&'static Eng
         }
     }
     out
+}
+
+#[cfg(test)]
+mod sysfs_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// A stand-in sysfs the way the kernel lays it out: `class/drm/cardN` is a link into `devices`, and its `device` is a
+    /// link to the PCI device's folder, which holds the files.
+    fn card(sys: &Path, n: u32, vendor: &str) {
+        let pci = sys.join(format!("devices/pci0000:00/0000:0{n}:00.0"));
+        let drm = pci.join(format!("drm/card{n}"));
+        std::fs::create_dir_all(&drm).unwrap();
+        crate::fsio::write(pci.join("vendor"), format!("{vendor}\n")).unwrap();
+        std::fs::create_dir_all(sys.join("class/drm")).unwrap();
+        symlink(&drm, sys.join(format!("class/drm/card{n}"))).unwrap();
+        symlink(&pci, drm.join("device")).unwrap();
+    }
+
+    /// Pattern D. Every `class/drm/cardN` and its `device` are links: the GPUs are found through them.
+    #[test]
+    fn gpus_are_found_through_the_kernels_links() {
+        let sys = tempfile::tempdir().unwrap();
+        card(sys.path(), 0, "0x10de");
+        card(sys.path(), 1, "0x1002");
+        let m = Machine::read_from(sys.path());
+        let vendors: Vec<_> = m.gpus.iter().map(|g| g.vendor).collect();
+        assert_eq!(vendors, [Vendor::Nvidia, Vendor::Amd]);
+    }
+
+    /// Pattern D. A kfd node's `properties` is read through the `class/kfd/kfd` link.
+    #[test]
+    fn kfd_gfx_is_read_through_the_kernels_links() {
+        let sys = tempfile::tempdir().unwrap();
+        let topo = sys.path().join("devices/virtual/kfd/kfd/topology/nodes/1");
+        std::fs::create_dir_all(&topo).unwrap();
+        crate::fsio::write(topo.join("properties"), "gfx_target_version 110000\n").unwrap();
+        std::fs::create_dir_all(sys.path().join("class/kfd")).unwrap();
+        symlink(
+            sys.path().join("devices/virtual/kfd/kfd"),
+            sys.path().join("class/kfd/kfd"),
+        )
+        .unwrap();
+        assert_eq!(kfd_gfx(sys.path()), ["gfx1100"]);
+    }
 }

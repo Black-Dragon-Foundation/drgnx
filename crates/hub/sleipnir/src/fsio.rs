@@ -20,6 +20,12 @@ pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     eitri::read_string(path.as_ref(), CAP).map_err(io_error)
 }
 
+/// PATH's text inside the kernel pseudo-filesystem ROOT (`/sys`, or a test's stand-in): the kernel's own links are followed
+/// (`/sys/class/power_supply/AC` is one), and a path that resolves outside ROOT is refused.
+pub fn read_sys_to_string(root: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<String> {
+    eitri::read_under_string(root.as_ref(), path.as_ref(), CAP).map_err(io_error)
+}
+
 /// PATH's bytes, as [`read_to_string`].
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     eitri::read_file(path.as_ref(), CAP).map_err(io_error)
