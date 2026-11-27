@@ -258,6 +258,27 @@ struct PoolLent {
     tree: Vec<(String, String)>,
 }
 
+/// How long an attempt whose units were listed waits for the hub's plan before it runs as it is, seconds.
+const UNITS_WAIT_S: u64 = 60;
+
+/// An attempt ready to launch: everything `start` made of it. One that keeps pass records per unit waits parked with
+/// this until the hub's plan.
+struct Prepared {
+    dir: PathBuf,
+    meta: Meta,
+    src: villa::Result<PathBuf>,
+    image: Option<String>,
+    env: Vec<(String, String)>,
+    net_hosts: Vec<String>,
+    pins: Pins,
+    parser: String,
+    git_ro: Option<PathBuf>,
+    jobserver: Option<PathBuf>,
+    pooled: Vec<(String, PathBuf)>,
+    lent: Option<PoolLent>,
+    slot_held: Option<slot::Held>,
+}
+
 /// What a checkout leaves an attempt: the source it runs on, its slot instance's id, the read lock that keeps the
 /// instance at its inputs (none for a job that reads a private copy), the read-only git dir of a `git = "ro"` job and,
 /// for a job with pooled outputs, the files it reads with their blob ids.
@@ -360,6 +381,10 @@ pub struct Serve<W: Write> {
     /// The `bin/<name>` folder this one runs from (empty outside a bundle).
     bundle: String,
     live: BTreeMap<(String, u32), Live>,
+    /// The units commands the hub sent (`units-ask`) for attempts that have not started, by attempt.
+    units_ask: BTreeMap<(String, u32), Vec<String>>,
+    /// Attempts whose units were listed and that wait for the hub's plan, with when they began waiting.
+    parked: BTreeMap<(String, u32), (Prepared, u64)>,
     hello: bool,
     last_start: forseti::LastStart,
     stop_admitting: bool,
@@ -543,6 +568,8 @@ impl<W: Write> Serve<W> {
             scheduler,
             bundle,
             live: BTreeMap::new(),
+            units_ask: BTreeMap::new(),
+            parked: BTreeMap::new(),
             hello: false,
             last_start: forseti::LastStart::default(),
             stop_admitting: false,
@@ -721,6 +748,11 @@ impl<W: Write> Serve<W> {
                 pins,
                 parser,
             } => self.start(&r, image, env, (net_hosts, pins), &parser),
+            Frame::UnitsAsk { r, argv } => {
+                self.units_ask.insert((r.job, r.attempt), argv);
+                Next::Go
+            }
+            Frame::UnitsPlan { r, argv, skip } => self.units_plan(&r, argv, skip),
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
             Frame::Cancel { r } => self.cancel(&r),
             Frame::Head { at, mem_mib, cpu } => {
@@ -1417,7 +1449,6 @@ impl<W: Write> Serve<W> {
         if timing {
             self.island_sync();
         }
-        let ran_in = image.clone();
         // the output folders: mountpoints in the source, and the pool's folders for the pooled outputs
         let lent = src
             .as_ref()
@@ -1427,6 +1458,134 @@ impl<W: Write> Serve<W> {
             .iter()
             .flat_map(|p| p.leases.iter().map(|l| (l.output.clone(), l.path.clone())))
             .collect();
+        let mut prep = Prepared {
+            dir,
+            meta,
+            src,
+            image,
+            env,
+            net_hosts,
+            pins,
+            parser: parser.to_string(),
+            git_ro,
+            jobserver,
+            pooled,
+            lent,
+            slot_held,
+        };
+        // a stage that keeps pass records per unit: list its units in the attempt's own container, tell the hub, and
+        // wait for its plan (`units-plan`) before the job runs
+        let key = (r.job.clone(), r.attempt);
+        if let (Some(argv), Ok(src)) = (self.units_ask.remove(&key), prep.src.as_ref()) {
+            let listed = if argv.is_empty() {
+                Ok(String::new())
+            } else {
+                self.platform.list_units(
+                    &LaunchReq {
+                        dir: &prep.dir,
+                        meta: &prep.meta,
+                        src,
+                        image: prep.image.clone(),
+                        env: &prep.env,
+                        net_hosts: &prep.net_hosts,
+                        pins: prep.pins.clone(),
+                        parser: &prep.parser,
+                        git_ro: prep.git_ro.as_deref(),
+                        jobserver: prep.jobserver.as_deref(),
+                        pooled: &prep.pooled,
+                    },
+                    &argv,
+                )
+            };
+            // what the attempt holds is in its record already, so a cancel or an end while it waits lets go of it
+            if let Some(l) = self.live.get_mut(&key) {
+                l.slot_held = prep.slot_held.take();
+                l.pool = prep.lent.take();
+                l.meta.slot = prep.meta.slot.clone();
+            }
+            let frame = match listed {
+                Ok(text) => Frame::Units {
+                    r: r.clone(),
+                    text,
+                    err: None,
+                },
+                Err(e) => Frame::Units {
+                    r: r.clone(),
+                    text: String::new(),
+                    err: Some(e.to_string()),
+                },
+            };
+            self.parked.insert(key, (prep, now_s()));
+            return self.send(&frame);
+        }
+        self.launch_prepared(r, prep)
+    }
+
+    /// The hub's plan for a parked attempt (`units-plan`): its command in place of the job's own, or nothing to run
+    /// (`skip`: every unit has a record, so the attempt passes with no rows), or the job as it is.
+    fn units_plan(&mut self, r: &JobRef, argv: Option<Vec<String>>, skip: bool) -> Next {
+        let key = (r.job.clone(), r.attempt);
+        if self.find(r).is_none() {
+            return Next::Go;
+        }
+        let Some((mut prep, _)) = self.parked.remove(&key) else {
+            return Next::Go;
+        };
+        if skip {
+            let (dir, meta) = (prep.dir.clone(), prep.meta.clone());
+            self.write_result(&dir, &meta, Verdict::Pass);
+            if let Some(l) = self.live.get_mut(&key) {
+                l.pump = Some(0);
+            }
+            return Next::Go;
+        }
+        if let Some(argv) = argv {
+            prep.meta.spec.command = argv;
+        }
+        self.launch_prepared(r, prep)
+    }
+
+    /// Parked attempts the hub never answered within [`UNITS_WAIT_S`] run as they are: the cache is off for them.
+    fn units_unparked(&mut self) -> Vec<Next> {
+        let now = now_s();
+        let late: Vec<(String, u32)> = self
+            .parked
+            .iter()
+            .filter(|(_, (_, since))| now.saturating_sub(*since) > UNITS_WAIT_S)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut out = vec![];
+        for key in late {
+            if let Some((prep, _)) = self.parked.remove(&key) {
+                let r = prep.meta.r.clone();
+                crate::eline!(
+                    "sleipnir serve: {}: no units plan from the hub: running it whole",
+                    r.job
+                );
+                out.push(self.launch_prepared(&r, prep));
+            }
+        }
+        out
+    }
+
+    /// Launches the prepared attempt: `started` on success, `infra: setup` otherwise.
+    fn launch_prepared(&mut self, r: &JobRef, p: Prepared) -> Next {
+        let Prepared {
+            dir,
+            mut meta,
+            src,
+            image,
+            env,
+            net_hosts,
+            pins,
+            parser,
+            git_ro,
+            jobserver,
+            pooled,
+            lent,
+            slot_held,
+        } = p;
+        let ran_in = image.clone();
         let launched = src.and_then(|src| {
             self.platform.launch(&LaunchReq {
                 dir: &dir,
@@ -1436,7 +1595,7 @@ impl<W: Write> Serve<W> {
                 env: &env,
                 net_hosts: &net_hosts,
                 pins,
-                parser,
+                parser: &parser,
                 git_ro: git_ro.as_deref(),
                 jobserver: jobserver.as_deref(),
                 pooled: &pooled,
@@ -1459,8 +1618,13 @@ impl<W: Write> Serve<W> {
                 if let Some(l) = self.live.get_mut(&(r.job.clone(), r.attempt)) {
                     l.meta = meta;
                     l.pump = Some(0);
-                    l.slot_held = slot_held;
-                    l.pool = lent;
+                    // a parked attempt put what it holds in its record already
+                    if slot_held.is_some() {
+                        l.slot_held = slot_held;
+                    }
+                    if lent.is_some() {
+                        l.pool = lent;
+                    }
                 }
                 self.send(&Frame::Started {
                     r: r.clone(),
@@ -1732,6 +1896,8 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         };
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
+        self.units_ask.remove(&(r.job.clone(), r.attempt));
+        self.parked.remove(&(r.job.clone(), r.attempt));
         note(
             "cancelled mark",
             crate::fsio::write(dir.join(CANCELLED), b""),
@@ -2179,6 +2345,12 @@ impl<W: Write> Serve<W> {
         }
         self.island_sync();
         self.telemetry_push();
+        // an attempt whose units plan never came runs as it is
+        for next in self.units_unparked() {
+            if next == Next::Stop {
+                return Next::Stop;
+            }
+        }
         if self.last_ping.elapsed() >= PING_EVERY {
             self.last_ping = Instant::now();
             if self.send(&Frame::Ping { at: now_s() }) == Next::Stop {
