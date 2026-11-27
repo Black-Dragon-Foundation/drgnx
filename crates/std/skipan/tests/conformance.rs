@@ -1089,3 +1089,87 @@ fn an_extension_cannot_set_a_file_level() {
         Level::User
     );
 }
+
+#[test]
+fn a_levels_own_reader_checks_the_file_before_it_is_read_or_edited() {
+    let sb = raun::Sandbox::new();
+    let path = user_file(&sb);
+    put(&path, "editor.theme = \"dark\"\n");
+    let s = settings();
+    s.attach(Level::User, &path).expect("attaches");
+    s.read_files_with(
+        Level::User,
+        Arc::new(|p| {
+            Err(villa::Error::refused(format!(
+                "{} is not safe",
+                p.display()
+            )))
+        }),
+    );
+    let problems = s.reload().expect("reloads");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("is not safe"), "{problems:?}");
+    assert_eq!(s.get::<String>("editor.theme").expect("get"), "light");
+    let e = s
+        .set("editor.theme", json!("night"), Level::User)
+        .expect_err("a file the reader refuses is not edited");
+    assert_eq!(e.kind(), villa::Kind::Refused);
+    assert_eq!(text(&path), "editor.theme = \"dark\"\n");
+}
+
+#[test]
+fn a_toml_text_is_one_json_object() {
+    let got = skipan::parse_toml("a = 1\n[t]\nb = [\"x\"]\n[[l]]\nn = 2.5\n").expect("parses");
+    assert_eq!(got, json!({"a": 1, "t": {"b": ["x"]}, "l": [{"n": 2.5}]}));
+    assert!(skipan::parse_toml("a = ").is_err());
+}
+
+#[test]
+fn a_key_no_definition_names_is_a_problem_unless_unknown_keys_are_skipped() {
+    let sb = raun::Sandbox::new();
+    let path = user_file(&sb);
+    put(&path, "editor.theme = \"dark\"\nother.thing = 3\n");
+    let s = settings();
+    s.attach(Level::User, &path).expect("attaches");
+    assert_eq!(s.reload().expect("reloads").len(), 1);
+    let s = settings();
+    s.attach(Level::User, &path).expect("attaches");
+    s.skip_unknown_keys();
+    assert_eq!(s.reload().expect("reloads"), Vec::<String>::new());
+    assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+}
+
+#[test]
+fn a_seeded_value_stands_for_a_last_good_key_whose_entry_is_bad() {
+    let sb = raun::Sandbox::new();
+    let path = user_file(&sb);
+    put(&path, "editor.pins = \"not a table\"\n");
+    let s = Settings::new();
+    s.define_with(
+        "editor.pins",
+        Kind::Value,
+        Value::Null,
+        Options {
+            on_error: OnError::LastGood,
+            decoder: Some(Arc::new(|v| {
+                if v.is_object() || v.is_null() {
+                    Ok(())
+                } else {
+                    Err(villa::Error::invalid("a table"))
+                }
+            })),
+            ..Options::default()
+        },
+    )
+    .expect("a null default is a setting that holds none");
+    s.attach(Level::User, &path).expect("attaches");
+    s.seed("editor.pins", json!({"a": 1}), Level::User, "")
+        .expect("seeds");
+    assert_eq!(s.reload().expect("reloads").len(), 1);
+    assert_eq!(
+        s.snapshot()
+            .value_in("editor.pins", &Scope::default())
+            .expect("value"),
+        json!({"a": 1})
+    );
+}

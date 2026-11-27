@@ -168,6 +168,18 @@ fn inside(root: &Path, p: &Path) -> bool {
     at.starts_with(&root)
 }
 
+/// TEXT, a TOML document, as one JSON object (tables nest as objects, keys come back sorted): for a data file the
+/// owner reads whole, such as the hub's shipped defaults.
+pub fn parse_toml(text: &str) -> villa::Result<Value> {
+    let doc = Document::parse(text).map_err(|e| {
+        let line = e.span().map_or(1, |s| line_of(text, s.start));
+        villa::Error::invalid(format!("The TOML text does not parse (line {line})."))
+            .with_detail(e.message().to_string())
+    })?;
+    item_json(&Item::Table(doc.as_table().clone()), 0)
+        .map_err(|m| villa::Error::invalid("The TOML text is not usable.").with_detail(m))
+}
+
 /// What one file holds.
 pub(crate) struct Parsed {
     pub entries: BTreeMap<String, Entry>,
@@ -183,6 +195,7 @@ struct Reader<'a> {
     text: &'a str,
     rules: &'a [Rule],
     root: Option<&'a Path>,
+    lenient: bool,
     out: Parsed,
     removes: BTreeMap<String, (Vec<Value>, u32)>,
 }
@@ -225,6 +238,7 @@ impl Reader<'_> {
             }
             match item {
                 Item::Table(t) => self.walk(t, &key, depth + 1),
+                _ if self.lenient => {}
                 _ => self.problem(line, format!("there is no setting `{key}`")),
             }
         }
@@ -297,6 +311,7 @@ pub(crate) fn read(
     text: &str,
     rules: &[Rule],
     root: Option<&Path>,
+    lenient: bool,
 ) -> Result<Parsed, String> {
     let doc = Document::parse(text).map_err(|e| {
         let line = e.span().map_or(1, |s| line_of(text, s.start));
@@ -309,6 +324,7 @@ pub(crate) fn read(
         text,
         rules,
         root,
+        lenient,
         out: Parsed {
             entries: BTreeMap::new(),
             problems: Vec::new(),
