@@ -1585,6 +1585,7 @@ dependencies = [
  "eykt",
  "gleipnir",
  "hattr",
+ "huginn",
  "kanna",
  "las",
  "libc",

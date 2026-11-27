@@ -4,7 +4,7 @@
 use super::*;
 use crate::agents::lock::Enforced;
 use crate::sandbox::{context_for, session_spec};
-use gleipnir::{Mode, Net, Target};
+use gleipnir::{Mode, Net, Target, Tier};
 use std::fs;
 
 struct Fx {

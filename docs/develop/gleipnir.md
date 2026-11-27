@@ -73,7 +73,7 @@ this returns.
 
 ### Ratatoskr's side
 
-`ratatoskr/src/sandbox.rs`:
+`crates/hub/dromi/src/lib.rs`:
 
 - `context(env)` is the `Context`, every path taken to its true name on disk (a link resolved; a path that does
   not exist keeps the true name of its deepest existing ancestor):
@@ -171,7 +171,7 @@ this returns.
 - `ratatoskr sandbox check` and the doctor's `sandbox` section run [the check](#the-check); `sandbox::run_probe`
   spawns its probe, and `sandbox::check_blocking` gives it a runtime of its own. On the reduced tier both add
   `sandbox_settings::REDUCED_CANNOT_PIN` (the text line, and `pins_note` in the JSON; null elsewhere).
-- Your settings files (`ratatoskr/src/sandbox_settings.rs`, unified settings design §13), for phase 6's job
+- Your settings files (`crates/hub/dromi/src/sandbox_settings.rs`, unified settings design §13), for phase 6's job
   spec builder, which does not exist yet: it will add the first to its `Context.closed` and the second to its
   spec's `binds`:
   - **The closed list.** `closed_config_targets(config_dir, user_lisp_files)` is the true path of `settings.el`,

@@ -8,19 +8,14 @@
 
 use crate::agents::lock::LaunchPlan;
 use crate::sandbox::{self, SessionShape};
-use gleipnir::{Refusal, Rule, Sandbox, Tier};
+use gleipnir::{Refusal, Sandbox};
 use runstav::methods::matrix::Role;
 use runstav::paths::{self, Env};
 use std::path::{Path, PathBuf};
 
-/// The matrix's Network cell, as a launch needs it.  Provider-only and provider-and-packages both reach the world only
-/// through the session's proxy (its allowlist differs, which is the proxy owner's); `Open` shares the host network.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum NetCell {
-    ProviderOnly,
-    ProviderAndPackages,
-    Open,
-}
+// the sandbox's tier check, the Network cell, and the scratch dir live in `dromi` with the sandbox they serve
+pub use dromi::{NetCell, detect, pick, scratch_dir, scratch_path};
+use dromi::{refusal, setup_at as setup};
 
 /// What a worker's or manager's launch asks of the sandbox.
 #[derive(Debug, Clone)]
@@ -201,27 +196,6 @@ pub fn kind(role: Role, cwd: &Path, scratch: &Path) -> Kind {
     }
 }
 
-/// A session's scratch dir, `<tmp>/drgnx-scratch-UID/SID`.  It is not in the session dir: that one is
-/// bound read-only and nothing else may lie in it (Gleipnir's rule 5).
-pub fn scratch_path(env: &Env, sid: &str) -> PathBuf {
-    sandbox::tmp_dir(env)
-        .join(format!("drgnx-scratch-{}", env.uid))
-        .join(sid)
-}
-
-/// [`scratch_path`], made private (the session id is checked like the session dir's).
-pub fn scratch_dir(env: &Env, sid: &str) -> Result<PathBuf, Refusal> {
-    // The same name check as the session dir's.
-    paths::session_dir(env, &paths::socket_path(env), sid)
-        .map_err(|e| refusal(&format!("session id: {e}")))?;
-    let root = sandbox::tmp_dir(env).join(format!("drgnx-scratch-{}", env.uid));
-    let dir = root.join(sid);
-    for d in [&root, &dir] {
-        paths::private_dir(d).map_err(|e| setup(d, &e.to_string()))?;
-    }
-    Ok(dir)
-}
-
 /// Validate and prepare `shape` for `plan` on this host, in the sandbox [`detect`] finds.  Nothing is spawned.
 pub async fn launch(env: &Env, plan: &LaunchPlan, shape: &SessionShape) -> Result<Launch, Refusal> {
     let sb = detect().await?;
@@ -241,66 +215,6 @@ pub fn with_replay_dirs(
         s.write.extend(d.write.iter().cloned());
     }
     s
-}
-
-/// The tier that passed the check here, kept for the hub's life once it passed; a failed check is run again at the
-/// next launch, so a bubblewrap installed since is found.
-static USABLE: std::sync::Mutex<Option<Tier>> = std::sync::Mutex::new(None);
-
-/// The sandbox a launch runs in: the full tier when its check passes (the doctor's check: the real invocation around
-/// a probe, so a bwrap that is present but cannot run, as in a container, does not count), else the reduced tier
-/// when its check passes, else a refusal with the full tier's reason and fix.
-pub async fn detect() -> Result<Sandbox, Refusal> {
-    let helper = sandbox::helper().map_err(|e| refusal(&format!("the helper's own path: {e}")))?;
-    let known = *saman::lock(&USABLE);
-    let tier = match known {
-        Some(t) => t,
-        None => {
-            // the probe's status is read blocking: on a thread and a runtime of its own, never a hub worker
-            let t = pick(|tier| async move {
-                crate::clock::blocking(move || {
-                    sandbox::check_blocking(tier, None, sandbox::CHECK_TIMEOUT)
-                })
-                .await
-                .unwrap_or_else(|e| gleipnir::check::Check::failed(format!("the check: {e}"), None))
-            })
-            .await?;
-            *saman::lock(&USABLE) = Some(t);
-            t
-        }
-    };
-    let sb = Sandbox::detect(tier, helper, None)?;
-    #[cfg(target_os = "macos")]
-    let sb = sb.with_mac(sandbox::mac_context());
-    Ok(sb)
-}
-
-/// The tier [`detect`] takes, given the check of a tier: the full one, else the reduced one, else the refusal (the
-/// full tier's reason and fix, as `ratatoskr sandbox check` and the doctor say them).
-pub async fn pick<F, Fut>(check: F) -> Result<Tier, Refusal>
-where
-    F: Fn(Tier) -> Fut,
-    Fut: std::future::Future<Output = gleipnir::check::Check>,
-{
-    let full = check(Tier::Full).await;
-    if full.ok {
-        return Ok(Tier::Full);
-    }
-    if check(Tier::Reduced).await.ok {
-        return Ok(Tier::Reduced);
-    }
-    let mut message = format!(
-        "no sandbox can start here: {}",
-        full.reason.as_deref().unwrap_or("unknown")
-    );
-    if let Some(fix) = &full.fix {
-        message.push_str(&format!(" (fix: {fix})"));
-    }
-    Err(Refusal {
-        rule: Rule::Setup,
-        path: None,
-        message,
-    })
 }
 
 /// [`launch`] on a chosen sandbox.  The spec makes the session dir (`sandbox::session_spec`): a launch that is refused
@@ -365,22 +279,6 @@ fn launch_in(
         layers: prepared.layers,
         browser: hub,
     })
-}
-
-fn refusal(message: &str) -> Refusal {
-    Refusal {
-        rule: Rule::Malformed,
-        path: None,
-        message: message.to_string(),
-    }
-}
-
-fn setup(path: &Path, message: &str) -> Refusal {
-    Refusal {
-        rule: Rule::Setup,
-        path: Some(path.to_path_buf()),
-        message: format!("{}: {message}", path.display()),
-    }
 }
 
 #[cfg(test)]

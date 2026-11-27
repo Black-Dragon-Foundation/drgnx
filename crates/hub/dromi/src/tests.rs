@@ -304,7 +304,7 @@ fn helper_dir_is_closed() {
     let r = validate(spec, &ctx, Target::LinuxBwrap).unwrap_err();
     assert_eq!(r.rule, Rule::ExposesUser, "{}", r.message);
     // The process's own binary, through the real lookup.
-    let own = crate::idle::resolve_exe().unwrap();
+    let own = stofn::exe::resolve_exe().unwrap();
     let dir = fs::canonicalize(own.parent().unwrap()).unwrap();
     assert!(context(&fx.env()).closed.contains(&dir));
     let h = helper().unwrap();
@@ -354,11 +354,11 @@ fn browser(fx: &Fx) -> BrowserShape {
     let program = fx.p("chrome/headless_shell");
     fs::create_dir_all(program.parent().unwrap()).unwrap();
     crate::fsio::write(&program, "#!/bin/sh\n").unwrap();
-    let found = crate::browser::resolve::Found {
+    let found = kanna::resolve::Found {
         path: program,
-        kind: crate::browser::resolve::Kind::HeadlessShell,
+        kind: kanna::resolve::Kind::HeadlessShell,
         version: None,
-        source: crate::browser::resolve::Source::Setting,
+        source: kanna::resolve::Source::Setting,
     };
     browser_for(
         norn::matrix::Verdict::Allow,
@@ -367,20 +367,20 @@ fn browser(fx: &Fx) -> BrowserShape {
         Ok(found),
         vec![3000, 5173],
         1 << 20,
-        crate::browser::Secret([0x5a; 32]),
+        kanna::Secret([0x5a; 32]),
     )
     .unwrap()
     .unwrap()
 }
 
-fn browser_plan(env: Vec<(String, String)>) -> crate::agents::lock::LaunchPlan {
-    crate::agents::lock::LaunchPlan {
+fn browser_plan(env: Vec<(String, String)>) -> las::LaunchPlan {
+    las::LaunchPlan {
         argv: vec!["/bin/sh".into()],
         env,
         session_meta: None,
         protected_ro: vec![],
         login_dir: None,
-        enforced: crate::agents::lock::Enforced::Yes,
+        enforced: las::Enforced::Yes,
         gateway: false,
         trace: None,
         ro_files: Vec::new(),
@@ -403,7 +403,7 @@ fn lock_files_are_written_bound_or_refused() {
         cwd: fx.p("wt"),
         write: vec![fx.p("wt")],
         read: vec![],
-        net: crate::agents::launch::NetCell::ProviderOnly,
+        net: crate::NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
     };
@@ -413,7 +413,7 @@ fn lock_files_are_written_bound_or_refused() {
         (run.join("lock/policy.toml"), b"a = 1\n".to_vec()),
         (etc.clone(), b"b = 2\n".to_vec()),
     ];
-    let scratch = crate::agents::launch::scratch_dir(&env, "S2").unwrap();
+    let scratch = crate::scratch_dir(&env, "S2").unwrap();
     let built = session_spec(
         &env,
         &ctx,
@@ -475,12 +475,12 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
         cwd: fx.p("wt"),
         write: vec![fx.p("wt")],
         read: vec![bin.clone()],
-        net: crate::agents::launch::NetCell::ProviderOnly,
+        net: crate::NetCell::ProviderOnly,
         sockets: vec![key.clone()],
         browser: None,
     };
     let plan = browser_plan(vec![]);
-    let scratch = crate::agents::launch::scratch_dir(&env, "S4").unwrap();
+    let scratch = crate::scratch_dir(&env, "S4").unwrap();
     for target in [Target::LinuxBwrap, Target::Macos] {
         let built = session_spec(&env, &ctx, &plan, &shape, &scratch, Tier::Full, target)
             .unwrap_or_else(|r| panic!("{target:?} refused: {r}"));
@@ -581,11 +581,11 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
         cwd: fx.p("wt"),
         write: vec![fx.p("wt")],
         read: vec![],
-        net: crate::agents::launch::NetCell::ProviderOnly,
+        net: crate::NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
     };
-    let scratch = crate::agents::launch::scratch_dir(&env, "S5").unwrap();
+    let scratch = crate::scratch_dir(&env, "S5").unwrap();
     let built = session_spec(
         &env,
         &ctx,
@@ -637,7 +637,7 @@ fn browser_spec_shape() {
         cwd: fx.p("wt"),
         write: vec![fx.p("wt")],
         read: vec![],
-        net: crate::agents::launch::NetCell::ProviderOnly,
+        net: crate::NetCell::ProviderOnly,
         sockets: vec![],
         browser: Some(b),
     };
@@ -649,7 +649,7 @@ fn browser_spec_shape() {
         ("SOCK".into(), "/run/user/1000/x".into()),
         ("KEPT".into(), "1".into()),
     ]);
-    let scratch = crate::agents::launch::scratch_dir(&env, "S1").unwrap();
+    let scratch = crate::scratch_dir(&env, "S1").unwrap();
     let built = session_spec(
         &env,
         &ctx,
@@ -726,7 +726,7 @@ fn browser_spec_shape() {
 
 #[test]
 fn no_browser_without_abi9_or_bwrap_or_program() {
-    use crate::browser::resolve::{Found, Kind, NotFound, Source};
+    use kanna::resolve::{Found, Kind, NotFound, Source};
     use norn::matrix::Verdict;
     let found = || {
         Ok(Found {
@@ -736,7 +736,7 @@ fn no_browser_without_abi9_or_bwrap_or_program() {
             source: Source::System,
         })
     };
-    let secret = || crate::browser::Secret([1; 32]);
+    let secret = || kanna::Secret([1; 32]);
     let ask =
         |cell, backend, abi, found| browser_for(cell, backend, abi, found, vec![], 64, secret());
     // Never: no browser and no reason to say
@@ -919,7 +919,7 @@ fn a_refused_starts_exit_is_always_the_setup_failure() {
 /// file, another project's session), the shape of a chat in `proj`, and its scratch: (dir, project, shape, scratch).
 fn past_fixture(fx: &Fx, sid: &str) -> (PathBuf, PathBuf, SessionShape, PathBuf) {
     let dir = fx.p("home/.claude");
-    let project = crate::agents::lock::claude_project(&dir, &fx.p("home/proj")).unwrap();
+    let project = las::claude_project(&dir, &fx.p("home/proj")).unwrap();
     fs::create_dir_all(project.join("A/subagents")).unwrap();
     crate::fsio::write(project.join("A.jsonl"), "{\"a\":1}\n").unwrap();
     crate::fsio::write(project.join("B.jsonl"), "{\"b\":1}\n").unwrap();
@@ -931,7 +931,7 @@ fn past_fixture(fx: &Fx, sid: &str) -> (PathBuf, PathBuf, SessionShape, PathBuf)
         cwd: fx.p("home/proj"),
         write: vec![fx.p("t")],
         read: vec![],
-        net: crate::agents::launch::NetCell::ProviderOnly,
+        net: crate::NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
     };
@@ -941,9 +941,9 @@ fn past_fixture(fx: &Fx, sid: &str) -> (PathBuf, PathBuf, SessionShape, PathBuf)
 }
 
 fn grant_past(sid: &str, dir: &Path, file: PathBuf, route: runstav::methods::past::PastRoute) {
-    crate::agents::past::put_grant(
+    crate::put_grant(
         sid,
-        crate::agents::past::Grant {
+        crate::Grant {
             provider: minni::Provider::Claude,
             root: dir.to_path_buf(),
             file,
@@ -1149,7 +1149,7 @@ exit $fail"#,
         p = p,
         d = dir.to_str().unwrap()
     );
-    let out = crate::proc::Command::new("bwrap")
+    let out = stofn::proc::Command::new("bwrap")
         .args(&args)
         .args(["sh", "-c", &probe])
         .output()

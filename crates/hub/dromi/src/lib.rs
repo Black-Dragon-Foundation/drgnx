@@ -3,7 +3,11 @@
 //! `sandbox run` ([`run`]) for the escape rows. Nothing here runs a job yet (phase 6), and nothing is called
 //! sandboxed.
 
-use crate::cli::SandboxCheckArgs;
+// the standards crates and the settings under the names this code has always used them by
+use eykt::clock;
+use hattr as settings;
+use stofn::{fsio, soft};
+
 use draugr::PassFd;
 use gleipnir::check::{Check, Ran};
 use gleipnir::{Context, InnerCommand, Invocation, Prepared, Refusal, Rule, Tier};
@@ -16,7 +20,20 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod args;
+mod detect;
+mod net_cell;
+mod resumed;
 pub mod sandbox_settings;
+mod scratch;
+
+pub use args::SandboxCheckArgs;
+#[cfg(feature = "test-hooks")]
+pub use args::SandboxRunArgs;
+pub use detect::{detect, pick, refusal, setup_at};
+pub use net_cell::NetCell;
+pub use resumed::{Grant, checked_file, drop_grant, grant, put_grant};
+pub use scratch::{scratch_dir, scratch_path};
 
 /// Environment names never passed into a sandbox beside `gleipnir::BASE_ENV_DENY`: drgnx's own dirs, the agent's
 /// identity, and the names the Lisp backend of older hubs was given (its socket, parent pid and secret), should one
@@ -49,7 +66,7 @@ pub fn context(env: &Env) -> Context {
 }
 
 fn idle_exe() -> Option<PathBuf> {
-    crate::idle::resolve_exe().ok().map(Path::to_path_buf)
+    stofn::exe::resolve_exe().ok().map(Path::to_path_buf)
 }
 
 /// [`context`] for a helper at `helper` (`None`: none known; nothing more is closed).
@@ -104,8 +121,8 @@ pub fn context_for(env: &Env, helper: Option<&Path>) -> Context {
             paths::data_dir(env).join("browsers"),
             // the hub-owned homes of Kimi Code and DeepSeek Harness: drgnx's own sessions of those CLIs, and nothing
             // else of `<state>/agents` (their lock files are bound read-only over empty files in it)
-            hub_cli_home(env, crate::agents::lock::KIMI_HOME),
-            hub_cli_home(env, crate::agents::lock::DSH_HOME),
+            hub_cli_home(env, las::KIMI_HOME),
+            hub_cli_home(env, las::DSH_HOME),
         ]),
         user_sockets: true_names(user_sockets),
         run_parents: true_names(paths::session_parents(env, &socket)),
@@ -218,7 +235,7 @@ fn passwd_home(uid: u32) -> Option<PathBuf> {
 /// This binary as the inner helper: `sandbox-inner` inside, `relay` for the relay. The path is the one resolved at
 /// start (`idle::resolve_exe`), which a later update on disk does not change.
 pub fn helper() -> io::Result<InnerCommand> {
-    Ok(helper_at(crate::idle::resolve_exe()?))
+    Ok(helper_at(stofn::exe::resolve_exe()?))
 }
 
 /// [`helper`] for the binary at `exe`.
@@ -387,7 +404,7 @@ pub use run::run;
 #[cfg(feature = "test-hooks")]
 mod run {
     use super::*;
-    use crate::cli::SandboxRunArgs;
+    use crate::SandboxRunArgs;
     use gleipnir::{LayersReport, Prepared, Refusal, Rule, Sandbox, Spec, TestHooks};
     use std::io::{BufRead, Write};
     use std::os::unix::process::ExitStatusExt;
@@ -622,11 +639,8 @@ pub const GATEWAY_PORT: u16 = 3129;
 /// crates.io, npm and PyPI under `packages`).  Provider-only has the `provider-only` list (shipped: none; a job has no
 /// provider); the packages cell reaches the `packages` list.  `Open` shares the host's network for a session and gets
 /// the packages list here.  A tier the setting does not name reaches nothing.
-pub fn allowed_hosts(
-    net: crate::agents::launch::NetCell,
-    hosts: &[(String, Vec<String>)],
-) -> Vec<String> {
-    use crate::agents::launch::NetCell;
+pub fn allowed_hosts(net: crate::NetCell, hosts: &[(String, Vec<String>)]) -> Vec<String> {
+    use crate::NetCell;
     let tier = match net {
         NetCell::ProviderOnly => "provider-only",
         NetCell::ProviderAndPackages | NetCell::Open => "packages",
@@ -640,7 +654,7 @@ pub fn allowed_hosts(
 
 /// The protected paths of the lock, resolved against the session's worktree CWD (an absolute entry stays as it is) and
 /// made to exist, so a bind can pin them: a later-created `.envrc` or `.claude/settings.json` is read-only as well.
-/// A missing entry is created empty (a file for [`crate::agents::lock::PROTECTED_FILES`], else a folder) when its
+/// A missing entry is created empty (a file for [`las::PROTECTED_FILES`], else a folder) when its
 /// parent is a folder; one whose parent is none (`.git/hooks` in a linked worktree, where `.git` is a file; the hooks
 /// live outside the worktree, which is not writable) is left out.
 fn pin_protected(
@@ -660,7 +674,7 @@ fn pin_protected(
             let is_file = p
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| crate::agents::lock::PROTECTED_FILES.contains(&n));
+                .is_some_and(|n| las::PROTECTED_FILES.contains(&n));
             let made = if is_file {
                 crate::fsio::write(&p, b"")
             } else {
@@ -886,7 +900,7 @@ pub struct SessionShape {
     pub cwd: PathBuf,
     pub write: Vec<PathBuf>,
     pub read: Vec<PathBuf>,
-    pub net: crate::agents::launch::NetCell,
+    pub net: crate::NetCell,
     /// More Unix sockets the program may connect to, each a path in the session dir (a keyed job's key socket,
     /// `exec::keys`): the path alone, never its folder.
     pub sockets: Vec<PathBuf>,
@@ -907,12 +921,12 @@ pub const NO_DISPLAY_ENV: [&str; 3] = ["WAYLAND_DISPLAY", "DISPLAY", stig::SYSTE
 #[derive(Debug, Clone)]
 pub struct BrowserShape {
     pub program: PathBuf,
-    pub kind: crate::browser::resolve::Kind,
+    pub kind: kanna::resolve::Kind,
     pub web_port: u16,
     pub cdp_port: u16,
     pub local_ports: Vec<u16>,
     pub max_message: u64,
-    pub secret: crate::browser::Secret,
+    pub secret: kanna::Secret,
 }
 
 /// Why a session whose `browser` cell allows one starts without it (OD1 (b)): the reason (`kind` names it for the
@@ -932,10 +946,10 @@ pub fn browser_for(
     cell: norn::matrix::Verdict,
     backend: Option<gleipnir::BackendKind>,
     abi: u8,
-    found: Result<crate::browser::resolve::Found, crate::browser::resolve::NotFound>,
+    found: Result<kanna::resolve::Found, kanna::resolve::NotFound>,
     local_ports: Vec<u16>,
     max_message: u64,
-    secret: crate::browser::Secret,
+    secret: kanna::Secret,
 ) -> Result<Option<BrowserShape>, NoBrowser> {
     if cell == norn::matrix::Verdict::Never {
         return Ok(None);
@@ -1151,11 +1165,11 @@ struct LoginGrants {
 }
 
 /// What a session's CLI gets of its login dir DIR, which is never shown itself: the entries
-/// [`crate::agents::lock::login_entries`] names that exist, each as the CLI uses it (a missing folder of its own state
+/// [`las::login_entries`] names that exist, each as the CLI uses it (a missing folder of its own state
 /// is made first; a token file or a folder that is a link is left out; a folder that holds every session of the CLI,
 /// yours too, is on the full tier an empty one of the session's own, `login/NAME` in its scratch, bound in its place,
 /// and elsewhere not shown), and Claude's folder for the session's cwd
-/// ([`crate::agents::lock::claude_project`]).  That folder is the session's own when its cwd is (a worktree, a chat's
+/// ([`las::claude_project`]).  That folder is the session's own when its cwd is (a worktree, a chat's
 /// scratch).  A chat in your project shares its cwd with your own Claude Code, whose transcripts and auto memory live
 /// there, so it never gets that folder: on the full tier an empty one of its own (`claude-project` in its scratch) is
 /// bound over it, and the other targets, which cannot bind, give it none (Claude Code then keeps no transcript of that
@@ -1167,7 +1181,7 @@ fn login_grants(
     target: gleipnir::Target,
 ) -> Result<LoginGrants, Refusal> {
     let mut g = login_grants_base(dir, shape, scratch, target)?;
-    if let Some(r) = crate::agents::past::grant(&shape.sid) {
+    if let Some(r) = crate::grant(&shape.sid) {
         resume_grant(&r, dir, shape, scratch, target, &mut g).map_err(|e| Refusal {
             rule: Rule::Setup,
             path: Some(r.file.clone()),
@@ -1183,14 +1197,13 @@ fn login_grants(
 /// `original`: that one file bound read-write at that place, over an empty one, and nothing beside it; without a
 /// mount namespace, that one path writable (where it is where the CLI looks).
 fn resume_grant(
-    r: &crate::agents::past::Grant,
+    r: &Grant,
     dir: &Path,
     shape: &SessionShape,
     scratch: &Path,
     target: gleipnir::Target,
     g: &mut LoginGrants,
 ) -> villa::Result<()> {
-    use crate::agents::past::checked_file;
     use runstav::methods::past::PastRoute;
     let real_dir = dir
         .canonicalize()
@@ -1212,10 +1225,9 @@ fn resume_grant(
     // where the CLI looks (REAL, under the login dir) and the session's own folder bound there (OWN)
     let (real, own, rel): (PathBuf, PathBuf, PathBuf) = match r.provider {
         minni::Provider::Claude => {
-            let project =
-                crate::agents::lock::claude_project(dir, &shape.cwd).ok_or_else(|| {
-                    villa::Error::invalid("the session's cwd has no Claude project folder")
-                })?;
+            let project = las::claude_project(dir, &shape.cwd).ok_or_else(|| {
+                villa::Error::invalid("the session's cwd has no Claude project folder")
+            })?;
             (
                 project,
                 scratch.join("claude-project"),
@@ -1333,13 +1345,13 @@ fn login_grants_base(
     scratch: &Path,
     target: gleipnir::Target,
 ) -> Result<LoginGrants, Refusal> {
-    use crate::agents::lock::LoginUse;
+    use las::LoginUse;
     let real = |p: &Path| {
         p.symlink_metadata()
             .is_ok_and(|m| !m.file_type().is_symlink())
     };
     let mut g = LoginGrants::default();
-    for &(name, used) in crate::agents::lock::login_entries(dir) {
+    for &(name, used) in las::login_entries(dir) {
         let p = dir.join(name);
         match used {
             LoginUse::Read => read_login_entry(&p, target, &mut g),
@@ -1370,7 +1382,7 @@ fn login_grants_base(
             LoginUse::Own => {}
         }
     }
-    let Some(project) = crate::agents::lock::claude_project(dir, &shape.cwd) else {
+    let Some(project) = las::claude_project(dir, &shape.cwd) else {
         return Ok(g);
     };
     let own_cwd = shape.write.iter().any(|w| shape.cwd.starts_with(w));
@@ -1445,12 +1457,12 @@ fn make_login_dir(p: &Path) -> Result<(), Refusal> {
     }
 }
 
-/// The lock's read-only files ([`crate::agents::lock::LaunchPlan::ro_files`]): one in the session dir RUN (the agent
+/// The lock's read-only files ([`las::LaunchPlan::ro_files`]): one in the session dir RUN (the agent
 /// reads it and never writes it, on every target) is written there; one elsewhere is written to `lock/N-NAME` in
 /// SCRATCH and bound read-only at its path, which only the full tier can do: on another target the launch is refused,
 /// since the lock would not hold.
 fn lock_files(
-    plan: &crate::agents::lock::LaunchPlan,
+    plan: &las::LaunchPlan,
     run: &Path,
     scratch: &Path,
     target: gleipnir::Target,
@@ -1525,13 +1537,13 @@ pub struct SessionSpec {
 pub fn session_spec(
     env: &Env,
     ctx: &Context,
-    plan: &crate::agents::lock::LaunchPlan,
+    plan: &las::LaunchPlan,
     shape: &SessionShape,
     scratch: &Path,
     tier: gleipnir::Tier,
     target: gleipnir::Target,
 ) -> Result<SessionSpec, Refusal> {
-    use crate::agents::launch::NetCell;
+    use crate::NetCell;
     use gleipnir::{Bind, Layers, Mode, Net, RelayPort, Spec};
     let malformed = |message: String| Refusal {
         rule: Rule::Malformed,
@@ -1667,7 +1679,7 @@ pub fn session_spec(
                     relay.push(RelayPort { port, socket });
                 }
                 let url = b.secret.endpoint(cdp);
-                for k in crate::browser::ENDPOINT_ENV {
+                for k in kanna::ENDPOINT_ENV {
                     vars.push((k.into(), url.clone()));
                 }
                 browser = Some((web, b));
@@ -1689,7 +1701,7 @@ pub fn session_spec(
     let hubs_own = |k: &str| {
         (plan.gateway && (k == "ANTHROPIC_BASE_URL" || plan.gateway_url_env.iter().any(|g| g == k)))
             || (browser.is_some()
-                && (crate::browser::ENDPOINT_ENV.contains(&k) || NO_DISPLAY_ENV.contains(&k)))
+                && (kanna::ENDPOINT_ENV.contains(&k) || NO_DISPLAY_ENV.contains(&k)))
     };
     vars.extend(
         plan.env
@@ -1750,8 +1762,8 @@ pub fn session_spec(
         read.extend(extra_read.iter().cloned());
         extra_tcp_ports.extend(b.local_ports.iter().copied());
         let kind = match b.kind {
-            crate::browser::resolve::Kind::HeadlessShell => "--headless-shell",
-            crate::browser::resolve::Kind::Full => "--full",
+            kanna::resolve::Kind::HeadlessShell => "--headless-shell",
+            kanna::resolve::Kind::Full => "--full",
         };
         gleipnir::SpecBrowser {
             program: b.program.clone(),
