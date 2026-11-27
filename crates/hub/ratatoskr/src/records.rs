@@ -5308,11 +5308,16 @@ pub(crate) mod tests {
                 .unwrap();
             f.db.write(meta(), move |tx| {
                 let e = entity::by_id(tx.sql(), &id)?.expect("the task");
-                entity::update(tx, e.n, None, closed())?;
+                let done = Changes {
+                    status: Some(Some("done".into())),
+                    ..Default::default()
+                };
+                entity::update(tx, e.n, None, done)?;
                 Ok(())
             })
             .await
             .unwrap();
+            assert_eq!(crate::fsio::read_to_string(&p).unwrap(), PLAN);
             put(&f, ".gitignore", "docs/plans/x/ign.md\n");
             f.views.sync_all(&f.db).await.unwrap();
             assert_eq!(
