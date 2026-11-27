@@ -1,0 +1,6 @@
+{"workspace_root": "/w", "packages": [
+  {"name": "hub-core", "manifest_path": "/w/crates/hub/core/Cargo.toml", "dependencies": []},
+  {"name": "hub-wire", "manifest_path": "/w/crates/hub/wire/Cargo.toml", "dependencies": [{"name": "hub-core", "path": "/w/crates/hub/core"}, {"name": "serde"}]},
+  {"name": "ui-kit", "manifest_path": "/w/crates/ui/kit/Cargo.toml", "dependencies": [{"name": "serde"}]},
+  {"name": "app", "manifest_path": "/w/app/Cargo.toml", "dependencies": [{"name": "hub-wire", "path": "/w/crates/hub/wire"}, {"name": "ui-kit", "path": "/w/crates/ui/kit"}]}
+]}

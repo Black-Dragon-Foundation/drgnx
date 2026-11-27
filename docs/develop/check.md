@@ -70,6 +70,39 @@ Tests that run in parallel must not depend on machine-wide state another test ma
 - A test of name choice stubs `drgnx-ui-unit-active-p`, because real units belong to the live shards running
   alongside.
 
+## Pass records
+
+The hub's equal of `tooling/drgnx-cache-lib.sh` ("the same test never runs twice on the same code") for any toolchain,
+in `forseti::passkey` (pure: keys, plans, which units a run may record) and `ratatoskr::runners::records` (the store,
+`pass_records` in `runtime.db`, migration 17). A stage with `split = "units"` has one record per unit; the user-facing
+rules are in `docs/guide/job-packs.md`, "Pass records".
+
+- `unit_keys` hashes the stage, its options, the platform, the resolved entry's hash, the stage's global files, and the
+  files of a unit and its dependency closure. The order of the file listing never matters.
+- `plan` says what a stage does about its records: `Off` (no keys: everything runs, nothing is recorded), `Cached`, or
+  `Run { select, record }`. A filtered stage never skips and never records; `--fresh` runs everything and records.
+- `recordable` turns a finished run into records: a pass records every unit asked for; a red run records only the units
+  whose rows all passed (`unit_rows` groups rows by the text before `::`).
+- `Records::put` refuses a record from a machine that is not the user's own; `lookup` counts a hit; `prune` drops what
+  was unused for `PRUNE_DAYS`.
+- `ratatoskr jobs green` (`runners::green`) asks the records about the project file's `[gate]`; the gate is read from the
+  base commit like a gate's pack.
+
+**Listing the units (the runner lists, the hub keys).** The hub plans and submits a stage as before, with the stage's
+`[units]` command in its pack entry (`runners::unitcache::UnitCache`, in `PackJob.units`) and the frozen tree's file
+listing (kept in memory only). Before `start` the hub sends `units-ask` with that command (empty for a stage that lists
+no units: its one unit is the project). The runner runs it in the stage's own container, at the start of the job, and
+answers `units` with its output (or an `err`). The listing is always the generic `lines` format, `NAME DIR DEP…` a line:
+no reader is named after a tool, and a project's file writes its listing as a `lines` command. The hub reads it, keys
+every unit (`forseti::passkey`), looks up the records of `mine` machines in one pass, and answers `units-plan`: the
+command to run in place of the job's own (the units without a record, rendered through the stage's selector dialect), or
+`skip` when every unit has a record (nothing runs and the attempt passes without `min-ran`), or nothing when the cache is
+off for the job (the listing or the keying failed, or the stage was filtered): the runner runs the job whole and
+nothing is recorded. At the job's end the passed units are recorded (`unit_rows`, `recordable`); the unit list is kept
+with the tree's key (`pass_units`), and `jobs green` keys the gate's stages from it. A tree no run listed has no unit
+list, so `jobs green` answers "no answer: run the check" (exit 2), never green. Jobs the hub runs in process (the local
+runner) run whole, with no records.
+
 ## Lints on the source
 
 Some rules are kept by unit tests that read the source (`test/unit/lint-buffers-timers-test.el`): an internal

@@ -621,6 +621,14 @@ struct St {
     drain_evicted: BTreeSet<String>,
     /// The artifacts that exist or are being built (`artifacts`, migration 14).
     artifacts: ArtifactIndex,
+    /// The per-unit pass records (`pass_records`, migration 17).
+    records: super::records::Records,
+    /// When the pass records are next pruned (seconds since the epoch; daily).
+    records_next: u64,
+    /// The units each unit-keyed job listed and what it will record, until it ends ([`super::unitcache`]).
+    unit_runs: BTreeMap<String, super::unitcache::Run>,
+    /// The unit list of each (project, role, stage)'s last run: its tree's key and the `NAME DIR DEP…` lines.
+    unit_lists: BTreeMap<(String, String, String), (String, String)>,
     /// The checks under way, the jobs in flight by identity and the author's recent passes ([`super::checks`]).
     checks: super::checks::Checks,
     /// Checks that ended and are not yet told ([`Queue::take_check_ends`]).
@@ -897,9 +905,13 @@ pub struct Kept {
     pub prefs: Vec<(String, String)>,
     /// The artifact index's rows (`artifacts`).
     pub artifacts: Vec<artifacts::Row>,
+    /// The pass records (`pass_records`).
+    pub records: Vec<super::records::Record>,
+    /// The unit lists of the stages' last runs (`pass_units`).
+    pub unit_lists: Vec<UnitList>,
 }
 
-/// What `rq_rows`, `rq_history` and `artifacts` hold.
+/// What `rq_rows`, `rq_history`, `artifacts` and `pass_records` hold.
 pub async fn kept(db: &urdr::Handle) -> Kept {
     let rows = db
         .read(|c| {
@@ -1042,12 +1054,102 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
             },
         )
         .collect();
+    let records = db
+        .read(|c| {
+            let mut st = c.prepare(
+                "select stage, key, unit, project, role, machine, \"commit\", dirty, tag, tests, at, last_hit \
+                 from pass_records",
+            )?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, i64>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, i64>(9)?,
+                        r.get::<_, i64>(10)?,
+                        r.get::<_, i64>(11)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("runners: the pass records in runtime.db: {e}");
+            vec![]
+        })
+        .into_iter()
+        .filter_map(
+            |(stage, key, unit, project, role, machine, commit, dirty, tag, tests, at, last_hit)| {
+                Some(super::records::Record {
+                    stage,
+                    key,
+                    unit,
+                    project,
+                    role: match role.as_str() {
+                        "gate" => forseti::Role::Gate,
+                        "author" => forseti::Role::Author,
+                        _ => return None,
+                    },
+                    machine,
+                    commit,
+                    dirty: dirty != 0,
+                    tag,
+                    tests: tests.max(0) as u32,
+                    at: at.max(0) as u64,
+                    last_hit: last_hit.max(0) as u64,
+                })
+            },
+        )
+        .collect();
+    let unit_lists = db
+        .read(|c| {
+            let mut st =
+                c.prepare("select project, role, stage, tree_key, units from pass_units")?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok(UnitList {
+                        project: r.get(0)?,
+                        role: r.get(1)?,
+                        stage: r.get(2)?,
+                        tree_key: r.get(3)?,
+                        units: r.get(4)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("runners: the unit lists in runtime.db: {e}");
+            vec![]
+        });
     Kept {
         rows,
         history,
         prefs,
         artifacts,
+        records,
+        unit_lists,
     }
+}
+
+/// The units a unit-keyed stage listed on its last run (`pass_units`): what `jobs green` keys the gate's stages from.
+/// UNITS is the listing as `NAME DIR DEP…` lines, TREE_KEY the frozen tree it was listed at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitList {
+    pub project: String,
+    pub role: String,
+    pub stage: String,
+    pub tree_key: String,
+    pub units: String,
 }
 
 /// A keyed attempt's log as the hub writes it: every key sent masked, and how far into the runner's log it has read.
@@ -2041,6 +2143,171 @@ impl Queue {
         st.artifacts = ArtifactIndex::load(k.artifacts);
         st.artifacts.restore(&live);
         self.flush_artifacts(&mut st);
+        st.records = super::records::Records::load(k.records);
+        let now = crate::clock::wall_secs() as u64;
+        st.records.prune(now);
+        self.flush_records(&mut st);
+        for l in k.unit_lists {
+            st.unit_lists
+                .insert((l.project, l.role, l.stage), (l.tree_key, l.units));
+        }
+    }
+
+    /// The unit list stage STAGE of PROJECT's ROLE listed on its last run, when that run was of the tree TREE_KEY: the
+    /// units with their dependencies. None: it never listed (or the tree changed since), so no key can be made.
+    pub fn unit_list(
+        &self,
+        project: &str,
+        role: forseti::Role,
+        stage: &str,
+        tree_key: &str,
+    ) -> Option<Vec<forseti::passkey::UnitDef>> {
+        let st = self.lock();
+        let (tree, text) = st.unit_lists.get(&(
+            project.to_string(),
+            role.name().to_string(),
+            stage.to_string(),
+        ))?;
+        if tree != tree_key {
+            return None;
+        }
+        super::unitcache::read_units("lines", text).ok()
+    }
+
+    /// Keeps the unit list a run of STAGE listed at TREE_KEY (and writes it to `runtime.db`).
+    fn keep_unit_list(
+        &self,
+        st: &mut St,
+        project: &str,
+        role: forseti::Role,
+        stage: &str,
+        tree_key: &str,
+        units: &[forseti::passkey::UnitDef],
+    ) {
+        let text: String = units
+            .iter()
+            .map(|u| format!("{} {} {}\n", u.name, u.dir, u.deps.join(" ")))
+            .collect();
+        let key = (
+            project.to_string(),
+            role.name().to_string(),
+            stage.to_string(),
+        );
+        if st.unit_lists.get(&key) == Some(&(tree_key.to_string(), text.clone())) {
+            return;
+        }
+        st.unit_lists
+            .insert(key.clone(), (tree_key.to_string(), text.clone()));
+        let (p, r, s, t) = (key.0, key.1, key.2, tree_key.to_string());
+        self.persist(Box::new(move |c| {
+            c.execute(
+                "insert or replace into pass_units(project, role, stage, tree_key, units) \
+                 values (?1, ?2, ?3, ?4, ?5)",
+                (p, r, s, t, text),
+            )?;
+            Ok(())
+        }));
+    }
+
+    /// Writes what the pass records changed to `runtime.db`.
+    fn flush_records(&self, st: &mut St) {
+        use super::records::Change;
+        for change in st.records.take_changes() {
+            self.persist(Box::new(move |c| {
+                match change {
+                    Change::Put(r) => {
+                        c.execute(
+                            "insert or replace into pass_records(stage, key, unit, project, role, machine, \
+                             \"commit\", dirty, tag, tests, at, last_hit) \
+                             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                            (
+                                r.stage,
+                                r.key,
+                                r.unit,
+                                r.project,
+                                r.role.name(),
+                                r.machine,
+                                r.commit,
+                                i64::from(r.dirty),
+                                r.tag,
+                                i64::from(r.tests),
+                                r.at as i64,
+                                r.last_hit as i64,
+                            ),
+                        )?;
+                    }
+                    Change::Hit {
+                        stage,
+                        key,
+                        unit,
+                        project,
+                        role,
+                        at,
+                    } => {
+                        c.execute(
+                            "update pass_records set last_hit = ?1 where stage = ?2 and key = ?3 and unit = ?4 \
+                             and project = ?5 and role = ?6",
+                            (at as i64, stage, key, unit, project, role.name()),
+                        )?;
+                    }
+                    Change::Drop {
+                        stage,
+                        key,
+                        unit,
+                        project,
+                        role,
+                    } => {
+                        c.execute(
+                            "delete from pass_records where stage = ?1 and key = ?2 and unit = ?3 \
+                             and project = ?4 and role = ?5",
+                            (stage, key, unit, project, role.name()),
+                        )?;
+                    }
+                }
+                Ok(())
+            }));
+        }
+    }
+
+    /// The machines that are the user's own: this one, and the runners of trust `mine`.
+    fn mine_names(st: &St) -> Vec<String> {
+        st.runners
+            .iter()
+            .filter(|(_, r)| r.r.trust == RunnerTrust::Mine)
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+
+    /// Keeps a pass record (the caller wrote it after a pass on a `mine` runner); false when refused.
+    pub fn record_pass(&self, rec: super::records::Record) -> bool {
+        let mut st = self.lock();
+        let mine = Self::mine_names(&st);
+        let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
+        let ok = st.records.put(rec, &m);
+        self.flush_records(&mut st);
+        ok
+    }
+
+    /// The `at` of the usable record of WANT; counts a hit unless PEEK.
+    pub fn pass_record(&self, want: &super::records::Want, now: u64, peek: bool) -> Option<u64> {
+        let mut st = self.lock();
+        let mine = Self::mine_names(&st);
+        let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
+        let got = if peek {
+            st.records.peek(want, &m)
+        } else {
+            st.records.lookup(want, now, &m)
+        };
+        self.flush_records(&mut st);
+        got
+    }
+
+    /// `jobs records prune`: drops the records unused for 14 days; how many went.
+    pub fn prune_records(&self, now: u64) -> usize {
+        let mut st = self.lock();
+        let n = st.records.prune(now);
+        self.flush_records(&mut st);
+        n
     }
 
     /// Count what each job here uses from now on, as READ says (design §0.3 R2, C1): the hub gives its jobs' slices.
@@ -2733,6 +3000,12 @@ impl Queue {
             if !t.evict.contains(&id) {
                 t.evict.push(id);
             }
+        }
+        // the pass records unused for 14 days, once a day
+        if now >= st.records_next {
+            st.records_next = now + 86_400;
+            st.records.prune(now);
+            self.flush_records(&mut st);
         }
         // and its disk, every ten minutes: the runner's guard in process, its report into the register
         if now >= st.local_disk_next {
@@ -3843,6 +4116,10 @@ impl Queue {
                     r,
                 }
             }
+            Frame::Units { r, text, err } => {
+                self.units_listed(st, runner, &r, &text, err.as_deref(), now);
+                return;
+            }
             Frame::Preempting { .. } => {
                 if let Some(r) = st.runners.get_mut(runner) {
                     r.state = RunnerState::Preempting;
@@ -4206,8 +4483,174 @@ impl Queue {
             self.new_redactor(st, r, false);
         }
         if let Some(rr) = st.runners.get(runner) {
+            // a unit-keyed stage: the runner lists the units in its container first and waits for `units-plan`
+            let list = st
+                .jobs
+                .get(&r.job)
+                .and_then(|j| j.s.place.pack.as_ref())
+                .and_then(|p| p.units.as_ref())
+                .filter(|u| !u.filtered)
+                .map(|u| u.list.clone());
+            if let Some(argv) = list {
+                rr.session.send(Frame::UnitsAsk { r: r.clone(), argv });
+            }
             rr.session.send(Self::start_frame(st, runner, r));
         }
+    }
+
+    /// Runner RUNNER's listing of attempt R's units (`units`): the answer is the plan for the job's command
+    /// (`units-plan`), from the pass records at the units' keys. A listing that fails, or that cannot be keyed, answers
+    /// none: the job runs whole and records nothing.
+    fn units_listed(
+        &self,
+        st: &mut St,
+        runner: &str,
+        r: &JobRef,
+        text: &str,
+        err: Option<&str>,
+        now: u64,
+    ) {
+        if st.attempts.frame_ok(runner, r) != Some(false) {
+            return;
+        }
+        let Some(j) = st.jobs.get(&r.job) else {
+            return;
+        };
+        let (fresh, project, role) = (j.s.spec.fresh, j.s.spec.project.0.clone(), j.s.spec.role);
+        let Some(pack) = j.s.place.pack.clone() else {
+            return;
+        };
+        let Some(uc) = pack.units.as_ref() else {
+            return;
+        };
+        if let Some(e) = err {
+            tracing::warn!(
+                "runners: {}: the units could not be listed ({e}): no pass records for it",
+                r.job
+            );
+        }
+        let ans = if err.is_some() {
+            super::unitcache::Answer {
+                argv: None,
+                skip: false,
+                run: None,
+            }
+        } else {
+            let mine = Self::mine_names(st);
+            let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
+            let records = &mut st.records;
+            // one batched look at every unit's record: a hit counts only for what the job then skips
+            let have = |u: &str, k: &str| {
+                records.peek(
+                    &super::records::Want {
+                        stage: &pack.stage,
+                        key: k,
+                        unit: u,
+                        project: &project,
+                        role,
+                    },
+                    &m,
+                )
+            };
+            super::unitcache::answer(uc, &pack.stage, text, fresh, now, &have)
+        };
+        if let Some(run) = &ans.run {
+            // a hit sets `last_hit` for each unit the job skips
+            let mine = Self::mine_names(st);
+            let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
+            for u in &run.cached {
+                if let Some(k) = run.keys.get(u) {
+                    st.records.lookup(
+                        &super::records::Want {
+                            stage: &pack.stage,
+                            key: k,
+                            unit: u,
+                            project: &project,
+                            role,
+                        },
+                        now,
+                        &m,
+                    );
+                }
+            }
+            self.flush_records(st);
+            self.keep_unit_list(st, &project, role, &pack.stage, &uc.tree_key, &run.units);
+        }
+        if let Some(run) = ans.run {
+            st.unit_runs.insert(r.job.clone(), run);
+        } else {
+            st.unit_runs.remove(&r.job);
+        }
+        if let Some(rr) = st.runners.get(runner) {
+            rr.session.send(Frame::UnitsPlan {
+                r: r.clone(),
+                argv: ans.argv,
+                skip: ans.skip,
+            });
+        }
+    }
+
+    /// The pass records a finished unit-keyed job leaves: each unit it ran that passed (the job's result, rows by unit).
+    fn record_units(
+        &self,
+        st: &mut St,
+        job: &str,
+        result: &Value,
+        machine: Option<&str>,
+        now: u64,
+    ) {
+        let Some(run) = st.unit_runs.remove(job) else {
+            return;
+        };
+        let Some(j) = st.jobs.get(job) else {
+            return;
+        };
+        let Some(pack) = j.s.place.pack.as_ref() else {
+            return;
+        };
+        let ok_exits = pack
+            .units
+            .as_ref()
+            .map(|u| u.ok_exits.clone())
+            .unwrap_or_default();
+        let passed = matches!(verdict_of(result), Some(forseti::Verdict::Pass));
+        let rows = super::unitcache::rows_of(result);
+        let (stage, project, role, tree) = (
+            pack.stage.clone(),
+            j.s.spec.project.0.clone(),
+            j.s.spec.role,
+            pack.units
+                .as_ref()
+                .map(|u| u.tree_key.clone())
+                .unwrap_or_default(),
+        );
+        let machine = machine.unwrap_or(LOCAL).to_string();
+        for (unit, key, tests) in super::unitcache::recordable(&run, &rows, passed, &ok_exits) {
+            self.record_in(
+                st,
+                super::records::Record {
+                    stage: stage.clone(),
+                    key,
+                    unit,
+                    project: project.clone(),
+                    role,
+                    machine: machine.clone(),
+                    commit: tree.clone(),
+                    dirty: false,
+                    tag: None,
+                    tests,
+                    at: now,
+                    last_hit: now,
+                },
+            );
+        }
+        self.flush_records(st);
+    }
+
+    fn record_in(&self, st: &mut St, rec: super::records::Record) -> bool {
+        let mine = Self::mine_names(st);
+        let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
+        st.records.put(rec, &m)
     }
 
     /// The `start` of attempt R on RUNNER: the job's image (a health check's canary's: the runner's own), the hosts its
@@ -4507,7 +4950,10 @@ impl Queue {
                             self.record_run(st, &spec, r, &ran, now);
                         }
                         result = merged(&result, &rows, &spec, suite.as_ref());
+                        // the units it ran that passed are recorded
+                        self.record_units(st, &job, &result, runner.as_deref(), now);
                     }
+                    st.unit_runs.remove(&job);
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
                     st.jobs.remove(&job);
                     st.attempts.forget(&job);
@@ -4586,6 +5032,7 @@ impl Queue {
                 }
                 Effect::Lost { job } => {
                     st.rows.remove(&job);
+                    st.unit_runs.remove(&job);
                     st.jobs.remove(&job);
                     st.attempts.forget(&job);
                     self.drop_job(&job);
@@ -7210,6 +7657,8 @@ mod tests {
             history: vec![],
             prefs: vec![],
             artifacts: rows,
+            records: vec![],
+            unit_lists: vec![],
         });
         (dir, q)
     }

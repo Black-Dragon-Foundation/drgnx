@@ -23,6 +23,9 @@ pub trait Source {
     fn base(&self) -> villa::Result<Option<String>>;
     /// The overlay folder's `jobs.toml`, or none when the project has no `jobs-overlay`.
     fn overlay(&self) -> villa::Result<Option<String>>;
+    /// The project's own presets, `(name, text)` for every `.drgnx/presets/NAME.toml`: the frozen tree's for an author,
+    /// the base commit's for a gate (as the pack itself is read), sorted by name.
+    fn presets(&self, role: Role) -> villa::Result<Vec<(String, String)>>;
 }
 
 /// The pack a job of ROLE runs under, and the names of the entries that came from the overlay.
@@ -43,7 +46,7 @@ pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
         .overlay()?
         .map(|t| load(&t, "jobs-overlay/jobs.toml"))
         .transpose()?;
-    Ok(match (repo, overlay) {
+    let found = match (repo, overlay) {
         (None, None) => None,
         (Some(pack), None) => Some(Found {
             pack,
@@ -63,7 +66,23 @@ pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
             from_overlay.retain(|n| pack.entry(n).is_some());
             Some(Found { pack, from_overlay })
         }
-    })
+    };
+    let Some(mut found) = found else {
+        return Ok(None);
+    };
+    for (name, text) in src.presets(role)? {
+        let file = format!(".drgnx/presets/{name}.toml");
+        let preset = vordr::preset::parse(&text, &file, &name).map_err(|errs| {
+            villa::Error::invalid(
+                errs.iter()
+                    .map(|e| format!("{}:{}: {}", e.file, e.line, e.msg))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        })?;
+        found.pack.presets.push(preset);
+    }
+    Ok(Some(found))
 }
 
 fn load(text: &str, file: &str) -> villa::Result<JobPack> {
@@ -188,6 +207,48 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
         fn overlay(&self) -> villa::Result<Option<String>> {
             Ok(self.overlay.clone())
         }
+        fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(vec![])
+        }
+    }
+
+    /// A source whose presets are given: the tree's (an author's) and the base's (a gate's).
+    struct WithPresets {
+        pack: Fixed,
+        tree: Vec<(String, String)>,
+        base: Vec<(String, String)>,
+    }
+
+    impl Source for WithPresets {
+        fn tree(&self) -> villa::Result<Option<String>> {
+            self.pack.tree()
+        }
+        fn base(&self) -> villa::Result<Option<String>> {
+            self.pack.base()
+        }
+        fn overlay(&self) -> villa::Result<Option<String>> {
+            self.pack.overlay()
+        }
+        fn presets(&self, role: Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(match role {
+                Role::Author => self.tree.clone(),
+                Role::Gate => self.base.clone(),
+            })
+        }
+    }
+
+    fn preset(env: &str) -> String {
+        format!("[env]\nTOOL_MODE = \"{env}\"\n[results]\nparser = \"exit\"\n")
+    }
+
+    fn with_preset_pack(stage_preset: &str) -> Fixed {
+        Fixed {
+            tree: Some(format!(
+                "jobs = 1\nproject = \"p\"\n\n[[stage]]\nname = \"unit\"\npreset = \"{stage_preset}\"\nrun = [\"t\"]\n"
+            )),
+            base: None,
+            overlay: None,
+        }
     }
 
     // [D] pure: an author reads the tree's pack, a gate the base's, so a branch cannot loosen its own gate
@@ -300,5 +361,61 @@ image = "registry.example/fedora:45@sha256:{D}"
         };
         let err = discover(Role::Author, &src).unwrap_err().to_string();
         assert!(err.contains(".drgnx/jobs.toml:3"), "{err}");
+    }
+
+    fn mode_of(found: &Found) -> Option<String> {
+        let stage = found.pack.entry("unit").unwrap();
+        let canon = found.pack.resolve("unit").unwrap();
+        let r = vordr::preset::resolve(&found.pack, stage, canon).unwrap();
+        r.env
+            .iter()
+            .find(|(k, _)| k == "TOOL_MODE")
+            .map(|(_, v)| v.clone())
+    }
+
+    // [D] pure: the project's own presets (`.drgnx/presets/NAME.toml`) are read from the tree for an author and from the
+    // base for a gate, and one of the same name as a built-in wins
+    #[test]
+    fn a_project_preset_wins_over_the_builtin_by_name() {
+        let pack = with_preset_pack("cargo");
+        let src = WithPresets {
+            pack: Fixed {
+                base: pack.tree.clone(),
+                ..pack
+            },
+            tree: vec![("cargo".into(), preset("tree"))],
+            base: vec![("cargo".into(), preset("base"))],
+        };
+        let author = discover(Role::Author, &src).unwrap().unwrap();
+        let gate = discover(Role::Gate, &src).unwrap().unwrap();
+        assert_eq!(author.pack.presets.len(), 1);
+        assert_eq!(mode_of(&author).as_deref(), Some("tree"));
+        // a branch cannot loosen its own gate through a preset either: the base's preset decides
+        assert_eq!(mode_of(&gate).as_deref(), Some("base"));
+        // with no project preset the built-in `cargo` is used
+        let src = WithPresets {
+            tree: vec![],
+            base: vec![],
+            ..src
+        };
+        let found = discover(Role::Author, &src).unwrap().unwrap();
+        assert!(found.pack.presets.is_empty());
+        assert_eq!(mode_of(&found), None);
+    }
+
+    // [D] pure: a project preset the pack names that no file defines is refused, and so is one that does not parse
+    #[test]
+    fn a_project_preset_that_does_not_parse_is_refused_with_its_file() {
+        let pack = with_preset_pack("mine");
+        let src = WithPresets {
+            pack: Fixed {
+                base: pack.tree.clone(),
+                ..pack
+            },
+            tree: vec![("mine".into(), "bogus = 1\n".into())],
+            base: vec![],
+        };
+        let err = discover(Role::Author, &src).unwrap_err().to_string();
+        assert!(err.contains("presets/mine.toml"), "{err}");
     }
 }

@@ -67,6 +67,8 @@ pub struct PackJob {
     pub env: Vec<(String, String)>,
     /// The folder the stage runs in, relative to the tree's top.
     pub dir: Option<String>,
+    /// The stage keeps a pass record per unit ([`super::unitcache`]); none: it has no `units` listing.
+    pub units: Option<super::unitcache::UnitCache>,
 }
 
 /// One job of a check, before it has an id.
@@ -562,6 +564,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     keys.dedup();
     // the selection: `STAGE=a,b` goes through the stage's dialect, as the one `{rows}` item
     let mut argv = strs(&canon, "run");
+    let template = argv.clone();
     let mut suite = None;
     let dialect = e.select.clone();
     let parser = e.parser.clone().unwrap_or_else(|| "exit".into());
@@ -701,6 +704,22 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         suite,
         env,
         dir: str_of(&canon, "dir"),
+        // a timing run measures, so it never skips
+        units: if timing {
+            None
+        } else {
+            super::unitcache::UnitCache::of(
+                &canon,
+                &e.inputs,
+                &e.key_ignore,
+                w.select.as_deref().unwrap_or(""),
+                &format!("{toolchain}|{}", cx.facts.env_stamp),
+                &template,
+                w.select.is_some(),
+                cx.facts.tree_key,
+                std::sync::Arc::new(cx.facts.listing.to_vec()),
+            )
+        },
     };
     Ok(Planned {
         stage: w.stage.clone(),
@@ -935,6 +954,9 @@ full = ["after", "unit", "perf"]
         }
         fn overlay(&self) -> villa::Result<Option<String>> {
             Ok(None)
+        }
+        fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(vec![])
         }
     }
 

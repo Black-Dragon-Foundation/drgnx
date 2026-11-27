@@ -27,6 +27,9 @@ struct Texts {
     tree: Option<String>,
     base: Option<String>,
     overlay: Option<String>,
+    /// `(name, text)` of the tree's `.drgnx/presets/NAME.toml` and of the base's.
+    presets_tree: Vec<(String, String)>,
+    presets_base: Vec<(String, String)>,
 }
 
 impl Source for Texts {
@@ -39,6 +42,27 @@ impl Source for Texts {
     fn overlay(&self) -> villa::Result<Option<String>> {
         Ok(self.overlay.clone())
     }
+    fn presets(&self, role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
+        Ok(match role {
+            forseti::Role::Author => self.presets_tree.clone(),
+            forseti::Role::Gate => self.presets_base.clone(),
+        })
+    }
+}
+
+/// The names of the project's own presets in LISTING: `.drgnx/presets/NAME.toml`, sorted.
+fn preset_names(listing: &[(String, String)]) -> Vec<String> {
+    let mut names: Vec<String> = listing
+        .iter()
+        .filter_map(|(p, _)| {
+            p.strip_prefix(".drgnx/presets/")
+                .and_then(|r| r.strip_suffix(".toml"))
+                .filter(|n| !n.is_empty() && !n.contains('/'))
+                .map(String::from)
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 fn invalid(message: impl ToString) -> Error {
@@ -78,6 +102,180 @@ fn base_commit(top: &Path, commit: &str) -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| s.len() >= 40);
     out.unwrap_or_else(|| commit.to_string())
+}
+
+/// `jobs/green`: the gate's stages of the worktree's tree, each with the keys of its units, against the pass records.
+/// The gate is read from the base commit's project file. A unit-listing stage's units are the list its last run kept
+/// at this very tree; with none the tree's keys cannot be built, and the answer is an error (exit 2), never green.
+pub(crate) async fn green(
+    f: &Front,
+    c: &Caller,
+    p: runstav::methods::runners::GreenParams,
+) -> Result<runstav::methods::runners::GreenAnswer, Error> {
+    use runstav::methods::runners::{GreenAnswer, GreenMissing};
+    let no_answer = |why: String| error(ErrorCode::Internal, format!("no answer: {why}"));
+    let Some(worktree) = p.worktree.clone() else {
+        return Err(no_answer(
+            "a commit is not frozen here: give the worktree".into(),
+        ));
+    };
+    let r = runner(f)?;
+    let inner = r
+        .inner()
+        .map_err(|e| error(ErrorCode::Internal, e.message))?
+        .clone();
+    let q = inner.queue.clone();
+    let cwd = PathBuf::from(worktree.as_str());
+    let top = cwd
+        .ancestors()
+        .find(|d| d.join(".git").exists())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            invalid(format!(
+                "worktree: {} is not in a git worktree",
+                cwd.display()
+            ))
+        })?;
+    let probe = ExecSpec {
+        starter: Starter::User,
+        cwd: cwd.clone(),
+        worktree: Some(top.clone()),
+        argv: vec!["true".into()],
+        timebox: Duration::from_secs(3600),
+        kind: CheckKind::Other,
+        container: None,
+        user: UserJob::default(),
+        place: Placement::default(),
+    };
+    let who = inner.who(&probe).await;
+    let project = who.0.0.clone();
+    let store = inner.root.with_file_name("runner-store");
+    let frozen = {
+        let (top, store) = (top.clone(), store);
+        crate::clock::blocking(move || sync::freeze(&top, &[], Default::default(), false, &store))
+            .await
+    }
+    .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
+    .map_err(villa_err)?;
+    let files = FrozenFiles::new(&frozen).map_err(villa_err)?;
+    let at = base_commit(&top, &frozen.commit);
+    let base = sync::show_file(&top, &at, vordr::jobs::FILE).map_err(villa_err)?;
+    let mut presets_base = Vec::new();
+    for n in preset_names(files.listing()) {
+        if let Some(t) =
+            sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml")).map_err(villa_err)?
+        {
+            presets_base.push((n, t));
+        }
+    }
+    let texts = Texts {
+        tree: files.text(vordr::jobs::FILE),
+        base,
+        overlay: None,
+        presets_tree: vec![],
+        presets_base,
+    };
+    let found = jobpack::discover(forseti::Role::Gate, &texts)
+        .map_err(villa_err)?
+        .ok_or_else(|| no_answer("no project file at the base: there is no gate".into()))?;
+    let gate =
+        crate::runners::green::gate_stages(&found.pack).map_err(|e| no_answer(e.to_string()))?;
+    let words: Vec<Word> = gate
+        .iter()
+        .map(|(s, _)| graph::parse_word(s.as_str()))
+        .collect();
+    let env = format!("{}\n{}", env_stamp(), local_platform());
+    let check = "green".to_string();
+    let req = graph::Request {
+        check: &check,
+        role: forseti::Role::Gate,
+        fresh: false,
+        words: &words,
+    };
+    let planned = graph::graph(
+        &found,
+        &req,
+        &TreeFacts {
+            tree_key: &format!("{}:{}", frozen.tree, frozen.input_key),
+            listing: files.listing(),
+            overlay: &frozen.pack_overlay,
+            env_stamp: &env,
+            tree: &files,
+        },
+        &NoRegistry,
+        &mut TagDigests::default(),
+        q.allow_list(&who.0, "image"),
+    )
+    .map_err(villa_err)?;
+    let mut stages = vec![];
+    for (stage, max_age) in &gate {
+        let uc = planned
+            .iter()
+            .find(|pl| &pl.stage == stage)
+            .and_then(|pl| pl.job.units.as_ref())
+            .ok_or_else(|| no_answer(format!("the stage `{stage}` keeps no pass records")))?;
+        let units = if uc.list.is_empty() {
+            vec![]
+        } else {
+            q.unit_list(&project, forseti::Role::Gate, stage, &uc.tree_key)
+                .ok_or_else(|| {
+                    no_answer(format!(
+                        "the units of `{stage}` at this tree are not known: run the check"
+                    ))
+                })?
+        };
+        let units = uc
+            .keys(stage, &units)
+            .ok_or_else(|| no_answer(format!("the keys of `{stage}` cannot be built")))?;
+        stages.push(crate::runners::green::GateStage {
+            stage: stage.clone(),
+            max_age: *max_age,
+            units,
+        });
+    }
+    let now = crate::clock::wall_secs() as u64;
+    let have = |stage: &str, unit: &str, key: &str| {
+        q.pass_record(
+            &crate::runners::records::Want {
+                stage,
+                key,
+                unit,
+                project: &project,
+                role: forseti::Role::Gate,
+            },
+            now,
+            true,
+        )
+    };
+    let g = crate::runners::green::check(&stages, now, &have);
+    let mut ran = vec![];
+    if p.run && !g.missing.is_empty() {
+        let names = crate::runners::green::run_stages(&g);
+        let started = start(
+            f,
+            c,
+            CheckParams {
+                worktree,
+                stages: names
+                    .iter()
+                    .filter_map(|s| serde_json::from_value(json!(s)).ok())
+                    .collect(),
+                tag: p.tag.clone(),
+                fresh: false,
+                role: Some(CheckRole::Gate),
+            },
+        )
+        .await?;
+        ran = started.stages.iter().map(|s| s.stage.clone()).collect();
+    }
+    Ok(GreenAnswer {
+        missing: g
+            .missing
+            .into_iter()
+            .map(|(stage, unit)| GreenMissing { stage, unit })
+            .collect(),
+        ran,
+    })
 }
 
 pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<CheckStarted, Error> {
@@ -173,10 +371,34 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             sync::show_file(&top, &base, vordr::jobs::FILE).map_err(villa_err)?
         }
     };
+    // the project's own presets: an author's from the tree, a gate's from the base (a branch cannot loosen its gate
+    // through a preset; a preset the base lacks is not read)
+    let names = preset_names(files.listing());
+    let presets_tree: Vec<(String, String)> = names
+        .iter()
+        .filter_map(|n| {
+            files
+                .text(&format!(".drgnx/presets/{n}.toml"))
+                .map(|t| (n.clone(), t))
+        })
+        .collect();
+    let mut presets_base = Vec::new();
+    if role == forseti::Role::Gate {
+        let at = base_commit(&top, &frozen.commit);
+        for n in &names {
+            if let Some(t) = sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml"))
+                .map_err(villa_err)?
+            {
+                presets_base.push((n.clone(), t));
+            }
+        }
+    }
     let texts = Texts {
         tree: files.text(vordr::jobs::FILE),
         base,
         overlay: overlay_text,
+        presets_tree,
+        presets_base,
     };
     let found = jobpack::discover(role, &texts)
         .map_err(villa_err)?

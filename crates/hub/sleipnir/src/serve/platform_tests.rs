@@ -34,6 +34,11 @@ struct Calls {
     fs: Vec<forseti::disk::FsReading>,
     /// The kind of storage it says it works on.
     storage: super::platform::Storage,
+    /// What the fake's units command prints (none: it fails), and each command it was asked to run.
+    units: Option<String>,
+    listed: Vec<Vec<String>>,
+    /// The command each launched attempt ran with, in order.
+    commands: Vec<Vec<String>>,
 }
 
 struct Fake {
@@ -96,7 +101,18 @@ impl Platform for Fake {
     fn current_mib(&self, _job: &str) -> Option<u64> {
         Some(10)
     }
+    fn list_units(&self, _req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
+        let mut c = self.calls.borrow_mut();
+        c.listed.push(argv.to_vec());
+        c.units
+            .clone()
+            .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
+    }
     fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
+        self.calls
+            .borrow_mut()
+            .commands
+            .push(req.meta.spec.command.clone());
         let unit = format!("fake-{}", req.meta.r.job);
         self.calls
             .borrow_mut()
@@ -491,6 +507,116 @@ fn an_attempt_runs_through_the_platform() {
         "{frames:?}"
     );
     assert!(calls.borrow().cleanups >= 1);
+}
+
+/// Offers `jr()` and answers its admit, with the units command ARGV asked for before `start`.
+fn offered_with_units(s: &mut Serve<Out>, out: &Out, argv: Option<Vec<String>>) {
+    s.handle(Frame::Hello {
+        version: PROTO_VERSION,
+        hub_id: "hubA".into(),
+    });
+    out.take();
+    s.handle(Frame::Offer {
+        r: jr(),
+        spec: Box::new(super::tests_spec()),
+        priority: forseti::Priority::P3,
+        expected: None,
+        input_key: String::new(),
+        grant_hint: None,
+    });
+    out.take();
+    if let Some(argv) = argv {
+        s.handle(Frame::UnitsAsk { r: jr(), argv });
+    }
+    s.handle(Frame::Start {
+        r: jr(),
+        image: Some("img".into()),
+        env: vec![],
+        net_hosts: vec![],
+        pins: vec![],
+        parser: String::new(),
+    });
+}
+
+/// [D] A stage that keeps pass records per unit: `start` lists the units through the platform and sends `units`, and
+/// the attempt waits; the hub's plan then launches it with the plan's command, not the job's own.
+#[test]
+fn a_units_plan_replaces_the_command_and_launches() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, calls, _) = serve(d.path());
+    calls.borrow_mut().units = Some("a crates/a\n".into());
+    offered_with_units(&mut s, &out, Some(vec!["list".into()]));
+    let frames = out.take();
+    assert!(
+        matches!(frames.as_slice(), [Frame::Units { text, err: None, .. }] if text == "a crates/a\n"),
+        "{frames:?}"
+    );
+    assert_eq!(calls.borrow().listed, vec![vec!["list".to_string()]]);
+    assert!(calls.borrow().launched.is_empty(), "it waits for the plan");
+    s.handle(Frame::UnitsPlan {
+        r: jr(),
+        argv: Some(vec!["only".into(), "a".into()]),
+        skip: false,
+    });
+    let frames = out.take();
+    assert!(
+        matches!(frames.first(), Some(Frame::Started { .. })),
+        "{frames:?}"
+    );
+    assert_eq!(
+        calls.borrow().commands,
+        vec![vec!["only".to_string(), "a".to_string()]]
+    );
+}
+
+/// [D] A plan that says `skip` runs nothing: the attempt ends with a pass and no launch.
+#[test]
+fn a_skipped_plan_passes_without_running() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, calls, _) = serve(d.path());
+    calls.borrow_mut().units = Some(String::new());
+    offered_with_units(&mut s, &out, Some(vec!["list".into()]));
+    out.take();
+    s.handle(Frame::UnitsPlan {
+        r: jr(),
+        argv: None,
+        skip: true,
+    });
+    assert!(calls.borrow().launched.is_empty());
+    let result =
+        crate::linux::result::ResultJson::read(&attempts::dir(&d.path().join("root"), "j1", 1))
+            .unwrap();
+    assert_eq!(result.verdict, Verdict::Pass);
+}
+
+/// [D] A listing that fails says so (`err`), and a plan of none runs the job as it is; an attempt with no units
+/// command starts at once; an empty command is answered with empty text and no platform call.
+#[test]
+fn a_failed_listing_or_no_plan_runs_the_job_whole() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, calls, _) = serve(d.path());
+    offered_with_units(&mut s, &out, Some(vec!["list".into()]));
+    let frames = out.take();
+    assert!(
+        matches!(frames.as_slice(), [Frame::Units { err: Some(_), .. }]),
+        "{frames:?}"
+    );
+    s.handle(Frame::UnitsPlan {
+        r: jr(),
+        argv: None,
+        skip: false,
+    });
+    assert!(matches!(out.take().first(), Some(Frame::Started { .. })));
+    assert_eq!(calls.borrow().commands, vec![super::tests_spec().command]);
+    let d2 = tempfile::tempdir().unwrap();
+    let (mut s2, out2, calls2, _) = serve(d2.path());
+    offered_with_units(&mut s2, &out2, Some(vec![]));
+    let frames = out2.take();
+    assert!(
+        matches!(frames.as_slice(), [Frame::Units { text, err: None, .. }] if text.is_empty()),
+        "{frames:?}"
+    );
+    assert!(calls2.borrow().listed.is_empty());
 }
 
 /// [D] The cleanup runs every ten minutes from the serve loop's tick, besides `serve`'s start and every job's end, so
