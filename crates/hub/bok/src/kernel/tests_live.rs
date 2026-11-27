@@ -15,7 +15,7 @@ use crate::spec::{Transport, private_folder};
 fn kernel_python() -> String {
     let python = std::env::var("DRGNX_NB_KERNEL_PYTHON")
         .unwrap_or_else(|_| "/opt/nb-kernel/bin/python3".into());
-    let ok = crate::proc::Command::new(&python)
+    let ok = stofn::proc::Command::new(&python)
         .args(["-c", "import ipykernel_launcher"])
         .output()
         .is_ok_and(|o| o.status.success());
