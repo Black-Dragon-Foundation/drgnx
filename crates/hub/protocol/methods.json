@@ -17860,7 +17860,7 @@
             "description": "`exec/start`'s `rows`: the parser that reads the rows from the job's log, the dialect that renders a selection, and\nthe rows in listing order.",
             "properties": {
               "dialect": {
-                "description": "The selector dialect (`libtest-exact`, `nextest`, `args:TEMPLATE`); none: the job cannot select rows, and a\nrequeue runs it whole.",
+                "description": "The selector dialect (`args:TEMPLATE`); none: the job cannot select rows, and a\nrequeue runs it whole.",
                 "maxLength": 256,
                 "type": [
                   "string",
@@ -17877,7 +17877,7 @@
                 "type": "array"
               },
               "parser": {
-                "description": "One of `exit`, `regex:PATTERN`, `tap`, `junit`, `libtest`, `libtest-json`.",
+                "description": "One of `exit`, `regex:PATTERN`, `tap`, `junit`.",
                 "maxLength": 256,
                 "type": "string"
               }

@@ -400,7 +400,7 @@ mod tests {
         UnitCache {
             list: vec!["units".into()],
             reader: "lines".into(),
-            dialect: Some("nextest".into()),
+            dialect: Some("args:--package={name}".into()),
             select_all: false,
             template: vec!["cargo".into(), "nextest".into(), "run".into(), ROWS.into()],
             filtered,
@@ -431,9 +431,9 @@ mod tests {
         let a = answer(&uc, "nextest", METADATA, false, 10, &have);
         let argv = a.argv.unwrap();
         assert_eq!(&argv[..3], &["cargo", "nextest", "run"]);
-        assert_eq!(argv[3], "-E");
-        assert!(!argv[4].contains(&format!("package(={first})")));
-        assert!(argv[4].contains("package(="));
+        assert!(argv[3..].iter().all(|a| a.starts_with("--package=")));
+        assert!(!argv.contains(&format!("--package={first}")));
+        assert!(argv.len() > 3);
         let run = a.run.unwrap();
         assert_eq!(run.cached, vec![first.clone()]);
         assert!(!run.record.contains(first));
@@ -449,7 +449,7 @@ mod tests {
         assert!(a.run.unwrap().record.is_empty());
         let none = |_: &str, _: &str| None;
         let b = answer(&uc, "nextest", METADATA, false, 10, &none);
-        assert!(b.argv.unwrap().contains(&"-E".to_string()));
+        assert!(b.argv.unwrap().iter().any(|a| a.starts_with("--package=")));
         let f = answer(&uc, "nextest", METADATA, true, 10, &all);
         let run = f.run.unwrap();
         assert_eq!(run.record.len(), run.units.len());

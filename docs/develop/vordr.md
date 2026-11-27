@@ -32,8 +32,10 @@ built-in one, lets the stage's `env` and `parser` win over the preset's, and inl
 entry, so `JobPack::resolve` gives a key that sees a preset change. A stage with no `preset` keeps its key.
 `render_point` turns an output's `point` and a lease's folder into env, argv items and a bind mount.
 
-The `[units]` readers are plugins in `units/`: `lines` (`NAME DIR DEP…`, for any tool that can print it),
-`cargo_metadata` and `npm_workspaces` (for tools whose own listing is not that shape).
+The one `[units]` reader is `lines` (`NAME DIR DEP…`, in `units/`): a tool whose own listing is another shape gets a
+`command` in its preset that prints it (the Rust preset pipes `cargo metadata` through `jq`, the Node ones run a
+script). The old `cargo-metadata` and `npm-workspaces` readers are refused with that advice. A standards test
+(`tests/agnostic.rs`) keeps the runner crates free of tool names.
 
 ### Adding a preset
 

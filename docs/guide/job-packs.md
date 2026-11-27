@@ -32,9 +32,12 @@ check = ["unit"]
 
 ## Rows and parsers
 
-A stage's `parser` is one of `exit`, `regex:PATTERN` (named groups `name` and `verdict`), `tap`, `junit`, `libtest`,
-`libtest-json`. Without one the exit code decides. To run only some rows (a requeue after a lost machine), the stage
-names a `select` dialect (`libtest-exact`, `nextest`, or `args:TEMPLATE`) and has one argv item `{rows}`.
+A stage's `parser` is one of `exit`, `regex:PATTERN` (named groups `name` and `verdict`), `tap`, `junit`. Without
+one the exit code decides. The runner knows no tool: a test tool's output is read as a JUnit report (most tools write
+one, or have a reporter for it) or by a `regex:PATTERN` over its lines; the old `libtest` and `libtest-json` parsers are
+refused with this advice. To run only some rows (a requeue after a lost machine), the stage names `select = "args:TEMPLATE"`
+(one argv item per row: `{name}` is the row's name; the tool's own exact-match flag goes in the stage's `run` before the
+argv item `{rows}`). The old `libtest-exact` and `nextest` dialects are refused the same way.
 
 ## Limits need a reason
 
@@ -135,8 +138,7 @@ reserved: a pack that uses one is refused with "not built yet (after launch)" an
 
 drgnx builds and tests itself with this file: `.drgnx/jobs.toml` in this repository. Its toolchain is an `image` artifact
 (the container `test/container/Containerfile.rust` builds, keyed by the files its tag hashes), `CARGO_HOME` and sccache
-are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser and the `nextest`
-dialect), `doctest`, `deny`, `xtask` and `measure` (the timing lane). Two pipelines: `quick` (`fmt clippy build`) and
+are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser and `select = "args:--filterset=test(={name})"`), `doctest`, `deny`, `xtask` and `measure` (the timing lane). Two pipelines: `quick` (`fmt clippy build`) and
 `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).

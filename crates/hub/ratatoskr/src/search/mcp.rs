@@ -7,6 +7,9 @@
 //!
 //! - **Arguments:** `query` (a question or a name), `scope` (`code` by default, `tests`, `docs`, `all`), `k` (1 to 50,
 //!   10 by default).
+//! - **`worktree`** (every question tool): the absolute path of a worktree `git worktree list` names for the pinned
+//!   root. The question then goes to that worktree, whose view the hub answers from. Any other path is refused, so the
+//!   agent still cannot ask about another project.
 //! - **The text answer** lists each hit as `path:first-last  symbol  [routes]` with a few lines of the chunk, and ends
 //!   with the lag line, e.g. "vectors: 12 files behind (…); keyword and symbol results are current".
 
@@ -153,6 +156,72 @@ struct Args {
     scope: Option<w::Scope>,
     #[serde(default)]
     k: Option<u32>,
+    #[serde(default)]
+    worktree: Option<String>,
+}
+
+/// The `worktree` argument every tool takes, for its schema.
+fn worktree_schema() -> Value {
+    json!({"type": "string", "maxLength": 500, "description": "pass your worktree when you work in one: the absolute path of a worktree `git worktree list` names for this project; the answer is that worktree's, its uncommitted and branch changes over the base"})
+}
+
+/// The shape of a `worktree` argument: an absolute path with no `..` part, 1 to 500 characters. Whether this project
+/// has such a worktree is [`view_root`]'s question.
+fn worktree_ok(w: &Option<String>) -> Result<(), ArgsError> {
+    match w {
+        Some(p)
+            if p.is_empty()
+                || p.len() > 500
+                || !p.starts_with('/')
+                || p.contains('\0')
+                || p.split('/').any(|c| c == "..") =>
+        {
+            Err(arg_err("worktree", WORKTREE_RULE))
+        }
+        _ => Ok(()),
+    }
+}
+
+const WORKTREE_RULE: &str =
+    "an absolute path (no ..) of a worktree that `git worktree list` names for this project";
+
+/// The worktree of PINNED that `git worktree list` names and GIVEN is, as git names it; None when it names none (another
+/// repository, a plain folder, a folder that is gone).
+fn listed_worktree(pinned: &Path, given: &Path) -> Result<Option<PathBuf>, String> {
+    let out = crate::proc::Command::new("git")
+        .arg("-C")
+        .arg(pinned)
+        .args(["worktree", "list", "--porcelain"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .map_err(|e| format!("git worktree list: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git worktree list: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let Ok(want) = std::fs::canonicalize(given) else {
+        return Ok(None);
+    };
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .find(|p| std::fs::canonicalize(p).is_ok_and(|c| c == want)))
+}
+
+/// The root a tool answers for: the pinned root, or WORKTREE when `git worktree list` of the pinned root names it (an
+/// agent still cannot ask about another project). The hub gives a linked worktree's questions its overlay's view.
+async fn view_root(ctx: &SearchCtx, worktree: Option<&str>) -> Result<PathBuf, String> {
+    let Some(w) = worktree else {
+        return Ok(ctx.root.clone());
+    };
+    let (pinned, given) = (ctx.root.clone(), PathBuf::from(w));
+    let listed = crate::clock::blocking(move || listed_worktree(&pinned, &given))
+        .await
+        .map_err(|e| e.to_string())??;
+    listed.ok_or_else(|| arg_err("worktree", WORKTREE_RULE).to_string())
 }
 
 fn decode(args: &Value) -> Result<Args, ArgsError> {
@@ -179,6 +248,7 @@ fn decode(args: &Value) -> Result<Args, ArgsError> {
             message: "1 to 50".into(),
         });
     }
+    worktree_ok(&a.worktree)?;
     Ok(a)
 }
 
@@ -221,7 +291,8 @@ impl Tool<SearchCtx> for Search {
 
     fn description(&self) -> &'static str {
         "Search this project's code with a question or a name: keyword, symbol, path and vector results, ranked together. \
-         The answer ends with what lags (vectors that are behind); keyword and symbol results are always current."
+         The answer ends with what lags (vectors that are behind); keyword and symbol results are always current. \
+         Pass your worktree when you work in one."
     }
 
     fn input_schema(&self) -> Value {
@@ -230,7 +301,8 @@ impl Tool<SearchCtx> for Search {
             "properties": {
                 "query": {"type": "string", "description": "a question, or the name of a function, macro or variable"},
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "which files; code by default (tests rank below it)"},
-                "k": {"type": "integer", "minimum": 1, "maximum": 50, "description": "how many results; 10 by default"}
+                "k": {"type": "integer", "minimum": 1, "maximum": 50, "description": "how many results; 10 by default"},
+                "worktree": worktree_schema()
             },
             "required": ["query"],
             "additionalProperties": false
@@ -247,7 +319,11 @@ impl Tool<SearchCtx> for Search {
                 Ok(a) => a,
                 Err(e) => return ToolResult::Err(e.to_string()),
             };
-            match ctx.backend.query(&ctx.root, &a.query, a.scope, a.k).await {
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
+            match ctx.backend.query(&root, &a.query, a.scope, a.k).await {
                 Ok(answer) => ToolResult::Ok {
                     text: render(&answer),
                     structured: serde_json::to_value(&answer).ok(),
@@ -382,6 +458,8 @@ struct SymbolsArgs {
     scope: Option<w::Scope>,
     #[serde(default)]
     k: Option<u32>,
+    #[serde(default)]
+    worktree: Option<String>,
 }
 
 fn decode_symbols(args: &Value) -> Result<SymbolsArgs, ArgsError> {
@@ -401,6 +479,7 @@ fn decode_symbols(args: &Value) -> Result<SymbolsArgs, ArgsError> {
             "a glob relative to the project, inside it (no leading /, no ..)",
         ));
     }
+    worktree_ok(&a.worktree)?;
     Ok(a)
 }
 
@@ -413,7 +492,8 @@ impl Tool<SearchCtx> for Symbols {
 
     fn description(&self) -> &'static str {
         "Find where names are defined in this project: functions, types, macros, variables, methods. Faster and \
-         exacter than search for a known name. Each answer gives the place, kind, signature and first doc line."
+         exacter than search for a known name. Each answer gives the place, kind, signature and first doc line. Pass \
+         your worktree when you work in one."
     }
 
     fn input_schema(&self) -> Value {
@@ -425,7 +505,8 @@ impl Tool<SearchCtx> for Symbols {
                 "kind": {"type": "array", "items": {"type": "string"}, "maxItems": 12, "description": "only these kinds, e.g. function, method, struct, class, macro, variable"},
                 "path": {"type": "string", "maxLength": 500, "description": "only files matching this glob, relative to the project"},
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "all by default; tests are listed after code"},
-                "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many; 20 by default"}
+                "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many; 20 by default"},
+                "worktree": worktree_schema()
             },
             "required": ["name"],
             "additionalProperties": false
@@ -442,7 +523,11 @@ impl Tool<SearchCtx> for Symbols {
                 Ok(a) => a,
                 Err(e) => return ToolResult::Err(e.to_string()),
             };
-            let mut params = json!({"root": ctx.root, "name": a.name});
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
+            let mut params = json!({"root": root, "name": a.name});
             for (key, v) in [
                 ("match", json!(a.mode)),
                 ("kind", json!(a.kind)),
@@ -474,6 +559,8 @@ struct OutlineArgs {
     path: String,
     #[serde(default)]
     docs: Option<bool>,
+    #[serde(default)]
+    worktree: Option<String>,
 }
 
 fn decode_outline(args: &Value) -> Result<OutlineArgs, ArgsError> {
@@ -484,6 +571,7 @@ fn decode_outline(args: &Value) -> Result<OutlineArgs, ArgsError> {
             "a file of this project, relative to its root (no leading /, no ..)",
         ));
     }
+    worktree_ok(&a.worktree)?;
     Ok(a)
 }
 
@@ -496,7 +584,7 @@ impl Tool<SearchCtx> for OutlineTool {
 
     fn description(&self) -> &'static str {
         "The definitions in one file, in order, with their line ranges and nesting (methods under their class or \
-         impl). Cheaper than reading the file."
+         impl). Cheaper than reading the file. Pass your worktree when you work in one."
     }
 
     fn input_schema(&self) -> Value {
@@ -504,7 +592,8 @@ impl Tool<SearchCtx> for OutlineTool {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "minLength": 1, "maxLength": 500, "description": "a file of this project, relative to its root"},
-                "docs": {"type": "boolean", "description": "add each definition's first doc line; true by default"}
+                "docs": {"type": "boolean", "description": "add each definition's first doc line; true by default"},
+                "worktree": worktree_schema()
             },
             "required": ["path"],
             "additionalProperties": false
@@ -521,7 +610,11 @@ impl Tool<SearchCtx> for OutlineTool {
                 Ok(a) => a,
                 Err(e) => return ToolResult::Err(e.to_string()),
             };
-            let params = json!({"root": ctx.root, "path": a.path, "docs": a.docs.unwrap_or(true)});
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
+            let params = json!({"root": root, "path": a.path, "docs": a.docs.unwrap_or(true)});
             match ctx.backend.call("search/outline", params).await {
                 Ok(v) => match serde_json::from_value::<w::OutlineAnswer>(v.clone()) {
                     Ok(answer) => ToolResult::Ok {
@@ -586,6 +679,8 @@ struct MapArgs {
     names: Option<Vec<String>>,
     #[serde(default)]
     scope: Option<w::MapScope>,
+    #[serde(default)]
+    worktree: Option<String>,
 }
 
 fn decode_map(args: &Value) -> Result<MapArgs, ArgsError> {
@@ -608,6 +703,7 @@ fn decode_map(args: &Value) -> Result<MapArgs, ArgsError> {
     {
         return Err(arg_err("names", "at most 50 names of 1 to 200 characters"));
     }
+    worktree_ok(&a.worktree)?;
     Ok(a)
 }
 
@@ -621,7 +717,7 @@ impl Tool<SearchCtx> for RepoMap {
     fn description(&self) -> &'static str {
         "A map of this project for a first look: the most-referenced files and their key definitions (signatures \
          only), ranked by how the code refers to itself, cut to a token budget. Give focus files to centre it on what \
-         you are working on."
+         you are working on. Pass your worktree when you work in one."
     }
 
     fn input_schema(&self) -> Value {
@@ -631,7 +727,8 @@ impl Tool<SearchCtx> for RepoMap {
                 "budget": {"type": "integer", "minimum": 256, "maximum": 32000, "description": "tokens the map may take; 2000 by default"},
                 "focus": {"type": "array", "items": {"type": "string", "maxLength": 500}, "maxItems": 50, "description": "files you are working on (relative paths); the map ranks what they use and what uses them first, and leaves them out of the listing"},
                 "names": {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 50, "description": "identifiers you care about; their definitions rank higher"},
-                "scope": {"type": "string", "enum": ["code", "all"], "description": "code by default (tests and docs left out)"}
+                "scope": {"type": "string", "enum": ["code", "all"], "description": "code by default (tests and docs left out)"},
+                "worktree": worktree_schema()
             },
             "additionalProperties": false
         })
@@ -647,7 +744,11 @@ impl Tool<SearchCtx> for RepoMap {
                 Ok(a) => a,
                 Err(e) => return ToolResult::Err(e.to_string()),
             };
-            let mut params = json!({"root": ctx.root});
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
+            let mut params = json!({"root": root});
             for (key, v) in [
                 ("budget", json!(a.budget)),
                 ("focus", json!(a.focus)),
@@ -680,6 +781,8 @@ struct UsagesArgs {
     scope: Option<w::Scope>,
     #[serde(default)]
     k: Option<u32>,
+    #[serde(default)]
+    worktree: Option<String>,
 }
 
 fn decode_usages(args: &Value) -> Result<UsagesArgs, ArgsError> {
@@ -690,6 +793,7 @@ fn decode_usages(args: &Value) -> Result<UsagesArgs, ArgsError> {
     if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
         return Err(arg_err("k", "1 to 100"));
     }
+    worktree_ok(&a.worktree)?;
     Ok(a)
 }
 
@@ -702,7 +806,8 @@ impl Tool<SearchCtx> for FindUsages {
 
     fn description(&self) -> &'static str {
         "Where a name is used, by name only (no type resolution: same-named things in other scopes show up too). \
-         Grouped by the definition that uses it, ranked by how central the using file is."
+         Grouped by the definition that uses it, ranked by how central the using file is. Pass your worktree when you \
+         work in one."
     }
 
     fn input_schema(&self) -> Value {
@@ -711,7 +816,8 @@ impl Tool<SearchCtx> for FindUsages {
             "properties": {
                 "name": {"type": "string", "minLength": 1, "maxLength": 200},
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "all by default; tests ranked after code"},
-                "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many places; 20 by default"}
+                "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many places; 20 by default"},
+                "worktree": worktree_schema()
             },
             "required": ["name"],
             "additionalProperties": false
@@ -728,7 +834,11 @@ impl Tool<SearchCtx> for FindUsages {
                 Ok(a) => a,
                 Err(e) => return ToolResult::Err(e.to_string()),
             };
-            let mut params = json!({"root": ctx.root, "name": a.name});
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
+            let mut params = json!({"root": root, "name": a.name});
             for (key, v) in [("scope", json!(a.scope)), ("k", json!(a.k))] {
                 if !v.is_null() {
                     params[key] = v;

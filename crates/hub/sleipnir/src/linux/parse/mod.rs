@@ -6,13 +6,11 @@
 //! - `tap`: TAP 13/14 (`ok N name`, `not ok N name`, `# SKIP`; `Bail out!` is a crash).
 //! - `junit`: any JUnit XML report in the log (the stage prints it): pytest, gotestsum, Gradle, Maven surefire, ctest,
 //!   jest, vitest and nextest, including nextest's `flakyFailure`.
-//! - `libtest`: libtest's `test NAME ... ok|FAILED|ignored`; a test binary that died on a signal is a crash.
-//! - `libtest-json`: libtest's `--format json` events.
 //!
-//! Nothing here knows a tool: the row's unit comes from the preset's naming rule, never from a parser.
+//! Nothing here knows a tool: a tool's own output format is turned into one of these by its preset (a JUnit report, a
+//! `regex:` line), and the row's unit comes from the preset's naming rule, never from a parser.
 
 mod junit;
-mod libtest;
 mod regexp;
 mod tap;
 
@@ -20,9 +18,9 @@ use forseti::{Expect, Row, RowClass, Verdict};
 use serde::{Deserialize, Serialize};
 
 /// The parsers a stage may name (the `regex` parser's pattern follows a `:`).
-pub const PARSERS: [&str; 6] = ["exit", "regex", "tap", "junit", "libtest", "libtest-json"];
+pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
 
-/// Which parser reads a job's log. On the wire it is its name (`libtest`, `regex:^(?P<name>…)`).
+/// Which parser reads a job's log. On the wire it is its name (`junit`, `regex:^(?P<name>…)`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Parser {
     #[default]
@@ -30,8 +28,6 @@ pub enum Parser {
     Regex(String),
     Tap,
     Junit,
-    Libtest,
-    LibtestJson,
 }
 
 impl Parser {
@@ -45,8 +41,12 @@ impl Parser {
             "" | "exit" => Parser::Exit,
             "tap" => Parser::Tap,
             "junit" => Parser::Junit,
-            "libtest" => Parser::Libtest,
-            "libtest-json" => Parser::LibtestJson,
+            "libtest" | "libtest-json" => {
+                return Err(villa::Error::invalid(format!(
+                    "the row parser {name:?} is gone: a test tool's own output is read as a JUnit report (`junit`) or by a \
+                     `regex:PATTERN` over its lines"
+                )));
+            }
             "regex" => {
                 return Err(villa::Error::invalid(
                     "the parser regex needs its pattern: regex:PATTERN, with the named groups name and verdict",
@@ -68,8 +68,6 @@ impl Parser {
             Parser::Regex(p) => format!("regex:{p}"),
             Parser::Tap => "tap".into(),
             Parser::Junit => "junit".into(),
-            Parser::Libtest => "libtest".into(),
-            Parser::LibtestJson => "libtest-json".into(),
         }
     }
 }
@@ -185,8 +183,6 @@ pub fn parse(parser: &Parser, log: &[u8]) -> Parsed {
         Parser::Regex(p) => regexp::parse(p, log),
         Parser::Tap => tap::parse(log),
         Parser::Junit => junit::parse(log),
-        Parser::Libtest => libtest::parse(log),
-        Parser::LibtestJson => libtest::parse_json(log),
     }
 }
 
@@ -248,13 +244,11 @@ mod tests {
 
     /// [D]
     #[test]
-    fn libtest_counts_and_a_dead_binary_is_a_crash() {
-        let log = b"running 4 tests\ntest a::one ... ok\ntest a::two ... FAILED\ntest a::three ... ignored\n\
-            test a::four ... ignored, runner-host\ntest result: FAILED. 1 passed; 1 failed; 2 ignored\n\
-            test b::x has been running for over 60 seconds\n\
-            error: test failed, to rerun pass `--lib`\n\
-            process didn't exit successfully: `/t/deps/c-1` (signal: 11, SIGSEGV: invalid memory reference)\n";
-        let p = parse(&Parser::Libtest, log);
+    fn tap_counts_and_a_bail_out_is_a_crash() {
+        let log =
+            b"TAP version 13\n1..4\nok 1 - a::one\nnot ok 2 - a::two\nok 3 - a::three # SKIP\n\
+            ok 4 - a::four # skip runner-host\nBail out! the binary died\n";
+        let p = parse(&Parser::Tap, log);
         assert_eq!(
             p.counts,
             Counts {
@@ -273,10 +267,7 @@ mod tests {
     /// can't claim a row count at all.
     #[test]
     fn suspect_on_too_few_rows() {
-        let p = parse(
-            &Parser::Libtest,
-            b"test a ... ok\ntest b ... ok\ntest c ... ignored\n",
-        );
+        let p = parse(&Parser::Tap, b"ok 1 a\nok 2 b\nok 3 c # SKIP\n");
         let ex = |min: Option<u32>, max: Option<u32>| Expect {
             min_ran: min,
             max_skipped: max,
@@ -293,7 +284,7 @@ mod tests {
             matches!(judge(&exit, &ex(Some(1), None)), Verdict::Suspect(s) if s.contains("counts none"))
         );
         assert_eq!(judge(&exit, &ex(None, None)), Verdict::Pass);
-        let empty = parse(&Parser::Libtest, b"running 0 tests\n");
+        let empty = parse(&Parser::Tap, b"1..0\n");
         assert_eq!(
             judge(&empty, &ex(Some(1), None)),
             Verdict::Suspect("ran 0 rows, expected at least 1".into())
@@ -304,7 +295,16 @@ mod tests {
     #[test]
     fn an_unknown_parser_is_refused_by_name() {
         let e = Parser::from_name("ert").unwrap_err().to_string();
-        assert!(e.contains("\"ert\"") && e.contains("libtest-json"), "{e}");
+        assert!(e.contains("\"ert\"") && e.contains("junit"), "{e}");
+        // (Task B4) the tool-named parsers are gone; the refusal names the generic replacement
+        for old in ["libtest", "libtest-json"] {
+            let e = Parser::from_name(old).unwrap_err().to_string();
+            assert!(
+                e.contains(old) && e.contains("junit") && e.contains("regex:"),
+                "{e}"
+            );
+            assert!(!PARSERS.contains(&old));
+        }
         assert!(Parser::from_name("plist").is_err());
         assert!(
             Parser::from_name("regex").is_err(),

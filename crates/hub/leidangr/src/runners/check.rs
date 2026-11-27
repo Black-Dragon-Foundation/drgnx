@@ -913,7 +913,7 @@ uses = [{{ artifact = "build", use = "ro" }}]
 toolchain = "gcc"
 run = ["{{art:build}}/runner", "{{rows}}"]
 parser = "tap"
-select = "libtest-exact"
+select = "args:{{name}}"
 expect = {{ min-ran = 1 }}
 mem = [128, 512]
 class = "io-heavy"
@@ -1091,7 +1091,7 @@ full = ["after", "unit", "perf"]
             some[0].argv
         );
         let suite = some[0].job.derived.dialect.clone();
-        assert_eq!(suite.as_deref(), Some("libtest-exact"));
+        assert_eq!(suite.as_deref(), Some("args"));
         assert_eq!(some[0].select.as_deref(), Some("a,b"));
     }
 

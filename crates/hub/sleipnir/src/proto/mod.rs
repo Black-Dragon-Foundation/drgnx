@@ -286,7 +286,7 @@ mod tests {
                 env: vec![("CI".into(), "1".into())],
                 net_hosts: vec!["crates.io:443".into()],
                 pins: vec![("registry.corp".into(), "10.0.0.5".parse().unwrap())],
-                parser: "libtest".into(),
+                parser: "junit".into(),
             },
             Frame::UnitsAsk {
                 r: r(),

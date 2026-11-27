@@ -13,8 +13,26 @@ kind = "packages"
 env = { npm_config_cache = "{cache:npm}" }
 
 [units]
-command = ["true"]
-reader = "npm-workspaces"
+# the workspaces' package.json files, one unit a line: NAME DIR DEP… (the deps are the workspace packages it names)
+command = ["node", "-e", '''
+const fs = require("fs");
+const w = JSON.parse(fs.readFileSync("package.json")).workspaces || [];
+const dirs = [];
+for (const x of Array.isArray(w) ? w : w.packages || []) {
+  if (x.endsWith("/*")) {
+    const b = x.slice(0, -2);
+    for (const n of fs.readdirSync(b)) if (fs.existsSync(`${b}/${n}/package.json`)) dirs.push(`${b}/${n}`);
+  } else if (fs.existsSync(`${x}/package.json`)) dirs.push(x);
+}
+const pk = dirs.map((d) => [d, JSON.parse(fs.readFileSync(`${d}/package.json`))]);
+const names = pk.map(([, v]) => v.name);
+const tables = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+for (const [d, v] of pk) {
+  const deps = new Set(tables.flatMap((t) => Object.keys(v[t] || {})).filter((n) => names.includes(n) && n !== v.name));
+  console.log([v.name, d, ...deps].join(" "));
+}
+''']
+reader = "lines"
 dialect = "args:--workspace={name}"
 name = "the workspace name"
 

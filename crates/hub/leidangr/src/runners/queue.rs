@@ -5824,29 +5824,26 @@ mod tests {
         spec.command = vec!["run".into(), ROWS.into()];
         let listed: Vec<String> = (1..=5).map(|i| format!("t{i}")).collect();
         let suite = Suite {
-            parser: "libtest".into(),
-            dialect: Some("libtest-exact".into()),
+            parser: "junit".into(),
+            dialect: Some("args:{name}".into()),
             listed: listed.clone(),
         };
         let first = attempt_spec(&spec, Some(&suite), None);
-        assert_eq!(
-            first.command,
-            ["run", "--exact", "t1", "t2", "t3", "t4", "t5"]
-        );
-        assert_eq!(first.select.as_deref(), Some("--exact t1 t2 t3 t4 t5"));
+        assert_eq!(first.command, ["run", "t1", "t2", "t3", "t4", "t5"]);
+        assert_eq!(first.select.as_deref(), Some("t1 t2 t3 t4 t5"));
         let mut rows = Rows::default();
         rows.record(1, "t1", "pass", "desktop");
         rows.record(1, "t3", "fail", "desktop");
         let second = attempt_spec(&spec, Some(&suite), Some(&rows));
-        assert_eq!(second.command, ["run", "--exact", "t2", "t4", "t5"]);
-        assert_eq!(second.select.as_deref(), Some("--exact t2 t4 t5"));
+        assert_eq!(second.command, ["run", "t2", "t4", "t5"]);
+        assert_eq!(second.select.as_deref(), Some("t2 t4 t5"));
         // the whole job again, as it is: no place for the selector (a placeholder inside an item is no place), a parser
         // that reads no rows, no dialect, or no suite
         let mut no_place = spec.clone();
         no_place.command[1] = format!("all-{ROWS}");
         let exit = Suite {
             parser: "exit".into(),
-            dialect: Some("libtest-exact".into()),
+            dialect: Some("args:{name}".into()),
             listed: listed.clone(),
         };
         let no_dialect = Suite {
@@ -5930,8 +5927,8 @@ mod tests {
                     place: Placement {
                         heavy: true,
                         suite: Some(Suite {
-                            parser: "libtest".into(),
-                            dialect: Some("libtest-exact".into()),
+                            parser: "tap".into(),
+                            dialect: Some("args:{name}".into()),
                             listed,
                         }),
                         ..Placement::default()
@@ -5945,7 +5942,7 @@ mod tests {
             assert_eq!(q.row("x1").and_then(|r| r.machine), Some("r1".into()));
             // every listed row reached the hub's copy before the link was lost
             std::fs::create_dir_all(dir.path().join("x1")).unwrap();
-            let rows = "test t1 ... ok\ntest t2 ... ignored\ntest t3 ... ok\n";
+            let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
             crate::fsio::write(dir.path().join("x1/log"), rows).unwrap();
             let out = q.on_link(
                 LinkEvent::Lost {

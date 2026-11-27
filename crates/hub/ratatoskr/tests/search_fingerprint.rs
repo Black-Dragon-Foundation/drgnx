@@ -7,7 +7,7 @@
 //! call returns, and the project's tier 2 is waited on by the rows it writes (`skuld::wait_until_async`).
 #![cfg(feature = "test-hooks")]
 
-use crate::search_prefer::{Server, gate, ollama, tei};
+use crate::search_prefer::{Server, gate, ollama, tei, tei_chain};
 use hrafn_embed::fingerprint::{Fingerprint, Pooling};
 use ratatoskr::embed::{record_from_ollama, record_from_tei};
 use ratatoskr::search::DocEmbedder;
@@ -266,7 +266,7 @@ fn swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = Arc::new(g.embedders(&[]).unwrap().remove(0));
+        let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
         let f = project(vec![e.clone() as Arc<dyn DocEmbedder>]).await;
         f.project.start_tier2();
         let keys_a = f.live_keys().await;
@@ -319,7 +319,7 @@ fn sent_text_hashes_to_its_key() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = Arc::new(g.embedders(&[]).unwrap().remove(0));
+        let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
         let f = project(vec![e.clone() as Arc<dyn DocEmbedder>]).await;
         f.project.start_tier2();
         let chunks = f.live_keys().await;
@@ -378,7 +378,7 @@ fn wrong_dims_are_refused_on_write() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = Arc::new(g.embedders(&[]).unwrap().remove(0));
+        let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
         let f = project(vec![e as Arc<dyn DocEmbedder>]).await;
         f.project.start_tier2();
         let mut rx = f.project.status();
@@ -461,7 +461,7 @@ fn no_label_reaches_the_store() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = Arc::new(g.embedders(&[]).unwrap().remove(0));
+        let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
         let f = project(vec![e.clone() as Arc<dyn DocEmbedder>]).await;
         f.project.start_tier2();
         let keys = f.live_keys().await;
