@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::notebook::output::{Output, mime::Bundle, terminal::Terminal};
+use crate::output::{Output, mime::Bundle, terminal::Terminal};
 
 const NB: &str = r##"{
  "cells": [
@@ -188,7 +188,7 @@ fn a_hostile_files_outputs_are_capped_when_it_is_opened() {
     assert_eq!(b.outputs_of("many").len(), MAX_OUTPUTS);
     assert!(b.tail("many").unwrap().0.more_lines > 0);
     let tb = &b.outputs_of("tb")[0];
-    assert!(tb["traceback"].as_array().unwrap().len() <= crate::notebook::output::MAX_TRACEBACK);
+    assert!(tb["traceback"].as_array().unwrap().len() <= crate::output::MAX_TRACEBACK);
     assert_eq!(b.cells()[0].execution_count, Some(2));
 }
 

@@ -591,6 +591,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "bok"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "draugr",
+ "eitri",
+ "eykt",
+ "getrandom 0.4.3",
+ "hmac",
+ "hrafn",
+ "kall",
+ "las",
+ "libc",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skuld",
+ "stig",
+ "stofn",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "villa",
+ "vitni",
+ "zeromq",
+]
+
+[[package]]
 name = "borsh"
 version = "1.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5870,6 +5902,7 @@ dependencies = [
  "aws-sigv4",
  "base64 0.23.1",
  "bifrost",
+ "bok",
  "brokkr",
  "bytes",
  "draugr",
@@ -5887,7 +5920,6 @@ dependencies = [
  "heimdall",
  "hermod",
  "hlaup",
- "hmac",
  "hrafn",
  "hrafn-embed",
  "http",
@@ -5958,7 +5990,6 @@ dependencies = [
  "xxhash-rust",
  "zbus",
  "zeroize",
- "zeromq",
  "zip",
  "zstd",
 ]

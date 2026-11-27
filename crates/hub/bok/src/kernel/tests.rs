@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use zeromq::{PubSocket, RouterSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
 use super::*;
-use crate::notebook::session::frames;
-use crate::notebook::spec::private_folder;
-use crate::notebook::wire::{self, Key};
+use crate::session::frames;
+use crate::spec::private_folder;
+use crate::wire::{self, Key};
 
 fn spec(script: &str, interrupt: Interrupt) -> Kernelspec {
     Kernelspec {
@@ -25,7 +25,7 @@ fn spec(script: &str, interrupt: Interrupt) -> Kernelspec {
         ],
         env: vec![],
         interrupt,
-        transport: crate::notebook::spec::Transport::Ipc,
+        transport: crate::spec::Transport::Ipc,
         dir: PathBuf::from("/nowhere"),
     }
 }
@@ -436,8 +436,8 @@ fn a_kernel_that_floods_the_hub_is_killed() {
 })
 }
 
-fn plan(enforced: crate::agents::lock::Enforced) -> crate::agents::lock::LaunchPlan {
-    crate::agents::lock::LaunchPlan {
+fn plan(enforced: las::Enforced) -> las::LaunchPlan {
+    las::LaunchPlan {
         argv: vec![],
         env: vec![],
         session_meta: None,
@@ -453,7 +453,7 @@ fn plan(enforced: crate::agents::lock::Enforced) -> crate::agents::lock::LaunchP
 
 #[test]
 fn a_sealed_session_refuses_a_kernel_and_an_ordinary_one_does_not() {
-    use crate::agents::lock::Enforced;
+    use las::Enforced;
     let r = refuse_when_sealed(&plan(Enforced::Yes)).unwrap_err();
     assert_eq!(
         r.0,
@@ -621,7 +621,7 @@ fn kill_and_the_wait_after_a_kill_are_bounded_by_exited_within() {
 
 // ----- the transport: ipc first, tcp for a kernel that cannot (design §5.2) -----
 
-use crate::notebook::spec::Transport;
+use crate::spec::Transport;
 
 /// A kernel that writes the transport its connection file names to LOG, then ends with 3 (a refusal: no socket was made).
 fn recording(log: &Path, transport: Transport, tail: &str) -> Kernelspec {
@@ -725,7 +725,7 @@ fn a_listener_that_is_not_the_kernels_is_an_error_naming_the_port_and_is_never_c
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tmp();
         let folder = private_folder(&d.path().join("s")).unwrap();
-        let block = crate::debug::ports::machine().claim().unwrap();
+        let block = stofn::ports::machine().claim().unwrap();
         let port = block.ports()[0];
         // a stranger (this process, not the kernel's group) listens on the shell port before the kernel does
         let stranger = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
