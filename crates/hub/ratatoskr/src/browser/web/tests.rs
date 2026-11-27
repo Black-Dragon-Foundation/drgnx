@@ -413,7 +413,10 @@ fn a_narrowed_cell_refuses_the_next_request() {
         let p = serde_json::from_value(json!({"overrides": [
         {"name": "agents.matrix", "source": "test", "value": {"preset": "balanced"}}]}))
         .unwrap();
-        f.config_settings(p).await.unwrap();
+        // the matrix is a trust key: the call holds the change until the user says yes
+        let held = f.config_settings(p).await.unwrap();
+        let yes = serde_json::from_value(json!({"id": held.pending[0].id, "allow": true})).unwrap();
+        f.config_settings_confirm(yes).await.unwrap();
         steps(&mut w, 1).await;
         assert_eq!(
             net_events(&f, "s1").await,

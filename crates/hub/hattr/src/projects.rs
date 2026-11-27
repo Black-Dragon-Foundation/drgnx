@@ -221,3 +221,145 @@ fn a_path_outside_the_project_is_skipped() {
         Some("/etc")
     );
 }
+
+fn o(name: &str, value: serde_json::Value, source: &str) -> crate::overrides::Override {
+    crate::overrides::Override {
+        name: name.into(),
+        value,
+        source: source.into(),
+    }
+}
+
+fn ask(
+    s: &Settings,
+    project: Option<&str>,
+    list: Vec<crate::overrides::Override>,
+) -> crate::Outcome {
+    saman::block_on_current(s.ask_overrides(project, list)).unwrap()
+}
+
+fn default_profile(s: &Settings) -> Option<String> {
+    s.values_for(None).agents_default
+}
+
+#[test]
+fn an_override_of_a_trust_key_is_asked_and_the_value_stays() {
+    let h = hub();
+    let out = ask(&h.s, None, vec![o("agents.default", "x".into(), "editor")]);
+    assert_eq!(out.applied, 0);
+    assert_eq!(out.pending.len(), 1);
+    let p = &out.pending[0];
+    assert_eq!(
+        (p.key.as_str(), p.origin.as_str()),
+        ("agents.default", "editor")
+    );
+    assert_eq!(p.new, serde_json::json!("x"));
+    assert_eq!(p.project, None);
+    assert_eq!(default_profile(&h.s), None);
+    // a yes applies it, with the override provenance
+    let done = saman::block_on_current(h.s.confirm(&p.id, true)).unwrap();
+    assert!(done.applied && done.notices.is_empty());
+    assert_eq!(default_profile(&h.s).as_deref(), Some("x"));
+    let prov =
+        h.s.stack()
+            .provenance("agents.default")
+            .unwrap()
+            .to_string();
+    assert_eq!(prov, "override (editor: editor)");
+    // the same set sent again asks nothing
+    let again = ask(&h.s, None, vec![o("agents.default", "x".into(), "editor")]);
+    assert!(again.pending.is_empty());
+    assert_eq!(again.applied, 1);
+}
+
+#[test]
+fn a_no_a_timeout_and_a_lost_id_refuse_with_one_notice() {
+    let h = hub();
+    let p = ask(&h.s, None, vec![o("agents.default", "x".into(), "editor")]).pending;
+    let done = saman::block_on_current(h.s.confirm(&p[0].id, false)).unwrap();
+    assert!(!done.applied);
+    assert_eq!(done.notices.len(), 1, "{:?}", done.notices);
+    assert_eq!(default_profile(&h.s), None);
+    // the answer is spent
+    assert!(saman::block_on_current(h.s.confirm(&p[0].id, true)).is_err());
+    // nobody answers in time (the clock is the caller's)
+    let p = ask(&h.s, None, vec![o("agents.default", "y".into(), "editor")]).pending;
+    let before = eykt::clock::now();
+    assert!(h.s.expire(before + crate::PENDING_WAIT / 2).is_empty());
+    let late =
+        h.s.expire(before + crate::PENDING_WAIT + std::time::Duration::from_secs(1));
+    assert_eq!(late.len(), 1, "{late:?}");
+    assert!(saman::block_on_current(h.s.confirm(&p[0].id, true)).is_err());
+    assert_eq!(default_profile(&h.s), None);
+    assert!(h.s.pending().is_empty());
+}
+
+#[test]
+fn an_agents_override_is_asked_too_and_a_plain_key_applies_at_once() {
+    let h = hub();
+    let out = ask(
+        &h.s,
+        None,
+        vec![
+            o("agents.default", "x".into(), "agent:s1"),
+            o("search.off", true.into(), "agent:s1"),
+        ],
+    );
+    assert_eq!(out.applied, 1);
+    assert_eq!(out.pending[0].origin, "agent:s1");
+    assert!(h.s.values_for(None).search_off);
+    assert_eq!(default_profile(&h.s), None);
+}
+
+#[test]
+fn a_held_value_is_not_kept_and_an_applied_one_is() {
+    let h = hub();
+    ask(
+        &h.s,
+        None,
+        vec![
+            o("agents.default", "x".into(), "editor"),
+            o("search.off", true.into(), "editor"),
+        ],
+    );
+    // a new Settings over the same runtime.db, as after a restart
+    let (_store, db) = vitni::runtime_db::open(h.dir.path()).unwrap();
+    let s2 = Settings::new();
+    s2.open(h.dir.path().to_path_buf(), db);
+    saman::block_on_current(s2.refresh());
+    assert!(s2.values_for(None).search_off);
+    assert_eq!(default_profile(&s2), None);
+    assert!(s2.pending().is_empty());
+}
+
+#[test]
+fn a_project_override_beats_the_project_local_file() {
+    let h = hub();
+    let work = tempfile::tempdir().unwrap();
+    let a = work.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    let (id, _) = h.s.serve(&a).unwrap();
+    h.s.set_project_local(&id, "search.off", true.into())
+        .unwrap();
+    assert!(h.s.values_for(Some(&id)).search_off);
+    ask(
+        &h.s,
+        Some(&id),
+        vec![o("search.off", false.into(), "editor")],
+    );
+    assert!(!h.s.values_for(Some(&id)).search_off);
+    assert_eq!(
+        h.s.stack()
+            .snapshot()
+            .provenance_in(
+                "search.off",
+                &skipan::Scope {
+                    project: Some(id.clone()),
+                    ..skipan::Scope::default()
+                }
+            )
+            .unwrap()
+            .to_string(),
+        "override (editor: editor)"
+    );
+}

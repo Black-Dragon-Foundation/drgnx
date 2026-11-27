@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 pub use load::{FileState, Kv, Loaded, Problem};
 pub use profiles::{AgentProfile, AgentRoute, OpenRouterRestrictions};
 pub use providers::{ChainStep, ProviderEntry, RoleChain};
-pub use store::{Current, Settings};
+pub use store::{Confirmed, Current, Outcome, PENDING_WAIT, Pending, Settings};
 
 /// The shipped defaults, embedded at build time: with no file the hub has every preset and built-in profile.
 pub const DEFAULTS: &str = include_str!("../../../../settings/defaults.toml");

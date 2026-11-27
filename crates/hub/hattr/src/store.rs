@@ -5,14 +5,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use runstav::methods::hub::{SettingsFileState, SettingsStatus};
+use serde::Serialize;
 use serde_json::{Value, json};
 use skipan::Scope;
 
 use super::load::{self, FileState, Kv, Loaded, Problem, Stamp};
 use super::overrides::{self, Override};
-use super::{RuntimeValues, defaults, providers};
+use super::{RuntimeValues, defaults, providers, trust};
 
 /// The last read of the settings files.
 #[derive(Debug)]
@@ -52,6 +54,83 @@ fn notice(problem: &Problem) -> Value {
     })
 }
 
+/// How long a held override waits for the user's answer.
+pub const PENDING_WAIT: Duration = Duration::from_secs(120);
+
+/// An override of a trust key waiting for the user: what the card shows.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Pending {
+    pub id: String,
+    pub key: String,
+    /// The value in force now (none when the setting holds none), and where it comes from.
+    pub old: Option<Value>,
+    pub old_from: String,
+    pub new: Value,
+    /// Who asked: the override's `source` (the user, an extension, an agent session).
+    pub origin: String,
+    /// The project, or none for all projects.
+    pub project: Option<String>,
+}
+
+/// What `config/settings` did: the overrides applied, and the ones held for the user.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub applied: u64,
+    pub pending: Vec<Pending>,
+}
+
+/// What `config/settings-confirm` did, and the notices to send.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirmed {
+    pub applied: bool,
+    pub notices: Vec<Value>,
+}
+
+struct Held {
+    pending: Pending,
+    at: tokio::time::Instant,
+}
+
+#[derive(Default)]
+struct HeldSet {
+    next: u64,
+    list: Vec<Held>,
+}
+
+/// The refusal of PENDING's override as a `notice`.
+fn refused_notice(p: &Pending, why: &str) -> Value {
+    json!({
+        "source": "hub",
+        "severity": "warn",
+        "id": format!("settings-override-{}", p.key),
+        "life": "event",
+        "text": format!(
+            "The override of `{}`{} was refused: {why}; nothing changed.",
+            p.key,
+            p.project.as_deref().map_or(String::new(), |x| format!(" for project {x}")),
+        ),
+    })
+}
+
+/// The checks `config/settings` makes of a whole set before anything changes.
+fn check_set(project: Option<&str>, list: &[Override]) -> Result<(), runstav::wire::Error> {
+    if project == Some("global") {
+        return Err(runstav::wire::Error {
+            code: runstav::wire::ErrorCode::InvalidParams,
+            message: "global is the name of the global set, not a project".into(),
+            path: Some("project".into()),
+        });
+    }
+    if let Err((i, why)) = overrides::validate(list, project.is_some()) {
+        return Err(runstav::wire::Error {
+            code: runstav::wire::ErrorCode::InvalidParams,
+            message: why.message,
+            path: Some(format!("overrides[{i}].{}", why.path)),
+        });
+    }
+    Ok(())
+}
+
 /// A project the hub serves: the worktree its `project` file is read from, the main checkout (the id's path, and
 /// the base of its project-local file's header) and where the project-local file is (none without a config folder).
 #[derive(Clone, Debug)]
@@ -81,6 +160,8 @@ pub struct Settings {
     stamps: Mutex<Vec<Stamp>>,
     /// The projects the hub serves, by project id ([`Settings::serve`]).
     served: Mutex<BTreeMap<String, Served>>,
+    /// The overrides of trust keys waiting for the user ([`Settings::ask_overrides`]); never stored.
+    held: Mutex<HeldSet>,
     /// The `kv` row of the last good values, as it was written.
     kept: Mutex<Kv>,
     /// The editor's sets (`config/settings`).
@@ -120,6 +201,7 @@ impl Settings {
             reload_problems: Mutex::new(Vec::new()),
             stamps: Mutex::new(Vec::new()),
             served: Mutex::new(BTreeMap::new()),
+            held: Mutex::new(HeldSet::default()),
             kept: Mutex::new(Kv::default()),
             overrides: Mutex::new(overrides::Overrides::default()),
             overrides_loaded: AtomicBool::new(false),
@@ -341,20 +423,12 @@ impl Settings {
     ) -> Result<u64, runstav::wire::Error> {
         let key = self.project_key(project);
         let project = key.as_deref();
-        if project == Some("global") {
-            return Err(runstav::wire::Error {
-                code: runstav::wire::ErrorCode::InvalidParams,
-                message: "global is the name of the global set, not a project".into(),
-                path: Some("project".into()),
-            });
-        }
-        if let Err((i, why)) = overrides::validate(&list, project.is_some()) {
-            return Err(runstav::wire::Error {
-                code: runstav::wire::ErrorCode::InvalidParams,
-                message: why.message,
-                path: Some(format!("overrides[{i}].{}", why.path)),
-            });
-        }
+        check_set(project, &list)?;
+        Ok(self.store_set(project, list).await)
+    }
+
+    /// LIST as PROJECT's whole set: kept in `kv`, put on the stack as the `override` level, in effect at once.
+    async fn store_set(&self, project: Option<&str>, list: Vec<Override>) -> u64 {
         // one at a time with refresh and each other: the kv row and memory hold the same last set
         let _one = self.reading.lock().await;
         if let Some((_, db)) = self.store.get() {
@@ -364,7 +438,137 @@ impl Settings {
         self.mirror(project, &list);
         saman::lock(&self.overrides).set(project, list);
         self.recompute();
-        Ok(n)
+        n
+    }
+
+    /// `config/settings` from the editor: like [`Settings::set_overrides`], but an override of a trust key
+    /// ([`trust::is_trust_key`]) that changes what is in force is not applied: it is held, and answered as a
+    /// [`Pending`] for the user to confirm ([`Settings::confirm`]).  The held value is never stored, so a restart
+    /// drops it; the key's value in the set stays as it was until the user allows.  The other keys apply at once.
+    pub async fn ask_overrides(
+        &self,
+        project: Option<&str>,
+        list: Vec<Override>,
+    ) -> Result<Outcome, runstav::wire::Error> {
+        let key = self.project_key(project);
+        let project = key.as_deref();
+        check_set(project, &list)?;
+        let stored: Vec<Override> = saman::lock(&self.overrides)
+            .scope(project)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
+        let (mut applied, mut asked) = (Vec::new(), Vec::new());
+        for o in list {
+            if trust::is_trust_key(&o.name)
+                && !stored
+                    .iter()
+                    .any(|s| s.name == o.name && s.value == o.value)
+            {
+                applied.extend(stored.iter().find(|s| s.name == o.name).cloned());
+                asked.push(o);
+            } else {
+                applied.push(o);
+            }
+        }
+        let n = self.store_set(project, applied).await;
+        let mut held = saman::lock(&self.held);
+        // a new ask for a key replaces the one still waiting
+        held.list.retain(|h| {
+            !(h.pending.project.as_deref() == project
+                && asked.iter().any(|o| o.name == h.pending.key))
+        });
+        let mut pending = Vec::new();
+        for o in asked {
+            let old = self.effective(&o.name, project).map(|(v, _)| v);
+            let old_from = self
+                .stack
+                .snapshot()
+                .provenance_in(&o.name, &scope(project))
+                .map(|p| p.to_string())
+                .unwrap_or_default();
+            held.next += 1;
+            let p = Pending {
+                id: format!("pending-{}", held.next),
+                key: o.name,
+                old,
+                old_from,
+                new: o.value,
+                origin: o.source,
+                project: project.map(String::from),
+            };
+            held.list.push(Held {
+                pending: p.clone(),
+                at: eykt::clock::now(),
+            });
+            pending.push(p);
+        }
+        Ok(Outcome {
+            applied: n,
+            pending,
+        })
+    }
+
+    /// `config/settings-confirm`: the user's answer to a held override.  Allowed, the value joins the project's (or
+    /// the global) set and applies; denied, it is dropped with a notice.  An id nothing waits on (answered, timed
+    /// out, or lost in a restart) is refused.
+    pub async fn confirm(&self, id: &str, allow: bool) -> Result<Confirmed, runstav::wire::Error> {
+        let mut notices = self.expire(eykt::clock::now());
+        let taken = {
+            let mut held = saman::lock(&self.held);
+            held.list
+                .iter()
+                .position(|h| h.pending.id == id)
+                .map(|i| held.list.remove(i))
+        };
+        let Some(Held { pending: p, .. }) = taken else {
+            return Err(runstav::wire::Error {
+                code: runstav::wire::ErrorCode::InvalidParams,
+                message:
+                    "nothing waits for that answer: it was answered, timed out or lost in a restart"
+                        .into(),
+                path: Some("id".into()),
+            });
+        };
+        if allow {
+            let mut set: Vec<Override> = saman::lock(&self.overrides)
+                .scope(p.project.as_deref())
+                .map(<[_]>::to_vec)
+                .unwrap_or_default();
+            set.retain(|o| o.name != p.key);
+            set.push(Override {
+                name: p.key.clone(),
+                value: p.new.clone(),
+                source: p.origin.clone(),
+            });
+            self.store_set(p.project.as_deref(), set).await;
+        } else {
+            notices.push(refused_notice(&p, "the user denied it"));
+        }
+        Ok(Confirmed {
+            applied: allow,
+            notices,
+        })
+    }
+
+    /// Drop every held override that waited [`PENDING_WAIT`] by NOW: each is a refusal with its notice.
+    pub fn expire(&self, now: tokio::time::Instant) -> Vec<Value> {
+        let mut held = saman::lock(&self.held);
+        let (late, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut held.list)
+            .into_iter()
+            .partition(|h| now.saturating_duration_since(h.at) >= PENDING_WAIT);
+        held.list = kept;
+        late.iter()
+            .map(|h| refused_notice(&h.pending, "nobody answered in time"))
+            .collect()
+    }
+
+    /// The overrides waiting for the user's answer.
+    pub fn pending(&self) -> Vec<Pending> {
+        saman::lock(&self.held)
+            .list
+            .iter()
+            .map(|h| h.pending.clone())
+            .collect()
     }
 
     /// Read the files again when a stamp changed since the last read (the first time always): the notices of the

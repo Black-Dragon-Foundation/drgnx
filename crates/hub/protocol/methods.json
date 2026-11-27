@@ -13467,6 +13467,68 @@
         "type": "object"
       },
       "result": {
+        "$defs": {
+          "SettingPending": {
+            "additionalProperties": false,
+            "description": "An override the hub holds for the user: what the client's card shows.",
+            "properties": {
+              "id": {
+                "description": "What `config/settings-confirm` names.",
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "new": {
+                "$ref": "#/$defs/SettingValue"
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SettingValue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The value in force now, and where it comes from."
+              },
+              "old_from": {
+                "type": "string"
+              },
+              "origin": {
+                "description": "Who asked: the override's `source`.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The project, or none for all projects.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "old_from",
+              "new",
+              "origin"
+            ],
+            "type": "object"
+          },
+          "SettingValue": {
+            "description": "JSON of the setting's runtime type (an alist is an object): at most 64 KiB (65536 bytes as JSON)",
+            "type": [
+              "object",
+              "array",
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
@@ -13474,12 +13536,63 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "pending": {
+            "description": "The overrides of trust keys the hub holds for the user's answer (`config/settings-confirm`); the value of\nsuch a key is unchanged until then.",
+            "items": {
+              "$ref": "#/$defs/SettingPending"
+            },
+            "type": "array"
           }
         },
         "required": [
           "applied"
         ],
         "title": "SettingsApplied",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the user's answer to an override `config/settings` held (its `pending` id): allowed, the value applies; denied, it is dropped with a notice; an id nothing waits on (answered, timed out after two minutes, lost in a restart) is refused",
+      "name": "config/settings-confirm",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "allow": {
+            "description": "Whether the user allows it.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The `pending` id of a held override.",
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "allow"
+        ],
+        "title": "SettingsConfirmParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "applied": {
+            "description": "Whether the value was applied.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "applied"
+        ],
+        "title": "SettingsConfirmed",
         "type": "object"
       },
       "writes": false

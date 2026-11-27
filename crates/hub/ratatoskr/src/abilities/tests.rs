@@ -480,7 +480,18 @@ fn a_settings_change_alone_moves_the_sessions_flag() {
         }))
         .unwrap()
         .0;
-        r.f.config_settings(params).await.unwrap();
+        // the plugin list is a trust key: the call holds it, and the user's yes puts it in force
+        let held = r.f.config_settings(params).await.unwrap();
+        assert_eq!(held.pending.len(), 1);
+        assert!(
+            !r.f.mcp.plugins_changed("s1"),
+            "nothing moved before the yes"
+        );
+        let yes: runstav::methods::config::SettingsConfirmParams =
+            runstav::decode::typed(&json!({"id": held.pending[0].id, "allow": true}))
+                .unwrap()
+                .0;
+        r.f.config_settings_confirm(yes).await.unwrap();
         assert!(
             r.f.mcp.plugins_changed("s1"),
             "the set moved with the setting alone"
