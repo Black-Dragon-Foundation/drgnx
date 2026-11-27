@@ -13,11 +13,11 @@ use crate::front::Front;
 use minni::{Provider, Reader};
 use runstav::methods::past::{
     PastDrift, PastHit, PastHits, PastOpened, PastProvider, PastRef, PastResume, PastResumed,
-    PastRoute, PastScanned, PastSearch, PastSession, PastStatus,
+    PastScanned, PastSearch, PastSession, PastStatus,
 };
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -922,67 +922,9 @@ pub fn resume_argv(p: PastProvider, id: &str) -> Vec<String> {
     }
 }
 
-// ---- the jail's grant for a resumed session
+// ---- the jail's grant for a resumed session: in `dromi`, with the jail that reads it
 
-/// What a resumed session's jail gets of its CLI session file ([`grant`]): that file, its CLI's root, and the route.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Grant {
-    pub provider: Provider,
-    pub root: PathBuf,
-    pub file: PathBuf,
-    pub route: PastRoute,
-}
-
-static GRANTS: Mutex<BTreeMap<String, Grant>> = Mutex::new(BTreeMap::new());
-
-/// The grant of drgnx session SID, when it resumes a past session.
-pub fn grant(sid: &str) -> Option<Grant> {
-    lock(&GRANTS).get(sid).cloned()
-}
-
-/// Session SID resumes with G.
-pub fn put_grant(sid: &str, g: Grant) {
-    lock(&GRANTS).insert(sid.to_owned(), g);
-}
-
-/// FILE checked for a grant: a regular file (not a link), still under ROOT once its true name is read. Below ROOT the
-/// path must be its true name (no link, no `..`); above it links are the machine's (macOS's `/var` is
-/// `/private/var`, an atomic Fedora's `/home` is `/var/home`) and ROOT and FILE may name it either way.
-pub fn checked_file(root: &Path, file: &Path) -> villa::Result<PathBuf> {
-    let meta = file
-        .symlink_metadata()
-        .map_err(|e| villa::Error::invalid(format!("{}: {e}", file.display())))?;
-    if !meta.file_type().is_file() {
-        return Err(villa::Error::invalid(format!(
-            "{} is not a regular file",
-            file.display()
-        )));
-    }
-    let real = file
-        .canonicalize()
-        .map_err(|e| villa::Error::invalid(format!("{}: {e}", file.display())))?;
-    let root = root
-        .canonicalize()
-        .map_err(|e| villa::Error::invalid(format!("{}: {e}", root.display())))?;
-    // the part below the root as the true name has it, and as FILE spells it: the same, under a folder that is ROOT
-    let true_name = real.strip_prefix(&root).ok().filter(|rel| {
-        file.ends_with(rel)
-            && file
-                .ancestors()
-                .nth(rel.components().count())
-                .and_then(|above| above.canonicalize().ok())
-                .is_some_and(|above| above == root)
-    });
-    if true_name.is_none() {
-        return Err(villa::Error::invalid(format!(
-            "{} is not under {}",
-            file.display(),
-            root.display()
-        )));
-    }
-    open_ro(&real).map_err(|e| villa::Error::invalid(format!("{}: {e}", real.display())))?;
-    Ok(real)
-}
+pub use dromi::{Grant, checked_file, drop_grant, grant, put_grant};
 
 // ---- methods
 
@@ -1161,7 +1103,7 @@ pub async fn resume(f: &Front, c: &Caller, p: PastResume) -> Result<PastResumed,
     )
     .await
     .inspect_err(|_| {
-        lock(&GRANTS).remove(&sid);
+        drop_grant(&sid);
     })?;
     Ok(PastResumed {
         session: started.id,

@@ -1459,6 +1459,31 @@ mod tests {
         );
     }
 
+    /// The doctor's sandbox line adds that pins cannot hold on the reduced tier, and only there (the note itself is
+    /// `dromi`'s: `sandbox_settings::pins_note`).
+    #[test]
+    fn the_sandbox_line_says_the_reduced_tier_cannot_pin() {
+        let check = |backend| Check {
+            backend,
+            ok: true,
+            ..Check::failed(String::new(), None)
+        };
+        for b in [
+            gleipnir::BackendKind::Bwrap,
+            gleipnir::BackendKind::Seatbelt,
+            gleipnir::BackendKind::None,
+        ] {
+            assert!(!sandbox_line(&check(b)).contains("cannot pin"), "{b:?}");
+        }
+        let note = crate::sandbox_settings::REDUCED_CANNOT_PIN;
+        let line = sandbox_line(&check(gleipnir::BackendKind::Reduced));
+        assert!(
+            line.starts_with("job sandbox backend: reduced works here"),
+            "{line}"
+        );
+        assert!(line.ends_with(&format!("; {note}")), "{line}");
+    }
+
     /// Every session starts in the sandbox, so the doctor says so in the job-agents line whatever the check found, and
     /// the sandbox line itself says only what works here.
     #[test]

@@ -255,7 +255,7 @@ fn the_bwrap_argv_has_the_ro_binds() {
     let roots = vec![fx.p("w")];
     let s = spec(roots.clone(), settings_pins(&roots), Target::LinuxBwrap);
     let valid = validate(s, &fx.ctx(vec![]), Target::LinuxBwrap).expect("valid");
-    let helper = crate::sandbox::helper_at(&fx.p("bin/ratatoskr"));
+    let helper = crate::helper_at(&fx.p("bin/ratatoskr"));
     let opened = gleipnir::backend::linux::bwrap::open_sources(&valid, &helper).expect("opened");
     let (argv, _fds) = gleipnir::bwrap::argv(&valid, opened, &["/bin/true".into()]);
     let argv: Vec<String> = argv.into_iter().map(|a| a.into_string().unwrap()).collect();
@@ -311,9 +311,8 @@ fn reduced_tier_says_it_cannot_pin() {
     };
     for b in [BackendKind::Bwrap, BackendKind::Seatbelt, BackendKind::None] {
         assert_eq!(pins_note(b), None, "{b:?}");
-        assert!(!crate::sandbox::check_text(&check(b)).contains("cannot pin"));
-        assert!(!crate::doctor::sandbox_line(&check(b)).contains("cannot pin"));
-        assert!(crate::sandbox::check_json(&check(b))["pins_note"].is_null());
+        assert!(!crate::check_text(&check(b)).contains("cannot pin"));
+        assert!(crate::check_json(&check(b))["pins_note"].is_null());
     }
     let c = check(BackendKind::Reduced);
     assert_eq!(pins_note(BackendKind::Reduced), Some(REDUCED_CANNOT_PIN));
@@ -328,17 +327,8 @@ fn reduced_tier_says_it_cannot_pin() {
         "{REDUCED_CANNOT_PIN}"
     );
     assert_eq!(
-        crate::sandbox::check_text(&c),
+        crate::check_text(&c),
         format!("{}\n{REDUCED_CANNOT_PIN}", c.text())
     );
-    let line = crate::doctor::sandbox_line(&c);
-    assert!(
-        line.starts_with("job sandbox backend: reduced works here"),
-        "{line}"
-    );
-    assert!(line.ends_with(&format!("; {REDUCED_CANNOT_PIN}")), "{line}");
-    assert_eq!(
-        crate::sandbox::check_json(&c)["pins_note"],
-        REDUCED_CANNOT_PIN
-    );
+    assert_eq!(crate::check_json(&c)["pins_note"], REDUCED_CANNOT_PIN);
 }

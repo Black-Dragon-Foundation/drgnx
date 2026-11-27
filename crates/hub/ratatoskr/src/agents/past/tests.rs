@@ -1,6 +1,7 @@
 //! The past sessions' scan, index and rows, on a temp home with hand-written session files (invented content).
 
 use super::*;
+use runstav::methods::past::PastRoute;
 use std::io::Write;
 
 /// Built in two pieces: this source is public, and a key-shaped literal would trip the secret scan.

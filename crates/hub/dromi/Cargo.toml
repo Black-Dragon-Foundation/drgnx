@@ -1,0 +1,43 @@
+[package]
+name = "dromi"
+description = "Dromi, the second fetter: Gleipnir as the hub uses it (the closed paths, the helper, the spawn, the tier check, a session's jail and the browser's layer, `sandbox check` and `sandbox run`) and the settings files a job's sandbox pins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# A test build of the hub: `sandbox run` and its arguments (the escape rows).
+test-hooks = []
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+hattr = { path = "../hattr", version = "0.1.0" }  # the settings file's name and its checked read
+las = { path = "../las", version = "0.1.0" }  # the agent CLIs' homes, login files and launch plan
+kanna = { path = "../kanna", version = "0.1.0" }  # the browser host's secret, kind and endpoint variables
+huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # the Lisp settings files a job's sandbox closes, read as data
+runstav = { path = "../runstav", version = "0.1.0" }
+norn = { path = "../norn", version = "0.1.0" }  # the matrix's verdict
+minni = { path = "../minni", version = "0.1.0" }  # the provider of a resumed session
+gleipnir = { path = "../gleipnir", version = "0.1.0" }
+draugr = { path = "../draugr", version = "0.1.0" }
+eitri = { path = "../eitri", version = "0.1.0" }
+annall.workspace = true
+villa.workspace = true
+saman.workspace = true
+stig.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rustix.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+tempfile.workspace = true
+
+[lints]
+workspace = true
