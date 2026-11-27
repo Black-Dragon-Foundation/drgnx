@@ -10,7 +10,7 @@ const TREES: [&str; 5] = [
     "sleipnir/src",
     "forseti/src",
     "vordr/src",
-    "leidangr/src",
+    "leidangr/src/runners",
     "ratatoskr/src/runners",
 ];
 
