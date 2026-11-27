@@ -1649,7 +1649,7 @@ mod tests {
         // on a runner: the slice, the label and the runner's name, and nothing else changes before the mounts
         let r = on_runner(&req(&["make", "test"]), &caps()).unwrap();
         let at = r.iter().position(|s| s == "--network=none").unwrap();
-        let mut head = want[..21].to_vec();
+        let mut head = want[..24].to_vec();
         head[3] = "drgnx-run-x1a".into();
         head.extend(
             [
