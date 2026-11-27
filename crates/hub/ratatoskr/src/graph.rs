@@ -3551,7 +3551,7 @@ mod tests {
             }
             assert_eq!(card_state(&w, card).await, "open");
             assert!(grants_now(&w).await.is_empty());
-            for name in ["load-path", "after-save-hook", "fill-*"] {
+            for name in ["agents.profiles", "after-save-hook", "fill-*"] {
                 let card = setting_card(&w, "global", name).await;
                 let e = settle(&w, &user(), card, "session".into(), now())
                     .await

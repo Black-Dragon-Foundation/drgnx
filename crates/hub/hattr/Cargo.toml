@@ -24,6 +24,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true  # where in a setting's value a mistake is
 rustix.workspace = true
+sha2.workspace = true  # the project id
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 

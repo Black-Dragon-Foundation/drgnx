@@ -32,11 +32,9 @@ use hrafn::{
 };
 use hrafn_embed::fingerprint::Identity;
 use norn::deny::{DenyList, RootVerdict, Verdict};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -102,51 +100,8 @@ pub struct TreeLive {
     pub last: Option<hrafn::overlay::Seed>,
 }
 
-/// The top level of the working tree ROOT is in, if it is one.
-fn toplevel(root: &Path) -> Option<PathBuf> {
-    let out = crate::proc::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--show-toplevel"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
-}
-
-/// The project of ROOT: its main checkout's real path and its id.
-pub fn project_id(root: &Path) -> io::Result<(PathBuf, String)> {
-    let out = crate::proc::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()?;
-    let main = if out.status.success() {
-        let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        match common.file_name() {
-            Some(n) if n == ".git" => common.parent().map_or(common.clone(), Path::to_path_buf),
-            _ => common, // a bare repository
-        }
-    } else {
-        root.to_path_buf()
-    };
-    // a main checkout that holds nothing but its `.git` (or is not there: a worktree mounted alone, beside the repo's
-    // git dir) has no files to index: the worktree is its own project
-    let hollow =
-        !std::fs::read_dir(&main).is_ok_and(|d| d.flatten().any(|e| e.file_name() != ".git"));
-    let main = if hollow && let Some(top) = toplevel(root) {
-        top
-    } else {
-        main
-    };
-    let real = std::fs::canonicalize(main)?;
-    let sum = Sha256::digest(real.as_os_str().as_bytes());
-    let id: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    Ok((real, id))
-}
+/// The project of ROOT: its main checkout's real path and its id (the settings module owns it).
+pub use hattr::project::project_id;
 
 /// The files of ROOT by git recency: those changed by the newest commits first, each once (blocking: runs git).
 fn git_recency(root: &Path) -> io::Result<Vec<String>> {

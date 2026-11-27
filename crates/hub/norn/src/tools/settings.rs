@@ -836,12 +836,12 @@ mod tests {
             .await;
             let me = w.agent("s1");
             for name in [
-                "load-path",
+                "runners.job-keys",
                 "agents.allow-unsandboxed",
-                "safe-local-variable-values",
+                "agents.profiles",
                 "after-save-hook",
                 "python-shell-interpreter",
-                "eval",
+                "ai.providers",
             ] {
                 let out = w
                     .call(&me, "settings_change", change("global", name, "nil"))
@@ -861,7 +861,7 @@ mod tests {
             };
             let change = Change {
                 scope: SettingScope::Global,
-                name: "load-path".into(),
+                name: "agents.profiles".into(),
                 value: "nil".into(),
                 reason: "r".into(),
                 root: None,
@@ -1073,7 +1073,7 @@ mod tests {
             // a card that is not a settings card, and one whose change does not check
             assert!(card_request(&json!({"session": "s1", "target": "beta"})).is_none());
             let mut bad = data.clone();
-            bad["setting"]["name"] = json!("load-path");
+            bad["setting"]["name"] = json!("agents.profiles");
             assert!(card_request(&bad).unwrap().is_err());
             let mut bad = data.clone();
             bad["session"] = json!("");

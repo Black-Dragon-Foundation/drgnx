@@ -1,7 +1,8 @@
 //! The hub's settings in use: the `skipan` stack with its files, the editor's overrides on top, and what the hub
 //! reads from it ([`Current`]).
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -51,6 +52,22 @@ fn notice(problem: &Problem) -> Value {
     })
 }
 
+/// A project the hub serves: the worktree its `project` file is read from, the main checkout (the id's path, and
+/// the base of its project-local file's header) and where the project-local file is (none without a config folder).
+#[derive(Clone, Debug)]
+struct Served {
+    worktree: PathBuf,
+    main: PathBuf,
+    local: Option<PathBuf>,
+}
+
+impl Served {
+    /// The project file of the worktree.
+    fn project_file(&self) -> PathBuf {
+        self.worktree.join(load::PROJECT_FILE)
+    }
+}
+
 /// The hub's settings: read at start, and again whenever a file's stamp changed when a session starts (and on
 /// `config/changed`, unified settings Task 21).
 pub struct Settings {
@@ -62,6 +79,8 @@ pub struct Settings {
     reload_problems: Mutex<Vec<String>>,
     /// The stamps of the attached files at the last read.
     stamps: Mutex<Vec<Stamp>>,
+    /// The projects the hub serves, by project id ([`Settings::serve`]).
+    served: Mutex<BTreeMap<String, Served>>,
     /// The `kv` row of the last good values, as it was written.
     kept: Mutex<Kv>,
     /// The editor's sets (`config/settings`).
@@ -100,6 +119,7 @@ impl Settings {
             current: Mutex::new(initial),
             reload_problems: Mutex::new(Vec::new()),
             stamps: Mutex::new(Vec::new()),
+            served: Mutex::new(BTreeMap::new()),
             kept: Mutex::new(Kv::default()),
             overrides: Mutex::new(overrides::Overrides::default()),
             overrides_loaded: AtomicBool::new(false),
@@ -134,6 +154,109 @@ impl Settings {
         &self.stack
     }
 
+    /// Serve the project of ROOT (a worktree): its `.drgnx/settings.toml` becomes the `project` level and the config
+    /// folder's `projects/<id>/settings.toml` the `project-local` level of the project's id, which is returned with
+    /// the notices of the problems this read found.  Another worktree of one repository shares the id and the
+    /// project-local file; the `project` level follows the worktree served last.  Blocking: runs git and reads the
+    /// files.
+    pub fn serve(&self, root: &Path) -> std::io::Result<(String, Vec<Value>)> {
+        let (main, id) = crate::project::project_id(root)?;
+        let served = Served {
+            worktree: std::fs::canonicalize(root)?,
+            local: self
+                .store
+                .get()
+                .map(|(dir, _)| dir.join(load::PROJECTS_DIR).join(&id).join(load::FILE)),
+            main,
+        };
+        let attach = |level, path: PathBuf| {
+            self.stack
+                .attach_project(level, &id, &served.worktree, path)
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        };
+        attach(skipan::Level::Project, served.project_file())?;
+        if let Some(local) = &served.local {
+            attach(skipan::Level::ProjectLocal, local.clone())?;
+        }
+        saman::lock(&self.served).insert(id.clone(), served);
+        let before = self.current().loaded.problems.clone();
+        let problems = self
+            .stack
+            .reload()
+            .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
+        *saman::lock(&self.reload_problems) = problems;
+        *saman::lock(&self.stamps) = self.file_stamps();
+        self.recompute();
+        let notices = self
+            .current()
+            .loaded
+            .problems
+            .iter()
+            .filter(|p| !before.contains(p))
+            .map(notice)
+            .collect();
+        Ok((id, notices))
+    }
+
+    /// The project id PROJECT names: a served project's id, or the root (its worktree or main checkout) of one, as
+    /// the id; any other name stays as it is.
+    fn project_key(&self, project: Option<&str>) -> Option<String> {
+        let p = project?;
+        let served = saman::lock(&self.served);
+        if served.contains_key(p) {
+            return Some(p.to_string());
+        }
+        let by_root = served
+            .iter()
+            .find(|(_, s)| s.worktree == Path::new(p) || s.main == Path::new(p));
+        Some(by_root.map_or(p, |(id, _)| id.as_str()).to_string())
+    }
+
+    /// The stamps of every file the stack reads: the user's, the machine's and each served project's two.
+    fn file_stamps(&self) -> Vec<Stamp> {
+        let mut paths: Vec<PathBuf> = self
+            .store
+            .get()
+            .map(|(dir, _)| {
+                [load::FILE, load::MACHINE_FILE]
+                    .map(|f| dir.join(f))
+                    .to_vec()
+            })
+            .unwrap_or_default();
+        for s in saman::lock(&self.served).values() {
+            paths.push(s.project_file());
+            paths.extend(s.local.clone());
+        }
+        paths.iter().map(|p| load::stamp(p)).collect()
+    }
+
+    /// Set KEY at the `project-local` level of the served project PROJECT (its id).  The file is made on the first
+    /// set, with a `# root = "…"` comment that tells the folders apart.
+    pub fn set_project_local(&self, project: &str, key: &str, value: Value) -> villa::Result<()> {
+        let served = saman::lock(&self.served).get(project).cloned();
+        let Some(Served {
+            main,
+            local: Some(local),
+            ..
+        }) = served
+        else {
+            return Err(villa::Error::refused(format!(
+                "The project {project} has no project-local file: it is not served, or the hub has no config folder."
+            )));
+        };
+        if !local.exists() {
+            if let Some(parent) = local.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
+            }
+            let header = format!("# root = {}\n", json!(main.to_string_lossy()));
+            eitri::replace_file(&local, header.as_bytes())
+                .map_err(|e| villa::Error::refused(format!("{}: {e}", local.display())))?;
+        }
+        self.stack
+            .set_scoped(key, value, skipan::Level::ProjectLocal, project)
+    }
+
     /// What is in effect now for no project: read again from the stack.
     fn recompute(&self) {
         let problems = saman::lock(&self.reload_problems).clone();
@@ -144,13 +267,16 @@ impl Settings {
 
     /// The runtime values in effect for PROJECT (none: no project): the project's files and overrides over the user's.
     pub fn values_for(&self, project: Option<&str>) -> RuntimeValues {
-        load::values_in(&self.stack.snapshot(), &scope(project))
+        let key = self.project_key(project);
+        load::values_in(&self.stack.snapshot(), &scope(key.as_deref()))
     }
 
     /// NAME's value in effect for PROJECT (none: global), as JSON of its runtime type, and whether PROJECT has ever
     /// sent its values (phase 6's card asks).  The project's override, else the global one, else the files, else the
     /// shipped default.  None for a name that is not a runtime setting.
     pub fn effective(&self, name: &str, project: Option<&str>) -> Option<(Value, bool)> {
+        let key = self.project_key(project);
+        let project = key.as_deref();
         let seen = project.is_none_or(|p| saman::lock(&self.overrides).scope(Some(p)).is_some());
         let raw = self.stack.snapshot().value_in(name, &scope(project)).ok()?;
         let mut values = RuntimeValues::default();
@@ -213,6 +339,8 @@ impl Settings {
         project: Option<&str>,
         list: Vec<Override>,
     ) -> Result<u64, runstav::wire::Error> {
+        let key = self.project_key(project);
+        let project = key.as_deref();
         if project == Some("global") {
             return Err(runstav::wire::Error {
                 code: runstav::wire::ErrorCode::InvalidParams,
@@ -242,7 +370,7 @@ impl Settings {
     /// Read the files again when a stamp changed since the last read (the first time always): the notices of the
     /// problems the last read did not have.  Nothing before [`Settings::open`].
     pub async fn refresh(&self) -> Vec<Value> {
-        let Some((dir, db)) = self.store.get() else {
+        let Some((_, db)) = self.store.get() else {
             return Vec::new();
         };
         let _one = self.reading.lock().await;
@@ -276,10 +404,7 @@ impl Settings {
         } else {
             saman::lock(&self.kept).clone()
         };
-        let stamps: Vec<Stamp> = [load::FILE, load::MACHINE_FILE]
-            .iter()
-            .map(|f| load::stamp(&dir.join(f)))
-            .collect();
+        let stamps = self.file_stamps();
         if !first && *saman::lock(&self.stamps) == stamps {
             self.recompute();
             return Vec::new();

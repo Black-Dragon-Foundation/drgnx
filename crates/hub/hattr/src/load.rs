@@ -29,6 +29,10 @@ pub const FILE: &str = "settings.toml";
 
 /// The machine's file, in the config folder.
 pub const MACHINE_FILE: &str = "machine.toml";
+/// A repository's shared settings file, under the worktree.
+pub const PROJECT_FILE: &str = ".drgnx/settings.toml";
+/// The folder of the project-local files in the config folder: `projects/<id>/settings.toml`.
+pub const PROJECTS_DIR: &str = "projects";
 
 /// The `kv` key of the last good values: a JSON object, setting → the JSON text of its value.
 pub const KV_LAST_GOOD: &str = "settings-last-good";
@@ -203,6 +207,9 @@ pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
             )
             .expect("a runtime setting defines");
     }
+    stack
+        .restrict(Level::Project, crate::trust::rules())
+        .expect("the project level takes rules");
     let checked: skipan::FileReader = Arc::new(read_checked);
     for level in [Level::User, Level::Machine, Level::ProjectLocal] {
         stack.read_files_with(level, checked.clone());
