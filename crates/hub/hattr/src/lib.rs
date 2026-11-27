@@ -20,6 +20,7 @@
 pub mod containers;
 pub mod load;
 pub mod matrix;
+pub mod migrate;
 pub mod overrides;
 pub mod profiles;
 pub mod project;

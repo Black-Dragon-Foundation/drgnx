@@ -25,14 +25,14 @@ fn git(dir: &Path, args: &[&str]) {
 fn repo(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
-    stofn::fsio::write(&dir.join("a.txt"), "a").unwrap();
+    stofn::fsio::write(dir.join("a.txt"), "a").unwrap();
     git(dir, &["add", "."]);
     git(dir, &["commit", "-q", "-m", "one"]);
 }
 
 fn project_file(worktree: &Path, text: &str) {
     std::fs::create_dir_all(worktree.join(".drgnx")).unwrap();
-    stofn::fsio::write(&worktree.join(".drgnx/settings.toml"), text).unwrap();
+    stofn::fsio::write(worktree.join(".drgnx/settings.toml"), text).unwrap();
 }
 
 /// A hub config folder with its `runtime.db`, and the settings opened over it.

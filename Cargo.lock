@@ -3270,6 +3270,7 @@ dependencies = [
  "eitri",
  "eykt",
  "hrafn",
+ "huginn",
  "norn",
  "runstav",
  "rustix",
