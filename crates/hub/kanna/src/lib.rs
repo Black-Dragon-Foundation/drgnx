@@ -11,13 +11,11 @@
 //! session's `cdp.sock`, brokered to that host.
 
 pub mod broker;
-pub mod check;
 #[cfg(target_os = "linux")]
 pub mod host;
 pub mod install;
 pub mod nevers;
 pub mod resolve;
-pub mod web;
 
 /// The two names a session's CDP endpoint is given under. The hub sets both; an editor's value for either is dropped.
 pub const ENDPOINT_ENV: [&str; 2] = ["PLAYWRIGHT_MCP_CDP_ENDPOINT", "DRGNX_BROWSER_CDP"];

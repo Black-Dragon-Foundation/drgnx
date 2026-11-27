@@ -23,7 +23,7 @@ pub mod grants;
 pub mod handoff;
 pub mod identity;
 pub mod launch;
-pub mod lock;
+pub use las as lock;
 pub mod markdown;
 pub mod net;
 pub mod past;

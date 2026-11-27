@@ -1,0 +1,51 @@
+[package]
+name = "kanna"
+description = "Kanna, the agent's browser: where to find one, its install, the host that runs it in the sandbox, the CDP broker and what no grant opens"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The hub's test-only surfaces: the broker's `__test_browser_endpoint`, the install's and the host's test seams.
+test-hooks = []
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+hattr = { path = "../hattr", version = "0.1.0" }  # the browser settings
+runstav = { path = "../runstav", version = "0.1.0" }
+gleipnir = { path = "../gleipnir", version = "0.1.0" }
+eitri = { path = "../eitri", version = "0.1.0" }
+mimir = { path = "../mimir", version = "0.1.0" }  # BoxFuture
+bifrost = { path = "../bifrost", version = "0.1.0" }
+heimdall = { path = "../heimdall", version = "0.1.0" }  # the CDP broker's routing and codecs (host, broker)
+hlaup = { path = "../hlaup", version = "0.1.0" }  # files written or copied and then run, never busy (ETXTBSY)
+stund = { path = "../stund", version = "0.1.0" }
+fastwebsockets.workspace = true  # the CDP broker's websocket
+hyper.workspace = true           # the CDP broker's HTTP/1.1 upgrade
+hyper-util.workspace = true
+http-body-util.workspace = true  # the download's body
+http = "1"
+bytes = "1"
+subtle.workspace = true          # the CDP secret, compared in constant time
+serde.workspace = true
+serde_json.workspace = true
+rustix.workspace = true
+libc.workspace = true
+saman.workspace = true
+villa.workspace = true
+stig.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+lexopt.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+zip.workspace = true  # tests build archives for the installs
+skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
+
+[lints]
+workspace = true

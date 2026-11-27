@@ -61,6 +61,8 @@ eykt = { clean = true }
 vitni = { clean = true }
 hattr = { clean = true }
 spegill = { clean = true }
+las = { clean = true }
+kanna = { clean = true }
 vegvisir = { clean = true }
 hrafn-embed = { clean = true }
 hermod = { clean = true }
@@ -271,4 +273,14 @@ dev = true
 [[layer]]
 crate = "spegill"
 may_not_depend = ["ratatoskr", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "las"
+may_not_depend = ["ratatoskr", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "kanna"
+may_not_depend = ["ratatoskr", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
 dev = true
