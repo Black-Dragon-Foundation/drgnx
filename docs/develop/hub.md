@@ -16,6 +16,7 @@ crates above it in this table, and `standards.toml` (`[[layer]]`) fails a back-e
 | `hattr` | the settings the hub reads itself (`settings.el` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps) | `eitri`, `eykt`, `hrafn`, `huginn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `urdr`, `villa`, `vitni` |
 | `kall` | the hub's call to the editors: a client's outbox (`conn::Outbox` and its pure core), the editors the agents' settings tools ask (`settings::agents::Editors`), where an event goes (`debug::{Sink, Delivery}`), `event_line`, and what the agents' entries look like on the wire to an editor (`agents::{wire, markdown, tool_output, attention}`) | `eykt`, `norn`, `runstav`, `saman`, `stofn`, `villa` |
 | `safn` | the Extensions view's catalog: the sources, the cache, the ranking, the language packs and the installed plugins as rows (`extensions` less its methods) | `huginn`, `runstav`, `skald`, `villa` |
+| `spegill` | recording a run and replaying one (`DRGNX_RECORD`, `DRGNX_REPLAY`: the gateway's tap, the agents' line taps, the MCP calls, the worktree's changes; the replayer and the provider substitution); the hub passes in its build's commit; `recording_cli` stays in `ratatoskr` | `bifrost`, `draugr`, `eykt`, `hattr`, `hermod`, `mimir`, `runstav`, `saman`, `stofn`, `stund`, `villa`, `vitni` |
 
 ## Processes
 
