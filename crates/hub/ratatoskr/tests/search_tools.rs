@@ -74,11 +74,7 @@ fn project(root: &Root, name: &str) -> (PathBuf, PathBuf) {
 fn settings(root: &Root, body: &str) {
     let dir = root.dir.path().join("h/c");
     std::fs::create_dir_all(&dir).unwrap();
-    ratatoskr::fsio::write(
-        dir.join("settings.el"),
-        format!("(settings\n :version 1\n {body})\n"),
-    )
-    .unwrap();
+    ratatoskr::fsio::write(dir.join("settings.toml"), format!("{body}\n")).unwrap();
 }
 
 fn ready(root: &Root) -> (Hub, Client) {
@@ -575,7 +571,7 @@ const TOOLS: [&str; 7] = [
 fn the_session_socket_serves_symbols_and_outline() {
     saman::Executor::new(2).unwrap().block_on(async move {
     let root = Root::new();
-    settings(&root, "(agents.mcp (coordination search))");
+    settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
     let (proj, _wt) = project(&root, "proj");
     let (_hub, mut c) = ready(&root);
     let a = call(

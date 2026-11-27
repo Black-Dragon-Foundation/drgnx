@@ -1862,7 +1862,7 @@ mod tests {
             (
                 "deny-listed by prefix under *",
                 agent_in("s2", Some(a), false),
-                new_at("option:global:safe-local-variable-values".into(), None),
+                new_at("option:global::a-keyword".into(), None),
                 Err(options::DENIED),
             ),
             (

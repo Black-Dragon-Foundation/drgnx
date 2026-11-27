@@ -127,15 +127,11 @@ fn project(root: &Root, name: &str) -> PathBuf {
     dir
 }
 
-/// The hub's `settings.el`.
+/// The hub's `settings.toml`.
 fn settings(root: &Root, body: &str) {
     let dir = root.dir.path().join("h/c");
     std::fs::create_dir_all(&dir).unwrap();
-    ratatoskr::fsio::write(
-        dir.join("settings.el"),
-        format!("(settings\n :version 1\n {body})\n"),
-    )
-    .unwrap();
+    ratatoskr::fsio::write(dir.join("settings.toml"), format!("{body}\n")).unwrap();
 }
 
 /// The model volume's model in the hub's cache, where `Ready` is found.
@@ -233,7 +229,7 @@ fn agent_class_reaches_no_search_method() {
 fn mcp_search_answers_with_lag_line() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let root = Root::new();
-        settings(&root, "(agents.mcp (coordination search))");
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
         let proj = project(&root, "proj");
         let (_hub, mut c) = ready(&root, 1);
         let (_sid, sock) = session(&mut c, 1, &proj);
@@ -282,7 +278,7 @@ fn mcp_search_answers_with_lag_line() {
 fn mcp_search_is_pinned_to_the_jobs_root() {
     saman::Executor::new(2).unwrap().block_on(async move {
     let root = Root::new();
-    settings(&root, "(agents.mcp (coordination search))");
+    settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
     let mine = project(&root, "mine");
     let other = root.dir.path().join("h/other");
     repo(
@@ -353,7 +349,7 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
 fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let root = Root::new();
-        settings(&root, "(agents.mcp (coordination search))");
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
         let proj = project(&root, "proj");
         let (mut hub, mut c) = ready(&root, 1);
         let (_sid, sock) = session(&mut c, 1, &proj);
