@@ -83,8 +83,10 @@ mod tests {
                 kv_get(&db, "vectors.pin.team").await.as_deref(),
                 Some("cd34")
             );
-            store.shutdown();
+            (dir, store)
         })
+        .1
+        .shutdown();
     }
 
     #[test]
@@ -95,7 +97,9 @@ mod tests {
             kv_set(&db, "gateway_port", "1").await;
             kv_set(&db, "gateway_port", "2").await;
             assert_eq!(kv_get(&db, "gateway_port").await.as_deref(), Some("2"));
-            store.shutdown();
+            (dir, store)
         })
+        .1
+        .shutdown();
     }
 }
