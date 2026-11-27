@@ -9,7 +9,7 @@
 //!
 //! No copy runs while an excise runs ([`excising`]) or the store is not open and ready.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -99,21 +99,31 @@ pub fn record(at: u64, ok: bool) {
     }
 }
 
-/// When the newest dated copy (`work-*.db`, not the pre-migration one) in DIR was made (unix seconds).
+/// The nightly copies (`work-*.db`, not the pre-migration ones) in DIR with when each was made (unix seconds), newest
+/// first (equal times: the later name first).  A folder that is not there is `NotFound`.
+pub fn copies(dir: &Path) -> villa::Result<Vec<(PathBuf, u64)>> {
+    let mut found = Vec::new();
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let n = e.file_name();
+        let n = n.to_string_lossy();
+        if !(n.starts_with("work-") && n.ends_with(".db") && !n.starts_with("work-pre7-")) {
+            continue;
+        }
+        let at = e
+            .metadata()?
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        found.push((e.path(), at));
+    }
+    found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    Ok(found)
+}
+
+/// When the newest dated copy in DIR was made (unix seconds).
 fn newest_copy(dir: &Path) -> Option<u64> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name();
-            let n = n.to_string_lossy();
-            n.starts_with("work-") && n.ends_with(".db") && !n.starts_with("work-pre7-")
-        })
-        .filter_map(|e| e.metadata().ok()?.modified().ok())
-        .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .max()
+    copies(dir).ok()?.first().map(|c| c.1)
 }
 
 /// At start: the newest `work-*.db` in DIR is the last good copy (only checked copies are renamed into place).
@@ -143,6 +153,11 @@ impl Drop for Excising {
     fn drop(&mut self) {
         EXCISING.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// Whether an excise runs now: a copy is never removed under it (the disk register's `records` source keeps them all).
+pub fn is_excising() -> bool {
+    EXCISING.load(Ordering::SeqCst) != 0
 }
 
 /// Take the right to run a copy: false while another runs or an excise does.  Pair with [`finish`].
@@ -263,6 +278,34 @@ mod tests {
         let b = local(1_700_000_000 + 86400);
         assert_eq!(b.day, a.day + 1);
         assert!(a.minute < 1440);
+    }
+
+    #[test]
+    fn copies_lists_the_nightlies_newest_first_and_skips_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            copies(&dir.path().join("none")).unwrap_err().kind(),
+            villa::Kind::NotFound
+        );
+        let at = |name: &str, secs: u64| {
+            let p = dir.path().join(name);
+            crate::fsio::write(&p, b"x").unwrap();
+            std::fs::File::open(&p)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+            p
+        };
+        let old = at("work-20261001.db", 1_000);
+        let new = at("work-20261003.db", 3_000);
+        let tie = at("work-20261002.db", 3_000);
+        at("work-pre7-5.db", 9_000);
+        at("notes.txt", 9_000);
+        assert_eq!(
+            copies(dir.path()).unwrap(),
+            [(new, 3_000), (tie, 3_000), (old, 1_000)]
+        );
+        assert_eq!(newest_copy(dir.path()), Some(3_000));
     }
 
     #[test]

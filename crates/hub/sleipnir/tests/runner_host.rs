@@ -221,7 +221,9 @@ fn a_dead_pids_reservation_is_ignored() {
 
 use sleipnir::linux::jobexec::JobExec;
 use sleipnir::linux::parse::Parser;
-use sleipnir::linux::podman::{self, Caps, ContainerImage, ContainerReq, RunnerArgs, RunnerMounts};
+use sleipnir::linux::podman::{
+    self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
+};
 use sleipnir::linux::probe::Probe;
 use sleipnir::linux::result::ResultJson;
 use sleipnir::linux::{slices, unit};
@@ -281,7 +283,10 @@ fn podman_run(id: &str, source: &Path, target: &Path, memory: &str, cmd: &[&str]
         keys: None,
         runner: Some(RunnerMounts {
             writes_tree: false,
-            target: target.to_path_buf(),
+            outputs: vec![OutputMount {
+                host: target.to_path_buf(),
+                inside: "/outputs/scratch".into(),
+            }],
             caches: vec![],
             git_ro: None,
             jobserver: None,
@@ -1290,7 +1295,10 @@ fn sandbox_unmasks_proc_under_the_runners_argv() {
             keys: None,
             runner: Some(RunnerMounts {
                 writes_tree: false,
-                target: j.target.clone(),
+                outputs: vec![OutputMount {
+                    host: j.target.clone(),
+                    inside: "/outputs/scratch".into(),
+                }],
                 caches: vec![],
                 git_ro: None,
                 jobserver: None,

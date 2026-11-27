@@ -490,6 +490,31 @@ fn remove_dot_git(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Every file of slot P with its blob id, as the slot's index holds it after `update` (what the output pool compares
+/// with a folder's manifest). Paths that are not UTF-8 are left out.
+pub fn tree_blobs(p: &SlotPaths) -> Result<Vec<(String, String)>> {
+    let git = Git {
+        git_dir: p.git_dir.clone(),
+        work_tree: Some(p.slot.clone()),
+    };
+    let out = run(
+        "list the slot's files",
+        git.cmd(["ls-files", "-s", "-z"]),
+        None,
+    )?;
+    // `<mode> <blob id> <stage>\t<path>` NUL
+    Ok(out
+        .split(|&b| b == 0)
+        .filter_map(|rec| {
+            let tab = rec.iter().position(|&b| b == b'\t')?;
+            let head = std::str::from_utf8(&rec[..tab]).ok()?;
+            let blob = head.split(' ').nth(1)?;
+            let path = std::str::from_utf8(&rec[tab + 1..]).ok()?;
+            Some((path.to_string(), blob.to_string()))
+        })
+        .collect())
+}
+
 /// A private copy of the slot at `dest` (which must not exist) for a job that writes the tree. Files keep their
 /// mode and mtime (the slot's target dir stays warm for the copy); links are copied as links, never followed.
 pub fn private_copy(p: &SlotPaths, dest: &Path) -> Result<CopyKind> {
@@ -720,9 +745,8 @@ pub fn hold_for_job(dir: &Path) -> villa::Result<Option<Held>> {
     Ok(Some(held))
 }
 
-/// Instance N of slot family KEY (its directories P, under REG's runner folder) and its build dir in the disk
-/// register, used at NOW: on lease and on every use, so the guard ages them from their last job
-/// (`slot:<id>-<n>`, `build:<id>-<n>`).
+/// Instance N of slot family KEY (its directories P, under REG's runner folder) in the disk register, used at NOW: on
+/// lease and on every use, so the guard ages it from its last job (`slot:<id>-<n>`).
 pub fn register(
     reg: &mut Register,
     p: &SlotPaths,
@@ -731,30 +755,27 @@ pub fn register(
     now: u64,
 ) -> villa::Result<()> {
     let id = key.instance_id(n);
-    for (kind, item_id, dir) in [
-        (ItemKind::Slot, format!("slot:{id}"), &p.slot),
-        (ItemKind::BuildDir, format!("build:{id}"), &p.target),
-    ] {
-        let rel = dir
-            .strip_prefix(reg.root())
-            .map_err(|_| villa::Error::refused("a slot outside the runner folder"))?
-            .to_path_buf();
-        reg.add(
-            DiskItem {
-                id: item_id,
-                kind,
-                owner: key.project.clone(),
-                machine: String::new(),
-                bytes: 0,
-                last_used: now,
-                created: now,
-                name: None,
-                budget_bytes: None,
-                trust: key.trust,
-            },
-            &rel,
-        )?;
-    }
+    // a slot owns its checkout only: build output is a stage's declared outputs (never a slot's folder)
+    let rel = p
+        .slot
+        .strip_prefix(reg.root())
+        .map_err(|_| villa::Error::refused("a slot outside the runner folder"))?
+        .to_path_buf();
+    reg.add(
+        DiskItem {
+            id: format!("slot:{id}"),
+            kind: ItemKind::Slot,
+            owner: key.project.clone(),
+            machine: String::new(),
+            bytes: 0,
+            last_used: now,
+            created: now,
+            name: None,
+            budget_bytes: None,
+            trust: key.trust,
+        },
+        &rel,
+    )?;
     Ok(())
 }
 
@@ -905,6 +926,25 @@ mod tests {
         assert!(!p.slot.join("a").exists(), "a deletion is removed");
         assert_eq!(fs::read(p.slot.join("b")).unwrap(), b"b in the overlay\n");
         assert_eq!(fs::read(p.slot.join("c")).unwrap(), b"c committed again\n");
+    }
+
+    // [D] pure (a temp repo, real git): the output pool compares these with a folder's manifest
+    #[test]
+    fn a_slots_files_are_listed_with_their_blob_ids() {
+        let t = tempfile::tempdir().unwrap();
+        let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n"), (b"d/b", b"b\n")]);
+        write(&repo, b"a", b"a in the overlay\n");
+        let p = paths(&t.path().join("runner"), &key("w"), 0);
+        sync(t.path(), &repo, &p);
+        let one = tree_blobs(&p).unwrap();
+        let names: Vec<&str> = one.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["a", "d/b"]);
+        write(&repo, b"a", b"changed again\n");
+        sync(t.path(), &repo, &p);
+        let two = tree_blobs(&p).unwrap();
+        assert_ne!(one[0].1, two[0].1, "a's content changed: its blob id did");
+        assert_eq!(one[1], two[1], "d/b's did not");
+        assert_eq!(one[1].1.len(), 40, "a git blob id");
     }
 
     // [D] a Mac's private copy is an APFS clone (the CI host's volume): every file shares its blocks
@@ -1204,9 +1244,14 @@ mod tests {
             (ItemKind::Slot, 100, 500, JobTrust::Private)
         );
         assert_eq!(rel, Path::new("slots").join(&id));
-        let (build, rel) = reg.get(&format!("build:{id}")).unwrap();
-        assert_eq!((build.kind, build.last_used), (ItemKind::BuildDir, 500));
-        assert_eq!(rel, Path::new("slots-target").join(&id));
+        // a slot owns its checkout only: build output is the job's declared outputs (Task 36), never a slot's folder, so
+        // there is no `build:<id>` item and no `slots-target` entry for the guard to age
+        assert!(
+            reg.get(&format!("build:{id}")).is_none(),
+            "{:?}",
+            reg.items()
+        );
+        assert_eq!(reg.items().len(), 1);
         // a slot whose paths are not under the register's folder is refused
         let elsewhere = paths(&t.path().join("other"), &k, 1);
         assert!(register(&mut reg, &elsewhere, &k, 1, 600).is_err());

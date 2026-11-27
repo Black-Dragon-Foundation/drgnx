@@ -404,6 +404,7 @@ fn decode_default(name: &str, default: &RuntimeValues, values: &mut RuntimeValue
         "drgnx-runners-jobs-overlay" => {
             values.runners_jobs_overlay = default.runners_jobs_overlay.clone();
         }
+        "drgnx-recordings-root" => values.recordings_root = default.recordings_root.clone(),
         "drgnx-sandbox-proxy-pinned-addresses" => {
             values.sandbox_proxy_pins = default.sandbox_proxy_pins.clone();
         }

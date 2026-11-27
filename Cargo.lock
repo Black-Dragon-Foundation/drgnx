@@ -8264,6 +8264,7 @@ dependencies = [
 name = "vordr"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "forseti",
  "serde",
  "serde_json",

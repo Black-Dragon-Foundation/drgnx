@@ -322,6 +322,14 @@ pub struct Derived {
     /// The caches the job uses ([`crate::caches::CacheSpec`]).
     #[serde(default)]
     pub caches: Vec<crate::caches::CacheSpec>,
+    /// The build-output folders the job's stage declares through its preset ([`crate::outputs::OutputDecl`]): a stage
+    /// with none gets no build folder and mounts none.
+    #[serde(default)]
+    pub outputs: Vec<crate::outputs::OutputDecl>,
+    /// The stage opted out of the output pool (`outputs-pool = false`): its outputs are folders of its own attempt.
+    /// By default a stage's declared outputs are pooled ([`crate::outputs`]).
+    #[serde(default)]
+    pub unpooled: bool,
     /// An artifact job: what it builds. The runner builds it itself and commits the result ([`ArtifactBuild`]).
     #[serde(default)]
     pub build: Option<crate::artifact::ArtifactBuild>,
@@ -450,6 +458,9 @@ pub struct MachineState {
     /// ([`crate::disk::disk_fits`]).
     #[serde(default)]
     pub disk_unused_gib: u64,
+    /// What the work disk's adapter reads that admission acts on (Task 28).
+    #[serde(default)]
+    pub disk_health: crate::disk::DiskHealth,
     pub on_ac: bool,
     pub last_start: Option<u64>,
     /// The job started at `last_start` was small ([`crate::admit::small`]): a small job after it needs no gap.
@@ -573,6 +584,17 @@ pub enum WaitReason {
         need_mbps: f64,
         free_mbps: f64,
     },
+    /// Every folder of the stage's output pool is held by a running job (`sleipnir::sync::outputs`); OUTPUT is the
+    /// output's name.
+    OutputBusy {
+        output: String,
+    },
+    /// btrfs has under 4 GiB unallocated: an `io_heavy` job waits (Task 28).
+    DiskAlloc,
+    /// The work disk is a network filesystem: an `io_heavy` job never places there.
+    DiskNetwork,
+    /// The work disk went read-only (an `errors=remount-ro` flip): every job that writes there waits.
+    DiskReadOnly,
 }
 
 /// The pressure names [`WaitReason::Pressure`] carries.

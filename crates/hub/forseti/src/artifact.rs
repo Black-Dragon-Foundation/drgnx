@@ -88,6 +88,7 @@ pub const FIELDS: &[&str] = &[
     "sharing",
     "budget-gib",
     "preset",
+    "outputs-pool",
     "split",
     "image-digest",
     "path",

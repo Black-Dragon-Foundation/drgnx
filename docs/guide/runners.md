@@ -22,7 +22,12 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   ```
 
   Over the quota drgnx removes whatever isn't in use or pinned, oldest first, until it is under.
-- **Slots and IO.** Several worktrees of one project each get their own checkout and build folder on a runner, as many
+- **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are a
+  small pool of reused folders per project, so a second worktree rebuilds only what differs. A job borrows one folder at
+  a time and waits when all are in use. `[outputs] outputs_max = N` (6 without) is how many folders one output may
+  have, and `output_cap_gb = N` (80) how big each may grow: the disk guard trims a folder (old files first, then the
+  parts its toolchain can rebuild most cheaply), and never removes one. `drgnx runner disk` lists them.
+- **Slots and IO.** Several worktrees of one project each get their own checkout on a runner, as many
   as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). To tell drgnx what your disk moves, so it
   doesn't start jobs that would saturate it, put `[io] device_mbps = N` (MiB/s) in `runner.conf`. IO priority needs the
   `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the
@@ -42,6 +47,25 @@ See and steer it from a terminal:
 
 A folder in the runner's folder that drgnx didn't make or record is listed and kept. On a btrfs disk `runner disk`
 also shows the unallocated space, since the free space it reports may not all be usable.
+
+`runner disk` shows every file system the runner's folders live on, by its mount and type, with what its adapter
+reads: ext4's error count, xfs project quotas, zfs pool fullness and snapshots, bcachefs's rebalance, f2fs's cleaning,
+apfs snapshots, and tmpfs as memory. A quota that is smaller than the free space is the limit; free inodes below a
+tenth, a disk that flipped to read-only and a network file system are marked. On btrfs the sizes read `≤`: shared
+extents are counted twice, so what a removal really gives back (`df`'s change) is kept per removal and the plan
+learns from it.
+
+- **btrfs:** under 32 GiB unallocated warns, under 16 GiB runs a cleanup pass as if the disk were below the floor, and
+  under 4 GiB holds heavy jobs (`WaitReason::DiskAlloc`). You get a notice at most once a day while unallocated is
+  under 16 GiB, or while over 50 GiB of data chunks sit unused and btrfs's reclaim counters have not moved for an
+  hour, and one line when it clears. The notice names the command to run, for example
+  `sudo btrfs balance start -dusage=50 /srv`; drgnx never runs it, nor anything with `sudo`.
+- **A read-only disk** holds every job; **a network file system** holds heavy jobs (`WaitReason::DiskNetwork`).
+- **Merged work goes first.** What a merged or retired worktree left (slots, build dirs, outputs) is removed before
+  anything else, at any age; an integration worktree's never.
+- **Hosted and ephemeral storage.** In `runner.conf`, `[disk] hosted = true` scales the floors to the disk (a seventh
+  of it stops work, two sevenths start cleaning) and logs the notices instead of asking you; `[disk] ephemeral = true`
+  pins nothing, since the disk may vanish.
 
 ## Watching a runner
 

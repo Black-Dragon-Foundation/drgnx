@@ -37,6 +37,9 @@
 //! - the project registry (13): `projects` (the hub-assigned id, the display name, the origin URL and the sorted,
 //!   comma-joined root commits the user registered) and `project_clones` (each clone's git common dir, the project it
 //!   maps to and the root commit its mapping is re-checked by) ([`crate::runners::projects`]).
+//! - the filesystem history (16): `disk_fs` (each machine's btrfs allocation at every report: unallocated, data and
+//!   metadata chunks used and total, the reclaim counters and the `dynamic_reclaim` switch), and `disk_evictions.freed`
+//!   (what the filesystem gave back around an eviction) ([`crate::runners::disk`]).
 //! - the artifact index (14): `artifacts` (one row per key and role: kind, use, the runner that holds it, the job that
 //!   builds it, `building` or `present`, size, last use and pins) ([`crate::runners::artifacts`]). A `building` row
 //!   whose job is gone is cleared at restart.
@@ -142,6 +145,14 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
     (
         15,
         "alter table rq_history add column io_mib integer not null default 0;",
+    ),
+    (
+        16,
+        "create table disk_fs(machine text not null, at integer not null, unallocated integer not null, \
+         data_used integer not null, data_total integer not null, meta_used integer not null, \
+         meta_total integer not null, reclaim_count integer, reclaim_bytes integer, dynamic_reclaim integer, \
+         primary key (machine, at)); \
+         alter table disk_evictions add column freed integer;",
     ),
 ];
 
@@ -350,7 +361,23 @@ mod tests {
             (
                 "disk_evictions",
                 &[
-                    "machine", "id", "kind", "owner", "bytes", "why", "at", "refused",
+                    "machine", "id", "kind", "owner", "bytes", "why", "at", "refused", "freed",
+                ],
+            ),
+            // the filesystem history (16, Task 28): btrfs's allocation at each report
+            (
+                "disk_fs",
+                &[
+                    "machine",
+                    "at",
+                    "unallocated",
+                    "data_used",
+                    "data_total",
+                    "meta_used",
+                    "meta_total",
+                    "reclaim_count",
+                    "reclaim_bytes",
+                    "dynamic_reclaim",
                 ],
             ),
         ];

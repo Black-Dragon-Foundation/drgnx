@@ -174,6 +174,7 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "drgnx-runners-mac-toolchains" => values.runners_mac_toolchains = de(v)?,
         "drgnx-runners-origin-key" => values.runners_origin_key = de(v)?,
         "drgnx-runners-jobs-overlay" => values.runners_jobs_overlay = de(v)?,
+        "drgnx-recordings-root" => values.recordings_root = de(v)?,
         "drgnx-sandbox-proxy-pinned-addresses" => {
             let Alist(pairs) = de::<Alist<std::net::IpAddr>>(v)?;
             values.sandbox_proxy_pins = pairs;
@@ -340,6 +341,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "drgnx-runners-mac-toolchains" => json!(values.runners_mac_toolchains),
         "drgnx-runners-origin-key" => json!(values.runners_origin_key),
         "drgnx-runners-jobs-overlay" => json!(values.runners_jobs_overlay),
+        "drgnx-recordings-root" => json!(values.recordings_root),
         "drgnx-sandbox-proxy-pinned-addresses" => object(
             values
                 .sandbox_proxy_pins

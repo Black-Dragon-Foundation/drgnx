@@ -453,6 +453,15 @@ keeps its order. The role is not in the key: it only decides whose build a consu
 `private`; a budget in GiB; `compiler` kind defaults to 15; `env` and `readonly_env`), `locked_state` the folders a
 `locked` cache holds. `WaitReason::NotAllowed` is a pull of a digest on no allow-list of the job's project.
 
+## Outputs (`outputs`)
+
+A stage's build-output folders, as its preset declares them (`vordr::preset` reads the files; nothing here names a tool).
+`OutputDecl` is `{name, path, point, mtime, reuse, trim}`: `point` says how the tool finds the folder (`Env(NAME)`, a
+`Flag` list with `{dir}`, or a `Mount` at `path` under the source), `reuse` when a folder may be reused (`Always` or
+`Lock(files)`), `trim` how the guard trims it. The hub puts the stage's declarations in `Derived::outputs`; the runner
+mounts one folder per output at `inside_of`: `/outputs/NAME`, or `/work/PATH` for a mount, the same for every job so
+package ids and compiler-cache keys agree across worktrees. A stage that declares none gets no build folder.
+
 ## Rows (`row`)
 
 `Row { name, verdict, class, missing, excerpt }`. A verdict is `Pass < Skip < Fail`; `class` is the failure's kind

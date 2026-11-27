@@ -180,6 +180,13 @@ file to the project. `records/forget-root {root}` turns it off; `records/import 
 it is off, an import of the root or of a folder inside it is refused. The project level is the only one so far: a
 user- or machine-wide default arrives with the hub's reading of the settings stack.
 
+## `drgnx-recordings-root`
+
+The folder of recorded runs the disk register counts (`docs/develop/recordings.md`, "On the disk register"): an absolute
+path, or unset (the default: no recordings are counted and none is ever removed). A runtime setting, user and machine
+level; the org hub sets it to the org folder's `recordings/drgnx/`. The hub reads it each time the register looks, so a
+change applies at once.
+
 ## Conformance
 
 The two readers are held to each other by four things, all under `test/fixtures/huginn/` and `crates/core/huginn`:
