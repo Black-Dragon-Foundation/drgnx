@@ -103,6 +103,13 @@ pub struct FileVersion {
     pub class: Class,
 }
 
+/// What the search index's feed reads of a version (`muninn`'s port).
+impl muninn::search::project::FileVersion for FileVersion {
+    fn worktree_path(self) -> (String, String) {
+        (self.worktree, self.path)
+    }
+}
+
 /// A buffer the editor tracks.
 pub(crate) struct Buffer {
     pub doc: DocId,

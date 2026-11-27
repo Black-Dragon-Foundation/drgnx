@@ -54,7 +54,7 @@ impl Fx {
     /// The settings file with every mock profile but WITHOUT.
     pub fn write_settings(&self, without: Option<&str>) {
         let p = |s: &str| self.dir.path().join(s);
-        let mock = crate::embed::tests::mock_binary();
+        let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
         let cmd = |kind: &str, log: &str, extra: &str| {
             format!(
                 "({mock:?} \"acp\" \"--as\" \"{kind}\" \"--state\" {:?} \"--log\" {:?}{extra})",

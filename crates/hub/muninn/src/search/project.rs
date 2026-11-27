@@ -360,6 +360,12 @@ struct Inner {
     permits: Option<Arc<tokio::sync::Semaphore>>,
 }
 
+/// What [`Project::feed`] reads of the edit history's `file-version` event (`ratatoskr::history::FileVersion`, which
+/// implements it): the worktree and the path a version was made of. The port keeps the history above this crate.
+pub trait FileVersion: Clone + Send + 'static {
+    fn worktree_path(self) -> (String, String);
+}
+
 /// One project's index. Dropping it stops tier 2; its workers exit when their stdin closes.
 pub struct Project {
     inner: Arc<Inner>,
@@ -972,9 +978,9 @@ impl Project {
     /// The history's `file-version` feed reaches the overlays (once per project): the versions waiting are taken
     /// together, and each tree re-checks its paths; a lag (the channel dropped versions) marks every tree stale and
     /// re-diffs it. The task ends when the feed closes. None: the project has its feed already.
-    pub fn feed(
+    pub fn feed<V: FileVersion>(
         &self,
-        mut rx: tokio::sync::broadcast::Receiver<crate::history::FileVersion>,
+        mut rx: tokio::sync::broadcast::Receiver<V>,
     ) -> Option<crate::clock::Spawned<()>> {
         use tokio::sync::broadcast::error::{RecvError, TryRecvError};
         if self
@@ -992,7 +998,8 @@ impl Project {
                 let (mut lagged, mut closed) = (false, false);
                 match rx.recv().await {
                     Ok(v) => {
-                        hints.entry(v.worktree).or_default().insert(v.path);
+                        let (worktree, path) = v.worktree_path();
+                        hints.entry(worktree).or_default().insert(path);
                     }
                     Err(RecvError::Lagged(_)) => lagged = true,
                     Err(RecvError::Closed) => closed = true,
@@ -1000,7 +1007,8 @@ impl Project {
                 while !closed {
                     match rx.try_recv() {
                         Ok(v) => {
-                            hints.entry(v.worktree).or_default().insert(v.path);
+                            let (worktree, path) = v.worktree_path();
+                            hints.entry(worktree).or_default().insert(path);
                         }
                         Err(TryRecvError::Lagged(_)) => lagged = true,
                         Err(TryRecvError::Empty) => break,
@@ -1089,7 +1097,7 @@ impl Project {
 }
 
 /// The store's meta key naming the checkout its base was built from.
-pub(crate) const META_BASE_ROOT: &str = "base_root";
+pub const META_BASE_ROOT: &str = "base_root";
 
 /// `max_user_watches`: the user's inotify budget.
 const MAX_USER_WATCHES: &str = "/proc/sys/fs/inotify/max_user_watches";
@@ -1103,7 +1111,7 @@ fn tree_of(given: &Path, main: &Path) -> io::Result<Option<(PathBuf, PathBuf)>> 
             if std::fs::canonicalize(d)? == main {
                 return Ok(None);
             }
-            return Ok(crate::history::wire::git_dirs(d).map(|(g, _)| (d.to_path_buf(), g)));
+            return Ok(stofn::gitdirs::git_dirs(d).map(|(g, _)| (d.to_path_buf(), g)));
         }
         at = d.parent();
     }

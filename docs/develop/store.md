@@ -203,7 +203,7 @@ one `ReadPool::with` call (one connection, given back before the next level), ne
 
 ## Vectors (Task 12b)
 
-Entity vectors are made by the hub (`ratatoskr/src/embed.rs`), through the gateway, never by the store itself.
+Entity vectors are made by the hub (`muninn/src/embed.rs`), through the gateway, never by the store itself.
 
 - **Provider.** The first provider of kind `tei` with the `embed` cap in the settings' provider table. Texts (`title`, a blank
   line, `body`, at most 8000 characters) go to the gateway's own loopback listener as the editor's

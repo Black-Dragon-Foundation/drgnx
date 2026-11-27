@@ -1652,7 +1652,7 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   screen (never a key). `builtin_record(spec, embed_text_version)` is a model-table row's record: CLS, normalised, the row's
   dims, token limit and prefixes, and its pinned `.safetensors` sum.
 
-- **The download (`ratatoskr/src/search/`).** `download` fetches exactly a table row's files into `<cache>/models`, from
+- **The download (`muninn/src/search/`).** `download` fetches exactly a table row's files into `<cache>/models`, from
   `drgnx-search-model-mirror` or the Hugging Face host at `{base}/{repo}/resolve/{revision}/{file}`, and only with a `Consent`
   whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`). The target of `resolve/` is a
   signed URL on another host, so redirects are followed by hand: at most 3, to https only (plain http only between loopback
@@ -1770,7 +1770,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   the CPU path misses too, nothing embeds and only keyword and symbol results remain.
 - **Pacing (`hrafn_embed::pace`).** A batch's worst submit over 8 ms halves the token budget, under 4 ms doubles it, up to
   `TOKEN_CAP`; it starts at 2,048 and never stays below the chunk that leads the next batch.
-- **The embed worker (`ratatoskr embed-worker`, `ratatoskr/src/search/worker.rs`).** A child process, the only one
+- **The embed worker (`ratatoskr embed-worker`, `muninn/src/search/worker.rs`).** A child process, the only one
   that opens a GPU, started by `WorkerEmbedder` on demand: JSON lines in (`{"id", "kind": "doc"|"query", "texts"}`) and
   out (`{"id", "vectors"}` or `{"id", "error"}`), first `{"ready": {"device", "name", "why"}}`, and `{"fallback": {"from",
   "reason"}}` when a lost GPU sends the batch again on the CPU path. A query that arrives during a request is answered

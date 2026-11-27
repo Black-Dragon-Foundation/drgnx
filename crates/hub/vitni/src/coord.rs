@@ -18,6 +18,10 @@ use stofn::caller::Caller;
 use tokio::sync::Notify;
 use urdr::graph::{Class as TxClass, TxMeta};
 
+/// How often work.db's schema is read (read-only while it is newer); the hub's tick that steps the entity embedder
+/// too (`ratatoskr::server`).
+pub const SCHEMA_TICK: Duration = Duration::from_secs(2);
+
 /// The `events` broadcast's pace.
 pub const PACE: Duration = Duration::from_millis(250);
 /// The most event rows one `events` event carries.

@@ -67,6 +67,7 @@ las = { clean = true }
 kanna = { clean = true }
 dromi = { clean = true }
 bok = { clean = true }
+muninn = { clean = true }
 skyggna = { clean = true }
 leidangr = { clean = true }
 vegvisir = { clean = true }
@@ -315,6 +316,11 @@ dev = true
 
 # The rest of the split (one branch): each crate may use only the crates above it in the split's layer order
 # (stofn ... bok, then muninn, skyggna, leidangr, stjorn, starf, fylgja, einherjar), never ratatoskr.
+[[layer]]
+crate = "muninn"
+may_not_depend = ["ratatoskr", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
 [[layer]]
 crate = "skyggna"
 may_not_depend = ["ratatoskr", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]

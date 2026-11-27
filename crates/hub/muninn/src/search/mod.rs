@@ -1,6 +1,9 @@
 //! Hrafn in the hub: where models live, the user's consent and the download; the embed worker and the hub's handle on
 //! it (`worker`); the machine-wide vector caches (`caches`); one project's index, its tiers and gates (`project`); and
 //! the battery rule (`power`).
+//!
+//! The `search/*` and `embed/*` method handlers (`methods`, the hub's `Hub`) and the MCP server (`mcp`) stay in
+//! `ratatoskr`'s `search`, which re-exports this module.
 
 pub mod caches;
 pub mod context;
@@ -16,8 +19,6 @@ pub mod engine_pool;
 pub mod engine_setup;
 pub mod host;
 pub mod manage;
-pub mod mcp;
-pub mod methods;
 pub mod packs;
 pub mod power;
 pub mod project;
@@ -29,7 +30,6 @@ pub mod tei_support;
 pub mod worker;
 
 pub use download::{Consent, DownloadError, download, download_gguf};
-pub use methods::Hub;
 
 use bifrost::Uri;
 use hrafn::Lag;

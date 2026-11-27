@@ -19,7 +19,7 @@ path = "src/main.rs"
 [features]
 # Every test-only surface (the `__test_flood` method, `--agent-socket`, `sandbox run`): off in the binary install.sh
 # builds. The migration's seams too (`DRGNX_TEST_MIGRATE7_FAIL`, `_PAUSE`).
-test-hooks = ["eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "leidangr/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
+test-hooks = ["eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "leidangr/test-hooks", "muninn/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
 # The fuzz crate's entry into the session reducer (`agents::session::fuzz_apply`); off everywhere else.
 fuzzing = []
 # Builds the fleet rows (tests/fleet_link.rs, tests/fleet_runners.rs), which run only inside a fake-runner fleet's
@@ -67,7 +67,6 @@ rodd = { path = "../../core/rodd", version = "0.1.0" }
 # the terminals (term): the worker's wire, records and scopes, without the engine
 glugg = { path = "../glugg", version = "0.1.0", default-features = false }
 getrandom.workspace = true   # the hub's instance id on view patches (view)
-base64 = "0.23"                # the embedding server's vectors (embed_serve)
 bok = { path = "../bok", version = "0.1.0" }  # the Jupyter notebooks (notebook re-exports it)
 draugr = { path = "../draugr", version = "0.1.0" }
 vor = { path = "../vor", version = "0.1.0" }
@@ -98,7 +97,6 @@ heimdall = { path = "../heimdall", version = "0.1.0" }  # the CDP broker's routi
 fastwebsockets.workspace = true  # the CDP broker's websocket (browser::broker)
 hyper.workspace = true           # the CDP broker's HTTP/1.1 upgrade (already in the tree through bifrost)
 hyper-util.workspace = true
-subtle.workspace = true          # the CDP secret, compared in constant time
 huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # settings.el and runtime-defaults.el, as data
 skald = { path = "../skald", version = "0.1.0" }  # `packs check`: the language pack format
 serde_path_to_error.workspace = true  # where in a setting's value a mistake is
@@ -132,16 +130,15 @@ kanna = { path = "../kanna", version = "0.1.0" }  # the browser core (`browser` 
 dromi = { path = "../dromi", version = "0.1.0" }  # Gleipnir as the hub uses it (`sandbox` and `sandbox_settings` re-export it)
 skyggna = { path = "../skyggna", version = "0.1.0" }  # the debugger (`debug` re-exports it; the handlers stay here)
 leidangr = { path = "../leidangr", version = "0.1.0" }  # the jobs and runners (`exec`, `runners` re-export it; the handlers stay here)
-http-body-util.workspace = true  # the download's body
-http = "1"                # the download's request (already in the tree through hyper)
+muninn = { path = "../muninn", version = "0.1.0" }  # the search index, the embedder, the vector server (`search`, `embed`, `embed_serve` re-export it; the handlers stay here)
+http-body-util.workspace = true  # a plugin's download body (plugins::hub_io)
+http = "1"                # the gateway's and a plugin's requests (already in the tree through hyper)
 # a plugin's HTTPS to the address the hub judged (plugins::hub_io); all three already in the tree through bifrost
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-# `embed serve`'s self-signed certificate, made once (already in the tree as a dev-dependency for hub_io's tests)
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 secrecy.workspace = true  # the gateway's provider keys held in memory (already in the tree through bifrost and sleipnir)
-# `embed serve`'s, the plugins' and the remote index's digests and keys (already in the tree through rustls)
+# the plugins' digests and keys (plugins::hub_io; already in the tree through rustls)
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
 quick-xml = "0.42"  # the heat view's XML reports (view::heat)
 
@@ -170,6 +167,8 @@ tempfile.workspace = true
 proptest.workspace = true  # the shell-command parser never panics and is deterministic (work::shell_read)
 # plugins::hub_io's tests: the fixture plugins, and an in-test TLS server with certificates made at run time
 brokkr = { path = "../brokkr", version = "0.1.0", features = ["test-support"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+base64 = "0.23"  # notebook::views' tests: an output's image bytes
 
 # --- integration tests: one binary (`it`) plus the files that need a process of their own (reason on each) ---
 

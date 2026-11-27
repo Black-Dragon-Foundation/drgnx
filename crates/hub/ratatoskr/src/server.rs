@@ -46,8 +46,9 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 /// `sqlite3_libversion_number()` Ratatoskr needs: 3.51.3.
 pub const SQLITE_FLOOR: i32 = 3_051_003;
 
-/// How often work.db's schema is read (read-only while it is newer).
-pub const SCHEMA_TICK: Duration = Duration::from_secs(2);
+// how often work.db's schema is read (read-only while it is newer): beside work.db's writer, so the embedder's tests
+// (`muninn`) step at the same pace
+pub use vitni::coord::SCHEMA_TICK;
 
 pub async fn run(args: ServeArgs) -> Exit {
     // `--test-clock`: every timer of the hub's reads the virtual clock, so it is in place before any task starts

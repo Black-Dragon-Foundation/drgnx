@@ -852,7 +852,7 @@ mod tests {
             let (config, work) = (dir.path().join("config"), dir.path().join("work"));
             std::fs::create_dir_all(&config).unwrap();
             std::fs::create_dir_all(&work).unwrap();
-            let mock = crate::embed::tests::mock_binary();
+            let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
             let file = config.join("settings.el");
             crate::fsio::write(
             &file,
