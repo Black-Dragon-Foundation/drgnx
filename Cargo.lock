@@ -3264,6 +3264,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "hattr"
+version = "0.1.0"
+dependencies = [
+ "eitri",
+ "eykt",
+ "hrafn",
+ "huginn",
+ "norn",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sleipnir",
+ "stofn",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "heapless"
 version = "0.7.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5783,6 +5808,7 @@ dependencies = [
  "gix-ignore",
  "gleipnir",
  "glugg",
+ "hattr",
  "heimdall",
  "hermod",
  "hlaup",

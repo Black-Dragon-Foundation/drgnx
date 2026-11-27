@@ -530,7 +530,7 @@ pub fn to_text(list: &[Override]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Settings;
+    use crate::Settings;
     use std::os::unix::fs::PermissionsExt;
 
     /// A config folder (settings.el with ENTRIES, mode 0600) and `runtime.db`, both in one temp dir.
@@ -543,13 +543,13 @@ mod tests {
     fn rig(entries: &str) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.el");
-        crate::fsio::write(
+        stofn::fsio::write(
             &file,
             format!(";;; settings.el\n(drgnx-settings\n :version 1\n{entries})\n"),
         )
         .unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+        let (_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
         Rig { dir, db, _store }
     }
 
@@ -708,7 +708,7 @@ mod tests {
             assert!(!roles(&s, Some("p")).1);
             assert!(!s.current().loaded.values.agents_allow_unsandboxed);
             // every runtime setting but those the Lisp declares :scope project is global
-            let d = &crate::settings::defaults().values;
+            let d = &crate::defaults().values;
             for name in RUNTIME_NAMES {
                 let one = [o(name, to_json(name, d).unwrap())];
                 assert_eq!(
@@ -791,9 +791,9 @@ mod tests {
         for i in 0..24 {
             let s = s.clone();
             let file = file.clone();
-            tasks.push(crate::clock::spawn_untracked(module_path!(), async move {
+            tasks.push(eykt::clock::spawn_untracked(module_path!(), async move {
                 if i % 3 == 0 {
-                    crate::fsio::write(
+                    stofn::fsio::write(
                         &file,
                         format!(";;; settings.el\n(drgnx-settings\n :version 1\n(drgnx-agents-mcp (f{i})))\n"),
                     )
@@ -830,7 +830,7 @@ mod tests {
 
     #[test]
     fn every_runtime_setting_round_trips() {
-        let d = &crate::settings::defaults().values;
+        let d = &crate::defaults().values;
         for name in RUNTIME_NAMES {
             let v = to_json(name, d).unwrap();
             let mut back = RuntimeValues::default();

@@ -1,5 +1,7 @@
-//! The settings the hub reads itself (design §11.1; docs/develop/hub.md, "Settings"): `<config>/settings.el` and the
-//! shipped `settings/runtime-defaults.el`, both as data through `huginn`, never loaded and never written.
+//! Hattr, the settings the hub reads itself (design §11.1; docs/develop/hub.md, "Settings"): `<config>/settings.el`
+//! and the shipped `settings/runtime-defaults.el`, both as data through `huginn`, never loaded and never written.  It
+//! sits on `vitni` (the last good values and the overrides are kept in `runtime.db`'s `kv`), `eykt` and `stofn`; the
+//! hub reaches it as `ratatoskr::settings`.
 //!
 //! Only the runtime settings ([`RUNTIME`]) are decoded; every other entry is skipped, so a package's entry never
 //! stops the hub.  A file that does not read gives the `strict` settings (the agents') their shipped defaults and the
@@ -9,9 +11,11 @@
 //! - [`load`]: the file checks, the reading and the fallbacks ([`Settings::load`]).
 //! - [`profiles`]: the agents' settings (`AgentProfile`, routes, OpenRouter restrictions).
 //! - [`providers`]: the AI settings (provider entries, role chains) and the provider table (`ProviderConfig`).
-//! - [`agents`]: the editor as the agents' settings tools reach it (`settings/proposed`, `settings/explain`).
+//! - [`overrides`]: the settings an agent or the user sets for a scope, kept in `runtime.db`.
+//!
+//! The editor as the agents' settings tools reach it (`settings/proposed`, `settings/explain`) is the hub's
+//! (`ratatoskr::settings::agents`).
 
-pub mod agents;
 pub mod containers;
 pub mod load;
 pub mod matrix;
@@ -40,7 +44,7 @@ pub use providers::{ChainStep, ProviderEntry, RoleChain};
 
 /// The shipped defaults, embedded at build time: with no editor and no `settings.el` the hub has every preset and
 /// built-in profile.  The hub and the editor are built from one checkout, so the two cannot drift (design §11.1).
-pub const DEFAULTS: &str = include_str!("../../../../../settings/runtime-defaults.el");
+pub const DEFAULTS: &str = include_str!("../../../../settings/runtime-defaults.el");
 
 /// What a runtime setting falls back to when its value cannot be used (the Lisp declaration's `:on-error`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,9 +216,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
 
 /// `drgnx-search-rules`: the alist `((include GLOB…) (ignore GLOB…) (no-embed GLOB…))` as a layer; any other key is
 /// refused.
-pub(crate) fn search_rules(
-    pairs: Vec<(String, Vec<String>)>,
-) -> villa::Result<hrafn::rules::RuleSet> {
+pub fn search_rules(pairs: Vec<(String, Vec<String>)>) -> villa::Result<hrafn::rules::RuleSet> {
     let mut out = hrafn::rules::RuleSet::default();
     for (key, globs) in pairs {
         match key.as_str() {
@@ -355,7 +357,7 @@ pub struct RuntimeValues {
     /// (the rows that listed them are switched off: `view/REPLACED.md`).
     pub search_ignore_rules: String,
     /// The plugins that run, in hook order (`drgnx-agents-plugins`). A project's list replaces it
-    /// ([`overrides::PER_PROJECT`]); a plugin runs only when the user approved it too ([`crate::plugins`]).
+    /// ([`overrides::PER_PROJECT`]); a plugin runs only when the user approved it too (the hub's `plugins`).
     pub agents_plugins: Vec<String>,
     /// The user's hook rules as a JSON list of rule objects (`drgnx-agents-hook-rules`), checked by [`hook_rules`]; a
     /// project's rules are added to these.
@@ -366,7 +368,7 @@ pub struct RuntimeValues {
 
 /// A hook rule list as the settings hold it, checked by `norn::hooks::parse_rules` (a rule's keys may be written with
 /// `-`, as in the Lisp, or `_`); the list with `_` keys. A bad one is its JSON path and why. `null` is no rules.
-pub(crate) fn hook_rules(v: &Value) -> Result<Value, (String, String)> {
+pub fn hook_rules(v: &Value) -> Result<Value, (String, String)> {
     let fixed = match v {
         Value::Null => json!([]),
         Value::Array(rules) => Value::Array(
@@ -882,7 +884,7 @@ impl Settings {
 
     /// Read from CONFIG_DIR, keeping the last good values in RUNTIME (`runtime.db`).
     pub fn open(&self, config_dir: PathBuf, runtime: urdr::Handle) {
-        crate::soft::done(self.store.set((config_dir, runtime)), "mod");
+        stofn::soft::done(self.store.set((config_dir, runtime)), "mod");
     }
 
     pub fn current(&self) -> Arc<Current> {
@@ -996,8 +998,7 @@ impl Settings {
         // never publishes a file copy older than the one refresh put
         let _one = self.reading.lock().await;
         if let Some((_, db)) = self.store.get() {
-            crate::gateway::kv_set(db, &overrides::kv_key(project), &overrides::to_text(&list))
-                .await;
+            vitni::kv::kv_set(db, &overrides::kv_key(project), &overrides::to_text(&list)).await;
         }
         let n = list.len() as u64;
         saman::lock(&self.overrides).set(project, list);
@@ -1030,13 +1031,9 @@ impl Settings {
             self.compose();
             return Vec::new();
         }
-        let kv = Kv::from_text(
-            crate::gateway::kv_get(db, load::KV_LAST_GOOD)
-                .await
-                .as_deref(),
-        );
+        let kv = Kv::from_text(vitni::kv::kv_get(db, load::KV_LAST_GOOD).await.as_deref());
         let (dir2, kv2) = (dir.clone(), kv.clone());
-        let loaded = match crate::clock::blocking(move || load::load(&dir2, &kv2)).await {
+        let loaded = match eykt::clock::blocking(move || load::load(&dir2, &kv2)).await {
             Ok(l) => l,
             Err(e) => {
                 tracing::warn!("settings.el was not read: {e}");
@@ -1044,7 +1041,7 @@ impl Settings {
             }
         };
         if loaded.kv != kv {
-            crate::gateway::kv_set(db, load::KV_LAST_GOOD, &loaded.kv.to_text()).await;
+            vitni::kv::kv_set(db, load::KV_LAST_GOOD, &loaded.kv.to_text()).await;
         }
         for p in &loaded.problems {
             tracing::warn!("{}", p.text);

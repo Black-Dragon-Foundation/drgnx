@@ -3,7 +3,7 @@
 //! network's proxy reaches: `agents-net-hosts` and `sandbox-proxy-pinned-addresses`.
 
 use super::RuntimeValues;
-use crate::exec::container::{Caps, PIDS};
+use sleipnir::linux::podman::{Caps, PIDS};
 
 /// The caps of a container job under VALUES.  The proxy network is the runner's to name.
 pub fn caps(values: &RuntimeValues) -> Caps {
