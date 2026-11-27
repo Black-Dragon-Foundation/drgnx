@@ -1,0 +1,23 @@
+# Zig: .zig-cache via --cache-dir, zig-out via --prefix.
+tools = ["zig"]
+
+[outputs.zig-cache]
+path = ".zig-cache"
+point = { flag = ["--cache-dir", "{dir}"] }
+mtime = true
+reuse = "always"
+trim = { unread-days = 14 }
+
+[outputs.zig-out]
+path = "zig-out"
+point = { flag = ["--prefix", "{dir}"] }
+mtime = true
+reuse = "always"
+trim = { unread-days = 14 }
+
+[caches.zig-global]
+kind = "compiler"
+env = { ZIG_GLOBAL_CACHE_DIR = "{cache:zig-global}" }
+
+[results]
+parser = "exit"

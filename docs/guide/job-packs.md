@@ -40,6 +40,33 @@ names a `select` dialect (`libtest-exact`, `nextest`, or `args:TEMPLATE`) and ha
 
 `timebox`, `stall` and `silent` each need a `why`: a limit nobody explains becomes a mystery.
 
+## Presets
+
+A stage may name a `preset`: a toolchain's defaults as data. A preset says which commands the image needs (`tools`),
+the build-output folders the tool writes (`[outputs.NAME]`: its `path`, how a borrowed folder reaches the tool through
+`point` as an env var, argv items or a bind mount, whether the tool trusts mtimes, when reuse is safe, how to trim),
+its caches (`[caches.NAME]`), where `{jobs}` goes (`jobs-env`, `jobs-flag`), how its units are listed and selected
+(`[units]`) and how its results are read (`[results]`). A stage's own fields win over its preset's, field by field, and
+the resolved preset is part of the stage's key: a change to a preset is a change to the key. A stage that names no
+preset uses `plain`, which adds nothing.
+
+Built in (one file each, shipped with the hub):
+
+- `cargo`: one reused `target` folder through an env var; the package registry and a compiler cache as caches; units
+  from the workspace's path dependencies.
+- `npm`, `pnpm`, `yarn`: a reused `node_modules` (a bind mount), only when the lockfile's hash matches; units from the
+  workspaces.
+- `go`: no output folder (the build cache is the output); a compiler cache and a module cache; units from the package
+  list; `{jobs}` goes to `-p`.
+- `python`: a reused virtual environment, reused only for the same lock files; `{jobs}` goes to `-n`.
+- `gradle`, `maven`: the build folders per module, no mtime trust; units are the modules.
+- `cmake`: the build folder through `-B`; a compiler cache.
+- `zig`: the two cache and output folders through flags.
+- `plain`: nothing, results by exit status.
+
+A project adds its own under `.drgnx/presets/NAME.toml` (same schema); one of the same name as a built-in wins and
+`jobs pack show` lists it. Adding a language is adding a file.
+
 ## Your own overlay
 
 The project setting `jobs-overlay` names a folder on your machine with its own `jobs.toml`. Its entries are added to the
