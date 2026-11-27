@@ -6,10 +6,11 @@
 use std::path::{Path, PathBuf};
 
 /// The product trees (relative to `crates/hub/`).
-const TREES: [&str; 4] = [
+const TREES: [&str; 5] = [
     "sleipnir/src",
     "forseti/src",
     "vordr/src",
+    "leidangr/src",
     "ratatoskr/src/runners",
 ];
 
@@ -53,7 +54,7 @@ const PLUGINS: [(&str, &str); 6] = [
          parser registry)",
     ),
     (
-        "ratatoskr/src/runners/cloud/user_data.rs",
+        "leidangr/src/runners/cloud/user_data.rs",
         "the cloud machine's cache warm-up (owner: the cloud runner, after launch, which moves it into a preset)",
     ),
 ];

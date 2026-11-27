@@ -5927,7 +5927,7 @@ mod tests {
                     place: Placement {
                         heavy: true,
                         suite: Some(Suite {
-                            parser: "junit".into(),
+                            parser: "tap".into(),
                             dialect: Some("args:{name}".into()),
                             listed,
                         }),
@@ -5942,7 +5942,7 @@ mod tests {
             assert_eq!(q.row("x1").and_then(|r| r.machine), Some("r1".into()));
             // every listed row reached the hub's copy before the link was lost
             std::fs::create_dir_all(dir.path().join("x1")).unwrap();
-            let rows = "test t1 ... ok\ntest t2 ... ignored\ntest t3 ... ok\n";
+            let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
             crate::fsio::write(dir.path().join("x1/log"), rows).unwrap();
             let out = q.on_link(
                 LinkEvent::Lost {

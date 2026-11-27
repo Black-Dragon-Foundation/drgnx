@@ -1091,7 +1091,7 @@ full = ["after", "unit", "perf"]
             some[0].argv
         );
         let suite = some[0].job.derived.dialect.clone();
-        assert_eq!(suite.as_deref(), Some("args:{name}"));
+        assert_eq!(suite.as_deref(), Some("args"));
         assert_eq!(some[0].select.as_deref(), Some("a,b"));
     }
 

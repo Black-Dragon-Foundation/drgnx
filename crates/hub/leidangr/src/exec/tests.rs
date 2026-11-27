@@ -65,7 +65,7 @@ fn a_test_job_that_ran_no_rows_does_not_pass() {
         });
         let s = job.forseti_spec("x1", "1G", &Default::default());
         assert_eq!(s.expect.min_ran, min, "{parser}");
-        assert_eq!(s.derived.dialect.as_deref(), Some("args:--package={name}"));
+        assert_eq!(s.derived.dialect.as_deref(), Some("args"));
     }
     job.place.suite = Some(queue::Suite {
         parser: "junit".into(),
