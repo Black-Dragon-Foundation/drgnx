@@ -6,13 +6,12 @@
 //! here, before the dispatcher (none is a method of the registry), and under `serve --test-sequencer` lines are read and
 //! served in the order the `sequencer` gives (`__test_barrier` is its own).
 //!
-//! The queue and the choice between reading and stopping are a pure core (`pure`, tested in every order); this file is
-//! the shell that does the I/O and feeds the core every event.
+//! The queue and the choice between reading and stopping are a pure core (`kall::pure`, tested in every order) behind
+//! `kall::Outbox`; this file is the shell that does the I/O and feeds the core every event.
 //!
 //! After `mcp/attach` is answered (an outside agent's bridge), the connection is MCP's: the answer and any call in
 //! flight are written, and the bytes after the attach line go to [`crate::sessions::Sessions::serve_outside`].
 
-mod pure;
 #[cfg(test)]
 mod tests;
 
@@ -20,266 +19,17 @@ use crate::clock;
 use crate::front::Front;
 use crate::hello::{Session, Socket};
 use bytes::BytesMut;
-use pure::{ConnCore, ConnEffect, ConnEvent};
 use runstav::line;
 use runstav::proof;
-use runstav::wire::Event;
 use serde_json::json;
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{Notify, watch};
 use tokio_util::codec::Decoder;
 
-/// A client is dropped when more than this is queued for it (bytes, the line being written included).
-pub const MAX_QUEUED: usize = 16 << 20;
-
-/// A client is dropped when a write to it makes no progress for this long.
-pub const STUCK_AFTER: Duration = Duration::from_secs(10);
-
+pub use kall::{MAX_QUEUED, Outbox, STUCK_AFTER};
 pub use stofn::caller::peer_allowed;
-
-/// The lines waiting for one client.  Pushing never waits: a line that would put more than [`MAX_QUEUED`] in the
-/// queue closes the connection instead.
-pub struct Outbox {
-    conn: u64,
-    queue: Mutex<Queue>,
-    wake: Notify,
-    /// A line was written, or the queue dropped: what [`Outbox::flushed`] waits on.
-    drained: Notify,
-    closed: watch::Sender<bool>,
-}
-
-/// The core, and the lines its queue counts.
-struct Queue {
-    core: ConnCore,
-    lines: VecDeque<Arc<str>>,
-    /// Every event fed to the core, in order (tests: the shell's edges).
-    #[cfg(test)]
-    events: Vec<ConnEvent>,
-}
-
-impl Queue {
-    /// EV through the core; LINE, if the core queues it, joins the lines, which follow its effects.
-    fn step(&mut self, ev: ConnEvent, line: Option<Arc<str>>) -> Vec<ConnEffect> {
-        #[cfg(test)]
-        self.events.push(ev);
-        let effects = self.core.step(ev);
-        for e in &effects {
-            match e {
-                ConnEffect::Queue => self.lines.extend(line.clone()),
-                ConnEffect::Drop => self.lines.clear(),
-                ConnEffect::Pop => {
-                    self.lines.pop_front();
-                }
-                ConnEffect::Refuse | ConnEffect::Log | ConnEffect::Serve | ConnEffect::Skip => {}
-            }
-        }
-        effects
-    }
-}
-
-impl Outbox {
-    pub fn new(conn: u64) -> Outbox {
-        Outbox {
-            conn,
-            queue: Mutex::new(Queue {
-                core: ConnCore::new(),
-                lines: VecDeque::new(),
-                #[cfg(test)]
-                events: Vec::new(),
-            }),
-            wake: Notify::new(),
-            drained: Notify::new(),
-            closed: watch::channel(false).0,
-        }
-    }
-
-    /// Queue LINE (with its newline); false when the connection is closed, or is closed now for being over the limit.
-    /// Under the test-hooks sequencer a push outside a serving step is held (and true) until the sequencer releases it.
-    pub fn push(&self, line: Arc<str>) -> bool {
-        #[cfg(feature = "test-hooks")]
-        if let Some(seq) = crate::sequencer::current()
-            && !crate::sequencer::serving()
-        {
-            seq.hold(self.conn, line);
-            return true;
-        }
-        self.push_now(line)
-    }
-
-    /// [`Outbox::push`] at once, whatever step this is.
-    pub(crate) fn push_now(&self, line: Arc<str>) -> bool {
-        let len = line.len();
-        self.step_with(
-            ConnEvent::Push { len },
-            "dropped a client that stopped reading: queued over 16 MiB",
-            Some(line),
-        )
-        .contains(&ConnEffect::Queue)
-    }
-
-    /// Bytes queued for this client and not yet written (a producer that can drop an event asks before it pushes).
-    pub fn queued_bytes(&self) -> usize {
-        self.lock().core.queued_bytes()
-    }
-
-    /// Close the connection now (logged once, with WHY): nothing more is written, and its lines are no longer read.
-    pub fn close(&self, why: &str) {
-        self.step(ConnEvent::Close, why);
-    }
-
-    /// The client left (its socket refused a write): nothing more is written, but the lines it sent before it left are
-    /// still read and served, to its end of file: a CLI that sends `exec/stop` as it exits, behind calls whose answers
-    /// it no longer reads, still has its job stopped.  Logged once, with WHY.
-    fn gone(&self, why: &str) {
-        self.step(ConnEvent::WriteRefused, why);
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
-        saman::lock(&self.queue)
-    }
-
-    /// EV through the core (WHY logged if it is the connection's first close).
-    fn step(&self, ev: ConnEvent, why: &str) -> Vec<ConnEffect> {
-        self.step_with(ev, why, None)
-    }
-
-    fn step_with(&self, ev: ConnEvent, why: &str, line: Option<Arc<str>>) -> Vec<ConnEffect> {
-        let mut q = self.lock();
-        let effects = q.step(ev, line);
-        let closed = q.core.closed();
-        drop(q);
-        if effects.contains(&ConnEffect::Log) {
-            tracing::info!(conn = self.conn, "{why}");
-        }
-        if effects.contains(&ConnEffect::Drop) || effects.contains(&ConnEffect::Pop) {
-            self.drained.notify_waiters();
-        }
-        // the reader's choice: its socket, or this close
-        if closed {
-            self.closed
-                .send_if_modified(|c| !std::mem::replace(c, true));
-        }
-        self.wake.notify_one();
-        effects
-    }
-
-    /// Is the line just read served (true), or has reading stopped?
-    fn line_read(&self) -> bool {
-        self.step(ConnEvent::LineRead, "") == [ConnEffect::Serve]
-    }
-
-    /// Are the client's lines still read?
-    fn reading(&self) -> bool {
-        self.lock().core.reading()
-    }
-
-    /// Reading the client's socket failed (logged once, with WHY).
-    fn read_error(&self, why: &str) {
-        self.step(ConnEvent::ReadError, why);
-    }
-
-    /// A write made no progress for [`STUCK_AFTER`] (logged once, with WHY).
-    fn stuck(&self, why: &str) {
-        self.step(ConnEvent::WriteStuck, why);
-    }
-
-    /// The connection is MCP's from its next byte: no more lines are read; the writer ends after what is queued.
-    fn attached(&self) {
-        self.step(ConnEvent::Attach, "");
-    }
-
-    /// Every event fed to the core so far (tests).
-    #[cfg(test)]
-    fn events(&self) -> Vec<ConnEvent> {
-        self.lock().events.clone()
-    }
-
-    /// Wait until everything queued so far is written (or the connection closed), at most WITHIN on the hub's clock.
-    /// Woken by each write, never by polling: on the virtual clock a poll's sleep would wait for an advance.
-    pub async fn flushed(&self, within: Duration) {
-        crate::soft::done(
-            clock::timeout(within, async {
-                loop {
-                    let note = self.drained.notified();
-                    let mut note = std::pin::pin!(note);
-                    note.as_mut().enable();
-                    if self.lock().core.queued_bytes() == 0 {
-                        return;
-                    }
-                    note.await;
-                }
-            })
-            .await,
-            "clock::timeout",
-        );
-    }
-
-    /// What is queued, taken (tests: an outbox without a writer).
-    #[cfg(test)]
-    pub(crate) fn take_lines(&self) -> Vec<Arc<str>> {
-        let mut q = self.lock();
-        let mut taken = Vec::new();
-        while let Some(l) = q.lines.front().cloned() {
-            q.step(ConnEvent::Written { len: l.len() }, None);
-            taken.push(l);
-        }
-        taken
-    }
-
-    /// The client's end of file: no more lines; the writer ends after what is queued.
-    fn finish(&self) {
-        self.step(ConnEvent::ClientEof, "");
-    }
-
-    async fn closed(&self) {
-        let mut rx = self.closed.subscribe();
-        crate::soft::done(rx.wait_for(|c| *c).await, "conn");
-    }
-
-    /// The line to write next (left queued until written); none when the writer is to end.
-    async fn next(&self) -> Option<Arc<str>> {
-        loop {
-            {
-                let q = self.lock();
-                if !q.core.writing() {
-                    return None;
-                }
-                if let Some(l) = q.lines.front() {
-                    return Some(l.clone());
-                }
-            }
-            self.wake.notified().await;
-        }
-    }
-
-    fn written(&self, len: usize) {
-        self.step(ConnEvent::Written { len }, "");
-    }
-
-    /// EVENT with DATA on this connection only; an event over 16 MiB is not sent (logged).
-    pub fn event(&self, event: &str, data: serde_json::Value) {
-        let text = serde_json::to_string(&Event {
-            event: event.into(),
-            data,
-        })
-        .expect("an event serializes");
-        if text.len() > line::MAX_HUB_LINE {
-            tracing::warn!(
-                conn = self.conn,
-                event,
-                bytes = text.len(),
-                "an event over 16 MiB was not sent"
-            );
-            return;
-        }
-        self.push(format!("{text}\n").into());
-    }
-}
 
 /// The writer task: lines in order, each write given [`STUCK_AFTER`] on the hub's clock to make progress.  It reports
 /// a line written only after writing it all (a `Written` follows its `Push`), and at most one of a refused and a stuck
@@ -307,7 +57,7 @@ async fn write_loop(mut w: OwnedWriteHalf, out: Arc<Outbox>) -> Option<OwnedWrit
         }
         out.written(line.len());
     }
-    let whole = out.lock().core.whole();
+    let whole = out.whole();
     out.close("closed a connection");
     whole.then_some(w)
 }

@@ -117,7 +117,7 @@ fn token_rank(e: &Entry, t: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::extensions::catalog::Detail;
+    use crate::catalog::Detail;
 
     fn entry(
         name: &str,

@@ -4059,6 +4059,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kall"
+version = "0.1.0"
+dependencies = [
+ "eykt",
+ "norn",
+ "pulldown-cmark",
+ "runstav",
+ "saman",
+ "serde",
+ "serde_json",
+ "skuld",
+ "stofn",
+ "tokio",
+ "tracing",
+ "villa",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5822,6 +5840,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonc-parser",
+ "kall",
  "lexopt",
  "libc",
  "memchr",
@@ -5842,6 +5861,7 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-platform-verifier",
+ "safn",
  "saga",
  "saman",
  "secrecy",
@@ -6420,6 +6440,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "safn"
+version = "0.1.0"
+dependencies = [
+ "huginn",
+ "runstav",
+ "serde",
+ "serde_json",
+ "skald",
+ "skuld",
+ "villa",
 ]
 
 [[package]]

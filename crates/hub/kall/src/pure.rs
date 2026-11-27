@@ -1,17 +1,17 @@
 //! One connection's queue and its read-or-closed choice, without I/O (docs/develop/hub.md, "One connection"): what the
 //! shell's events do to the queue of lines for the client, whether a line read is served, and when the writer ends.
-//! The shell ([`super::Outbox`], the writer task and the reader) does the I/O and feeds every event through
+//! The shell ([`crate::Outbox`], the writer task and the reader) does the I/O and feeds every event through
 //! [`ConnCore::step`].
 //!
 //! The edges the shell keeps (each tested in the shell's tests): a `Written` follows the `Push` of its line;
 //! `ClientEof` is the last read event; the writer reports at most one of `WriteRefused` and `WriteStuck`, and ends.
 
-use super::MAX_QUEUED;
+use crate::outbox::MAX_QUEUED;
 use std::collections::VecDeque;
 
 /// What happens to a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConnEvent {
+pub enum ConnEvent {
     /// The hub queues a line of LEN bytes for the client.
     Push { len: usize },
     /// The hub closes the connection (a malformed line, the writer's end).
