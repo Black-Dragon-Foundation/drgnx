@@ -19,9 +19,18 @@ use crate::artifact::image::{self, RECORD, Recorded};
 use crate::artifact::store::Store;
 use crate::artifact::{command, name_ok};
 use crate::linux::podman::{
-    self, ART_INSIDE, BuildReq, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE, RunnerArgs,
-    TARGET, UseMount, WORK,
+    self, ART_INSIDE, BuildReq, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE, OutputMount,
+    RunnerArgs, UseMount, WORK,
 };
+
+use super::OUTPUTS_DIR;
+/// Where an artifact build sees its build folder (`{build}`).
+const BUILD_INSIDE: &str = "/outputs/build";
+
+/// An artifact build's build folder on the host: one folder of the attempt's outputs.
+fn build_dir(dir: &Path) -> PathBuf {
+    dir.join(OUTPUTS_DIR).join("build")
+}
 use crate::sync::cache::{self, CacheJob, MountKind, SuiteCache};
 use crate::sync::register::{Register, epoch_s};
 
@@ -39,6 +48,8 @@ pub(super) struct Run {
     pub argv: Vec<String>,
     pub uses: Vec<UseMount>,
     pub out: Option<PathBuf>,
+    /// The stage's declared outputs, and an artifact build's build folder.
+    pub outputs: Vec<OutputMount>,
     pub caches: Vec<CacheMount>,
     pub env: Vec<(String, String)>,
     /// `(key name, variable)` for the keys an environment entry names (`{key:NAME}`).
@@ -107,7 +118,18 @@ pub(super) fn prepare(
     let mut uses: Vec<UseMount> = vec![];
     let mut ctx = Ctx {
         src: WORK.into(),
-        build: TARGET.into(),
+        // only an artifact build has a build folder; a stage's outputs are its preset's (`{out:NAME}`)
+        build: spec
+            .derived
+            .build
+            .as_ref()
+            .map_or_else(String::new, |_| BUILD_INSIDE.into()),
+        outputs: spec
+            .derived
+            .outputs
+            .iter()
+            .map(|o| (o.name.clone(), forseti::outputs::inside_of(o)))
+            .collect(),
         jobs: forseti::jobs_for(
             grant.cores,
             grant.mem_cap_mib,
@@ -122,17 +144,36 @@ pub(super) fn prepare(
         use_of(&store, spec, u, &mut image, &mut uses, &mut ctx.arts)?;
     }
     // the caches, by role
-    let slot_target = dir.join("target");
+    let outputs_dir = dir.join(OUTPUTS_DIR);
     let job = CacheJob {
         root,
         project,
         trust: spec.trust,
         role: spec.role,
         id: attempt,
-        slot_target: &slot_target,
+        outputs_dir: &outputs_dir,
     };
     let specs: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
-    let mounts = cache::mounts_for(&job, &specs);
+    let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
+    let mut outputs = vec![];
+    for m in mounts.iter().filter(|m| m.kind == MountKind::Output) {
+        std::fs::create_dir_all(&m.host)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", m.host.display())))?;
+        outputs.push(OutputMount {
+            host: m.host.clone(),
+            inside: m.inside.clone(),
+        });
+    }
+    // an artifact build writes its build folder (`{build}`), which `done` reads its `keep` from
+    if spec.derived.build.is_some() {
+        let host = build_dir(dir);
+        std::fs::create_dir_all(&host)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
+        outputs.push(OutputMount {
+            host,
+            inside: BUILD_INSIDE.into(),
+        });
+    }
     let mut caches = vec![];
     for m in mounts.iter().filter(|m| m.kind == MountKind::Cache) {
         for d in std::iter::once(&m.host).chain(m.gate_ro.as_ref().map(|(h, _)| h)) {
@@ -191,6 +232,7 @@ pub(super) fn prepare(
         argv,
         uses,
         out,
+        outputs,
         caches,
         env,
         key_vars,
@@ -327,7 +369,7 @@ pub(super) fn done(root: &Path, dir: &Path, spec: &JobSpec, passed: bool) -> vil
             command::finish(
                 part,
                 passed,
-                &dir.join("target"),
+                &build_dir(dir),
                 b.keep.as_ref(),
                 &mut reg,
                 now,

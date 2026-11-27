@@ -18,42 +18,8 @@ use crate::jobs::{Cx, Entry, JobPack, LintError, env_pairs, strings};
 #[path = "../presets/builtin.rs"]
 mod builtin_files;
 
-/// How a borrowed output folder reaches the tool.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Point {
-    /// An environment variable holding the folder's path.
-    Env(String),
-    /// Argv items appended to the command, `{dir}` replaced by the folder's path.
-    Flag(Vec<String>),
-    /// A bind mount at the output's `path`.
-    Mount,
-}
-
-/// When a folder may be reused.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Reuse {
-    Always,
-    /// Only with the same hash of these files (the hash joins the folder's partition).
-    Lock(Vec<String>),
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TrimDecl {
-    pub unread_days: u32,
-    pub dirs: Vec<String>,
-    pub drop_order: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OutputDecl {
-    pub name: String,
-    pub path: String,
-    pub point: Point,
-    /// The tool trusts file mtimes: the manifest sync applies.
-    pub mtime: bool,
-    pub reuse: Reuse,
-    pub trim: TrimDecl,
-}
+/// The output declarations are `forseti`'s: they ride in the job's `Derived` to the runner.
+pub use forseti::{OutputDecl, Point, Reuse, TrimDecl};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheDecl {
@@ -70,24 +36,8 @@ pub struct JobsDecl {
     pub flag: Vec<String>,
 }
 
-/// The readers that turn a tool's own listing into units.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reader {
-    Lines,
-    CargoMetadata,
-    NpmWorkspaces,
-}
-
-impl Reader {
-    fn parse(s: &str) -> Option<Reader> {
-        match s {
-            "lines" => Some(Reader::Lines),
-            "cargo-metadata" => Some(Reader::CargoMetadata),
-            "npm-workspaces" => Some(Reader::NpmWorkspaces),
-            _ => None,
-        }
-    }
-}
+/// The readers that turn a tool's own listing into units: the named plugins of `units`.
+pub use crate::units::Reader;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitsDecl {
@@ -250,7 +200,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             }
             None => cx.err(
                 u.get("reader").and_then(|r| r.span()),
-                "`reader` is lines, cargo-metadata or npm-workspaces",
+                format!("`reader` is one of {}", Reader::NAMES.join(", ")),
             ),
         }
     }

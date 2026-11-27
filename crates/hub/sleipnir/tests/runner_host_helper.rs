@@ -18,7 +18,7 @@ use sleipnir::helper::keys;
 use sleipnir::linux::jobexec::{HelperSpec, JobExec};
 use sleipnir::linux::parse::Parser;
 use sleipnir::linux::podman::{
-    self, Caps, ContainerImage, ContainerReq, KeyMounts, RunnerArgs, RunnerMounts,
+    self, Caps, ContainerImage, ContainerReq, KeyMounts, OutputMount, RunnerArgs, RunnerMounts,
 };
 use sleipnir::linux::result::ResultJson;
 use sleipnir::linux::{slices, unit};
@@ -481,7 +481,10 @@ mod relay_keys {
             }),
             runner: Some(RunnerMounts {
                 writes_tree: false,
-                target: dir.join("target"),
+                outputs: vec![OutputMount {
+                    host: dir.join("target"),
+                    inside: "/outputs/scratch".into(),
+                }],
                 caches: vec![],
                 git_ro: None,
                 jobserver: None,
@@ -532,8 +535,8 @@ mod relay_keys {
         let argv = job_argv(
             "rk1",
             &a.dir,
-            "test -n \"$JOB_TOKEN\" && sed -n '3,$s/:.*//p' /proc/net/dev | tr -d ' ' > /target/ifaces; \
-             touch /target/started; exec sleep 600",
+            "test -n \"$JOB_TOKEN\" && sed -n '3,$s/:.*//p' /proc/net/dev | tr -d ' ' > /outputs/scratch/ifaces; \
+             touch /outputs/scratch/started; exec sleep 600",
         );
         assert!(
             !argv.iter().any(|s| s.contains(&value)),

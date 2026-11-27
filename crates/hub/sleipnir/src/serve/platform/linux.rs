@@ -359,7 +359,10 @@ impl Platform for LinuxPlatform {
             keys,
             runner: Some(RunnerMounts {
                 writes_tree: meta.spec.writes_tree,
-                target: dir.join("target"),
+                outputs: match &plan {
+                    super::artifacts::Plan::Run(r) => r.outputs.clone(),
+                    _ => vec![],
+                },
                 caches: match &plan {
                     super::artifacts::Plan::Run(r) => r.caches.clone(),
                     _ => vec![],

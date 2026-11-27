@@ -720,9 +720,8 @@ pub fn hold_for_job(dir: &Path) -> villa::Result<Option<Held>> {
     Ok(Some(held))
 }
 
-/// Instance N of slot family KEY (its directories P, under REG's runner folder) and its build dir in the disk
-/// register, used at NOW: on lease and on every use, so the guard ages them from their last job
-/// (`slot:<id>-<n>`, `build:<id>-<n>`).
+/// Instance N of slot family KEY (its directories P, under REG's runner folder) in the disk register, used at NOW: on
+/// lease and on every use, so the guard ages it from its last job (`slot:<id>-<n>`).
 pub fn register(
     reg: &mut Register,
     p: &SlotPaths,
@@ -731,30 +730,27 @@ pub fn register(
     now: u64,
 ) -> villa::Result<()> {
     let id = key.instance_id(n);
-    for (kind, item_id, dir) in [
-        (ItemKind::Slot, format!("slot:{id}"), &p.slot),
-        (ItemKind::BuildDir, format!("build:{id}"), &p.target),
-    ] {
-        let rel = dir
-            .strip_prefix(reg.root())
-            .map_err(|_| villa::Error::refused("a slot outside the runner folder"))?
-            .to_path_buf();
-        reg.add(
-            DiskItem {
-                id: item_id,
-                kind,
-                owner: key.project.clone(),
-                machine: String::new(),
-                bytes: 0,
-                last_used: now,
-                created: now,
-                name: None,
-                budget_bytes: None,
-                trust: key.trust,
-            },
-            &rel,
-        )?;
-    }
+    // a slot owns its checkout only: build output is a stage's declared outputs (never a slot's folder)
+    let rel = p
+        .slot
+        .strip_prefix(reg.root())
+        .map_err(|_| villa::Error::refused("a slot outside the runner folder"))?
+        .to_path_buf();
+    reg.add(
+        DiskItem {
+            id: format!("slot:{id}"),
+            kind: ItemKind::Slot,
+            owner: key.project.clone(),
+            machine: String::new(),
+            bytes: 0,
+            last_used: now,
+            created: now,
+            name: None,
+            budget_bytes: None,
+            trust: key.trust,
+        },
+        &rel,
+    )?;
     Ok(())
 }
 
@@ -1204,9 +1200,14 @@ mod tests {
             (ItemKind::Slot, 100, 500, JobTrust::Private)
         );
         assert_eq!(rel, Path::new("slots").join(&id));
-        let (build, rel) = reg.get(&format!("build:{id}")).unwrap();
-        assert_eq!((build.kind, build.last_used), (ItemKind::BuildDir, 500));
-        assert_eq!(rel, Path::new("slots-target").join(&id));
+        // a slot owns its checkout only: build output is the job's declared outputs (Task 36), never a slot's folder, so
+        // there is no `build:<id>` item and no `slots-target` entry for the guard to age
+        assert!(
+            reg.get(&format!("build:{id}")).is_none(),
+            "{:?}",
+            reg.items()
+        );
+        assert_eq!(reg.items().len(), 1);
         // a slot whose paths are not under the register's folder is refused
         let elsewhere = paths(&t.path().join("other"), &k, 1);
         assert!(register(&mut reg, &elsewhere, &k, 1, 600).is_err());

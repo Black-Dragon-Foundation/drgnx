@@ -14,6 +14,9 @@ use forseti::{Limits, MachineState, Profile};
 use std::io;
 use std::path::Path;
 
+/// An attempt's folder of output folders, under its own folder (one subfolder per declared output).
+pub(in crate::serve) const OUTPUTS_DIR: &str = "outputs";
+
 #[cfg(target_os = "linux")]
 mod artifacts;
 #[cfg(target_os = "macos")]

@@ -21,6 +21,8 @@ pub struct Ctx {
     /// The artifact build's output folder; none outside a build.
     pub out: Option<String>,
     pub build: String,
+    /// The stage's declared outputs, each at its fixed path inside (`{out:NAME}`).
+    pub outputs: BTreeMap<String, String>,
     pub arts: BTreeMap<String, String>,
     pub caches: BTreeMap<String, String>,
     /// An author's job: the gate's partition of each cache, read-only (`{gate:NAME}`).
@@ -133,6 +135,7 @@ fn lookup(name: &str, ctx: &Ctx) -> Result<String, String> {
         }
         _ => match name.split_once([':', '.']) {
             Some(("art", n)) if name.as_bytes()[3] == b':' => named(&ctx.arts, n, "artifact"),
+            Some(("out", n)) if name.as_bytes()[3] == b':' => named(&ctx.outputs, n, "output"),
             Some(("cache", n)) if name.as_bytes()[5] == b':' => named(&ctx.caches, n, "cache"),
             Some(("gate", n)) if name.as_bytes()[4] == b':' => {
                 named(&ctx.gates, n, "gate partition")
@@ -222,7 +225,8 @@ mod tests {
         Ctx {
             src: "/work".into(),
             out: Some("/out".into()),
-            build: "/target".into(),
+            build: "/outputs/build".into(),
+            outputs: [("tree".to_string(), "/outputs/tree".to_string())].into(),
             arts: [("hub-bin".to_string(), "/art/hub-bin".to_string())].into(),
             caches: [("ccache".to_string(), "/cache/ccache".to_string())].into(),
             gates: [("ccache".to_string(), "/cache-gate/ccache".to_string())].into(),
@@ -249,6 +253,7 @@ mod tests {
                 "make",
                 "-C{src}",
                 "O={build}",
+                "T={out:tree}",
                 "-j{jobs}",
                 "{art:hub-bin}/bin/hub",
                 "--cache={cache:ccache}",
@@ -266,7 +271,8 @@ mod tests {
             v(&[
                 "make",
                 "-C/work",
-                "O=/target",
+                "O=/outputs/build",
+                "T=/outputs/tree",
                 "-j6",
                 "/art/hub-bin/bin/hub",
                 "--cache=/cache/ccache",
@@ -297,6 +303,12 @@ mod tests {
             .message()
             .to_string();
         assert!(e.contains("{island}"), "{e}");
+        // an output the stage does not declare is refused by name
+        let e = expand(&v(&["{out:nope}"]), &ctx())
+            .unwrap_err()
+            .message()
+            .to_string();
+        assert!(e.contains("{out:nope}") && e.contains("output"), "{e}");
         let c = Ctx { out: None, ..ctx() };
         assert!(
             expand(&v(&["{out}"]), &c)

@@ -322,6 +322,10 @@ pub struct Derived {
     /// The caches the job uses ([`crate::caches::CacheSpec`]).
     #[serde(default)]
     pub caches: Vec<crate::caches::CacheSpec>,
+    /// The build-output folders the job's stage declares through its preset ([`crate::outputs::OutputDecl`]): a stage
+    /// with none gets no build folder and mounts none.
+    #[serde(default)]
+    pub outputs: Vec<crate::outputs::OutputDecl>,
     /// An artifact job: what it builds. The runner builds it itself and commits the result ([`ArtifactBuild`]).
     #[serde(default)]
     pub build: Option<crate::artifact::ArtifactBuild>,

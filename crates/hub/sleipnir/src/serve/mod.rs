@@ -1264,7 +1264,7 @@ impl<W: Write> Serve<W> {
                     input_key,
                     slot: None,
                 };
-                let made = ["src", "target"]
+                let made = ["src", platform::OUTPUTS_DIR]
                     .iter()
                     .try_for_each(|d| fs::create_dir_all(dir.join(d)))
                     .and_then(|()| attempts::write_meta(&dir, &meta));
