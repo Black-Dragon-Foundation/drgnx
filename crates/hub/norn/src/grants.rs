@@ -1904,7 +1904,7 @@ mod tests {
             (
                 "a proposed tx, deny-listed",
                 agent_in("s2", Some(a), true),
-                new_at("option:global:load-path".into(), None),
+                new_at("option:global:agents.hook-rules".into(), None),
                 Err(options::DENIED),
             ),
             (
@@ -2112,7 +2112,7 @@ mod tests {
             (
                 "control: the user, deny-listed",
                 user(),
-                new_at("option:global:load-path".into(), None),
+                new_at("option:global:agents.hook-rules".into(), None),
                 Ok(()),
             ),
             (
