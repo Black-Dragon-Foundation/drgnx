@@ -56,6 +56,33 @@ impl W {
             .unwrap()
     }
 
+    /// The commit entity `commit:SHA`, as the runners' effects make it.
+    async fn commit(&self, sha: &str) {
+        let id = format!("commit:{sha}");
+        self.db
+            .write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+                entity::create(
+                    tx,
+                    EntityNew {
+                        id,
+                        kind: "commit".into(),
+                        project: None,
+                        title: Some("a commit".into()),
+                        status: None,
+                        body: None,
+                        priority: None,
+                        assignee: None,
+                        data: json!({}),
+                        origin: Origin::Recorded,
+                        source: None,
+                    },
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
     async fn data(&self, id: &str) -> Value {
         let id = id.to_owned();
         let text: String = self
@@ -163,8 +190,7 @@ fn sent(call: impl FnOnce(&dyn Fn(&CheckEnded))) -> Vec<RunRecord> {
     let sink = got.clone();
     let f = on_check_ended_with(move |r| saman::lock(&sink).push(r));
     call(&f);
-    let out = saman::lock(&got).clone();
-    out
+    std::mem::take(&mut *saman::lock(&got))
 }
 
 // [D] a temp work.db
@@ -318,6 +344,7 @@ fn a_run_links_to_its_commit_and_task() {
         })
         .await
         .unwrap();
+        w.commit("c0ffee").await;
         let r = sent(|f| f(&end(CheckRole::Gate))).remove(0);
         let id = record_run(&w.db, &r).await.unwrap();
         assert_eq!(w.live_links("ran_for", &id, "commit:c0ffee").await, 1);
@@ -443,28 +470,26 @@ fn task_read_find_kind_run_finds_a_gate_check_and_a_recording() {
         assert!(!err, "{text}");
         let mut gate = sent(|f| f(&end(CheckRole::Gate))).remove(0);
         gate.project = Some(pid.clone());
-        record_run(&w.db, &gate).await.unwrap();
+        let gate_id = record_run(&w.db, &gate).await.unwrap();
         let mut rec = from_manifest(Path::new("/r/2026-11-01-smoke"), &manifest("complete"))
             .unwrap()
             .unwrap();
         rec.project = Some(pid);
-        record_run(&w.db, &rec).await.unwrap();
+        let rec_id = record_run(&w.db, &rec).await.unwrap();
         let (err, text, o) = w
             .call(&a, "task_read", json!({"op": "find", "kind": "run"}))
             .await;
         assert!(!err, "{text}");
-        let titles: Vec<&str> = o["tasks"]
+        let mut ids: Vec<&str> = o["tasks"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|t| t["title"].as_str().unwrap())
+            .map(|t| t["id"].as_str().unwrap())
             .collect();
-        assert_eq!(titles.len(), 2, "{o}");
-        assert!(titles.contains(&"check uw-gate: fail"), "{titles:?}");
-        assert!(
-            titles.contains(&"recording 2026-11-01-smoke: complete"),
-            "{titles:?}"
-        );
+        ids.sort_unstable();
+        let mut want = [gate_id.as_str(), rec_id.as_str()];
+        want.sort_unstable();
+        assert_eq!(ids, want, "{o}");
     })
 }
 
@@ -476,6 +501,7 @@ fn graph_read_neighbors_of_a_commit_include_its_runs() {
         let (home, pid) = w.place("pa");
         let a = w.agent(&home);
         w.call(&a, "task_read", json!({"op": "find"})).await;
+        w.commit("c0ffee").await;
         let mut gate = sent(|f| f(&end(CheckRole::Gate))).remove(0);
         gate.project = Some(pid);
         let run = record_run(&w.db, &gate).await.unwrap();
@@ -504,6 +530,7 @@ fn compaction_drops_old_stages_and_keeps_the_run() {
     saman::block_on_current(async {
         let w = W::new().await;
         let now = crate::clock::wall_secs() as u64;
+        w.commit("c0ffee").await;
         let mut old = sent(|f| f(&end(CheckRole::Gate))).remove(0);
         old.started = now - 100 * 86_400;
         old.ended = Some(now - 100 * 86_400 + 60);

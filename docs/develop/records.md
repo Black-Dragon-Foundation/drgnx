@@ -210,6 +210,30 @@ not a record. The disk register counts it (`records-backup` items, with the nigh
 "The backups on the disk register"): it stays at least a day, goes only after 3 days, and only when the disk is below
 the free-space floor or over drgnx's quota, oldest first. Nothing else removes one.
 
+## Run records
+
+A merge-gate check that ended and a recording that finished each become one `run` entity in `work.db`
+(`records/runs.rs`). Only the hub writes one (`Class::System`; an agent, an outside agent or the user is refused with
+`runs are the hub's`).
+
+- **Gate checks.** The hub subscribes `Queue::on_check_ended` when the disk sources are added. A check with
+  `role: gate` makes a run titled `check <tag or tree>: <verdict>`; an author's check (an agent's or the user's tip)
+  makes none. The run keeps the verdict, the times, the tree, the commit, the artifact keys and each stage's name,
+  verdict, test counts (`[ran, failed]`) and duration; not the job ids or logs.
+- **Recordings.** The recordings source reads each manifest it lists: a `complete` one makes a run titled `recording
+  <dir>: complete`, with the manifest's provenance, adapters and providers, its spend (`cost_usd`) and `replay`, the
+  command that replays it (`DRGNX_REPLAY=<dir> ratatoskr serve`). An `incomplete` one makes none yet; a manifest of
+  another format or a newer version is skipped and logged. When the disk register removes a recording, its run stays and
+  `replay` becomes `replay_gone: true`.
+- **Links.** `ran_for` goes from the run to the commit (`commit:<sha>`, when the graph has it) and to each live plan
+  or task whose ledger names the check's worktree.
+- **Writing twice is writing once.** The id is `run:rec-<hash of source and key>`: a check's id, a recording's
+  directory name. A write of the same run with the same fields and links makes no tx; a changed field updates the run.
+- **Finding them.** `task_read` with `{op: "find", kind: "run"}` lists them (words search their titles);
+  `graph_read` `neighbors` of a commit shows the runs that ran for it.
+- **Their life.** The nightly timer, after the copy of `work.db`, drops the `stages` of runs that ended more than 90
+  days ago (`stages_dropped: true`); the run, its verdict and its links stay.
+
 ## Writing specs and decisions
 
 `records/write` (tool `records_write`) and `records/read` (`records_read`) take a spec or decision by section. A read
