@@ -269,7 +269,9 @@ impl Probe {
         };
         for e in dir.flatten() {
             let read = |f: &str| {
-                crate::fsio::read_to_string(e.path().join(f)).map(|s| s.trim().to_string())
+                // `class/power_supply/NAME` is a link into the device tree
+                crate::fsio::read_sys_to_string(&self.sys_root, e.path().join(f))
+                    .map(|s| s.trim().to_string())
             };
             match read("type").as_deref() {
                 Ok("Battery") => p.battery = true,

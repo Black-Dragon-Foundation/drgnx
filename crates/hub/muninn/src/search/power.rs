@@ -46,7 +46,8 @@ pub fn sysfs_on_battery(root: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(root.join("class/power_supply")) else {
         return false;
     };
-    let read = |p: &Path| crate::fsio::read_to_string(p).unwrap_or_default();
+    // `class/power_supply/NAME` is a link into the device tree
+    let read = |p: &Path| crate::fsio::read_sys_to_string(root, p).unwrap_or_default();
     let (mut mains, mut online) = (false, false);
     for e in entries.flatten() {
         let dir = e.path();
@@ -91,6 +92,19 @@ mod tests {
         supply(root.path(), "AC", "Mains", Some("0"));
         supply(root.path(), "ADP1", "Mains", Some("1"));
         assert!(!sysfs_on_battery(root.path()));
+    }
+
+    /// Pattern D. The kernel's `class/power_supply/NAME` entries are links into the device tree.
+    #[test]
+    fn supplies_are_read_through_the_kernels_links() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("devices/ACPI:00/AC");
+        std::fs::create_dir_all(&real).unwrap();
+        crate::fsio::write(real.join("type"), "Mains\n").unwrap();
+        crate::fsio::write(real.join("online"), "0\n").unwrap();
+        std::fs::create_dir_all(root.path().join("class/power_supply")).unwrap();
+        std::os::unix::fs::symlink(&real, root.path().join("class/power_supply/AC")).unwrap();
+        assert!(sysfs_on_battery(root.path()));
     }
 
     /// Pattern D.
