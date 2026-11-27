@@ -40,6 +40,8 @@ pub struct LinuxPlatform {
     disk_quota_gb: Option<u64>,
     /// The most instances one slot family may have (`[slots] max_slots`).
     max_slots: u32,
+    /// The kind of storage (`[disk] ephemeral`, `hosted`).
+    storage: super::Storage,
     /// What the disk can move, MiB/s (`[io] device_mbps`).
     io_device_mbps: Option<f64>,
     /// The timing slice's partition fallback was said (once per runner).
@@ -75,6 +77,7 @@ impl LinuxPlatform {
             kvm_projects: podman::kvm_projects(&conf),
             disk_quota_gb: super::disk_quota_gb(&conf),
             max_slots: super::max_slots(&conf),
+            storage: super::storage(&conf),
             io_device_mbps: super::io_device_mbps(&conf),
             exe: exe.to_path_buf(),
             partition_said: AtomicBool::new(false),
@@ -95,6 +98,7 @@ impl LinuxPlatform {
             kvm_projects: vec![],
             disk_quota_gb: None,
             max_slots: crate::sync::slot::DEFAULT_MAX_SLOTS,
+            storage: super::Storage::default(),
             io_device_mbps: None,
             features: vec![],
             partition_said: AtomicBool::new(false),
@@ -146,7 +150,13 @@ impl LinuxPlatform {
 
 impl Platform for LinuxPlatform {
     fn machine(&self, now: u64, limits: &Limits) -> io::Result<MachineState> {
-        self.probe.machine(now, limits)
+        let mut state = self.probe.machine(now, limits)?;
+        // what admission reads of the work disk: a read-only flip, a network filesystem, btrfs's unallocated bytes
+        state.disk_health = crate::sync::fs::machine_readings(std::slice::from_ref(&self.root))
+            .first()
+            .map(|r| r.health())
+            .unwrap_or_default();
+        Ok(state)
     }
 
     fn limits(&self, profile: Profile) -> Limits {
@@ -622,6 +632,14 @@ impl Platform for LinuxPlatform {
         let dev = fs::canonicalize(&source).unwrap_or_else(|_| PathBuf::from(&source));
         let name = dev.file_name()?.to_str()?;
         unallocated(Path::new("/sys/fs/btrfs"), name)
+    }
+
+    fn fs_readings(&self, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+        crate::sync::fs::machine_readings(roots)
+    }
+
+    fn storage(&self) -> super::Storage {
+        self.storage
     }
 
     fn disk_quota_gb(&self) -> Option<u64> {

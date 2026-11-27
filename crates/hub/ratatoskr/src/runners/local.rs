@@ -199,6 +199,9 @@ impl LocalRunner {
             classes: forseti::disk::classes(&items, now, pins, &DiskRules::standard()),
             changed: items,
             gone: reg.take_gone(),
+            fs: sleipnir::sync::fs::machine_readings(std::slice::from_ref(&self.root)),
+            ephemeral: false,
+            hosted: false,
         };
         Some((report, done))
     }
@@ -413,6 +416,7 @@ fn counted(running: &[RunningJob], last: LastStart, now: u64) -> MachineState {
         disk_free_gb: 0,
         disk_total_gb: 0,
         disk_unused_gib: 0,
+        disk_health: Default::default(),
         on_ac: true,
         last_start: last.at,
         last_start_small: last.small,

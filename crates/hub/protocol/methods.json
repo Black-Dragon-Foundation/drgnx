@@ -36453,6 +36453,88 @@
       },
       "result": {
         "$defs": {
+          "DiskBtrfs": {
+            "additionalProperties": false,
+            "description": "btrfs's allocation (bytes) and where its levels put it.",
+            "properties": {
+              "data_total": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "data_used": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "dynamic_reclaim": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "level": {
+                "description": "`ok`, `warn` (under 32 GiB unallocated), `floor` (under 16) or `hold` (under 4).",
+                "type": "string"
+              },
+              "meta_total": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "meta_used": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reclaim_bytes": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reclaim_count": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "slack": {
+                "description": "Allocated less used, in data chunks.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "still_s": {
+                "description": "How long the reclaim counters have stood still, seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "unallocated": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "unallocated",
+              "data_total",
+              "data_used",
+              "meta_total",
+              "meta_used",
+              "slack",
+              "level"
+            ],
+            "type": "object"
+          },
           "DiskClass": {
             "additionalProperties": false,
             "description": "One kind's use of a machine's disk.",
@@ -36525,6 +36607,140 @@
             ],
             "type": "object"
           },
+          "DiskFs": {
+            "additionalProperties": false,
+            "description": "One filesystem of a machine (bytes). `level` is `ok`, `warn` or `alarm`.",
+            "properties": {
+              "adapter": {
+                "description": "An adapter read this type; false: only the common readings.",
+                "type": "boolean"
+              },
+              "btrfs": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DiskBtrfs"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "effective_free": {
+                "description": "The smaller of the free space and a quota's.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "free": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "fstype": {
+                "type": "string"
+              },
+              "inodes_free": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "inodes_total": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "latency_ms": {
+                "description": "The device's mean time per IO since boot, ms.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "level": {
+                "type": "string"
+              },
+              "memory": {
+                "description": "A tmpfs: its use is memory.",
+                "type": "boolean"
+              },
+              "mount": {
+                "type": "string"
+              },
+              "network": {
+                "type": "boolean"
+              },
+              "notes": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/DiskNote"
+                },
+                "type": "array"
+              },
+              "quota_free": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "read_only": {
+                "type": "boolean"
+              },
+              "temp_c": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "total": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mount",
+              "fstype",
+              "free",
+              "total",
+              "effective_free",
+              "level",
+              "adapter"
+            ],
+            "type": "object"
+          },
+          "DiskNote": {
+            "additionalProperties": false,
+            "description": "What an adapter found on a filesystem; `command` is for the user to run, never the runner.",
+            "properties": {
+              "command": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "level": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "level",
+              "text"
+            ],
+            "type": "object"
+          },
           "MachineDisk": {
             "additionalProperties": false,
             "description": "One machine's disk, as its runner last reported it (bytes; GB is 10⁹).",
@@ -36545,10 +36761,22 @@
                 },
                 "type": "array"
               },
+              "ephemeral": {
+                "description": "The storage may vanish (an instance store, a hosted runner's work disk): nothing is pinned there.",
+                "type": "boolean"
+              },
               "free": {
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "fs": {
+                "default": [],
+                "description": "Each filesystem the runner's folders live on, as its adapters read them (the runner folder's first).",
+                "items": {
+                  "$ref": "#/$defs/DiskFs"
+                },
+                "type": "array"
               },
               "items": {
                 "default": [],

@@ -41,6 +41,8 @@ pub(super) struct DiskState {
     pub reported: BTreeMap<String, DiskItem>,
     /// Items gone since the last report.
     pub gone: BTreeSet<String>,
+    /// What evictions really gave back, per kind (the plan counts with it).
+    pub ratios: sg::Ratios,
 }
 
 impl DiskState {
@@ -62,6 +64,7 @@ impl DiskState {
             pending: vec![],
             reported: BTreeMap::new(),
             gone: BTreeSet::new(),
+            ratios: sg::Ratios::default(),
         }
     }
 }
@@ -96,10 +99,26 @@ impl<W: Write> Serve<W> {
     /// The rules this runner's passes keep: §4.8's, with the owner's cap from its own `runner.conf` (the hub's own
     /// cap applies to its orders, [`owners_quota`]).
     pub(super) fn disk_rules(&self) -> DiskRules {
+        let storage = self.platform.storage();
+        // a hosted runner's small disk gets floors that scale to it
+        // (read only for a hosted runner: a pass's own `df` reads are the guard's to count)
+        let total_gb = if storage.hosted {
+            self.platform
+                .df(&self.cfg.root)
+                .map_or(0, |d| d.total / sg::GB)
+        } else {
+            0
+        };
         DiskRules {
             quota_gb: owners_quota(self.platform.disk_quota_gb(), None),
-            ..DiskRules::standard()
+            ..DiskRules::for_machine(total_gb, storage.hosted)
         }
+    }
+
+    /// Every filesystem the runner's folders live on: the runner folder's first, then the image store's graph root.
+    fn fs_now(&self) -> Vec<forseti::disk::FsReading> {
+        self.platform
+            .fs_readings(std::slice::from_ref(&self.cfg.root))
     }
 
     /// What is in use now: the live attempts' job folders, their slots and build dirs, and what the hub's pins say is
@@ -203,7 +222,27 @@ impl<W: Write> Serve<W> {
                 }
                 let items = reg.items();
                 let ours = items.iter().map(|i| i.bytes).sum();
-                let mut plan = sg::plan(df, ours, &items, &self.disk.pins, &rules, epoch_s());
+                // btrfs under 16 GiB unallocated plans as if below the floor, whatever `df` says
+                let forced = self.fs_now().iter().any(|r| {
+                    r.btrfs.as_ref().is_some_and(|b| {
+                        forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor
+                    })
+                });
+                let extra = sg::Extra {
+                    force_floor: forced,
+                    ratios: Some(&self.disk.ratios),
+                };
+                let mut plan =
+                    sg::plan_with(df, ours, &items, &self.disk.pins, &rules, epoch_s(), &extra);
+                if forced {
+                    // `apply` stops a floor eviction once `df` says the floor is met: these are ordered by btrfs's
+                    // allocation, which `df` does not show
+                    for e in &mut plan {
+                        if e.why == Why::Floor {
+                            e.why = Why::Ordered("btrfs under 16 GiB unallocated".into());
+                        }
+                    }
+                }
                 plan.extend(
                     items
                         .iter()
@@ -271,6 +310,9 @@ impl<W: Write> Serve<W> {
         self.disk.guarding = false;
         self.disk.last_pass = Instant::now();
         for e in done.iter().filter(|e| e.refused.is_none()) {
+            if let Some(freed) = e.freed {
+                self.disk.ratios.observe(e.kind, e.bytes, freed);
+            }
             self.mark(&e.id, "evicted", &e.why.text());
             self.disk.gone.insert(e.id.clone());
             if let Some(sid) = e.id.strip_prefix("slot:") {
@@ -336,6 +378,7 @@ impl<W: Write> Serve<W> {
         );
         gone.retain(|id| !now.contains_key(id));
         let rules = self.disk_rules();
+        let storage = self.platform.storage();
         let report = DiskReport {
             free: df.avail,
             total: df.total,
@@ -345,6 +388,9 @@ impl<W: Write> Serve<W> {
             classes: classes(&items, epoch_s(), &self.disk.pins, &rules),
             changed,
             gone: gone.into_iter().collect(),
+            fs: self.fs_now(),
+            ephemeral: storage.ephemeral,
+            hosted: storage.hosted,
         };
         self.disk.reported = now;
         Some(report)

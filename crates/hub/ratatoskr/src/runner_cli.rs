@@ -690,14 +690,29 @@ pub fn format_disk(v: &Value) -> String {
         if !extra.is_empty() {
             line(format!("  {}", extra.join(" · ")));
         }
+        let fs = m["fs"].as_array().cloned().unwrap_or_default();
+        for f in &fs {
+            for l in format_fs(f) {
+                line(l);
+            }
+        }
+        // on btrfs a size is an upper bound: shared extents are counted twice
+        let btrfs = fs.iter().any(|f| f["btrfs"].is_object());
+        let size = |b: u64| {
+            if btrfs {
+                format!("≤ {}", gb(b))
+            } else {
+                gb(b)
+            }
+        };
         for c in m["classes"].as_array().cloned().unwrap_or_default() {
             let n = |k: &str| c[k].as_u64().unwrap_or(0);
             line(format!(
                 "  {:<15} {:>3} {:>9} {:>9} evictable",
                 c["kind"].as_str().unwrap_or(""),
                 n("items"),
-                gb(n("bytes")),
-                gb(n("evictable_bytes"))
+                size(n("bytes")),
+                size(n("evictable_bytes"))
             ));
         }
         for i in m["items"].as_array().cloned().unwrap_or_default() {
@@ -713,9 +728,105 @@ pub fn format_disk(v: &Value) -> String {
             };
             line(format!(
                 "    {id:<28} {:>9} {}",
-                gb(i["bytes"].as_u64().unwrap_or(0)),
+                size(i["bytes"].as_u64().unwrap_or(0)),
                 i["state"].as_str().unwrap_or("")
             ));
+        }
+    }
+    out
+}
+
+/// One filesystem of `runner disk`: its line, btrfs's block, and what the adapter found with the user's command.
+fn format_fs(f: &Value) -> Vec<String> {
+    let n = |k: &str| f[k].as_u64();
+    let flag = |k: &str| f[k].as_bool().unwrap_or(false);
+    let mut out = Vec::new();
+    let free = match n("quota_free") {
+        Some(q) if q < n("free").unwrap_or(0) => format!("{} free (quota)", gb(q)),
+        _ => format!("{} free", gb(n("free").unwrap_or(0))),
+    };
+    let head = format!("{free} of {}", gb(n("total").unwrap_or(0)));
+    let mut bits: Vec<String> = Vec::new();
+    if let (Some(free), Some(total)) = (n("inodes_free"), n("inodes_total"))
+        && total > 0
+        && free * 10 < total
+    {
+        bits.push(format!("inodes {}% free", free * 100 / total));
+    }
+    if flag("network") {
+        bits.push("network".into());
+    }
+    if flag("memory") {
+        bits.push("memory".into());
+    }
+    if flag("read_only") {
+        bits.push("read-only".into());
+    }
+    if let Some(ms) = f["latency_ms"].as_f64() {
+        bits.push(format!("{ms:.1} ms/IO"));
+    }
+    if let Some(c) = f["temp_c"].as_f64() {
+        bits.push(format!("{c:.0}°C"));
+    }
+    if !flag("adapter") {
+        bits.push("no adapter".into());
+    }
+    out.push(format!(
+        "  {} {} · {head}",
+        f["mount"].as_str().unwrap_or(""),
+        f["fstype"].as_str().unwrap_or("")
+    ));
+    if !bits.is_empty() {
+        out.push(format!("    {}", bits.join(" · ")));
+    }
+    let b = &f["btrfs"];
+    if b.is_object() {
+        let g = |k: &str| b[k].as_u64().unwrap_or(0);
+        out.push(format!(
+            "    btrfs {} unallocated ({})",
+            gb(g("unallocated")),
+            b["level"].as_str().unwrap_or("")
+        ));
+        out.push(format!(
+            "    data {:.1}/{} (slack {}) · meta {:.1}/{}",
+            g("data_used") as f64 / 1e9,
+            gb(g("data_total")),
+            gb(g("slack")),
+            g("meta_used") as f64 / 1e9,
+            gb(g("meta_total")),
+        ));
+        if let Some(count) = b["reclaim_count"].as_u64() {
+            let mut l = format!(
+                "    reclaim {count} times, {} B",
+                b["reclaim_bytes"].as_u64().unwrap_or(0)
+            );
+            if let Some(s) = b["still_s"].as_u64() {
+                if s >= 3600 {
+                    l.push_str(&format!(", still {}h", s / 3600));
+                } else {
+                    l.push_str(&format!(", still {}m", s / 60));
+                }
+            }
+            match b["dynamic_reclaim"].as_bool() {
+                Some(true) => l.push_str(" · dynamic reclaim on"),
+                Some(false) => l.push_str(" · dynamic reclaim off"),
+                None => {}
+            }
+            out.push(l);
+        }
+    }
+    for note in f["notes"].as_array().cloned().unwrap_or_default() {
+        let mark = match note["level"].as_str() {
+            Some("alarm") => "!",
+            Some("warn") => "~",
+            _ => continue,
+        };
+        out.push(format!(
+            "    {mark} {}",
+            note["text"].as_str().unwrap_or("")
+        ));
+        if let Some(c) = note["command"].as_str() {
+            out.push(format!("      run: {c}"));
         }
     }
     out
@@ -1012,6 +1123,100 @@ mod tests {
         );
         assert!(lines[4].starts_with("  benched: image pull"), "{text}");
         assert!(format_list(&json!({"runners": []})).starts_with("no runners"));
+    }
+
+    /// [D] golden: on a btrfs the block shows the allocation with its level, the data slack and the reclaim counters'
+    /// trend, the adapter's findings with the command for the user, and every size as an upper bound (`≤`: shared
+    /// extents are counted twice).
+    #[test]
+    fn runner_disk_prints_the_btrfs_block() {
+        let text = format_disk(&json!({"machines": [{
+            "name": "desk", "free": 412_000_000_000u64, "total": 1_000_000_000_000u64, "ours": 88_200_000_000u64,
+            "quota": 200_000_000_000u64,
+            "fs": [{
+                "mount": "/srv", "fstype": "btrfs", "free": 412_000_000_000u64, "total": 1_000_000_000_000u64,
+                "effective_free": 412_000_000_000u64, "level": "alarm", "adapter": true,
+                "latency_ms": 4.0, "temp_c": 47.0,
+                "btrfs": {"unallocated": 12_000_000_000u64, "data_total": 300_000_000_000u64,
+                          "data_used": 100_000_000_000u64, "meta_total": 10_000_000_000u64,
+                          "meta_used": 5_000_000_000u64, "slack": 200_000_000_000u64, "level": "floor",
+                          "reclaim_count": 7, "reclaim_bytes": 4096, "dynamic_reclaim": false, "still_s": 7200},
+                "notes": [{"level": "alarm", "text": "btrfs: 12.0 GB unallocated",
+                           "command": "sudo btrfs balance start -dusage=50 /srv"}]
+            }],
+            "classes": [{"kind": "build-dir", "items": 2, "bytes": 10_500_000_000u64,
+                         "evictable_bytes": 5_000_000_000u64}],
+            "items": [{"id": "build:p-0", "kind": "build-dir", "owner": "p", "bytes": 5_000_000_000u64,
+                       "last_used": 1, "state": "evictable"}]
+        }]}));
+        let want = "\
+desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
+  quota 200.0 GB
+  /srv btrfs · 412.0 GB free of 1000.0 GB
+    4.0 ms/IO · 47°C
+    btrfs 12.0 GB unallocated (floor)
+    data 100.0/300.0 GB (slack 200.0 GB) · meta 5.0/10.0 GB
+    reclaim 7 times, 4096 B, still 2h · dynamic reclaim off
+    ! btrfs: 12.0 GB unallocated
+      run: sudo btrfs balance start -dusage=50 /srv
+  build-dir         2 ≤ 10.5 GB  ≤ 5.0 GB evictable
+    build:p-0                     ≤ 5.0 GB evictable
+";
+        assert_eq!(text, want);
+        for l in text.lines() {
+            assert!(l.chars().count() <= WIDTH, "{l:?} is over {WIDTH} columns");
+        }
+        // a machine with no btrfs prints plain sizes
+        assert!(!format_disk(&json!({"machines": [{
+            "name": "x", "free": 1u64, "total": 2u64, "ours": 1u64,
+            "classes": [{"kind": "slot", "items": 1, "bytes": 1_000_000_000u64, "evictable_bytes": 0}], "items": []
+        }]}))
+        .contains('≤'));
+    }
+
+    /// [D] golden: every filesystem the runner's folders live on, each by its mount and type, with what its adapter
+    /// gave: the quota as the limit, inodes, the network, memory, a read-only flip, the latency, and "no adapter".
+    #[test]
+    fn runner_disk_prints_each_filesystem() {
+        let text = format_disk(&json!({"machines": [{
+            "name": "vm", "free": 100_000_000_000u64, "total": 900_000_000_000u64, "ours": 1_000_000_000u64,
+            "fs": [
+                {"mount": "/", "fstype": "ext4", "free": 100_000_000_000u64, "total": 900_000_000_000u64,
+                 "effective_free": 100_000_000_000u64, "level": "warn", "adapter": true,
+                 "inodes_free": 100_000u64, "inodes_total": 2_000_000u64,
+                 "notes": [{"level": "warn", "text": "ext4: 3 errors since mount"}]},
+                {"mount": "/data", "fstype": "xfs", "free": 1_500_000_000_000u64,
+                 "total": 2_000_000_000_000u64, "effective_free": 25_000_000_000u64, "level": "ok",
+                 "adapter": true, "quota_free": 25_000_000_000u64},
+                {"mount": "/mnt/nas", "fstype": "nfs4", "free": 900_000_000_000u64,
+                 "total": 2_000_000_000_000u64, "effective_free": 900_000_000_000u64, "level": "ok",
+                 "adapter": true, "network": true, "latency_ms": 8.5},
+                {"mount": "/dev/shm", "fstype": "tmpfs", "free": 1_000_000_000u64, "total": 16_000_000_000u64,
+                 "effective_free": 1_000_000_000u64, "level": "ok", "adapter": true, "memory": true},
+                {"mount": "/weird", "fstype": "frobfs", "free": 40_000_000_000u64,
+                 "total": 100_000_000_000u64, "effective_free": 40_000_000_000u64, "level": "ok",
+                 "adapter": false},
+                {"mount": "/ro", "fstype": "ext4", "free": 5_000_000_000u64, "total": 10_000_000_000u64,
+                 "effective_free": 5_000_000_000u64, "level": "alarm", "adapter": true, "read_only": true}
+            ],
+            "classes": [], "items": []
+        }]}));
+        let want = "\
+vm · 100.0 GB free of 900.0 GB · ours 1.0 GB
+  / ext4 · 100.0 GB free of 900.0 GB
+    inodes 5% free
+    ~ ext4: 3 errors since mount
+  /data xfs · 25.0 GB free (quota) of 2000.0 GB
+  /mnt/nas nfs4 · 900.0 GB free of 2000.0 GB
+    network · 8.5 ms/IO
+  /dev/shm tmpfs · 1.0 GB free of 16.0 GB
+    memory
+  /weird frobfs · 40.0 GB free of 100.0 GB
+    no adapter
+  /ro ext4 · 5.0 GB free of 10.0 GB
+    read-only
+";
+        assert_eq!(text, want);
     }
 
     /// [D] golden: `runner disk` prints each runner's free space, what drgnx keeps, the quota and btrfs's unallocated

@@ -343,10 +343,87 @@ pub struct MachineDisk {
     /// btrfs's unallocated bytes, on a btrfs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub btrfs_unallocated: Option<u64>,
+    /// Each filesystem the runner's folders live on, as its adapters read them (the runner folder's first).
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub fs: Vec<DiskFs>,
+    /// The storage may vanish (an instance store, a hosted runner's work disk): nothing is pinned there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub classes: Vec<DiskClass>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub items: Vec<DiskEntry>,
+}
+
+/// One filesystem of a machine (bytes). `level` is `ok`, `warn` or `alarm`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskFs {
+    pub mount: String,
+    pub fstype: String,
+    pub free: u64,
+    pub total: u64,
+    /// The smaller of the free space and a quota's.
+    pub effective_free: u64,
+    pub level: String,
+    /// An adapter read this type; false: only the common readings.
+    pub adapter: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network: bool,
+    /// A tmpfs: its use is memory.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inodes_free: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inodes_total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_free: Option<u64>,
+    /// The device's mean time per IO since boot, ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_c: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub btrfs: Option<DiskBtrfs>,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub notes: Vec<DiskNote>,
+}
+
+/// btrfs's allocation (bytes) and where its levels put it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskBtrfs {
+    pub unallocated: u64,
+    pub data_total: u64,
+    pub data_used: u64,
+    pub meta_total: u64,
+    pub meta_used: u64,
+    /// Allocated less used, in data chunks.
+    pub slack: u64,
+    /// `ok`, `warn` (under 32 GiB unallocated), `floor` (under 16) or `hold` (under 4).
+    pub level: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reclaim_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reclaim_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_reclaim: Option<bool>,
+    /// How long the reclaim counters have stood still, seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still_s: Option<u64>,
+}
+
+/// What an adapter found on a filesystem; `command` is for the user to run, never the runner.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskNote {
+    pub level: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 /// `runners/disk`'s answer.

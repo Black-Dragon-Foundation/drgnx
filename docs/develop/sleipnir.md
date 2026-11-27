@@ -991,6 +991,24 @@ so the report carries btrfs's unallocated bytes too: the device sizes under `/sy
 `disk_total` of `allocation/{data,metadata,system}`, for the file system that holds the runner root
 (`/proc/self/mountinfo`, the longest mount point).
 
+### Disk health on every filesystem (`sync::fs`)
+
+`sync::fs` (under `sync`, so the hub links it too) maps each root (`mountinfo`, or `mount` on a Mac; an overlay
+follows its `upperdir`) to its mount and reads it through a `Ctx` (`/proc` and `/sys` roots, `statvfs`, the quota
+lookup, outside tools), so a row drives each adapter over a fixture tree. The common readings (bytes, root-reserved
+blocks, inodes, a read-only flip from `statvfs` or the mount's `ro`, the device's mean time per IO from `diskstats`,
+an NVMe's hwmon temperature) come first, then the adapter of the type: `btrfs` (`allocation`: devices less every
+class's `disk_total`, the reclaim counters, `dynamic_reclaim`), `ext4`, `xfs` (the directory's `statvfs` under a
+project quota), `zfs`, `bcachefs`, `f2fs`, `apfs`, `tmpfs` (memory), `network`, and `provider` (the interface the
+cloud runner fills). A missing file reads as unknown, never an error. A user quota (`quotactl`) is not read yet.
+The levels, the btrfs notice and its 24 h memory (`NoticeMemory`), the hosted floors and `merged_ids` are pure
+`forseti::disk`. `tool::limited` refuses `sudo`, `doas`, `pkexec` and `balance`: a note carries its command for the
+user. In `serve::disk`, btrfs under 16 GiB plans with `Extra::force_floor` (the floor evictions are then ordered, as
+`df` doesn't show the shortage), `apply` records `Evicted::freed` as the `df` change around each removal, and the
+`Ratios` kept per kind scale what the quota counts a removal to give back. `plan_with` takes the merged set
+(`Pins::merged`) first, then build output idle over two hours. A read-only tree is made writable by its owner to be
+emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_evictions.freed` (migration 16).
+
 ### Platforms (`serve::platform`)
 
 `serve`'s protocol loop never calls the machine itself: everything it asks of it goes through a `Platform`, so one

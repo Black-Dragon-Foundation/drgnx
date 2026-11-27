@@ -47,6 +47,25 @@ See and steer it from a terminal:
 A folder in the runner's folder that drgnx didn't make or record is listed and kept. On a btrfs disk `runner disk`
 also shows the unallocated space, since the free space it reports may not all be usable.
 
+`runner disk` shows every file system the runner's folders live on, by its mount and type, with what its adapter
+reads: ext4's error count, xfs project quotas, zfs pool fullness and snapshots, bcachefs's rebalance, f2fs's cleaning,
+apfs snapshots, and tmpfs as memory. A quota that is smaller than the free space is the limit; free inodes below a
+tenth, a disk that flipped to read-only and a network file system are marked. On btrfs the sizes read `≤`: shared
+extents are counted twice, so what a removal really gives back (`df`'s change) is kept per removal and the plan
+learns from it.
+
+- **btrfs:** under 32 GiB unallocated warns, under 16 GiB runs a cleanup pass as if the disk were below the floor, and
+  under 4 GiB holds heavy jobs (`WaitReason::DiskAlloc`). You get a notice at most once a day while unallocated is
+  under 16 GiB, or while over 50 GiB of data chunks sit unused and btrfs's reclaim counters have not moved for an
+  hour, and one line when it clears. The notice names the command to run, for example
+  `sudo btrfs balance start -dusage=50 /srv`; drgnx never runs it, nor anything with `sudo`.
+- **A read-only disk** holds every job; **a network file system** holds heavy jobs (`WaitReason::DiskNetwork`).
+- **Merged work goes first.** What a merged or retired worktree left (slots, build dirs, outputs) is removed before
+  anything else, at any age; an integration worktree's never.
+- **Hosted and ephemeral storage.** In `runner.conf`, `[disk] hosted = true` scales the floors to the disk (a seventh
+  of it stops work, two sevenths start cleaning) and logs the notices instead of asking you; `[disk] ephemeral = true`
+  pins nothing, since the disk may vanish.
+
 ## Watching a runner
 
 Every runner samples itself: its CPU, memory, pressure, disk and network, and each running job's CPU, memory and IO,

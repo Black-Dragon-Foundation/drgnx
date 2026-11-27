@@ -25,6 +25,7 @@ pub mod bundle;
 pub mod cache;
 pub mod capture;
 pub mod cred;
+pub mod fs;
 pub mod git;
 pub mod guard;
 pub mod mirror;

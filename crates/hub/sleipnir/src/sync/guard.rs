@@ -30,8 +30,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 use std::time::Duration;
 
-use forseti::disk::{DiskItem, DiskRules, ItemKind, ItemState, state_of};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat, unlinkat};
+use forseti::disk::{DiskItem, DiskRules, ItemKind, ItemState, names, state_of};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fchmod, open, openat, statat, unlinkat};
 
 pub use forseti::disk::{Evict, Evicted, Pins, Why};
 
@@ -41,6 +41,9 @@ use super::{Result, refused};
 
 /// A gigabyte, as §4.8's floors and quotas count it.
 pub const GB: u64 = 1_000_000_000;
+
+/// Build output idle this long (more than two hours) goes once the order has not met the floor.
+const FAST_IDLE_S: u64 = 2 * 3600;
 
 /// What `statvfs` says of the runner folder's filesystem, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,9 +116,39 @@ fn newest_images(items: &[DiskItem], keep: u32) -> BTreeSet<&str> {
     out
 }
 
-/// The evictions for ITEMS at NOW, in §4.8's order: first what the owner's quota needs (OURS, the bytes drgnx keeps,
-/// down to `quota_gb`), then, below the evict floor, every item past its age (`apply` stops these once the floor is
-/// met), then caches over their budget. An active or `unknown` item is never planned.
+/// How much of an item's measured size an eviction really gave back, per kind: on btrfs `st_blocks` overcounts shared
+/// extents, so the `df` delta (`Evicted::freed`) is the truth and the plan counts with the observed share.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ratios(BTreeMap<ItemKind, (u64, u64)>);
+
+impl Ratios {
+    /// An eviction of an item MEASURED bytes gave back FREED.
+    pub fn observe(&mut self, kind: ItemKind, measured: u64, freed: u64) {
+        let seen = self.0.entry(kind).or_default();
+        seen.0 = seen.0.saturating_add(freed);
+        seen.1 = seen.1.saturating_add(measured);
+    }
+
+    /// What an item of KIND measured at MEASURED bytes is expected to give back (all of it before any observation).
+    pub fn expected(&self, kind: ItemKind, measured: u64) -> u64 {
+        match self.0.get(&kind) {
+            Some(&(freed, seen)) if seen > 0 => {
+                (u128::from(measured) * u128::from(freed) / u128::from(seen)) as u64
+            }
+            _ => measured,
+        }
+    }
+}
+
+/// What a plan reads besides the items.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Extra<'a> {
+    /// Plan as if below the evict floor (btrfs under 16 GiB unallocated).
+    pub force_floor: bool,
+    pub ratios: Option<&'a Ratios>,
+}
+
+/// [`plan_with`] with nothing extra.
 pub fn plan(
     df: Df,
     ours: u64,
@@ -124,7 +157,39 @@ pub fn plan(
     r: &DiskRules,
     now: u64,
 ) -> Vec<Evict> {
+    plan_with(df, ours, items, pins, r, now, &Extra::default())
+}
+
+/// The evictions for ITEMS at NOW, in §4.8's order: first what the owner's quota needs (OURS, the bytes drgnx keeps,
+/// down to `quota_gb`), then, below the evict floor, every item past its age (`apply` stops these once the floor is
+/// met), then caches over their budget. An active or `unknown` item is never planned.
+///
+/// Task 28's terms: the items of merged worktrees (`pins.merged`) go first, at any age, never an active or pinned one;
+/// after the order, build output idle over 2 h goes too, least recently used first (`apply` stops once the floor is
+/// met); the quota counts what an eviction is expected to give back ([`Ratios`]).
+pub fn plan_with(
+    df: Df,
+    ours: u64,
+    items: &[DiskItem],
+    pins: &Pins,
+    r: &DiskRules,
+    now: u64,
+    extra: &Extra,
+) -> Vec<Evict> {
     let state = |i: &DiskItem| state_of(i, now, &pins.active, &pins.pinned, r);
+    // what a worktree leaves goes first once the hub calls the worktree merged or retired
+    let merged = |i: &DiskItem| {
+        matches!(
+            i.kind,
+            ItemKind::Slot | ItemKind::BuildDir | ItemKind::Output
+        ) && names(&pins.merged, &i.id)
+    };
+    let expected = |i: &DiskItem| {
+        extra
+            .ratios
+            .map_or(i.bytes, |r| r.expected(i.kind, i.bytes))
+    };
+    let below = df.below_evict(r) || extra.force_floor;
     let newest = newest_images(items, r.keep_images_per_name);
     let mut order: Vec<&DiskItem> = items
         .iter()
@@ -146,7 +211,14 @@ pub fn plan(
         } else {
             i.last_used
         };
-        (step(i.kind), !over_budget(i), trust, age_key, i.id.clone())
+        (
+            !merged(i),
+            step(i.kind),
+            !over_budget(i),
+            trust,
+            age_key,
+            i.id.clone(),
+        )
     });
     let mut out: Vec<Evict> = Vec::new();
     let mut taken: BTreeSet<&str> = BTreeSet::new();
@@ -157,7 +229,7 @@ pub fn plan(
             if kept <= cap {
                 break;
             }
-            kept = kept.saturating_sub(i.bytes);
+            kept = kept.saturating_sub(expected(i));
             taken.insert(&i.id);
             out.push(Evict {
                 id: i.id.clone(),
@@ -165,15 +237,32 @@ pub fn plan(
             });
         }
     }
-    if df.below_evict(r) {
+    if below {
         for i in &order {
             let s = state(i);
             let may = match i.kind {
                 ItemKind::Image => s != ItemState::Pinned && !newest.contains(i.id.as_str()),
                 ItemKind::Cache if over_budget(i) => s != ItemState::Pinned,
+                _ if merged(i) => s != ItemState::Pinned,
                 _ => s == ItemState::Evictable,
             };
             if may && taken.insert(&i.id) {
+                out.push(Evict {
+                    id: i.id.clone(),
+                    why: Why::Floor,
+                });
+            }
+        }
+        // still under the floor after the order: build output idle over two hours, least recently used first
+        let mut idle: Vec<&&DiskItem> = order
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::BuildDir | ItemKind::Output))
+            .filter(|i| state(i) != ItemState::Pinned)
+            .filter(|i| now.saturating_sub(i.last_used) > FAST_IDLE_S)
+            .collect();
+        idle.sort_by(|a, b| a.last_used.cmp(&b.last_used).then_with(|| a.id.cmp(&b.id)));
+        for i in idle {
+            if taken.insert(&i.id) {
                 out.push(Evict {
                     id: i.id.clone(),
                     why: Why::Floor,
@@ -208,16 +297,20 @@ pub fn apply(
 ) -> Vec<Evicted> {
     let mut out = Vec::new();
     let mut floor_met = false;
+    // the last `df` reading: the next removal's "before", so each removal costs one `statvfs`
+    let mut last: Option<Df> = None;
     for e in plan {
         if e.why == Why::Floor {
             if floor_met {
                 continue;
             }
-            if !df().is_ok_and(|d| d.below_evict(r)) {
+            last = last.take().or_else(|| df().ok());
+            if !last.is_some_and(|d| d.below_evict(r)) {
                 floor_met = true;
                 continue;
             }
         }
+        let mut freed = None;
         let (kind, bytes, refused) = match reg.get(&e.id) {
             None => (
                 ItemKind::Unknown,
@@ -234,7 +327,20 @@ pub fn apply(
                 let refused = if live(&e.id) {
                     Some("in use".to_string())
                 } else {
-                    remove(reg.root(), &item, &rel).err().map(|e| e.to_string())
+                    // what the filesystem gives back is the `df` delta around the removal, not the item's measured
+                    // size (on btrfs `st_blocks` counts shared extents twice)
+                    let before = last.take().or_else(|| df().ok());
+                    let removed = remove(reg.root(), &item, &rel).err().map(|e| e.to_string());
+                    if removed.is_none() {
+                        let after = df().ok();
+                        freed = before
+                            .zip(after)
+                            .map(|(b, a)| a.avail.saturating_sub(b.avail));
+                        last = after;
+                    } else {
+                        last = before;
+                    }
+                    removed
                 };
                 (item.kind, item.bytes, refused)
             }
@@ -259,6 +365,7 @@ pub fn apply(
             why: e.why.clone(),
             at: epoch_s(),
             refused,
+            freed,
         };
         log(&done);
         out.push(done);
@@ -346,6 +453,10 @@ fn remove_at(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
     let st = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
         let sub = openat(dir, name, DIR_NOFOLLOW, Mode::empty())?;
+        // a read-only tree (Go's module cache, a read-only checkout) is made writable by its owner to be emptied
+        if st.st_mode & 0o700 != 0o700 {
+            fchmod(&sub, Mode::from_raw_mode((st.st_mode & 0o7777) | 0o700))?;
+        }
         let mut names = Vec::new();
         for e in Dir::read_from(&sub)? {
             let e = e?;
@@ -593,7 +704,7 @@ mod tests {
         Pins {
             active: ["jobs/run.1".to_string()].into(),
             pinned: ["artifacts/j1.1".to_string()].into(),
-            learned_at: None,
+            ..Pins::default()
         }
     }
 
@@ -737,12 +848,12 @@ mod tests {
             }]
         );
         let (t, mut reg) = folder(&items);
-        // a budget trim does not ask df: it goes above the floor too
+        // a budget trim goes above the floor too (df is read only to record what it freed)
         let done = apply(
             &mut reg,
             &p,
             &|_| false,
-            &mut || panic!("df is not read for a budget trim"),
+            &mut || Ok(high()),
             &mut calm,
             &r,
             &mut |_| {},
@@ -769,7 +880,7 @@ mod tests {
         let pins = Pins {
             active: ["jobs/running.1".to_string()].into(),
             pinned: ["jobs/pinned.1".to_string()].into(),
-            learned_at: None,
+            ..Pins::default()
         };
         // 4 GB kept, a 2 GB quota: two items go, in the order, the pin among them; the running job's never
         let p = plan(high(), 4 * GB, &items, &pins, &r, NOW);
@@ -1091,5 +1202,237 @@ mod tests {
             (i.id.as_str(), i.name.as_deref()),
             ("image:ab12", Some("q.io/x"))
         );
+    }
+
+    /// A `df` that reads from SEQ, last element first, then keeps the first read.
+    fn seq(mut reads: Vec<Df>) -> impl FnMut() -> villa::Result<Df> {
+        move || {
+            Ok(if reads.len() > 1 {
+                reads.pop().unwrap()
+            } else {
+                reads[0]
+            })
+        }
+    }
+
+    // [D] tmpfs root, a fixture df
+    #[test]
+    fn freed_is_the_statvfs_delta() {
+        let r = DiskRules::standard();
+        let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
+        let (_t, mut reg) = folder(&items);
+        let p = plan(low(), 0, &items, &Pins::default(), &r, NOW);
+        // the folder measured 1 GB; the filesystem gave back 4 GB around the removal (shared extents, say)
+        let after = Df {
+            total: 500 * GB,
+            avail: 14 * GB,
+        };
+        let mut df = seq(vec![after, low()]);
+        let done = apply(
+            &mut reg,
+            &p,
+            &|_| false,
+            &mut df,
+            &mut calm,
+            &r,
+            &mut |_| {},
+        );
+        assert_eq!(done.len(), 1);
+        assert_eq!((done[0].bytes, done[0].freed), (GB, Some(4 * GB)));
+        // a refusal frees nothing and reads nothing
+        let (_t2, mut reg2) = folder(&items);
+        let kept = apply(
+            &mut reg2,
+            &p,
+            &|_| true,
+            &mut seq(vec![low()]),
+            &mut calm,
+            &r,
+            &mut |_| {},
+        );
+        assert_eq!((kept[0].refused.is_some(), kept[0].freed), (true, None));
+        // a failing statvfs leaves it unread, and the removal stands
+        let (_t3, mut reg3) = folder(&items);
+        let p3 = plan(
+            high(),
+            0,
+            &[cache("jobs/a.1", JobTrust::Public, 11 * GB, 10)],
+            &Pins::default(),
+            &r,
+            NOW,
+        );
+        let unread = apply(
+            &mut reg3,
+            &p3,
+            &|_| false,
+            &mut || Err(villa::Error::io("statvfs")),
+            &mut calm,
+            &r,
+            &mut |_| {},
+        );
+        assert_eq!(unread[0].freed, None);
+    }
+
+    // [D] pure: observed shares scale what the quota expects an eviction to give back
+    #[test]
+    fn the_observed_freed_ratio_scales_the_expectation() {
+        let mut ra = Ratios::default();
+        assert_eq!(
+            ra.expected(ItemKind::BuildDir, 100 * GB),
+            100 * GB,
+            "nothing observed: all of it"
+        );
+        ra.observe(ItemKind::BuildDir, 100 * GB, 40 * GB);
+        ra.observe(ItemKind::BuildDir, 100 * GB, 60 * GB);
+        assert_eq!(
+            ra.expected(ItemKind::BuildDir, 10 * GB),
+            5 * GB,
+            "50 % observed over two evictions"
+        );
+        assert_eq!(
+            ra.expected(ItemKind::Slot, 10 * GB),
+            10 * GB,
+            "another kind is unobserved"
+        );
+        // a quota counts the expectation: 4 GB measured but half of it freed needs two items to drop 2 GB
+        let r = DiskRules {
+            quota_gb: Some(2),
+            ..DiskRules::standard()
+        };
+        let mut half = Ratios::default();
+        half.observe(ItemKind::BuildDir, 2 * GB, GB);
+        let items = [
+            item("build:a", ItemKind::BuildDir, 10),
+            item("build:b", ItemKind::BuildDir, 20),
+            item("build:c", ItemKind::BuildDir, 30),
+            item("build:d", ItemKind::BuildDir, 40),
+        ];
+        let extra = Extra {
+            ratios: Some(&half),
+            ..Extra::default()
+        };
+        let with = plan_with(high(), 4 * GB, &items, &Pins::default(), &r, NOW, &extra);
+        let without = plan(high(), 4 * GB, &items, &Pins::default(), &r, NOW);
+        assert_eq!(without.len(), 2, "taken at face value");
+        assert_eq!(
+            with.len(),
+            4,
+            "a half-sized return needs everything: {with:?}"
+        );
+    }
+
+    fn merged(ids: &[&str]) -> Pins {
+        Pins {
+            merged: ids.iter().map(|s| s.to_string()).collect(),
+            ..Pins::default()
+        }
+    }
+
+    // [D] pure
+    #[test]
+    fn a_merged_worktrees_items_go_first_at_any_age() {
+        let r = DiskRules::standard();
+        let items = [
+            item("slot:old-0", ItemKind::Slot, 4 * DAY),
+            item("slot:m-0", ItemKind::Slot, 60),
+            item("build:m-0", ItemKind::BuildDir, 60),
+            item("jobs/done.1", ItemKind::JobFolder, 4 * DAY),
+            item("slot:m-1", ItemKind::Slot, 60),
+            item("slot:fresh-0", ItemKind::Slot, 60),
+        ];
+        // the family `m` is merged: its young instances and build dir lead the plan, then the stale rest
+        let mut pins = merged(&["slot:m", "build:m"]);
+        pins.active.insert("slot:m-1".into());
+        let p = plan(low(), 0, &items, &pins, &r, NOW);
+        assert_eq!(
+            ids(&p),
+            ["build:m-0", "slot:m-0", "jobs/done.1", "slot:old-0"]
+        );
+        // a merged item pinned by the queue stays; so does one that is active (above)
+        let mut pinned = merged(&["slot:m", "build:m"]);
+        pinned.pinned.insert("slot:m-0".into());
+        let p = plan(low(), 0, &items, &pinned, &r, NOW);
+        assert!(!ids(&p).contains(&"slot:m-0"), "{p:?}");
+        // above the floor nothing goes for being merged
+        assert!(plan(high(), 0, &items, &merged(&["slot:m", "build:m"]), &r, NOW).is_empty());
+    }
+
+    // [D] pure
+    #[test]
+    fn a_worktree_the_hub_did_not_call_merged_keeps_its_young_items() {
+        // the integration worktree's family is never in `merged` (the hub's `merged_ids` leaves it out): its young slot
+        // is not planned even below the floor
+        let r = DiskRules::standard();
+        let items = [
+            item("slot:rel-0", ItemKind::Slot, 60),
+            item("build:rel-0", ItemKind::BuildDir, 60),
+        ];
+        assert!(plan(low(), 0, &items, &merged(&["slot:other"]), &r, NOW).is_empty());
+    }
+
+    // [D] pure
+    #[test]
+    fn under_the_floor_build_output_idle_2h_goes() {
+        let r = DiskRules::standard();
+        let h = 3600;
+        let items = [
+            item("build:idle3h", ItemKind::BuildDir, 3 * h),
+            item("build:idle10h", ItemKind::BuildDir, 10 * h),
+            item("build:idle1h", ItemKind::BuildDir, h),
+            item("build:active", ItemKind::BuildDir, 5 * h),
+            item("build:pinned", ItemKind::BuildDir, 5 * h),
+            item("output:abc/target/o0", ItemKind::Output, 5 * h),
+            item("slot:idle3h", ItemKind::Slot, 3 * h),
+        ];
+        let pins = Pins {
+            active: ["build:active".to_string()].into(),
+            pinned: ["build:pinned".to_string()].into(),
+            ..Pins::default()
+        };
+        let p = plan(low(), 0, &items, &pins, &r, NOW);
+        // least recently used first; a slot, an active, a pinned or a young item is not in this class; a pool folder is
+        // trimmed by its own pass and never planned
+        assert_eq!(ids(&p), ["build:idle10h", "build:idle3h"]);
+        // above the floor the class is not used
+        assert!(plan(high(), 0, &items, &pins, &r, NOW).is_empty());
+        // btrfs's floor level plans as if below
+        let extra = Extra {
+            force_floor: true,
+            ..Extra::default()
+        };
+        assert_eq!(
+            ids(&plan_with(high(), 0, &items, &pins, &r, NOW, &extra)),
+            ["build:idle10h", "build:idle3h"]
+        );
+    }
+
+    // [D] tmpfs root
+    #[test]
+    fn a_read_only_tree_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        // an elpa-like tree: files and folders without write permission, one folder without any
+        let tree = root.join("slots-target/s1/pkg/sub");
+        fs::create_dir_all(&tree).unwrap();
+        crate::fsio::write(tree.join("a.el"), "x").unwrap();
+        crate::fsio::write(root.join("slots-target/s1/pkg/b.el"), "y").unwrap();
+        let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        mode(&tree.join("a.el"), 0o444);
+        mode(&tree, 0o555);
+        let closed = root.join("slots-target/s1/pkg/closed");
+        fs::create_dir_all(closed.join("in")).unwrap();
+        mode(&closed.join("in"), 0o500);
+        mode(&closed, 0o000);
+        mode(&root.join("slots-target/s1/pkg"), 0o555);
+        remove_beneath(root, Path::new("slots-target/s1")).expect("a read-only tree goes");
+        assert!(!root.join("slots-target/s1").exists());
+        // a link is still removed as a link, and what it pointed at stays
+        let keep = root.join("keep");
+        fs::create_dir_all(&keep).unwrap();
+        fs::create_dir_all(root.join("slots-target/s2")).unwrap();
+        std::os::unix::fs::symlink(&keep, root.join("slots-target/s2/l")).unwrap();
+        remove_beneath(root, Path::new("slots-target/s2")).unwrap();
+        assert!(keep.exists());
     }
 }

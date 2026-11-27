@@ -120,6 +120,10 @@ impl Platform for DarwinPlatform {
             disk_free_gb: gb(disk.f_bavail),
             disk_total_gb: gb(disk.f_blocks),
             disk_unused_gib: 0,
+            disk_health: crate::sync::fs::machine_readings(std::slice::from_ref(&self.root))
+                .first()
+                .map(|r| r.health())
+                .unwrap_or_default(),
             on_ac: probe::on_ac(&batt),
             last_start: None,
             last_start_small: false,
@@ -129,6 +133,10 @@ impl Platform for DarwinPlatform {
             others,
             island: None,
         })
+    }
+
+    fn fs_readings(&self, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+        crate::sync::fs::machine_readings(roots)
     }
 
     fn limits(&self, profile: Profile) -> Limits {
