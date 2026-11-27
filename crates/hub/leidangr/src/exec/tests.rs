@@ -62,6 +62,7 @@ fn a_test_job_that_ran_no_rows_does_not_pass() {
             parser: parser.into(),
             dialect: Some("args:--package={name}".into()),
             listed: vec!["a".into()],
+            classes: Default::default(),
         });
         let s = job.forseti_spec("x1", "1G", &Default::default());
         assert_eq!(s.expect.min_ran, min, "{parser}");
@@ -71,6 +72,7 @@ fn a_test_job_that_ran_no_rows_does_not_pass() {
         parser: "junit".into(),
         dialect: None,
         listed: vec![],
+        classes: Default::default(),
     });
     let s = job.forseti_spec("x1", "1G", &Default::default());
     let none = forseti::cachekey::Counts {
@@ -457,6 +459,7 @@ fn rows_reach_the_queue_and_a_run_here_runs_them_all() {
             parser: "junit".into(),
             dialect: Some("args:{name}".into()),
             listed: vec!["t1".into(), "t2".into()],
+            classes: Default::default(),
         }
     );
     let argv = vec!["run".to_string(), queue::ROWS.to_string()];

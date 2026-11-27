@@ -68,7 +68,10 @@ fn every_drgnx_check_stage_has_a_stage() {
     assert!(p.pipelines.iter().any(|x| x.name == "full"));
     // the nextest stage selects rows and units with args templates (one nextest filterset an item) and reads JUnit
     let n = p.entry("nextest").unwrap();
-    assert_eq!(n.select.as_deref(), Some("args:--filterset=test(={name})"));
+    assert_eq!(
+        n.select.as_deref(),
+        Some("args:--filterset=binary_id(={class}) & test(={test})")
+    );
     assert_eq!(n.parser.as_deref(), Some("junit"));
     assert_eq!(n.class, vordr::jobs::Class::IoHeavy);
     // the toolchain is an image artifact of the pack, whose key follows the container build's inputs

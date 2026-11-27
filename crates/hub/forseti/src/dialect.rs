@@ -8,6 +8,8 @@
 //! A selector is always argv items, never shell text. Every row name is checked first ([`check_name`]): a name that
 //! could be read as an option or break out of an expression is refused.
 
+use std::collections::BTreeMap;
+
 use crate::row::Row;
 
 /// The longest row name a dialect renders.
@@ -97,23 +99,71 @@ pub fn class_of(dialect: Option<&str>, select: Option<&str>) -> &'static str {
     }
 }
 
-/// One argv item per unit, from a template with `{name}` and `{dir}`.
+/// The dialect a wire or settings string names, for rows whose parser reported a group: CLASSES maps a row's name to its
+/// `classname` ([`Row::classname`], set only by the `junit` parser). A row in the map renders `{class}` as that group and
+/// `{test}` as the name after `<class>::`; any other row has an empty `{class}` and the whole name as `{test}`. The
+/// name is never split by guessing. (`{name}` is the whole row either way.)
+pub fn by_name_for(s: &str, classes: &BTreeMap<String, String>) -> villa::Result<Box<dyn Dialect>> {
+    match s.strip_prefix("args:") {
+        Some(template) => Ok(Box::new(Args::new(template)?.with_classes(classes.clone()))),
+        None => dialect(&DialectSpec::Named(s.to_string())),
+    }
+}
+
+/// One argv item per unit or row, from a template with `{name}` and `{dir}` (a unit's), or `{name}`, `{class}` and
+/// `{test}` (a row's: see [`by_name_for`]).
 pub struct Args {
     template: String,
+    /// Row name to the group its parser reported ([`Row::classname`]).
+    classes: BTreeMap<String, String>,
 }
 
 impl Args {
-    /// A dialect over TEMPLATE, which must name `{name}` or `{dir}` and must not start with `{` followed by nothing
-    /// that fixes it as a flag (an item that begins with `-` is the template's own text, never a row's).
+    /// A dialect over TEMPLATE, which must name `{name}`, `{dir}`, `{class}` or `{test}` and must not start with `{`
+    /// followed by nothing that fixes it as a flag (an item that begins with `-` is the template's own text, never a
+    /// row's).
     pub fn new(template: &str) -> villa::Result<Args> {
-        if !template.contains("{name}") && !template.contains("{dir}") {
+        if !["{name}", "{dir}", "{class}", "{test}"]
+            .iter()
+            .any(|p| template.contains(p))
+        {
             return Err(villa::Error::invalid(format!(
-                "the args template {template:?} names neither {{name}} nor {{dir}}"
+                "the args template {template:?} names none of {{name}}, {{dir}}, {{class}} and {{test}}"
             )));
         }
         Ok(Args {
             template: template.to_string(),
+            classes: BTreeMap::new(),
         })
+    }
+
+    /// This dialect for rows with the groups CLASSES gives (row name to `classname`).
+    pub fn with_classes(mut self, classes: BTreeMap<String, String>) -> Args {
+        self.classes = classes;
+        self
+    }
+
+    /// The items for ROWS: `{class}` is a row's reported group and `{test}` its name after it.
+    pub fn render_rows(&self, rows: &[String]) -> villa::Result<Vec<String>> {
+        rows.iter()
+            .map(|row| {
+                check_name(row)?;
+                let class = self.classes.get(row).map_or("", String::as_str);
+                let test = if class.is_empty() {
+                    row.as_str()
+                } else {
+                    row.strip_prefix(class)
+                        .and_then(|t| t.strip_prefix("::"))
+                        .unwrap_or(row)
+                };
+                Ok(self
+                    .template
+                    .replace("{name}", row)
+                    .replace("{dir}", row)
+                    .replace("{class}", class)
+                    .replace("{test}", test))
+            })
+            .collect()
     }
 
     /// The items for UNITS, each a `(name, dir)`.
@@ -135,8 +185,7 @@ impl Dialect for Args {
     }
 
     fn selector(&self, rows: &[String]) -> villa::Result<Vec<String>> {
-        let units: Vec<(String, String)> = rows.iter().map(|r| (r.clone(), r.clone())).collect();
-        self.render(&units)
+        self.render_rows(rows)
     }
 
     fn unit_selector(&self, units: &[(String, String)]) -> villa::Result<Vec<String>> {
@@ -181,6 +230,44 @@ mod tests {
         assert_eq!(
             exact.selector(&v(&["a", "b::c"])).unwrap(),
             v(&["a", "b::c"])
+        );
+    }
+
+    #[test]
+    fn a_rows_class_is_the_one_its_parser_reported_never_a_split_of_its_name() {
+        // [D] pure: `{class}` is the row's reported group and `{test}` its name after it: a lib row, an integration
+        // binary's row and a bin row, whose binary ids hold `::` or `/`; a row without a group has an empty class and the
+        // whole name as its test; `{name}` is the whole row either way
+        let t = "--filterset=binary_id(={class}) & test(={test}) # {name}";
+        let classes: BTreeMap<String, String> = [
+            ("pkg::mod::t", "pkg"),
+            ("pkg::it::foo", "pkg::it"),
+            ("pkg::bin/pkg::tests::foo", "pkg::bin/pkg"),
+        ]
+        .into_iter()
+        .map(|(r, c)| (r.to_string(), c.to_string()))
+        .collect();
+        let d = by_name_for(&format!("args:{t}"), &classes).unwrap();
+        assert_eq!(
+            d.selector(&v(&[
+                "pkg::mod::t",
+                "pkg::it::foo",
+                "pkg::bin/pkg::tests::foo",
+                "bare::x"
+            ]))
+            .unwrap(),
+            v(&[
+                "--filterset=binary_id(=pkg) & test(=mod::t) # pkg::mod::t",
+                "--filterset=binary_id(=pkg::it) & test(=foo) # pkg::it::foo",
+                "--filterset=binary_id(=pkg::bin/pkg) & test(=tests::foo) # pkg::bin/pkg::tests::foo",
+                "--filterset=binary_id(=) & test(=bare::x) # bare::x",
+            ])
+        );
+        assert!(
+            by_name_for("args:{class}::{test}", &classes)
+                .unwrap()
+                .selector(&v(&["a b"]))
+                .is_err()
         );
     }
 

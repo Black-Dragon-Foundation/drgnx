@@ -380,6 +380,7 @@ pub fn rows_of(result: &serde_json::Value) -> Vec<Row> {
                         class: None,
                         missing: vec![],
                         excerpt: None,
+                        classname: None,
                     })
                 })
                 .collect()

@@ -104,7 +104,7 @@ run = [
   "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
 ]
 parser = "junit"
-select = "args:--filterset=test(={name})"
+select = "args:--filterset=binary_id(={class}) & test(={test})"
 class = "io-heavy"
 caches = ["cargo-home", "sccache"]
 mem = [2048, 12288]

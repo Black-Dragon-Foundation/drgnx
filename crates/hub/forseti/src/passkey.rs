@@ -745,6 +745,7 @@ mod tests {
             class: None,
             missing: vec![],
             excerpt: None,
+            classname: None,
         }
     }
 

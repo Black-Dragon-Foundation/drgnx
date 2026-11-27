@@ -189,6 +189,10 @@ pub struct Suite {
     #[serde(default)]
     pub dialect: Option<String>,
     pub listed: Vec<String>,
+    /// The group (`classname`) a listed row's parser reported, by row name: what a template's `{class}` renders. A row
+    /// with none has an empty class. Only rows read by the `junit` parser have one.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub classes: std::collections::BTreeMap<String, String>,
 }
 
 impl Suite {
@@ -201,7 +205,7 @@ impl Suite {
         let Some(name) = self.dialect.as_deref() else {
             return Err(villa::Error::invalid("the suite names no selector dialect"));
         };
-        let items = forseti::dialect::by_name(name)?.selector(rows)?;
+        let items = forseti::dialect::by_name_for(name, &self.classes)?.selector(rows)?;
         let mut out = Vec::with_capacity(command.len() + items.len());
         for a in command {
             if a == ROWS {
@@ -5817,6 +5821,52 @@ impl Queue {
 mod tests {
     use super::*;
 
+    // [D] pure: a row-selected rerun of one nextest row, named as the junit parser names it (`classname::name`), selects
+    // exactly that row by the group the parser reported (the binary id, which may hold `::` or `/`), never by splitting
+    // the name: a lib row, an integration binary's row and a bin row
+    #[test]
+    fn a_junit_row_reruns_by_its_reported_class_and_test() {
+        let mut spec = blank_spec("x1");
+        spec.command = vec!["run".into(), ROWS.into()];
+        let template = "args:--filterset=binary_id(={class}) & test(={test})";
+        let rows = [
+            ("mycrate::tests::bad", "mycrate", "tests::bad"),
+            ("mycrate::it::foo", "mycrate::it", "foo"),
+            (
+                "mycrate::bin/mycrate::tests::good",
+                "mycrate::bin/mycrate",
+                "tests::good",
+            ),
+        ];
+        for (row, class, test) in rows {
+            let suite = Suite {
+                parser: "junit".into(),
+                dialect: Some(template.into()),
+                listed: vec![row.into()],
+                classes: [(row.to_string(), class.to_string())].into(),
+            };
+            assert_eq!(
+                attempt_spec(&spec, Some(&suite), None).command,
+                [
+                    "run".to_string(),
+                    format!("--filterset=binary_id(={class}) & test(={test})")
+                ],
+                "{row}"
+            );
+        }
+        // a row of another parser has no class: `{test}` is the whole name
+        let tap = Suite {
+            parser: "tap".into(),
+            dialect: Some(template.into()),
+            listed: vec!["mycrate::it::foo".into()],
+            classes: Default::default(),
+        };
+        assert_eq!(
+            attempt_spec(&spec, Some(&tap), None).command,
+            ["run", "--filterset=binary_id(=) & test(=mycrate::it::foo)"]
+        );
+    }
+
     // [D] pure: a first attempt runs every listed row; a requeue only those without a result
     #[test]
     fn a_requeue_runs_only_the_rows_without_a_result() {
@@ -5827,6 +5877,7 @@ mod tests {
             parser: "junit".into(),
             dialect: Some("args:{name}".into()),
             listed: listed.clone(),
+            classes: Default::default(),
         };
         let first = attempt_spec(&spec, Some(&suite), None);
         assert_eq!(first.command, ["run", "t1", "t2", "t3", "t4", "t5"]);
@@ -5845,6 +5896,7 @@ mod tests {
             parser: "exit".into(),
             dialect: Some("args:{name}".into()),
             listed: listed.clone(),
+            classes: Default::default(),
         };
         let no_dialect = Suite {
             dialect: None,
@@ -5930,6 +5982,7 @@ mod tests {
                             parser: "tap".into(),
                             dialect: Some("args:{name}".into()),
                             listed,
+                            classes: Default::default(),
                         }),
                         ..Placement::default()
                     },
