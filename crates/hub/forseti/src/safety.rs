@@ -217,6 +217,32 @@ pub fn ladder_actions(
     acts
 }
 
+/// Calm ticks in a row before the ladder lets one paused job go on.
+pub const CALM_TICKS: u32 = 3;
+
+/// Whether this tick is calm enough to count toward a resume: the ladder is at normal (which for a dedicated machine
+/// is `MemAvailable` at the pressure trigger, `floor + 1 GiB`, plus a further 1 GiB) and the memory pressure is at most
+/// half its admission limit.
+pub fn calm(level: Level, m: &MachineState, limits: &Limits) -> bool {
+    level == Level::Normal && m.psi.mem_some10 * 2.0 <= limits.psi.mem_some10
+}
+
+/// The ladder's resume of paused jobs: one job per tick, the oldest paused first, once [`CALM_TICKS`] calm ticks have
+/// run in a row. A tick that is not calm starts the count again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Resume {
+    calm: u32,
+}
+
+impl Resume {
+    /// One tick: CALM says whether it was calm; PAUSED holds the paused jobs, oldest first. The job to resume now
+    /// (taken out of PAUSED), if any.
+    pub fn step(&mut self, calm: bool, paused: &mut Vec<String>) -> Option<String> {
+        self.calm = if calm { self.calm.saturating_add(1) } else { 0 };
+        (self.calm >= CALM_TICKS && !paused.is_empty()).then(|| paused.remove(0))
+    }
+}
+
 /// The throttle rules (both profiles), from the oomd spike: a job over `MemoryHigh` freezes without swap, and oomd
 /// acts on the time spent there. `over_high_s` is how long our slice has used more than its `MemoryHigh`;
 /// `ours_full_s` how long our slice's memory `full avg10` has been above [`OURS_FULL_LIMIT`]. Either reaching its
@@ -405,6 +431,50 @@ mod tests {
             let acts = ladder_actions(level, w, &r, 60, None);
             assert!(!acts.iter().any(|a| matches!(a, Action::Pause(_))));
         }
+    }
+
+    #[test]
+    fn paused_jobs_resume_oldest_first_after_three_calm_ticks() {
+        // [D] pure (mem-guard.sh's resume): the pause order, not the names' order; one per tick; a tick that is not
+        // calm starts the count again
+        let mut r = Resume::default();
+        let mut paused: Vec<String> = vec!["zed".into(), "amy".into(), "kim".into()];
+        assert_eq!(CALM_TICKS, 3);
+        assert_eq!(r.step(true, &mut paused), None);
+        assert_eq!(r.step(true, &mut paused), None);
+        assert_eq!(r.step(false, &mut paused), None, "a restless tick");
+        assert_eq!(r.step(true, &mut paused), None);
+        assert_eq!(r.step(true, &mut paused), None);
+        assert_eq!(r.step(true, &mut paused).as_deref(), Some("zed"));
+        assert_eq!(paused, ["amy", "kim"]);
+        assert_eq!(
+            r.step(true, &mut paused).as_deref(),
+            Some("amy"),
+            "one per tick while it stays calm"
+        );
+        assert_eq!(r.step(false, &mut paused), None);
+        assert_eq!(r.step(true, &mut paused), None, "restart the count");
+        assert_eq!(r.step(true, &mut paused), None);
+        assert_eq!(r.step(true, &mut paused).as_deref(), Some("kim"));
+        assert!(paused.is_empty());
+        assert_eq!(r.step(true, &mut paused), None, "nothing left");
+    }
+
+    #[test]
+    fn calm_needs_the_ladder_at_normal_and_pressure_under_half_its_limit() {
+        // [D] pure
+        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let mut m = machine(Profile::Dedicated);
+        m.mem_available_mib = 20_000;
+        m.psi.mem_some10 = 0.0;
+        assert!(calm(Level::Normal, &m, &lim));
+        for l in [Level::Tight, Level::Pressure, Level::Danger] {
+            assert!(!calm(l, &m, &lim), "{l:?}");
+        }
+        m.psi.mem_some10 = lim.psi.mem_some10 / 2.0;
+        assert!(calm(Level::Normal, &m, &lim), "half the limit is calm");
+        m.psi.mem_some10 = lim.psi.mem_some10 / 2.0 + 0.1;
+        assert!(!calm(Level::Normal, &m, &lim));
     }
 
     #[test]

@@ -71,6 +71,9 @@ pub struct Preset {
     pub jobs: JobsDecl,
     pub units: Option<UnitsDecl>,
     pub results: ResultsDecl,
+    /// How `peaks` names the unit a process works on: a regex over its joined argv, whose non-empty groups joined by
+    /// `:` are the unit (`--crate-name (\S+)`); none: its first path argument.
+    pub unit_from_argv: Option<String>,
 }
 
 /// A bind mount of a borrowed folder.
@@ -90,6 +93,7 @@ const TOP: &[&str] = &[
     "caches",
     "units",
     "results",
+    "unit-from-argv",
 ];
 const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
 const POINT: &[&str] = &["env", "flag", "mount"];
@@ -143,6 +147,10 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         },
         units: None,
         results: ResultsDecl::default(),
+        unit_from_argv: root
+            .get("unit-from-argv")
+            .and_then(|i| i.as_str())
+            .map(String::from),
     };
     if let Some(t) = root.get("outputs").and_then(|i| i.as_table_like()) {
         for (n, item) in t.iter() {
@@ -464,6 +472,9 @@ fn canon(p: &Preset) -> Canon {
     ];
     if let Some(parser) = &p.results.parser {
         kv.push(("parser".into(), Canon::Str(parser.clone())));
+    }
+    if let Some(u) = &p.unit_from_argv {
+        kv.push(("unit-from-argv".into(), Canon::Str(u.clone())));
     }
     Canon::Plist(kv)
 }

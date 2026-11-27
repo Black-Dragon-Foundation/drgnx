@@ -470,6 +470,7 @@ params! {
     JobsStatus(Empty),
     JobsWhy(exec::ById),
     JobsHistory(runners::HistoryParams),
+    JobsPeaks(runners::PeaksParams),
     JobsPin(runners::JobsPinParams),
     JobsArtifacts(runners::ArtifactsParams),
     JobsRetire(runners::RetireParams),

@@ -414,7 +414,7 @@ fn now_secs() -> u64 {
 }
 
 /// Unix seconds of `YYYY-MM-DDTHH:MM:SSZ` (what `status.store.last_backup` is).
-fn parse_rfc3339(t: &str) -> Option<u64> {
+pub(crate) fn parse_rfc3339(t: &str) -> Option<u64> {
     let (date, time) = t.strip_suffix('Z')?.split_once('T')?;
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);

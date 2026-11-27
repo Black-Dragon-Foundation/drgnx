@@ -9,7 +9,7 @@
 //!   --no-deps`, so only the pinned file is accepted.
 //! - **A system package** (`:system`): never run; the error says the command.
 
-use crate::browser::install::{InstallError, Limits, fetch, unpack};
+use crate::browser::install::fetch;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
@@ -17,6 +17,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 pub(crate) use stofn::unpack::unpack_tgz;
+use stofn::unpack::{InstallError, Limits, unpack};
 
 /// What an `:install` entry asks for, on this platform.
 #[derive(Clone, Debug, PartialEq)]

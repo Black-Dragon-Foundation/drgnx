@@ -637,6 +637,8 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         caches: caches_of(&canon),
         expand: true,
         io_heavy: class == Class::IoHeavy,
+        host: e.host,
+        tmp_disk: e.tmp_disk,
         git_ro: str_of(&canon, "git").as_deref() == Some("ro"),
         unit_mib: match canon.get("unit-mib") {
             Some(Canon::Int(n)) => u64::try_from(*n).ok(),
@@ -644,6 +646,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         },
         stall_s: seconds(&canon, "stall"),
         silent_s: seconds(&canon, "silent"),
+        unit_from_argv: str_of(&canon, "unit-from-argv"),
         dialect: dialect
             .as_deref()
             .map(|d| d.split_once(':').map_or(d, |(n, _)| n).to_string()),

@@ -1,5 +1,7 @@
 # CMake (C, C++): the build dir via -B; ccache as the compiler cache.
 tools = ["cmake", "ctest"]
+# the memory peaks name a compiler by the source file it builds
+unit-from-argv = '\s(\S+\.(?:c|cc|cpp|cxx|m|mm))(?:\s|$)'
 jobs-flag = ["-j", "{jobs}"]
 
 [outputs.build]

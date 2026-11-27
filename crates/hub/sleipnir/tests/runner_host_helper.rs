@@ -125,6 +125,7 @@ fn spec(id: &str, dir: &Path, argv: Vec<String>, helper: HelperSpec) -> JobExec 
         timeout_s: 300,
         stall_s: None,
         silent_s: None,
+        unit_from_argv: None,
         helper: Some(helper),
     }
 }
@@ -408,6 +409,7 @@ mod relay_keys {
             job_labels: false,
             allowed: vec![],
             render_node: None,
+            tmp: None,
         }
     }
 

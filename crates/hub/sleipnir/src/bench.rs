@@ -126,6 +126,7 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
         job_labels: false,
         allowed: vec![],
         render_node: None,
+        tmp: None,
     };
     podman::argv(&req, &caps, &ra)
         .map_err(|r| villa::Error::refused(r.message))?

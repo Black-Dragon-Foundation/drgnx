@@ -273,6 +273,8 @@ pub(crate) struct RecordingsSource {
     writing: Probe,
     /// The user's pins: one directory name a line.
     pins: PathBuf,
+    /// The graph, when the recordings are to become run records (`runs`).
+    runs: Option<norn::store::CoordDb>,
 }
 
 impl RecordingsSource {
@@ -281,7 +283,41 @@ impl RecordingsSource {
             root,
             writing,
             pins,
+            runs: None,
         }
+    }
+
+    /// Each finished recording this source lists becomes a run record in DB, and a recording it removes marks its
+    /// run's replay gone.
+    pub(crate) fn with_runs(mut self, db: norn::store::CoordDb) -> RecordingsSource {
+        self.runs = Some(db);
+        self
+    }
+
+    /// Write the run of every complete recording in RECS that has none yet, on a task of its own (a recording that
+    /// has its run changes nothing).  A manifest of another format is skipped and logged.
+    fn record_runs(&self, recs: &[(String, PathBuf, Metadata, Value)]) {
+        let Some(db) = self.runs.clone() else {
+            return;
+        };
+        let mut runs = Vec::new();
+        for (name, path, _, doc) in recs {
+            match super::runs::from_manifest(path, doc) {
+                Ok(Some(r)) => runs.push(r),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("recording {name} makes no run record: {e}"),
+            }
+        }
+        if runs.is_empty() {
+            return;
+        }
+        crate::clock::spawn("records:recording-runs", async move {
+            for r in runs {
+                if let Err(e) = super::runs::record_run(&db, &r).await {
+                    tracing::warn!("recording {} has no run record: {e}", r.key);
+                }
+            }
+        });
     }
 
     fn pinned(&self) -> BTreeSet<String> {
@@ -380,8 +416,9 @@ impl DiskSource for RecordingsSource {
     }
 
     fn items(&self, _now: u64) -> villa::Result<Vec<DiskItem>> {
-        Ok(self
-            .recordings()?
+        let recs = self.recordings()?;
+        self.record_runs(&recs);
+        Ok(recs
             .into_iter()
             .map(|(name, path, md, _)| {
                 item(
@@ -428,7 +465,16 @@ impl DiskSource for RecordingsSource {
                 "{id}: the recordings source keeps it"
             )));
         }
-        remove_under(&root, name)
+        let freed = remove_under(&root, name)?;
+        if let Some(db) = self.runs.clone() {
+            let key = name.to_owned();
+            crate::clock::spawn("records:recording-gone", async move {
+                if let Err(e) = super::runs::mark_gone(&db, &key).await {
+                    tracing::warn!("recording {key}: its run's replay is not marked gone: {e}");
+                }
+            });
+        }
+        Ok(freed)
     }
 }
 
@@ -545,18 +591,24 @@ pub(crate) fn add_sources(f: &crate::front::Front, data: &Path) {
         data.join("backup"),
     )));
     let settings = f.settings.clone();
-    queue.add_disk_source(Arc::new(RecordingsSource::new(
-        Box::new(move || match settings.effective("recordings.root", None) {
-            Some((Value::String(p), _)) if Path::new(&p).is_absolute() => Some(PathBuf::from(p)),
-            _ => None,
-        }),
-        Box::new(|| {
-            crate::recording::status()
-                .filter(|s| s.mode == runstav::methods::hub::RecordingMode::Record)
-                .map(|s| PathBuf::from(s.dir))
-        }),
-        dirs.hub.join("recording-pins"),
-    )));
+    queue.on_check_ended(Box::new(super::runs::on_check_ended(f.writer.db.clone())));
+    queue.add_disk_source(Arc::new(
+        RecordingsSource::new(
+            Box::new(move || match settings.effective("recordings.root", None) {
+                Some((Value::String(p), _)) if Path::new(&p).is_absolute() => {
+                    Some(PathBuf::from(p))
+                }
+                _ => None,
+            }),
+            Box::new(|| {
+                crate::recording::status()
+                    .filter(|s| s.mode == runstav::methods::hub::RecordingMode::Record)
+                    .map(|s| PathBuf::from(s.dir))
+            }),
+            dirs.hub.join("recording-pins"),
+        )
+        .with_runs(f.writer.db.clone()),
+    ));
 }
 
 #[cfg(test)]

@@ -630,7 +630,7 @@ struct St {
 }
 
 impl St {
-    /// Learns from ROW, then keeps it among the last [`forseti::history::LAST_RUNS`] of its key on its machine.
+    /// Learns from ROW, then keeps it among the last [`forseti::history::MEMORY_RUNS`] of its key on its machine.
     fn learn(&mut self, row: HistRow) {
         let all = self.history_of(&row.key);
         self.learned.observe_run(&row, &all);
@@ -641,7 +641,7 @@ impl St {
             .entry(row.machine.clone())
             .or_default();
         runs.push(row);
-        if runs.len() > forseti::history::LAST_RUNS {
+        if runs.len() > forseti::history::MEMORY_RUNS {
             runs.remove(0);
         }
     }
@@ -1290,6 +1290,13 @@ pub fn wait_text(r: &WaitReason) -> String {
 /// Why JOB may not be placed for its project's allow-lists, with the command that allows it: the digest it pulls is on
 /// no `image` list of its project (an index entry allows the platforms it lists). A job that pulls nothing is allowed.
 fn not_allowed(allow: &super::allow::Allow, job: &Job) -> Option<WaitReason> {
+    // a `host` stage runs on the machine, not in a container: only where its project allows that stage
+    if job.spec.derived.host && !allow.allowed(&job.spec.project, "host", &job.spec.name) {
+        return Some(WaitReason::NotAllowed(format!(
+            "it runs on the host, which {} does not allow for the stage {}: `drgnx jobs allow {} host {}`",
+            job.spec.project, job.spec.name, job.spec.project, job.spec.name
+        )));
+    }
     let image = job.spec.derived.build.as_ref()?.image.as_ref()?;
     let digest = image.digest.as_deref()?;
     let project = &job.spec.project;
@@ -3045,6 +3052,15 @@ impl Queue {
                 held_off.get_or_insert_with(|| {
                     wait_text(&WaitReason::Trust(
                         "its overlay stays on your own runners".into(),
+                    ))
+                });
+                continue;
+            }
+            // a host stage runs outside a container: on the user's own runners only
+            if job.spec.derived.host && r.r.trust != RunnerTrust::Mine {
+                held_off.get_or_insert_with(|| {
+                    wait_text(&WaitReason::Trust(
+                        "a host stage stays on your own runners".into(),
                     ))
                 });
                 continue;
@@ -6432,6 +6448,37 @@ mod tests {
                 Some("r1"),
                 "the index allows its platform"
             );
+        })
+    }
+
+    // [D] pure (Task 32): a `host` stage waits `not allowed`, naming the command that allows it, until its project's
+    // `host` list has the stage; another project's list does not help; then only a `mine` runner takes it
+    #[test]
+    fn a_host_stage_without_the_allow_waits_not_allowed() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let mut s = job("x1", Priority::P3, 64);
+            s.spec.project = ProjectId::from("drgnx");
+            s.spec.name = "bench".into();
+            s.spec.derived.host = true;
+            q.submit(s, 100);
+            assert_eq!(placed(&q, 100), None);
+            let why = q.row("x1").unwrap().waiting.unwrap();
+            assert!(why.contains("drgnx jobs allow drgnx host bench"), "{why}");
+            q.set_allow(&ProjectId::from("other"), "host", "bench", true)
+                .unwrap();
+            assert_eq!(placed(&q, 101), None, "another project's list");
+            q.set_allow(&ProjectId::from("drgnx"), "host", "bench", true)
+                .unwrap();
+            q.set_runner("r1", RunnerTrust::MyCloud, Accept::All);
+            assert_eq!(placed(&q, 102), None, "not a `mine` runner");
+            let why = q.row("x1").unwrap().waiting.unwrap();
+            assert!(why.contains("your own runners"), "{why}");
+            q.set_runner("r1", RunnerTrust::Mine, Accept::All);
+            assert_eq!(placed(&q, 103).as_deref(), Some("r1"));
         })
     }
 

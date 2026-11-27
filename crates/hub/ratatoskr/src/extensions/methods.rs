@@ -308,3 +308,15 @@ pub async fn serve(
         other => return Err(Box::new(other)),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An agent never installs a language pack: `extensions_suggest` takes a package or a plugin only.
+    #[test]
+    fn an_agent_may_not_suggest_a_pack() {
+        assert!(!suggestible(w::Kind::Pack));
+        assert!(suggestible(w::Kind::Package) && suggestible(w::Kind::Plugin));
+    }
+}

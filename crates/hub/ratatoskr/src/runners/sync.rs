@@ -917,6 +917,64 @@ mod tests {
         );
     }
 
+    // [D] pure (temp repos, real git; git-hook-env-leaks-into-scripts): `jobs check` run from a git hook inherits
+    // `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest, which name the repository the hook runs for: the
+    // freeze takes the worktree it is given, and never the one the environment names
+    #[test]
+    fn a_freeze_from_a_hook_environment_takes_the_named_worktree() {
+        let t = tempfile::tempdir().unwrap();
+        let (work, a) = cloned(t.path());
+        let other = t.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        git(&other, &["init", "-q"]);
+        let o = commit(&other, "o", "o\n");
+        assert_ne!(a, o);
+        let dot = other.join(".git");
+        let leaks: [(&str, PathBuf); 6] = [
+            ("GIT_DIR", dot.clone()),
+            ("GIT_WORK_TREE", other.clone()),
+            ("GIT_INDEX_FILE", dot.join("index")),
+            ("GIT_PREFIX", PathBuf::from("sub/")),
+            ("GIT_COMMON_DIR", dot.clone()),
+            ("GIT_OBJECT_DIRECTORY", dot.join("objects")),
+        ];
+        // the variables are put back when the freeze is done, a panic included
+        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (k, v) in &self.0 {
+                    unsafe {
+                        match v {
+                            Some(v) => std::env::set_var(k, v),
+                            None => std::env::remove_var(k),
+                        }
+                    }
+                }
+            }
+        }
+        let frozen = {
+            let _restore = Restore(
+                leaks
+                    .iter()
+                    .map(|(k, _)| (*k, std::env::var_os(k)))
+                    .collect(),
+            );
+            for (k, v) in &leaks {
+                unsafe { std::env::set_var(k, v) };
+            }
+            freeze(
+                &work,
+                &[],
+                Visibility::Private,
+                false,
+                &t.path().join("blobs"),
+            )
+        };
+        let f = frozen.unwrap();
+        assert_eq!(f.commit, a, "the named worktree's, not the environment's");
+        assert_eq!(f.worktree, work);
+    }
+
     // [D] pure: the four cases of §6.2's table, and never to `shared` without the public origin
     #[test]
     fn plan_picks_each_of_the_four_cases() {

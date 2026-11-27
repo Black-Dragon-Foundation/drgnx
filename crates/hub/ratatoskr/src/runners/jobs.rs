@@ -8,7 +8,8 @@ use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
     Artifacts, ArtifactsParams, CheckParams, CheckRef, CheckRole, CheckStarted, CheckState,
-    History, HistoryParams, JobsPinParams, JobsStatus, Pins, RetireParams, Retired, Why,
+    History, HistoryParams, JobsPinParams, JobsStatus, PeakLine, Peaks, PeaksParams, Pins,
+    RetireParams, Retired, Why,
 };
 use runstav::wire::{Error, ErrorCode};
 
@@ -98,6 +99,42 @@ pub async fn history(f: &Front, _: &Caller, p: HistoryParams) -> Result<History,
     Ok(History {
         lines: q.history_by_name(p.job.as_str()),
     })
+}
+
+/// `jobs/peaks`: the memory peaks of one job, or of every job here (a session sees its own), biggest first.
+pub async fn peaks(f: &Front, c: &Caller, p: PeaksParams) -> Result<Peaks, Error> {
+    let ids: Vec<String> = match &p.job {
+        Some(j) => vec![j.as_str().to_string()],
+        None => f
+            .core
+            .exec
+            .list(None, false)
+            .into_iter()
+            .filter(|r| !is_session(c) || r.session == c.sid)
+            .map(|r| r.id)
+            .collect(),
+    };
+    Ok(Peaks {
+        lines: pick_peaks(
+            ids.iter().flat_map(|id| f.core.exec.peaks(id)).collect(),
+            p.top,
+            p.over_mib,
+        ),
+    })
+}
+
+/// LINES biggest first, only those over OVER_MIB, the TOP first of them.
+pub fn pick_peaks(
+    mut lines: Vec<PeakLine>,
+    top: Option<u32>,
+    over_mib: Option<u64>,
+) -> Vec<PeakLine> {
+    lines.retain(|l| over_mib.is_none_or(|o| l.peak_mib > o));
+    lines.sort_by(|a, b| b.peak_mib.cmp(&a.peak_mib).then_with(|| a.job.cmp(&b.job)));
+    if let Some(n) = top {
+        lines.truncate(n as usize);
+    }
+    lines
 }
 
 /// `jobs/pin`: the user's pin on an artifact key (or a disk item) added or let go; with no id, the pins listed.
@@ -194,5 +231,31 @@ mod tests {
         assert!(user_only(&caller(None, Class::User), "pin").is_ok());
         // a session's token on the user's class is still a session
         assert!(user_only(&caller(Some("s-2"), Class::User), "pin").is_err());
+    }
+
+    /// [D] (Task 32) `jobs peaks --over 3G` lists only the units strictly above the bar, biggest first, and `--top`
+    /// keeps the first few of them.
+    #[test]
+    fn jobs_peaks_over_lists_only_units_above_the_bar() {
+        let l = |job: &str, unit: &str, mib: u64| PeakLine {
+            job: job.into(),
+            comm: "rustc".into(),
+            unit: unit.into(),
+            peak_mib: mib,
+        };
+        let all = vec![
+            l("a", "small", 900),
+            l("b", "big", 5000),
+            l("a", "bar", 3072),
+            l("b", "mid", 3500),
+        ];
+        let picked = pick_peaks(all.clone(), None, Some(3072));
+        let over: Vec<&str> = picked.iter().map(|p| p.unit.as_str()).collect();
+        assert_eq!(over, ["big", "mid"]);
+        let top: Vec<u64> = pick_peaks(all, Some(3), None)
+            .iter()
+            .map(|p| p.peak_mib)
+            .collect();
+        assert_eq!(top, [5000, 3500, 3072]);
     }
 }

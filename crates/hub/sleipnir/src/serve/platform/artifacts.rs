@@ -39,7 +39,12 @@ pub(super) enum Plan {
     /// A container job.
     Run(Box<Run>),
     /// The runner's own command line (`podman pull`, `podman build`): an image artifact's build.
-    Host { argv: Vec<String> },
+    /// A `host` stage's command: no container, in its own transient scope. Its folders are the host's.
+    Host {
+        argv: Vec<String>,
+        env: Vec<(String, String)>,
+        cwd: Option<PathBuf>,
+    },
 }
 
 /// A container job's resolved parts.
@@ -141,7 +146,14 @@ pub(super) fn prepare(
     if let Some(b) = &spec.derived.build
         && b.kind == "image"
     {
-        return image_job(dir, src, spec, ra).map(|argv| Plan::Host { argv });
+        return image_job(dir, src, spec, ra).map(|argv| Plan::Host {
+            argv,
+            env: vec![],
+            cwd: None,
+        });
+    }
+    if spec.derived.host {
+        return host_stage(root, dir, src, spec, grant, at);
     }
     let mut image = ImageRef::Name("job".into());
     let mut uses: Vec<UseMount> = vec![];
@@ -262,6 +274,84 @@ pub(super) fn prepare(
         env,
         key_vars,
     })))
+}
+
+/// A `host` stage's command: expanded with the host's own folders (the source, the output folders and caches the
+/// container job would mount), run in the attempt's transient scope with no container. It uses no artifact and holds no
+/// key: neither has a place without a container.
+fn host_stage(
+    root: &Path,
+    dir: &Path,
+    src: &Path,
+    spec: &JobSpec,
+    grant: &Grant,
+    at: &Attempt,
+) -> villa::Result<Plan> {
+    if !spec.artifacts.is_empty() || !spec.keys.is_empty() {
+        return Err(bad("a host stage uses no artifact and no key"));
+    }
+    let project = spec.project.as_str();
+    let outputs_dir = dir.join(OUTPUTS_DIR);
+    let job = CacheJob {
+        root,
+        project,
+        trust: spec.trust,
+        role: spec.role,
+        id: at.id,
+        outputs_dir: &outputs_dir,
+    };
+    let specs: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
+    let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
+    let outputs = output_mounts(&mounts, &spec.derived.outputs, at.pooled);
+    let mut ctx = Ctx {
+        src: src.display().to_string(),
+        jobs: forseti::jobs_for(
+            grant.cores,
+            grant.mem_cap_mib,
+            spec.derived
+                .unit_mib
+                .unwrap_or(forseti::admit::DEFAULT_UNIT_MIB),
+        ),
+        ..Ctx::default()
+    };
+    for (o, m) in spec.derived.outputs.iter().zip(&outputs) {
+        std::fs::create_dir_all(&m.host)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", m.host.display())))?;
+        ctx.outputs
+            .insert(o.name.clone(), m.host.display().to_string());
+    }
+    for (c, m) in spec
+        .derived
+        .caches
+        .iter()
+        .zip(mounts.iter().filter(|m| m.kind == MountKind::Cache))
+    {
+        std::fs::create_dir_all(&m.host)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", m.host.display())))?;
+        ctx.caches
+            .insert(c.name.clone(), m.host.display().to_string());
+    }
+    let argv = if spec.derived.expand {
+        expand::expand(&spec.command, &ctx)?
+    } else {
+        spec.command.clone()
+    };
+    let mut pairs: Vec<(String, String)> = vec![];
+    for c in &spec.derived.caches {
+        pairs.extend(c.env.iter().cloned());
+    }
+    pairs.extend(spec.derived.env.iter().cloned());
+    let env = expand::expand_env(&pairs, &ctx)?.vars;
+    let cwd = if spec.cwd == Path::new(".") || spec.cwd.as_os_str().is_empty() {
+        src.to_path_buf()
+    } else {
+        src.join(&spec.cwd)
+    };
+    Ok(Plan::Host {
+        argv,
+        env,
+        cwd: Some(cwd),
+    })
 }
 
 /// One use of an artifact by the job: a read-only mount, or the image the job runs in.
@@ -485,5 +575,47 @@ mod tests {
         assert_eq!(got[0].host, Path::new("/r/pool/p/o1/data"));
         assert_eq!(got[0].inside, "/outputs/target");
         assert_eq!(got[1].host, Path::new("/r/jobs/j.1/outputs/deps"));
+    }
+
+    /// [D] (Task 32, `host` stages) A host stage's command is expanded with the host's own paths (the source, its
+    /// output folders), runs in the source folder with no container, and refuses an artifact or a key.
+    #[test]
+    fn a_host_stage_expands_with_host_paths_and_takes_no_artifact() {
+        let d = tempfile::tempdir().unwrap();
+        let (root, dir) = (d.path().join("r"), d.path().join("r/jobs/j.1"));
+        let mut spec = crate::serve::tests_spec();
+        spec.derived.host = true;
+        spec.derived.expand = true;
+        spec.derived.outputs = vec![decl("target")];
+        spec.command = vec!["bench".into(), "{src}/x".into(), "{out:target}".into()];
+        spec.derived.env = vec![("OUT".into(), "{out:target}".into())];
+        let grant = Grant {
+            cores: 2,
+            mem_cap_mib: 2048,
+            reserve_mib: 1024,
+        };
+        let at = Attempt {
+            id: "j.1",
+            pooled: &[],
+        };
+        let src = d.path().join("src");
+        let Plan::Host { argv, env, cwd } =
+            host_stage(&root, &dir, &src, &spec, &grant, &at).unwrap()
+        else {
+            panic!("not a host plan");
+        };
+        let out = dir.join("outputs/target").display().to_string();
+        assert_eq!(
+            argv,
+            [
+                "bench".to_string(),
+                format!("{}/x", src.display()),
+                out.clone()
+            ]
+        );
+        assert_eq!(env, [("OUT".to_string(), out)]);
+        assert_eq!(cwd, Some(src.clone()));
+        spec.keys = vec!["K".into()];
+        assert!(host_stage(&root, &dir, &src, &spec, &grant, &at).is_err());
     }
 }

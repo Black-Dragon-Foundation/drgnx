@@ -42,7 +42,7 @@ const TOP: &[&str] = &[
     "defaults",
     "policy-files",
 ];
-const STAGE_ONLY: &[&str] = &["host", "split", "preset", "outputs-pool"];
+const STAGE_ONLY: &[&str] = &["host", "split", "preset", "outputs-pool", "tmp"];
 const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain", "path"];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib"];
@@ -138,6 +138,8 @@ pub struct Entry {
     pub preset: Option<String>,
     /// The stage's declared outputs are pooled and reused (`outputs-pool`, true unless it says `false`).
     pub outputs_pool: bool,
+    /// `tmp = "disk"`: the job's `/tmp` is a folder of its job folder, not a tmpfs (no memory, no tmpfs quota).
+    pub tmp_disk: bool,
     pub inputs: Vec<String>,
     pub key_ignore: Vec<String>,
     pub outputs: Vec<String>,
@@ -622,6 +624,7 @@ fn entry(
             .get("outputs-pool")
             .and_then(|h| h.as_bool())
             .unwrap_or(true),
+        tmp_disk: t.get("tmp").and_then(str_of) == Some("disk"),
         inputs,
         key_ignore: list(cx, "key-ignore"),
         outputs: list(cx, "outputs"),
@@ -635,6 +638,14 @@ fn entry(
         cx.err(
             line_of("host", t),
             "`host = true` runs outside a container: it takes no `toolchain`",
+        );
+    }
+    if let Some(v) = t.get("tmp")
+        && !matches!(str_of(v), Some("disk" | "memory"))
+    {
+        cx.err(
+            line_of("tmp", t),
+            "`tmp` is \"disk\" (a folder of the job's own) or \"memory\" (a tmpfs, the default)",
         );
     }
     if let Some(s) = &e.split
@@ -1527,6 +1538,27 @@ max-age = { everything = "24h" }
         let q = load(&off, FILE).unwrap();
         assert!(p.entry("unit").unwrap().outputs_pool);
         assert!(!q.entry("unit").unwrap().outputs_pool);
+    }
+
+    /// [D] pure: a stage puts its `/tmp` on disk with `tmp = "disk"`; memory (a tmpfs) is the default and `"memory"`
+    /// says so; any other word is refused
+    #[test]
+    fn a_stage_can_put_tmp_on_disk() {
+        let base = hello_c();
+        let with = |v: &str| {
+            base.replacen(
+                "[[stage]]\nname = \"unit\"",
+                &format!("[[stage]]\nname = \"unit\"\ntmp = \"{v}\""),
+                1,
+            )
+        };
+        assert_ne!(base, with("disk"), "the fixture's first stage is `unit`");
+        let tmp = |text: &str| load(text, FILE).unwrap().entry("unit").unwrap().tmp_disk;
+        assert!(!tmp(&base));
+        assert!(tmp(&with("disk")));
+        assert!(!tmp(&with("memory")));
+        let e = refused(&with("ram"));
+        assert!(e[0].msg.contains("`tmp` is \"disk\""), "{e:?}");
     }
 
     /// [D] pure: every field a table takes is in `FIELDS`, the list the key's property row walks

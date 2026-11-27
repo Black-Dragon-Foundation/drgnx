@@ -38,12 +38,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 
 /// What the gate decides for one action: allowed, asked through a card (its id), or refused (why).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Gate {
-    Allow,
-    Ask(i64),
-    Never(String),
-}
+pub use stofn::gate::Gate;
 
 /// How an allowed action was allowed ([`MatrixGate::allowed_by`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
