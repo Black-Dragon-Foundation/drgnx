@@ -659,6 +659,206 @@ mod sync_rows {
     }
 }
 
+/// The output pool's rows over a real `serve`: a stage's declared output is a folder that the next job borrows. The
+/// "tool" is a shell script of the row's own (the fixtures' cargo, CMake and pnpm images wait for their pinned digests
+/// in the registry), so these rows prove the pool, not a toolchain.
+mod pool_rows {
+    use super::*;
+    use forseti::{Derived, OutputDecl, Point, Reuse, TrimDecl};
+
+    /// A job like [`job`] on worktree TREE whose stage declares the output `target` (REUSE) at `$OUT`.
+    fn pooled(
+        id: &str,
+        script: &str,
+        frozen: Frozen,
+        image: &str,
+        tree: &str,
+        reuse: Reuse,
+    ) -> Submit {
+        let mut s = job(id, script, frozen, image);
+        s.spec.tree = PathBuf::from(tree);
+        s.spec.derived = Derived {
+            outputs: vec![OutputDecl {
+                name: "target".into(),
+                path: "target".into(),
+                point: Point::Env("OUT".into()),
+                mtime: true,
+                reuse,
+                trim: TrimDecl::default(),
+            }],
+            expand: true,
+            env: vec![("OUT".into(), "{out:target}".into())],
+            ..Derived::default()
+        };
+        s
+    }
+
+    /// Submits S and waits for its result: the verdict.
+    async fn run(
+        q: &Queue,
+        events: &mut UnboundedReceiver<LinkEvent>,
+        outcomes: &mut Vec<Outcome>,
+        s: Submit,
+    ) -> String {
+        let id = s.id.clone();
+        q.submit(s, now());
+        let done = drive(q, events, outcomes, &format!("{id}'s result"), |_, o| {
+            o.iter().find_map(|o| match o {
+                Outcome::Done { id: i, result, .. } if *i == id => Some(result.clone()),
+                _ => None,
+            })
+        })
+        .await;
+        let verdict = done["verdict"].as_str().unwrap_or("?").to_string();
+        if verdict != "Pass" {
+            // the job's own log, from the runner, says why
+            let log = done["log"].as_str().unwrap_or("/dev/null");
+            let text = sh("r1", &format!("tail -c 3000 {log} 2>&1"));
+            panic!("{id} ended {verdict}: {done}\n{text}");
+        }
+        verdict
+    }
+
+    /// The shell "tool": builds a unit into $OUT only when its source differs from what $OUT holds, logging each build.
+    const BUILD: &str = "for u in u1 u2; do \
+        if [ ! -e $OUT/$u.src ] || [ \"$(cat $u)\" != \"$(cat $OUT/$u.src)\" ]; then cp $u $OUT/$u.src; echo built $u >> $OUT/log; fi; done";
+
+    /// [C] two worktrees take turns on one folder: the second job rebuilds only the unit that differs.
+    #[test]
+    #[ignore = "fleet"]
+    fn fleet_two_worktrees_reuse_one_folder_and_rebuild_only_the_changed_unit() {
+        saman::block_on_current(async move {
+            let (prefix, hub) = ("flpl1", "hubpl1");
+            let root = root("r1", "fl-pl1");
+            let img = image("r1");
+            let dir = tempfile::tempdir().unwrap();
+            let p = Project::new(dir.path(), "r1");
+            p.commit("u1", "one\n");
+            p.commit("u2", "two\n");
+            let (q, mut events, _child) =
+                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+            let mut outcomes = vec![];
+            ready(&q, &mut events, &mut outcomes).await;
+            let first = format!("{BUILD}; [ \"$(cat $OUT/log)\" = \"built u1\nbuilt u2\" ]");
+            let a = pooled(
+                "xpl1a",
+                &first,
+                p.freeze(false),
+                &img,
+                "/src/a",
+                Reuse::Always,
+            );
+            assert_eq!(run(&q, &mut events, &mut outcomes, a).await, "Pass");
+            // another worktree, u2 changed: only u2 is built again, in the same folder
+            p.commit("u2", "two, changed\n");
+            let second =
+                format!("{BUILD}; [ \"$(cat $OUT/log)\" = \"built u1\nbuilt u2\nbuilt u2\" ]");
+            let b = pooled(
+                "xpl1b",
+                &second,
+                p.freeze(false),
+                &img,
+                "/src/b",
+                Reuse::Always,
+            );
+            assert_eq!(run(&q, &mut events, &mut outcomes, b).await, "Pass");
+        })
+    }
+
+    /// [C] a worktree whose files are older than the folder's output never tests stale code: A's file is older than the
+    /// output B built, yet A's job rebuilds it.
+    #[test]
+    #[ignore = "fleet"]
+    fn fleet_a_worktree_older_than_the_folder_never_tests_stale_code() {
+        saman::block_on_current(async move {
+            let (prefix, hub) = ("flpl2", "hubpl2");
+            let root = root("r1", "fl-pl2");
+            let img = image("r1");
+            let dir = tempfile::tempdir().unwrap();
+            let p = Project::new(dir.path(), "r1");
+            let (q, mut events, _child) =
+                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+            let mut outcomes = vec![];
+            ready(&q, &mut events, &mut outcomes).await;
+            // a tool that trusts mtimes: it rebuilds only when its source is newer than its output
+            let tool = "if [ ! -e $OUT/built ] || [ f.txt -nt $OUT/built ]; then cp f.txt $OUT/built; fi; \
+                        [ \"$(cat $OUT/built)\" = \"$(cat f.txt)\" ]";
+            p.commit("f.txt", "A code\n");
+            let a0 = pooled(
+                "xpl2a0",
+                tool,
+                p.freeze(false),
+                &img,
+                "/src/a",
+                Reuse::Always,
+            );
+            assert_eq!(run(&q, &mut events, &mut outcomes, a0).await, "Pass");
+            p.commit("f.txt", "B code\n");
+            let b1 = pooled(
+                "xpl2b1",
+                tool,
+                p.freeze(false),
+                &img,
+                "/src/b",
+                Reuse::Always,
+            );
+            assert_eq!(run(&q, &mut events, &mut outcomes, b1).await, "Pass");
+            // A's file has the age it had before B built: only the manifest says it differs from what was built
+            p.commit("f.txt", "A code\n");
+            let a2 = pooled(
+                "xpl2a2",
+                tool,
+                p.freeze(false),
+                &img,
+                "/src/a",
+                Reuse::Always,
+            );
+            assert_eq!(
+                run(&q, &mut events, &mut outcomes, a2).await,
+                "Pass",
+                "A's job tested the code B built"
+            );
+        })
+    }
+
+    /// [C] an output tied to lock files is reused only with the same lock files: a changed lock takes another folder.
+    #[test]
+    #[ignore = "fleet"]
+    fn fleet_node_modules_is_reused_only_with_the_same_lock() {
+        saman::block_on_current(async move {
+            let (prefix, hub) = ("flpl3", "hubpl3");
+            let root = root("r1", "fl-pl3");
+            let img = image("r1");
+            let dir = tempfile::tempdir().unwrap();
+            let p = Project::new(dir.path(), "r1");
+            let (q, mut events, _child) =
+                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+            let mut outcomes = vec![];
+            ready(&q, &mut events, &mut outcomes).await;
+            let lock = || Reuse::Lock(vec!["lock.txt".into()]);
+            p.commit("lock.txt", "v1\n");
+            let install = "[ ! -e $OUT/installed ] && echo yes > $OUT/installed";
+            let first = pooled("xpl3a", install, p.freeze(false), &img, "/src/a", lock());
+            assert_eq!(run(&q, &mut events, &mut outcomes, first).await, "Pass");
+            // the same lock (another file changed): nothing to install, the folder is reused
+            p.commit("other.txt", "x\n");
+            let same = pooled(
+                "xpl3b",
+                "[ -e $OUT/installed ]",
+                p.freeze(false),
+                &img,
+                "/src/b",
+                lock(),
+            );
+            assert_eq!(run(&q, &mut events, &mut outcomes, same).await, "Pass");
+            // a changed lock: a folder of its own, empty
+            p.commit("lock.txt", "v2\n");
+            let other = pooled("xpl3c", install, p.freeze(false), &img, "/src/c", lock());
+            assert_eq!(run(&q, &mut events, &mut outcomes, other).await, "Pass");
+        })
+    }
+}
+
 mod telemetry_rows {
     use super::*;
     use ratatoskr::runners::telemetry::Sink;

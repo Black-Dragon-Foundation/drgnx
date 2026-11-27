@@ -97,6 +97,34 @@ fn image_of(dir: &Path, key: &ArtifactKey) -> villa::Result<(String, Option<Stri
     Ok((rec.id, label))
 }
 
+/// The attempt `prepare` resolves: its id (`<job>.<attempt>`) and the folders the output pool lent it, by output name.
+pub(super) struct Attempt<'a> {
+    pub id: &'a str,
+    pub pooled: &'a [(String, PathBuf)],
+}
+
+/// The output mounts of MOUNTS (`mounts_for`'s, outputs first, one per declared output of OUTPUTS): an output the pool
+/// lent a folder for (POOLED: its name and the folder, `Lease::path`) mounts that folder; the others keep the attempt's
+/// own. The runner reads the build output from these, never from the slot.
+fn output_mounts(
+    mounts: &[cache::Mount],
+    outputs: &[forseti::OutputDecl],
+    pooled: &[(String, PathBuf)],
+) -> Vec<OutputMount> {
+    mounts
+        .iter()
+        .filter(|m| m.kind == MountKind::Output)
+        .zip(outputs)
+        .map(|(m, o)| OutputMount {
+            host: pooled
+                .iter()
+                .find(|(name, _)| *name == o.name)
+                .map_or_else(|| m.host.clone(), |(_, h)| h.clone()),
+            inside: m.inside.clone(),
+        })
+        .collect()
+}
+
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.
 pub(super) fn prepare(
     root: &Path,
@@ -104,9 +132,10 @@ pub(super) fn prepare(
     src: &Path,
     spec: &JobSpec,
     grant: &Grant,
-    attempt: &str,
+    at: &Attempt,
     ra: &RunnerArgs,
 ) -> villa::Result<Plan> {
+    let (attempt, pooled) = (at.id, at.pooled);
     let store = Store::at(root);
     let project = spec.project.as_str();
     if let Some(b) = &spec.derived.build
@@ -155,14 +184,10 @@ pub(super) fn prepare(
     };
     let specs: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
     let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
-    let mut outputs = vec![];
-    for m in mounts.iter().filter(|m| m.kind == MountKind::Output) {
-        std::fs::create_dir_all(&m.host)
-            .map_err(|e| villa::Error::io(format!("{}: {e}", m.host.display())))?;
-        outputs.push(OutputMount {
-            host: m.host.clone(),
-            inside: m.inside.clone(),
-        });
+    let mut outputs = output_mounts(&mounts, &spec.derived.outputs, pooled);
+    for o in &outputs {
+        std::fs::create_dir_all(&o.host)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", o.host.display())))?;
     }
     // an artifact build writes its build folder (`{build}`), which `done` reads its `keep` from
     if spec.derived.build.is_some() {
@@ -422,4 +447,43 @@ pub(super) fn done(root: &Path, dir: &Path, spec: &JobSpec, passed: bool) -> vil
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forseti::{OutputDecl, Point, Reuse, TrimDecl};
+
+    fn decl(name: &str) -> OutputDecl {
+        OutputDecl {
+            name: name.into(),
+            path: name.into(),
+            point: Point::Env("OUT_DIR".into()),
+            mtime: true,
+            reuse: Reuse::Always,
+            trim: TrimDecl::default(),
+        }
+    }
+
+    /// [D] The runner reads and mounts a pooled output's folder from the lease, never from the attempt's own folder
+    /// or the slot: the mount's host is the leased path, and an output the pool did not lend keeps the attempt's.
+    #[test]
+    fn the_results_path_is_read_from_the_lease() {
+        let job = CacheJob {
+            root: Path::new("/r"),
+            project: "p",
+            trust: forseti::JobTrust::Private,
+            role: Role::Gate,
+            id: "j.1",
+            outputs_dir: Path::new("/r/jobs/j.1/outputs"),
+        };
+        let outs = [decl("target"), decl("deps")];
+        let mounts = cache::mounts_for(&job, &outs, &[]);
+        let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
+        let got = output_mounts(&mounts, &outs, &pooled);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].host, Path::new("/r/pool/p/o1/data"));
+        assert_eq!(got[0].inside, "/outputs/target");
+        assert_eq!(got[1].host, Path::new("/r/jobs/j.1/outputs/deps"));
+    }
 }

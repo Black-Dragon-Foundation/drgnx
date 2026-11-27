@@ -28,6 +28,7 @@ pub mod cred;
 pub mod git;
 pub mod guard;
 pub mod mirror;
+pub mod outputs;
 pub mod register;
 pub mod returned;
 pub mod slot;

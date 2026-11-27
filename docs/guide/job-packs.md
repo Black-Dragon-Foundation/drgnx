@@ -67,6 +67,13 @@ Built in (one file each, shipped with the hub):
 A project adds its own under `.drgnx/presets/NAME.toml` (same schema); one of the same name as a built-in wins and
 `jobs pack show` lists it. Adding a language is adding a file.
 
+### Reused output folders
+
+The output folders a preset declares are **pooled** on a runner: a job borrows a folder an earlier job built in, so
+the tool rebuilds only what changed (a gate never borrows an author's folder, and a folder tied to lock files is
+reused only for the same lock files). When every folder is in use the job waits, and `jobs why` says which output.
+A stage that must always build from scratch sets `outputs-pool = false`. A job with keys always gets fresh folders.
+
 ## Your own overlay
 
 The project setting `jobs-overlay` names a folder on your machine with its own `jobs.toml`. Its entries are added to the

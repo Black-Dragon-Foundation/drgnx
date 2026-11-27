@@ -128,7 +128,12 @@ pub fn plan(
     let newest = newest_images(items, r.keep_images_per_name);
     let mut order: Vec<&DiskItem> = items
         .iter()
-        .filter(|i| i.kind != ItemKind::Unknown && state(i) != ItemState::Active)
+        .filter(|i| {
+            i.kind != ItemKind::Unknown
+                && state(i) != ItemState::Active
+                // a pool folder is trimmed by its own pass (`outputs::Pool::trim_pass`), never removed
+                && !i.id.starts_with(super::outputs::ID_PREFIX)
+        })
         .collect();
     order.sort_by_key(|i| {
         let trust = if i.kind == ItemKind::Cache {
@@ -290,6 +295,9 @@ fn slot_id<'a>(rel: &'a Path, parent: &str) -> io::Result<&'a str> {
 
 /// Removes ITEM, kept at REL under ROOT. Gone already counts as removed.
 fn remove(root: &Path, item: &DiskItem, rel: &Path) -> io::Result<()> {
+    if item.id.starts_with(super::outputs::ID_PREFIX) {
+        return Err(io::Error::other("a pool folder is trimmed, never removed"));
+    }
     let r = match item.kind {
         ItemKind::Image => remove_image(item.id.strip_prefix("image:").unwrap_or("")),
         ItemKind::Slot => remove_slot(root, slot_id(rel, "slots")?),
@@ -304,7 +312,7 @@ fn remove(root: &Path, item: &DiskItem, rel: &Path) -> io::Result<()> {
 
 /// Removes `root/rel` whole. Each folder on the way is opened with `O_NOFOLLOW` (a link there fails the removal), and
 /// below it nothing is followed: a link is removed as a link.
-fn remove_beneath(root: &Path, rel: &Path) -> io::Result<()> {
+pub(super) fn remove_beneath(root: &Path, rel: &Path) -> io::Result<()> {
     let names = rel
         .components()
         .map(|c| match c {

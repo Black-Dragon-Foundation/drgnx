@@ -701,7 +701,16 @@ pub fn format_disk(v: &Value) -> String {
             ));
         }
         for i in m["items"].as_array().cloned().unwrap_or_default() {
-            let id: String = i["id"].as_str().unwrap_or("").chars().take(28).collect();
+            let raw = i["id"].as_str().unwrap_or("");
+            // an output pool folder (`output:<partition>/<output>/oK`) shows as `pool <output>/oK`
+            let id: String = match raw.strip_prefix("output:") {
+                Some(p) => {
+                    let mut tail = p.rsplit('/');
+                    let (k, o) = (tail.next().unwrap_or(""), tail.next().unwrap_or(""));
+                    format!("pool {o}/{k}")
+                }
+                None => raw.chars().take(28).collect(),
+            };
             line(format!(
                 "    {id:<28} {:>9} {}",
                 gb(i["bytes"].as_u64().unwrap_or(0)),
@@ -1036,6 +1045,13 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         for l in text.lines() {
             assert!(l.chars().count() <= WIDTH, "{l:?} is over {WIDTH} columns");
         }
+        // an output pool folder is named by its output and number, not cut at 28 columns
+        let pool = format_disk(&json!({"machines": [{
+            "name": "desk", "free": 1u64, "total": 2u64, "ours": 1u64, "classes": [],
+            "items": [{"id": "output:p/private/author/tc1/target/o3", "kind": "cache", "owner": "p",
+                       "bytes": 9_000_000_000u64, "last_used": 1, "state": "idle"}]
+        }]}));
+        assert!(pool.contains("    pool target/o3 "), "{pool}");
         assert!(format_disk(&json!({"machines": []})).starts_with("no disk reports"));
         assert_eq!(
             p(&["disk"]),

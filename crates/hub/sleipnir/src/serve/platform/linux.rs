@@ -245,7 +245,10 @@ impl Platform for LinuxPlatform {
             req.src,
             &meta.spec,
             &meta.grant,
-            &format!("{id}.{}", meta.r.attempt),
+            &super::artifacts::Attempt {
+                id: &format!("{id}.{}", meta.r.attempt),
+                pooled: req.pooled,
+            },
             &ra0,
         )?;
         let image = match (&plan, req.image.clone()) {

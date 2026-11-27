@@ -41,6 +41,7 @@ use crate::sync::blobs::Store;
 use crate::sync::bundle::{BundleRef, Receiver};
 use crate::sync::capture::Entry;
 use crate::sync::mirror::{self, Mirror};
+use crate::sync::outputs;
 use crate::sync::slot::{self, Overlay, SlotFamily};
 use attempts::{CANCELLED, COLLECTED, LOG, Meta};
 use forseti::classify::infra;
@@ -244,15 +245,28 @@ struct Live {
     /// The read lock on the slot its running job reads, from the checkout until the attempt goes from here (its
     /// job-exec holds its own for the job's life).
     slot_held: Option<slot::Held>,
+    /// The output folders the pool lent it, from the start until its result; in memory only (a `serve` that restarts
+    /// loses them: the folders' manifests stay unknown and the next borrow touches them whole).
+    pool: Option<PoolLent>,
+}
+
+/// The output-pool folders an attempt holds, and what they are released with.
+struct PoolLent {
+    leases: Vec<outputs::Lease>,
+    /// The attempt's worktree and the files it read (path, blob id).
+    worktree: String,
+    tree: Vec<(String, String)>,
 }
 
 /// What a checkout leaves an attempt: the source it runs on, its slot instance's id, the read lock that keeps the
-/// instance at its inputs (none for a job that reads a private copy) and the read-only git dir of a `git = "ro"` job.
+/// instance at its inputs (none for a job that reads a private copy), the read-only git dir of a `git = "ro"` job and,
+/// for a job with pooled outputs, the files it reads with their blob ids.
 struct CheckedOut {
     src: PathBuf,
     slot: String,
     held: Option<slot::Held>,
     git_ro: Option<PathBuf>,
+    tree: Vec<(String, String)>,
 }
 
 impl Live {
@@ -267,6 +281,7 @@ impl Live {
             fetching: false,
             origin_cred: None,
             slot_held: None,
+            pool: None,
         }
     }
 }
@@ -1201,6 +1216,13 @@ impl<W: Write> Serve<W> {
                 "this runner already holds that job's attempt from another placement",
             );
         }
+        if let Some(output) = self.outputs_busy(&spec) {
+            return self.send(&Frame::Refuse {
+                r,
+                why: format!("every build folder of its `{output}` output is held by running jobs"),
+                reason: Some(forseti::WaitReason::OutputBusy { output }),
+            });
+        }
         if self.stop_admitting {
             return self.refuse(r, "the runner's memory ladder stops admissions");
         }
@@ -1324,6 +1346,7 @@ impl<W: Write> Serve<W> {
         // synced inputs: the attempt reads its slot (or a private copy of it); none: an empty source
         let mut slot_held = None;
         let mut git_ro = None;
+        let mut tree = vec![];
         let src = match &l.sync {
             Some(s) => self
                 .checkout(&dir, &meta, s)
@@ -1331,6 +1354,7 @@ impl<W: Write> Serve<W> {
                     meta.slot = Some(c.slot);
                     slot_held = c.held;
                     git_ro = c.git_ro;
+                    tree = c.tree;
                     c.src
                 })
                 .map_err(villa::Error::unavailable),
@@ -1346,6 +1370,15 @@ impl<W: Write> Serve<W> {
             self.island_sync();
         }
         let ran_in = image.clone();
+        // the output folders: mountpoints in the source, and the pool's folders for the pooled outputs
+        let lent = src
+            .as_ref()
+            .ok()
+            .and_then(|s| self.lend(&dir, &meta, s, tree));
+        let pooled: Vec<(String, PathBuf)> = lent
+            .iter()
+            .flat_map(|p| p.leases.iter().map(|l| (l.output.clone(), l.path.clone())))
+            .collect();
         let launched = src.and_then(|src| {
             self.platform.launch(&LaunchReq {
                 dir: &dir,
@@ -1358,6 +1391,7 @@ impl<W: Write> Serve<W> {
                 parser,
                 git_ro: git_ro.as_deref(),
                 jobserver: jobserver.as_deref(),
+                pooled: &pooled,
             })
         });
         match launched {
@@ -1378,6 +1412,7 @@ impl<W: Write> Serve<W> {
                     l.meta = meta;
                     l.pump = Some(0);
                     l.slot_held = slot_held;
+                    l.pool = lent;
                 }
                 self.send(&Frame::Started {
                     r: r.clone(),
@@ -1425,6 +1460,12 @@ impl<W: Write> Serve<W> {
         .map_err(sync_err)?
         .ok_or("the checkout: every slot of its family is in use by jobs at other inputs")?;
         let (p, held, id) = (lease.paths, lease.held, key.instance_id(lease.n));
+        // the files the job reads, for the output pool's manifests
+        let tree = if outputs::pooled(&meta.spec.derived, meta.spec.trust) {
+            slot::tree_blobs(&p).map_err(sync_err)?
+        } else {
+            vec![]
+        };
         let git_ro = if meta.spec.derived.git_ro {
             let git = dir.join("git");
             slot::git_ro(&git, &p, &m.git_dir, &s.commit).map_err(sync_err)?;
@@ -1446,6 +1487,7 @@ impl<W: Write> Serve<W> {
                 slot: id,
                 held: None,
                 git_ro,
+                tree,
             });
         }
         slot::write_job_hold(dir, &p, &meta.input_key)
@@ -1455,7 +1497,100 @@ impl<W: Write> Serve<W> {
             slot: id,
             held: Some(held),
             git_ro,
+            tree,
         })
+    }
+
+    /// The output pool of this runner, with the `runner.conf`'s numbers (`[outputs]`).
+    fn pool(&self) -> Option<outputs::Pool> {
+        let conf =
+            crate::fsio::read_to_string(self.cfg.root.join("runner.conf")).unwrap_or_default();
+        let cap = platform::output_cap_gb(&conf).saturating_mul(crate::sync::guard::GB);
+        match outputs::Pool::open(&self.cfg.root, platform::outputs_max(&conf), cap) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                crate::eline!("sleipnir serve: the output pool: {e}");
+                None
+            }
+        }
+    }
+
+    /// The attempt's output folders: a mountpoint in SRC for each output the tool reaches through a mount, and, for
+    /// pooled outputs, a folder borrowed from the pool for each (all or none), named in DIR for its job-exec to hold.
+    /// None when nothing is pooled, or when every folder of one is held: the job then builds in folders of its own
+    /// (the hub's wait for a busy pool is the offer's, [`Serve::outputs_busy`]).
+    fn lend(
+        &self,
+        dir: &Path,
+        meta: &Meta,
+        src: &Path,
+        tree: Vec<(String, String)>,
+    ) -> Option<PoolLent> {
+        for d in &meta.spec.derived.outputs {
+            if d.point == forseti::Point::Mount {
+                note(
+                    "an output's mountpoint",
+                    fs::create_dir_all(src.join(&d.path)),
+                );
+            }
+        }
+        if !outputs::pooled(&meta.spec.derived, meta.spec.trust) {
+            return None;
+        }
+        let mut pool = self.pool()?;
+        let wants: Vec<_> = meta
+            .spec
+            .derived
+            .outputs
+            .iter()
+            .map(|d| (outputs::key_of(&meta.spec, d, &tree), d.clone()))
+            .collect();
+        let worktree = meta.spec.tree.display().to_string();
+        match pool.borrow_all(&wants, src, &worktree, &tree) {
+            Ok(leases) => {
+                note("the pool's hold file", outputs::write_hold(dir, &leases));
+                Some(PoolLent {
+                    leases,
+                    worktree,
+                    tree,
+                })
+            }
+            Err(e) => {
+                crate::eline!(
+                    "sleipnir serve: {}: no pool folder ({e:?}): its outputs are folders of its own",
+                    meta.r.job
+                );
+                None
+            }
+        }
+    }
+
+    /// The attempt ended with RESULT: a pass or a red leaves its folders' manifests as built; any other end leaves them
+    /// unknown (the next borrow touches them whole).
+    fn release_pool(&self, p: PoolLent, result: &serde_json::Value) {
+        if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
+            return;
+        }
+        let Some(mut pool) = self.pool() else { return };
+        for l in p.leases {
+            note("the output pool", pool.release(l, &p.worktree, &p.tree));
+        }
+    }
+
+    /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
+    /// made. Outputs tied to lock files are not asked here (the lock files are not read yet): a job that finds them
+    /// busy at its start builds in folders of its own.
+    fn outputs_busy(&self, spec: &forseti::JobSpec) -> Option<String> {
+        if !outputs::pooled(&spec.derived, spec.trust) {
+            return None;
+        }
+        let pool = self.pool()?;
+        spec.derived
+            .outputs
+            .iter()
+            .filter(|d| d.reuse == forseti::Reuse::Always)
+            .find(|d| pool.busy(&outputs::key_of(spec, d, &[])))
+            .map(|d| d.name.clone())
     }
 
     /// The attempt's reservation passes to its job-exec (PID), which outlives this `serve`.
@@ -2143,6 +2278,9 @@ impl<W: Write> Serve<W> {
                     serde_json::to_vec_pretty(&result).unwrap_or_default(),
                 ),
             );
+        }
+        if let Some(p) = self.live.get_mut(key).and_then(|l| l.pool.take()) {
+            self.release_pool(p, &result);
         }
         if meta.spec.derived.build.is_some() {
             // an artifact build's output is committed only when the job passed (a failure leaves nothing)

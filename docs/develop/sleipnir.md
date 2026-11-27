@@ -757,6 +757,43 @@ cache fail. A cache's budget is its `budget_gib` (`CacheSpec::budget_bytes`; the
 in the job, and its `readonly_env` ones only for an author, pointing at the gate's partition. `register(reg, job, suite_caches, mounts, now)` puts each cache in the disk register with
 its budget (`cache:<path under the runner folder>`).
 
+### The output pool (`sync::outputs`)
+
+A stage's declared outputs (`forseti::OutputDecl`, from its preset) are **pooled** by default: a job borrows a folder
+that an earlier job built in, so the tool rebuilds only what differs. A stage opts out with `outputs-pool = false`
+(`Derived::unpooled`); a `private+keys` job always gets fresh folders; a stage that declares no output holds none.
+
+The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/<output>/oK`, K up to `outputs_max`
+(`runner.conf` `[outputs] outputs_max`, 6) a partition. Each holds `data/` (what the tool sees), `hold` (its lock) and
+`meta.json`. Partitions keep a gate away from an author's folders, a toolchain from another's, and a lock-keyed output
+(`reuse = lock`, a `node_modules`) to the same lock files (the hash of their blob ids, `lock_hash`).
+
+- **Borrow.** `<partition>/lock` is taken, briefly, by every borrow and trim. A folder is held while anyone holds a
+  shared lock on its `hold` file: `serve` from the borrow, and the job's `job-exec` for its whole life (`hold_for_job`,
+  named in the attempt's `pool-hold` file), so a restarted `serve` frees nothing a running job uses. The choice is the
+  folder that last built the same worktree, else the least recently used, else a new one while fewer than `outputs_max`
+  exist. Several outputs are borrowed in name order, all or none.
+- **Waiting.** At the offer, a pooled job whose output's partition has every folder held is refused with
+  `WaitReason::OutputBusy` (`jobs why` names the output). An output tied to lock files is not asked then (the lock files
+  are not read yet); a job that finds one busy at its start builds in folders of its own.
+- **Stale mtimes.** For an output whose preset says `mtime = true`, each source file whose blob id differs from the
+  folder's manifest (or is new) gets mtime now at borrow, so a tool that trusts mtimes never takes old output for
+  current. The manifest is cleared at borrow and written at release (`finish`, on a pass or a red): a folder a crash
+  left, or one whose job ended otherwise, is touched whole at the next borrow. A fresh empty folder touches nothing.
+- **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
+  (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
+  empty mountpoint in the source.
+- **Trimming.** Each folder is a register `Cache` item `output:<partition>/<output>/oK` with `output_cap_gb`
+  (`[outputs] output_cap_gb`, 80) as its budget. The guard never plans or removes one (`remove` refuses); a timer pass
+  runs `Pool::trim_pass`: below the evict floor every unheld folder is trimmed with `unread_days = 1`, above it the
+  one trimmed longest ago, if that was over a day ago. A trim removes files under the preset's `dirs` unread for
+  `unread_days`, then, over the cap, the `drop_order` entries in order (an output with no rule is emptied); a held
+  folder is skipped, and each removal is paced like any other.
+- **The old layout.** `slots-target/<id>` left from before is registered at a guard pass as an idle build dir (last used
+  at the epoch) and removed at that pass unless a job holds it. A slot no longer has a build folder.
+
+`runner disk` lists a folder as `pool <output>/oK`.
+
 ### The disk register (`sync::register`)
 
 The guard removes only what the register holds, never by path pattern. `<root>/register.json` is one entry per item

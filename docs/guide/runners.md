@@ -21,7 +21,12 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   ```
 
   Over the quota drgnx removes whatever isn't in use or pinned, oldest first, until it is under.
-- **Slots and IO.** Several worktrees of one project each get their own checkout and build folder on a runner, as many
+- **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are a
+  small pool of reused folders per project, so a second worktree rebuilds only what differs. A job borrows one folder at
+  a time and waits when all are in use. `[outputs] outputs_max = N` (6 without) is how many folders one output may
+  have, and `output_cap_gb = N` (80) how big each may grow: the disk guard trims a folder (old files first, then the
+  parts its toolchain can rebuild most cheaply), and never removes one. `drgnx runner disk` lists them.
+- **Slots and IO.** Several worktrees of one project each get their own checkout on a runner, as many
   as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). To tell drgnx what your disk moves, so it
   doesn't start jobs that would saturate it, put `[io] device_mbps = N` (MiB/s) in `runner.conf`. IO priority needs the
   `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the

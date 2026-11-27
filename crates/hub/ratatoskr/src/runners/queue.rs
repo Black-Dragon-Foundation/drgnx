@@ -1207,6 +1207,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::NoRunner => "no machine may take it".into(),
         WaitReason::NotRegistered(why) => why.clone(),
         WaitReason::NotAllowed(why) => why.clone(),
+        WaitReason::OutputBusy { output } => {
+            format!("every build folder of its `{output}` output is held by a running job")
+        }
     }
 }
 

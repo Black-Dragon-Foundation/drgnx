@@ -326,6 +326,10 @@ pub struct Derived {
     /// with none gets no build folder and mounts none.
     #[serde(default)]
     pub outputs: Vec<crate::outputs::OutputDecl>,
+    /// The stage opted out of the output pool (`outputs-pool = false`): its outputs are folders of its own attempt.
+    /// By default a stage's declared outputs are pooled ([`crate::outputs`]).
+    #[serde(default)]
+    pub unpooled: bool,
     /// An artifact job: what it builds. The runner builds it itself and commits the result ([`ArtifactBuild`]).
     #[serde(default)]
     pub build: Option<crate::artifact::ArtifactBuild>,
@@ -576,6 +580,11 @@ pub enum WaitReason {
     IoBandwidth {
         need_mbps: f64,
         free_mbps: f64,
+    },
+    /// Every folder of the stage's output pool is held by a running job (`sleipnir::sync::outputs`); OUTPUT is the
+    /// output's name.
+    OutputBusy {
+        output: String,
     },
 }
 

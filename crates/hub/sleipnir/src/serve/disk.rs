@@ -12,6 +12,7 @@ use super::attempts::COLLECTED;
 use super::{Event, Next, Serve};
 use crate::proto::Frame;
 use crate::sync::guard::{self as sg, Df, Evict, Evicted, Pins, Why};
+use crate::sync::outputs;
 use crate::sync::register::{Register, blocks_bytes, epoch_s};
 use crate::sync::slot::{self, SlotFamily};
 use forseti::disk::{DiskItem, DiskReport, DiskRules, ItemKind, classes, owners_quota};
@@ -184,24 +185,43 @@ impl<W: Write> Serve<W> {
         }
         let root = self.cfg.root.clone();
         let rules = self.disk_rules();
+        // a timer pass also trims the output pool: below the floor every unheld folder, above it one a day each
+        let mut trim_below = None;
         let (number, plan) = match order {
             Some((n, p)) => (Some(n), p),
             None => {
-                let Ok(reg) = Register::open(&root) else {
+                let Ok(mut reg) = Register::open(&root) else {
                     return Next::Go;
                 };
                 let Ok(df) = self.platform.df(&root) else {
                     return Next::Go;
                 };
+                trim_below = Some(df.below_evict(&rules));
+                // what slots left under `slots-target/` from before is registered idle and goes at the next pass
+                if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
+                    crate::eline!("sleipnir serve: the legacy build dirs: {e}");
+                }
                 let items = reg.items();
                 let ours = items.iter().map(|i| i.bytes).sum();
-                (
-                    None,
-                    sg::plan(df, ours, &items, &self.disk.pins, &rules, epoch_s()),
-                )
+                let mut plan = sg::plan(df, ours, &items, &self.disk.pins, &rules, epoch_s());
+                plan.extend(
+                    items
+                        .iter()
+                        .filter(|i| i.kind == ItemKind::BuildDir && i.last_used == 0)
+                        .filter(|i| !plan.iter().any(|e| e.id == i.id))
+                        .map(|i| Evict {
+                            id: i.id.clone(),
+                            why: Why::Ordered("a build dir from before the output pool".into()),
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                (None, plan)
             }
         };
-        if plan.is_empty() && number.is_none() {
+        let pool = trim_below
+            .filter(|_| root.join("pool").is_dir())
+            .and_then(|below| self.pool().map(|p| (p, below)));
+        if plan.is_empty() && number.is_none() && pool.is_none() {
             return Next::Go;
         }
         let live = self.live_ids();
@@ -214,6 +234,7 @@ impl<W: Write> Serve<W> {
                     &mut || sg::df(&root),
                     &mut io_full10_now,
                     &rules,
+                    pool,
                 );
                 // the loop may have ended meanwhile: nothing then waits for the answer
                 if tx.send(Event::Guarded(number, done)).is_err() {
@@ -239,6 +260,7 @@ impl<W: Write> Serve<W> {
                     .map_or(0.0, |m| m.psi.io_full10)
             },
             &rules,
+            pool,
         );
         self.guarded(number, done)
     }
@@ -414,12 +436,13 @@ fn run_pass(
     df: &mut dyn FnMut() -> std::io::Result<Df>,
     io: &mut dyn FnMut() -> f64,
     rules: &DiskRules,
+    pool: Option<(outputs::Pool, bool)>,
 ) -> Vec<Evicted> {
     let Ok(mut reg) = Register::open(root) else {
         return vec![];
     };
     let root: PathBuf = root.to_path_buf();
-    sg::apply(
+    let done = sg::apply(
         &mut reg,
         plan,
         &|id| in_use(&root, live, id),
@@ -439,5 +462,21 @@ fn run_pass(
                 e.why.text()
             ),
         },
-    )
+    );
+    // the output pool's folders are trimmed, never removed (below the floor: all of them)
+    if let Some((mut pool, below_floor)) = pool {
+        match pool.trim_pass(below_floor, epoch_s()) {
+            Ok(trimmed) => {
+                for t in trimmed {
+                    crate::eline!(
+                        "sleipnir serve: the disk guard trimmed {} ({} bytes)",
+                        t.id,
+                        t.freed
+                    );
+                }
+            }
+            Err(e) => crate::eline!("sleipnir serve: the disk guard's pool trim: {e}"),
+        }
+    }
+    done
 }

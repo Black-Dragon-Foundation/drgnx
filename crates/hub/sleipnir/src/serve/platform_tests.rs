@@ -880,3 +880,82 @@ fn btrfs_unallocated_is_read_from_sysfs() {
     assert_eq!(unallocated(t.path(), "dm-0"), Some(2000 * 512 - 524_000));
     assert_eq!(unallocated(t.path(), "sdb"), None);
 }
+
+/// [D] `runner.conf` sets the output pool: `[outputs] outputs_max` folders a partition (6 without) and
+/// `output_cap_gb` a folder (80 without); a zero or another table counts for nothing.
+#[test]
+fn the_runner_conf_sets_the_output_pool() {
+    use super::platform::{output_cap_gb, outputs_max};
+    let conf = "[outputs]\noutputs_max = 3\noutput_cap_gb = 40\n";
+    assert_eq!((outputs_max(conf), output_cap_gb(conf)), (3, 40));
+    assert_eq!((outputs_max(""), output_cap_gb("")), (6, 80));
+    assert_eq!(outputs_max("[outputs]\noutputs_max = 0\n"), 6);
+    assert_eq!(outputs_max("[slots]\noutputs_max = 3\n"), 6);
+}
+
+/// [D] A job whose stage declares an output waits, naming it (`OutputBusy`), while every folder of the output's pool
+/// is held; once one is free again it is admitted.
+#[test]
+fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
+    use crate::sync::outputs::{Pool, key_of};
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, _, _) = serve(d.path());
+    let root = d.path().join("root");
+    crate::fsio::write(root.join("runner.conf"), "[outputs]\noutputs_max = 1\n").unwrap();
+    let mut spec = super::tests_spec();
+    spec.derived.outputs = vec![forseti::OutputDecl {
+        name: "target".into(),
+        path: "target".into(),
+        point: forseti::Point::Env("OUT_DIR".into()),
+        mtime: true,
+        reuse: forseti::Reuse::Always,
+        trim: forseti::TrimDecl::default(),
+    }];
+    let decl = spec.derived.outputs[0].clone();
+    let mut pool = Pool::open(&root, 1, 80 * GB).unwrap();
+    let held = pool
+        .borrow(&key_of(&spec, &decl, &[]), &decl, d.path(), "other", &[])
+        .unwrap();
+    let send = |s: &mut Serve<Out>, spec: &forseti::JobSpec| {
+        s.handle(Frame::Offer {
+            r: jr(),
+            spec: Box::new(spec.clone()),
+            priority: forseti::Priority::P3,
+            expected: None,
+            input_key: String::new(),
+            grant_hint: None,
+        });
+    };
+    hello(&mut s);
+    out.take();
+    send(&mut s, &spec);
+    let frames = out.take();
+    assert!(
+        matches!(
+            frames.first(),
+            Some(Frame::Refuse { reason: Some(forseti::WaitReason::OutputBusy { output }), .. })
+                if output == "target"
+        ),
+        "{frames:?}"
+    );
+    drop(held);
+    send(&mut s, &spec);
+    let frames = out.take();
+    assert!(
+        matches!(frames.first(), Some(Frame::Admit { .. })),
+        "{frames:?}"
+    );
+}
+
+/// [D] A guard pass registers what slots left under `slots-target/` as idle build dirs and removes them: build output
+/// is a stage's declared outputs now, never a slot's folder.
+#[test]
+fn a_guard_pass_removes_a_legacy_slot_target() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _, _, _) = serve(d.path());
+    let root = d.path().join("root");
+    fs::create_dir_all(root.join("slots-target/abc-0")).unwrap();
+    crate::fsio::write(root.join("slots-target/abc-0/f"), "built").unwrap();
+    s.guard_pass(None);
+    assert!(!root.join("slots-target/abc-0").exists());
+}

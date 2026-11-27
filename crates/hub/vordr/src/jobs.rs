@@ -42,7 +42,7 @@ const TOP: &[&str] = &[
     "defaults",
     "policy-files",
 ];
-const STAGE_ONLY: &[&str] = &["host", "split", "preset"];
+const STAGE_ONLY: &[&str] = &["host", "split", "preset", "outputs-pool"];
 const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain"];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib"];
@@ -132,6 +132,8 @@ pub struct Entry {
     pub class: Class,
     pub host: bool,
     pub preset: Option<String>,
+    /// The stage's declared outputs are pooled and reused (`outputs-pool`, true unless it says `false`).
+    pub outputs_pool: bool,
     pub inputs: Vec<String>,
     pub key_ignore: Vec<String>,
     pub outputs: Vec<String>,
@@ -607,6 +609,10 @@ fn entry(
         class,
         host: t.get("host").and_then(|h| h.as_bool()).unwrap_or(false),
         preset: t.get("preset").and_then(str_of).map(String::from),
+        outputs_pool: t
+            .get("outputs-pool")
+            .and_then(|h| h.as_bool())
+            .unwrap_or(true),
         inputs,
         key_ignore: list(cx, "key-ignore"),
         outputs: list(cx, "outputs"),
@@ -1489,6 +1495,23 @@ max-age = { everything = "24h" }
             refused(&hello_c().replace("parser = \"tap\"", "parser = \"regex:^(?P<name>x)$\""))
                 .is_empty()
         );
+    }
+
+    /// [D] pure: a stage opts out of the output pool with `outputs-pool = false`; it is pooled without the field, and the
+    /// opt-out is part of the stage's key
+    #[test]
+    fn a_stage_can_opt_out_of_the_output_pool() {
+        let base = hello_c();
+        let p = load(&base, FILE).unwrap();
+        let off = base.replacen(
+            "[[stage]]\nname = \"unit\"",
+            "[[stage]]\nname = \"unit\"\noutputs-pool = false",
+            1,
+        );
+        assert_ne!(base, off, "the fixture's first stage is `unit`");
+        let q = load(&off, FILE).unwrap();
+        assert!(p.entry("unit").unwrap().outputs_pool);
+        assert!(!q.entry("unit").unwrap().outputs_pool);
     }
 
     /// [D] pure: every field a table takes is in `FIELDS`, the list the key's property row walks
