@@ -59,6 +59,18 @@ pub fn limited<S: AsRef<OsStr>>(
     limit: Duration,
 ) -> villa::Result<Output> {
     let name = program.display().to_string();
+    // the runner never raises privilege and never runs a balance: it tells the user the command instead
+    let base = program.file_name().and_then(OsStr::to_str).unwrap_or("");
+    let words = std::iter::once(base).chain(args.iter().filter_map(|a| a.as_ref().to_str()));
+    if let Some(w) = words
+        .into_iter()
+        .find(|w| matches!(*w, "sudo" | "doas" | "pkexec" | "balance"))
+    {
+        return Err(villa::Error::new(
+            villa::Kind::Refused,
+            format!("{name}: `{w}` is never run by the runner"),
+        ));
+    }
     match draugr::run(spec(program, args, env), limit) {
         Ok(o) => Ok(Output {
             status: o.status,
@@ -103,6 +115,27 @@ mod tests {
         assert!(seen.lines().any(|l| l.starts_with("PATH=")), "{seen}");
         assert!(seen.contains("LC_ALL=C.UTF-8"), "{seen}");
         assert!(seen.contains("SLEIPNIR_TOOL_SET=set"), "{seen}");
+    }
+
+    /// [D] The runner never runs a root command: a tool run with `sudo`, `doas`, `pkexec` or a `balance` word anywhere
+    /// in its argv is refused before it starts (a notice gives the user the command; the user runs it).
+    #[test]
+    fn no_argv_the_runner_builds_holds_sudo_or_balance() {
+        let run = |program: &str, args: &[&str]| {
+            limited(Path::new(program), args, &[], Duration::from_secs(5))
+        };
+        for (program, args) in [
+            ("sudo", vec!["true"]),
+            ("/usr/bin/sudo", vec!["-n", "true"]),
+            ("doas", vec!["true"]),
+            ("pkexec", vec!["true"]),
+            ("btrfs", vec!["balance", "start", "-dusage=50", "/"]),
+            ("true", vec!["sudo"]),
+        ] {
+            let e = run(program, &args).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Refused, "{program} {args:?}: {e:?}");
+        }
+        assert!(run("/usr/bin/true", &[]).unwrap().status.success());
     }
 
     /// [D] A tool that outlives its limit is killed with everything it started, and the error says it timed out.

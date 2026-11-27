@@ -138,7 +138,7 @@ mod tests {
         Ctx {
             src: "/work".into(),
             out: Some("/out".into()),
-            build: "/target".into(),
+            build: "/outputs/build".into(),
             jobs: 2,
             ..Ctx::default()
         }
@@ -198,7 +198,7 @@ mod tests {
     fn steps_expand_their_placeholders_and_a_bad_one_refuses_the_build() {
         let argv = container_argv(&[step(&["make", "-j{jobs}", "O={build}"])], &ctx()).unwrap();
         assert!(
-            argv[2].contains("'-j2'") && argv[2].contains("'O=/target'"),
+            argv[2].contains("'-j2'") && argv[2].contains("'O=/outputs/build'"),
             "{argv:?}"
         );
         assert!(container_argv(&[step(&["make", "{nope}"])], &ctx()).is_err());

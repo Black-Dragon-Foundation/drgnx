@@ -14,6 +14,9 @@ use forseti::{Limits, MachineState, Profile};
 use std::io;
 use std::path::Path;
 
+/// An attempt's folder of output folders, under its own folder (one subfolder per declared output).
+pub(in crate::serve) const OUTPUTS_DIR: &str = "outputs";
+
 #[cfg(target_os = "linux")]
 mod artifacts;
 #[cfg(target_os = "macos")]
@@ -43,6 +46,51 @@ pub fn max_slots(text: &str) -> u32 {
         .filter(|n| *n > 0)
         .unwrap_or(crate::sync::slot::DEFAULT_MAX_SLOTS)
 }
+
+/// The most folders one output's pool partition may have: `outputs_max = N` under `[outputs]` of the runner's
+/// `runner.conf`; [`DEFAULT_OUTPUTS_MAX`] without it.
+pub fn outputs_max(text: &str) -> u32 {
+    conf_number(text, "outputs", "outputs_max")
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_OUTPUTS_MAX)
+}
+
+/// The budget of one pool folder, GB: `output_cap_gb = N` under `[outputs]`; [`DEFAULT_OUTPUT_CAP_GB`] without it.
+pub fn output_cap_gb(text: &str) -> u64 {
+    conf_number(text, "outputs", "output_cap_gb")
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_OUTPUT_CAP_GB)
+}
+
+/// The storage a `runner.conf` names: `ephemeral = true` and `hosted = true` under `[disk]`.
+pub fn storage(text: &str) -> Storage {
+    let flag = |key: &str| {
+        let mut inside = false;
+        let mut on = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                inside = line == "[disk]";
+            } else if inside
+                && let Some(v) = line
+                    .strip_prefix(key)
+                    .map(str::trim_start)
+                    .and_then(|r| r.strip_prefix('='))
+            {
+                on = v.trim() == "true";
+            }
+        }
+        on
+    };
+    Storage {
+        ephemeral: flag("ephemeral"),
+        hosted: flag("hosted"),
+    }
+}
+
+/// The desktop's own numbers (the shell's): six folders a partition, 80 GB each.
+pub const DEFAULT_OUTPUTS_MAX: u32 = 6;
+pub const DEFAULT_OUTPUT_CAP_GB: u64 = 80;
 
 /// What the runner's disk can move, MiB/s: `device_mbps = N` under `[io]` of its `runner.conf`; none: unknown (admission
 /// counts no IO and the machine's state says so).
@@ -87,6 +135,18 @@ pub struct LaunchReq<'a> {
     pub git_ro: Option<&'a Path>,
     /// The machine's jobserver fifo, for a job that takes part in it.
     pub jobserver: Option<&'a Path>,
+    /// The folders the output pool lent the attempt (`Lease::path`), by output name: mounted for those outputs.
+    pub pooled: &'a [(String, std::path::PathBuf)],
+}
+
+/// The kind of storage a runner works on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Storage {
+    /// An instance store or a hosted runner's work disk: it may vanish, so nothing is pinned there and the guard plans
+    /// for it going.
+    pub ephemeral: bool,
+    /// A hosted CI machine: no user to ask, so the guard's floors scale to the disk and a notice is a log line.
+    pub hosted: bool,
 }
 
 /// The machine under `serve`. Every call is blocking and short; none prompts.
@@ -166,6 +226,15 @@ pub trait Platform {
     /// The unallocated bytes of ROOT's filesystem when it is btrfs (sysfs, no root); none otherwise.
     fn btrfs_unallocated(&self, _root: &Path) -> Option<u64> {
         None
+    }
+    /// Every filesystem the runner's roots (ROOTS: the runner folder first) live on, as the adapters read them; the
+    /// common readings only where a platform has no adapters.
+    fn fs_readings(&self, _roots: &[std::path::PathBuf]) -> Vec<forseti::disk::FsReading> {
+        Vec::new()
+    }
+    /// What kind of storage the runner works on (`runner.conf` `[disk] ephemeral` and `hosted`).
+    fn storage(&self) -> Storage {
+        Storage::default()
     }
     /// The machine owner's cap on what drgnx keeps here, GB (`runner.conf` `[disk] quota_gb`); none: no cap of its own.
     fn disk_quota_gb(&self) -> Option<u64> {

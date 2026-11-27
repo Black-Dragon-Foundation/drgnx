@@ -16,6 +16,7 @@ villa.workspace = true
 
 [dev-dependencies]
 skuld = { path = "../skuld", version = "0.1.0" }  # every order of the reruns' results
+eitri = { path = "../eitri", version = "0.1.0" }  # the agnosticism scan reads the product sources
 
 [lints]
 workspace = true

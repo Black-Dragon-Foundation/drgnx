@@ -11,12 +11,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use forseti::disk::{
-    ClassUse, DiskItem, DiskRules, Evict, Evicted, ItemKind, ItemState, Pins, Why, classes,
-    owners_quota, state_of,
+    ClassUse, DiskItem, DiskRules, Evict, Evicted, FsReading, ItemKind, ItemState, NoticeMemory,
+    NoticeStep, Pins, Why, classes, owners_quota, state_of,
 };
 use sleipnir::sync::guard::{self, Df};
 
 pub use forseti::disk::DiskReport;
+
+/// How long `disk_fs` keeps a machine's btrfs readings, seconds.
+const FS_HISTORY_S: u64 = 30 * 24 * 3600;
 
 /// The machine name the hub's own sources' items are on.
 pub const HUB_MACHINE: &str = "hub";
@@ -50,6 +53,12 @@ pub struct MachineDisk {
     pub user_pins: BTreeSet<String>,
     /// The pins last sent to it.
     pub pins: Pins,
+    /// The ids of its merged or retired worktrees' items ([`DiskRegister::set_merged`]).
+    pub merged: BTreeSet<String>,
+    /// The balance notice's memory (once a day while it holds, one "cleared").
+    pub notices: NoticeMemory,
+    /// How long the btrfs reclaim count has stood still at its last report, seconds.
+    pub reclaim_still_s: Option<u64>,
 }
 
 /// One machine's disk as `runners/disk` and `runner disk` show it.
@@ -61,9 +70,43 @@ pub struct DiskView {
     pub ours: u64,
     pub quota: Option<u64>,
     pub btrfs_unallocated: Option<u64>,
+    /// Each filesystem the runner's roots live on, as its adapters read them (the runner folder's first).
+    pub fs: Vec<FsReading>,
+    /// The storage may vanish: nothing is pinned there.
+    pub ephemeral: bool,
+    /// How long the btrfs reclaim counters have stood still, seconds (the trend `runner disk` shows).
+    pub reclaim_still_s: Option<u64>,
     pub classes: Vec<ClassUse>,
     /// Each item with its state now.
     pub items: Vec<(DiskItem, ItemState)>,
+}
+
+/// Where a disk notice goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeRoute {
+    /// The user's notices (the editor shows it, with the command).
+    User,
+    /// A hosted runner has no user to ask: a line in the log of the jobs running there and in the run's summary.
+    JobLog,
+}
+
+/// One disk notice the register has decided to send (Task 28): the balance notice, and its "cleared" line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskNotice {
+    pub machine: String,
+    pub text: String,
+    /// The command for the user to run; never run by the hub.
+    pub command: Option<String>,
+    /// The condition ended: the notice is taken away.
+    pub clear: bool,
+    pub route: NoticeRoute,
+}
+
+impl DiskNotice {
+    /// The line a hosted runner's jobs log and the run's summary carry.
+    pub fn log_line(&self) -> String {
+        self.text.clone()
+    }
 }
 
 /// The register of every machine's disk.
@@ -74,6 +117,8 @@ pub struct DiskRegister {
     /// Orders sent and not answered yet: order → machine.
     open: BTreeMap<u64, String>,
     persist: Option<Box<dyn Fn(DiskOp) + Send + Sync>>,
+    /// Notices decided and not taken yet ([`DiskRegister::take_notices`]).
+    notices: Vec<DiskNotice>,
 }
 
 impl Default for DiskRegister {
@@ -101,7 +146,19 @@ impl DiskRegister {
             next_order: 1,
             open: BTreeMap::new(),
             persist: None,
+            notices: Vec::new(),
         }
+    }
+
+    /// The notices decided since the last call (the queue hands them to the user's connections, or to the job logs).
+    pub fn take_notices(&mut self) -> Vec<DiskNotice> {
+        std::mem::take(&mut self.notices)
+    }
+
+    /// MACHINE's merged or retired worktrees' item ids, as the queue knows them (never an integration worktree's:
+    /// [`forseti::disk::merged_ids`]); they go in the next pins.
+    pub fn set_merged(&mut self, machine: &str, ids: BTreeSet<String>) {
+        self.machines.entry(machine.to_string()).or_default().merged = ids;
     }
 
     /// The register writing its rows through PERSIST (the queue's store thread).
@@ -143,6 +200,45 @@ impl DiskRegister {
         }
         m.report = Some(f.clone());
         m.at = now;
+        // btrfs: the reclaim counters' stillness, and the balance notice (at most one a day, one "cleared")
+        let btrfs =
+            f.fs.iter()
+                .find_map(|r| r.btrfs.as_ref().map(|b| (r.mount.clone(), b.clone())));
+        m.reclaim_still_s = None;
+        let mut history = None;
+        if let Some((mount, b)) = btrfs {
+            let still = m.notices.still_s(&b, now);
+            m.reclaim_still_s = b.reclaim_count.map(|_| still);
+            let note = forseti::disk::btrfs_notice(&b, &mount, still);
+            let route = if f.hosted {
+                NoticeRoute::JobLog
+            } else {
+                NoticeRoute::User
+            };
+            match m.notices.step(now, note.is_some()) {
+                NoticeStep::Send => {
+                    if let Some(n) = note {
+                        self.notices.push(DiskNotice {
+                            machine: machine.to_string(),
+                            text: n.text,
+                            command: n.command,
+                            clear: false,
+                            route,
+                        });
+                    }
+                }
+                NoticeStep::Cleared => self.notices.push(DiskNotice {
+                    machine: machine.to_string(),
+                    text: format!("btrfs on {mount}: unallocated space is back to normal"),
+                    command: None,
+                    clear: true,
+                    route,
+                }),
+                NoticeStep::None => {}
+            }
+            history = Some(b);
+        }
+        let m = self.machines.entry(machine.to_string()).or_default();
         let rows: Vec<ItemRow> = f
             .changed
             .iter()
@@ -171,6 +267,34 @@ impl DiskRegister {
             })
             .collect();
         let (machine, gone) = (machine.to_string(), f.gone.clone());
+        if let Some(b) = history {
+            let m2 = machine.clone();
+            self.write(Box::new(move |c| {
+                c.execute(
+                    "insert or replace into disk_fs(machine, at, unallocated, data_used, data_total, meta_used, \
+                     meta_total, reclaim_count, reclaim_bytes, dynamic_reclaim) \
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    (
+                        &m2,
+                        now as i64,
+                        b.unallocated as i64,
+                        b.data_used as i64,
+                        b.data_total as i64,
+                        b.meta_used as i64,
+                        b.meta_total as i64,
+                        b.reclaim_count.map(|n| n as i64),
+                        b.reclaim_bytes.map(|n| n as i64),
+                        b.dynamic_reclaim.map(i64::from),
+                    ),
+                )?;
+                // thirty days of history is the trend a user reads
+                c.execute(
+                    "delete from disk_fs where machine = ?1 and at < ?2",
+                    (&m2, now.saturating_sub(FS_HISTORY_S) as i64),
+                )?;
+                Ok(())
+            }));
+        }
         self.write(Box::new(move |c| {
             for r in rows {
                 c.execute(
@@ -207,10 +331,17 @@ impl DiskRegister {
         running: &BTreeSet<String>,
     ) -> Pins {
         let m = self.machines.entry(machine.to_string()).or_default();
+        // storage that may vanish keeps nothing for later: only what runs is kept, while it runs
+        let ephemeral = m.report.as_ref().is_some_and(|r| r.ephemeral);
         let pins = Pins {
             active: running.clone(),
-            pinned: needed.union(&m.user_pins).cloned().collect(),
+            pinned: if ephemeral {
+                BTreeSet::new()
+            } else {
+                needed.union(&m.user_pins).cloned().collect()
+            },
             learned_at: None,
+            merged: m.merged.clone(),
         };
         m.pins = pins.clone();
         pins
@@ -294,15 +425,16 @@ impl DiskRegister {
                 e.why.text(),
                 e.at as i64,
                 e.refused.clone(),
+                e.freed.map(|n| n as i64),
             ));
         }
         let machine = machine.to_string();
         self.write(Box::new(move |c| {
-            for (id, kind, owner, bytes, why, at, refused) in rows {
+            for (id, kind, owner, bytes, why, at, refused, freed) in rows {
                 c.execute(
-                    "insert into disk_evictions(machine, id, kind, owner, bytes, why, at, refused) \
-                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    (&machine, &id, kind, owner, bytes, why, at, refused.clone()),
+                    "insert into disk_evictions(machine, id, kind, owner, bytes, why, at, refused, freed) \
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    (&machine, &id, kind, owner, bytes, why, at, refused.clone(), freed),
                 )?;
                 if refused.is_none() {
                     c.execute(
@@ -385,6 +517,7 @@ impl DiskRegister {
                 why: e.why,
                 at: now,
                 refused,
+                freed: None,
             });
         }
         if !done.is_empty() {
@@ -409,6 +542,9 @@ impl DiskRegister {
                     ours: rep.ours,
                     quota: rep.quota,
                     btrfs_unallocated: rep.btrfs_unallocated,
+                    fs: rep.fs.clone(),
+                    ephemeral: rep.ephemeral,
+                    reclaim_still_s: m.reclaim_still_s,
                     classes: classes(&items, now, &m.pins, &r),
                     items: items
                         .into_iter()
@@ -468,6 +604,37 @@ mod tests {
             classes: vec![],
             changed,
             gone,
+            fs: vec![],
+            ephemeral: false,
+            hosted: false,
+        }
+    }
+
+    /// A report of a btrfs on `/srv` with UNALLOCATED_GIB unallocated, 300 GiB of data chunks (100 used) and the reclaim
+    /// counter at COUNT.
+    fn btrfs_report(unallocated_gib: u64, count: u64, dynamic: bool) -> DiskReport {
+        let gib = forseti::disk::GIB;
+        DiskReport {
+            fs: vec![FsReading {
+                mount: "/srv".into(),
+                fstype: "btrfs".into(),
+                free: 500 * GB,
+                total: 1000 * GB,
+                adapter: true,
+                btrfs: Some(forseti::disk::Btrfs {
+                    uuid: "u-1".into(),
+                    unallocated: unallocated_gib * gib,
+                    data_total: 300 * gib,
+                    data_used: 100 * gib,
+                    meta_total: 10 * gib,
+                    meta_used: 5 * gib,
+                    reclaim_count: Some(count),
+                    reclaim_bytes: Some(4096),
+                    dynamic_reclaim: Some(dynamic),
+                }),
+                ..FsReading::default()
+            }],
+            ..report(500, vec![], vec![])
         }
     }
 
@@ -578,6 +745,209 @@ mod tests {
         assert!(reg.user_pin("elsewhere", "cache:c", true).is_err());
     }
 
+    // [D] pure
+    #[test]
+    fn the_balance_notice_is_sent_once_a_day_and_cleared() {
+        let mut reg = DiskRegister::new();
+        // the reclaim counter moves with every report: only the unallocated bytes decide
+        let at = |reg: &mut DiskRegister, gib: u64, t: u64| {
+            reg.report("desk", &btrfs_report(gib, t, true), t);
+            reg.take_notices()
+        };
+        let first = at(&mut reg, 12, NOW);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(
+            (first[0].machine.as_str(), first[0].route, first[0].clear),
+            ("desk", NoticeRoute::User, false)
+        );
+        let cmd = first[0].command.as_deref().unwrap_or_default();
+        assert!(
+            cmd.contains("sudo btrfs balance start -dusage=50 /srv"),
+            "{cmd}"
+        );
+        assert!(
+            at(&mut reg, 12, NOW + 3600).is_empty(),
+            "not again within the day"
+        );
+        assert!(at(&mut reg, 12, NOW + DAY - 1).is_empty());
+        assert_eq!(at(&mut reg, 12, NOW + DAY).len(), 1, "a day on, once more");
+        let cleared = at(&mut reg, 40, NOW + DAY + 10);
+        assert_eq!(cleared.len(), 1, "{cleared:?}");
+        assert!(cleared[0].clear && cleared[0].command.is_none());
+        assert!(at(&mut reg, 40, NOW + DAY + 20).is_empty());
+        // another machine has its own memory
+        reg.report("other", &btrfs_report(12, 7, true), NOW + DAY + 30);
+        assert_eq!(reg.take_notices().len(), 1);
+    }
+
+    // [D] pure
+    #[test]
+    fn data_slack_with_still_reclaim_counters_sends_the_notice_after_an_hour() {
+        let mut reg = DiskRegister::new();
+        // 20 GiB unallocated is not low enough; 200 GiB of data slack is, once the counters stood still for an hour
+        reg.report("desk", &btrfs_report(20, 7, false), NOW);
+        assert!(reg.take_notices().is_empty());
+        reg.report("desk", &btrfs_report(20, 7, false), NOW + 1800);
+        assert!(reg.take_notices().is_empty(), "half an hour is not an hour");
+        reg.report("desk", &btrfs_report(20, 7, false), NOW + 3700);
+        let n = reg.take_notices();
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(
+            n[0].command
+                .as_deref()
+                .unwrap_or_default()
+                .contains("dynamic_reclaim"),
+            "{n:?}"
+        );
+        // a counter that moved starts the hour again, on a machine that was quiet
+        let mut moving = DiskRegister::new();
+        for (i, c) in [7, 8, 9, 10].into_iter().enumerate() {
+            moving.report("desk", &btrfs_report(20, c, true), NOW + 2000 * i as u64);
+        }
+        assert!(moving.take_notices().is_empty());
+        assert_eq!(moving.view(None, NOW + 6000)[0].reclaim_still_s, Some(0));
+    }
+
+    // [D] pure
+    #[test]
+    fn ephemeral_storage_holds_no_pins() {
+        let mut reg = DiskRegister::new();
+        reg.report(
+            "vm",
+            &DiskReport {
+                ephemeral: true,
+                ..report(
+                    500,
+                    vec![item("artifacts/a", ItemKind::Artifact, 9 * DAY)],
+                    vec![],
+                )
+            },
+            NOW,
+        );
+        reg.report(
+            "desk",
+            &report(
+                500,
+                vec![item("artifacts/a", ItemKind::Artifact, 9 * DAY)],
+                vec![],
+            ),
+            NOW,
+        );
+        let needed: BTreeSet<String> = ["artifacts/a".to_string()].into();
+        let running: BTreeSet<String> = ["slot:s".to_string()].into();
+        let p = reg.pins_for("vm", &needed, &running);
+        assert!(p.pinned.is_empty(), "{p:?}");
+        assert_eq!(p.active, running, "what runs is still kept while it runs");
+        let d = reg.pins_for("desk", &needed, &running);
+        assert_eq!(d.pinned, needed);
+        assert!(reg.view(Some("vm"), NOW)[0].ephemeral);
+    }
+
+    // [D] pure
+    #[test]
+    fn a_hosted_runner_logs_the_notice_into_the_job() {
+        let mut reg = DiskRegister::new();
+        reg.report(
+            "gh",
+            &DiskReport {
+                hosted: true,
+                ..btrfs_report(12, 7, true)
+            },
+            NOW,
+        );
+        let n = reg.take_notices();
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert_eq!(n[0].route, NoticeRoute::JobLog);
+        assert!(
+            n[0].log_line().contains("unallocated"),
+            "{}",
+            n[0].log_line()
+        );
+    }
+
+    // [D] pure
+    #[test]
+    fn the_merged_set_reaches_the_pins() {
+        let mut reg = DiskRegister::new();
+        reg.report("desk", &report(500, vec![], vec![]), NOW);
+        reg.set_merged("desk", ["slot:m".to_string()].into());
+        let p = reg.pins_for("desk", &BTreeSet::new(), &BTreeSet::new());
+        assert_eq!(p.merged, ["slot:m".to_string()].into());
+        assert!(
+            reg.pins_for("other", &BTreeSet::new(), &BTreeSet::new())
+                .merged
+                .is_empty()
+        );
+    }
+
+    // [D] a fresh runtime.db
+    #[test]
+    fn a_report_with_filesystems_keeps_the_btrfs_history_in_disk_fs() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut reg, c) = on_db(d.path());
+        reg.report("desk", &btrfs_report(12, 7, true), NOW);
+        reg.report("desk", &btrfs_report(30, 9, false), NOW + 600);
+        assert_eq!(
+            count(&c, "select count(*) from disk_fs where machine = 'desk'"),
+            2
+        );
+        let g = i64::from(1u32 << 30);
+        assert_eq!(
+            count(
+                &c,
+                &format!("select unallocated from disk_fs where at = {NOW}")
+            ),
+            12 * g
+        );
+        assert_eq!(
+            count(
+                &c,
+                &format!("select reclaim_count from disk_fs where at = {}", NOW + 600)
+            ),
+            9
+        );
+        assert_eq!(
+            count(
+                &c,
+                &format!(
+                    "select dynamic_reclaim from disk_fs where at = {}",
+                    NOW + 600
+                )
+            ),
+            0
+        );
+        // a machine with no btrfs adds no row
+        reg.report("plain", &report(500, vec![], vec![]), NOW);
+        assert_eq!(
+            count(&c, "select count(*) from disk_fs where machine = 'plain'"),
+            0
+        );
+    }
+
+    // [D] a fresh runtime.db
+    #[test]
+    fn an_eviction_keeps_what_the_filesystem_gave_back() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut reg, c) = on_db(d.path());
+        reg.evicted(
+            "desk",
+            None,
+            &[Evicted {
+                id: "build:a".into(),
+                kind: ItemKind::BuildDir,
+                bytes: GB,
+                why: Why::Floor,
+                at: NOW,
+                refused: None,
+                freed: Some(4 * GB),
+            }],
+        );
+        assert_eq!(
+            count(&c, "select freed from disk_evictions"),
+            (4 * GB) as i64
+        );
+    }
+
     // [D] a fresh runtime.db
     #[test]
     fn every_eviction_is_recorded_with_its_reason() {
@@ -604,6 +974,7 @@ mod tests {
                 why: Why::Floor,
                 at: NOW,
                 refused: None,
+                freed: None,
             },
             Evicted {
                 id: "slot:b".into(),
@@ -612,6 +983,7 @@ mod tests {
                 why: Why::Ordered("reclaim".into()),
                 at: NOW,
                 refused: Some("in use".into()),
+                freed: None,
             },
         ];
         reg.evicted("desk", Some(n), &done);

@@ -46,6 +46,12 @@ fn main() -> ExitCode {
                 Ok(held) => held,
                 Err(why) => return job_setup_failed(dir, &why.to_string()),
             };
+            // the output folders the pool lent it stay held while it runs, whatever happens to `serve`
+            #[cfg(feature = "sync")]
+            let _pool = match sleipnir::sync::outputs::hold_for_job(dir) {
+                Ok(held) => held,
+                Err(why) => return job_setup_failed(dir, &why.to_string()),
+            };
             job_exec(dir)
         }
         ["job-helper", ref rest @ ..] => job_helper(rest),
