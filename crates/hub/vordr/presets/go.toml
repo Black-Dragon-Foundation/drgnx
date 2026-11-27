@@ -1,0 +1,22 @@
+# Go: the build cache is the output, so no output folder; `{jobs}` goes to -p.
+tools = ["go"]
+jobs-flag = ["-p", "{jobs}"]
+
+[caches.gocache]
+kind = "compiler"
+env = { GOCACHE = "{cache:gocache}" }
+
+[caches.gomodcache]
+kind = "packages"
+env = { GOMODCACHE = "{cache:gomodcache}" }
+
+[units]
+command = ["go", "list", "-f", "{{.ImportPath}} {{.Dir}}", "./..."]
+reader = "lines"
+dialect = "args:{dir}"
+name = "the package"
+
+[results]
+parser = "junit"
+report = "junit.xml"
+unit = "package"

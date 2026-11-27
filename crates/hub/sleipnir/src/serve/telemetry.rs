@@ -141,10 +141,23 @@ impl Target {
     }
 }
 
-/// A GPU reader (NVML or amdgpu sysfs), the optional part: its absence is no series, never an error.
+/// One reading of the machine's GPUs (all of them together: the busiest one's utilisation and temperature, the memory
+/// and power summed); what a reader can't tell is none, and has no series.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GpuReading {
+    /// Utilisation, percent.
+    pub util: f64,
+    /// Memory in use, MiB.
+    pub mem_mib: f64,
+    pub mem_total_mib: Option<f64>,
+    pub temp_c: Option<f64>,
+    pub power_w: Option<f64>,
+}
+
+/// A GPU reader (NVML, or amdgpu's sysfs), the optional part: its absence is no series, never an error.
 pub trait GpuReader: Send {
-    /// (utilisation percent, memory MiB), none when the reading fails.
-    fn read(&mut self) -> Option<(f64, f64)>;
+    /// The reading now, none when it fails.
+    fn read(&mut self) -> Option<GpuReading>;
 }
 
 /// What one watcher gets from a tick.
@@ -306,6 +319,9 @@ const M_HEADROOM: u8 = 16;
 const M_JOBS: u8 = 17;
 const M_GPU_UTIL: u8 = 18;
 const M_GPU_MEM: u8 = 19;
+const M_GPU_MEM_TOTAL: u8 = 20;
+const M_GPU_TEMP: u8 = 21;
+const M_GPU_POWER: u8 = 22;
 
 /// The seconds of CPU the machine has done (`/proc/stat`'s first line, less idle and iowait).
 fn busy_seconds(t: &str) -> Option<f64> {
@@ -701,9 +717,18 @@ impl Engine {
         }
         if self.rates.gpu {
             let gpu = self.gpu.as_mut().and_then(|g| g.read());
-            if let Some((util, mem)) = gpu {
-                self.push(Level::Runner, 0, M_GPU_UTIL, util);
-                self.push(Level::Runner, 0, M_GPU_MEM, mem);
+            if let Some(g) = gpu {
+                self.push(Level::Runner, 0, M_GPU_UTIL, g.util);
+                self.push(Level::Runner, 0, M_GPU_MEM, g.mem_mib);
+                for (metric, v) in [
+                    (M_GPU_MEM_TOTAL, g.mem_total_mib),
+                    (M_GPU_TEMP, g.temp_c),
+                    (M_GPU_POWER, g.power_w),
+                ] {
+                    if let Some(v) = v {
+                        self.push(Level::Runner, 0, metric, v);
+                    }
+                }
             }
         }
         self.books[0].prev = Prev {
@@ -967,10 +992,14 @@ fn whole_disk(name: &str) -> bool {
     !name.ends_with(|c: char| c.is_ascii_digit())
 }
 
-/// An amdgpu card's sysfs files: `device/gpu_busy_percent` and `device/mem_info_vram_used`.
+/// An amdgpu card's sysfs files: `device/gpu_busy_percent`, `device/mem_info_vram_used` and `_total`, and the card's
+/// hwmon (`temp1_input` in m°C, `power1_average` or `power1_input` in µW).
 pub struct SysfsGpu {
     busy: PathBuf,
     vram: PathBuf,
+    vram_total: PathBuf,
+    /// The card's hwmon folder, when it has one.
+    hwmon: Option<PathBuf>,
 }
 
 impl SysfsGpu {
@@ -991,6 +1020,10 @@ impl SysfsGpu {
             let busy = c.join("device/gpu_busy_percent");
             busy.exists().then(|| SysfsGpu {
                 vram: c.join("device/mem_info_vram_used"),
+                vram_total: c.join("device/mem_info_vram_total"),
+                hwmon: std::fs::read_dir(c.join("device/hwmon"))
+                    .ok()
+                    .and_then(|rd| rd.flatten().map(|e| e.path()).min()),
                 busy,
             })
         })
@@ -998,10 +1031,18 @@ impl SysfsGpu {
 }
 
 impl GpuReader for SysfsGpu {
-    fn read(&mut self) -> Option<(f64, f64)> {
-        let util = number(&crate::fsio::read_to_string(&self.busy).ok()?)?;
-        let vram = number(&crate::fsio::read_to_string(&self.vram).ok()?)?;
-        Some((util, vram / MIB))
+    fn read(&mut self) -> Option<GpuReading> {
+        let file = |p: &Path| crate::fsio::read_to_string(p).ok().and_then(|t| number(&t));
+        let hwmon = |name: &str| self.hwmon.as_deref().and_then(|d| file(&d.join(name)));
+        Some(GpuReading {
+            util: file(&self.busy)?,
+            mem_mib: file(&self.vram)? / MIB,
+            mem_total_mib: file(&self.vram_total).map(|b| b / MIB),
+            temp_c: hwmon("temp1_input").map(|m| m / 1000.0),
+            power_w: hwmon("power1_average")
+                .or_else(|| hwmon("power1_input"))
+                .map(|u| u / 1e6),
+        })
     }
 }
 
@@ -1420,10 +1461,21 @@ mod tests {
         );
     }
 
-    struct Fixed(f64, f64);
+    /// A card that always reads the same.
+    struct Fixed(GpuReading);
     impl GpuReader for Fixed {
-        fn read(&mut self) -> Option<(f64, f64)> {
-            Some((self.0, self.1))
+        fn read(&mut self) -> Option<GpuReading> {
+            Some(self.0)
+        }
+    }
+
+    fn card() -> GpuReading {
+        GpuReading {
+            util: 40.0,
+            mem_mib: 2048.0,
+            mem_total_mib: Some(24_576.0),
+            temp_c: Some(61.0),
+            power_w: Some(215.5),
         }
     }
 
@@ -1441,11 +1493,35 @@ mod tests {
             t.roots(),
             Rates::default(),
             &t.path("telemetry-gpu"),
-            Some(Box::new(Fixed(40.0, 2048.0))),
+            Some(Box::new(Fixed(card()))),
         );
         g.watch(1, Level::Runner, vec![], 100, 0);
         let m = &values(&g.tick(0), Level::Runner, "runner")[0].1.clone();
-        assert_eq!((m["gpu_util"], m["gpu_mem_mib"]), (40.0, 2048.0));
+        assert_eq!(
+            [
+                m["gpu_util"],
+                m["gpu_mem_mib"],
+                m["gpu_mem_total_mib"],
+                m["gpu_temp_c"],
+                m["gpu_power_w"]
+            ],
+            [40.0, 2048.0, 24_576.0, 61.0, 215.5]
+        );
+        // what a reader can't tell has no series
+        let mut part = Engine::new(
+            t.roots(),
+            Rates::default(),
+            &t.path("telemetry-part"),
+            Some(Box::new(Fixed(GpuReading {
+                temp_c: None,
+                power_w: None,
+                ..card()
+            }))),
+        );
+        part.watch(1, Level::Runner, vec![], 100, 0);
+        let m = &values(&part.tick(0), Level::Runner, "runner")[0].1.clone();
+        assert!(m.contains_key("gpu_util") && !m.contains_key("gpu_temp_c"));
+        assert!(!m.contains_key("gpu_power_w"));
         let mut off = Engine::new(
             t.roots(),
             Rates {
@@ -1453,7 +1529,7 @@ mod tests {
                 ..Rates::default()
             },
             &t.path("telemetry-off"),
-            Some(Box::new(Fixed(40.0, 2048.0))),
+            Some(Box::new(Fixed(card()))),
         );
         off.watch(1, Level::Runner, vec![], 100, 0);
         assert!(
@@ -1517,6 +1593,9 @@ mod tests {
             (M_JOBS, "jobs"),
             (M_GPU_UTIL, "gpu_util"),
             (M_GPU_MEM, "gpu_mem_mib"),
+            (M_GPU_MEM_TOTAL, "gpu_mem_total_mib"),
+            (M_GPU_TEMP, "gpu_temp_c"),
+            (M_GPU_POWER, "gpu_power_w"),
         ] {
             assert_eq!(metric_name(b), Some(n));
         }
@@ -1536,8 +1615,9 @@ mod tests {
         );
     }
 
-    /// [D] pure (a fixture tree): an amdgpu card's files read as utilisation and VRAM in MiB; a machine with no such
-    /// card has no reader.
+    /// [D] pure (a fixture tree): an amdgpu card's files read as utilisation, VRAM used and total in MiB, the
+    /// temperature in degrees and the power in watts; a card with no hwmon has the first two only; a machine with no
+    /// such card has no reader.
     #[test]
     fn an_amdgpu_card_reads_from_sysfs() {
         let t = Tree::new();
@@ -1549,7 +1629,38 @@ mod tests {
             &format!("{}\n", 2048 * MIB),
         );
         let mut g = SysfsGpu::find(&t.path("sys")).unwrap();
-        assert_eq!(g.read(), Some((37.0, 2048.0)));
+        assert_eq!(
+            g.read(),
+            Some(GpuReading {
+                util: 37.0,
+                mem_mib: 2048.0,
+                ..GpuReading::default()
+            })
+        );
+        t.put(
+            "sys/class/drm/card1/device/mem_info_vram_total",
+            &format!("{}\n", 16_384 * MIB),
+        );
+        t.put(
+            "sys/class/drm/card1/device/hwmon/hwmon3/temp1_input",
+            "58500\n",
+        );
+        t.put(
+            "sys/class/drm/card1/device/hwmon/hwmon3/power1_average",
+            "180250000\n",
+        );
+        // the card's hwmon folder is found when the card is
+        let mut g = SysfsGpu::find(&t.path("sys")).unwrap();
+        assert_eq!(
+            g.read(),
+            Some(GpuReading {
+                util: 37.0,
+                mem_mib: 2048.0,
+                mem_total_mib: Some(16_384.0),
+                temp_c: Some(58.5),
+                power_w: Some(180.25),
+            })
+        );
     }
 
     /// [D] the thread: a watch it is told of streams `telemetry` frames to its emit, a range is answered with the

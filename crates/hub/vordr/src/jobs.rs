@@ -43,7 +43,7 @@ const TOP: &[&str] = &[
     "policy-files",
 ];
 const STAGE_ONLY: &[&str] = &["host", "split", "preset"];
-const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain"];
+const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain", "path"];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib"];
 const EXPECT: &[&str] = &["min-ran", "max-skipped"];
@@ -109,6 +109,10 @@ pub struct CacheDef {
     /// `compiler`, `packages` or `other`.
     pub kind: Option<String>,
     pub env: Vec<(String, String)>,
+    /// `shared` (default), `locked` or `private`; scheduling only, never in a key.
+    pub sharing: Option<String>,
+    /// The cache's own budget, GiB; scheduling only.
+    pub budget_gib: Option<u64>,
 }
 
 /// A use of an artifact: `ro` (mounted read-only), `seed` (copied into an empty build folder), `image` (the job's image)
@@ -173,16 +177,20 @@ pub struct JobPack {
     pub policy_files: Vec<String>,
     /// The entries an overlay replaced (stage and artifact names), for `jobs pack show`.
     pub replaced: Vec<String>,
+    /// The project's own presets (`.drgnx/presets/`), set by the caller that read them: they win over the built-in
+    /// ones by name.
+    pub presets: Vec<crate::preset::Preset>,
 }
 
-struct Cx<'a> {
-    file: &'a str,
-    text: &'a str,
-    errs: Vec<LintError>,
+/// The reading state of one file: its text (for lines) and the refusals so far. A preset file reads with it too.
+pub(crate) struct Cx<'a> {
+    pub(crate) file: &'a str,
+    pub(crate) text: &'a str,
+    pub(crate) errs: Vec<LintError>,
 }
 
 impl Cx<'_> {
-    fn line(&self, span: Option<Range<usize>>) -> u32 {
+    pub(crate) fn line(&self, span: Option<Range<usize>>) -> u32 {
         let at = span.map_or(0, |s| s.start).min(self.text.len());
         1 + self.text.as_bytes()[..at]
             .iter()
@@ -190,7 +198,7 @@ impl Cx<'_> {
             .count() as u32
     }
 
-    fn err(&mut self, span: Option<Range<usize>>, msg: impl Into<String>) {
+    pub(crate) fn err(&mut self, span: Option<Range<usize>>, msg: impl Into<String>) {
         let line = self.line(span);
         self.errs.push(LintError {
             file: self.file.to_string(),
@@ -200,7 +208,7 @@ impl Cx<'_> {
     }
 
     /// The keys of T that LIST does not allow (reserved ones say so), each at its own line.
-    fn keys(&mut self, t: &dyn TableLike, allowed: &[&[&str]], what: &str) {
+    pub(crate) fn keys(&mut self, t: &dyn TableLike, allowed: &[&[&str]], what: &str) {
         for (k, _) in t.iter() {
             if allowed.iter().any(|a| a.contains(&k)) {
                 continue;
@@ -253,7 +261,7 @@ fn item_canon(cx: &mut Cx, item: &Item) -> Option<Canon> {
     }
 }
 
-fn strings(cx: &mut Cx, item: &Item, what: &str) -> Vec<String> {
+pub(crate) fn strings(cx: &mut Cx, item: &Item, what: &str) -> Vec<String> {
     match item.as_array() {
         Some(a) => a
             .iter()
@@ -272,7 +280,7 @@ fn strings(cx: &mut Cx, item: &Item, what: &str) -> Vec<String> {
     }
 }
 
-fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, String)> {
+pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, String)> {
     let Some(t) = item.as_table_like() else {
         cx.err(
             item.span(),
@@ -422,6 +430,11 @@ fn cache(cx: &mut Cx, name: &str, item: &Item) -> Option<CacheDef> {
         name: name.to_string(),
         kind: t.get("kind").and_then(str_of).map(String::from),
         env,
+        sharing: t.get("sharing").and_then(str_of).map(String::from),
+        budget_gib: t
+            .get("budget-gib")
+            .and_then(|v| v.as_integer())
+            .and_then(|n| u64::try_from(n).ok()),
     })
 }
 
@@ -814,6 +827,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         defaults,
         policy_files,
         replaced: vec![],
+        presets: vec![],
     };
     pack.check_refs(&mut cx);
     if cx.errs.is_empty() {
@@ -934,8 +948,20 @@ impl JobPack {
     }
 
     /// NAME as a key and a job read it: `[defaults]` merged under it (a table merges key by key, the entry wins), its
-    /// toolchain and caches inlined as tables under `toolchain` and `caches`.
+    /// toolchain and caches inlined as tables under `toolchain` and `caches`; a stage that names a preset has it
+    /// inlined too ([`crate::preset::resolve`]).
     pub fn resolve(&self, name: &str) -> villa::Result<Canon> {
+        let entry = self.merged(name)?;
+        match self.stages.iter().find(|s| s.name == name) {
+            Some(stage) if stage.preset.is_some() => {
+                Ok(crate::preset::resolve(self, stage, entry)?.entry)
+            }
+            _ => Ok(entry),
+        }
+    }
+
+    /// [`JobPack::resolve`] before the preset.
+    pub(crate) fn merged(&self, name: &str) -> villa::Result<Canon> {
         let e = self.entry(name).ok_or_else(|| {
             villa::Error::not_found(format!("the pack has no stage or artifact `{name}`"))
         })?;
@@ -1016,6 +1042,12 @@ fn cache_canon(c: &CacheDef) -> Canon {
     if !c.env.is_empty() {
         kv.push(("env".into(), pairs(&c.env)));
     }
+    if let Some(s) = &c.sharing {
+        kv.push(("sharing".into(), Canon::Str(s.clone())));
+    }
+    if let Some(g) = c.budget_gib {
+        kv.push(("budget-gib".into(), Canon::Int(g as i64)));
+    }
     Canon::Plist(kv)
 }
 
@@ -1085,6 +1117,13 @@ pub fn merge_overlay(repo: JobPack, overlay: JobPack) -> JobPack {
         |p| &p.name,
         &mut replaced,
         true,
+    );
+    put(
+        &mut out.presets,
+        &overlay.presets,
+        |p| &p.name,
+        &mut replaced,
+        false,
     );
     let more: Vec<String> = overlay
         .policy_files

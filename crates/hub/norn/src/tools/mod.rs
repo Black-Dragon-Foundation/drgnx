@@ -15,6 +15,7 @@ use crate::store::CoordDb;
 pub mod comment;
 pub mod debug;
 pub mod extensions;
+pub mod gitfacts;
 pub mod graph;
 pub mod guard;
 pub mod huddle;
@@ -253,6 +254,8 @@ pub struct Coord {
     graph: Option<GraphStore>,
     /// The folders tool callers work in, resolved to projects (Task 14: [`tracker::caller_of`]).
     projects: Mutex<crate::project::ProjectCache>,
+    /// The git facts of the folders callers work in, read once and kept ([`gitfacts`]).
+    git: Arc<gitfacts::GitFacts>,
 }
 
 /// The graph store the schema-7 tools read and write through (the Urdr plan): set by the hub once its writer is
@@ -283,7 +286,19 @@ impl Coord {
             clock,
             graph: None,
             projects: Mutex::default(),
+            git: gitfacts::GitFacts::new(report::real_git()),
         }
+    }
+
+    /// This `Coord` reading git through RUN (tests hold it).
+    pub fn with_git(mut self, run: gitfacts::GitRun) -> Coord {
+        self.git = gitfacts::GitFacts::new(run);
+        self
+    }
+
+    /// The git facts of folders.
+    pub fn git(&self) -> &Arc<gitfacts::GitFacts> {
+        &self.git
     }
 
     /// The folders resolved to projects so far.

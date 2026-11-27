@@ -1577,3 +1577,107 @@ fn limit_over_50_is_refused() {
         assert!(!ok);
     })
 }
+
+/// A git that answers a repository of its own for any folder, and holds every call while the gate is shut; the calls
+/// it was asked, as `ARGS`.
+struct HeldGit {
+    note: Arc<tokio::sync::Notify>,
+    open: tokio::sync::watch::Sender<bool>,
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl HeldGit {
+    fn new(open: bool) -> (HeldGit, norn::tools::gitfacts::GitRun) {
+        let (tx, rx) = tokio::sync::watch::channel(open);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let note = Arc::new(tokio::sync::Notify::new());
+        let ping = note.clone();
+        let run: norn::tools::gitfacts::GitRun = Arc::new(move |dir, args| {
+            let (mut rx, log, ping) = (rx.clone(), log.clone(), ping.clone());
+            Box::pin(async move {
+                let what = args.join(" ");
+                saman::lock(&log).push(what.clone());
+                ping.notify_one();
+                rx.wait_for(|open| *open).await.ok()?;
+                Some(match what.as_str() {
+                    "rev-parse --show-toplevel" => dir.display().to_string(),
+                    "rev-parse HEAD" => "abc123".into(),
+                    _ => "main".into(),
+                })
+            })
+        });
+        (
+            HeldGit {
+                note,
+                open: tx,
+                asked,
+            },
+            run,
+        )
+    }
+
+    fn count(&self, what: &str) -> usize {
+        let asked = saman::lock(&self.asked);
+        asked.iter().filter(|a| *a == what).count()
+    }
+}
+
+/// Registers agent AGENT as `hello` does, in the repository folder HOME.
+async fn hello_in(coord: &Arc<Coord>, agent: &str, home: &Path) -> (bool, String) {
+    call_on(coord, &session(agent, None, home), "hello", json!({})).await
+}
+
+#[test]
+fn hello_answers_from_kept_git_facts_while_git_blocks() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let home = std::fs::canonicalize(w.dir.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        let (git, run) = HeldGit::new(true);
+        let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
+        let (error, text) = hello_in(&coord, "s-1", &home).await;
+        assert!(!error, "{text}");
+        assert!(text.contains("abc123"), "the base from git: {text}");
+        // from here every git call is held: hello must not spawn one, nor wait for one
+        git.open.send(false).unwrap();
+        let second = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            hello_in(&coord, "s-2", &home),
+        )
+        .await
+        .expect("hello answers from the kept facts while git is held");
+        assert!(!second.0 && second.1.contains("abc123"), "{second:?}");
+        assert_eq!(git.count("rev-parse --show-toplevel"), 1, "{:?}", git.asked);
+    });
+}
+
+#[test]
+fn a_cold_folder_makes_hello_wait_for_its_one_fill_only() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let home = std::fs::canonicalize(w.dir.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        let (git, run) = HeldGit::new(false);
+        let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
+        // git is held until the first fill is asked, so both hellos wait for it; then it is let go
+        let release = async {
+            git.note.notified().await;
+            git.open.send(true).unwrap();
+        };
+        let (a, b, ()) = tokio::join!(
+            hello_in(&coord, "s-1", &home),
+            hello_in(&coord, "s-2", &home),
+            release
+        );
+        for done in [a, b] {
+            assert!(!done.0 && done.1.contains("abc123"), "{done:?}");
+        }
+        assert_eq!(
+            git.count("rev-parse --show-toplevel"),
+            1,
+            "two hellos, one fill: {:?}",
+            git.asked
+        );
+    });
+}

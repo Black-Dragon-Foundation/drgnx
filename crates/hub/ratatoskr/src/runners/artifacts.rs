@@ -91,9 +91,10 @@ pub fn short(key: &ArtifactKey) -> &str {
     &key.0[..key.0.len().min(12)]
 }
 
-/// The id of the job that builds KEY in ROLE: one per `(key, role)`, so a restart finds it again.
+/// The id of the job that builds KEY in ROLE: one per `(key, role)`, so a restart finds it again. Letters and digits
+/// only: a runner refuses any other job id (`serve`'s offer).
 pub fn job_id(key: &ArtifactKey, role: Role) -> JobId {
-    JobId(format!("art-{}-{}", short(key), role.name()))
+    JobId(format!("art{}{}", short(key), role.name()))
 }
 
 /// How many failed builds the index remembers by job, for the text their consumers end with.
@@ -311,6 +312,24 @@ impl ArtifactIndex {
         }
     }
 
+    /// Lets go of every pin whose reason IS says is gone; how many went.
+    pub fn unpin_where(&mut self, is: impl Fn(&str) -> bool) -> u32 {
+        let mut n = 0;
+        let hit: Vec<Row> = self
+            .rows
+            .values()
+            .filter(|r| r.pins.iter().any(|w| is(w)))
+            .cloned()
+            .collect();
+        for mut row in hit {
+            let before = row.pins.len();
+            row.pins.retain(|w| !is(w));
+            n += (before - row.pins.len()) as u32;
+            self.put(row);
+        }
+        n
+    }
+
     /// The keys QUEUED jobs use: the guard never removes one.
     pub fn needed(&self, queued: &[JobSpec]) -> BTreeSet<ArtifactKey> {
         queued
@@ -474,6 +493,15 @@ mod tests {
         };
         assert_eq!(gate_job, job_id(&key('a'), Role::Gate));
         assert_ne!(gate_job, job);
+    }
+
+    // [D] pure: the build job's id is letters and digits, as every id a runner accepts (a hyphen is refused at the offer)
+    #[test]
+    fn an_artifact_job_id_is_letters_and_digits() {
+        for role in [Role::Gate, Role::Author] {
+            let id = job_id(&key('a'), role).0;
+            assert!(id.bytes().all(|b| b.is_ascii_alphanumeric()), "{id}");
+        }
     }
 
     // [D] pure: an author's run takes a gate build, preferring it

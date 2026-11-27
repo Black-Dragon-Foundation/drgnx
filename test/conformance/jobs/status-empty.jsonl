@@ -1,0 +1,5 @@
+{"scenario": "jobs/status-empty", "requires": ["v1"], "doc": "jobs/status on a hub with no jobs: an empty jobs list (an array, never null) and the machines block."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/status", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"jobs": [], "machines": "$any"}}, "within_ms": 5000}

@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/util",
+  "version": "0.1.0",
+  "main": "index.js",
+  "scripts": {
+    "build": "node -e \"\"",
+    "lint": "node -e \"\"",
+    "test": "node test.js"
+  }
+}

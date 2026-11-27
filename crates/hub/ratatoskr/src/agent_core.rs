@@ -312,6 +312,14 @@ pub async fn serve(
         Params::RunnersDisk(p) => arm!(answer(runners::methods::disk(f, c, p).await)),
         Params::RunnersReclaim(p) => arm!(answer(runners::methods::reclaim(f, c, p).await)),
         Params::RunnersPin(p) => arm!(answer(runners::methods::pin(f, c, p).await)),
+        Params::JobsCheck(p) => arm!(answer(runners::jobs::check(f, c, p).await)),
+        Params::JobsCheckState(p) => arm!(answer(runners::jobs::check_state(f, c, p).await)),
+        Params::JobsStatus(p) => arm!(answer(runners::jobs::status(f, c, p).await)),
+        Params::JobsWhy(p) => arm!(answer(runners::jobs::why(f, c, p).await)),
+        Params::JobsHistory(p) => arm!(answer(runners::jobs::history(f, c, p).await)),
+        Params::JobsPin(p) => arm!(answer(runners::jobs::pin(f, c, p).await)),
+        Params::JobsArtifacts(p) => arm!(answer(runners::jobs::artifacts(f, c, p).await)),
+        Params::JobsRetire(p) => arm!(answer(runners::jobs::retire(f, c, p).await)),
         Params::RunnersTelemetrySubscribe(p) => {
             arm!(answer(runners::methods::telemetry_subscribe(f, c, p).await))
         }

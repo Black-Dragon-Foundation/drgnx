@@ -1,0 +1,5 @@
+{"scenario": "jobs/check-state-unknown-check", "requires": ["v1"], "doc": "jobs/check-state of a check the hub never opened is refused with invalid-params."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/check-state", "params": {"check": "nope"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 5000}

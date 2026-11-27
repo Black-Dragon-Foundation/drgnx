@@ -1,0 +1,24 @@
+# Maven: target/ per module, hashed inputs (no mtime trust).
+tools = ["mvn"]
+
+[outputs.target]
+path = "target"
+point = { mount = true }
+mtime = false
+reuse = "always"
+trim = { unread-days = 7 }
+
+[caches.m2]
+kind = "packages"
+env = { MAVEN_OPTS = "-Dmaven.repo.local={cache:m2}" }
+
+[units]
+command = ["true"]
+reader = "lines"
+dialect = "args:-pl={name}"
+name = "the module"
+
+[results]
+parser = "junit"
+report = "target/surefire-reports"
+unit = "module"

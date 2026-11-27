@@ -1,0 +1,1490 @@
+//! `ratatoskr jobs …`: the runners' jobs from a terminal (docs/guide/jobs.md; `ratatoskr job` is the plan jobs'). A
+//! client of the running hub, `ensure`d first: every subcommand is one or a few hub calls, so the rules are the hub's.
+//!
+//! - `jobs [--once]`: the live jobs and each machine (free memory, pressure, reservations, the island's holder, the disk).
+//! - `jobs why J`, `jobs log J [-f]`, `jobs stop J`, `jobs history JOB` (also `jobs --history JOB`).
+//! - `jobs check WORKTREE [tag=NAME] STAGE… [--wait|--detach] [--out DIR] [--fresh] [--role gate]`: a check; with
+//!   `--wait` (the default) it writes `summary.txt` (`STAGE rc=N`) and one log per stage into DIR and exits 0, 1 or 75.
+//! - `jobs run [--light] [--machine M] [--mem MIB] [--feature F]… --image NAME -- CMD…`: one container job.
+//! - `jobs pin add|rm ID`, `jobs pin list`; `jobs artifacts [--kind K]`.
+//! - `jobs pack show [--json] [--overlay DIR] [WORKTREE]`, `jobs pack lint FILE`: the project file, read here.
+//! - `jobs retire NAME…`: `git worktree remove` (never `--force`), then the hub lets go of what it held for each.
+//!
+//! Exit 0 when the hub did what was asked, 1 when it answered with an error or a check failed, 2 for arguments that do
+//! not parse, 75 when a check had no result (infra).
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use runstav::methods::runners::{
+    Artifacts, CheckRole, CheckStarted, CheckState, History, JobsStatus, Pins, Verdict, Why,
+};
+use runstav::paths::Env;
+use serde_json::{Value, json};
+
+use crate::cli::ENSURE_TIMEOUT;
+use crate::client::Client;
+use crate::runners::check;
+
+/// How long one call to the hub may take.
+const CALL: Duration = Duration::from_secs(30);
+/// How often a waiting check asks where its stages stand.
+const POLL: Duration = Duration::from_secs(2);
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct JobsCommand {
+    pub sub: Sub,
+    pub json: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sub {
+    Status {
+        once: bool,
+    },
+    Why {
+        id: String,
+    },
+    Log {
+        id: String,
+        follow: bool,
+    },
+    Stop {
+        id: String,
+    },
+    History {
+        job: String,
+    },
+    Check {
+        worktree: PathBuf,
+        tag: Option<String>,
+        stages: Vec<String>,
+        wait: bool,
+        out: Option<PathBuf>,
+        fresh: bool,
+        role: CheckRole,
+    },
+    Run {
+        light: bool,
+        machine: Option<String>,
+        mem_mib: Option<u64>,
+        features: Vec<String>,
+        image: Option<String>,
+        argv: Vec<String>,
+    },
+    PinAdd {
+        id: String,
+    },
+    PinRm {
+        id: String,
+    },
+    PinList,
+    Artifacts {
+        kind: Option<String>,
+    },
+    PackShow {
+        worktree: Option<PathBuf>,
+        overlay: Option<PathBuf>,
+    },
+    PackLint {
+        file: PathBuf,
+    },
+    Retire {
+        names: Vec<String>,
+    },
+}
+
+fn bad(msg: impl Into<String>) -> villa::Error {
+    villa::Error::invalid(msg.into())
+}
+
+/// The arguments after `jobs`.
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsCommand> {
+    let mut all: Vec<String> = vec![];
+    for a in args {
+        all.push(
+            a.into_string()
+                .map_err(|a| bad(format!("{a:?} is not text")))?,
+        );
+    }
+    // a command after `--` is not ours to read
+    let split = all.iter().position(|a| a == "--");
+    let tail: Vec<String> = split.map(|i| all[i + 1..].to_vec()).unwrap_or_default();
+    if let Some(i) = split {
+        all.truncate(i);
+    }
+    let mut json = false;
+    let mut words: Vec<String> = vec![];
+    let mut flags: Vec<(String, Option<String>)> = vec![];
+    let mut it = all.into_iter().peekable();
+    // options that take a value
+    const VALUED: &[&str] = &[
+        "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history",
+    ];
+    while let Some(a) = it.next() {
+        if let Some(name) = a.strip_prefix("--") {
+            match name {
+                "json" => json = true,
+                n if VALUED.contains(&n) => {
+                    let v = it
+                        .next()
+                        .ok_or_else(|| bad(format!("--{n} needs a value")))?;
+                    flags.push((n.to_string(), Some(v)));
+                }
+                n => flags.push((n.to_string(), None)),
+            }
+        } else if a == "-f" {
+            flags.push(("follow".into(), None));
+        } else {
+            words.push(a);
+        }
+    }
+    let has = |n: &str| flags.iter().any(|(k, _)| k == n);
+    let val = |n: &str| {
+        flags
+            .iter()
+            .rev()
+            .find(|(k, _)| k == n)
+            .and_then(|(_, v)| v.clone())
+    };
+    let vals = |n: &str| -> Vec<String> {
+        flags
+            .iter()
+            .filter(|(k, _)| k == n)
+            .filter_map(|(_, v)| v.clone())
+            .collect()
+    };
+    let allowed = |names: &[&str]| -> villa::Result<()> {
+        match flags.iter().find(|(k, _)| !names.contains(&k.as_str())) {
+            Some((k, _)) => Err(bad(format!("unknown option --{k}"))),
+            None => Ok(()),
+        }
+    };
+    let one = |what: &str, w: &[String]| -> villa::Result<String> {
+        match w {
+            [x] => Ok(x.clone()),
+            [] => Err(bad(format!("{what} is needed"))),
+            [_, extra, ..] => Err(bad(format!("unexpected argument {extra:?}"))),
+        }
+    };
+    let name = words.first().cloned();
+    let rest: Vec<String> = words.iter().skip(1).cloned().collect();
+    let sub = match name.as_deref() {
+        None => {
+            if let Some(job) = val("history") {
+                allowed(&["history"])?;
+                Sub::History { job }
+            } else {
+                allowed(&["once"])?;
+                Sub::Status { once: has("once") }
+            }
+        }
+        Some("why") => {
+            allowed(&[])?;
+            Sub::Why {
+                id: one("a job id", &rest)?,
+            }
+        }
+        Some("log") => {
+            allowed(&["follow"])?;
+            Sub::Log {
+                id: one("a job id", &rest)?,
+                follow: has("follow"),
+            }
+        }
+        Some("stop") => {
+            allowed(&[])?;
+            Sub::Stop {
+                id: one("a job id", &rest)?,
+            }
+        }
+        Some("history") => {
+            allowed(&[])?;
+            Sub::History {
+                job: one("a job name", &rest)?,
+            }
+        }
+        Some("check") => {
+            allowed(&["wait", "detach", "out", "fresh", "role"])?;
+            if has("wait") && has("detach") {
+                return Err(bad("--wait and --detach are opposites"));
+            }
+            let Some((worktree, stages)) = rest.split_first() else {
+                return Err(bad("check needs a worktree and at least one stage"));
+            };
+            let mut tag = None;
+            let mut names = vec![];
+            for s in stages {
+                match s.strip_prefix("tag=") {
+                    Some(t) => tag = Some(t.to_string()),
+                    None => names.push(s.clone()),
+                }
+            }
+            if names.is_empty() {
+                return Err(bad("check needs at least one stage"));
+            }
+            let role = match val("role").as_deref() {
+                None | Some("author") => CheckRole::Author,
+                Some("gate") => CheckRole::Gate,
+                Some(other) => return Err(bad(format!("--role is author or gate, not {other:?}"))),
+            };
+            Sub::Check {
+                worktree: worktree.into(),
+                tag,
+                stages: names,
+                wait: !has("detach"),
+                out: val("out").map(PathBuf::from),
+                fresh: has("fresh"),
+                role,
+            }
+        }
+        Some("run") => {
+            allowed(&["light", "machine", "mem", "feature", "image"])?;
+            if !rest.is_empty() {
+                return Err(bad("run takes its command after `--`"));
+            }
+            if tail.is_empty() {
+                return Err(bad("run needs a command after `--`"));
+            }
+            let mem_mib = match val("mem") {
+                Some(m) => Some(
+                    m.parse::<u64>()
+                        .map_err(|_| bad(format!("--mem is a number of MiB, not {m:?}")))?,
+                ),
+                None => None,
+            };
+            let image = val("image");
+            if image.is_none() {
+                return Err(bad("run needs --image NAME: it is a container job"));
+            }
+            Sub::Run {
+                light: has("light"),
+                machine: val("machine"),
+                mem_mib,
+                features: vals("feature"),
+                image,
+                argv: tail.clone(),
+            }
+        }
+        Some("pin") => {
+            allowed(&[])?;
+            match rest.split_first() {
+                Some((v, id)) if v == "add" => Sub::PinAdd {
+                    id: one("an id", id)?,
+                },
+                Some((v, id)) if v == "rm" => Sub::PinRm {
+                    id: one("an id", id)?,
+                },
+                Some((v, r)) if v == "list" && r.is_empty() => Sub::PinList,
+                _ => return Err(bad("pin is `add ID`, `rm ID` or `list`")),
+            }
+        }
+        Some("artifacts") => {
+            allowed(&["kind"])?;
+            if let Some(extra) = rest.first() {
+                return Err(bad(format!("unexpected argument {extra:?}")));
+            }
+            Sub::Artifacts { kind: val("kind") }
+        }
+        Some("pack") => match rest.split_first() {
+            Some((v, r)) if v == "show" => {
+                allowed(&["overlay"])?;
+                if r.len() > 1 {
+                    return Err(bad(format!("unexpected argument {:?}", r[1])));
+                }
+                Sub::PackShow {
+                    worktree: r.first().map(PathBuf::from),
+                    overlay: val("overlay").map(PathBuf::from),
+                }
+            }
+            Some((v, r)) if v == "lint" => {
+                allowed(&[])?;
+                Sub::PackLint {
+                    file: one("a file", r)?.into(),
+                }
+            }
+            _ => return Err(bad("pack is `show [WORKTREE]` or `lint FILE`")),
+        },
+        Some("retire") => {
+            allowed(&[])?;
+            if rest.is_empty() {
+                return Err(bad("retire needs worktree names"));
+            }
+            Sub::Retire { names: rest }
+        }
+        Some(other) => return Err(bad(format!("unknown jobs subcommand {other:?}"))),
+    };
+    Ok(JobsCommand { sub, json })
+}
+
+fn absolute(cwd: &Path, p: &Path) -> String {
+    cwd.join(p).to_string_lossy().into_owned()
+}
+
+impl JobsCommand {
+    /// The first hub call, when there is one (`pack`, `retire` and `check`'s polling work here first or after).
+    /// Relative paths are relative to `cwd`.
+    pub fn request(&self, cwd: &Path) -> Option<(&'static str, Value)> {
+        Some(match &self.sub {
+            Sub::Status { .. } => ("jobs/status", json!({})),
+            Sub::Why { id } => ("jobs/why", json!({"id": id})),
+            Sub::Log { id, .. } => ("exec/log", json!({"id": id, "tail_bytes": 65536})),
+            Sub::Stop { id } => ("exec/stop", json!({"id": id})),
+            Sub::History { job } => ("jobs/history", json!({"job": job})),
+            Sub::Check {
+                worktree,
+                tag,
+                stages,
+                fresh,
+                role,
+                ..
+            } => {
+                let mut p = json!({"worktree": absolute(cwd, worktree), "stages": stages});
+                if let Some(t) = tag {
+                    p["tag"] = json!(t);
+                }
+                if *fresh {
+                    p["fresh"] = json!(true);
+                }
+                if *role == CheckRole::Gate {
+                    p["role"] = json!("gate");
+                }
+                ("jobs/check", p)
+            }
+            Sub::Run {
+                light,
+                machine,
+                mem_mib,
+                features,
+                image,
+                argv,
+            } => {
+                let mut p = json!({
+                    "argv": argv,
+                    "cwd": cwd.to_string_lossy(),
+                    "kind": "container",
+                    "heavy": !light,
+                });
+                if let Some(i) = image {
+                    p["image"] = json!(i);
+                }
+                if let Some(m) = machine {
+                    p["machine"] = json!(m);
+                }
+                if let Some(m) = mem_mib {
+                    p["memory_max"] = json!(format!("{m}M"));
+                }
+                if !features.is_empty() {
+                    p["features"] = json!(features);
+                }
+                ("exec/start", p)
+            }
+            Sub::PinAdd { id } => ("jobs/pin", json!({"id": id, "on": true})),
+            Sub::PinRm { id } => ("jobs/pin", json!({"id": id, "on": false})),
+            Sub::PinList => ("jobs/pin", json!({})),
+            Sub::Artifacts { kind } => (
+                "jobs/artifacts",
+                kind.as_ref()
+                    .map_or_else(|| json!({}), |k| json!({"kind": k})),
+            ),
+            Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::Retire { .. } => return None,
+        })
+    }
+}
+
+fn eta(s: u64) -> String {
+    if s < 60 {
+        format!("{s} s")
+    } else {
+        format!("{} min", (s + 30) / 60)
+    }
+}
+
+/// `jobs`' frame: the live jobs, then the machines.
+pub fn render_status(s: &JobsStatus) -> String {
+    use runstav::methods::exec::ExecStatus;
+    let mut out = String::new();
+    if s.jobs.is_empty() {
+        out.push_str("no jobs\n");
+    } else {
+        out.push_str("jobs\n");
+        for j in &s.jobs {
+            let name = j
+                .name
+                .clone()
+                .or_else(|| j.argv.first().cloned())
+                .unwrap_or_default();
+            let (state, detail) = match j.status {
+                ExecStatus::Running => (
+                    "running",
+                    format!("on {}", j.machine.as_deref().unwrap_or("local")),
+                ),
+                _ => (
+                    "waiting",
+                    j.waiting
+                        .clone()
+                        .unwrap_or_else(|| "waits for room".to_string()),
+                ),
+            };
+            out.push_str(&format!("  {}  {state}  {name}  {detail}\n", j.id));
+        }
+    }
+    out.push_str("machines\n");
+    for m in &s.machines {
+        let mut line = format!(
+            "  {}: free {} MiB, reserved {} MiB, {} running",
+            m.name, m.free_mib, m.reserved_mib, m.running
+        );
+        if let Some((mem, cpu, io)) = m.psi {
+            line.push_str(&format!(
+                ", pressure mem {mem:.0} cpu {cpu:.0} io {io:.0} %"
+            ));
+        }
+        match &m.island {
+            Some(j) => line.push_str(&format!(", island held by {j}")),
+            None => line.push_str(", island free"),
+        }
+        if !m.disk.is_empty() {
+            let disk: Vec<String> = m
+                .disk
+                .iter()
+                .map(|(k, b)| format!("{k} {:.1} GiB", *b as f64 / (1u64 << 30) as f64))
+                .collect();
+            line.push_str(&format!(", disk {}", disk.join(", ")));
+        }
+        line.push('\n');
+        out.push_str(&line);
+    }
+    out
+}
+
+/// `jobs why J`'s lines.
+pub fn render_why(w: &Why) -> String {
+    if w.steps.is_empty() {
+        return "no such job, or it has ended\n".into();
+    }
+    let mut out = String::new();
+    for (i, s) in w.steps.iter().enumerate() {
+        out.push_str(&" ".repeat(i * 2));
+        out.push_str(&format!("{}: {}", s.job, s.text));
+        if let Some(e) = s.eta_s {
+            out.push_str(&format!(" (about {})", eta(e)));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn state_verdict(state: &str) -> Verdict {
+    if state.starts_with("pass") {
+        Verdict::Pass
+    } else if state.starts_with("fail") {
+        Verdict::Fail
+    } else if state.starts_with("stopped") {
+        Verdict::Stopped
+    } else {
+        Verdict::Infra
+    }
+}
+
+/// A check's `summary.txt` and exit code from its state: one `STAGE rc=N` line per stage; 0 when every stage passed, 1
+/// when one failed, 75 when one had no result.
+pub fn summary_of(state: &CheckState) -> (String, i32) {
+    let mut rows = vec![];
+    let mut verdicts = vec![];
+    for s in &state.stages {
+        let v = state_verdict(&s.state);
+        verdicts.push(v);
+        rows.push((
+            s.stage.clone(),
+            check::rc_text(v, s.rc.as_deref().and_then(|r| r.parse().ok())),
+        ));
+    }
+    // a check with a stage that never reported has no result, whatever the others say
+    let code = if verdicts.contains(&Verdict::Infra) || verdicts.contains(&Verdict::Stopped) {
+        check::exit_code(Verdict::Infra)
+    } else {
+        check::exit_code(check::worst(&verdicts))
+    };
+    (check::summary_lines(&rows), code)
+}
+
+/// The project file as `jobs pack show` prints it: every stage and artifact with the preset it resolved and whether the
+/// user's overlay adds or replaces it.
+pub fn pack_show(found: &crate::runners::jobpack::Found) -> String {
+    use vordr::jobs::ImageSrc;
+    let p = &found.pack;
+    let mark = |name: &str| -> String {
+        if found.from_overlay.contains(name) {
+            if p.replaced.iter().any(|r| r == name) {
+                "  [replaced by the overlay]".into()
+            } else {
+                "  [added by the overlay]".into()
+            }
+        } else if crate::runners::jobpack::overlay_entry(found, name) {
+            "  [reads overlay files]".into()
+        } else {
+            String::new()
+        }
+    };
+    let mut out = format!("project {}\n", p.project);
+    if !p.toolchains.is_empty() {
+        out.push_str("toolchains\n");
+        for t in &p.toolchains {
+            let src = match &t.image {
+                ImageSrc::Ref(r) => r.clone(),
+                ImageSrc::Artifact(a) => format!("image artifact {a}"),
+            };
+            out.push_str(&format!("  {}  {src}\n", t.name));
+        }
+    }
+    if !p.artifacts.is_empty() {
+        out.push_str("artifacts\n");
+        for a in &p.artifacts {
+            out.push_str(&format!(
+                "  artifact {} ({}){}\n",
+                a.name,
+                a.kind.as_deref().unwrap_or("command"),
+                mark(&a.name)
+            ));
+        }
+    }
+    out.push_str("stages\n");
+    for s in &p.stages {
+        out.push_str(&format!(
+            "  stage {}  preset {}{}\n",
+            s.name,
+            s.preset.as_deref().unwrap_or("none"),
+            mark(&s.name)
+        ));
+    }
+    if !p.pipelines.is_empty() {
+        out.push_str("pipelines\n");
+        for pl in &p.pipelines {
+            out.push_str(&format!("  {}: {}\n", pl.name, pl.stages.join(" ")));
+        }
+    }
+    out
+}
+
+/// `jobs pack lint FILE`: one `file:line: reason` line per refusal, none when the file is clean.
+pub fn pack_lint(text: &str, file: &str) -> Vec<String> {
+    vordr::jobs::lint(text, file)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// `git worktree remove` of PATH without `--force`: a worktree with changes (or untracked files) is refused with git's
+/// words.
+pub fn remove_worktree(path: &Path) -> villa::Result<()> {
+    let git = |dir: &Path, args: &[&OsString]| {
+        crate::proc::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+    };
+    let abs = std::fs::canonicalize(path)
+        .map_err(|e| villa::Error::not_found(format!("{}: {e}", path.display())))?;
+    let common = git(
+        &abs,
+        &[
+            &"rev-parse".into(),
+            &"--path-format=absolute".into(),
+            &"--git-common-dir".into(),
+        ],
+    )
+    .map_err(|e| villa::Error::io(format!("git: {e}")))?;
+    if !common.status.success() {
+        return Err(villa::Error::invalid(format!(
+            "{} is not a git worktree: {}",
+            abs.display(),
+            String::from_utf8_lossy(&common.stderr).trim()
+        )));
+    }
+    let gitdir = String::from_utf8_lossy(&common.stdout).trim().to_string();
+    let out = crate::proc::Command::new("git")
+        .arg(format!("--git-dir={gitdir}"))
+        .args(["worktree", "remove"])
+        .arg(&abs)
+        .output()
+        .map_err(|e| villa::Error::io(format!("git: {e}")))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(villa::Error::refused(format!(
+            "{}: {}",
+            abs.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+fn say(line: &str) {
+    crate::soft::out_line(line);
+}
+
+fn fail(what: &str, e: impl std::fmt::Display) -> i32 {
+    crate::soft::err_line(&format!("ratatoskr jobs: {what}: {e}"));
+    1
+}
+
+fn call(client: &mut Client, method: &str, params: Value) -> villa::Result<Value> {
+    client.call(method, params, CALL)
+}
+
+fn decode<T: serde::de::DeserializeOwned>(v: Value) -> villa::Result<T> {
+    serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("the hub's answer: {e}")))
+}
+
+/// A check followed to its end: its stages' state printed as it changes, then `summary.txt` and the logs in OUT.
+fn follow_check(
+    client: &mut Client,
+    started: &CheckStarted,
+    tag: &str,
+    out: &Path,
+) -> villa::Result<i32> {
+    let mut said: Vec<String> = vec![];
+    // when each stage was first seen waiting, and the ones already told they waited ten minutes (once each)
+    let mut waiting: Vec<(String, u64)> = vec![];
+    let mut told: Vec<String> = vec![];
+    let state: CheckState = loop {
+        let s: CheckState = decode(call(
+            client,
+            "jobs/check-state",
+            json!({"check": started.check}),
+        )?)?;
+        let now = crate::clock::wall_secs() as u64;
+        for st in &s.stages {
+            if st.state.starts_with("queued") {
+                if !waiting.iter().any(|(j, _)| j == &st.job) {
+                    waiting.push((st.job.clone(), now));
+                }
+            } else {
+                waiting.retain(|(j, _)| j != &st.job);
+            }
+        }
+        let long: Vec<(String, u64)> = waiting
+            .iter()
+            .filter(|(j, _)| !told.contains(j))
+            .map(|(j, since)| (j.clone(), *since))
+            .collect();
+        let rows: Vec<(String, u64, String)> = long
+            .iter()
+            .filter_map(|(j, since)| {
+                s.stages
+                    .iter()
+                    .find(|st| &st.job == j)
+                    .map(|st| (j.clone(), *since, st.state.clone()))
+            })
+            .collect();
+        for (j, since, why) in rows {
+            if now.saturating_sub(since) >= crate::runners::checks::WAIT_NOTICE_S {
+                say(&format!("job {j} has waited 10 min: {why}"));
+                told.push(j);
+            }
+        }
+        for st in &s.stages {
+            let line = format!("{}: {}", st.stage, st.state);
+            if !said.contains(&line) {
+                say(&line);
+                said.push(line);
+            }
+        }
+        if s.done {
+            break s;
+        }
+        saman::block_on_current(crate::clock::sleep(POLL));
+    };
+    std::fs::create_dir_all(out)?;
+    for st in &state.stages {
+        if let Some(log) = &st.log
+            && let Ok(bytes) = std::fs::read(log)
+        {
+            crate::fsio::write(out.join(format!("{}.log", st.stage)), bytes)?;
+        }
+    }
+    let (summary, code) = summary_of(&state);
+    crate::fsio::write(out.join("summary.txt"), &summary)?;
+    crate::soft::out_text(&summary);
+    say(&format!("check {tag}: {}", out.display()));
+    Ok(code)
+}
+
+fn retire(names: &[String], cwd: &Path, client: &mut Client) -> i32 {
+    let mut gone = vec![];
+    let mut code = 0;
+    for n in names {
+        let path = cwd.join(n);
+        match remove_worktree(&path) {
+            Ok(()) => {
+                say(&format!("removed {n}"));
+                gone.push(absolute(cwd, Path::new(n)));
+            }
+            Err(e) => code = fail(n, e),
+        }
+    }
+    if !gone.is_empty() {
+        match call(client, "jobs/retire", json!({"paths": gone})) {
+            Ok(v) => say(&format!(
+                "released {} item(s) the hub held for them",
+                v.get("released").and_then(Value::as_u64).unwrap_or(0)
+            )),
+            Err(e) => code = fail("the hub", e),
+        }
+    }
+    code
+}
+
+/// `jobs`: the exit code.
+pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
+    let cwd = match std::env::current_dir() {
+        Ok(c) => c,
+        Err(e) => return fail("no working directory", e),
+    };
+    // these two read files here and need no hub
+    match &cmd.sub {
+        Sub::PackLint { file } => {
+            let path = cwd.join(file);
+            let text = match crate::fsio::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => return fail(&path.display().to_string(), e),
+            };
+            let lines = pack_lint(&text, &file.to_string_lossy());
+            for l in &lines {
+                say(l);
+            }
+            return i32::from(!lines.is_empty());
+        }
+        Sub::PackShow { worktree, overlay } => {
+            return pack_show_cmd(&cwd, worktree.as_deref(), overlay.as_deref(), cmd.json);
+        }
+        _ => {}
+    }
+    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+    if hub != 0 {
+        return hub;
+    }
+    let mut client = match Client::user(env, Duration::from_secs(5)) {
+        Ok(c) => c,
+        Err(e) => return fail("the hub", e),
+    };
+    if let Sub::Retire { names } = &cmd.sub {
+        return retire(names, &cwd, &mut client);
+    }
+    let Some((method, params)) = cmd.request(&cwd) else {
+        return 2;
+    };
+    // a frame that refreshes until interrupted
+    if let Sub::Status { once: false } = &cmd.sub
+        && !cmd.json
+    {
+        loop {
+            match call(&mut client, method, params.clone()).and_then(decode::<JobsStatus>) {
+                Ok(s) => crate::soft::out_text(&format!("\x1b[2J\x1b[H{}", render_status(&s))),
+                Err(e) => return fail("the hub", e),
+            }
+            saman::block_on_current(crate::clock::sleep(POLL));
+        }
+    }
+    let answer = match call(&mut client, method, params) {
+        Ok(a) => a,
+        Err(e) => return fail("the hub", e),
+    };
+    match &cmd.sub {
+        Sub::Check { tag, wait, out, .. } if !cmd.json => {
+            let started: CheckStarted = match decode(answer) {
+                Ok(s) => s,
+                Err(e) => return fail("the hub", e),
+            };
+            for s in &started.stages {
+                match &s.note {
+                    Some(n) => say(&format!("{}: job {} ({n})", s.stage, s.job)),
+                    None => say(&format!("{}: job {}", s.stage, s.job)),
+                }
+            }
+            say(&format!("check {} started", started.check));
+            if !*wait {
+                return 0;
+            }
+            let tag = tag.clone().unwrap_or_else(|| started.check.clone());
+            let out = out
+                .clone()
+                .map(|o| cwd.join(o))
+                .unwrap_or_else(|| cwd.join(".claude/tmp/check").join(&tag));
+            match follow_check(&mut client, &started, &tag, &out) {
+                Ok(code) => code,
+                Err(e) => fail("the check", e),
+            }
+        }
+        _ if cmd.json => {
+            say(&answer.to_string());
+            0
+        }
+        Sub::Status { .. } => match decode::<JobsStatus>(answer) {
+            Ok(s) => {
+                crate::soft::out_text(&render_status(&s));
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::Why { .. } => match decode::<Why>(answer) {
+            Ok(w) => {
+                crate::soft::out_text(&render_why(&w));
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::History { .. } => match decode::<History>(answer) {
+            Ok(h) if h.lines.is_empty() => {
+                say("no runs of that name yet");
+                0
+            }
+            Ok(h) => {
+                for l in h.lines {
+                    let mem = l
+                        .mem_p95_mib
+                        .map_or(String::new(), |m| format!(", p95 memory {m} MiB"));
+                    say(&format!(
+                        "{}: {} run(s), about {:.1} min{mem}",
+                        l.machine, l.runs, l.minutes
+                    ));
+                }
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::PinAdd { .. } | Sub::PinRm { .. } | Sub::PinList => match decode::<Pins>(answer) {
+            Ok(p) if p.pins.is_empty() => {
+                say("no pins");
+                0
+            }
+            Ok(p) => {
+                for x in p.pins {
+                    say(&x);
+                }
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::Artifacts { .. } => match decode::<Artifacts>(answer) {
+            Ok(a) if a.artifacts.is_empty() => {
+                say("no artifacts");
+                0
+            }
+            Ok(a) => {
+                for x in a.artifacts {
+                    say(&format!(
+                        "{}  {}  {}  {:.1} MiB  {}  last used {}{}",
+                        &x.key[..x.key.len().min(12)],
+                        x.kind,
+                        x.name,
+                        x.bytes as f64 / (1 << 20) as f64,
+                        if x.holder.is_empty() {
+                            "building"
+                        } else {
+                            &x.holder
+                        },
+                        x.last_use,
+                        if x.pinned { "  pinned" } else { "" }
+                    ));
+                }
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::Log { id, follow } => log_flow(&mut client, id, *follow, &answer),
+        Sub::Stop { id } => {
+            say(&format!("stopped {id}"));
+            0
+        }
+        Sub::Run { .. } => {
+            say(answer
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("started"));
+            0
+        }
+        _ => 0,
+    }
+}
+
+/// `jobs log J`: the end of the log; with `-f` its lines as they come, until the job ends.
+fn log_flow(client: &mut Client, id: &str, follow: bool, tail: &Value) -> i32 {
+    let print = |v: &Value| {
+        for l in v
+            .get("lines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(s) = l.as_str() {
+                say(s);
+            }
+        }
+    };
+    if !follow {
+        print(tail);
+        return 0;
+    }
+    let mut from = 0u64;
+    loop {
+        let v = match call(
+            client,
+            "exec/log",
+            json!({"id": id, "from": from, "n": 1000}),
+        ) {
+            Ok(v) => v,
+            Err(e) => return fail("the hub", e),
+        };
+        let n = v
+            .get("lines")
+            .and_then(Value::as_array)
+            .map_or(0, |l| l.len() as u64);
+        print(&v);
+        from += n;
+        let ended = call(client, "exec/get", json!({"id": id}))
+            .ok()
+            .and_then(|r| r.get("status").and_then(Value::as_str).map(String::from))
+            .is_some_and(|s| !matches!(s.as_str(), "queued" | "running"));
+        if n == 0 {
+            if ended {
+                return 0;
+            }
+            saman::block_on_current(crate::clock::sleep(POLL));
+        }
+    }
+}
+
+fn pack_show_cmd(cwd: &Path, worktree: Option<&Path>, overlay: Option<&Path>, json: bool) -> i32 {
+    use crate::runners::jobpack::{self, Source};
+    struct Files {
+        tree: PathBuf,
+        overlay: Option<PathBuf>,
+    }
+    impl Source for Files {
+        fn tree(&self) -> villa::Result<Option<String>> {
+            read_opt(&self.tree.join(vordr::jobs::FILE))
+        }
+        fn base(&self) -> villa::Result<Option<String>> {
+            self.tree()
+        }
+        fn overlay(&self) -> villa::Result<Option<String>> {
+            match &self.overlay {
+                Some(d) => read_opt(&d.join("jobs.toml")),
+                None => Ok(None),
+            }
+        }
+    }
+    fn read_opt(p: &Path) -> villa::Result<Option<String>> {
+        match crate::fsio::read_to_string(p) {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    let src = Files {
+        tree: cwd.join(worktree.unwrap_or(Path::new("."))),
+        overlay: overlay.map(|o| cwd.join(o)),
+    };
+    match jobpack::discover(forseti::Role::Author, &src) {
+        Ok(Some(found)) if json => {
+            let names =
+                |l: &[vordr::jobs::Entry]| l.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+            say(&json!({
+                "project": found.pack.project,
+                "stages": names(&found.pack.stages),
+                "artifacts": names(&found.pack.artifacts),
+                "overlay": found.from_overlay,
+                "replaced": found.pack.replaced,
+            })
+            .to_string());
+            0
+        }
+        Ok(Some(found)) => {
+            crate::soft::out_text(&pack_show(&found));
+            0
+        }
+        Ok(None) => fail("pack show", "the folder has no .drgnx/jobs.toml"),
+        Err(e) => fail("pack show", e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runstav::methods::exec::{ExecKind, ExecRow, ExecStatus};
+    use runstav::methods::runners::{MachineLine, StageState, WhyStep};
+
+    fn p(args: &[&str]) -> villa::Result<JobsCommand> {
+        parse(args.iter().map(OsString::from))
+    }
+
+    fn row(id: &str, status: ExecStatus, machine: Option<&str>, waiting: Option<&str>) -> ExecRow {
+        ExecRow {
+            id: id.into(),
+            session: None,
+            task: None,
+            kind: ExecKind::Container,
+            argv: vec!["true".into()],
+            cwd: "/w".into(),
+            image: None,
+            name: Some(format!("stage-{id}")),
+            status,
+            started: 0.0,
+            ended: None,
+            timebox_s: None,
+            unit: None,
+            summary: None,
+            machine: machine.map(String::from),
+            attempt: None,
+            waiting: waiting.map(String::from),
+            priority: Some(3),
+            placed_why: None,
+        }
+    }
+
+    fn machine(name: &str, island: Option<&str>) -> MachineLine {
+        MachineLine {
+            name: name.into(),
+            free_mib: 12288,
+            reserved_mib: 2048,
+            running: 1,
+            psi: Some((1.0, 12.0, 3.0)),
+            island: island.map(String::from),
+            disk: vec![("job-folder".into(), 3 << 30), ("cache".into(), 5 << 29)],
+        }
+    }
+
+    /// [D] pure
+    #[test]
+    fn the_empty_frame_says_no_jobs_and_shows_the_machines() {
+        let s = JobsStatus {
+            jobs: vec![],
+            machines: vec![machine("local", None)],
+        };
+        assert_eq!(
+            render_status(&s),
+            "no jobs\n\
+             machines\n  \
+             local: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
+             disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+        );
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_frame_shows_what_each_waiting_job_waits_for() {
+        let s = JobsStatus {
+            jobs: vec![
+                row("j1", ExecStatus::Running, Some("r1"), None),
+                row("j2", ExecStatus::Queued, None, Some("waits for job j1")),
+                row(
+                    "j3",
+                    ExecStatus::Queued,
+                    None,
+                    Some("r1: needs 4096 MiB of memory; 512 MiB is free for jobs"),
+                ),
+                row(
+                    "j4",
+                    ExecStatus::Queued,
+                    None,
+                    Some("the timing island is busy"),
+                ),
+            ],
+            machines: vec![machine("r1", Some("j9"))],
+        };
+        assert_eq!(
+            render_status(&s),
+            "jobs\n  \
+             j1  running  stage-j1  on r1\n  \
+             j2  waiting  stage-j2  waits for job j1\n  \
+             j3  waiting  stage-j3  r1: needs 4096 MiB of memory; 512 MiB is free for jobs\n  \
+             j4  waiting  stage-j4  the timing island is busy\n\
+             machines\n  \
+             r1: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island held by j9, \
+             disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+        );
+    }
+
+    /// [D] pure
+    #[test]
+    fn why_lines_indent_each_step_and_say_the_time() {
+        let w = Why {
+            steps: vec![
+                WhyStep {
+                    job: "c".into(),
+                    text: "waits for job b".into(),
+                    eta_s: Some(90),
+                },
+                WhyStep {
+                    job: "b".into(),
+                    text: "joined job a (started by you at 13:46 UTC)".into(),
+                    eta_s: None,
+                },
+            ],
+        };
+        assert_eq!(
+            render_why(&w),
+            "c: waits for job b (about 2 min)\n  b: joined job a (started by you at 13:46 UTC)\n"
+        );
+        assert_eq!(
+            render_why(&Why { steps: vec![] }),
+            "no such job, or it has ended\n"
+        );
+    }
+
+    fn state(stages: &[(&str, &str, Option<&str>)]) -> CheckState {
+        CheckState {
+            check: "c1".into(),
+            done: true,
+            stages: stages
+                .iter()
+                .map(|(s, st, rc)| StageState {
+                    stage: (*s).into(),
+                    job: format!("j-{s}"),
+                    state: (*st).into(),
+                    rc: rc.map(String::from),
+                    log: None,
+                })
+                .collect(),
+            ended: None,
+        }
+    }
+
+    /// [D] pure
+    #[test]
+    fn the_summary_is_stage_rc_lines_and_the_exit_follows_the_worst() {
+        let (text, code) = summary_of(&state(&[
+            ("fmt", "pass", Some("0")),
+            ("clippy", "pass", Some("0")),
+        ]));
+        assert_eq!((text.as_str(), code), ("fmt rc=0\nclippy rc=0\n", 0));
+        let (text, code) = summary_of(&state(&[
+            ("fmt", "pass", Some("0")),
+            ("nextest", "fail", Some("100")),
+        ]));
+        assert_eq!((text.as_str(), code), ("fmt rc=0\nnextest rc=100\n", 1));
+        // a stage that never reported is no-result, and the check's exit is 75, not 1
+        let (text, code) = summary_of(&state(&[
+            ("build", "infra: disk", None),
+            ("nextest", "fail", Some("100")),
+        ]));
+        assert_eq!(
+            (text.as_str(), code),
+            ("build rc=no-result\nnextest rc=100\n", 75)
+        );
+    }
+
+    /// [D] pure
+    #[test]
+    fn an_infra_stage_is_never_printed_as_a_red_code() {
+        // even when the hub sent a code with it
+        let (text, _) = summary_of(&state(&[("build", "infra: stuck", Some("1"))]));
+        assert_eq!(text, "build rc=no-result\n");
+    }
+
+    /// [D] pure
+    #[test]
+    fn bad_args_exit_2() {
+        for bad in [
+            &["frobnicate"][..],
+            &["why"],
+            &["why", "a", "b"],
+            &["check"],
+            &["check", "/w", "--role", "root"],
+            &["check", "/w", "--wait", "--detach"],
+            &["run"],
+            &["run", "--mem", "x", "--", "true"],
+            &["run", "--image", "i"],
+            &["pin"],
+            &["pin", "add"],
+            &["pin", "frob", "x"],
+            &["pack"],
+            &["pack", "show", "a", "b"],
+            &["pack", "lint"],
+            &["retire"],
+            &["artifacts", "--kind"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?} should not parse");
+        }
+    }
+
+    /// [D] pure
+    #[test]
+    fn check_takes_stage_words_tag_and_flags() {
+        let c = p(&[
+            "check",
+            "wt",
+            "tag=ra2",
+            "fmt",
+            "nextest=a,b",
+            "--fresh",
+            "--out",
+            "o",
+            "--detach",
+        ])
+        .unwrap();
+        assert_eq!(
+            c.sub,
+            Sub::Check {
+                worktree: "wt".into(),
+                tag: Some("ra2".into()),
+                stages: vec!["fmt".into(), "nextest=a,b".into()],
+                wait: false,
+                out: Some("o".into()),
+                fresh: true,
+                role: CheckRole::Author,
+            }
+        );
+        let (m, params) = c.request(Path::new("/w")).unwrap();
+        assert_eq!(m, "jobs/check");
+        assert_eq!(
+            params,
+            json!({"worktree": "/w/wt", "stages": ["fmt", "nextest=a,b"], "tag": "ra2", "fresh": true})
+        );
+        // waiting is the default; a gate is asked for by name
+        let g = p(&["check", "/abs", "quick", "--role", "gate"]).unwrap();
+        assert!(matches!(
+            &g.sub,
+            Sub::Check {
+                wait: true,
+                role: CheckRole::Gate,
+                ..
+            }
+        ));
+        assert_eq!(
+            g.request(Path::new("/w")).unwrap().1,
+            json!({"worktree": "/abs", "stages": ["quick"], "role": "gate"})
+        );
+    }
+
+    /// [D] pure
+    #[test]
+    fn run_is_a_container_job_capped_by_mem() {
+        let c = p(&[
+            "run",
+            "--machine",
+            "r1",
+            "--mem",
+            "2048",
+            "--feature",
+            "ptrace",
+            "--feature",
+            "x",
+            "--image",
+            "ci",
+            "--",
+            "make",
+            "-j4",
+        ])
+        .unwrap();
+        let (m, params) = c.request(Path::new("/w")).unwrap();
+        assert_eq!(m, "exec/start");
+        assert_eq!(
+            params,
+            json!({
+                "argv": ["make", "-j4"], "cwd": "/w", "kind": "container", "image": "ci", "machine": "r1",
+                "memory_max": "2048M", "features": ["ptrace", "x"], "heavy": true
+            })
+        );
+        let light = p(&["run", "--light", "--image", "ci", "--", "true"]).unwrap();
+        let (_, params) = light.request(Path::new("/w")).unwrap();
+        assert_eq!(params["heavy"], json!(false));
+        assert!(params.get("memory_max").is_none() && params.get("machine").is_none());
+    }
+
+    /// [D] pure
+    #[test]
+    fn every_other_subcommand_maps_to_its_method() {
+        let cwd = Path::new("/w");
+        let m = |a: &[&str]| p(a).unwrap().request(cwd);
+        assert_eq!(m(&[]), Some(("jobs/status", json!({}))));
+        assert_eq!(m(&["--once"]), Some(("jobs/status", json!({}))));
+        assert_eq!(m(&["why", "j1"]), Some(("jobs/why", json!({"id": "j1"}))));
+        assert_eq!(m(&["stop", "j1"]), Some(("exec/stop", json!({"id": "j1"}))));
+        assert_eq!(
+            m(&["log", "j1"]),
+            Some(("exec/log", json!({"id": "j1", "tail_bytes": 65536})))
+        );
+        assert_eq!(
+            m(&["history", "unit"]),
+            Some(("jobs/history", json!({"job": "unit"})))
+        );
+        assert_eq!(
+            m(&["--history", "unit"]),
+            Some(("jobs/history", json!({"job": "unit"})))
+        );
+        assert_eq!(
+            m(&["pin", "add", "k1"]),
+            Some(("jobs/pin", json!({"id": "k1", "on": true})))
+        );
+        assert_eq!(
+            m(&["pin", "rm", "k1"]),
+            Some(("jobs/pin", json!({"id": "k1", "on": false})))
+        );
+        assert_eq!(m(&["pin", "list"]), Some(("jobs/pin", json!({}))));
+        assert_eq!(m(&["artifacts"]), Some(("jobs/artifacts", json!({}))));
+        assert_eq!(
+            m(&["artifacts", "--kind", "image"]),
+            Some(("jobs/artifacts", json!({"kind": "image"})))
+        );
+        // these work here, not by one hub call
+        assert_eq!(m(&["pack", "show"]), None);
+        assert_eq!(m(&["pack", "lint", "f.toml"]), None);
+    }
+
+    /// [D] pure
+    #[test]
+    fn follow_and_json_are_flags() {
+        assert!(matches!(
+            p(&["log", "j1", "-f"]).unwrap().sub,
+            Sub::Log { follow: true, .. }
+        ));
+        assert!(p(&["why", "j1", "--json"]).unwrap().json);
+    }
+
+    const PACK: &str = r#"jobs = 1
+project = "hello"
+
+[[stage]]
+name = "lint"
+run = ["true"]
+host = true
+"#;
+
+    /// [D] pure
+    #[test]
+    fn pack_lint_prints_file_and_line() {
+        assert!(pack_lint(PACK, ".drgnx/jobs.toml").is_empty());
+        let bad = PACK.replace("run = [\"true\"]", "run = [\"true\"]\nbogus = 1");
+        let lines = pack_lint(&bad, ".drgnx/jobs.toml");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(".drgnx/jobs.toml:") && lines[0].contains("bogus"),
+            "{}",
+            lines[0]
+        );
+        // the line is the key's own
+        assert!(lines[0].starts_with(".drgnx/jobs.toml:7:"), "{}", lines[0]);
+    }
+
+    /// [D] pure
+    #[test]
+    fn pack_show_marks_overlay_replacements() {
+        use crate::runners::jobpack::{self, Source};
+        use forseti::Role;
+        struct S(&'static str, &'static str);
+        impl Source for S {
+            fn tree(&self) -> villa::Result<Option<String>> {
+                Ok(Some(self.0.into()))
+            }
+            fn base(&self) -> villa::Result<Option<String>> {
+                Ok(Some(self.0.into()))
+            }
+            fn overlay(&self) -> villa::Result<Option<String>> {
+                Ok(Some(self.1.into()))
+            }
+        }
+        let overlay = r#"jobs = 1
+project = "hello"
+
+[[stage]]
+name = "lint"
+run = ["true", "--strict"]
+host = true
+
+[[stage]]
+name = "island"
+run = ["true"]
+host = true
+lane = "timing"
+"#;
+        let found = jobpack::discover(Role::Author, &S(PACK, overlay))
+            .unwrap()
+            .unwrap();
+        let text = pack_show(&found);
+        let line = |name: &str| {
+            text.lines()
+                .find(|l| l.contains(name))
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert!(
+            line("stage lint").contains("replaced by the overlay"),
+            "{text}"
+        );
+        assert!(
+            line("stage island").contains("added by the overlay"),
+            "{text}"
+        );
+        assert!(text.contains("project hello"), "{text}");
+        // an entry nobody touched is unmarked
+        let plain = jobpack::discover(Role::Author, &S(PACK, "jobs = 1\nproject = \"hello\"\n"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            !pack_show(&plain).contains("overlay"),
+            "{}",
+            pack_show(&plain)
+        );
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = crate::proc::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// [D] pure (a temp repository)
+    #[test]
+    fn retire_refuses_a_dirty_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::fsio::write(repo.join("a.txt"), "a").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let clean = dir.path().join("clean");
+        let dirty = dir.path().join("dirty");
+        git(
+            &repo,
+            &["worktree", "add", "-q", "-b", "c", clean.to_str().unwrap()],
+        );
+        git(
+            &repo,
+            &["worktree", "add", "-q", "-b", "d", dirty.to_str().unwrap()],
+        );
+        crate::fsio::write(dirty.join("new.txt"), "unsaved").unwrap();
+        let e = remove_worktree(&dirty).unwrap_err().to_string();
+        assert!(
+            dirty.join("new.txt").exists(),
+            "a dirty worktree is left alone: {e}"
+        );
+        assert!(
+            e.contains("untracked") || e.contains("modified") || e.contains("changes"),
+            "{e}"
+        );
+        remove_worktree(&clean).unwrap();
+        assert!(!clean.exists());
+    }
+}

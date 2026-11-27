@@ -1,0 +1,10 @@
+[package]
+name = "fixture-c"
+version = "0.1.0"
+edition = "2024"
+
+[dev-dependencies]
+fixture-b = { path = "../b" }
+
+[build-dependencies]
+fixture-a = { path = "../a" }

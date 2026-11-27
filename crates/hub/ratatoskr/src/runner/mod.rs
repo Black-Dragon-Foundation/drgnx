@@ -1116,7 +1116,7 @@ pub(crate) async fn changed(front: &Front, id: &str) {
         }
     };
     if new {
-        front.broadcast("job", json!({"id": id}));
+        front.broadcast("job", json!({"id": id, "status": l.job.status}));
     }
 }
 

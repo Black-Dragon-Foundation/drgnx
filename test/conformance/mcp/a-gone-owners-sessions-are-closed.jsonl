@@ -1,5 +1,5 @@
-{"scenario": "mcp/a-gone-owners-sessions-are-closed", "requires": ["v1"], "doc": "A session's owner dies: within the tick (1 s) its socket, its directory and its runtime.db row are gone, then its connections are closed, and status counts no session."}
-{"do": "start", "hub": "h"}
+{"scenario": "mcp/a-gone-owners-sessions-are-closed", "requires": ["v1", "test-hooks"], "doc": "A session's owner dies: at the next tick (1 s of the hub's clock) its socket, its directory and its runtime.db row are gone, then its connections are closed, and status counts no session. The hub runs on its virtual clock, so the order is forced: the owner is killed and its death waited for, only then is the clock moved past the tick, and the closing is waited for with the clock held (the bound is for a failure, not a timer). On the real clock the tick and the case's own 3 s wait raced on a loaded machine: the case timed out once under load and passed alone."}
+{"do": "start", "hub": "h", "args": ["--test-clock"]}
 {"do": "spawn", "capture": "P", "argv": ["sleep", "60"]}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "mcp/session", "params": {"agent": "s-0000000a", "owner": "$P"}}}
@@ -10,7 +10,10 @@
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "status"}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"mcp": {"sessions": 1, "outside": 0}}}}
 {"do": "kill", "pid": "$P", "signal": "KILL"}
-{"do": "expect_closed", "conn": "m", "within_ms": 3000}
+{"do": "expect_exit", "pid": "$P", "signal": "KILL", "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "__test_advance", "params": {"ms": 1000}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"now_ms": "$number"}}, "within_ms": 30000}
+{"do": "expect_closed", "conn": "m", "within_ms": 30000}
 {"do": "file", "path": "$sock", "exists": false}
 {"do": "file", "path": "$SOCKET_DIR/s/$sid", "exists": false}
 {"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from msession", "rows": [[0]]}

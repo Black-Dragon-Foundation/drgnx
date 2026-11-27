@@ -1,0 +1,11 @@
+{
+  "name": "@fixture/app",
+  "version": "0.1.0",
+  "main": "index.js",
+  "dependencies": { "@fixture/util": "workspace:*" },
+  "scripts": {
+    "build": "node -e \"\"",
+    "lint": "node -e \"\"",
+    "test": "node test.js"
+  }
+}

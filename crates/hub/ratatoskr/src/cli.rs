@@ -137,6 +137,8 @@ pub enum Command {
     Browser(crate::browser::BrowserCommand),
     /// `job …`: plan runs, a client of the running hub (`crate::job_cli`).
     Job(crate::job_cli::JobCommand),
+    /// `jobs …`: the runners' jobs, a client of the running hub (`crate::jobs_cli`).
+    Jobs(crate::jobs_cli::JobsCommand),
     /// `machines report …`: a machine's slots, from jobq (`crate::machines_cli`).
     Machines(crate::machines_cli::MachinesCommand),
     /// `runner …`: the runners, a client of the running hub (`crate::runner_cli`).
@@ -479,6 +481,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         }
         "browser" => crate::browser::parse(p.raw_args().map_err(e)?).map(Command::Browser),
         "job" => crate::job_cli::parse(p.raw_args().map_err(e)?).map(Command::Job),
+        "jobs" => crate::jobs_cli::parse(p.raw_args().map_err(e)?).map(Command::Jobs),
         "machines" => crate::machines_cli::parse(p.raw_args().map_err(e)?).map(Command::Machines),
         "runner" => crate::runner_cli::parse(p.raw_args().map_err(e)?).map(Command::Runner),
         "packs" => crate::packs_cli::parse(p.raw_args().map_err(e)?).map(Command::Packs),

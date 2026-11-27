@@ -2,6 +2,7 @@
 
 A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a Mac. You add one with
 `drgnx runner add HOST --trust mine` and list them with `drgnx runner list`. Your own machine runs light jobs too.
+What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
 
 ## Disk
 
@@ -63,7 +64,9 @@ disk_every_s = 60
 gpu = true           # off: the GPU is not read
 ```
 
-A runner with no GPU reader, or a Mac (not yet), shows no GPU or job series and says nothing is wrong.
+On an NVIDIA machine drgnx reads the card through the driver's own library (nothing to install), on an AMD card
+through the kernel's files: utilisation, memory used and total, temperature and power, for all the cards together. A
+runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says nothing is wrong.
 
 ## Projects
 

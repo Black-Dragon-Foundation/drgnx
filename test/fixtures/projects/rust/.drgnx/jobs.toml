@@ -1,0 +1,35 @@
+jobs = 1
+project = "fixture-rust"
+
+# The image digests of these fixtures are placeholders until the desktop's registry pins the real ones.
+[toolchains.rust]
+image = "docker.io/library/rust:1.95@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+
+[[stage]]
+name = "build"
+preset = "cargo"
+toolchain = "rust"
+run = ["cargo", "build", "--workspace"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/**"]
+mem = [1024, 4096]
+
+[[stage]]
+name = "test"
+preset = "cargo"
+toolchain = "rust"
+run = ["cargo", "nextest", "run", "--workspace"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/**"]
+needs = ["build"]
+split = "units"
+mem = [1024, 4096]
+
+[[stage]]
+name = "lint"
+preset = "cargo"
+toolchain = "rust"
+run = ["cargo", "clippy", "--workspace"]
+inputs = ["Cargo.toml", "crates/**"]
+class = "light"
+
+[gate]
+stages = ["build", "test", "lint"]

@@ -104,6 +104,9 @@ pub struct CardChoice {
 #[serde(deny_unknown_fields)]
 pub struct JobChanged {
     pub id: String,
+    /// The job's status as of this change: a subscriber waits for `done` on the event, not on a clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -277,6 +280,11 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "runners/need-keys",
             crate::methods::runners::KeyNames,
             "a job needs keys the hub does not hold (names only; to user connections): answered only by a command the user runs"
+        ),
+        event!(
+            "runners/check-ended",
+            crate::methods::runners::CheckEnded,
+            "a check ended, once every stage's row is final: its verdict (the worst stage), the stages with their verdicts, machines and logs, and the artifact keys they used"
         ),
         event!(
             "agent-buffer",
@@ -553,6 +561,7 @@ mod tests {
                     "runners-telemetry",
                     "plugin",
                     "runners/need-keys",
+                    "runners/check-ended",
                     "agent-presence",
                     // agent system part 3
                     "agent-buffer",
