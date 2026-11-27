@@ -216,6 +216,10 @@ pub struct StartParams {
     /// result yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<RowsParam>,
+    /// The runner features the job needs (a name each, at most 16): placement offers it only to a machine that has them
+    /// (`jobs run --feature`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Bounded<Vec<Bounded<String, 64>>, 16>>,
 }
 
 /// `exec/start`'s `rows`: the parser that reads the rows from the job's log, the dialect that renders a selection, and

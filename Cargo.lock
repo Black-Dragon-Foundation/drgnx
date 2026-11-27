@@ -5846,6 +5846,7 @@ dependencies = [
  "vegvisir",
  "verdandi",
  "villa",
+ "vitni",
  "vor",
  "vordr",
  "xxhash-rust",
@@ -8199,6 +8200,24 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "villa"
 version = "0.1.0"
+
+[[package]]
+name = "vitni"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "eitri",
+ "eykt",
+ "saman",
+ "skuld",
+ "stofn",
+ "tempfile",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "urdr",
+ "villa",
+]
 
 [[package]]
 name = "vor"

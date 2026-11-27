@@ -1,0 +1,27 @@
+[package]
+name = "vitni"
+description = "Vitni, the hub's witness: its log (JSON lines, stderr), `runtime.db` (its schema and opener) and the key-value calls on it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }
+eitri = { path = "../eitri", version = "0.1.0" }
+villa.workspace = true
+annall.workspace = true
+saman.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
+
+[lints]
+workspace = true

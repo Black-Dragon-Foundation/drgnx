@@ -463,6 +463,292 @@ pub struct PinParams {
     pub on: bool,
 }
 
+/// How a check, a stage or a job ended, in four words: the other lines (merge gates, urdr's records) read nothing finer.
+/// `fail` is the code's: a red. `infra` is the machine's: no result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Verdict {
+    Pass,
+    Fail,
+    Infra,
+    Stopped,
+}
+
+/// Whose check it is: an author's (an agent's or the user's tip, the default) or a merge gate's (`jobs check --role
+/// gate`: the user's or the manager's only; its pack is the base commit's and it shares no warm state with authors).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckRole {
+    #[default]
+    Author,
+    Gate,
+}
+
+/// One stage's end, as `runners/check-ended` carries it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StageEnded {
+    pub job: String,
+    pub stage: String,
+    pub verdict: Verdict,
+    /// `(ran, failed)` rows its parser counted; none: the stage has no rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<(u32, u32)>,
+    /// Where it ran (`local` or a runner's name); empty when it never started.
+    pub machine: String,
+    /// Seconds since the epoch.
+    pub started: u64,
+    pub ended: u64,
+    /// Its log's path on the hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
+/// A finished check, once its rows are final in `runtime.db` (the event `runners/check-ended`; in process,
+/// `Queue::on_check_ended`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckEnded {
+    pub check: String,
+    pub project: String,
+    /// The frozen tree's key (the commit's tree, plus the overlay's input key when anything was uncommitted).
+    pub tree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub role: CheckRole,
+    /// The worst of its stages: infra over fail over stopped over pass.
+    pub verdict: Verdict,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub stages: Vec<StageEnded>,
+    /// The artifact keys its stages used.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub artifacts: Vec<String>,
+}
+
+/// `jobs/check`'s params: the worktree, the stage words (a stage, `STAGE=SELECTOR`, or a pipeline of the project file)
+/// and what the run is.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckParams {
+    pub worktree: AbsPath,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub stages: Vec<Bounded<String, 512>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<Bounded<String, 64>>,
+    /// Every job runs again: nothing is joined or reused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
+    /// `gate`: the user's connections only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<CheckRole>,
+}
+
+/// One stage of a started check: its job, and a note when the job is another's or was not needed.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StageStarted {
+    pub stage: String,
+    pub job: String,
+    /// `joined job J (started by WHO at T)` or `reused pass from T`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `jobs/check`'s answer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckStarted {
+    pub check: String,
+    pub project: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub stages: Vec<StageStarted>,
+}
+
+/// `jobs/check-state`'s params.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRef {
+    pub check: Bounded<String, 64>,
+}
+
+/// One stage's state: what `jobs check --wait` prints and writes (`summary.txt`'s `STAGE rc=N`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StageState {
+    pub stage: String,
+    pub job: String,
+    /// `queued: WHY`, `running on M`, or how it ended (`pass`, `fail`, `infra: WHY`, `stopped`).
+    pub state: String,
+    /// The exit code once it ended; `no-result` for a stage that never reported (infra).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
+/// `jobs/check-state`'s answer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckState {
+    pub check: String,
+    /// Every stage ended.
+    pub done: bool,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub stages: Vec<StageState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<CheckEnded>,
+}
+
+/// One machine's line in `jobs/status`: what `slot-status.sh` showed.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MachineLine {
+    pub name: String,
+    pub free_mib: u64,
+    /// Memory the running jobs hold reserved.
+    pub reserved_mib: u64,
+    pub running: u32,
+    /// Pressure stall, percent (`avg10`): memory, CPU, IO; none for a machine that does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psi: Option<(f64, f64, f64)>,
+    /// The timing island's holder: a job id, or none when it is free (or the machine has no island).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub island: Option<String>,
+    /// The disk classes: `(kind, bytes)`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub disk: Vec<(String, u64)>,
+}
+
+/// `jobs/status`'s answer: the live jobs and the machines.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobsStatus {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub jobs: Vec<super::exec::ExecRow>,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub machines: Vec<MachineLine>,
+}
+
+/// One step of a wait chain.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WhyStep {
+    pub job: String,
+    /// In words: `waits for job J`, `needs 2048 MiB …`, `joined job J (started by …)`, `runs on M`.
+    pub text: String,
+    /// Seconds to its expected end, from history; none: unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_s: Option<u64>,
+}
+
+/// `jobs/why`'s answer: the job, then what it waits for, to the end of the chain.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Why {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub steps: Vec<WhyStep>,
+}
+
+/// `jobs/history`'s params: a job name (a stage's), as its history key says it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryParams {
+    pub job: Bounded<String, 256>,
+}
+
+/// One machine's expected figures for a job name, from its recent runs.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryLine {
+    pub machine: String,
+    pub runs: u32,
+    pub minutes: f64,
+    /// The p95 of its peak memory, MiB, the figure admission uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_p95_mib: Option<u64>,
+}
+
+/// `jobs/history`'s answer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct History {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub lines: Vec<HistoryLine>,
+}
+
+/// `jobs/pin`'s params: an item of a runner's register, or an artifact key, kept (ON) or let go; without an `id` the
+/// pins are only listed.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobsPinParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Bounded<String, 512>>,
+    #[serde(default = "yes")]
+    pub on: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// `jobs/pin`'s answer: every pin now.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Pins {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub pins: Vec<String>,
+}
+
+/// `jobs/artifacts`' params: only this kind (`image` or `command`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Bounded<String, 32>>,
+}
+
+/// One artifact: its key, kind, size, holder (the runner it is on) and last use.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactLine {
+    pub key: String,
+    pub kind: String,
+    pub name: String,
+    pub bytes: u64,
+    /// The runner that holds it; empty while it is being built.
+    pub holder: String,
+    /// Seconds since the epoch.
+    pub last_use: u64,
+    pub pinned: bool,
+}
+
+/// `jobs/artifacts`' answer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Artifacts {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub artifacts: Vec<ArtifactLine>,
+}
+
+/// `jobs/retire`'s params: worktrees (by folder name) the user is done with; the queue lets go of what it holds for
+/// each (the register's slots and the pins on them).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetireParams {
+    pub paths: Bounded<Vec<AbsPath>, 64>,
+}
+
+/// `jobs/retire`'s answer: the slot items released.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Retired {
+    pub released: u32,
+}
+
 /// The levels a series is about, from the whole machine down to one job (`sleipnir::proto::telemetry::Level`).
 pub const TELEMETRY_LEVELS: [&str; 4] = ["runner", "slot", "reservation", "job"];
 /// The widest span `runners/telemetry/range` answers.
@@ -709,6 +995,46 @@ pub(crate) fn methods() -> Vec<Method> {
             "runners/keys-held", RunnersKeysHeld(Empty) -> KeyNames,
             classes: [User], writes: false,
             doc: "the job keys the hub holds (names only)",
+        ),
+        method!(
+            "jobs/check", JobsCheck(CheckParams) -> CheckStarted,
+            classes: [User, Agent], writes: false,
+            doc: "a check of a worktree started: the stages of the project file (or its pipelines) as jobs, the tree frozen once; a job another check already runs on the same tree is joined, a pass of the author's own reused. role gate: the user's connections only",
+        ),
+        method!(
+            "jobs/check-state", JobsCheckState(CheckRef) -> CheckState,
+            classes: [User, Agent], writes: false,
+            doc: "where a check stands: each stage's state and, once every stage ended, the check's end",
+        ),
+        method!(
+            "jobs/status", JobsStatus(Empty) -> JobsStatus,
+            classes: [User, Agent], writes: false,
+            doc: "the live jobs with what each waits for, and each machine's free memory, pressure, reservations, island holder and disk classes",
+        ),
+        method!(
+            "jobs/why", JobsWhy(super::exec::ById) -> Why,
+            classes: [User, Agent], writes: false,
+            doc: "what a job waits for, followed through the jobs it needs to the end of the chain, with the expected time of each",
+        ),
+        method!(
+            "jobs/history", JobsHistory(HistoryParams) -> History,
+            classes: [User, Agent], writes: false,
+            doc: "a job name's expected minutes and p95 memory on each machine, from its recent runs",
+        ),
+        method!(
+            "jobs/pin", JobsPin(JobsPinParams) -> Pins,
+            classes: [User, Agent], writes: false,
+            doc: "a register item or an artifact key kept through the disk guard (or let go); without an id the pins are listed. The user's connection only",
+        ),
+        method!(
+            "jobs/artifacts", JobsArtifacts(ArtifactsParams) -> Artifacts,
+            classes: [User, Agent], writes: false,
+            doc: "the artifacts the hub knows: key, kind, size, holder and last use",
+        ),
+        method!(
+            "jobs/retire", JobsRetire(RetireParams) -> Retired,
+            classes: [User], writes: false,
+            doc: "the register's slots of retired worktrees released; the user's connection only",
         ),
         method!(
             "runners/audit", RunnersAudit(AuditParams) -> Audit,

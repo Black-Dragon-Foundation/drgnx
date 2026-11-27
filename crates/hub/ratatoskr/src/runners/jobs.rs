@@ -1,0 +1,198 @@
+//! The `jobs/*` methods of runner jobs (docs/guide/jobs.md; not the plan jobs' `job/*`): a check started and followed,
+//! the live jobs and machines, why a job waits, a name's history, pins, artifacts and a retired worktree. All are the
+//! user's connections' (the registry's classes); `role: gate` and the pins are refused to an agent's session even there.
+
+use crate::dispatch::Caller;
+use crate::front::Front;
+use runstav::methods::Empty;
+use runstav::methods::exec::{ById, ExecStatus};
+use runstav::methods::runners::{
+    Artifacts, ArtifactsParams, CheckParams, CheckRef, CheckRole, CheckStarted, CheckState,
+    History, HistoryParams, JobsPinParams, JobsStatus, Pins, RetireParams, Retired, Why,
+};
+use runstav::wire::{Error, ErrorCode};
+
+fn error(code: ErrorCode, message: impl ToString) -> Error {
+    Error {
+        code,
+        message: message.to_string(),
+        path: None,
+    }
+}
+
+/// Whether C is an agent's session (whatever class its token is on).
+fn is_session(c: &Caller) -> bool {
+    c.sid.is_some() || matches!(c.class, runstav::registry::Class::Agent)
+}
+
+/// Whether C may start a check of ROLE: a merge gate's check is the user's (or the manager's, which holds the user's
+/// connection), never an agent session's.
+pub fn authorize_role(c: &Caller, role: CheckRole) -> Result<(), Error> {
+    if role == CheckRole::Gate && is_session(c) {
+        return Err(error(
+            ErrorCode::NotAllowed,
+            "role: a gate check is the user's: an agent's check is an author's (run it without --role gate)",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether C may change what the hub keeps (a pin, a retire): the user's connection only.
+pub fn user_only(c: &Caller, what: &str) -> Result<(), Error> {
+    if is_session(c) {
+        return Err(error(
+            ErrorCode::NotAllowed,
+            format!("{what}: only the user's connections change what the hub keeps"),
+        ));
+    }
+    Ok(())
+}
+
+/// `jobs/check`.
+pub async fn check(f: &Front, c: &Caller, p: CheckParams) -> Result<CheckStarted, Error> {
+    authorize_role(c, p.role.unwrap_or_default())?;
+    crate::exec::check::start(f, c, p).await
+}
+
+/// `jobs/check-state`.
+pub async fn check_state(f: &Front, _: &Caller, p: CheckRef) -> Result<CheckState, Error> {
+    let q = crate::exec::queue(f)?;
+    q.check_state(p.check.as_str()).ok_or_else(|| {
+        error(
+            ErrorCode::InvalidParams,
+            format!("no check {}", p.check.as_str()),
+        )
+    })
+}
+
+/// `jobs/status`: the jobs waiting or running, and the machines.
+pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error> {
+    let q = crate::exec::queue(f)?;
+    // the user sees every job; a session only its own (the others hold the user's argv and folders)
+    let jobs = f
+        .core
+        .exec
+        .list(None, false)
+        .into_iter()
+        .filter(|r| matches!(r.status, ExecStatus::Queued | ExecStatus::Running))
+        .filter(|r| !is_session(c) || r.session == c.sid)
+        .collect();
+    let now = crate::clock::wall_secs() as u64;
+    Ok(JobsStatus {
+        jobs,
+        machines: q.machine_block(now),
+    })
+}
+
+/// `jobs/why`.
+pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(Why {
+        steps: q.why(p.id.as_str()),
+    })
+}
+
+/// `jobs/history`.
+pub async fn history(f: &Front, _: &Caller, p: HistoryParams) -> Result<History, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(History {
+        lines: q.history_by_name(p.job.as_str()),
+    })
+}
+
+/// `jobs/pin`: the user's pin on an artifact key (or a disk item) added or let go; with no id, the pins listed.
+pub async fn pin(f: &Front, c: &Caller, p: JobsPinParams) -> Result<Pins, Error> {
+    let q = crate::exec::queue(f)?;
+    let Some(id) = p.id else {
+        return Ok(Pins { pins: q.pins() });
+    };
+    user_only(c, "pin")?;
+    let id = id.into_inner();
+    let found = q
+        .pin_artifact(&id, p.on)
+        .map_err(|e| error(ErrorCode::InvalidParams, e.message().to_string()))?;
+    if !found {
+        // a disk item the guard keeps: on every machine that reported it
+        let now = crate::clock::wall_secs() as u64;
+        let holders: Vec<String> = q
+            .disk_view(None, now)
+            .into_iter()
+            .filter(|d| d.items.iter().any(|(i, _)| i.id == id))
+            .map(|d| d.machine)
+            .collect();
+        if holders.is_empty() {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                format!("id: {id} is no artifact key and no item on any machine's disk"),
+            ));
+        }
+        for m in holders {
+            q.disk_pin(&m, &id, p.on)
+                .map_err(|e| error(ErrorCode::InvalidParams, e.message().to_string()))?;
+        }
+    }
+    Ok(Pins { pins: q.pins() })
+}
+
+/// `jobs/artifacts`.
+pub async fn artifacts(f: &Front, _: &Caller, p: ArtifactsParams) -> Result<Artifacts, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(Artifacts {
+        artifacts: q.artifact_lines(p.kind.as_ref().map(|k| k.as_str())),
+    })
+}
+
+/// `jobs/retire`: the queue lets go of what the retired worktrees held.
+pub async fn retire(f: &Front, c: &Caller, p: RetireParams) -> Result<Retired, Error> {
+    user_only(c, "retire")?;
+    let q = crate::exec::queue(f)?;
+    let paths: Vec<String> = p
+        .paths
+        .into_inner()
+        .into_iter()
+        .map(|a| a.as_str().to_string())
+        .collect();
+    Ok(Retired {
+        released: q.retire(&paths),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runstav::registry::Class;
+
+    fn caller(sid: Option<&str>, class: Class) -> Caller {
+        Caller {
+            class,
+            sid: sid.map(String::from),
+            job: None,
+            conn_id: 1,
+        }
+    }
+
+    /// [D] pure
+    #[test]
+    fn role_gate_from_an_agent_is_refused() {
+        let agent = caller(Some("s-1"), Class::Agent);
+        let e = authorize_role(&agent, CheckRole::Gate).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed);
+        assert!(e.message.contains("gate"), "{}", e.message);
+        // an agent's own check is an author's
+        assert!(authorize_role(&agent, CheckRole::Author).is_ok());
+        // the user's connection may mark a gate
+        assert!(authorize_role(&caller(None, Class::User), CheckRole::Gate).is_ok());
+    }
+
+    /// [D] pure
+    #[test]
+    fn pin_from_an_agent_is_refused() {
+        let agent = caller(Some("s-1"), Class::Agent);
+        let e = user_only(&agent, "pin").unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed);
+        assert!(e.message.contains("pin"), "{}", e.message);
+        assert!(user_only(&caller(None, Class::User), "pin").is_ok());
+        // a session's token on the user's class is still a session
+        assert!(user_only(&caller(Some("s-2"), Class::User), "pin").is_err());
+    }
+}
