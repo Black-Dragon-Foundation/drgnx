@@ -17,7 +17,6 @@ pub mod hub;
 pub mod kernel;
 pub mod kernel_log;
 pub mod output;
-pub mod rpc;
 pub mod session;
 pub mod spec;
 pub mod tail;
