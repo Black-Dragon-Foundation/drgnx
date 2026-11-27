@@ -10,6 +10,7 @@ ratatoskr jobs why J                # what job J waits for, and what that waits 
 ratatoskr jobs log J [-f]           # J's log (-f: follow it until it ends)
 ratatoskr jobs stop J
 ratatoskr jobs --history STAGE      # how long STAGE ran on each machine, and its peak memory
+ratatoskr jobs peaks [J] [--top N] [--over 3G]   # the biggest processes by memory peak, by command and unit
 ```
 
 ## Checks

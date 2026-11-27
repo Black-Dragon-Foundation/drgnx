@@ -62,6 +62,6 @@ pub use place::{
 pub use priority::{check_no_cycle, effective_priorities, promote, queue_order};
 pub use reserve::{count_others, ladder_actor, ladder_acts};
 pub use safety::{
-    Action, CapOrder, CapWrite, Level, cap_step, cap_target, ladder_actions, ladder_level,
-    static_ceiling, throttle_actions,
+    Action, CALM_TICKS, CapOrder, CapWrite, Level, Resume, calm, cap_step, cap_target,
+    ladder_actions, ladder_level, static_ceiling, throttle_actions,
 };

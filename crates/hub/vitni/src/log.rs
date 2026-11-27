@@ -306,6 +306,52 @@ impl Write for Daily {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! {
+    /// Where the test subscriber writes this thread's log lines, while a test captures them ([`capture`]).
+    static CAPTURE: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Vec<u8>>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Writes to this thread's [`CAPTURE`], or nowhere.
+#[cfg(any(test, feature = "test-support"))]
+struct ThreadLog;
+
+#[cfg(any(test, feature = "test-support"))]
+impl io::Write for ThreadLog {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        CAPTURE.with(|c| {
+            if let Some(buf) = &*c.borrow() {
+                saman::lock(buf).extend_from_slice(b);
+            }
+        });
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Tests only: capture this thread's log lines (TRACE and up, JSON).  The subscriber is the global one, for every
+/// test thread: a subscriber scoped to one thread misses events whose call site another test thread hit first
+/// (tracing caches each call site's interest across threads).  The hub's dispatch tests and the browser broker's
+/// log test use it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn capture() -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(|| ThreadLog)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber");
+    });
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    CAPTURE.with(|c| *c.borrow_mut() = Some(buf.clone()));
+    buf
+}
+
 #[cfg(test)]
 #[path = "log_tests.rs"]
 mod stderr_tests;

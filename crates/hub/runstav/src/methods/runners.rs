@@ -680,6 +680,37 @@ pub struct History {
     pub lines: Vec<HistoryLine>,
 }
 
+/// `jobs/peaks`'s params: one job's memory peaks, or every job's; the `top` biggest, and only those over `over_mib`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PeaksParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<Bounded<String, 64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<u32>,
+    /// Only the units whose peak is above this many MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_mib: Option<u64>,
+}
+
+/// One process kind's peak in one job.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PeakLine {
+    pub job: String,
+    pub comm: String,
+    pub unit: String,
+    pub peak_mib: u64,
+}
+
+/// `jobs/peaks`'s answer, the biggest first.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Peaks {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub lines: Vec<PeakLine>,
+}
+
 /// `jobs/pin`'s params: an item of a runner's register, or an artifact key, kept (ON) or let go; without an `id` the
 /// pins are only listed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1060,6 +1091,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "jobs/history", JobsHistory(HistoryParams) -> History,
             classes: [User, Agent], writes: false,
             doc: "a job name's expected minutes and p95 memory on each machine, from its recent runs",
+        ),
+        method!(
+            "jobs/peaks", JobsPeaks(PeaksParams) -> Peaks,
+            classes: [User, Agent], writes: false,
+            doc: "the biggest processes by memory peak, by command and the unit they work on (a crate, a source file), of one job or of every job a runner ran; the top n, and only those over over_mib",
         ),
         method!(
             "jobs/pin", JobsPin(JobsPinParams) -> Pins,

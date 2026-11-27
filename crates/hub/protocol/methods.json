@@ -30349,6 +30349,93 @@
         "user",
         "agent"
       ],
+      "doc": "the biggest processes by memory peak, by command and the unit they work on (a crate, a source file), of one job or of every job a runner ran; the top n, and only those over over_mib",
+      "name": "jobs/peaks",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/peaks`'s params: one job's memory peaks, or every job's; the `top` biggest, and only those over `over_mib`.",
+        "properties": {
+          "job": {
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "over_mib": {
+            "description": "Only the units whose peak is above this many MiB.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "top": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "PeaksParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "PeakLine": {
+            "additionalProperties": false,
+            "description": "One process kind's peak in one job.",
+            "properties": {
+              "comm": {
+                "type": "string"
+              },
+              "job": {
+                "type": "string"
+              },
+              "peak_mib": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unit": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "job",
+              "comm",
+              "unit",
+              "peak_mib"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/peaks`'s answer, the biggest first.",
+        "properties": {
+          "lines": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/PeakLine"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Peaks",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
       "doc": "a register item or an artifact key kept through the disk guard (or let go); without an id the pins are listed. The user's connection only",
       "name": "jobs/pin",
       "params": {

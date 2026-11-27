@@ -317,6 +317,7 @@ pub async fn serve(
         Params::JobsStatus(p) => arm!(answer(runners::jobs::status(f, c, p).await)),
         Params::JobsWhy(p) => arm!(answer(runners::jobs::why(f, c, p).await)),
         Params::JobsHistory(p) => arm!(answer(runners::jobs::history(f, c, p).await)),
+        Params::JobsPeaks(p) => arm!(answer(runners::jobs::peaks(f, c, p).await)),
         Params::JobsPin(p) => arm!(answer(runners::jobs::pin(f, c, p).await)),
         Params::JobsArtifacts(p) => arm!(answer(runners::jobs::artifacts(f, c, p).await)),
         Params::JobsRetire(p) => arm!(answer(runners::jobs::retire(f, c, p).await)),

@@ -4059,6 +4059,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "kall"
+version = "0.1.0"
+dependencies = [
+ "eykt",
+ "norn",
+ "pulldown-cmark",
+ "runstav",
+ "saman",
+ "serde",
+ "serde_json",
+ "skuld",
+ "stofn",
+ "tokio",
+ "tracing",
+ "villa",
+]
+
+[[package]]
+name = "kanna"
+version = "0.1.0"
+dependencies = [
+ "bifrost",
+ "bytes",
+ "eitri",
+ "eykt",
+ "fastwebsockets",
+ "gleipnir",
+ "hattr",
+ "heimdall",
+ "hlaup",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "lexopt",
+ "libc",
+ "mimir",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skuld",
+ "stig",
+ "stofn",
+ "stund",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "villa",
+ "vitni",
+ "zip",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4106,6 +4163,24 @@ dependencies = [
  "enumflags2",
  "libc",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "las"
+version = "0.1.0"
+dependencies = [
+ "brokkr",
+ "gleipnir",
+ "hattr",
+ "hermod",
+ "norn",
+ "runstav",
+ "serde_json",
+ "sha2 0.11.1",
+ "stig",
+ "stofn",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -5822,6 +5897,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonc-parser",
+ "kall",
+ "kanna",
+ "las",
  "lexopt",
  "libc",
  "memchr",
@@ -5842,6 +5920,7 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-platform-verifier",
+ "safn",
  "saga",
  "saman",
  "secrecy",
@@ -5854,6 +5933,7 @@ dependencies = [
  "skald",
  "skuld",
  "sleipnir",
+ "spegill",
  "stig",
  "stofn",
  "stund",
@@ -6419,6 +6499,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "safn"
+version = "0.1.0"
+dependencies = [
+ "huginn",
+ "runstav",
+ "serde",
+ "serde_json",
+ "skald",
+ "skuld",
+ "villa",
 ]
 
 [[package]]
@@ -7121,6 +7214,27 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spegill"
+version = "0.1.0"
+dependencies = [
+ "bifrost",
+ "draugr",
+ "eykt",
+ "hattr",
+ "hermod",
+ "http",
+ "mimir",
+ "runstav",
+ "saman",
+ "serde_json",
+ "stofn",
+ "stund",
+ "tracing",
+ "villa",
+ "vitni",
 ]
 
 [[package]]

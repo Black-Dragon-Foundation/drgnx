@@ -1024,7 +1024,8 @@ mod tests {
     use std::thread::JoinHandle;
 
     fn stand_in() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake-chromium.sh")
+        // ratatoskr's folder: its tests/browser_sandboxed.rs binds tests/data into the sandbox for this program
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ratatoskr/tests/data/fake-chromium.sh")
     }
 
     /// A host on a thread, with the test as its hub.

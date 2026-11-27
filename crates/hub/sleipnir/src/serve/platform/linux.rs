@@ -333,6 +333,13 @@ impl Platform for LinuxPlatform {
             &self.kvm_projects,
         );
         ra.render_node = self.probe.render_node(Path::new("/dev"));
+        // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it
+        if meta.spec.derived.tmp_disk {
+            let tmp = dir.join("tmp");
+            std::fs::create_dir_all(&tmp)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
+            ra.tmp = Some(tmp);
+        }
         // a networked or keyed job's relay: the sidecar's image from the bundle's binary, its name and its argv for the
         // helper (a keyed job reads its keys through it)
         let relay = if hub_allow.is_none() && keys.is_none() {
@@ -399,7 +406,14 @@ impl Platform for LinuxPlatform {
         let container =
             podman::name_of(&ra.name_prefix, id).map_err(|r| villa::Error::invalid(r.message))?;
         let mut argv = vec!["podman".to_string()];
-        if let super::artifacts::Plan::Host { argv: host } = &plan {
+        // a host stage (or an image build) runs its own command line; only a host stage has a folder and variables
+        let (host_env, host_cwd, is_host) = match &plan {
+            super::artifacts::Plan::Host { env, cwd, .. } => {
+                (env.clone(), cwd.clone(), cwd.is_some())
+            }
+            super::artifacts::Plan::Run(_) => (vec![], None, false),
+        };
+        if let super::artifacts::Plan::Host { argv: host, .. } = &plan {
             argv = host.clone();
         } else {
             for a in
@@ -418,8 +432,8 @@ impl Platform for LinuxPlatform {
             machine: self.name.clone(),
             slice: slice.clone(),
             argv,
-            env: vec![],
-            cwd: None,
+            env: host_env,
+            cwd: host_cwd,
             log: log.clone(),
             state_logs: vec![],
             keyed,
@@ -429,6 +443,7 @@ impl Platform for LinuxPlatform {
             timeout_s: meta.spec.timeout_s,
             stall_s: meta.spec.derived.stall_s,
             silent_s: meta.spec.derived.silent_s,
+            unit_from_argv: meta.spec.derived.unit_from_argv.clone(),
             // every runner job has its helper: the disk watch, and its keys and proxy when it has them
             helper: Some(HelperSpec {
                 root: self.root.clone(),
@@ -436,7 +451,7 @@ impl Platform for LinuxPlatform {
                 hub_allow,
                 net: relay.as_ref().map(|r| r.0.clone()),
                 sidecar_argv: relay.map(|r| r.1).unwrap_or_default(),
-                container: Some(container),
+                container: (!is_host).then_some(container),
                 ..HelperSpec::default()
             }),
         }
@@ -554,6 +569,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn island_check(&self, island: &str) -> villa::Result<()> {
+        self.probe.island_cpuset()?;
         slices::island_whole_l3(Path::new("/sys/devices/system/cpu"), island)?;
         let usable = self
             .probe

@@ -584,6 +584,8 @@ const SHARED: &str = "shared";
 const SPLIT: &str = "split";
 /// The job folder's file with what a runner returned and where it went (applied, kept for review, the outputs' folder).
 const RETURNED: &str = "returned";
+/// The job folder's file with the runner's memory peaks by command and unit (the result's `peaks`, as JSON).
+const PEAKS: &str = "peaks";
 
 /// The jobs the hub runs.
 pub struct Runner {
@@ -1192,6 +1194,33 @@ impl Runner {
             .await
     }
 
+    /// The memory peaks a runner measured for job ID (biggest first); none for a job that ran here or was not
+    /// sampled.
+    pub fn peaks(&self, id: &str) -> Vec<runstav::methods::runners::PeakLine> {
+        #[derive(serde::Deserialize)]
+        struct One {
+            comm: String,
+            unit: String,
+            peak_mib: u64,
+        }
+        let Some(i) = self.inner.get() else {
+            return vec![];
+        };
+        let Ok(text) = crate::fsio::read_to_string(i.dir(id).join(PEAKS)) else {
+            return vec![];
+        };
+        serde_json::from_str::<Vec<One>>(&text)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| runstav::methods::runners::PeakLine {
+                job: id.to_string(),
+                comm: p.comm,
+                unit: p.unit,
+                peak_mib: p.peak_mib,
+            })
+            .collect()
+    }
+
     /// N lines of the job's log from line FROM (0-based), read up to the last of them only; bytes that are not UTF-8
     /// are replaced.
     pub fn log_slice(&self, id: &str, from: usize, n: usize) -> Vec<String> {
@@ -1749,7 +1778,7 @@ impl Inner {
     /// [`SHARED`] file: its summary is labelled, and it never counts for a gate.
     fn outcomes(self: &Arc<Self>, outs: Vec<Outcome>) {
         for o in outs {
-            let (id, verdict, shared, split, machine, back) = match o {
+            let (id, verdict, shared, split, machine, back, peaks) = match o {
                 Outcome::Done {
                     id,
                     result,
@@ -1759,9 +1788,22 @@ impl Inner {
                     ..
                 } => {
                     let split = result["split"].as_str().map(String::from);
-                    (id, queue::verdict_of(&result), shared, split, machine, back)
+                    // the biggest processes by command and unit (`jobs peaks`), as the runner measured them
+                    let peaks = result["peaks"]
+                        .as_array()
+                        .filter(|a| !a.is_empty())
+                        .map(|a| serde_json::Value::Array(a.clone()).to_string());
+                    (
+                        id,
+                        queue::verdict_of(&result),
+                        shared,
+                        split,
+                        machine,
+                        back,
+                        peaks,
+                    )
                 }
-                Outcome::Lost { id } => (id, None, None, None, None, None),
+                Outcome::Lost { id } => (id, None, None, None, None, None, None),
                 Outcome::Late { id, attempt, .. } => {
                     tracing::info!(
                         "job {id}: attempt {attempt} finished late; its result is kept, not applied"
@@ -1795,6 +1837,9 @@ impl Inner {
             }
             if let Some(line) = split {
                 write(SPLIT, &line);
+            }
+            if let Some(text) = peaks {
+                write(PEAKS, &text);
             }
             // the queue forgets the job now: its row keeps the runner it ran on
             if let Some(n) = machine

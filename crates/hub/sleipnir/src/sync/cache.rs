@@ -249,6 +249,40 @@ mod tests {
         ]
     }
 
+    // [D] (container-git-reset-org-folder) On a runner folder in no git work tree, no cache and no output folder of any
+    // trust or role has a repository above it, so a git run in one never climbs out of it; the same folders under a
+    // work tree all say so
+    #[test]
+    fn no_cache_dir_has_a_repository_above_it() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("runner");
+        let target = root.join("jobs/a.1/outputs");
+        let all = |root: &Path| -> Vec<PathBuf> {
+            let mut dirs = vec![];
+            for t in TRUSTS {
+                for role in [Role::Gate, Role::Author] {
+                    let job = role_job(root, t, role, "a.1", &target);
+                    dirs.extend(mounts_for(&job, &caches()).into_iter().map(|m| m.host));
+                }
+            }
+            dirs
+        };
+        let dirs = all(&root);
+        assert!(dirs.len() >= 12, "{}", dirs.len());
+        for dir in &dirs {
+            std::fs::create_dir_all(dir).unwrap();
+            assert_eq!(super::super::git::git_above(dir), None, "{dir:?}");
+        }
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        for dir in &dirs {
+            assert_eq!(
+                super::super::git::git_above(dir),
+                Some(root.clone()),
+                "{dir:?}"
+            );
+        }
+    }
+
     // [D] pure
     #[test]
     fn trust_levels_never_share_a_dir() {

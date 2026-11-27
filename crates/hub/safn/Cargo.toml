@@ -1,0 +1,22 @@
+[package]
+name = "safn"
+description = "Safn, the hub's collection: the Extensions view's catalog (sources, cache, ranking, language packs, installed plugins) as rows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+runstav = { path = "../runstav", version = "0.1.0" }
+skald = { path = "../skald", version = "0.1.0" }  # the built-in language packs
+huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # the catalog file, read as data
+villa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+skuld = { path = "../skuld", version = "0.1.0" }  # every order of the catalog cache's pure core
+
+[lints]
+workspace = true

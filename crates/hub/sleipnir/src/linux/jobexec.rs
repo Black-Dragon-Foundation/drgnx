@@ -65,6 +65,9 @@ pub struct JobExec {
     pub stall_s: Option<u64>,
     #[serde(default)]
     pub silent_s: Option<u64>,
+    /// The preset's `unit-from-argv` pattern: how the peaks name a process's unit (none: its first path argument).
+    #[serde(default)]
+    pub unit_from_argv: Option<String>,
     /// The job's helper (keys, network, the disk watch), started before the command; none: the job has no helper.
     #[serde(default)]
     pub helper: Option<HelperSpec>,
@@ -339,6 +342,12 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
         &progress::Reading::default(),
     ));
     let mut last = progress::Reading::default();
+    // the biggest processes of the job by command and unit, sampled while it runs
+    let peaks = if seen.setup.is_none() {
+        start_peaks(slice_dir, spec.unit_from_argv.as_deref())
+    } else {
+        None
+    };
     let period = Duration::from_secs(period);
     let mut next = period;
     if seen.setup.is_none() {
@@ -430,7 +439,8 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
         .unwrap_or_default();
     seen.oom |= killed(&after);
     let stop_slice = seen.oom || seen.timed_out || seen.stopped;
-    let result = judge_run(dir, spec, &seen, &before, &after, t0.elapsed());
+    let mut result = judge_run(dir, spec, &seen, &before, &after, t0.elapsed());
+    result.peaks = end_peaks(peaks);
     if let Err(e) = result.write(dir) {
         eline!("sleipnir job-exec: result.json: {e}");
     }
@@ -473,6 +483,32 @@ fn stuck(dir: &Path, spec: &JobExec, stop: &progress::Stop, slice: Option<&Path>
     if let Err(e) = kill_reason(dir, &format!("infra: {}", progress::verdict_text(stop))) {
         eline!("sleipnir job-exec: the kill reason: {e}");
     }
+}
+
+/// A sampler of the job's processes ([`super::peaks`]); `/proc` is Linux's, so a Mac's job has none.
+#[cfg(target_os = "linux")]
+type PeakWatch = super::peaks::Watch;
+#[cfg(not(target_os = "linux"))]
+type PeakWatch = ();
+
+#[cfg(target_os = "linux")]
+fn start_peaks(slice: Option<&Path>, pattern: Option<&str>) -> Option<PeakWatch> {
+    super::peaks::watch(slice?.to_path_buf(), pattern)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_peaks(_slice: Option<&Path>, _pattern: Option<&str>) -> Option<PeakWatch> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn end_peaks(w: Option<PeakWatch>) -> Vec<super::result::Peak> {
+    w.map(super::peaks::Watch::end).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn end_peaks(_w: Option<PeakWatch>) -> Vec<super::result::Peak> {
+    vec![]
 }
 
 fn judge_run(
@@ -540,6 +576,7 @@ fn judge_run(
             .saturating_sub(before.io_bytes)
             .div_ceil(1024 * 1024),
         mem_overshoot_mib: None,
+        peaks: vec![],
         disturbed,
         log: spec.log.display().to_string(),
     }
@@ -571,6 +608,7 @@ mod tests {
             timeout_s: 60,
             stall_s: None,
             silent_s: None,
+            unit_from_argv: None,
             helper: None,
         }
     }

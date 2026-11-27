@@ -321,6 +321,12 @@ elsewhere, `forseti::history::wall_p95_s`). A stop's verdict reason is `stuck (<
 `infra: stuck (<rule>)`: never red, never rerun; the log gets `=== stopped as stuck (<rule>, <N> min): not a test
 result`.
 
+A fourth rule, **thrash**, catches a job that is alive but going nowhere: its cgroup at or above 95 % of `memory.max`
+(`Reading.mem_current`, `mem_max`), `memory.events` `max` climbing, and CPU under 2 % of the wall time, for 300 s. At
+that cap the kernel reclaims the job's own pages, so IO is refaults and does not count as progress (the rule's window
+starts at the previous reading and resets the moment any condition fails). It ends as `infra: thrash` with the same
+`stuck.txt`; the log gets `=== stopped as thrash (5 min): not a test result`.
+
 Two hosts share `progress::read` (a slice that can't be read counts a whole core, so such a job only goes silent) and
 `progress::stuck_report` (`stuck.txt`: the rule; the slice's processes with state and CPU seconds; `podman top` of
 each `libpod-<id>.scope`; the log's last 60 lines; `memory.events`). They read every `period_s`: once a minute, or a
@@ -450,6 +456,17 @@ self-contained musl targets, release) into `target/bundle/<arch>/`, and checks e
 architecture is the default; `install.sh` builds that one, and CI's container lane builds both. `tests/bundle_host.rs`
 (`#[ignore = "bundle"]`, with `DRGNX_TEST_BUNDLE` and a musl image in `DRGNX_TEST_FOREIGN_IMAGE`) checks each binary
 is static and runs `drgnx-key` in an image of another libc.
+
+### Memory peaks (`linux::peaks`)
+
+job-exec samples the job's cgroup tree (`cgroup.procs` of the slice and every folder below it) every 50 ms from a
+`saman` thread and reads each process's `VmHWM`, comm and argv from `/proc`; a process gone by the next sample keeps
+its last reading as its peak (the exit-time read). `Sampler` is pure. A process is a record by `(comm, unit)`: the unit
+is what the preset's `unit-from-argv` regex captures from the joined argv (its non-empty groups joined by `:`), else
+the first argument that is a path (`unit_of`); nothing in the core names a tool. The biggest 20 go into `result.json`
+as `peaks`, MiB, biggest first. The hub writes them to a `peaks` file in the job's folder when the runner's result
+arrives; `jobs/peaks` reads those files (no migration). The pattern travels as `Derived.unit_from_argv` →
+`JobExec.unit_from_argv`; one that does not compile is warned about and the plain rule used. A Mac job samples nothing.
 
 ### `result.json` (`linux::result`)
 
@@ -1009,6 +1026,21 @@ user. In `serve::disk`, btrfs under 16 GiB plans with `Extra::force_floor` (the 
 `Ratios` kept per kind scale what the quota counts a removal to give back. `plan_with` takes the merged set
 (`Pins::merged`) first, then build output idle over two hours. A read-only tree is made writable by its owner to be
 emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_evictions.freed` (migration 16).
+
+### Starting, pausing and resuming (`serve`)
+
+- **The runner folder** must be in no git work tree (`sync::git::git_above`): a git run in a cache or job folder
+  would climb to a repository above it. `serve` refuses to start otherwise, naming the work tree.
+- **An island needs cpuset.** `Probe::island_cpuset` reads the manager's `cgroup.controllers`; without `cpuset`
+  `serve` refuses `--island` and says to add it to `Delegate=` (never a timing job on the whole machine).
+- **The ladder pauses, then resumes one job per tick.** A paused job goes on after 3 calm ticks in a row (the ladder
+  at Normal and memory pressure under half its limit, `forseti::calm`), the oldest pause first (`forseti::Resume`).
+  Everything paused also resumes when `serve` starts (an attempt whose `disturbed` file says `paused`) and when it
+  stops (`Drop`).
+- **`tmp = "disk"`** (a scheduling-only stage field) mounts the attempt's own `tmp` folder at `/tmp` (`rw,Z`) in place
+  of the memory tmpfs. **`host` stages** run with no container (`Plan::Host`: argv, env and cwd expanded with the
+  host's paths), in their own scope under the same guard; the hub places them only on `mine` runners whose project
+  allows `host STAGE`.
 
 ### Platforms (`serve::platform`)
 

@@ -28,7 +28,7 @@ use runstav::methods::mcp::AttachAnswer;
 use runstav::proof::Cap;
 use runstav::registry;
 use runstav::registry::{Class, Method};
-use runstav::wire::{Answer, Error, ErrorAnswer, ErrorCode, Event, Id};
+use runstav::wire::{Answer, Error, ErrorAnswer, ErrorCode, Id};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -928,6 +928,7 @@ impl Front {
             | Params::JobsStatus(_)
             | Params::JobsWhy(_)
             | Params::JobsHistory(_)
+            | Params::JobsPeaks(_)
             | Params::JobsPin(_)
             | Params::JobsArtifacts(_)
             | Params::JobsRetire(_)
@@ -1179,23 +1180,8 @@ fn opened(file: &runstav::types::AbsPath) -> PathBuf {
     std::fs::canonicalize(file.as_str()).unwrap_or_else(|_| PathBuf::from(file.as_str()))
 }
 
-/// EVENT with DATA as the line a subscriber gets; none (logged) over 16 MiB.
-pub(crate) fn event_line(event: &str, data: Value) -> Option<Arc<str>> {
-    let text = serde_json::to_string(&Event {
-        event: event.into(),
-        data,
-    })
-    .expect("an event serializes");
-    if text.len() > MAX_HUB_LINE {
-        tracing::warn!(
-            event,
-            bytes = text.len(),
-            "an event over 16 MiB was not sent"
-        );
-        return None;
-    }
-    Some(format!("{text}\n").into())
-}
+/// EVENT with DATA as the line a subscriber gets: `kall`'s.
+pub(crate) use kall::event_line;
 
 /// Seconds since the epoch, on the hub's clock.
 fn now() -> u64 {

@@ -3,6 +3,7 @@
 //!
 //! - `jobs [--once]`: the live jobs and each machine (free memory, pressure, reservations, the island's holder, the disk).
 //! - `jobs why J`, `jobs log J [-f]`, `jobs stop J`, `jobs history JOB` (also `jobs --history JOB`).
+//! - `jobs peaks [JOB] [--top N] [--over 3G]`: the biggest processes by memory peak, by command and unit.
 //! - `jobs check WORKTREE [tag=NAME] STAGE… [--wait|--detach] [--out DIR] [--fresh] [--role gate]`: a check; with
 //!   `--wait` (the default) it writes `summary.txt` (`STAGE rc=N`) and one log per stage into DIR and exits 0, 1 or 75.
 //! - `jobs run [--light] [--machine M] [--mem MIB] [--feature F]… --image NAME -- CMD…`: one container job.
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::methods::runners::{
-    Artifacts, CheckRole, CheckStarted, CheckState, GreenAnswer, History, JobsStatus, Pins,
+    Artifacts, CheckRole, CheckStarted, CheckState, GreenAnswer, History, JobsStatus, Peaks, Pins,
     RecordsPruned, Verdict, Why,
 };
 use runstav::paths::Env;
@@ -60,6 +61,11 @@ pub enum Sub {
     },
     History {
         job: String,
+    },
+    Peaks {
+        job: Option<String>,
+        top: Option<u32>,
+        over_mib: Option<u64>,
     },
     Check {
         worktree: PathBuf,
@@ -110,6 +116,20 @@ pub enum Sub {
     RecordsPrune,
 }
 
+/// A size as MiB: a number with an optional `K`, `M` or `G` (`3G` is 3072); a bare number is MiB.
+fn mib_of(text: &str) -> villa::Result<u64> {
+    let (n, mult) = match text.chars().last() {
+        Some('G' | 'g') => (&text[..text.len() - 1], 1024),
+        Some('M' | 'm') => (&text[..text.len() - 1], 1),
+        Some('K' | 'k') => (&text[..text.len() - 1], 0),
+        _ => (text, 1),
+    };
+    let n: u64 = n
+        .parse()
+        .map_err(|_| bad(format!("a size is a number with K, M or G, not {text:?}")))?;
+    Ok(if mult == 0 { n / 1024 } else { n * mult })
+}
+
 fn bad(msg: impl Into<String>) -> villa::Error {
     villa::Error::invalid(msg.into())
 }
@@ -135,7 +155,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     let mut it = all.into_iter().peekable();
     // options that take a value
     const VALUED: &[&str] = &[
-        "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "tag",
+        "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
+        "over", "tag",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -219,6 +240,23 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             Sub::History {
                 job: one("a job name", &rest)?,
             }
+        }
+        Some("peaks") => {
+            allowed(&["top", "over"])?;
+            let job = match rest.as_slice() {
+                [] => None,
+                [j] => Some(j.clone()),
+                [_, extra, ..] => return Err(bad(format!("unexpected argument {extra:?}"))),
+            };
+            let top = match val("top") {
+                Some(t) => Some(
+                    t.parse::<u32>()
+                        .map_err(|_| bad(format!("--top is a number, not {t:?}")))?,
+                ),
+                None => None,
+            };
+            let over_mib = val("over").map(|o| mib_of(&o)).transpose()?;
+            Sub::Peaks { job, top, over_mib }
         }
         Some("check") => {
             allowed(&["wait", "detach", "out", "fresh", "role"])?;
@@ -362,6 +400,19 @@ impl JobsCommand {
             Sub::Log { id, .. } => ("exec/log", json!({"id": id, "tail_bytes": 65536})),
             Sub::Stop { id } => ("exec/stop", json!({"id": id})),
             Sub::History { job } => ("jobs/history", json!({"job": job})),
+            Sub::Peaks { job, top, over_mib } => {
+                let mut p = json!({});
+                if let Some(j) = job {
+                    p["job"] = json!(j);
+                }
+                if let Some(t) = top {
+                    p["top"] = json!(t);
+                }
+                if let Some(o) = over_mib {
+                    p["over_mib"] = json!(o);
+                }
+                ("jobs/peaks", p)
+            }
             Sub::Check {
                 worktree,
                 tag,
@@ -911,6 +962,22 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
             }
             Err(e) => fail("the hub", e),
         },
+        Sub::Peaks { .. } => match decode::<Peaks>(answer) {
+            Ok(p) if p.lines.is_empty() => {
+                say("no peaks recorded");
+                0
+            }
+            Ok(p) => {
+                for l in p.lines {
+                    say(&format!(
+                        "{:>7} MiB  {}  {}  ({})",
+                        l.peak_mib, l.comm, l.unit, l.job
+                    ));
+                }
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
         Sub::PinAdd { .. } | Sub::PinRm { .. } | Sub::PinList => match decode::<Pins>(answer) {
             Ok(p) if p.pins.is_empty() => {
                 say("no pins");
@@ -1425,6 +1492,15 @@ mod tests {
             m(&["--history", "unit"]),
             Some(("jobs/history", json!({"job": "unit"})))
         );
+        assert_eq!(
+            m(&["peaks", "j1", "--top", "5", "--over", "3G"]),
+            Some((
+                "jobs/peaks",
+                json!({"job": "j1", "top": 5, "over_mib": 3072})
+            ))
+        );
+        assert_eq!(m(&["peaks"]), Some(("jobs/peaks", json!({}))));
+        assert!(p(&["peaks", "--over", "lots"]).is_err());
         assert_eq!(
             m(&["pin", "add", "k1"]),
             Some(("jobs/pin", json!({"id": "k1", "on": true})))

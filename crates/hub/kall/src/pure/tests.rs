@@ -5,7 +5,7 @@
 //! is being written.
 
 use super::{ConnCore, ConnEffect, ConnEvent};
-use crate::conn::MAX_QUEUED;
+use crate::outbox::MAX_QUEUED;
 use skuld::{Bound, Core, Partial, every_order, random_orders};
 use std::collections::VecDeque;
 

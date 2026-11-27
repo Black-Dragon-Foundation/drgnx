@@ -1,0 +1,7 @@
+{"scenario": "jobs/peaks-none-recorded", "requires": ["v1"], "doc": "jobs/peaks of a job with no recorded peaks (and of a hub with no jobs) answers an empty list, never null."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/peaks", "params": {"job": "nope", "top": 5, "over_mib": 3072}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"lines": []}}, "within_ms": 5000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/peaks", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"lines": []}}, "within_ms": 5000}

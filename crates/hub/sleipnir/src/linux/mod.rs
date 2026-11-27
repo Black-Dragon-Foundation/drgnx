@@ -26,6 +26,8 @@ pub mod jobexec;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod jobserver;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod peaks;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod probe;
 /// the progress guard reads cgroups through the probe where there is one; elsewhere (Android) no slice can be read
 pub mod progress;

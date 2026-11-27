@@ -1,6 +1,7 @@
-//! The browser an agent session gets (docs/guide/agent-browser.md): where to find one ([`resolve`]) and
+//! Kanna, the browser an agent session gets (docs/guide/agent-browser.md): where to find one ([`resolve`]) and
 //! `ratatoskr browser install | list` ([`install`]), which `bin/drgnx browser` runs with the same arguments; in the
-//! hub, each browser session's web proxy ([`web`]) and what no grant opens to it ([`nevers`]).
+//! hub, what no grant opens to a browser session ([`nevers`]).  Each session's web proxy (`browser::web`) and
+//! `browser check` stay in the hub, which reaches this crate as `ratatoskr::browser`.
 //!
 //! Nothing of the commands runs by itself: the download happens only when the user runs `browser install`, and no command reads
 //! from the terminal.  Exit 0 when it did what was asked, 1 when it could not (the text is on stderr), 2 for
@@ -11,13 +12,16 @@
 //! session's `cdp.sock`, brokered to that host.
 
 pub mod broker;
-pub mod check;
 #[cfg(target_os = "linux")]
 pub mod host;
 pub mod install;
 pub mod nevers;
 pub mod resolve;
-pub mod web;
+
+// the hub's modules these files were written against, from the crates they moved to
+use eykt::clock;
+use hattr as settings;
+use stofn::{fsio, proc, soft};
 
 /// The two names a session's CDP endpoint is given under. The hub sets both; an editor's value for either is dropped.
 pub const ENDPOINT_ENV: [&str; 2] = ["PLAYWRIGHT_MCP_CDP_ENDPOINT", "DRGNX_BROWSER_CDP"];

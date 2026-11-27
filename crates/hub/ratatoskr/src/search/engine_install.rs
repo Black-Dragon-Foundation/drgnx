@@ -8,10 +8,10 @@
 //! `<dir>/bin`, the archive goes, and only then is [`MARKER`] written, so [`installed`] never sees half an install.
 
 use super::download::{Consent, DownloadError, fetch_one};
-use crate::browser::install::Limits;
 use hrafn_embed::{EngineAsset, GgufSpec, ModelFile};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use stofn::unpack::Limits;
 
 /// The file in an engine's folder that says its asset was unpacked whole: the asset's sum.
 pub const MARKER: &str = ".installed";
@@ -109,7 +109,7 @@ fn unpack(asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
     let unpack_one = |file: &str| {
         let path = dir.join(file);
         if file.ends_with(".zip") {
-            crate::browser::install::unpack(&path, &staging, limits)
+            stofn::unpack::unpack(&path, &staging, limits)
         } else {
             crate::debug::install::unpack_tgz(&path, &staging, limits, None)
         }

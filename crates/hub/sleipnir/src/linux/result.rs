@@ -31,6 +31,15 @@ impl RowResult {
     }
 }
 
+/// A process kind's peak: the command, its unit (what the preset's `unit-from-argv` captures from its argv, else its
+/// first path argument) and the biggest resident size one such process reached.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Peak {
+    pub comm: String,
+    pub unit: String,
+    pub peak_mib: u64,
+}
+
 /// An attempt's result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResultJson {
@@ -53,6 +62,9 @@ pub struct ResultJson {
     /// A watched job's (a Mac's: no kernel cap) peak past its grant, MiB; none where the kernel enforces the cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_overshoot_mib: Option<u64>,
+    /// The biggest processes by command and unit, MiB, biggest first (`peaks`); none: not sampled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peaks: Vec<Peak>,
     /// Something outside the job slowed it (paused, throttled); its time is not a fair sample.
     pub disturbed: bool,
     /// The attempt's log.
@@ -113,6 +125,7 @@ mod tests {
             mem_peak_mib: 300,
             io_mib: 12,
             mem_overshoot_mib: None,
+            peaks: vec![],
             disturbed: false,
             log: "/r/jobs/a.1/a.1.log".into(),
         };

@@ -1,4 +1,5 @@
-//! Provider locks (`docs/guide/security.md`, "What each provider obeys"): `lock::plan(profile, role, effective) ->
+//! Las, the provider locks (`docs/guide/security.md`, "What each provider obeys"; the hub reaches it as
+//! `ratatoskr::agents::lock`): `lock::plan(profile, role, effective) ->
 //! LaunchPlan` — the argv, environment, session `_meta`, read-only protected paths and hub-written read-only files that
 //! make a provider's CLI ask the hub for every permission — `Enforced::{Yes, No(why)}`, and `lock::verify` at session
 //! start (a lock that does not hold kills the session).
@@ -25,7 +26,8 @@ use norn::matrix::Effective;
 use runstav::methods::matrix::Role;
 use serde_json::{Value, json};
 
-use crate::settings::profiles::{AgentProfile, Provider};
+use hattr::profiles::{AgentProfile, Provider};
+use stofn::fsio;
 
 /// Paths in the worktree that stay read-only through Gleipnir whatever the provider (relative: `launch` joins them).
 pub const PROTECTED_RO: [&str; 6] = [
@@ -98,8 +100,8 @@ const GEMINI_SHADOWED: &str =
 
 /// The hub-owned homes of Kimi Code (`KIMI_CODE_HOME`) and DeepSeek Harness (`DSH_HOME`), under the hub's state
 /// folder's `agents/`.
-pub(crate) const KIMI_HOME: &str = "kimi-code";
-pub(crate) const DSH_HOME: &str = "dsh";
+pub const KIMI_HOME: &str = "kimi-code";
+pub const DSH_HOME: &str = "dsh";
 
 /// The flags that put Kimi Code in a mode that does not ask.
 const KIMI_NO_ASK: [&str; 5] = ["--yolo", "-y", "--yes", "--auto-approve", "--auto"];

@@ -227,6 +227,12 @@ not `provenance: "mock"`** (`not-mock`): repository fixtures are made only from 
 in the developer's own folder and never enter a public repository. Screenshots cannot be linted: a smoke run never
 shows a key on screen.
 
+## Recordings as runs
+
+Each `complete` recording becomes a run record in `work.db` (`records.md`, "Run records"): the recordings source
+writes it the first time it lists the recording, with its provenance, spend and the replay command. A recording the
+disk register removes keeps its run, with the replay marked gone. An `incomplete` recording makes none.
+
 ## The commands
 
 `bin/drgnx record` and `replay` set the hub's variables for a command; the rest is `core/drgnx-record.el` in a batch
@@ -354,7 +360,7 @@ milliseconds, the look moves off the reader thread.
 - `crates/hub/bifrost/src/engine.rs`: the `Tap` trait (`Gateway::set_tap`): `begin(Sent)` per sent attempt (the
   body and the client's body key-scrubbed, the headers without the sensitive ones), then `head`, each `chunk` and
   `end(End::{Complete, Dropped, ClientLeft { chunk }})`. The exchange is ended before the upstream body is dropped.
-- `crates/hub/ratatoskr/src/recording.rs`: `DRGNX_RECORD` / `DRGNX_REPLAY` at start, the `Recorder` (the
+- `crates/hub/spegill/src/lib.rs` (the hub's `recording`): `DRGNX_RECORD` / `DRGNX_REPLAY` at start, the `Recorder` (the
   run's clock, `seq`, one writer thread, the scrubber), the replayer's start and the provider substitution (every
   provider's base becomes `http://127.0.0.1:PORT/p/ID` on the replayer, keyless); the ACP tap (`acp_tap`: the
   connection's number, the manifest's entry, the lines, the exit and the effects), `mcp` and the profile
