@@ -359,6 +359,8 @@ pub async fn run(args: ServeArgs) -> Exit {
     // The jobs a hub before this one left running are watched again first (a session resumed then knows it waits),
     // and a job end that reached no session is delivered once they are back.
     crate::exec::ensure_open(&front);
+    // the records' backups and the recordings join the disk register
+    crate::records::disk::add_sources(&front, &paths::data_dir(&env));
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
     crate::work::machines::seed(&front);
@@ -456,6 +458,11 @@ pub async fn run(args: ServeArgs) -> Exit {
     crate::clock::spawn("runner:tick", crate::runner::tick::run(front.clone()));
     crate::clock::spawn("supervisor:run", crate::supervisor::run(front.clone()));
     crate::clock::spawn("manager:run", crate::manager::run(front.clone()));
+    #[cfg(feature = "test-hooks")]
+    front.search.embed.idle_ms.store(
+        args.embed_idle_ms.unwrap_or(0),
+        std::sync::atomic::Ordering::SeqCst,
+    );
     #[cfg(feature = "test-hooks")]
     let tick = args.idle_tick_ms.map_or(idle::TICK, Duration::from_millis);
     #[cfg(not(feature = "test-hooks"))]
@@ -1024,7 +1031,13 @@ fn embed_idle(front: &Arc<Front>) {
         let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
         let entries = crate::embed::ordered(&steps, providers, engine, builtin, search_builtin);
         let mut guard = guard;
-        let driver = guard.get_or_insert_with(|| crate::embed::Driver::new(now));
+        let driver = guard.get_or_insert_with(|| {
+            let d = crate::embed::Driver::new(now);
+            match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
+                0 => d,
+                ms => d.with_idle(Duration::from_millis(ms)),
+            }
+        });
         if retry {
             driver.retry_now(now);
         }

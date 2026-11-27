@@ -1272,6 +1272,18 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::NoRunner => "no machine may take it".into(),
         WaitReason::NotRegistered(why) => why.clone(),
         WaitReason::NotAllowed(why) => why.clone(),
+        WaitReason::OutputBusy { output } => {
+            format!("every build folder of its `{output}` output is held by a running job")
+        }
+        WaitReason::DiskAlloc => {
+            "btrfs has under 4 GiB unallocated: a heavy job waits (`runner disk` shows the balance command)".into()
+        }
+        WaitReason::DiskNetwork => {
+            "the runner's work disk is a network filesystem: a heavy job never places there".into()
+        }
+        WaitReason::DiskReadOnly => {
+            "the runner's work disk went read-only (a remount after errors): it waits".into()
+        }
     }
 }
 
@@ -1350,6 +1362,30 @@ impl Queue {
     /// The job keys the hub holds, and their audit.
     pub fn keys(&self) -> &Arc<Keys> {
         &self.keys
+    }
+
+    /// The disk notices the register decided (the balance notice, its "cleared"), told to the user's connections as the
+    /// hub's `notice` event with a condition's life (the editor takes it away on the clear). A hosted runner has no
+    /// user: its notice is a line in the log of the jobs there, and here only a hub-log line.
+    fn tell_disk_notices(&self, st: &mut St) {
+        for n in st.disk.take_notices() {
+            let id = format!("disk-notice:{}", n.machine);
+            if n.route == crate::runners::disk::NoticeRoute::JobLog {
+                tracing::warn!(machine = %n.machine, "runners: {}", n.log_line());
+                continue;
+            }
+            let text = match &n.command {
+                Some(c) => format!("{}\nrun: {c}", n.text),
+                None => n.text.clone(),
+            };
+            let data = if n.clear {
+                json!({"source": "hub", "severity": "info", "id": id, "life": "condition",
+                       "text": n.text, "clear": true})
+            } else {
+                json!({"source": "hub", "severity": "warn", "id": id, "life": "condition", "text": text})
+            };
+            self.keys.tell_event("notice", data);
+        }
     }
 
     /// `runners/keys`: PAIRS held from now on. Started attempts still waiting for one get it now; a keyed attempt
@@ -2697,6 +2733,7 @@ impl Queue {
             let pins = Self::disk_pins(&mut st, LOCAL);
             if let Some((report, done)) = self.local.disk_pass(&pins, now) {
                 st.disk.report(LOCAL, &report, now);
+                self.tell_disk_notices(&mut st);
                 if !done.is_empty() {
                     st.disk.evicted(LOCAL, None, &done);
                 }
@@ -3806,6 +3843,7 @@ impl Queue {
             }
             Frame::Disk(rep) => {
                 st.disk.report(runner, &rep, now);
+                self.tell_disk_notices(st);
                 Self::send_pins(st, runner);
                 // below the floor or over the quota: the order follows the report
                 if let Some((order, plan)) =
@@ -4764,6 +4802,7 @@ fn runner_state(name: &str, now: u64, running: Vec<RunningJob>) -> forseti::Mach
         disk_free_gb: 0,
         disk_total_gb: 0,
         disk_unused_gib: 0,
+        disk_health: Default::default(),
         on_ac: true,
         last_start: None,
         last_start_small: false,

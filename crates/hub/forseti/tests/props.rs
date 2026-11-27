@@ -78,6 +78,7 @@ fn machine(profile: Profile, avail: u64, now: u64) -> MachineState {
         disk_free_gb: 500,
         disk_total_gb: 1000,
         disk_unused_gib: 0,
+        disk_health: Default::default(),
         on_ac: true,
         last_start: None,
         last_start_small: false,

@@ -389,7 +389,7 @@ impl Hub {
 
     /// Wait until `ping` is answered on the socket.
     pub fn wait_ready(&mut self, within: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + within;
+        let mut deadline = Deadline::new(within, Some(self.pid));
         loop {
             if let Some(status) = self.exited() {
                 return Err(format!(
@@ -401,7 +401,7 @@ impl Hub {
             if ping(&self.socket) {
                 return Ok(());
             }
-            if Instant::now() > deadline {
+            if deadline.left().is_zero() {
                 return Err(format!(
                     "no ping answer on {} within {} ms; the hub's log:\n{}",
                     self.socket.display(),
@@ -436,6 +436,59 @@ pub fn describe(status: std::process::ExitStatus) -> String {
         (Some(c), _) => format!("exit code {c}"),
         (_, Some(s)) => format!("signal {s}"),
         _ => "an unknown status".into(),
+    }
+}
+
+/// Whether any thread of process PID is in uninterruptible sleep (state `D`) now: blocked in the kernel on the disk,
+/// as a hub is while its writer waits on a busy disk's checkpoint.  Only Linux says so (`/proc`); elsewhere no.
+pub fn blocked_on_disk(pid: u32) -> bool {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return false;
+    };
+    tasks.flatten().any(|t| {
+        std::fs::read_to_string(t.path().join("stat")).is_ok_and(|s| {
+            // `pid (comm) S ...`: the state follows the last `)`, the name may hold one
+            s.rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('D'))
+        })
+    })
+}
+
+/// How often a wait looks at what the hub is doing.
+pub const SLICE: Duration = Duration::from_millis(100);
+
+/// A wait's deadline that does not run while the hub is blocked on the disk.  A hub on a loaded machine answers late
+/// because the disk made it wait, not because it hangs or is slow in its own work; that time is not charged, so the
+/// limit still ends a hub that has stopped answering while it is idle or running.
+pub struct Deadline {
+    end: Instant,
+    last: Instant,
+    pid: Option<u32>,
+}
+
+impl Deadline {
+    pub fn new(within: Duration, pid: Option<u32>) -> Deadline {
+        let now = Instant::now();
+        Deadline {
+            end: now + within,
+            last: now,
+            pid,
+        }
+    }
+
+    /// The time left at NOW: the stretch since the last look is not charged when the hub was BLOCKED on the disk.
+    fn left_at(&mut self, now: Instant, blocked: bool) -> Duration {
+        if blocked {
+            self.end += now.saturating_duration_since(self.last);
+        }
+        self.last = now;
+        self.end.saturating_duration_since(now)
+    }
+
+    /// The time left now (zero: the wait is over), looking at the hub.
+    pub fn left(&mut self) -> Duration {
+        let blocked = self.pid.is_some_and(blocked_on_disk);
+        self.left_at(Instant::now(), blocked)
     }
 }
 
@@ -484,6 +537,8 @@ pub struct Conn {
     helper: Option<Child>,
     /// The hub's challenge nonce, once read.
     hub_nonce: Option<String>,
+    /// The hub this connection is to: an `expect` does not charge the time that hub is blocked on the disk ([`Deadline`]).
+    pub hub_pid: Option<u32>,
     pub next_id: u64,
 }
 
@@ -552,6 +607,7 @@ impl Conn {
             eof: false,
             helper: None,
             hub_nonce: None,
+            hub_pid: None,
             next_id: 1,
         })
     }
@@ -604,6 +660,7 @@ impl Conn {
             eof: false,
             helper: Some(child),
             hub_nonce: None,
+            hub_pid: None,
             next_id: 1,
         })
     }
@@ -621,6 +678,7 @@ impl Conn {
             eof: false,
             helper: Some(child),
             hub_nonce: None,
+            hub_pid: None,
             next_id: 1,
         })
     }
@@ -740,11 +798,13 @@ impl Conn {
             }
             i += 1;
         }
-        let deadline = Instant::now() + within;
+        let mut deadline = Deadline::new(within, self.hub_pid);
         let mut seen: Vec<String> = Vec::new();
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.fetch(left) {
+            let left = deadline.left();
+            // in slices, so the hub is looked at while the line is awaited
+            match self.fetch(left.min(SLICE)) {
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
                 Ok(Some(line)) => {
                     let v = as_json(&line);
                     let mut trial = caps.clone();
@@ -877,6 +937,25 @@ impl Drop for Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deadline_does_not_run_while_the_hub_is_blocked_on_the_disk() {
+        let mut d = Deadline::new(Duration::from_secs(5), None);
+        let end0 = d.end;
+        let ms = Duration::from_millis;
+        // 3 s with the hub free: charged
+        assert_eq!(d.left_at(d.last + ms(3000), false), ms(2000));
+        // 4 s with the hub blocked: not charged, the 2 s are still left
+        assert_eq!(d.left_at(d.last + ms(4000), true), ms(2000));
+        // 2 s free: over
+        assert!(d.left_at(d.last + ms(2000), false).is_zero());
+        assert_eq!(d.end, end0 + ms(4000));
+    }
+
+    #[test]
+    fn a_missing_process_is_not_blocked_on_the_disk() {
+        assert!(!blocked_on_disk(u32::MAX));
+    }
 
     // HMAC-SHA256 computed with `openssl dgst -sha256 -hmac` (a separate implementation) over the same texts.
     const CAP: &str = "abababababababababababababababababababababababababababababababab";

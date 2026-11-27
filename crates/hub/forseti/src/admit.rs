@@ -187,6 +187,20 @@ pub fn admit(
     if job.spec.derived.io_heavy {
         pressure("io", m.psi.io_full10, limits.psi.io_full10)?;
     }
+    // the work disk's health (Task 28): a read-only flip holds every job that writes there; a heavy job also waits on
+    // a network filesystem and on btrfs with under 4 GiB unallocated
+    let health = &m.disk_health;
+    if health.read_only {
+        return Err(WaitReason::DiskReadOnly);
+    }
+    if job.spec.derived.io_heavy {
+        if health.network {
+            return Err(WaitReason::DiskNetwork);
+        }
+        if health.unallocated.is_some_and(|u| u < 4 * crate::disk::GIB) {
+            return Err(WaitReason::DiskAlloc);
+        }
+    }
     // the warm build dir a job would reuse is known once slots are leased by tree key; until then none counts
     if !disk_fits(
         u64::from(job.spec.disk_gib),
@@ -553,6 +567,66 @@ mod tests {
         assert_eq!(at(100, 30, 0, 11), Err(WaitReason::DiskLow));
         assert_eq!(at(4000, 30, 0, 10), Ok(()));
         assert_eq!(at(100, 30, 1, 10), Err(WaitReason::DiskLow));
+    }
+
+    #[test]
+    fn unallocated_under_4_gib_holds_io_heavy_jobs() {
+        // [D] pure (Task 28): btrfs with under 4 GiB unallocated holds a job that writes the disk hard, not others
+        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let mut m = machine(Profile::Dedicated);
+        let b = budget(&m, &lim);
+        let mut heavy = job("h", Priority::P3, 0);
+        heavy.spec.derived.io_heavy = true;
+        let light = job("l", Priority::P3, 0);
+        let exp = known(1.0, 512);
+        m.disk_health.unallocated = Some(4 << 30);
+        assert_eq!(admit(&heavy, Priority::P3, &exp, &m, &b, &lim), Ok(()));
+        m.disk_health.unallocated = Some((4 << 30) - 1);
+        assert_eq!(
+            admit(&heavy, Priority::P3, &exp, &m, &b, &lim),
+            Err(WaitReason::DiskAlloc)
+        );
+        assert_eq!(admit(&light, Priority::P3, &exp, &m, &b, &lim), Ok(()));
+    }
+
+    #[test]
+    fn io_heavy_never_places_on_a_network_fs() {
+        // [D] pure (Task 28): NFS, SMB, 9p and virtiofs: a heavy job waits (`DiskNetwork`); a light one runs
+        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let mut m = machine(Profile::Dedicated);
+        m.disk_health.network = true;
+        let b = budget(&m, &lim);
+        let mut heavy = job("h", Priority::P3, 0);
+        heavy.spec.derived.io_heavy = true;
+        let exp = known(1.0, 512);
+        assert_eq!(
+            admit(&heavy, Priority::P3, &exp, &m, &b, &lim),
+            Err(WaitReason::DiskNetwork)
+        );
+        assert_eq!(
+            admit(&job("l", Priority::P3, 0), Priority::P3, &exp, &m, &b, &lim),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_read_only_work_disk_holds_every_job() {
+        // [D] pure (Task 28): an `errors=remount-ro` flip holds every job that writes there, light ones too
+        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let mut m = machine(Profile::Dedicated);
+        m.disk_health.read_only = true;
+        let b = budget(&m, &lim);
+        assert_eq!(
+            admit(
+                &job("l", Priority::P3, 0),
+                Priority::P3,
+                &known(1.0, 512),
+                &m,
+                &b,
+                &lim
+            ),
+            Err(WaitReason::DiskReadOnly)
+        );
     }
 
     #[test]

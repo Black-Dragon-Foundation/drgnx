@@ -248,6 +248,28 @@ a line `FILE:OFFSET: KIND (HEAD…)` per finding).
   `DRGNX_REPLAY`, `DRGNX_REPLAY_SPEED` and, for `--strict`, `DRGNX_REPLAY_STRICT=1`. The test row reads the misses file
   of the replay's scratch directory and fails on any line.
 
+`ratatoskr recording list --root DIR [--sizes] [--json]` shows the recordings under DIR as the disk register counts
+them: directory, manifest `status`, `provenance`, `started`, the size (`--sizes`; `st_blocks`, so what the disk really
+holds) and the state. `ratatoskr recording pin NAME` and `unpin NAME` keep or release one.
+
+**On the disk register.** The setting `drgnx-recordings-root` (an absolute folder, level user or machine; unset: no
+recordings are counted) names where the org folder keeps its recordings (`recordings/drgnx/`). The hub's `recordings`
+source (`R/records/disk.rs`) reports each directory under it that holds a `manifest.json` as a `recording` item. A
+recording is evictable after **30 days** unused (the directory's modification time; `DiskRules::recording_idle_s`), and
+the guard removes one only when it is below the floor or over the owner's quota, oldest first, never by age alone. The
+source keeps (its `live` says yes, and its `remove` refuses with `Kind::Refused`):
+
+- the recording being written now (`status`'s `recording`);
+- one whose manifest is `incomplete` and younger than a day;
+- one with files git does not have committed (every file under it is hashed and compared with HEAD's blob of the same
+  path, in process; a recording outside any repository, one whose `manifest.json` HEAD does not hold and one with a
+  link or other odd entry count as uncommitted);
+- one the user pinned. The pins are the source's own, one name a line in `<state>/hub/recording-pins`: the register's
+  `runner pin` takes machine items only, and refuses a source's.
+
+A removal goes through the source only: the root is pinned, every file goes through `eitri` and a link inside is
+removed as a link, never followed. The refusals are recorded by the register like any other.
+
 **The bundle** is `bundle/` in a run: `run.json` (the command's exit), and what the test writes while its hub is
 still up, because the hub dies with the test: `transcript.json` (the sessions' normalized transcripts) and `work.db`
 (`graph/backup`'s copy). The hub log, the screenshots and the jank reports are not collected yet (the smoke script runs

@@ -203,6 +203,13 @@ The first baseline (5 reps, medians, in a build container on an x86-64 desktop):
 The idempotent import and `sync_all` cost a third of the cold import although nothing changes: both re-read and
 re-parse every file. That is where a bar will bite first.
 
+## The backup's life
+
+A records backup (`<state>/hub/records-backup/<date>[-n]/`, made before an import adopts files) is a copy to return to,
+not a record. The disk register counts it (`records-backup` items, with the nightly copies of `work.db`: `store.md`,
+"The backups on the disk register"): it stays at least a day, goes only after 3 days, and only when the disk is below
+the free-space floor or over drgnx's quota, oldest first. Nothing else removes one.
+
 ## Writing specs and decisions
 
 `records/write` (tool `records_write`) and `records/read` (`records_read`) take a spec or decision by section. A read

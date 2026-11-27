@@ -11,10 +11,10 @@ use runstav::methods::jobs_q::{
     AllowParams, Allowed, Project, ProjectAddParams, ProjectRemoveParams, Projects,
 };
 use runstav::methods::runners::{
-    AddParams, Audit, AuditParams, ByName, DiskClass, DiskEntry, DiskParams, Disks, FeatureParams,
-    KeyNames, KeysParams, MachineDisk, PinParams, ProbeParams, Probed, ReclaimParams, Reclaimed,
-    RemoveParams, Removed, Runner, Runners, SetParams, TelemetryHistory, TelemetryRange,
-    TelemetrySubscribe, TelemetryWatching,
+    AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
+    DiskParams, Disks, FeatureParams, KeyNames, KeysParams, MachineDisk, PinParams, ProbeParams,
+    Probed, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner, Runners, SetParams,
+    TelemetryHistory, TelemetryRange, TelemetrySubscribe, TelemetryWatching,
 };
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
@@ -446,6 +446,62 @@ fn disk_error(e: villa::Error) -> Error {
     error(code, e.message())
 }
 
+/// One filesystem reading as the wire shows it, judged by the standard floors. STILL_S: how long btrfs's reclaim
+/// counters have stood still.
+fn disk_fs(r: &forseti::disk::FsReading, still_s: Option<u64>) -> DiskFs {
+    use forseti::disk::{BtrfsLevel, DiskRules, btrfs_level, btrfs_slack};
+    let word = |l: forseti::disk::FsLevel| match l {
+        forseti::disk::FsLevel::Ok => "ok",
+        forseti::disk::FsLevel::Warn => "warn",
+        forseti::disk::FsLevel::Alarm => "alarm",
+    };
+    DiskFs {
+        mount: r.mount.clone(),
+        fstype: r.fstype.clone(),
+        free: r.free,
+        total: r.total,
+        effective_free: r.effective_free(),
+        level: word(r.level(&DiskRules::standard())).into(),
+        adapter: r.adapter,
+        read_only: r.read_only,
+        network: r.network,
+        memory: r.memory,
+        inodes_free: r.inodes_free,
+        inodes_total: r.inodes_total,
+        quota_free: r.quota_free,
+        latency_ms: r.latency_ms,
+        temp_c: r.temp_c,
+        btrfs: r.btrfs.as_ref().map(|b| DiskBtrfs {
+            unallocated: b.unallocated,
+            data_total: b.data_total,
+            data_used: b.data_used,
+            meta_total: b.meta_total,
+            meta_used: b.meta_used,
+            slack: btrfs_slack(b),
+            level: match btrfs_level(b) {
+                BtrfsLevel::Ok => "ok",
+                BtrfsLevel::Warn => "warn",
+                BtrfsLevel::Floor => "floor",
+                BtrfsLevel::Hold => "hold",
+            }
+            .into(),
+            reclaim_count: b.reclaim_count,
+            reclaim_bytes: b.reclaim_bytes,
+            dynamic_reclaim: b.dynamic_reclaim,
+            still_s,
+        }),
+        notes: r
+            .notes
+            .iter()
+            .map(|n| DiskNote {
+                level: word(n.level).into(),
+                text: n.text.clone(),
+                command: n.command.clone(),
+            })
+            .collect(),
+    }
+}
+
 /// `runners/disk`: each runner's disk as it last reported it (the disk register, editing-model design §4.8).
 pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> {
     let q = crate::exec::queue(f)?;
@@ -460,6 +516,8 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
             ours: v.ours,
             quota: v.quota,
             btrfs_unallocated: v.btrfs_unallocated,
+            fs: v.fs.iter().map(|r| disk_fs(r, v.reclaim_still_s)).collect(),
+            ephemeral: v.ephemeral,
             classes: v
                 .classes
                 .iter()

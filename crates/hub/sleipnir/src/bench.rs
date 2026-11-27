@@ -6,7 +6,9 @@
 //! the reference machine, 2.0 twice as fast. The whole run is bounded at [`LIMIT`]; past it the bench fails and its
 //! container is removed. The hub records the result in the runner's registry record.
 
-use crate::linux::podman::{self, Caps, ContainerImage, ContainerReq, RunnerArgs, RunnerMounts};
+use crate::linux::podman::{
+    self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
+};
 use crate::linux::probe::Probe;
 use crate::linux::{run, slices};
 use serde::{Deserialize, Serialize};
@@ -27,8 +29,8 @@ pub const PREFIX: &str = "drgnx-bench-";
 
 /// The workload. Its last line is `bench <cpu ns> <io ns> <memory.max> <cpu.max>`.
 pub const SCRIPT: &str = "set -e; t0=$(date +%s%N); head -c 268435456 /dev/zero | sha256sum >/dev/null; \
-     t1=$(date +%s%N); dd if=/dev/zero of=/target/bench.io bs=1M count=128 conv=fsync status=none; \
-     t2=$(date +%s%N); rm -f /target/bench.io; \
+     t1=$(date +%s%N); dd if=/dev/zero of=/outputs/scratch/bench.io bs=1M count=128 conv=fsync status=none; \
+     t2=$(date +%s%N); rm -f /outputs/scratch/bench.io; \
      echo \"bench $((t1 - t0)) $((t2 - t1)) $(cat /sys/fs/cgroup/memory.max) $(tr ' ' _ < /sys/fs/cgroup/cpu.max)\"";
 
 /// What the bench reports.
@@ -104,7 +106,10 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
         keys: None,
         runner: Some(RunnerMounts {
             writes_tree: false,
-            target: target.to_path_buf(),
+            outputs: vec![OutputMount {
+                host: target.to_path_buf(),
+                inside: "/outputs/scratch".into(),
+            }],
             caches: vec![],
             git_ro: None,
             jobserver: None,
@@ -249,7 +254,10 @@ mod tests {
         assert!(a.contains(&"--network=none".to_string()));
         assert!(a.contains(&"--cgroup-parent=drgnx-runner-work-bench.slice".to_string()));
         assert!(has(["--name", "drgnx-bench-bench"]));
-        assert!(has(["-v", "/r/bench/target:/target:rw,Z"]), "{a:?}");
+        assert!(
+            has(["-v", "/r/bench/target:/outputs/scratch:rw,Z"]),
+            "{a:?}"
+        );
         let img = a.iter().position(|s| s == IMG).unwrap();
         assert_eq!(&a[img + 1..], ["sh", "-c", SCRIPT]);
     }

@@ -22,6 +22,7 @@ pub mod io;
 pub mod jobserver;
 pub mod learn;
 pub mod model;
+pub mod outputs;
 pub mod passkey;
 pub mod place;
 pub mod priority;
@@ -41,6 +42,7 @@ pub use artifact::{
 };
 pub use caches::{CacheSpec, Sharing};
 pub use dialect::{Dialect, DialectSpec};
+pub use outputs::{OutputDecl, Point, Reuse, TrimDecl};
 pub use row::{Row, RowClass, RowVerdict};
 // `backfill::Reservation` stays in its module: at the root it would shadow the two schedulers' `Reservation`.
 pub use backfill::{Need, backfill_ok, budget_at, expected_end, reservation};

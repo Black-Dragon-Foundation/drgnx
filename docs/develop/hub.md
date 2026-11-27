@@ -13,6 +13,7 @@ crates above it in this table, and `standards.toml` (`[[layer]]`) fails a back-e
 | `stofn` | the standards shims (`soft`, `fsio`, `proc`), `shell_env`, the wire error helpers, `Origin`, `Caller` and `peer_allowed`, a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
 | `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`) and `project::project_of` | `eitri`, `gleipnir`, `norn`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
 | `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`) | `eitri`, `eykt`, `saman`, `stofn`, `urdr`, `villa` |
+| `hattr` | the settings the hub reads itself (`settings.el` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps); the hub's `settings::agents` (the editors the agents' settings tools ask) stays in `ratatoskr` | `eitri`, `eykt`, `hrafn`, `huginn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `urdr`, `villa`, `vitni` |
 
 ## Processes
 
@@ -101,7 +102,8 @@ crates above it in this table, and `standards.toml` (`[[layer]]`) fails a back-e
   cargo feature `test-hooks` (off in the binary install.sh builds) holds the test-only surfaces: the `__test_flood`
   method, `__test_matrix_ask {action, who, session?, plan?, facts?}` (the matrix gate asked as the hub's own callers
   ask it, answered `{gate, card?, why?}`: the browser card rows raise their cards with it), `--idle-tick-ms N` (the
-  restart-when-idle tick), `--test-clock`, `__test_advance`, `--test-sequencer` and
+  restart-when-idle tick), `--embed-idle-ms N` (the entity embedder's quiet time before a round, 60 s otherwise: a
+  scenario that waits for a round sets it short), `--test-clock`, `__test_advance`, `--test-sequencer` and
   `__test_barrier` ([Test hooks](#test-hooks)), `--test-hold-store` (at the hub's end runtime.db's thread is held by a
   job until the hub gets SIGUSR1, with one write queued behind it, so a test sees the end close its connections first
   and then write that queue, or a second SIGTERM abandon it; only SIGUSR1 releases the job, never the runtime's end),
@@ -4052,8 +4054,8 @@ Ratatoskr reads `<config>/settings.el` itself, and the shipped `settings/runtime
 time (`include_str!`): the hub and the editor are built from one checkout, so with no editor connected the hub still
 has every preset and built-in profile (unified settings design §11.1; amends runtime design §5.9). Both are read as
 data with `huginn` ([settings.md](settings.md#the-data-subset)): never loaded, never written. The code is
-`crates/hub/ratatoskr/src/settings/` (`mod.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
-reading and fallbacks; `profiles.rs`, `providers.rs`: the types).
+the `hattr` crate, `crates/hub/hattr/src/` (`lib.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
+reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub re-exports as `settings`.
 
 - **Only the runtime settings.** `settings::RUNTIME` lists them with their Rust type and fallback: the
   `drgnx-agents-{profiles,default,mcp,routes,openrouter,allow-unsandboxed}` (`strict`) and `drgnx-ai-{providers,roles}`
@@ -4909,7 +4911,9 @@ report, its items, the pins it was sent and the user's pins.
   why, when, the refusal) and drops the removed items. An `unknown` item (a folder the runner's register doesn't hold)
   is reported and never ordered.
 - **Sources.** A hub-side producer (streams, backups, recordings) reports its bytes through `DiskSource`
-  (`Queue::add_disk_source`, one line per source in `server.rs`; none yet). Every ten minutes the queue plans the hub's
+  (`Queue::add_disk_source`, one line in `server.rs`: `records::disk::add_sources`). Two exist: `records` (the records
+  backups and the nightly copies of `work.db`: `store.md`) and `recordings` (the folder of the setting
+  `drgnx-recordings-root`: `recordings.md`). Every ten minutes the queue plans the hub's
   own disk (the exec folder's file system) over them as machine `hub`: each item is asked `live` first and removed only
   through the source's `remove`, never by path.
 - **The laptop** (`local`). `local_limits`: the workstation profile with light jobs only (`light_only`: a heavy job

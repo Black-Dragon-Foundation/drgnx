@@ -19,9 +19,18 @@ use crate::artifact::image::{self, RECORD, Recorded};
 use crate::artifact::store::Store;
 use crate::artifact::{command, name_ok};
 use crate::linux::podman::{
-    self, ART_INSIDE, BuildReq, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE, RunnerArgs,
-    TARGET, UseMount, WORK,
+    self, ART_INSIDE, BuildReq, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE, OutputMount,
+    RunnerArgs, UseMount, WORK,
 };
+
+use super::OUTPUTS_DIR;
+/// Where an artifact build sees its build folder (`{build}`).
+const BUILD_INSIDE: &str = "/outputs/build";
+
+/// An artifact build's build folder on the host: one folder of the attempt's outputs.
+fn build_dir(dir: &Path) -> PathBuf {
+    dir.join(OUTPUTS_DIR).join("build")
+}
 use crate::sync::cache::{self, CacheJob, MountKind, SuiteCache};
 use crate::sync::register::{Register, epoch_s};
 
@@ -39,6 +48,8 @@ pub(super) struct Run {
     pub argv: Vec<String>,
     pub uses: Vec<UseMount>,
     pub out: Option<PathBuf>,
+    /// The stage's declared outputs, and an artifact build's build folder.
+    pub outputs: Vec<OutputMount>,
     pub caches: Vec<CacheMount>,
     pub env: Vec<(String, String)>,
     /// `(key name, variable)` for the keys an environment entry names (`{key:NAME}`).
@@ -86,6 +97,34 @@ fn image_of(dir: &Path, key: &ArtifactKey) -> villa::Result<(String, Option<Stri
     Ok((rec.id, label))
 }
 
+/// The attempt `prepare` resolves: its id (`<job>.<attempt>`) and the folders the output pool lent it, by output name.
+pub(super) struct Attempt<'a> {
+    pub id: &'a str,
+    pub pooled: &'a [(String, PathBuf)],
+}
+
+/// The output mounts of MOUNTS (`mounts_for`'s, outputs first, one per declared output of OUTPUTS): an output the pool
+/// lent a folder for (POOLED: its name and the folder, `Lease::path`) mounts that folder; the others keep the attempt's
+/// own. The runner reads the build output from these, never from the slot.
+fn output_mounts(
+    mounts: &[cache::Mount],
+    outputs: &[forseti::OutputDecl],
+    pooled: &[(String, PathBuf)],
+) -> Vec<OutputMount> {
+    mounts
+        .iter()
+        .filter(|m| m.kind == MountKind::Output)
+        .zip(outputs)
+        .map(|(m, o)| OutputMount {
+            host: pooled
+                .iter()
+                .find(|(name, _)| *name == o.name)
+                .map_or_else(|| m.host.clone(), |(_, h)| h.clone()),
+            inside: m.inside.clone(),
+        })
+        .collect()
+}
+
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.
 pub(super) fn prepare(
     root: &Path,
@@ -93,9 +132,10 @@ pub(super) fn prepare(
     src: &Path,
     spec: &JobSpec,
     grant: &Grant,
-    attempt: &str,
+    at: &Attempt,
     ra: &RunnerArgs,
 ) -> villa::Result<Plan> {
+    let (attempt, pooled) = (at.id, at.pooled);
     let store = Store::at(root);
     let project = spec.project.as_str();
     if let Some(b) = &spec.derived.build
@@ -107,7 +147,18 @@ pub(super) fn prepare(
     let mut uses: Vec<UseMount> = vec![];
     let mut ctx = Ctx {
         src: WORK.into(),
-        build: TARGET.into(),
+        // only an artifact build has a build folder; a stage's outputs are its preset's (`{out:NAME}`)
+        build: spec
+            .derived
+            .build
+            .as_ref()
+            .map_or_else(String::new, |_| BUILD_INSIDE.into()),
+        outputs: spec
+            .derived
+            .outputs
+            .iter()
+            .map(|o| (o.name.clone(), forseti::outputs::inside_of(o)))
+            .collect(),
         jobs: forseti::jobs_for(
             grant.cores,
             grant.mem_cap_mib,
@@ -122,17 +173,32 @@ pub(super) fn prepare(
         use_of(&store, spec, u, &mut image, &mut uses, &mut ctx.arts)?;
     }
     // the caches, by role
-    let slot_target = dir.join("target");
+    let outputs_dir = dir.join(OUTPUTS_DIR);
     let job = CacheJob {
         root,
         project,
         trust: spec.trust,
         role: spec.role,
         id: attempt,
-        slot_target: &slot_target,
+        outputs_dir: &outputs_dir,
     };
     let specs: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
-    let mounts = cache::mounts_for(&job, &specs);
+    let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
+    let mut outputs = output_mounts(&mounts, &spec.derived.outputs, pooled);
+    for o in &outputs {
+        std::fs::create_dir_all(&o.host)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", o.host.display())))?;
+    }
+    // an artifact build writes its build folder (`{build}`), which `done` reads its `keep` from
+    if spec.derived.build.is_some() {
+        let host = build_dir(dir);
+        std::fs::create_dir_all(&host)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
+        outputs.push(OutputMount {
+            host,
+            inside: BUILD_INSIDE.into(),
+        });
+    }
     let mut caches = vec![];
     for m in mounts.iter().filter(|m| m.kind == MountKind::Cache) {
         for d in std::iter::once(&m.host).chain(m.gate_ro.as_ref().map(|(h, _)| h)) {
@@ -191,6 +257,7 @@ pub(super) fn prepare(
         argv,
         uses,
         out,
+        outputs,
         caches,
         env,
         key_vars,
@@ -327,7 +394,7 @@ pub(super) fn done(root: &Path, dir: &Path, spec: &JobSpec, passed: bool) -> vil
             command::finish(
                 part,
                 passed,
-                &dir.join("target"),
+                &build_dir(dir),
                 b.keep.as_ref(),
                 &mut reg,
                 now,
@@ -380,4 +447,43 @@ pub(super) fn done(root: &Path, dir: &Path, spec: &JobSpec, passed: bool) -> vil
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forseti::{OutputDecl, Point, Reuse, TrimDecl};
+
+    fn decl(name: &str) -> OutputDecl {
+        OutputDecl {
+            name: name.into(),
+            path: name.into(),
+            point: Point::Env("OUT_DIR".into()),
+            mtime: true,
+            reuse: Reuse::Always,
+            trim: TrimDecl::default(),
+        }
+    }
+
+    /// [D] The runner reads and mounts a pooled output's folder from the lease, never from the attempt's own folder
+    /// or the slot: the mount's host is the leased path, and an output the pool did not lend keeps the attempt's.
+    #[test]
+    fn the_results_path_is_read_from_the_lease() {
+        let job = CacheJob {
+            root: Path::new("/r"),
+            project: "p",
+            trust: forseti::JobTrust::Private,
+            role: Role::Gate,
+            id: "j.1",
+            outputs_dir: Path::new("/r/jobs/j.1/outputs"),
+        };
+        let outs = [decl("target"), decl("deps")];
+        let mounts = cache::mounts_for(&job, &outs, &[]);
+        let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
+        let got = output_mounts(&mounts, &outs, &pooled);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].host, Path::new("/r/pool/p/o1/data"));
+        assert_eq!(got[0].inside, "/outputs/target");
+        assert_eq!(got[1].host, Path::new("/r/jobs/j.1/outputs/deps"));
+    }
 }

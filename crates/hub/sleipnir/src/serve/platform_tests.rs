@@ -27,6 +27,10 @@ struct Calls {
     disk_free: std::collections::VecDeque<u64>,
     /// Its `runner.conf`'s disk cap, GB.
     quota_gb: Option<u64>,
+    /// The filesystems the fake's adapters read, the runner folder's first.
+    fs: Vec<forseti::disk::FsReading>,
+    /// The kind of storage it says it works on.
+    storage: super::platform::Storage,
 }
 
 struct Fake {
@@ -51,6 +55,7 @@ impl Platform for Fake {
             disk_free_gb: 500,
             disk_total_gb: 1000,
             disk_unused_gib: 0,
+            disk_health: Default::default(),
             on_ac: true,
             last_start: None,
             last_start_small: false,
@@ -176,6 +181,12 @@ impl Platform for Fake {
     }
     fn disk_quota_gb(&self) -> Option<u64> {
         self.calls.borrow().quota_gb
+    }
+    fn fs_readings(&self, _roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+        self.calls.borrow().fs.clone()
+    }
+    fn storage(&self) -> super::platform::Storage {
+        self.calls.borrow().storage
     }
 }
 
@@ -688,6 +699,7 @@ fn without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor() {
             active: Default::default(),
             pinned: ["artifacts/keep".to_string()].into(),
             learned_at: None,
+            merged: Default::default(),
         },
     });
     drop(a);
@@ -879,4 +891,201 @@ fn btrfs_unallocated_is_read_from_sysfs() {
     }
     assert_eq!(unallocated(t.path(), "dm-0"), Some(2000 * 512 - 524_000));
     assert_eq!(unallocated(t.path(), "sdb"), None);
+}
+
+/// [D] `runner.conf` sets the output pool: `[outputs] outputs_max` folders a partition (6 without) and
+/// `output_cap_gb` a folder (80 without); a zero or another table counts for nothing.
+#[test]
+fn the_runner_conf_sets_the_output_pool() {
+    use super::platform::{output_cap_gb, outputs_max};
+    let conf = "[outputs]\noutputs_max = 3\noutput_cap_gb = 40\n";
+    assert_eq!((outputs_max(conf), output_cap_gb(conf)), (3, 40));
+    assert_eq!((outputs_max(""), output_cap_gb("")), (6, 80));
+    assert_eq!(outputs_max("[outputs]\noutputs_max = 0\n"), 6);
+    assert_eq!(outputs_max("[slots]\noutputs_max = 3\n"), 6);
+}
+
+/// [D] A job whose stage declares an output waits, naming it (`OutputBusy`), while every folder of the output's pool
+/// is held; once one is free again it is admitted.
+#[test]
+fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
+    use crate::sync::outputs::{Pool, key_of};
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, _, _) = serve(d.path());
+    let root = d.path().join("root");
+    crate::fsio::write(root.join("runner.conf"), "[outputs]\noutputs_max = 1\n").unwrap();
+    let mut spec = super::tests_spec();
+    spec.derived.outputs = vec![forseti::OutputDecl {
+        name: "target".into(),
+        path: "target".into(),
+        point: forseti::Point::Env("OUT_DIR".into()),
+        mtime: true,
+        reuse: forseti::Reuse::Always,
+        trim: forseti::TrimDecl::default(),
+    }];
+    let decl = spec.derived.outputs[0].clone();
+    let mut pool = Pool::open(&root, 1, 80 * GB).unwrap();
+    let held = pool
+        .borrow(&key_of(&spec, &decl, &[]), &decl, d.path(), "other", &[])
+        .unwrap();
+    let send = |s: &mut Serve<Out>, spec: &forseti::JobSpec| {
+        s.handle(Frame::Offer {
+            r: jr(),
+            spec: Box::new(spec.clone()),
+            priority: forseti::Priority::P3,
+            expected: None,
+            input_key: String::new(),
+            grant_hint: None,
+        });
+    };
+    hello(&mut s);
+    out.take();
+    send(&mut s, &spec);
+    let frames = out.take();
+    assert!(
+        matches!(
+            frames.first(),
+            Some(Frame::Refuse { reason: Some(forseti::WaitReason::OutputBusy { output }), .. })
+                if output == "target"
+        ),
+        "{frames:?}"
+    );
+    drop(held);
+    send(&mut s, &spec);
+    let frames = out.take();
+    assert!(
+        matches!(frames.first(), Some(Frame::Admit { .. })),
+        "{frames:?}"
+    );
+}
+
+/// [D] A guard pass registers what slots left under `slots-target/` as idle build dirs and removes them: build output
+/// is a stage's declared outputs now, never a slot's folder.
+#[test]
+fn a_guard_pass_removes_a_legacy_slot_target() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _, _, _) = serve(d.path());
+    let root = d.path().join("root");
+    fs::create_dir_all(root.join("slots-target/abc-0")).unwrap();
+    crate::fsio::write(root.join("slots-target/abc-0/f"), "built").unwrap();
+    s.guard_pass(None);
+    assert!(!root.join("slots-target/abc-0").exists());
+}
+
+/// [D] `runner.conf` names the storage: `ephemeral = true` (an instance store or a hosted runner's work disk) and
+/// `hosted = true` under `[disk]`; neither by default, and another table counts for nothing.
+#[test]
+fn the_runner_conf_sets_the_storage_kind() {
+    use super::platform::{Storage, storage};
+    assert_eq!(storage(""), Storage::default());
+    assert_eq!(
+        storage("[disk]\nephemeral = true\n"),
+        Storage {
+            ephemeral: true,
+            hosted: false
+        }
+    );
+    assert_eq!(
+        storage("[disk]\nquota_gb = 50\nhosted = true\nephemeral = true\n"),
+        Storage {
+            ephemeral: true,
+            hosted: true
+        }
+    );
+    assert_eq!(storage("[disk]\nephemeral = false\n"), Storage::default());
+    assert_eq!(storage("[slots]\nephemeral = true\n"), Storage::default());
+}
+
+/// [D] The `disk` frame carries every filesystem the adapters read and the storage kind.
+#[test]
+fn the_disk_report_carries_the_filesystems_and_the_storage_kind() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, calls, _) = serve(d.path());
+    calls.borrow_mut().fs = vec![forseti::disk::FsReading {
+        mount: "/srv".into(),
+        fstype: "xfs".into(),
+        free: 5 * GB,
+        total: 9 * GB,
+        adapter: true,
+        ..Default::default()
+    }];
+    calls.borrow_mut().storage = super::platform::Storage {
+        ephemeral: true,
+        hosted: true,
+    };
+    hello(&mut s);
+    let r = out
+        .take()
+        .into_iter()
+        .find_map(|f| match f {
+            Frame::Disk(r) => Some(r),
+            _ => None,
+        })
+        .expect("a disk frame");
+    assert_eq!(r.fs.len(), 1);
+    assert_eq!(
+        (r.fs[0].mount.as_str(), r.fs[0].fstype.as_str()),
+        ("/srv", "xfs")
+    );
+    assert!(r.ephemeral && r.hosted);
+}
+
+/// [D] btrfs with under 16 GiB unallocated runs a pass as if the disk were below the floor, though `df` reads plenty:
+/// build output idle over two hours goes; with 40 GiB unallocated it stays.
+#[test]
+fn a_btrfs_under_16_gib_runs_a_pass_as_if_below_the_floor() {
+    let clock = stund::Manual::default();
+    clock.advance(Duration::from_secs(10 * 3600));
+    let _clock = clock.on_this_thread();
+    let btrfs = |gib: u64| forseti::disk::FsReading {
+        mount: "/".into(),
+        fstype: "btrfs".into(),
+        free: 500 * GB,
+        total: 1000 * GB,
+        adapter: true,
+        btrfs: Some(forseti::disk::Btrfs {
+            unallocated: gib << 30,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _, calls, _) = serve(d.path());
+    let root = d.path().join("root");
+    let idle = crate::sync::register::epoch_s() - 3 * 3600;
+    put(d.path(), "outputs/idle3h", ItemKind::Output, idle);
+    calls.borrow_mut().fs = vec![btrfs(40)];
+    s.guard_pass(None);
+    assert!(
+        root.join("outputs/idle3h").exists(),
+        "plenty unallocated: nothing goes"
+    );
+    calls.borrow_mut().fs = vec![btrfs(10)];
+    s.guard_pass(None);
+    assert!(
+        !root.join("outputs/idle3h").exists(),
+        "under 16 GiB: the idle build output goes"
+    );
+}
+
+/// [D] An eviction's frame carries what the filesystem gave back: the `df` delta around the removal.
+#[test]
+fn a_guard_pass_reports_what_the_filesystem_gave_back() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, calls, _) = serve(d.path());
+    hello(&mut s);
+    out.take();
+    put(d.path(), "artifacts/old", ItemKind::Artifact, 0);
+    // the pass's own read, then around the removal: 10 GB free before, 14 GB after
+    calls.borrow_mut().disk_free = [10 * GB, 10 * GB, 14 * GB].into();
+    s.guard_pass(None);
+    let frames = out.take();
+    let freed = frames.iter().find_map(|f| match f {
+        Frame::Evicted { done, .. } => done
+            .iter()
+            .find(|e| e.id == "artifacts/old")
+            .map(|e| e.freed),
+        _ => None,
+    });
+    assert_eq!(freed, Some(Some(4 * GB)), "{frames:?}");
 }

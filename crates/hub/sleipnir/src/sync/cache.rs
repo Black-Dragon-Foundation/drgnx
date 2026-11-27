@@ -10,13 +10,10 @@
 use std::path::{Path, PathBuf};
 
 use forseti::disk::{DiskItem, ItemKind};
-use forseti::{JobTrust, Role, Sharing};
+use forseti::{JobTrust, OutputDecl, Role, Sharing};
 
 use super::register::Register;
 use super::slot::trust_word;
-
-/// Where a job's target dir is inside its container.
-pub const TARGET_INSIDE: &str = "/target";
 
 /// One word of a cache's path as one path component: letters, digits, `_`, `-` and `.` (not first) stay, every other
 /// byte is `%XX`, so no two words share a folder and none leaves its parent.
@@ -82,13 +79,13 @@ pub struct CacheJob<'a> {
     pub role: Role,
     /// The attempt's id, `<job>.<attempt>`: its folder is `<root>/jobs/<id>/`.
     pub id: &'a str,
-    /// The slot's target dir.
-    pub slot_target: &'a Path,
+    /// The folder of the attempt's outputs (one subfolder per declared output); a keyed job's are made fresh instead.
+    pub outputs_dir: &'a Path,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MountKind {
-    Target,
+    Output,
     Cache,
 }
 
@@ -103,18 +100,30 @@ pub struct Mount {
     pub gate_ro: Option<(PathBuf, String)>,
 }
 
-/// The job's target dir (first) and one mount per declared cache.
-pub fn mounts_for(job: &CacheJob, suite_caches: &[SuiteCache]) -> Vec<Mount> {
-    let target = match job.trust {
-        JobTrust::PrivateKeys => job.root.join("jobs").join(component(job.id)).join("target"),
-        JobTrust::Public | JobTrust::Private => job.slot_target.to_path_buf(),
+/// One mount per declared output (first) and one per declared cache.
+pub fn mounts_for(
+    job: &CacheJob,
+    outputs: &[OutputDecl],
+    suite_caches: &[SuiteCache],
+) -> Vec<Mount> {
+    let outputs_dir = match job.trust {
+        JobTrust::PrivateKeys => job
+            .root
+            .join("jobs")
+            .join(component(job.id))
+            .join("outputs"),
+        JobTrust::Public | JobTrust::Private => job.outputs_dir.to_path_buf(),
     };
-    let mut out = vec![Mount {
-        host: target,
-        inside: TARGET_INSIDE.into(),
-        kind: MountKind::Target,
-        gate_ro: None,
-    }];
+    // a stage with no declared outputs gets no build folder
+    let mut out: Vec<Mount> = outputs
+        .iter()
+        .map(|o| Mount {
+            host: outputs_dir.join(component(&o.name)),
+            inside: forseti::outputs::inside_of(o),
+            kind: MountKind::Output,
+            gate_ro: None,
+        })
+        .collect();
     for c in suite_caches {
         let (host, gate_ro) = match c.sharing {
             Sharing::Shared | Sharing::Locked => (
@@ -185,6 +194,23 @@ mod tests {
 
     const TRUSTS: [JobTrust; 3] = [JobTrust::Public, JobTrust::Private, JobTrust::PrivateKeys];
 
+    /// A declared output of the tests' own (a fake preset's): reached through an env var, `/outputs/NAME` inside.
+    fn output(name: &str) -> OutputDecl {
+        OutputDecl {
+            name: name.into(),
+            path: name.into(),
+            point: forseti::Point::Env("OUT_DIR".into()),
+            mtime: true,
+            reuse: forseti::Reuse::Always,
+            trim: forseti::TrimDecl::default(),
+        }
+    }
+
+    /// The mounts of JOB with the one declared output `target` (most rows are about the caches).
+    fn mounts_for(job: &CacheJob, suite_caches: &[SuiteCache]) -> Vec<Mount> {
+        super::mounts_for(job, &[output("target")], suite_caches)
+    }
+
     fn job<'a>(root: &'a Path, trust: JobTrust, id: &'a str, target: &'a Path) -> CacheJob<'a> {
         role_job(root, trust, Role::Gate, id, target)
     }
@@ -202,7 +228,7 @@ mod tests {
             trust,
             role,
             id,
-            slot_target: target,
+            outputs_dir: target,
         }
     }
 
@@ -263,8 +289,8 @@ mod tests {
         let root = Path::new("/r");
         let target = root.join("slots-target/abc");
         let keyed = mounts_for(&job(root, JobTrust::PrivateKeys, "k.1", &target), &caches());
-        assert_eq!(keyed[0].kind, MountKind::Target);
-        assert_eq!(keyed[0].inside, TARGET_INSIDE);
+        assert_eq!(keyed[0].kind, MountKind::Output);
+        assert_eq!(keyed[0].inside, "/outputs/target");
         assert_ne!(keyed[0].host, target, "a keyed job gets a fresh target dir");
         assert!(keyed[0].host.starts_with(root.join("jobs/k.1")));
         for m in &keyed[1..] {
@@ -277,8 +303,9 @@ mod tests {
         for t in [JobTrust::Public, JobTrust::Private] {
             let other = mounts_for(&job(root, t, "u.1", &target), &caches());
             assert_eq!(
-                other[0].host, target,
-                "unkeyed jobs build into the slot's target"
+                other[0].host,
+                target.join("target"),
+                "unkeyed jobs build into the attempt's output folder"
             );
             for m in &other {
                 assert!(
@@ -289,6 +316,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    // [D] pure
+    #[test]
+    fn each_declared_output_gets_one_mount_and_none_declared_gets_none() {
+        let root = Path::new("/r");
+        let target = root.join("jobs/a.1/outputs");
+        let outs = [output("one"), output("two")];
+        let ms = super::mounts_for(
+            &job(root, JobTrust::Public, "a.1", &target),
+            &outs,
+            &caches(),
+        );
+        let o: Vec<_> = ms
+            .iter()
+            .filter(|m| m.kind == MountKind::Output)
+            .map(|m| (m.host.clone(), m.inside.clone()))
+            .collect();
+        assert_eq!(
+            o,
+            [
+                (target.join("one"), "/outputs/one".to_string()),
+                (target.join("two"), "/outputs/two".to_string())
+            ]
+        );
+        // a keyed job's outputs are fresh per job, one folder each
+        let k = super::mounts_for(
+            &job(root, JobTrust::PrivateKeys, "k.1", &target),
+            &outs,
+            &[],
+        );
+        assert_eq!(k[0].host, root.join("jobs/k.1/outputs/one"));
+        assert_eq!(k[1].host, root.join("jobs/k.1/outputs/two"));
+        // a stage with no outputs mounts none (no build folder at all)
+        let none = super::mounts_for(&job(root, JobTrust::Public, "a.1", &target), &[], &caches());
+        assert!(none.iter().all(|m| m.kind == MountKind::Cache), "{none:?}");
+        assert_eq!(none.len(), 2);
     }
 
     // [D] pure

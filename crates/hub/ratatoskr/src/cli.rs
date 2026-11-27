@@ -53,6 +53,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr embed-worker --model ID --dir D --device auto|cpu --device-cache FILE [--threads N] [--idle-ms N]\n\
     \x20          (Hrafn's embed worker; run by the hub only)\n\
     \x20      ratatoskr recording lint DIR...   (the secret lint over recorded runs: bin/drgnx record lint)\n\
+    \x20      ratatoskr recording list --root DIR [--sizes] [--json] | pin NAME | unpin NAME   (the recordings the disk register counts)\n\
     \x20      ratatoskr sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH]\n\
     \x20          [--pause-before-spawn FIFO] [--landlock-omit PATH]... [--landlock-abi-cap N] [--settings-guards]\n\
     \x20          [--browser-probe ARG]... -- CMD...   (test builds only)";
@@ -251,6 +252,8 @@ pub struct ServeArgs {
     pub supervisor: Supervisor,
     /// `--idle-tick-ms N` (test-hooks only): the restart-when-idle tick, 2 s otherwise.
     pub idle_tick_ms: Option<u64>,
+    /// `--embed-idle-ms N` (test-hooks only): the entity embedder's quiet time before a round, 60 s otherwise.
+    pub embed_idle_ms: Option<u64>,
     /// `--agent-socket SID[:JOB]` (test-hooks only, and only with `--foreground`): the hello task serves them.
     pub agent_sockets: Vec<AgentSocket>,
     /// `--gateway-port N` (test-hooks only): the gateway's loopback port, instead of the kept or a free one.
@@ -319,6 +322,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                             ));
                         }
                         a.idle_tick_ms = Some(ms);
+                    }
+                    #[cfg(feature = "test-hooks")]
+                    Long("embed-idle-ms") => {
+                        let ms: u64 = p.value().map_err(e)?.parse().map_err(e)?;
+                        if ms == 0 {
+                            return Err(villa::Error::invalid(
+                                "--embed-idle-ms takes a number above 0",
+                            ));
+                        }
+                        a.embed_idle_ms = Some(ms);
                     }
                     #[cfg(feature = "test-hooks")]
                     Long("agent-socket") => {
@@ -1351,6 +1364,14 @@ mod tests {
             }))
         );
         assert!(p(&["serve", "--idle-tick-ms", "0"]).is_err());
+        assert_eq!(
+            p(&["serve", "--embed-idle-ms", "1000"]),
+            Ok(Command::Serve(ServeArgs {
+                embed_idle_ms: Some(1000),
+                ..ServeArgs::default()
+            }))
+        );
+        assert!(p(&["serve", "--embed-idle-ms", "0"]).is_err());
         assert_eq!(
             p(&["serve", "--gateway-port", "4100", "--test-ignore-shutdown"]),
             Ok(Command::Serve(ServeArgs {

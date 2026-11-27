@@ -3,6 +3,10 @@
 How drgnx's settings work inside: the files, the layers and how they are applied, and the two readers that read them.
 The user's side is [docs/guide/settings.md](../guide/settings.md).
 
+> The runtime's settings standard (`skipan`: TOML files, the levels from built-in to pane, restrictions) is
+> [standards/settings.md](standards/settings.md). This page describes the Emacs-era `.eld` files, which the hub still
+> reads until it moves onto `skipan`.
+
 ## The data subset
 
 Settings files are data, never code: drgnx never `load`s them. Two readers read them and must agree: the editor's
@@ -175,6 +179,13 @@ only when off), as the store's other settings are; the hub reads it, no settings
 file to the project. `records/forget-root {root}` turns it off; `records/import {root, adopt: true}` turns it on. While
 it is off, an import of the root or of a folder inside it is refused. The project level is the only one so far: a
 user- or machine-wide default arrives with the hub's reading of the settings stack.
+
+## `drgnx-recordings-root`
+
+The folder of recorded runs the disk register counts (`docs/develop/recordings.md`, "On the disk register"): an absolute
+path, or unset (the default: no recordings are counted and none is ever removed). A runtime setting, user and machine
+level; the org hub sets it to the org folder's `recordings/drgnx/`. The hub reads it each time the register looks, so a
+change applies at once.
 
 ## Conformance
 

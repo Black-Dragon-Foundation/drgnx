@@ -331,12 +331,8 @@ fn an_extension_sets_scoped_settings_only_through_either_host() {
 fn provenance_gives_an_extension_the_level_and_never_a_path() {
     let sb = raun::Sandbox::new();
     let (api, _ex) = editor();
-    let path = sb.home().join("user.eld");
-    eitri::replace_file(
-        &path,
-        b"(drgnx-settings :version 1\n (editor.theme \"dark\"))\n",
-    )
-    .expect("written");
+    let path = sb.home().join("user.toml");
+    eitri::replace_file(&path, b"editor.theme = \"dark\"\n").expect("written");
     {
         let ed = saman::lock(&api);
         ed.settings
