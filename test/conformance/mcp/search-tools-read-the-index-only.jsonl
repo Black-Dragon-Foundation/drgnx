@@ -12,9 +12,9 @@
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "find_usages"}, {"name": "index_list"}, {"name": "index_status"}, {"name": "outline"}, {"name": "repo_map"}, {"name": "search"}, {"name": "symbols"}]}}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "index_status", "arguments": {}}}}
-{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["paused: no embedder", " files, ", "tier 2 "]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["paused: waits for the engine", " files, ", "tier 2 "]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "index_list", "arguments": {}}}}
-{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["paused ", "/p (no embedder"]}}], "isError": "$absent"}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["paused ", "/p (waits for the engine"]}}], "isError": "$absent"}}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "index_list", "arguments": {"all": true}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "result": {"isError": true}}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "index_pause", "arguments": {}}}}

@@ -304,7 +304,7 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys.len(), 3, "{schema}");
+    assert_eq!(keys.len(), 4, "{schema}");
     assert!(
         !keys.contains(&"root") && !keys.contains(&"path"),
         "{schema}"
@@ -752,4 +752,155 @@ fn status_lists_the_trees() {
     for k in ["used", "unwatched"] {
         assert!(w[k].is_u64(), "{k}: {s}");
     }
+}
+
+/// One MCP tool call: whether it failed, and its text.
+macro_rules! tool {
+    ($client:expr, $name:expr, $args:expr) => {{
+        let r = $client
+            .call_tool(CallToolRequestParams::new($name).with_arguments(args($args)))
+            .await
+            .unwrap();
+        (r.is_error == Some(true), text_of(&r))
+    }};
+}
+
+/// Pattern C (conformance `search/mcp-worktree-view`). The tools take the agent's own worktree: the question is
+/// answered from that worktree's view (its new file is found, a base file it deleted is not), and the lag line says so.
+#[test]
+fn an_mcp_query_with_a_worktree_answers_from_its_view() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new();
+        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        let (proj, wt) = project_with_tree(&root);
+        std::fs::remove_file(wt.join("core/hub.el")).unwrap();
+        let (_hub, mut c) = ready(&root, 1);
+        seeded_answer(&mut c, &wt);
+        let (_sid, sock) = session(&mut c, 1, &proj);
+        let client = mcp!(&sock.with_file_name("search.sock"));
+        let wt = wt.to_string_lossy().into_owned();
+        let (failed, text) = tool!(
+            client,
+            "search",
+            json!({"query": "drgnx-branch-only", "scope": "all", "worktree": wt})
+        );
+        assert!(!failed, "{text}");
+        assert!(text.starts_with("core/branch.el:"), "{text}");
+        assert!(
+            text.contains("worktree: 2 files differ from the base"),
+            "{text}"
+        );
+        let (failed, text) = tool!(
+            client,
+            "search",
+            json!({"query": "drgnx-hub-call", "worktree": wt})
+        );
+        assert!(!failed, "{text}");
+        assert!(!text.contains("core/hub.el"), "{text}");
+        let (failed, text) = tool!(
+            client,
+            "symbols",
+            json!({"name": "drgnx-branch-only", "worktree": wt})
+        );
+        assert!(!failed, "{text}");
+        assert!(text.contains("core/branch.el"), "{text}");
+        assert!(text.contains("worktree: 2 files differ"), "{text}");
+        let (failed, text) = tool!(
+            client,
+            "outline",
+            json!({"path": "core/branch.el", "worktree": wt})
+        );
+        assert!(!failed, "{text}");
+        assert!(text.contains("drgnx-branch-only"), "{text}");
+        let (failed, text) = tool!(
+            client,
+            "find_usages",
+            json!({"name": "drgnx-branch-only", "worktree": wt})
+        );
+        assert!(!failed, "{text}");
+        assert!(text.contains("worktree: 2 files differ"), "{text}");
+        let (failed, text) = tool!(client, "repo_map", json!({"worktree": wt}));
+        assert!(!failed, "{text}");
+        assert!(text.contains("worktree: 2 files differ"), "{text}");
+        client.cancel().await.unwrap();
+    })
+}
+
+/// Pattern C (conformance `search/mcp-worktree-view`). A `worktree` that `git worktree list` of the pinned root does not
+/// name is refused with the rule: another repository, a plain folder, a path with `..`, a relative path. An agent still
+/// cannot ask about another project.
+#[test]
+fn an_mcp_worktree_outside_the_repository_is_refused() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new();
+        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        let (proj, wt) = project_with_tree(&root);
+        let other = root.dir.path().join("h/other");
+        repo(
+            &other,
+            &[(
+                "core/secret.el",
+                ";;; secret.el\n\n(defun other-only-function (x)\n  \"Only the other project has this.\"\n  x)\n",
+            )],
+        );
+        let plain = root.dir.path().join("h/plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let (_hub, mut c) = ready(&root, 1);
+        let (_sid, sock) = session(&mut c, 1, &proj);
+        let client = mcp!(&sock.with_file_name("search.sock"));
+        let dotdot = format!("{}/../proj-wt", proj.display());
+        for bad in [
+            other.to_string_lossy().into_owned(),
+            plain.to_string_lossy().into_owned(),
+            dotdot,
+            "proj-wt".to_string(),
+            wt.join("nope").to_string_lossy().into_owned(),
+        ] {
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "other-only-function", "worktree": bad})
+            );
+            assert!(failed, "{bad}: {text}");
+            assert!(
+                text.starts_with("worktree: ") && text.contains("git worktree list"),
+                "{bad}: {text}"
+            );
+            assert!(!text.contains("secret.el"), "{bad}: {text}");
+        }
+        let (failed, text) = tool!(
+            client,
+            "outline",
+            json!({"path": "core/secret.el", "worktree": other.to_string_lossy()})
+        );
+        assert!(failed && text.contains("git worktree list"), "{text}");
+        client.cancel().await.unwrap();
+    })
+}
+
+/// Pattern C. Without `worktree` the tools answer as before: from the pinned root's own view, so the worktree's new
+/// file is not found and the lag line names no worktree.
+#[test]
+fn an_mcp_query_without_a_worktree_answers_as_before() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new();
+        settings(&root, "(drgnx-agents-mcp (coordination search))");
+        let (proj, wt) = project_with_tree(&root);
+        let (_hub, mut c) = ready(&root, 1);
+        seeded_answer(&mut c, &wt);
+        let (_sid, sock) = session(&mut c, 1, &proj);
+        let client = mcp!(&sock.with_file_name("search.sock"));
+        let (failed, text) = tool!(
+            client,
+            "search",
+            json!({"query": "drgnx-branch-only", "scope": "all"})
+        );
+        assert!(!failed, "{text}");
+        assert!(!text.contains("core/branch.el"), "{text}");
+        assert!(!text.contains("worktree:"), "{text}");
+        let (failed, text) = tool!(client, "search", json!({"query": "drgnx-hub-call"}));
+        assert!(!failed, "{text}");
+        assert!(text.starts_with("core/hub.el:"), "{text}");
+        client.cancel().await.unwrap();
+    })
 }

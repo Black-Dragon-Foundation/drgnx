@@ -1898,6 +1898,13 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `search.sock` beside `mcp.sock` (recorded in the session's row, so it is bound again at a restart and closed with the
   session): the tools `search` (`query`, `scope`, `k`), `symbols` (`name`, `match`, `kind`, `path`, `scope`, `k`) and
   `outline` (`path`, `docs`), pinned to the session's `cwd`; the paths a tool takes are relative and stay inside it.
+  **`worktree`:** every question tool (`search`, `symbols`, `outline`, `repo_map`, `find_usages`) takes an optional
+  absolute `worktree`, and its description says "pass your worktree when you work in one". It is accepted only when
+  `git worktree list` of the pinned root names it (`mcp::view_root`; a path with `..`, a relative one, another
+  repository or a plain folder is refused with `worktree: …` and the rule), so an agent still cannot ask about another
+  project. The question then goes to the hub with that worktree as its root, and `Project::view_for` answers from its
+  overlay ("Worktrees in the hub"); the lag line (or a structural answer's last line) says `worktree: N files differ
+  from the base`. Without it the tool answers as before.
   The agent's `mcpServers` list them as `drgnx-search`. `ratatoskr search mcp [ROOT]` serves the same tools on stdio
   for an agent outside drgnx, their questions going to the hub; `ratatoskr search index|query|symbols|outline` are
   terminal clients of the `search/*` methods, and `search list|status|pause|resume|stop|delete` manage every root's

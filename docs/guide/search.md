@@ -3,6 +3,14 @@
 Hrafn, drgnx's code and docs search, makes its vectors on your GPU with a llama.cpp engine it runs itself. It never
 indexes on the CPU unless you say so.
 
+## Agents that work in a worktree
+
+An agent's search tools (`search`, `symbols`, `outline`, `repo_map`, `find_usages`) answer for the project folder the
+agent started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
+to get answers from the worktree: its uncommitted and branch changes over the base, and the last line says "worktree: N
+files differ from the base". Only a worktree that `git worktree list` names for the project is accepted; any other path
+is refused, so an agent cannot search another project.
+
 ## The download and its total
 
 `ratatoskr search download qwen3-embedding-0.6b-q8_0` lists every file it would fetch, each with its bytes, the total
