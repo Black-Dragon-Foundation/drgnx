@@ -846,16 +846,25 @@ fn fleet_a_thrashing_job_ends_as_infra_thrash() {
     slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
     let slice = slices::job_slice(ROOT, "k1").unwrap();
     slices::set(&slice, &slices::job_props(128, 128)).unwrap();
+    // the cache file is on the runner's disk (its `/tmp` is a tmpfs, whose pages cannot be reclaimed): the job rewrites
+    // a 512 MiB file 16 MiB at a time, so its page cache climbs to the 128 MiB cap and the kernel reclaims to keep it
+    // there; two seconds between writes keep the forks, and so the CPU, well under 2 % of a core
+    let disk = tempfile::Builder::new()
+        .prefix("sltest-cache")
+        .tempdir_in("/var/tmp")
+        .unwrap();
     let script = format!(
-        "dd if=/dev/zero bs=64M count=1 2>/dev/null | {{ while :; do \
-         dd if=/dev/zero of={}/cache bs=1M count=8 2>/dev/null; sleep 1; done; }}",
-        j.dir.display()
+        "dd if=/dev/zero bs=64M count=1 2>/dev/null | {{ i=0; while :; do \
+         dd if=/dev/zero of={}/cache bs=1M count=16 seek=$((i % 32 * 16)) conv=notrunc 2>/dev/null; \
+         i=$((i + 1)); sleep 2; done; }}",
+        disk.path().display()
     );
     let mut s = guarded("k1", &j, &script);
-    // the stall and silence limits sit past the thrash window: this job prints nothing and uses almost no CPU, so a
-    // 20 s stall limit would end it as a stall long before five minutes
+    // the stall, silence and wall limits sit past the thrash window: this job prints nothing and uses almost no CPU, so
+    // a 20 s stall limit would end it as a stall long before five minutes, and the spec's 300 s wall as a timeout
     s.stall_s = Some(900);
     s.silent_s = Some(1800);
+    s.timeout_s = 900;
     start_job("sltest-k1-1", &s, &j);
     let r = skuld::wait_until("result.json (thrash)", 480, || {
         ResultJson::read(&j.dir).ok()
