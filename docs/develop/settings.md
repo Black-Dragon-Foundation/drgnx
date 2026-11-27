@@ -3,6 +3,10 @@
 How drgnx's settings work inside: the files, the layers and how they are applied, and the two readers that read them.
 The user's side is [docs/guide/settings.md](../guide/settings.md).
 
+> The runtime's settings standard (`skipan`: TOML files, the levels from built-in to pane, restrictions) is
+> [standards/settings.md](standards/settings.md). This page describes the Emacs-era `.eld` files, which the hub still
+> reads until it moves onto `skipan`.
+
 ## The data subset
 
 Settings files are data, never code: drgnx never `load`s them. Two readers read them and must agree: the editor's
