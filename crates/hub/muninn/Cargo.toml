@@ -42,6 +42,7 @@ lexopt.workspace = true
 libc.workspace = true
 rustix.workspace = true
 sha2.workspace = true
+rusqlite.workspace = true  # the history store's SQL (its tables are muninn's own, beside hrafn's)
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true

@@ -1049,6 +1049,16 @@ impl Project {
         hrafn::reset(&self.inner.store).await?;
         self.refresh_now().await
     }
+
+    /// Reads the commits no read has seen yet (history, Hrafn redesign §11B). STUB.
+    pub async fn history_sync(&self) -> Result<super::history::SyncReport, ProjectError> {
+        Ok(Default::default())
+    }
+
+    /// The history index's state. STUB.
+    pub async fn history_status(&self) -> Result<super::history::HistoryStatus, ProjectError> {
+        Ok(Default::default())
+    }
 }
 
 /// The store's meta key naming the checkout its base was built from.

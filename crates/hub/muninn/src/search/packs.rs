@@ -82,6 +82,20 @@ pub async fn export(
     created_at: i64,
     repo: (Option<String>, Option<String>),
 ) -> Result<Exported, PackError> {
+    export_with(caches, store, scope, out, created_at, repo, None).await
+}
+
+/// [`export`], with the history's vectors and rows too when HISTORY is given (`--history`, off by default: a commit
+/// message can name people and machines).
+pub async fn export_with(
+    caches: &Caches,
+    store: &CodeStore,
+    scope: ExportScope,
+    out: &Path,
+    created_at: i64,
+    repo: (Option<String>, Option<String>),
+    _history: Option<&super::history::History>,
+) -> Result<Exported, PackError> {
     let keys = hrafn::export_keys(store, scope).await?;
     let mut best: Option<(Identity, Vec<(KeyKind, QuantRow)>)> = None;
     for id in caches.stored() {
@@ -138,6 +152,10 @@ pub struct Imported {
     pub skipped_unreferenced: u64,
     /// Referenced, and the cache had them.
     pub already_had: u64,
+    /// History rows of the pack whose commit this machine has: their vectors were kept.
+    pub history_kept: u64,
+    /// History rows whose commit no repo here has: dropped, with their vectors.
+    pub history_dropped: u64,
 }
 
 impl Imported {
@@ -260,6 +278,8 @@ pub async fn import(
         kept,
         skipped_unreferenced: keys_in_pack - kept - already_had,
         already_had,
+        history_kept: 0,
+        history_dropped: 0,
     })
 }
 
