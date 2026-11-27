@@ -5284,6 +5284,52 @@ pub(crate) mod tests {
         })
     }
 
+    /// RF5: an adopted plan that became git-ignored is never rewritten by a sync, and the next full import forgets it
+    /// as it does a file that grew too big.
+    #[test]
+    fn an_adopted_file_that_became_git_ignored_is_not_rewritten() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let rel = "docs/plans/x/ign.md";
+            put(&f, rel, PLAN);
+            f.import(None, false).await;
+            assert!(live_under(&f, rel).await > 0);
+            let p = f.root.join(rel);
+            let id: String =
+                f.db.read(|c| {
+                    Ok(c.query_row(
+                        "select id from entity where kind = 'task' and retired_tx is null \
+                         and json_extract(data, '$.records.file') like '%/ign.md'",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .await
+                .unwrap();
+            f.db.write(meta(), move |tx| {
+                let e = entity::by_id(tx.sql(), &id)?.expect("the task");
+                entity::update(tx, e.n, None, closed())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+            put(&f, ".gitignore", "docs/plans/x/ign.md\n");
+            f.views.sync_all(&f.db).await.unwrap();
+            assert_eq!(
+                crate::fsio::read_to_string(&p).unwrap(),
+                PLAN,
+                "never rewritten"
+            );
+            f.import(None, false).await;
+            assert_eq!(live_under(&f, rel).await, 0, "forgotten");
+            assert_eq!(
+                skipped_of(&f).await,
+                [(rel.to_owned(), SkipWhy::GitIgnored)]
+            );
+            assert_eq!(crate::fsio::read_to_string(&p).unwrap(), PLAN);
+        })
+    }
+
     // ---- "not for this project": forget-root and records.adopt ----
 
     /// Every file under DIR: its bytes and its mtime.
@@ -5330,6 +5376,33 @@ pub(crate) mod tests {
             // nothing that follows touches a file either
             f.views.sync_all(&f.db).await.unwrap();
             assert_eq!(snapshot(&f.root), before);
+        })
+    }
+
+    /// RF4: a folder below the import root that was forgotten stays forgotten when the root is imported.
+    #[test]
+    fn a_parent_root_import_skips_a_forgotten_folder_below_it() {
+        saman::block_on_current(async move {
+            let f = fix();
+            f.import(None, false).await;
+            let kept = live_under(&f, "DEFERRED.md").await;
+            assert!(kept > 0 && live_under(&f, "docs/plans/drgnx/p.md").await > 0);
+            forget_root_core(&f.db, &f.views, &f.root.join("docs"))
+                .await
+                .unwrap();
+            assert_eq!(live_under(&f, "docs/plans/drgnx/p.md").await, 0);
+            let (r, heard) = f.import_heard(None, false).await;
+            assert_eq!(live_under(&f, "docs/plans/drgnx/p.md").await, 0, "{r:?}");
+            assert_eq!(live_under(&f, "DEFERRED.md").await, kept);
+            assert!(r.backup.is_none(), "nothing was adopted: {r:?}");
+            assert!(
+                !heard.iter().any(|e| matches!(e, ViewEvent::Notice(_))),
+                "and no notice"
+            );
+            assert!(
+                skipped_of(&f).await.is_empty(),
+                "a forgotten folder is not a skip"
+            );
         })
     }
 
