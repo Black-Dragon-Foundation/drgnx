@@ -749,6 +749,46 @@ pub struct Retired {
     pub released: u32,
 }
 
+/// `jobs/green`'s params: a worktree, or a commit frozen from the repository directly (one of the two); with `run`,
+/// the stages with a missing record are submitted (a plain, cached check) and the hub asks again.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GreenParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<AbsPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<Bounded<String, 64>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<Bounded<String, 64>>,
+}
+
+/// One gate unit without a usable pass record (`unit` is empty for a stage that lists none).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GreenMissing {
+    pub stage: String,
+    pub unit: String,
+}
+
+/// `jobs/green`'s answer: what is still missing (none: green) and the stages `run` submitted.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GreenAnswer {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub missing: Vec<GreenMissing>,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub ran: Vec<String>,
+}
+
+/// `jobs/records-prune`'s answer: how many pass records went.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordsPruned {
+    pub pruned: u32,
+}
+
 /// The levels a series is about, from the whole machine down to one job (`sleipnir::proto::telemetry::Level`).
 pub const TELEMETRY_LEVELS: [&str; 4] = ["runner", "slot", "reservation", "job"];
 /// The widest span `runners/telemetry/range` answers.
@@ -1035,6 +1075,16 @@ pub(crate) fn methods() -> Vec<Method> {
             "jobs/retire", JobsRetire(RetireParams) -> Retired,
             classes: [User], writes: false,
             doc: "the register's slots of retired worktrees released; the user's connection only",
+        ),
+        method!(
+            "jobs/green", JobsGreen(GreenParams) -> GreenAnswer,
+            classes: [User, Agent], writes: false,
+            doc: "whether every unit of the project file's gate stages has a pass record at a tree (a worktree, or a commit frozen from the repository): the missing units, and with run the stages submitted for them",
+        ),
+        method!(
+            "jobs/records-prune", JobsRecordsPrune(Empty) -> RecordsPruned,
+            classes: [User], writes: false,
+            doc: "the pass records unused for 14 days dropped now (the hub also does it daily); the user's connection only",
         ),
         method!(
             "runners/audit", RunnersAudit(AuditParams) -> Audit,

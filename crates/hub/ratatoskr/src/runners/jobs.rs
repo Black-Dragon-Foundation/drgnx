@@ -142,6 +142,41 @@ pub async fn artifacts(f: &Front, _: &Caller, p: ArtifactsParams) -> Result<Arti
     })
 }
 
+/// `jobs/green`: whether the tree has a pass record for every unit of the project's gate. A tree is asked by its keys, and
+/// a unit's key needs the units of each stage: the hub does not list them yet (they are listed by the preset's `[units]`
+/// command in the stage's toolchain container), so it has no answer, and `jobs green` exits 2 (never assumed green).
+pub async fn green(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::runners::GreenParams,
+) -> Result<runstav::methods::runners::GreenAnswer, Error> {
+    if p.worktree.is_some() == p.commit.is_some() {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "give a worktree or a commit, one of the two",
+        ));
+    }
+    crate::exec::queue(f)?;
+    Err(error(
+        ErrorCode::Internal,
+        "no answer: the units of the gate's stages cannot be listed yet, so the tree's keys cannot be built",
+    ))
+}
+
+/// `jobs/records-prune`: the pass records unused for 14 days go now.
+pub async fn records_prune(
+    f: &Front,
+    c: &Caller,
+    _: Empty,
+) -> Result<runstav::methods::runners::RecordsPruned, Error> {
+    user_only(c, "records prune")?;
+    let q = crate::exec::queue(f)?;
+    let now = crate::clock::wall_secs() as u64;
+    Ok(runstav::methods::runners::RecordsPruned {
+        pruned: u32::try_from(q.prune_records(now)).unwrap_or(u32::MAX),
+    })
+}
+
 /// `jobs/retire`: the queue lets go of what the retired worktrees held.
 pub async fn retire(f: &Front, c: &Caller, p: RetireParams) -> Result<Retired, Error> {
     user_only(c, "retire")?;

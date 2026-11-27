@@ -931,6 +931,8 @@ impl Front {
             | Params::JobsPin(_)
             | Params::JobsArtifacts(_)
             | Params::JobsRetire(_)
+            | Params::JobsGreen(_)
+            | Params::JobsRecordsPrune(_)
             | Params::RunnersTelemetrySubscribe(_)
             | Params::RunnersTelemetryRange(_)
             | Params::WorkConclusions(_)

@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use forseti::Role;
 use vordr::jobs::JobPack;
 
 use super::jobpack::Source;
@@ -30,40 +31,82 @@ pub struct Green {
 }
 
 /// The stages the project file's `[gate]` names, in its order, each with its `max-age`.
-pub fn gate_stages(_pack: &JobPack) -> villa::Result<Vec<(String, Option<u64>)>> {
-    Err(villa::Error::invalid("not built"))
+pub fn gate_stages(pack: &JobPack) -> villa::Result<Vec<(String, Option<u64>)>> {
+    let gate = pack
+        .gate
+        .as_ref()
+        .filter(|g| !g.stages.is_empty())
+        .ok_or_else(|| villa::Error::invalid("the project file has no `[gate]` naming stages"))?;
+    Ok(gate
+        .stages
+        .iter()
+        .map(|s| {
+            let max_age = gate.max_age.iter().find(|(n, _)| n == s).map(|(_, a)| *a);
+            (s.clone(), max_age)
+        })
+        .collect())
 }
 
 /// The gate of the pack a gate reads from SRC: the base commit's file, so a branch cannot loosen its own gate.
-pub fn gate_of(_src: &dyn Source) -> villa::Result<Vec<(String, Option<u64>)>> {
-    Err(villa::Error::invalid("not built"))
+pub fn gate_of(src: &dyn Source) -> villa::Result<Vec<(String, Option<u64>)>> {
+    let found = super::jobpack::discover(Role::Gate, src)?
+        .ok_or_else(|| villa::Error::invalid("no project file at the base: there is no gate"))?;
+    gate_stages(&found.pack)
 }
 
 /// Which units of the gate's stages lack a usable record at NOW. HAVE gives the `at` of the record of (stage, unit, key),
 /// when one exists.
 pub fn check(
-    _stages: &[GateStage],
-    _now: u64,
-    _have: &dyn Fn(&str, &str, &str) -> Option<u64>,
+    stages: &[GateStage],
+    now: u64,
+    have: &dyn Fn(&str, &str, &str) -> Option<u64>,
 ) -> Green {
-    Green {
-        missing: Vec::new(),
+    let mut missing = Vec::new();
+    for s in stages {
+        if s.units.is_empty() {
+            missing.push((s.stage.clone(), String::new()));
+            continue;
+        }
+        for (unit, key) in &s.units {
+            let ok = have(&s.stage, unit, key)
+                .is_some_and(|at| forseti::passkey::fresh_enough(at, now, s.max_age));
+            if !ok {
+                missing.push((s.stage.clone(), unit.clone()));
+            }
+        }
     }
+    Green { missing }
 }
 
 /// The `MISSING stage unit` lines, one each.
-pub fn lines(_g: &Green) -> String {
-    String::new()
+pub fn lines(g: &Green) -> String {
+    g.missing
+        .iter()
+        .map(|(s, u)| match u.is_empty() {
+            true => format!("MISSING {s}\n"),
+            false => format!("MISSING {s} {u}\n"),
+        })
+        .collect()
 }
 
 /// The stages with something missing, once each, in the gate's order: what `--run` submits.
-pub fn run_stages(_g: &Green) -> Vec<String> {
-    Vec::new()
+pub fn run_stages(g: &Green) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (s, _) in &g.missing {
+        if !out.contains(s) {
+            out.push(s.clone());
+        }
+    }
+    out
 }
 
 /// 0 green, 1 something missing, 2 no answer.
-pub fn exit_code(_answer: &villa::Result<Green>) -> i32 {
-    -1
+pub fn exit_code(answer: &villa::Result<Green>) -> i32 {
+    match answer {
+        Ok(g) if g.missing.is_empty() => 0,
+        Ok(_) => 1,
+        Err(_) => 2,
+    }
 }
 
 #[cfg(test)]

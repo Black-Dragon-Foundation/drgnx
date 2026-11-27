@@ -32,6 +32,22 @@ snapshot, whatever you edit meanwhile.
 - `--role gate` marks a merge gate's run: the project file is read from the base commit, nothing is reused. Only you may
   ask for it; an agent's check is an author's.
 
+## Green
+
+```
+ratatoskr jobs green WORKTREE|COMMIT [--run] [--tag T]
+ratatoskr jobs records prune
+```
+
+`green` asks whether every unit of every stage in the project file's `[gate]` has a [pass record](job-packs.md#pass-records)
+at that tree, each within its `max-age`. It prints `MISSING stage unit` for each that does not and exits 0 (green), 1
+(something is missing) or 2 (it could not ask: no hub, no project file, no `[gate]`, or the tree's keys could not be
+built). A stage that was never recorded is never assumed green. A commit is read from the repository directly, with no
+worktree made. `--run` runs only the stages with a missing record (a cached check) and asks again.
+
+The pass records are not shared with the shell's result store (`~/drgnx-builder/results`): its keys differ, so the first
+check after the flip runs cold.
+
 ## Other commands
 
 ```

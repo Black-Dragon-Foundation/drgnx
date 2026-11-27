@@ -8,6 +8,9 @@
 //! - `jobs run [--light] [--machine M] [--mem MIB] [--feature F]… --image NAME -- CMD…`: one container job.
 //! - `jobs pin add|rm ID`, `jobs pin list`; `jobs artifacts [--kind K]`.
 //! - `jobs pack show [--json] [--overlay DIR] [WORKTREE]`, `jobs pack lint FILE`: the project file, read here.
+//! - `jobs green WORKTREE|COMMIT [--run] [--tag T]`: whether every unit of the project's `[gate]` has a pass record at
+//!   that tree (`MISSING stage unit` lines); exit 0 green, 1 something missing, 2 no answer.
+//! - `jobs records prune`: the pass records unused for 14 days go now.
 //! - `jobs retire NAME…`: `git worktree remove` (never `--force`), then the hub lets go of what it held for each.
 //!
 //! Exit 0 when the hub did what was asked, 1 when it answered with an error or a check failed, 2 for arguments that do
@@ -18,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::methods::runners::{
-    Artifacts, CheckRole, CheckStarted, CheckState, History, JobsStatus, Pins, Verdict, Why,
+    Artifacts, CheckRole, CheckStarted, CheckState, GreenAnswer, History, JobsStatus, Pins,
+    RecordsPruned, Verdict, Why,
 };
 use runstav::paths::Env;
 use serde_json::{Value, json};
@@ -26,6 +30,7 @@ use serde_json::{Value, json};
 use crate::cli::ENSURE_TIMEOUT;
 use crate::client::Client;
 use crate::runners::check;
+use crate::runners::green::{self, Green};
 
 /// How long one call to the hub may take.
 const CALL: Duration = Duration::from_secs(30);
@@ -101,6 +106,8 @@ pub enum Sub {
         run: bool,
         tag: Option<String>,
     },
+    /// `records prune`: the pass records unused for 14 days go now.
+    RecordsPrune,
 }
 
 fn bad(msg: impl Into<String>) -> villa::Error {
@@ -128,7 +135,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     let mut it = all.into_iter().peekable();
     // options that take a value
     const VALUED: &[&str] = &[
-        "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history",
+        "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "tag",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -321,6 +328,21 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             }
             Sub::Retire { names: rest }
         }
+        Some("records") => match rest.as_slice() {
+            [v] if v == "prune" => {
+                allowed(&[])?;
+                Sub::RecordsPrune
+            }
+            _ => return Err(bad("records is `prune`")),
+        },
+        Some("green") => {
+            allowed(&["run", "tag"])?;
+            Sub::Green {
+                target: one("a worktree or a commit", &rest)?,
+                run: has("run"),
+                tag: val("tag"),
+            }
+        }
         Some(other) => return Err(bad(format!("unknown jobs subcommand {other:?}"))),
     };
     Ok(JobsCommand { sub, json })
@@ -396,7 +418,24 @@ impl JobsCommand {
                 kind.as_ref()
                     .map_or_else(|| json!({}), |k| json!({"kind": k})),
             ),
-            Sub::Green { .. } => return None,
+            Sub::Green { target, run, tag } => {
+                let is_commit = (7..=40).contains(&target.len())
+                    && target.bytes().all(|b| b.is_ascii_hexdigit())
+                    && !cwd.join(target).exists();
+                let mut p = if is_commit {
+                    json!({"commit": target})
+                } else {
+                    json!({"worktree": absolute(cwd, Path::new(target))})
+                };
+                if *run {
+                    p["run"] = json!(true);
+                }
+                if let Some(t) = tag {
+                    p["tag"] = json!(t);
+                }
+                ("jobs/green", p)
+            }
+            Sub::RecordsPrune => ("jobs/records-prune", json!({})),
             Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::Retire { .. } => return None,
         })
     }
@@ -799,7 +838,15 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
     }
     let answer = match call(&mut client, method, params) {
         Ok(a) => a,
-        Err(e) => return fail("the hub", e),
+        // `green` exits 2 when it could not ask (no hub, no answer): never read as green or as missing
+        Err(e) => {
+            let code = fail("the hub", e);
+            return if matches!(cmd.sub, Sub::Green { .. }) {
+                2
+            } else {
+                code
+            };
+        }
     };
     match &cmd.sub {
         Sub::Check { tag, wait, out, .. } if !cmd.json => {
@@ -899,6 +946,26 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
                         if x.pinned { "  pinned" } else { "" }
                     ));
                 }
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::Green { .. } => match decode::<GreenAnswer>(answer) {
+            Ok(g) => {
+                let green = Green {
+                    missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
+                };
+                crate::soft::out_text(&green::lines(&green));
+                green::exit_code(&Ok(green))
+            }
+            Err(e) => {
+                fail("the hub", e);
+                2
+            }
+        },
+        Sub::RecordsPrune => match decode::<RecordsPruned>(answer) {
+            Ok(r) => {
+                say(&format!("{} pass record(s) pruned", r.pruned));
                 0
             }
             Err(e) => fail("the hub", e),
