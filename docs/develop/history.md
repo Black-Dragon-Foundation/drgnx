@@ -262,7 +262,7 @@ directory the tree names: the run's trusted store for a tree a sandboxed agent w
 Each version is published as the bus event `history/file-version {worktree, path, blob, op}`; its shape is frozen for its
 consumers.
 
-Every `fs/write_text_file` the session handler serves (`agents/session.rs`, after the fence allowed the path) calls
+Every `fs/write_text_file` the session handler serves (`einherjar/src/session.rs`, after the fence allowed the path) calls
 `on_agent_write` first, in its worktree's project history, with the session's whole cause (`Session::write_cause`): the
 session, the step running (its key, `step.seq`), the task it works on, and the conclusion it recorded in the same turn
 at or before that step. A folder that is no git worktree or a path outside it (a brainstorm's document)

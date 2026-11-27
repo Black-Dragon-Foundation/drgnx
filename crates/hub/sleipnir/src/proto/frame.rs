@@ -444,6 +444,33 @@ pub enum Frame {
         #[serde(default)]
         parser: String,
     },
+    /// hub → runner, before `start`: the attempt's stage keeps pass records per unit. At its start the runner runs
+    /// ARGV (the stage's `[units]` command) in the attempt's image and mounts and answers with `units`; it then waits
+    /// for `units-plan` before it runs the job. A runner that does not know this frame ignores it and runs the job
+    /// whole.
+    UnitsAsk {
+        r: JobRef,
+        argv: Vec<String>,
+    },
+    /// runner → hub: what the units command printed (TEXT), or why it could not run (ERR): the hub then runs the job
+    /// whole with no cache.
+    Units {
+        r: JobRef,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        err: Option<String>,
+    },
+    /// hub → runner: the command to run in place of the job's own (the units without a pass record at their keys), or
+    /// none: run the job as it is. SKIP: every unit has a record, so nothing runs and the attempt passes, with none of
+    /// the job's row expectations (`min-ran`).
+    UnitsPlan {
+        r: JobRef,
+        #[serde(default)]
+        argv: Option<Vec<String>>,
+        #[serde(default)]
+        skip: bool,
+    },
     /// runner → hub: its unit runs.
     Started {
         r: JobRef,
@@ -635,6 +662,9 @@ impl Frame {
             | Frame::Bundle { r, .. }
             | Frame::OriginFetch { r, .. }
             | Frame::Start { r, .. }
+            | Frame::UnitsAsk { r, .. }
+            | Frame::Units { r, .. }
+            | Frame::UnitsPlan { r, .. }
             | Frame::Started { r, .. }
             | Frame::Log { r, .. }
             | Frame::Returned { r, .. }

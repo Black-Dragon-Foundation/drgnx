@@ -40,6 +40,14 @@ pub trait Dialect: Send + Sync {
     fn name(&self) -> &str;
     /// The argv items that select ROWS (never shell text).
     fn selector(&self, rows: &[String]) -> villa::Result<Vec<String>>;
+    /// The argv items that select whole UNITS, each a `(name, dir)` (a pass record's units: a crate, a package, a
+    /// module), never shell text. A dialect whose rows are its units uses [`Dialect::selector`] on the names.
+    fn unit_selector(&self, _units: &[(String, String)]) -> villa::Result<Vec<String>> {
+        Err(villa::Error::invalid(format!(
+            "the dialect {} cannot select units",
+            self.name()
+        )))
+    }
     /// The class of a selection in this dialect's own syntax: one of [`CLASSES`]; `all` when none is selected.
     fn class(&self, select: Option<&str>) -> &'static str;
 }
@@ -129,6 +137,10 @@ impl Dialect for Args {
     fn selector(&self, rows: &[String]) -> villa::Result<Vec<String>> {
         let units: Vec<(String, String)> = rows.iter().map(|r| (r.clone(), r.clone())).collect();
         self.render(&units)
+    }
+
+    fn unit_selector(&self, units: &[(String, String)]) -> villa::Result<Vec<String>> {
+        self.render(units)
     }
 
     fn class(&self, select: Option<&str>) -> &'static str {

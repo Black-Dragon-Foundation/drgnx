@@ -1,0 +1,506 @@
+//! A stage's pass records on the hub's side of a runner's job (`docs/develop/check.md`, "Pass records"). The runner
+//! lists the stage's units inside the job's own container (`units-ask`) and sends the listing back (`units`); the hub
+//! keys every unit ([`forseti::passkey`]), asks its records, and answers with the command to run in place of the
+//! job's own (`units-plan`): the units without a record, or a no-op when every unit has one. At the job's end the
+//! passed units are recorded. Pure: the queue holds the state and the store.
+//!
+//! A job the cache cannot serve (no listing, a reader that fails, a restarted hub that lost the frozen tree's files)
+//! answers `none`: the runner runs the job whole and nothing is recorded.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use forseti::dialect;
+use forseti::passkey::{self, Extras, Plan, PlanIn, StageKey, UnitDef};
+use forseti::{Canon, Row, RowVerdict};
+use serde::{Deserialize, Serialize};
+
+use super::queue::ROWS;
+
+/// What a stage with a `units` listing keeps for its pass records. It rides in the job's pack entry, so a restart keeps
+/// the config; the frozen tree's files do not ride along (a restarted hub runs such a job whole).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UnitCache {
+    /// The stage's `[units]` command, run in the job's container.
+    pub list: Vec<String>,
+    /// The reader of its output (`vordr::units::Reader`'s names).
+    pub reader: String,
+    /// The selector dialect that renders a selection of units (none: the stage runs whole).
+    pub dialect: Option<String>,
+    pub select_all: bool,
+    pub max_age: Option<u64>,
+    pub ok_exits: Vec<i32>,
+    /// The stage's key material ([`StageKey`]).
+    pub options: String,
+    pub platform: String,
+    pub entry_hash: String,
+    pub inputs: Vec<String>,
+    pub key_ignore: Vec<String>,
+    pub extra_deps: Vec<(String, String)>,
+    pub whole_tree: Vec<String>,
+    pub global_dirs: Vec<String>,
+    pub extra_files: Vec<String>,
+    /// The job's command with `{rows}` kept where a selection goes.
+    pub template: Vec<String>,
+    /// The check asked for rows (`STAGE=A,B`): the stage never skips or records.
+    pub filtered: bool,
+    /// The tree the keys are of (the frozen tree's key): what the unit list is stored under.
+    pub tree_key: String,
+    /// `(path, git blob id)` of the frozen tree's files, for the keys; not stored.
+    #[serde(skip)]
+    pub files: Option<Arc<Vec<(String, String)>>>,
+}
+
+/// What a listed stage ran, kept until its job ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub units: Vec<UnitDef>,
+    pub keys: BTreeMap<String, String>,
+    /// The units a pass records.
+    pub record: Vec<String>,
+    /// The units that had a record (the stage's `cached` count).
+    pub cached: Vec<String>,
+}
+
+/// The hub's answer to `units`: the command to run (none: the job as it is) and what to keep for the job's end.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub argv: Option<Vec<String>>,
+    /// Every unit has a record: nothing runs, and the attempt passes without its row expectations.
+    pub skip: bool,
+    pub run: Option<Run>,
+}
+
+impl Answer {
+    fn off() -> Answer {
+        Answer {
+            argv: None,
+            skip: false,
+            run: None,
+        }
+    }
+}
+
+fn strs(c: &Canon) -> Vec<String> {
+    match c {
+        Canon::List(l) => l
+            .iter()
+            .filter_map(|x| match x {
+                Canon::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn pairs(c: Option<&Canon>) -> Vec<(String, String)> {
+    match c {
+        Some(Canon::List(l)) => l
+            .iter()
+            .filter_map(|x| match x {
+                Canon::List(p) => match p.as_slice() {
+                    [Canon::Str(a), Canon::Str(b)] => Some((a.clone(), b.clone())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+impl UnitCache {
+    /// The cache of the stage CANON resolves to: its `units` table's command and reader, or none for a stage that lists
+    /// no units (its one unit is the project). `None` only for a `units` table without a reader. TEMPLATE is the
+    /// stage's command with `{rows}` kept; FILES the frozen tree's listing under TREE_KEY.
+    #[allow(clippy::too_many_arguments)]
+    pub fn of(
+        canon: &Canon,
+        inputs: &[String],
+        key_ignore: &[String],
+        options: &str,
+        platform: &str,
+        template: &[String],
+        filtered: bool,
+        tree_key: &str,
+        files: Arc<Vec<(String, String)>>,
+    ) -> Option<UnitCache> {
+        // a stage with no `units` listing has the one unit, the project: nothing to list
+        let units = canon.get("units");
+        let list = units
+            .and_then(|u| u.get("command"))
+            .map(strs)
+            .unwrap_or_default();
+        let reader = match units.and_then(|u| u.get("reader")) {
+            Some(Canon::Str(s)) => s.clone(),
+            _ if list.is_empty() => "lines".to_string(),
+            _ => return None,
+        };
+        let dialect = match units.and_then(|u| u.get("dialect")) {
+            Some(Canon::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let str_of = |k: &str| match canon.get(k) {
+            Some(Canon::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let max_age = match canon.get("record-max-age") {
+            Some(Canon::Int(n)) => u64::try_from(*n).ok(),
+            Some(Canon::Str(s)) => {
+                let (n, unit) = s.split_at(s.trim_end_matches(['s', 'm', 'h', 'd']).len());
+                n.parse::<u64>().ok().and_then(|n| match unit {
+                    "" | "s" => Some(n),
+                    "m" => Some(n * 60),
+                    "h" => Some(n * 3600),
+                    "d" => Some(n * 86400),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        let ok_exits = match canon.get("results").and_then(|r| r.get("pass-exits")) {
+            Some(Canon::List(l)) => l
+                .iter()
+                .filter_map(|x| match x {
+                    Canon::Int(n) => i32::try_from(*n).ok(),
+                    _ => None,
+                })
+                .collect(),
+            _ => vec![],
+        };
+        Some(UnitCache {
+            list,
+            reader,
+            dialect,
+            select_all: str_of("split-select").as_deref() == Some("all"),
+            max_age,
+            ok_exits,
+            options: options.to_string(),
+            platform: platform.to_string(),
+            entry_hash: passkey::entry_hash(&format!("{canon:?}")),
+            inputs: inputs.to_vec(),
+            key_ignore: key_ignore.to_vec(),
+            extra_deps: pairs(canon.get("key-extra-deps")),
+            whole_tree: canon.get("key-whole-tree").map(strs).unwrap_or_default(),
+            global_dirs: canon.get("key-global-dirs").map(strs).unwrap_or_default(),
+            extra_files: canon.get("key-extra-files").map(strs).unwrap_or_default(),
+            template: template.to_vec(),
+            filtered,
+            tree_key: tree_key.to_string(),
+            files: Some(files),
+        })
+    }
+
+    fn extras(&self) -> Extras {
+        Extras {
+            deps: self.extra_deps.clone(),
+            whole_tree: self.whole_tree.clone(),
+            global_dirs: self.global_dirs.clone(),
+            files: self.extra_files.clone(),
+        }
+    }
+
+    /// The key of every unit of UNITS at this tree.
+    pub fn keys(&self, stage: &str, units: &[UnitDef]) -> Option<BTreeMap<String, String>> {
+        let files = self.files.as_ref()?;
+        let sk = StageKey {
+            stage,
+            options: &self.options,
+            platform: &self.platform,
+            entry_hash: &self.entry_hash,
+            inputs: &self.inputs,
+            key_ignore: &self.key_ignore,
+        };
+        Some(passkey::unit_keys(&sk, units, files, &self.extras()))
+    }
+}
+
+/// The units TEXT lists. The runner's listing is always the generic `lines` format (`NAME DIR DEP…`): no reader is
+/// named after a tool, so READER must be `lines`.
+pub fn read_units(reader: &str, text: &str) -> villa::Result<Vec<UnitDef>> {
+    if reader != "lines" {
+        return Err(villa::Error::invalid(format!(
+            "the reader `{reader}` cannot read a listing a runner sends: a stage's `units` command prints `lines`"
+        )));
+    }
+    let units = vordr::units::lines::read(text)?;
+    Ok(units
+        .into_iter()
+        .map(|u| UnitDef {
+            name: u.name,
+            dir: u.dir,
+            deps: u.deps,
+        })
+        .collect())
+}
+
+/// The command of a stage run whole: its template without the `{rows}` item.
+fn whole(template: &[String]) -> Vec<String> {
+    template.iter().filter(|a| *a != ROWS).cloned().collect()
+}
+
+/// The answer to a runner's listing TEXT of stage STAGE: the keys, the records (HAVE gives the `at` of the usable record
+/// of a unit at a key), and the command to run. FRESH is `--fresh`.
+pub fn answer(
+    uc: &UnitCache,
+    stage: &str,
+    text: &str,
+    fresh: bool,
+    now: u64,
+    have: &dyn Fn(&str, &str) -> Option<u64>,
+) -> Answer {
+    if uc.filtered {
+        return Answer::off();
+    }
+    let Ok(units) = read_units(&uc.reader, text) else {
+        return Answer::off();
+    };
+    let Some(keys) = uc.keys(stage, &units) else {
+        return Answer::off();
+    };
+    let plan = passkey::plan(&PlanIn {
+        keys: Some(&keys),
+        fresh,
+        filtered: false,
+        max_age: uc.max_age,
+        now,
+        has_dialect: uc.dialect.is_some(),
+        select_all: uc.select_all,
+        have,
+    });
+    let hit = |u: &str| keys.get(u).is_some_and(|k| have(u, k).is_some());
+    let (argv, record) = match plan {
+        Plan::Off => return Answer::off(),
+        // nothing runs: the attempt passes as it is
+        Plan::Cached => {
+            let cached = units.iter().map(|u| u.name.clone()).collect();
+            return Answer {
+                argv: None,
+                skip: true,
+                run: Some(Run {
+                    units,
+                    keys,
+                    record: vec![],
+                    cached,
+                }),
+            };
+        }
+        Plan::Run {
+            select: None,
+            record,
+        } => (whole(&uc.template), record),
+        Plan::Run {
+            select: Some(chosen),
+            record,
+        } => {
+            let pairs: Vec<(String, String)> = units
+                .iter()
+                .filter(|u| chosen.contains(&u.name))
+                .map(|u| (u.name.clone(), u.dir.clone()))
+                .collect();
+            let selector = uc
+                .dialect
+                .as_deref()
+                .and_then(|d| dialect::by_name(d).ok())
+                .and_then(|d| d.unit_selector(&pairs).ok());
+            let (Some(items), true) = (selector, uc.template.iter().any(|a| a == ROWS)) else {
+                return Answer::off();
+            };
+            let mut out = vec![];
+            for a in &uc.template {
+                if a == ROWS {
+                    out.extend(items.iter().cloned());
+                } else {
+                    out.push(a.clone());
+                }
+            }
+            (out, record)
+        }
+    };
+    let cached = if fresh {
+        vec![]
+    } else {
+        units
+            .iter()
+            .map(|u| u.name.clone())
+            .filter(|u| !record.contains(u) && hit(u))
+            .collect()
+    };
+    Answer {
+        argv: Some(argv),
+        skip: false,
+        run: Some(Run {
+            units,
+            keys,
+            record,
+            cached,
+        }),
+    }
+}
+
+/// The units RUN records for a job that ended as PASSED (with the exit code EXIT), from its ROWS: each unit's key and
+/// test count.
+pub fn recordable(
+    run: &Run,
+    rows: &[Row],
+    passed: bool,
+    ok_exits: &[i32],
+) -> Vec<(String, String, u32)> {
+    let by_unit = passkey::unit_rows(rows, &run.units);
+    let got = passkey::recordable(
+        &run.record,
+        &passkey::Outcome {
+            exit: if passed { 0 } else { 1 },
+            ok_exits,
+            rows: &by_unit,
+        },
+    );
+    got.into_iter()
+        .filter_map(|(u, n)| run.keys.get(&u).map(|k| (u, k.clone(), n)))
+        .collect()
+}
+
+/// A result's `rows` (`{name, verdict}` objects) as rows.
+pub fn rows_of(result: &serde_json::Value) -> Vec<Row> {
+    result["rows"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| {
+                    let name = r["name"].as_str()?;
+                    let verdict = match r["verdict"].as_str()? {
+                        "pass" => RowVerdict::Pass,
+                        "fail" => RowVerdict::Fail,
+                        _ => RowVerdict::Skip,
+                    };
+                    Some(Row {
+                        name: name.to_string(),
+                        verdict,
+                        class: None,
+                        missing: vec![],
+                        excerpt: None,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const METADATA: &str = "hub-core crates/hub/core\n\
+        hub-wire crates/hub/wire hub-core\n\
+        ui-kit crates/ui/kit\n\
+        app app hub-wire ui-kit\n";
+
+    fn cache(files: Vec<(String, String)>, filtered: bool) -> UnitCache {
+        UnitCache {
+            list: vec!["units".into()],
+            reader: "lines".into(),
+            dialect: Some("args:--package={name}".into()),
+            select_all: false,
+            template: vec!["cargo".into(), "nextest".into(), "run".into(), ROWS.into()],
+            filtered,
+            files: Some(Arc::new(files)),
+            ..UnitCache::default()
+        }
+    }
+
+    fn tree() -> Vec<(String, String)> {
+        let units = read_units("lines", METADATA).unwrap();
+        units
+            .iter()
+            .map(|u| (format!("{}/src/lib.rs", u.dir), format!("b-{}", u.name)))
+            .collect()
+    }
+
+    /// [D] a unit with a record is left out of the command; the rest run, selected by package.
+    #[test]
+    fn only_the_units_without_a_record_run() {
+        let files = tree();
+        let uc = cache(files, false);
+        let units = read_units("lines", METADATA).unwrap();
+        let keys = uc.keys("nextest", &units).unwrap();
+        let first = &units[0].name;
+        let have = |u: &str, k: &str| {
+            (u == first && keys.get(u).map(String::as_str) == Some(k)).then_some(5)
+        };
+        let a = answer(&uc, "nextest", METADATA, false, 10, &have);
+        let argv = a.argv.unwrap();
+        assert_eq!(&argv[..3], &["cargo", "nextest", "run"]);
+        assert!(argv[3..].iter().all(|a| a.starts_with("--package=")));
+        assert!(!argv.contains(&format!("--package={first}")));
+        assert!(argv.len() > 3);
+        let run = a.run.unwrap();
+        assert_eq!(run.cached, vec![first.clone()]);
+        assert!(!run.record.contains(first));
+    }
+
+    /// [D] every unit recorded: the job is a no-op; none recorded: everything runs; `fresh` runs and records all.
+    #[test]
+    fn a_fully_recorded_stage_runs_nothing_and_fresh_runs_everything() {
+        let uc = cache(tree(), false);
+        let all = |_: &str, _: &str| Some(1);
+        let a = answer(&uc, "nextest", METADATA, false, 10, &all);
+        assert!(a.skip && a.argv.is_none());
+        assert!(a.run.unwrap().record.is_empty());
+        let none = |_: &str, _: &str| None;
+        let b = answer(&uc, "nextest", METADATA, false, 10, &none);
+        assert!(b.argv.unwrap().iter().any(|a| a.starts_with("--package=")));
+        let f = answer(&uc, "nextest", METADATA, true, 10, &all);
+        let run = f.run.unwrap();
+        assert_eq!(run.record.len(), run.units.len());
+        // whole: no selector, the `{rows}` item gone
+        assert_eq!(
+            f.argv,
+            Some(vec!["cargo".into(), "nextest".into(), "run".into()])
+        );
+    }
+
+    /// [D] a filtered stage, an unreadable listing and a lost tree answer none: the job runs as it is.
+    #[test]
+    fn what_cannot_be_keyed_runs_whole_and_records_nothing() {
+        let none = |_: &str, _: &str| None;
+        assert_eq!(
+            answer(&cache(tree(), true), "nextest", METADATA, false, 1, &none),
+            Answer::off()
+        );
+        assert_eq!(
+            answer(&cache(tree(), false), "nextest", "oneword", false, 1, &none),
+            Answer::off()
+        );
+        let mut lost = cache(tree(), false);
+        lost.files = None;
+        assert_eq!(
+            answer(&lost, "nextest", METADATA, false, 1, &none),
+            Answer::off()
+        );
+    }
+
+    /// [D] a pass records every unit it ran; a red run only the units whose rows all passed.
+    #[test]
+    fn a_pass_records_the_units_it_ran() {
+        let uc = cache(tree(), false);
+        let none = |_: &str, _: &str| None;
+        let run = answer(&uc, "nextest", METADATA, false, 1, &none)
+            .run
+            .unwrap();
+        let a = run.units[0].name.clone();
+        let rows = vec![Row::pass(&format!("{a}::t"))];
+        let got = recordable(&run, &rows, true, &[]);
+        assert_eq!(got.len(), run.units.len());
+        let red = vec![
+            Row::pass(&format!("{a}::t")),
+            Row::fail(
+                &format!("{}::u", run.units[1].name),
+                forseti::RowClass::Assert,
+            ),
+        ];
+        let got = recordable(&run, &red, false, &[]);
+        assert!(got.iter().any(|(u, _, n)| *u == a && *n == 1));
+        assert!(!got.iter().any(|(u, _, _)| *u == run.units[1].name));
+    }
+}

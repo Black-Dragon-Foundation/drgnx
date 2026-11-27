@@ -95,6 +95,29 @@ the tool rebuilds only what changed (a gate never borrows an author's folder, an
 reused only for the same lock files). When every folder is in use the job waits, and `jobs why` says which output.
 A stage that must always build from scratch sets `outputs-pool = false`. A job with keys always gets fresh folders.
 
+## Pass records
+
+A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go package, a
+Gradle module; the whole project when its preset lists none): "this unit of this stage passed at this key". The units
+come from the preset's `[units]`, or from the stage's own `units = { command, reader }` (`dialect` and `name` too: how a
+run is limited to some units, and how a result row names its unit).
+
+- The key of a unit is a hash of the stage and its options, the toolchain's identity, the stage's resolved entry, the
+  stage's global files (those outside every unit's folder), the unit's own files and those of the units it uses. Files
+  the stage's `inputs` do not name, and files matching `key-ignore`, never enter it. A changed or untracked file counts
+  by its content.
+- Extras for what a lister cannot see: `key-extra-deps` (`[unit, uses]` pairs), `key-whole-tree` (units that depend on
+  every file), `key-global-dirs` (folders that are global even under a unit) and `key-extra-files`.
+- Only units without a record run. A stage whose preset has no selection `dialect`, or that sets `split-select = "all"`
+  (cargo's clippy and build: feature unification), runs whole and records every unit that had none when it passes.
+  The preset's `pass-exits` count as a pass, and a red run still records the units whose tests all passed.
+- Records are written only on a pass and only for runs on your own runners; a shared or cloud runner's never counts. A
+  stage's `record-max-age` (`deny = 24h`) makes older records count as missing. Records unused for 14 days are dropped
+  daily; `ratatoskr jobs records prune` does it now.
+- `--fresh` ignores the records and still writes them. A stage filtered with `STAGE=ROW` is never skipped and never
+  recorded.
+- The `[gate]` (`stages`, `max-age`) is what `ratatoskr jobs green` asks the records about ([jobs](jobs.md)).
+
 ## Your own overlay
 
 The project setting `jobs-overlay` names a folder on your machine with its own `jobs.toml`. Its entries are added to the

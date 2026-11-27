@@ -1,0 +1,78 @@
+[package]
+name = "skyggna"
+description = "Skyggna, the hub's debugger: debug sessions over the Debug Adapter Protocol, breakpoints, recorded runs, forks, bisects, heap graphs and inline values, without the method handlers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The hub's test-only surfaces: `debug-mock` (the mock adapter, `vor/mock`), the LSP mock, the adapters' process
+# groups, a sandboxed fork's test hooks. `ratatoskr/test-hooks` forwards to it.
+test-hooks = ["eykt/test-hooks", "gleipnir/test-hooks", "vor/mock"]
+# Other crates' tests: `marks::with_limit`, a test thread's own mark limit.
+test-support = []
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+kall = { path = "../kall", version = "0.1.0" }  # the editors' feed: Sink, Delivery
+las = { path = "../las", version = "0.1.0" }  # what a restore into a tree may touch
+kanna = { path = "../kanna", version = "0.1.0" }  # the adapters' downloads (install::fetch)
+dromi = { path = "../dromi", version = "0.1.0" }  # a sealed fork's sandbox
+runstav = { path = "../runstav", version = "0.1.0" }
+vor = { path = "../vor", version = "0.1.0" }  # the Debug Adapter Protocol's client
+draugr = { path = "../draugr", version = "0.1.0" }
+gleipnir = { path = "../gleipnir", version = "0.1.0" }
+hrafn = { path = "../hrafn", version = "0.1.0" }  # the inline values' grammars (hrafn::structural::language)
+skald = { path = "../skald", version = "0.1.0" }
+huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # etc/debug-adapters.eld, as data
+rodd = { path = "../../core/rodd", version = "0.1.0" }  # the debug row cards' faces and widths
+eitri = { path = "../eitri", version = "0.1.0" }
+stund = { path = "../stund", version = "0.1.0" }
+tree-sitter.workspace = true  # the inline values walk the frame's function
+zstd = { version = "0.14", default-features = false }  # run files: blocks of frames, compressed (runfile)
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+ring = { version = "0.17", default-features = false, features = ["alloc"] }  # a run file's key (runkey)
+zeroize.workspace = true
+sha2.workspace = true
+regex.workspace = true
+jsonc-parser.workspace = true  # launch.json
+serde.workspace = true
+serde_json.workspace = true
+rustix.workspace = true
+libc.workspace = true
+tokio.workspace = true
+saman.workspace = true
+villa.workspace = true
+annall.workspace = true
+stig.workspace = true
+tracing.workspace = true
+
+# a run file's key in the user's keyring (runkey): the Secret Service's calls one by one over the session bus
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+
+# the same key in the login Keychain, user interaction off
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+
+# a Secret Service fake on a socket pair (tests_runkey): it counts the prompts it was asked for
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service", "p2p"] }
+
+[dev-dependencies]
+stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # exe::pin_exe_for_test
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+vor = { path = "../vor", version = "0.1.0", features = ["mock"] }  # the mock adapter for the sessions' tests
+saman = { workspace = true, features = ["test-util"] }  # block_on_paused
+tokio = { workspace = true, features = ["test-util"] }
+skuld = { path = "../skuld", version = "0.1.0" }
+tempfile.workspace = true
+zip.workspace = true  # the adapters' installs' archives
+flate2.workspace = true
+tar.workspace = true
+
+[lints]
+workspace = true

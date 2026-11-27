@@ -366,8 +366,8 @@ milliseconds, the look moves off the reader thread.
   connection's number, the manifest's entry, the lines, the exit and the effects), `mcp` and the profile
   substitution (`replayed_profile`).
 - `crates/hub/hermod/src/types.rs`, `conn.rs`: `LineTap`, `Dir`, `ConnOpts::tap`.
-- `crates/hub/ratatoskr/src/agents/session.rs` (`launch` gives every connection its tap; `prepare` takes
-  the replayed profile), `agents/probe.rs` (a probe's connection is tapped too), `sessions.rs` (`AfterTool` notes
+- `crates/hub/einherjar/src/session.rs` (`launch` gives every connection its tap; `prepare` takes
+  the replayed profile), `einherjar/src/probe.rs` (a probe's connection is tapped too), `sessions.rs` (`AfterTool` notes
   each MCP call).
 - `crates/hub/conformance/src/bin/ratatoskr-mock.rs`: `llm --replay DIR [--speed N] [--misses FILE] [--parent PID]`;
   `crates/hub/conformance/src/mock_acp/replay.rs`: `acp --replay DIR --as KIND [--speed N] [--misses FILE] [--roots

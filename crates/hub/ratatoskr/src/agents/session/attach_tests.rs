@@ -3,7 +3,16 @@
 //! Summary level.
 
 use super::*;
+use crate::front::Front;
+use crate::settings::AgentProfile;
+use hermod::Event;
+use runstav::methods::history::RestoreLevel;
+use runstav::methods::matrix::Role;
+use runstav::wire::Error;
+use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 /// A front whose settings hold the mock profiles, in a folder of its own: `mock-claude` (log `a.log`) and
 /// `mock-claude-refusing` (its `default` mode refused, log `b.log`) on one `--state` folder, `mock-gemini`
@@ -54,7 +63,7 @@ impl Fx {
     /// The settings file with every mock profile but WITHOUT.
     pub fn write_settings(&self, without: Option<&str>) {
         let p = |s: &str| self.dir.path().join(s);
-        let mock = crate::embed::tests::mock_binary();
+        let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
         let cmd = |kind: &str, log: &str, extra: &str| {
             format!(
                 "({mock:?} \"acp\" \"--as\" \"{kind}\" \"--state\" {:?} \"--log\" {:?}{extra})",

@@ -322,6 +322,34 @@ impl Platform for DarwinPlatform {
         Ok((dir.display().to_string(), pid))
     }
 
+    /// ARGV in the attempt's source, as a host command (a Mac runs no container), within two minutes.
+    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
+        let Some(program) = argv.first() else {
+            return Err(villa::Error::invalid("the units command is empty"));
+        };
+        let mut args = vec![
+            "-c".to_string(),
+            "cd \"$1\" && shift && exec \"$@\"".to_string(),
+            "sh".to_string(),
+            req.src.display().to_string(),
+            program.clone(),
+        ];
+        args.extend(argv[1..].iter().cloned());
+        let out = crate::tool::limited(
+            Path::new("sh"),
+            &args,
+            &[],
+            std::time::Duration::from_secs(120),
+        )?;
+        if !out.status.success() {
+            return Err(villa::Error::unavailable(format!(
+                "the units command exited {}",
+                out.status
+            )));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
     fn active(&self, unit: &str) -> bool {
         attempt::active(Path::new(unit))
     }

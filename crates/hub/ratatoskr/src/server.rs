@@ -46,8 +46,9 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 /// `sqlite3_libversion_number()` Ratatoskr needs: 3.51.3.
 pub const SQLITE_FLOOR: i32 = 3_051_003;
 
-/// How often work.db's schema is read (read-only while it is newer).
-pub const SCHEMA_TICK: Duration = Duration::from_secs(2);
+// how often work.db's schema is read (read-only while it is newer): beside work.db's writer, so the embedder's tests
+// (`muninn`) step at the same pace
+pub use vitni::coord::SCHEMA_TICK;
 
 pub async fn run(args: ServeArgs) -> Exit {
     // `--test-clock`: every timer of the hub's reads the virtual clock, so it is in place before any task starts
@@ -314,7 +315,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the editors' buffer views follow the presence model from now on
     front.core.buffers.bind(&front);
     // an edit step's file is checked against the other worktrees' from now on
-    front.core.predict.bind(&front);
+    front.core.predict.bind(&front.host());
     // settings.el and the shipped defaults, as data, before anything is served (its last good values in runtime.db)
     front
         .settings
@@ -422,7 +423,7 @@ pub async fn run(args: ServeArgs) -> Exit {
         "coord:broadcast-events",
         coord::broadcast_events(front.clone()),
     );
-    crate::records::install_tool(&front);
+    crate::records::install_tool(&front.host());
     crate::clock::spawn("records:follow", crate::records::follow(front.clone()));
     crate::clock::spawn("past:follow", crate::agents::past::follow(front.clone()));
     // a matrix change that makes a paired chat's chat.project-edit never closes its pair door at once
@@ -433,7 +434,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     let mut git = crate::runner::git::HubGit::new(
         crate::sandbox::runs_root(&env),
         crate::runner::TreeMode::Snapshot,
-        Box::new(crate::runner::git::HubPolicy(Arc::downgrade(&front))),
+        Box::new(crate::runner::git::HubPolicy(Arc::downgrade(&front.host()))),
         Some(runtime.clone()),
     )
     .with_shell_env(front.shell_env.clone());
