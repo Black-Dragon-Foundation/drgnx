@@ -11,6 +11,7 @@ use std::sync::Mutex;
 const SID: &str = "S1";
 
 fn stand_in() -> PathBuf {
+    // ratatoskr's folder: its tests/browser_sandboxed.rs binds tests/data into the sandbox for this program
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../ratatoskr/tests/data/fake-chromium.sh")
 }
 
