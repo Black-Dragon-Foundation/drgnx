@@ -5854,6 +5854,7 @@ dependencies = [
  "skald",
  "skuld",
  "sleipnir",
+ "spegill",
  "stig",
  "stofn",
  "stund",
@@ -7121,6 +7122,27 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spegill"
+version = "0.1.0"
+dependencies = [
+ "bifrost",
+ "draugr",
+ "eykt",
+ "hattr",
+ "hermod",
+ "http",
+ "mimir",
+ "runstav",
+ "saman",
+ "serde_json",
+ "stofn",
+ "stund",
+ "tracing",
+ "villa",
+ "vitni",
 ]
 
 [[package]]

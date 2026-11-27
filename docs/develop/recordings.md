@@ -354,7 +354,7 @@ milliseconds, the look moves off the reader thread.
 - `crates/hub/bifrost/src/engine.rs`: the `Tap` trait (`Gateway::set_tap`): `begin(Sent)` per sent attempt (the
   body and the client's body key-scrubbed, the headers without the sensitive ones), then `head`, each `chunk` and
   `end(End::{Complete, Dropped, ClientLeft { chunk }})`. The exchange is ended before the upstream body is dropped.
-- `crates/hub/ratatoskr/src/recording.rs`: `DRGNX_RECORD` / `DRGNX_REPLAY` at start, the `Recorder` (the
+- `crates/hub/spegill/src/lib.rs` (the hub's `recording`): `DRGNX_RECORD` / `DRGNX_REPLAY` at start, the `Recorder` (the
   run's clock, `seq`, one writer thread, the scrubber), the replayer's start and the provider substitution (every
   provider's base becomes `http://127.0.0.1:PORT/p/ID` on the replayer, keyless); the ACP tap (`acp_tap`: the
   connection's number, the manifest's entry, the lines, the exit and the effects), `mcp` and the profile
