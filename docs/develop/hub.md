@@ -4911,7 +4911,9 @@ report, its items, the pins it was sent and the user's pins.
   why, when, the refusal) and drops the removed items. An `unknown` item (a folder the runner's register doesn't hold)
   is reported and never ordered.
 - **Sources.** A hub-side producer (streams, backups, recordings) reports its bytes through `DiskSource`
-  (`Queue::add_disk_source`, one line per source in `server.rs`; none yet). Every ten minutes the queue plans the hub's
+  (`Queue::add_disk_source`, one line in `server.rs`: `records::disk::add_sources`). Two exist: `records` (the records
+  backups and the nightly copies of `work.db`: `store.md`) and `recordings` (the folder of the setting
+  `drgnx-recordings-root`: `recordings.md`). Every ten minutes the queue plans the hub's
   own disk (the exec folder's file system) over them as machine `hub`: each item is asked `live` first and removed only
   through the source's `remove`, never by path.
 - **The laptop** (`local`). `local_limits`: the workstation profile with light jobs only (`light_only`: a heavy job

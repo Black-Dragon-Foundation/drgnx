@@ -359,6 +359,8 @@ pub async fn run(args: ServeArgs) -> Exit {
     // The jobs a hub before this one left running are watched again first (a session resumed then knows it waits),
     // and a job end that reached no session is delivered once they are back.
     crate::exec::ensure_open(&front);
+    // the records' backups and the recordings join the disk register
+    crate::records::disk::add_sources(&front, &paths::data_dir(&env));
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
     crate::work::machines::seed(&front);

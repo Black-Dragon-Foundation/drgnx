@@ -238,6 +238,7 @@ fn a_link_out_of_the_root_is_never_followed() {
     let b = fx.records_backup("2026-11-01", 4 * DAY);
     std::os::unix::fs::symlink(&precious, b.join("plans/link-to-file")).unwrap();
     std::os::unix::fs::symlink(fx.outside.join("dir"), b.join("link-to-dir")).unwrap();
+    age(&b, 4 * DAY); // the links touched it
     let src = fx.source();
     src.remove("records-backup/2026-11-01").unwrap();
     assert!(!b.exists(), "the backup is gone");

@@ -301,6 +301,15 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
   writes nothing, not even a `tx`. `dry_run` counts on a pool connection.
 - **`graph/scrub`** is `Maintenance::Scrub` on its own (what an excise ends with).
 
+**The backups on the disk register.** The hub's `records` source (`R/records/disk.rs`) reports each nightly
+`<data>/backup/work-YYYYMMDD.db` as a `store-backup` item and each records backup
+(`<state>/hub/records-backup/<date>[-n]/`, `records.md`) as a `records-backup` item, so the register counts them and the
+guard can remove them. Both are evictable after 3 days, when the disk is below the floor or over the owner's quota. The
+source keeps: the **newest two** nightly copies (`backup_timer::copies` lists them newest first), every nightly copy
+while an excise runs (`backup_timer::is_excising`), and a records backup made in the last day. Its `remove` refuses the
+same (`Kind::Refused`), takes one name under its root and never follows a link. `graph::backup::rotate` still keeps its
+own daily and weekly copies; the register only removes what is old and unneeded when the disk is short.
+
 ## Export and import (Task 7)
 
 `graph::export` writes and reads a directory of JSONL files.
