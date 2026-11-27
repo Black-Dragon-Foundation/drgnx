@@ -249,6 +249,8 @@ pub struct ServeArgs {
     pub supervisor: Supervisor,
     /// `--idle-tick-ms N` (test-hooks only): the restart-when-idle tick, 2 s otherwise.
     pub idle_tick_ms: Option<u64>,
+    /// `--embed-idle-ms N` (test-hooks only): the entity embedder's quiet time before a round, 60 s otherwise.
+    pub embed_idle_ms: Option<u64>,
     /// `--agent-socket SID[:JOB]` (test-hooks only, and only with `--foreground`): the hello task serves them.
     pub agent_sockets: Vec<AgentSocket>,
     /// `--gateway-port N` (test-hooks only): the gateway's loopback port, instead of the kept or a free one.
@@ -317,6 +319,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                             ));
                         }
                         a.idle_tick_ms = Some(ms);
+                    }
+                    #[cfg(feature = "test-hooks")]
+                    Long("embed-idle-ms") => {
+                        let ms: u64 = p.value().map_err(e)?.parse().map_err(e)?;
+                        if ms == 0 {
+                            return Err(villa::Error::invalid(
+                                "--embed-idle-ms takes a number above 0",
+                            ));
+                        }
+                        a.embed_idle_ms = Some(ms);
                     }
                     #[cfg(feature = "test-hooks")]
                     Long("agent-socket") => {
@@ -1348,6 +1360,14 @@ mod tests {
             }))
         );
         assert!(p(&["serve", "--idle-tick-ms", "0"]).is_err());
+        assert_eq!(
+            p(&["serve", "--embed-idle-ms", "1000"]),
+            Ok(Command::Serve(ServeArgs {
+                embed_idle_ms: Some(1000),
+                ..ServeArgs::default()
+            }))
+        );
+        assert!(p(&["serve", "--embed-idle-ms", "0"]).is_err());
         assert_eq!(
             p(&["serve", "--gateway-port", "4100", "--test-ignore-shutdown"]),
             Ok(Command::Serve(ServeArgs {

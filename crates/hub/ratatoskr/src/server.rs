@@ -457,6 +457,11 @@ pub async fn run(args: ServeArgs) -> Exit {
     crate::clock::spawn("supervisor:run", crate::supervisor::run(front.clone()));
     crate::clock::spawn("manager:run", crate::manager::run(front.clone()));
     #[cfg(feature = "test-hooks")]
+    front.search.embed.idle_ms.store(
+        args.embed_idle_ms.unwrap_or(0),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    #[cfg(feature = "test-hooks")]
     let tick = args.idle_tick_ms.map_or(idle::TICK, Duration::from_millis);
     #[cfg(not(feature = "test-hooks"))]
     let tick = idle::TICK;
@@ -1024,7 +1029,13 @@ fn embed_idle(front: &Arc<Front>) {
         let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
         let entries = crate::embed::ordered(&steps, providers, engine, builtin, search_builtin);
         let mut guard = guard;
-        let driver = guard.get_or_insert_with(|| crate::embed::Driver::new(now));
+        let driver = guard.get_or_insert_with(|| {
+            let d = crate::embed::Driver::new(now);
+            match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
+                0 => d,
+                ms => d.with_idle(Duration::from_millis(ms)),
+            }
+        });
         if retry {
             driver.retry_now(now);
         }

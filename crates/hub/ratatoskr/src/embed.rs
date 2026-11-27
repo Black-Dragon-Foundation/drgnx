@@ -814,6 +814,8 @@ pub struct Timer {
     texts: u64,
     since: Instant,
     running: bool,
+    /// The quiet time a round waits for ([`IDLE`]; a test hub's `--embed-idle-ms` shortens it).
+    idle: Duration,
 }
 
 impl Timer {
@@ -822,6 +824,7 @@ impl Timer {
             texts: 0,
             since: now,
             running: false,
+            idle: IDLE,
         }
     }
 
@@ -832,7 +835,7 @@ impl Timer {
             self.since = now;
             return false;
         }
-        if self.running || now.duration_since(self.since) < IDLE {
+        if self.running || now.duration_since(self.since) < self.idle {
             return false;
         }
         self.running = true;
@@ -883,6 +886,8 @@ pub struct Driver {
     reads: u64,
     /// When the last step ran.
     last: Option<Instant>,
+    /// The quiet time of a round and the gap between two reads of the chain ([`IDLE`] unless a test hub shortens it).
+    idle: Duration,
 }
 
 impl Driver {
@@ -893,7 +898,16 @@ impl Driver {
             ping: vec!["ping".to_owned()],
             reads: 0,
             last: None,
+            idle: IDLE,
         }
+    }
+
+    /// This driver with IDLE for [`IDLE`] (a test hub's `--embed-idle-ms`: a scenario drives a round without waiting a
+    /// real minute for it).
+    pub fn with_idle(mut self, idle: Duration) -> Driver {
+        self.idle = idle;
+        self.timer.idle = idle;
+        self
     }
 
     /// Whether the hub's tick at NOW steps it: the first time, on Retry now (RETRY), when a down embedder's wait is
@@ -901,7 +915,7 @@ impl Driver {
     /// Between those the tick costs nothing.
     pub fn wants(&self, now: Instant, retry: bool) -> bool {
         retry
-            || self.last.is_none_or(|l| now.duration_since(l) >= IDLE)
+            || self.last.is_none_or(|l| now.duration_since(l) >= self.idle)
             || !self.chain.probes_due(now).is_empty()
     }
 
@@ -970,6 +984,8 @@ pub struct Shared {
     pub view: std::sync::Mutex<Vec<(Label, Health)>>,
     /// Retry now was asked (`search/embed-retry`): the next tick probes every down embedder.
     pub retry: std::sync::atomic::AtomicBool,
+    /// A test hub's shorter quiet time in ms (`--embed-idle-ms`); 0 is [`IDLE`].
+    pub idle_ms: std::sync::atomic::AtomicU64,
 }
 
 /// One entry of the chain as the user reads it: LABEL ("TEI at 127.0.0.1:8080", "the built-in model") and its model.
