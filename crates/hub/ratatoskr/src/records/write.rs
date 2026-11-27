@@ -688,6 +688,26 @@ mod tests {
         })
     }
 
+    /// A file adopted by a write that became git-ignored is not rewritten by the sync after the next write (RF5).
+    #[test]
+    fn a_written_file_that_became_git_ignored_is_not_rewritten() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let r = created(&f).await;
+            let before = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            crate::fsio::write(f.root.join(".gitignore"), format!("{SPEC_PATH}\n")).unwrap();
+            let edit = w(json!({"record": r.record, "kind": "spec",
+            "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
+            "base_version": r.version}));
+            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
+            assert_eq!(
+                crate::fsio::read_to_string(file_of(&f)).unwrap(),
+                before,
+                "never rewritten"
+            );
+        })
+    }
+
     #[test]
     fn a_hand_edit_of_another_section_is_merged() {
         saman::block_on_current(async move {
