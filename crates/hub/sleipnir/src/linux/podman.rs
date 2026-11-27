@@ -736,6 +736,10 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         "--cap-drop=all",
         "--security-opt=no-new-privileges",
         "--read-only",
+        // no core dump (a piped `core_pattern` honours 1, not 0) and an init as PID 1, which reaps what its job orphans
+        "--ulimit",
+        "core=1",
+        "--init",
     ]
     .iter()
     .map(OsString::from)
@@ -1606,6 +1610,9 @@ mod tests {
             "--cap-drop=all",
             "--security-opt=no-new-privileges",
             "--read-only",
+            "--ulimit",
+            "core=1",
+            "--init",
             "--tmpfs",
             "/tmp",
             "--pids-limit",
@@ -1642,7 +1649,7 @@ mod tests {
         // on a runner: the slice, the label and the runner's name, and nothing else changes before the mounts
         let r = on_runner(&req(&["make", "test"]), &caps()).unwrap();
         let at = r.iter().position(|s| s == "--network=none").unwrap();
-        let mut head = want[..21].to_vec();
+        let mut head = want[..24].to_vec();
         head[3] = "drgnx-run-x1a".into();
         head.extend(
             [
@@ -2073,6 +2080,9 @@ mod tests {
             "--cap-drop=all",
             "--security-opt=no-new-privileges",
             "--read-only",
+            "--ulimit",
+            "core=1",
+            "--init",
             "--tmpfs",
             "/tmp",
             "--pids-limit",
@@ -2505,6 +2515,20 @@ mod tests {
             ra.tmp = Some(bad.into());
             assert!(argv(&r, &rcaps(), &ra).is_err(), "{bad:?}");
         }
+    }
+
+    /// [D] (Task 32) A job's container dumps no core (`--ulimit core=1`: a piped `core_pattern` honours 1, not 0, so a
+    /// crashing child ends at once and does not read as a hang) and has an init as PID 1, which reaps what its job
+    /// orphans, before the image.
+    #[test]
+    fn a_job_container_has_no_core_dump_and_an_init() {
+        let r = with_runner(|_| {});
+        let a = on_runner(&r, &rcaps()).unwrap();
+        let image = a.iter().position(|s| s == REF).expect("the image");
+        let u = a.iter().position(|s| s == "--ulimit").expect("--ulimit");
+        assert_eq!(a[u + 1], "core=1", "{a:?}");
+        let i = a.iter().position(|s| s == "--init").expect("--init");
+        assert!(u < image && i < image, "{a:?}");
     }
 
     /// [D] An image used `ro` is mounted from the image store read-only.
