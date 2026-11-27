@@ -13,7 +13,11 @@ use runstav::methods::settings::{Explain, Proposed, SettingScope};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use crate::conn::Outbox;
+use crate::Delivery;
+use crate::attention::Attention;
+use crate::event_line;
+use crate::outbox::Outbox;
+use crate::wire::Pacer;
 
 /// The subscribers and the answers waited for.
 #[derive(Default)]
@@ -22,14 +26,14 @@ pub struct Editors {
     /// Session id → the connections that asked for its `agent-entries`.
     entry_subs: Mutex<HashMap<String, std::collections::BTreeSet<u64>>>,
     /// Connection → the pace of the snapshots it gets for sessions it does not show.
-    pacers: Mutex<HashMap<u64, crate::agents::wire::Pacer>>,
+    pacers: Mutex<HashMap<u64, Pacer>>,
     confirms: Mutex<HashMap<i64, oneshot::Sender<EditorAnswer>>>,
     explains: Mutex<HashMap<u64, oneshot::Sender<Vec<Value>>>>,
     /// The gives waiting for the editor's `agents/wheel/saved`, by request.
     saves: Mutex<HashMap<u64, oneshot::Sender<Vec<String>>>>,
     next: AtomicU64,
     /// What waits on the user across the sessions, derived from their snapshots (`agents-attention`).
-    attention: Mutex<crate::agents::attention::Attention>,
+    attention: Mutex<Attention>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -45,7 +49,7 @@ impl Editors {
         // what waits on the user now, when anything does: the editor starts from it
         if let Some(line) = lock(&self.attention)
             .current()
-            .and_then(|d| crate::front::event_line("agents-attention", d))
+            .and_then(|d| event_line("agents-attention", d))
         {
             out.push(line);
         }
@@ -65,7 +69,7 @@ impl Editors {
     /// EVENT with DATA to every subscriber: queued for each before any is written (a queue never waits), so a newer
     /// event never reaches one subscriber before an older one. A closed connection is dropped.
     pub fn broadcast(&self, event: &str, data: Value) {
-        let Some(line) = crate::front::event_line(event, data) else {
+        let Some(line) = event_line(event, data) else {
             return;
         };
         lock(&self.subscribers).retain(|_, out| out.push(line.clone()));
@@ -73,7 +77,7 @@ impl Editors {
 
     /// [`Editors::broadcast`] to every subscriber but EXCEPT.
     pub fn broadcast_except(&self, event: &str, data: Value, except: Option<u64>) {
-        let Some(line) = crate::front::event_line(event, data) else {
+        let Some(line) = event_line(event, data) else {
             return;
         };
         lock(&self.subscribers).retain(|c, out| Some(*c) == except || out.push(line.clone()));
@@ -82,9 +86,8 @@ impl Editors {
     /// EVENT with DATA to connection CONN only, for a producer whose events can be dropped (a notebook's output): when the
     /// client's queue already holds [`LOSSY_BACKLOG`] bytes the event is dropped and the connection kept, where a push over
     /// the queue's own limit would close the connection and end every subscription it has.
-    pub fn send_to_lossy(&self, conn: u64, event: &str, data: Value) -> crate::debug::Delivery {
-        use crate::debug::Delivery;
-        let Some(line) = crate::front::event_line(event, data) else {
+    pub fn send_to_lossy(&self, conn: u64, event: &str, data: Value) -> Delivery {
+        let Some(line) = event_line(event, data) else {
             return Delivery::Dropped;
         };
         let mut subs = lock(&self.subscribers);
@@ -103,7 +106,7 @@ impl Editors {
 
     /// EVENT with DATA to connection CONN only; false when it is not subscribed or its connection is closed.
     pub fn send_to(&self, conn: u64, event: &str, data: Value) -> bool {
-        let Some(line) = crate::front::event_line(event, data) else {
+        let Some(line) = event_line(event, data) else {
             return false;
         };
         let mut subs = lock(&self.subscribers);
@@ -126,7 +129,7 @@ impl Editors {
         if let Some(d) = changed {
             self.broadcast("agents-attention", d);
         }
-        let Some(line) = crate::front::event_line("agent", data) else {
+        let Some(line) = event_line("agent", data) else {
             return;
         };
         let shown = lock(&self.entry_subs).get(sid).cloned().unwrap_or_default();
@@ -223,7 +226,7 @@ impl Editors {
     /// EVENT with DATA to one subscriber, the first (the oldest connection): a change is written by one editor, not
     /// by each open one. A closed connection is dropped and the next one tried; false when none took it.
     fn send_one(&self, event: &str, data: Value) -> bool {
-        let Some(line) = crate::front::event_line(event, data) else {
+        let Some(line) = event_line(event, data) else {
             return false;
         };
         let mut subs = lock(&self.subscribers);

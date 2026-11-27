@@ -173,6 +173,7 @@ zbus = { version = "6", default-features = false, features = ["tokio", "proxy", 
 [dev-dependencies]
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # fsio::disk (a slow disk) and exe::pin_exe_for_test
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+kall = { path = "../kall", version = "0.1.0", features = ["test-hooks"] }  # `Outbox::take_lines` and `events`: the unit tests read what an outbox was given
 zip.workspace = true  # tests build archives for the installs
 flate2.workspace = true
 tar.workspace = true

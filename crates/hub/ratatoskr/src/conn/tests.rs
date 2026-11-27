@@ -1,6 +1,8 @@
 //! The shell's edges, which the core's every-order test takes as given: over a real socket pair.
 
 use super::*;
+use kall::pure::ConnEvent;
+use std::collections::VecDeque;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// The sequencer's premise: a line the client finished writing is in the next drain.  Written with no await between

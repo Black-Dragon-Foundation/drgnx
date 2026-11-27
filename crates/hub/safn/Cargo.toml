@@ -15,5 +15,8 @@ villa.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+skuld = { path = "../skuld", version = "0.1.0" }  # every order of the catalog cache's pure core
+
 [lints]
 workspace = true
