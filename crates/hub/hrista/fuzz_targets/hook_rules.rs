@@ -1,4 +1,4 @@
-//! Arbitrary JSON as the `drgnx-agents-hook-rules` list through `norn::hooks::parse_rules`: nothing may panic (a regex
+//! Arbitrary JSON as the `agents.hook-rules` list through `norn::hooks::parse_rules`: nothing may panic (a regex
 //! or glob that does not compile is a refusal), and a list that is taken keeps its promises: an id is 1 to 32 of
 //! `[a-z0-9-]` and unique in the list, and every rule has a reason.
 #![no_main]

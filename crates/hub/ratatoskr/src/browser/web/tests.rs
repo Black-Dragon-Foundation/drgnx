@@ -24,7 +24,7 @@ async fn preset(f: &Front, name: &str) {
         .set_overrides(
             None,
             vec![crate::settings::overrides::Override {
-                name: "drgnx-agents-matrix".into(),
+                name: "agents.matrix".into(),
                 value: json!({"preset": name}),
                 source: "test".into(),
             }],
@@ -411,7 +411,7 @@ fn a_narrowed_cell_refuses_the_next_request() {
         assert_eq!(net_events(&f, "s1").await, [(true, json!([]), json!([]))]);
         // the user narrows the matrix (`config/settings`): the proxy reads it at once, with no request in between
         let p = serde_json::from_value(json!({"overrides": [
-        {"name": "drgnx-agents-matrix", "source": "test", "value": {"preset": "balanced"}}]}))
+        {"name": "agents.matrix", "source": "test", "value": {"preset": "balanced"}}]}))
         .unwrap();
         f.config_settings(p).await.unwrap();
         steps(&mut w, 1).await;
@@ -426,7 +426,7 @@ fn a_narrowed_cell_refuses_the_next_request() {
         assert_eq!(cards(&f, "browser.web").await.len(), 1);
         // and a settings change that leaves the cells as they are changes nothing and says nothing
         let p = serde_json::from_value(json!({"overrides": [
-        {"name": "drgnx-agents-matrix", "source": "test", "value": {"preset": "balanced"}}]}))
+        {"name": "agents.matrix", "source": "test", "value": {"preset": "balanced"}}]}))
         .unwrap();
         f.config_settings(p).await.unwrap();
         steps(&mut w, 3).await;

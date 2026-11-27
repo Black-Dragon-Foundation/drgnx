@@ -1728,7 +1728,7 @@ fn meta_without_relay_still_reads() {
     assert_eq!(m.relay, None);
 }
 
-/// [D] A project's own runner settings (the set the editor sends for it: your W2 file's `drgnx-runners-shared-overlay`)
+/// [D] A project's own runner settings (the set the editor sends for it: your W2 file's `runners.shared-overlay`)
 /// reach its jobs' placement, under the project's slug or id; another project's job keeps the global value.
 #[test]
 fn a_projects_own_runner_settings_reach_its_jobs_only() {
@@ -1754,7 +1754,7 @@ fn a_projects_own_runner_settings_reach_its_jobs_only() {
             .set_overrides(
                 Some("alpha"),
                 vec![crate::settings::overrides::Override {
-                    name: "drgnx-runners-shared-overlay".into(),
+                    name: "runners.shared-overlay".into(),
                     value: json!(true),
                     source: "workspace".into(),
                 }],
@@ -1781,7 +1781,7 @@ fn a_projects_own_runner_settings_reach_its_jobs_only() {
 }
 
 /// [D] A Mac job (`os: macos`) needs the Command Line Tools, its project's Homebrew packages
-/// (`drgnx-runners-mac-tools`) and its toolchains (`drgnx-runners-mac-toolchains`) as features, and counts as heavy (it can't run here); a Linux job needs none of them.
+/// (`runners.mac-tools`) and its toolchains (`runners.mac-toolchains`) as features, and counts as heavy (it can't run here); a Linux job needs none of them.
 /// The spec the queue places carries both.
 #[test]
 fn a_mac_job_needs_its_projects_homebrew_packages() {
@@ -1806,12 +1806,12 @@ fn a_mac_job_needs_its_projects_homebrew_packages() {
                 Some("alpha"),
                 vec![
                     crate::settings::overrides::Override {
-                        name: "drgnx-runners-mac-tools".into(),
+                        name: "runners.mac-tools".into(),
                         value: json!(["cmake", "ninja"]),
                         source: "workspace".into(),
                     },
                     crate::settings::overrides::Override {
-                        name: "drgnx-runners-mac-toolchains".into(),
+                        name: "runners.mac-toolchains".into(),
                         value: json!(["rust@1.95"]),
                         source: "workspace".into(),
                     },

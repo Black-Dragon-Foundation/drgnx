@@ -135,15 +135,15 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     };
     let who = inner.who(&probe).await;
     let project = who.0.0.clone();
-    let visibility = setting(f, &cwd, "drgnx-runners-project-visibility")
+    let visibility = setting(f, &cwd, "runners.project-visibility")
         .await
         .and_then(|v| v.as_str().map(crate::runners::sync::Visibility::parse))
         .unwrap_or_default();
-    let shared_overlay = setting(f, &cwd, "drgnx-runners-shared-overlay")
+    let shared_overlay = setting(f, &cwd, "runners.shared-overlay")
         .await
         .and_then(|v| v.as_bool())
         == Some(true);
-    let overlay_dir = setting(f, &cwd, "drgnx-runners-jobs-overlay")
+    let overlay_dir = setting(f, &cwd, "runners.jobs-overlay")
         .await
         .and_then(|v| v.as_str().map(PathBuf::from))
         .filter(|d| !d.as_os_str().is_empty());

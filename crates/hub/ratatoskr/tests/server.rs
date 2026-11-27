@@ -323,7 +323,7 @@ fn test_clock_emits_on_advance_only() {
     ratatoskr::fsio::write(
         &settings,
         format!(
-            "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock\" :command ({:?} \"acp\" \"--as\" \"claude\")))))\n",
+            "(settings :version 1 (agents.profiles ((\"mock\" :command ({:?} \"acp\" \"--as\" \"claude\")))))\n",
             mock_binary().display().to_string()
         ),
     )
@@ -392,7 +392,7 @@ fn every_snapshot_the_hub_builds_passes_the_registry_check() {
     ratatoskr::fsio::write(
         &settings,
         format!(
-            "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock\" :command ({:?} \"acp\" \"--as\" \"claude\")))))\n",
+            "(settings :version 1 (agents.profiles ((\"mock\" :command ({:?} \"acp\" \"--as\" \"claude\")))))\n",
             mock_binary().display().to_string()
         ),
     )

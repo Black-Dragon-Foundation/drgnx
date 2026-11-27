@@ -106,7 +106,7 @@ impl Roots {
         }
     }
 
-    /// Only the CLIs NAMES lists ("claude", "gemini", "codex"; `drgnx-agents-history-providers`).
+    /// Only the CLIs NAMES lists ("claude", "gemini", "codex"; `agents.history-providers`).
     pub fn only(mut self, names: &[String]) -> Roots {
         let on = |n: &str| names.iter().any(|x| x == n);
         if !on("claude") {
@@ -121,7 +121,7 @@ impl Roots {
         self
     }
 
-    /// Only files changed within the last DAYS days (`drgnx-agents-history-days`; 0 reads all).
+    /// Only files changed within the last DAYS days (`agents.history-days`; 0 reads all).
     pub fn within(mut self, days: u32) -> Roots {
         self.days = days;
         self
@@ -418,7 +418,7 @@ impl History {
         i.roots = Some(roots);
     }
 
-    /// Past sessions turned off (`drgnx-agents-history`): nothing is read any more, and the index at DB_PATH is
+    /// Past sessions turned off (`agents.history`): nothing is read any more, and the index at DB_PATH is
     /// deleted with what it holds.
     pub fn off(&self, db_path: &Path) {
         let mut i = lock(&self.inner);
@@ -987,7 +987,7 @@ pub fn checked_file(root: &Path, file: &Path) -> villa::Result<PathBuf> {
 // ---- methods
 
 /// The hub's index and roots as the settings have them: `<state>/hub/history.db` and the home's CLIs that
-/// `drgnx-agents-history-providers` lists; with `drgnx-agents-history` off the index is deleted and the answer is
+/// `agents.history-providers` lists; with `agents.history` off the index is deleted and the answer is
 /// false.
 fn ready(f: &Front) -> Result<bool, Error> {
     let dirs = f
@@ -1012,7 +1012,7 @@ fn ready(f: &Front) -> Result<bool, Error> {
 
 /// The refusal while past sessions are off.
 fn off() -> Error {
-    err("past sessions are off (drgnx-agents-history)")
+    err("past sessions are off (agents.history)")
 }
 
 /// Scan on a blocking thread.

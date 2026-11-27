@@ -469,7 +469,7 @@ fn now() -> u64 {
 mod queue {
     use super::*;
 
-    /// [C] The project sends only heavy jobs (`drgnx-runners-send heavy`), and this machine's one slot is taken: the
+    /// [C] The project sends only heavy jobs (`runners.send heavy`), and this machine's one slot is taken: the
     /// heavy job is offered to the runner and runs there, the light one waits here, saying why. A real `serve` admits
     /// and runs the heavy one; its result comes back through the link.
     #[test]

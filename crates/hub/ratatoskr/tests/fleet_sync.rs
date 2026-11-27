@@ -553,7 +553,7 @@ mod sync_rows {
     }
 
     /// [C] An uncommitted file keeps a public job off the shared runner while the project's
-    /// `drgnx-runners-shared-overlay` is off; on, a file that looks like a secret still does, naming it; a clean
+    /// `runners.shared-overlay` is off; on, a file that looks like a secret still does, naming it; a clean
     /// overlay goes, the job reads it, and its result comes back as the shared runner's.
     #[test]
     #[ignore = "fleet"]
@@ -569,7 +569,7 @@ mod sync_rows {
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             q.submit(job("xoff", "cat note.txt", p.freeze(false), &img), now());
-            stays_here(&q, "xoff", "drgnx-runners-shared-overlay");
+            stays_here(&q, "xoff", "runners.shared-overlay");
             // split, so the repository's own secret check passes this file
             let key = concat!("AKIA", "IOSFODNN7EXAMPLE");
             ratatoskr::fsio::write(
@@ -593,7 +593,7 @@ mod sync_rows {
             let log = ratatoskr::fsio::read_to_string(dir.path().join("exec/xon/log"))
                 .unwrap_or_default();
             assert!(log.contains("overlay!"), "{log}");
-            stays_here(&q, "xoff", "drgnx-runners-shared-overlay");
+            stays_here(&q, "xoff", "runners.shared-overlay");
         })
     }
 

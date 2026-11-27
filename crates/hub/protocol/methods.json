@@ -10926,7 +10926,7 @@
             "description": "A brainstorm's design document."
           },
           "env": {
-            "description": "Variables an editor module adds to the agent's environment, after the profile's and the lock's.  A name must be\non `drgnx-agents-start-env-names` and must not look like a credential, else `invalid-params` at `env[i].name`.",
+            "description": "Variables an editor module adds to the agent's environment, after the profile's and the lock's.  A name must be\non `agents.start-env-names` and must not look like a credential, else `invalid-params` at `env[i].name`.",
             "items": {
               "$ref": "#/$defs/EnvVar"
             },
@@ -13408,7 +13408,7 @@
             "description": "One runtime setting's value.",
             "properties": {
               "name": {
-                "description": "A runtime setting's name (`drgnx-ai-providers`, …); another name is refused.",
+                "description": "A runtime setting's name (`ai.providers`, …); another name is refused.",
                 "maxLength": 128,
                 "type": "string"
               },
@@ -17830,7 +17830,7 @@
             ]
           },
           "heavy": {
-            "description": "The job is heavy: under the project's `drgnx-runners-send heavy` (the default) only heavy jobs leave this\nmachine.",
+            "description": "The job is heavy: under the project's `runners.send heavy` (the default) only heavy jobs leave this\nmachine.",
             "type": [
               "boolean",
               "null"
@@ -40208,7 +40208,7 @@
       "classes": [
         "user"
       ],
-      "doc": "answer the one-time notice about GPUs beyond the chosen one: use turns drgnx-search-gpus to all, dismiss leaves it; either is stored (drgnx-search-gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
+      "doc": "answer the one-time notice about GPUs beyond the chosen one: use turns search.gpus to all, dismiss leaves it; either is stored (search.gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
       "name": "search/extra-gpus",
       "params": {
         "$defs": {
@@ -40217,7 +40217,7 @@
             "oneOf": [
               {
                 "const": "use",
-                "description": "Turn `drgnx-search-gpus` to `\"all\"`.",
+                "description": "Turn `search.gpus` to `\"all\"`.",
                 "type": "string"
               },
               {

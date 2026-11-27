@@ -3,7 +3,7 @@
 //! - **The handover:** the hub asks with the event `runners/need-keys {names}`; the editor answers only from a command
 //!   the user runs (`runners/keys`). [`Keys`] holds them as `bifrost::Keys` does: `SecretString`s in memory, never
 //!   `Debug`, `Clone` or `Serialize`, zeroed on drop.
-//! - **Who may name one:** only a key on the project's `drgnx-runners-job-keys` list ([`on_the_project_list`]), and a
+//! - **Who may name one:** only a key on the project's `runners.job-keys` list ([`on_the_project_list`]), and a
 //!   session only through the matrix's `job.keys`.
 //! - **Sending:** [`send`], after the attempt's `started`, only where the runner's trust allows it ([`trust_ok`]:
 //!   never `shared`; `my-cloud` only the keys on its list), one `key` frame per key. Each is recorded as `key_sent`
@@ -173,7 +173,7 @@ pub fn row(kind: AuditKind, r: &JobRef, name: &str, runner: &str, at: u64) -> Op
     })
 }
 
-/// A job may name only keys on its project's `drgnx-runners-job-keys` LIST; the first one that isn't refuses it.
+/// A job may name only keys on its project's `runners.job-keys` LIST; the first one that isn't refuses it.
 pub fn on_the_project_list(names: &[String], list: &[String]) -> villa::Result<()> {
     for n in names {
         if KeyName::new(n.as_str()).is_err() {
@@ -184,7 +184,7 @@ pub fn on_the_project_list(names: &[String], list: &[String]) -> villa::Result<(
         }
         if !list.iter().any(|l| l == n) {
             return Err(villa::Error::invalid(format!(
-                "key {n} is not on the project's drgnx-runners-job-keys list: add it there to let jobs name it"
+                "key {n} is not on the project's runners.job-keys list: add it there to let jobs name it"
             )));
         }
     }
@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(on_the_project_list(&[], &[]), Ok(()));
         let e = on_the_project_list(&names(&["NPM_TOKEN", "AWS_SECRET"]), &list).unwrap_err();
         assert!(
-            e.message().contains("AWS_SECRET") && e.message().contains("drgnx-runners-job-keys"),
+            e.message().contains("AWS_SECRET") && e.message().contains("runners.job-keys"),
             "{e}"
         );
         let e = on_the_project_list(&names(&["NPM_TOKEN"]), &[]).unwrap_err();

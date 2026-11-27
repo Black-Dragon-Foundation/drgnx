@@ -349,7 +349,7 @@ fn no_match_is_todays_seam() {
         r.set(
         None,
         &[(
-            "drgnx-agents-hook-rules",
+            "agents.hook-rules",
             json!([{"point": "before-tool", "tool-kinds": ["edit"], "verdict": "deny", "reason": "no"}]),
         )],
     )
@@ -358,7 +358,7 @@ fn no_match_is_todays_seam() {
         r.set(
         None,
         &[(
-            "drgnx-agents-hook-rules",
+            "agents.hook-rules",
             json!([{"point": "before-tool", "tool-kinds": ["execute"], "command": "^rm ", "verdict": "deny", "reason": "no"}]),
         )],
     )
@@ -377,14 +377,14 @@ fn project_rules_add_to_global_rules() {
         let deny = |id: &str| json!({"id": id, "point": "before-tool", "tool-kinds": ["execute"], "verdict": "deny", "reason": id});
         r.set(
             None,
-            &[("drgnx-agents-hook-rules", json!([deny("g1"), deny("g2")]))],
+            &[("agents.hook-rules", json!([deny("g1"), deny("g2")]))],
         )
         .await;
         r.set(
             Some("project:alpha"),
             &[
-                ("drgnx-agents-hook-rules", json!([deny("p1")])),
-                ("drgnx-agents-hook-rules-off", json!(["g1"])),
+                ("agents.hook-rules", json!([deny("p1")])),
+                ("agents.hook-rules-off", json!(["g1"])),
             ],
         )
         .await;

@@ -1,0 +1,337 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# What drgnx ships for the hub's runtime settings: the `built-in` level of the settings stack. The hub embeds this
+# file (`hattr::DEFAULTS`); it is data, never a user's file. It holds:
+# - `ai.presets`, `ai.default-roles` and `agents.builtin-profiles`: shipped lists that are not settings (a user
+#   changes them by setting `ai.providers`, `ai.roles` and `agents.profiles`, which go over them);
+# - the default of every runtime setting. A setting that is none by default has no key here.
+# Change a value here, not in the Rust (docs/develop/standards/settings.md).
+
+# Providers drgnx knows without configuration, in order. Fields: id, name, kind, url, key_env (the variable that holds
+# the key, never the key), caps, messages (it serves Anthropic's Messages API, so the agent gateway can carry it),
+# auth ("x-api-key": the key goes in that header; else `Authorization: Bearer`). A provider in the user's
+# `ai.providers` may add `price = [IN, OUT]`, US dollars per million tokens, for the gateway's spend.
+
+[[ai.presets]]
+id = "openrouter"
+name = "OpenRouter"
+kind = "openai"
+url = "https://openrouter.ai/api/v1"
+key_env = "OPENROUTER_API_KEY"
+caps = ["chat", "fim", "embed"]
+messages = true
+
+[[ai.presets]]
+id = "ollama"
+name = "Ollama"
+kind = "ollama"
+url = "http://127.0.0.1:11434"
+caps = ["chat", "fim", "embed"]
+messages = true
+
+# the agent gateway only (Claude Code with your own Anthropic API key): no editor feature asks it
+[[ai.presets]]
+id = "anthropic"
+name = "Anthropic API"
+kind = "anthropic"
+url = "https://api.anthropic.com/v1"
+key_env = "ANTHROPIC_API_KEY"
+auth = "x-api-key"
+caps = []
+messages = true
+
+# Kimi and DeepSeek on their own Anthropic-compatible APIs, for their own agents (Kimi Code, DeepSeek Harness)
+# through the gateway; Bearer, as both vendors' guides have it
+[[ai.presets]]
+id = "moonshot"
+name = "Moonshot (Kimi)"
+kind = "anthropic"
+url = "https://api.moonshot.ai/anthropic"
+key_env = "MOONSHOT_API_KEY"
+caps = []
+messages = true
+
+[[ai.presets]]
+id = "deepseek"
+name = "DeepSeek"
+kind = "anthropic"
+url = "https://api.deepseek.com/anthropic"
+key_env = "DEEPSEEK_API_KEY"
+caps = []
+messages = true
+
+[[ai.presets]]
+id = "lmstudio"
+name = "LM Studio"
+kind = "openai"
+url = "http://127.0.0.1:1234/v1"
+caps = ["chat", "fim", "embed"]
+
+# its 8080 is TEI's
+[[ai.presets]]
+id = "llamacpp"
+name = "llama.cpp server"
+kind = "llamacpp"
+url = "http://127.0.0.1:8012"
+caps = ["chat", "fim", "embed"]
+
+[[ai.presets]]
+id = "vllm"
+name = "vLLM"
+kind = "openai"
+url = "http://127.0.0.1:8000/v1"
+caps = ["chat", "fim", "embed"]
+
+[[ai.presets]]
+id = "jan"
+name = "Jan"
+kind = "openai"
+url = "http://127.0.0.1:1337/v1"
+caps = ["chat"]
+
+[[ai.presets]]
+id = "localai"
+name = "LocalAI"
+kind = "openai"
+url = "http://127.0.0.1:8090/v1"
+caps = ["chat", "fim", "embed"]
+
+[[ai.presets]]
+id = "koboldcpp"
+name = "KoboldCpp"
+kind = "openai"
+url = "http://127.0.0.1:5001/v1"
+caps = ["chat", "fim"]
+
+[[ai.presets]]
+id = "tabbyapi"
+name = "TabbyAPI / text-generation-webui"
+kind = "openai"
+url = "http://127.0.0.1:5000/v1"
+caps = ["chat", "fim"]
+
+[[ai.presets]]
+id = "gpt4all"
+name = "GPT4All"
+kind = "openai"
+url = "http://127.0.0.1:4891/v1"
+caps = ["chat"]
+
+[[ai.presets]]
+id = "lemonade"
+name = "Lemonade"
+kind = "openai"
+url = "http://127.0.0.1:13305/api/v1"
+caps = ["chat", "fim", "embed"]
+
+# its 8080 is TEI's
+[[ai.presets]]
+id = "llamafile"
+name = "llamafile"
+kind = "openai"
+url = "http://127.0.0.1:8081/v1"
+caps = ["chat", "fim"]
+
+[[ai.presets]]
+id = "tei"
+name = "Text Embeddings Inference"
+kind = "tei"
+url = "http://127.0.0.1:8080"
+caps = ["embed"]
+
+# drgnx's own llama.cpp engine for Hrafn: no URL, the hub starts it once its download was consented
+[[ai.presets]]
+id = "llama"
+name = "drgnx engine"
+kind = "llama"
+caps = ["embed"]
+
+# Each role's chain when neither the project nor the user names one. A step with no model is the provider's own.
+
+[[ai.default-roles]]
+role = "complete"
+chain = [{ provider = "ollama", model = "qwen2.5-coder:1.5b" }] # fits next to TEI on a 6 GB GPU
+
+[[ai.default-roles]]
+role = "edit"
+chain = [{ provider = "openrouter", model = "openrouter/auto" }, { provider = "ollama", model = "qwen2.5-coder:7b" }]
+
+[[ai.default-roles]]
+role = "chat"
+chain = [{ provider = "openrouter", model = "openrouter/auto" }, { provider = "ollama", model = "qwen2.5-coder:7b" }]
+
+[[ai.default-roles]]
+role = "embed"
+chain = [{ provider = "llama" }]
+
+# the gateway's chain for agents; no model: the agent's own
+[[ai.default-roles]]
+role = "agent"
+chain = [{ provider = "openrouter" }]
+
+# Profiles drgnx offers without setup, in order; `ai` names the provider environment the agent gets when it starts;
+# `job_safe`, that a job may run it (Claude Code, whose job sessions ignore a repository's own settings). A vendor
+# with an agent of its own runs that agent (Kimi Code, DeepSeek Harness), never Claude Code on the vendor's endpoint;
+# Claude Code on a model that is not Claude gets no tool search, which such models do not speak.
+
+[[agents.builtin-profiles]]
+name = "claude"
+command = ["claude-agent-acp"]
+mode = "queue"
+job_safe = true
+doc = "Claude through the unmodified agent (subscription or API key)"
+
+[[agents.builtin-profiles]]
+name = "claude (OpenRouter)"
+command = ["claude-agent-acp"]
+mode = "queue"
+job_safe = true
+ai = "claude-openrouter"
+doc = "Claude Code on OpenRouter (your OpenRouter key, from the environment or auth-source)"
+
+[[agents.builtin-profiles]]
+name = "claude (Ollama)"
+command = ["claude-agent-acp"]
+env = ["ENABLE_TOOL_SEARCH=false"]
+mode = "queue"
+job_safe = true
+ai = "claude-ollama"
+doc = "Claude Code on a local Ollama model"
+
+[[agents.builtin-profiles]]
+name = "kimi"
+command = ["kimi", "acp"]
+mode = "queue"
+provider = "kimi"
+ai = "kimi-moonshot"
+model = "kimi-k3"
+doc = "Kimi Code, Moonshot's own agent, on Kimi through Moonshot's API (MOONSHOT_API_KEY or auth-source for api.moonshot.ai; billed per token by Moonshot)"
+
+[[agents.builtin-profiles]]
+name = "deepseek"
+command = ["dsh", "--profile", "acp"]
+mode = "queue"
+provider = "deepseek"
+ai = "dsh-deepseek"
+model = "deepseek-v4-pro"
+doc = "DeepSeek Harness, DeepSeek's own agent, on DeepSeek through its API (DEEPSEEK_API_KEY or auth-source for api.deepseek.com; billed per token by DeepSeek)"
+
+[[agents.builtin-profiles]]
+name = "claude (Kimi via OpenRouter)"
+command = ["claude-agent-acp"]
+env = ["ENABLE_TOOL_SEARCH=false"]
+mode = "queue"
+job_safe = true
+ai = "claude-openrouter"
+model = "moonshotai/kimi-k3"
+doc = "Claude Code on Kimi through OpenRouter (OPENROUTER_API_KEY or auth-source for openrouter.ai; billed by OpenRouter)"
+
+[[agents.builtin-profiles]]
+name = "claude (DeepSeek via OpenRouter)"
+command = ["claude-agent-acp"]
+env = ["ENABLE_TOOL_SEARCH=false"]
+mode = "queue"
+job_safe = true
+ai = "claude-openrouter"
+model = "deepseek/deepseek-v4-pro"
+doc = "Claude Code on DeepSeek through OpenRouter (OPENROUTER_API_KEY or auth-source for openrouter.ai; billed by OpenRouter)"
+
+# The default of every runtime setting: what the hub uses when no file sets it.
+
+[agents]
+profiles = {}
+mcp = ["coordination"]
+routes = {}
+allow-unsandboxed = false
+start-env-names = []
+trace-opens = ["claude"]
+history = true
+history-providers = ["claude", "gemini", "codex"]
+history-days = 180
+matrix = { preset = "balanced" }
+away-after = 600
+wait-refusals = 3
+close-idle-after = 1800
+checkpoint-cap = 2147483648
+job-memory = "4G"
+job-cpus = 2
+net-hosts = { packages = ["crates.io:443", "index.crates.io:443", "static.crates.io:443", "registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"] }
+container-images = {}
+silent-after = { task = 600, brainstorm = 1800 }
+repeat-limit = 3
+no-progress-tokens = 20000
+manager-context = 0.7
+browser-local-ports = [3000, 3001, 4173, 4200, 5000, 5173, 8000, 8080, 8888]
+browser-deny-hosts = []
+browser-max-message = 67108864
+browser-idle = 600
+browser-once-window = 600
+session-memory = "4G"
+browser-memory-high = 75
+plugins = []
+hook-rules = []
+hook-rules-off = []
+
+[agents.model-prices.claude-fable-5-1]
+in = 10
+out = 50
+cache_read = 0.25
+write_5m = 12.5
+write_1h = 20
+as_of = "2026-11-01"
+
+[agents.model-prices.claude-opus-5-5]
+in = 4
+out = 20
+cache_read = 0.2
+write_5m = 5
+write_1h = 8
+as_of = "2026-11-01"
+
+[agents.model-prices.claude-sonnet-5-5]
+in = 2
+out = 10
+cache_read = 0.1
+write_5m = 2.5
+write_1h = 4
+as_of = "2026-11-01"
+
+[agents.model-prices.claude-haiku-5-5]
+in = 0.5
+out = 2.5
+cache_read = 0.05
+write_5m = 0.625
+write_1h = 1
+as_of = "2026-11-01"
+
+[agents.model-prices.claude]
+in = 4
+out = 20
+cache_read = 0.2
+write_5m = 5
+write_1h = 8
+as_of = "2026-11-01"
+
+[ai]
+providers = {}
+roles = []
+
+[runners]
+send = "heavy"
+heavy = []
+weight = 1.0
+project-visibility = "private"
+shared-overlay = false
+job-keys = []
+mac-tools = []
+mac-toolchains = []
+
+[sandbox]
+proxy-pinned-addresses = {}
+
+[search]
+builtin = true
+rules = {}
+off = false
+battery-engine = false
+ignore-rules = "index"

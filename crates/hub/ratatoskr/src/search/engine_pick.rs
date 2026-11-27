@@ -485,7 +485,7 @@ pub fn parse_devices(text: &str) -> Vec<EngineDevice> {
         .collect()
 }
 
-/// `drgnx-search-gpus`: which of the usable GPUs the engine pool uses.
+/// `search.gpus`: which of the usable GPUs the engine pool uses.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum GpuSet {
     /// The fastest one (the default; the user is asked once whether to add the others).
@@ -514,7 +514,7 @@ pub fn parse_gpu_set(v: Option<&str>) -> villa::Result<GpuSet> {
             .map(GpuSet::Count)
             .ok_or_else(|| {
                 villa::Error::invalid(format!(
-                    "drgnx-search-gpus: top:N needs a number over 0, not {n:?}"
+                    "search.gpus: top:N needs a number over 0, not {n:?}"
                 ))
             });
     }
@@ -529,11 +529,11 @@ pub fn parse_gpu_set(v: Option<&str>) -> villa::Result<GpuSet> {
         }
     }
     Err(villa::Error::invalid(format!(
-        "drgnx-search-gpus: {v:?} is none of \"all\", \"top:N\", \"ids:DEVICE,DEVICE\""
+        "search.gpus: {v:?} is none of \"all\", \"top:N\", \"ids:DEVICE,DEVICE\""
     )))
 }
 
-/// `drgnx-search-battery-gpu`: what the engine does on battery.
+/// `search.battery-gpu`: what the engine does on battery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum BatteryGpu {
     /// Bulk indexing waits for AC (the default).
@@ -551,12 +551,12 @@ pub fn parse_battery_gpu(v: Option<&str>) -> villa::Result<BatteryGpu> {
         Some("igpu") => Ok(BatteryGpu::Integrated),
         Some("dgpu") => Ok(BatteryGpu::Discrete),
         Some(o) => Err(villa::Error::invalid(format!(
-            "drgnx-search-battery-gpu: {o:?} is none of \"pause\", \"igpu\", \"dgpu\""
+            "search.battery-gpu: {o:?} is none of \"pause\", \"igpu\", \"dgpu\""
         ))),
     }
 }
 
-/// `drgnx-search-no-gpu`: what a machine with no usable GPU does.
+/// `search.no-gpu`: what a machine with no usable GPU does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum NoGpu {
     /// Not chosen yet: bulk indexing waits and `doctor` offers the options.
@@ -577,7 +577,7 @@ pub fn parse_no_gpu(v: Option<&str>) -> villa::Result<NoGpu> {
         Some("cpu-idle") => Ok(NoGpu::CpuIdle),
         Some("pack") => Ok(NoGpu::Pack),
         Some(o) => Err(villa::Error::invalid(format!(
-            "drgnx-search-no-gpu: {o:?} is none of \"cpu\", \"cpu-idle\", \"pack\""
+            "search.no-gpu: {o:?} is none of \"cpu\", \"cpu-idle\", \"pack\""
         ))),
     }
 }
@@ -653,9 +653,9 @@ impl Plan {
 /// The options a machine with no usable GPU is offered, as the doctor and the status word them.
 pub fn no_gpu_options() -> Vec<String> {
     vec![
-        "a pack or a remote GPU: `ratatoskr search import PACK`, or a `vectors` provider (the desktop's service); set drgnx-search-no-gpu to \"pack\"".into(),
-        "CPU indexing within a CPU limit: set drgnx-search-no-gpu to \"cpu\" and drgnx-search-cpu-limit to the share of the CPUs".into(),
-        "CPU indexing only while the machine is idle: set drgnx-search-no-gpu to \"cpu-idle\"".into(),
+        "a pack or a remote GPU: `ratatoskr search import PACK`, or a `vectors` provider (the desktop's service); set search.no-gpu to \"pack\"".into(),
+        "CPU indexing within a CPU limit: set search.no-gpu to \"cpu\" and search.cpu-limit to the share of the CPUs".into(),
+        "CPU indexing only while the machine is idle: set search.no-gpu to \"cpu-idle\"".into(),
     ]
 }
 
@@ -736,22 +736,20 @@ pub fn plan(
                 .iter()
                 .filter(|i| !got.iter().any(|m| &m.device.id == *i))
             {
-                notes.push(format!(
-                    "drgnx-search-gpus names {id}, which no engine lists"
-                ));
+                notes.push(format!("search.gpus names {id}, which no engine lists"));
             }
             got
         }
     };
     if chosen.is_empty() {
         chosen = all.iter().take(1).cloned().collect();
-        notes.push("none of the GPUs drgnx-search-gpus names is there: the fastest runs".into());
+        notes.push("none of the GPUs search.gpus names is there: the fastest runs".into());
     }
     if on_battery {
         match cfg.battery {
             BatteryGpu::Pause => {
                 return Plan::Wait {
-                    why: "on battery: bulk indexing waits for AC (drgnx-search-battery-gpu: \"igpu\" or \"dgpu\" runs on battery)".into(),
+                    why: "on battery: bulk indexing waits for AC (search.battery-gpu: \"igpu\" or \"dgpu\" runs on battery)".into(),
                     options: Vec::new(),
                 };
             }
@@ -798,7 +796,7 @@ fn no_gpu_plan(cfg: &Config, mut notes: Vec<String>) -> Plan {
             }
         }
         (NoGpu::Pack, _) => Plan::Wait {
-            why: "no usable GPU: vectors come from a pack or a remote GPU (drgnx-search-no-gpu is \"pack\")".into(),
+            why: "no usable GPU: vectors come from a pack or a remote GPU (search.no-gpu is \"pack\")".into(),
             options: Vec::new(),
         },
         _ => Plan::Wait {

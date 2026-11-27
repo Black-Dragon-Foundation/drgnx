@@ -209,7 +209,7 @@ fn query_uses_main_at_95_percent_else_builtin() {
     assert_eq!(prefer(Some((&b, &builtin)), &two), Some(third));
 }
 
-/// Pattern D. With the built-in model off (`drgnx-search-builtin` nil) or not downloaded, an answering server is used
+/// Pattern D. With the built-in model off (`search.builtin` nil) or not downloaded, an answering server is used
 /// whatever it covers, and with none answering there is no vector model.
 #[test]
 fn builtin_off_server_only() {

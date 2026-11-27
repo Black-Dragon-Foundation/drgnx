@@ -1,36 +1,42 @@
-//! Reading `settings.el` (design §11.1, §5.2): the file checks, the runtime entries decoded, and the fallbacks.
+//! Reading the settings files (design §11.1, §5.2): the stack of levels through `skipan`, the file checks, and the
+//! fallbacks.
 //!
-//! - The file is `<config>/settings.el` and nothing else: a repository's file is never read.  A link there is
-//!   followed (a stow link); what it points at must be a regular file of at most 1 MiB, owned by the user, writable
-//!   by nobody else.
-//! - A file that does not read (refused, or not well-formed): every `strict` setting has its shipped default, every
-//!   other one its last good value from `kv` (else its default).  One problem says why.
-//! - An entry whose value does not fit falls back alone, by the same rule; its problem names the line and the path.
-//! - Every other entry is skipped (a package's setting, an unknown name, a `(:mode …)` section): never an error.
+//! - The levels the hub reads are the shipped defaults (`built-in`), `<config>/settings.toml` (`user`),
+//!   `<config>/machine.toml` (`machine`), and per served project its `.drgnx/settings.toml` (`project`) and its
+//!   project-local file under `<config>/projects/<id>/` (`project-local`).
+//! - A user, machine or project-local file is checked on open: a link is followed (a stow link); what it points at
+//!   must be a regular file of at most 1 MiB, owned by the user, writable by nobody else.  A project's file is in the
+//!   repository: it gets the size and depth limits only.
+//! - A file that does not read (refused, or not well-formed): its level stays as it was, so every `strict` setting has
+//!   its shipped default and every other one its last good value from `kv` (else its default).  One problem says why.
+//! - An entry whose value does not fit falls back alone, by the same rule; its problem names the file and the line.
+//! - Every other key is skipped (the editor's, a package's, an unknown name): never an error.
 
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::Arc;
 
-use huginn::form::{Problem as FormProblem, parse_settings};
-use huginn::read::{Limits, read_all};
-use huginn::span::line_col;
-use huginn::value::Node;
 use runstav::methods::gateway::ProviderConfig;
+use serde_json::Value;
+use skipan::{Kind, Level, Merge, Options, Scope, SettingsSnapshot};
 
-use super::{OnError, RUNTIME, RuntimeSetting, RuntimeValues, decode, defaults, providers};
+use super::{OnError, RUNTIME, RuntimeValues, defaults, overrides, providers};
 
-/// The file, in the config folder.
-pub const FILE: &str = "settings.el";
+/// The user's file, in the config folder.
+pub const FILE: &str = "settings.toml";
 
-/// The `kv` key of the last good values: a JSON object, setting → the Lisp text of its value.
+/// The machine's file, in the config folder.
+pub const MACHINE_FILE: &str = "machine.toml";
+
+/// The `kv` key of the last good values: a JSON object, setting → the JSON text of its value.
 pub const KV_LAST_GOOD: &str = "settings-last-good";
 
-/// The largest `settings.el` read (the config layer's limit).
+/// The largest settings file read (the config layer's limit).
 pub const MAX_BYTES: u64 = 1 << 20;
 
-/// The last good values of the `LastGood` settings, as `runtime.db` keeps them: setting → the Lisp text of the value
+/// The last good values of the `LastGood` settings, as `runtime.db` keeps them: setting → the JSON text of the value
 /// that last decoded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kv {
@@ -52,7 +58,7 @@ impl Kv {
     }
 }
 
-/// How the file read.
+/// How the user's file read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileState {
     /// There is none: every setting has its default.
@@ -62,12 +68,12 @@ pub enum FileState {
     Failed,
 }
 
-/// Something the user should hear about (one `notice` each): the file, or one runtime setting.
+/// Something the user should hear about (one `notice` each): a file, or one runtime setting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    /// The setting it is about; none for the file.
+    /// The setting it is about; none for a file.
     pub setting: Option<&'static str>,
-    /// The line in `settings.el`, when it is at one.
+    /// The line in the file, when it is at one.
     pub line: Option<u32>,
     pub text: String,
 }
@@ -160,307 +166,175 @@ pub fn read_checked(path: &Path) -> villa::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// `settings.el` in CONFIG_DIR, with KV's last good values for the fallbacks.
-pub fn load(config_dir: &Path, kv: &Kv) -> Loaded {
-    let mut r = Reading {
-        values: defaults().values.clone(),
-        problems: Vec::new(),
-        kept: Kv::default(),
-        before: kv,
-    };
-    let file = match read_checked(&config_dir.join(FILE)) {
-        Ok(None) => FileState::Absent,
-        Err(why) => {
-            r.file_failed(None, format!("settings.el {why}"));
-            FileState::Failed
-        }
-        Ok(Some(bytes)) => match parse_settings(&bytes, "drgnx-settings", Limits::default()) {
-            Err(refusal) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let (line, col) = line_col(&text, refusal.span.start);
-                r.file_failed(
-                    Some(line),
-                    format!(
-                        "settings.el does not read (line {line}, column {col}): {}",
-                        refusal.message
-                    ),
-                );
-                FileState::Failed
+/// The key's definition for the stack: a value of any shape, checked by the one decoder (`overrides::from_json`).
+fn decoder(name: &'static str) -> skipan::Decoder {
+    Arc::new(move |v| {
+        overrides::from_json(name, v, &mut RuntimeValues::default()).map_err(|r| {
+            if r.path.is_empty() {
+                villa::Error::invalid(r.message)
+            } else {
+                villa::Error::invalid(format!("{}: {}", r.path, r.message))
             }
-            Ok(parsed) => {
-                let text = std::str::from_utf8(&bytes).expect("huginn read it as UTF-8");
-                for s in RUNTIME {
-                    r.setting(s, text, &parsed.entries, &parsed.problems);
-                }
-                FileState::Ok
-            }
-        },
-    };
+        })
+    })
+}
+
+/// A stack with every runtime setting defined, the last good values of KV seeded at the user level, and the checks
+/// of the files in place.  No file is attached yet.
+pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
+    let stack = skipan::Settings::new();
+    stack.skip_unknown_keys();
     let d = defaults();
-    let (providers, skipped) = providers::table(&d.presets, &r.values.ai_providers);
-    r.problems.extend(skipped_problems(skipped));
+    for s in RUNTIME {
+        let default = d.json.get(s.name).cloned().unwrap_or(Value::Null);
+        stack
+            .define_with(
+                s.name,
+                Kind::Value,
+                default,
+                Options {
+                    merge: Merge::Replace,
+                    on_error: match s.on_error {
+                        OnError::Strict => skipan::OnError::Strict,
+                        OnError::LastGood => skipan::OnError::LastGood,
+                    },
+                    decoder: Some(decoder(s.name)),
+                },
+            )
+            .expect("a runtime setting defines");
+    }
+    let checked: skipan::FileReader = Arc::new(read_checked);
+    for level in [Level::User, Level::Machine, Level::ProjectLocal] {
+        stack.read_files_with(level, checked.clone());
+    }
+    for (name, text) in &kv.last_good {
+        if let Ok(v) = serde_json::from_str::<Value>(text) {
+            // a name that is no longer a setting, or a value that no longer fits, is simply not kept
+            stofn::soft::done(
+                stack.seed(name, v, Level::User, ""),
+                "seeding a last good value",
+            );
+        }
+    }
+    stack
+}
+
+/// The user's and the machine's file of CONFIG_DIR, attached to STACK.
+pub(crate) fn attach_config(stack: &skipan::Settings, config_dir: &Path) {
+    for (level, file) in [(Level::User, FILE), (Level::Machine, MACHINE_FILE)] {
+        stack
+            .attach(level, config_dir.join(file))
+            .expect("the user and machine levels take a file");
+    }
+}
+
+/// The settings files in CONFIG_DIR with KV's last good values for the fallbacks (no file: the defaults).
+pub fn load(config_dir: &Path, kv: &Kv) -> Loaded {
+    let stack = build_stack(kv);
+    attach_config(&stack, config_dir);
+    let problems = stack
+        .reload()
+        .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
+    assemble(&stack, Some(&config_dir.join(FILE)), problems)
+}
+
+/// The user's file at PATH (none: a front with no config folder), as the last read found it.
+pub(crate) fn file_state(path: Option<&Path>) -> FileState {
+    let Some(path) = path else {
+        return FileState::Absent;
+    };
+    match read_checked(path) {
+        Ok(None) => FileState::Absent,
+        Err(_) => FileState::Failed,
+        Ok(Some(bytes)) => match std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|t| skipan::parse_toml(t).ok())
+        {
+            Some(_) => FileState::Ok,
+            None => FileState::Failed,
+        },
+    }
+}
+
+/// STACK's global values as one read of USER_FILE and its PROBLEMS (skipan's messages).
+pub(crate) fn assemble(
+    stack: &skipan::Settings,
+    user_file: Option<&Path>,
+    problems: Vec<String>,
+) -> Loaded {
+    let snap = stack.snapshot();
+    let values = values_in(&snap, &Scope::default());
+    let d = defaults();
+    let (providers, skipped) = providers::table(&d.presets, &values.ai_providers);
+    let mut problems: Vec<Problem> = problems.into_iter().map(|t| problem(&t)).collect();
+    problems.extend(skipped_problems(skipped));
+    let mut kept = Kv::default();
+    for s in RUNTIME.iter().filter(|s| s.on_error == OnError::LastGood) {
+        if snap
+            .provenance(s.name)
+            .is_ok_and(|p| p.level == Level::User)
+            && let Ok(v) = snap.value_in(s.name, &Scope::default())
+        {
+            kept.last_good.insert(s.name.to_string(), v.to_string());
+        }
+    }
     Loaded {
-        file,
-        values: r.values,
+        file: file_state(user_file),
+        values,
         providers,
-        problems: r.problems,
-        kv: r.kept,
+        problems,
+        kv: kept,
+    }
+}
+
+/// SNAP's runtime values for SCOPE: each setting's value in effect, decoded.  A value that does not decode (only a
+/// seeded one can not) leaves the shipped default.
+pub(crate) fn values_in(snap: &SettingsSnapshot, scope: &Scope) -> RuntimeValues {
+    let mut values = defaults().values.clone();
+    for s in RUNTIME {
+        if let Ok(v) = snap.value_in(s.name, scope)
+            && let Err(e) = overrides::from_json(s.name, &v, &mut values)
+        {
+            tracing::warn!("the value of {} is not used: {}", s.name, e.message);
+        }
+    }
+    values
+}
+
+/// A problem skipan reported (`PATH:LINE: message`, or `PATH: message`) as the hub's: the setting it names in
+/// backticks, the line, and what the fallback was.
+fn problem(text: &str) -> Problem {
+    let setting = RUNTIME
+        .iter()
+        .find(|s| text.contains(&format!("`{}`", s.name)));
+    let line = text.find(".toml:").and_then(|i| {
+        text[i + ".toml:".len()..]
+            .split(':')
+            .next()
+            .and_then(|n| n.parse().ok())
+    });
+    let falls_back = ["does not fit", "was refused", "not usable"]
+        .iter()
+        .any(|m| text.contains(m));
+    let text = match (setting, falls_back) {
+        (Some(s), true) if s.on_error == OnError::Strict => {
+            format!("{text}; it uses the shipped default")
+        }
+        (Some(_), true) => format!("{text}; it keeps its last good value, else its default"),
+        _ => text.to_string(),
+    };
+    Problem {
+        setting: setting.map(|s| s.name),
+        line,
+        text,
     }
 }
 
 /// The problems of the providers [`providers::table`] left out (SKIPPED: each with why).
 pub(crate) fn skipped_problems(skipped: Vec<String>) -> impl Iterator<Item = Problem> {
     skipped.into_iter().map(|text| Problem {
-        setting: Some("drgnx-ai-providers"),
+        setting: Some("ai.providers"),
         line: None,
-        text: format!("drgnx-ai-providers: {text}; that provider is left out"),
+        text: format!("ai.providers: {text}; that provider is left out"),
     })
-}
-
-/// One read in progress.
-struct Reading<'a> {
-    values: RuntimeValues,
-    problems: Vec<Problem>,
-    kept: Kv,
-    before: &'a Kv,
-}
-
-impl Reading<'_> {
-    /// The whole file failed: one problem, and every runtime setting falls back.
-    fn file_failed(&mut self, line: Option<u32>, why: String) {
-        self.problems.push(Problem {
-            setting: None,
-            line,
-            text: format!(
-                "{why}; the agents' settings use the shipped defaults, the others their last good values"
-            ),
-        });
-        for s in RUNTIME {
-            fallback(s, self.before, &mut self.values, &mut self.kept);
-        }
-    }
-
-    /// Setting S of a file that read (TEXT; its ENTRIES and huginn's PROBLEMS).
-    fn setting(
-        &mut self,
-        s: &RuntimeSetting,
-        text: &str,
-        entries: &[huginn::form::Entry],
-        problems: &[FormProblem],
-    ) {
-        let line = |at: usize| line_col(text, at).0;
-        for p in problems {
-            if p.message.starts_with(&format!("{} is set twice", s.name)) {
-                self.problems.push(Problem {
-                    setting: Some(s.name),
-                    line: Some(line(p.span.start)),
-                    text: format!("settings.el line {}: {}", line(p.span.start), p.message),
-                });
-            }
-        }
-        // only a top-level entry: a runtime setting has one value for all of Emacs
-        if let Some(e) = entries
-            .iter()
-            .find(|e| e.var == s.name && e.scope.is_empty())
-        {
-            match decode(s.name, &e.value, &mut self.values) {
-                Ok(()) => {
-                    if s.on_error == OnError::LastGood {
-                        let span = e.value.span;
-                        self.kept
-                            .last_good
-                            .insert(s.name.to_string(), text[span.start..span.end].to_string());
-                    }
-                }
-                Err(bad) => {
-                    let at = line(e.span.start);
-                    let how = fallback(s, self.before, &mut self.values, &mut self.kept);
-                    self.problems.push(Problem {
-                        setting: Some(s.name),
-                        line: Some(at),
-                        text: format!("settings.el line {at}: {}: {}; {how}", s.name, bad.text()),
-                    });
-                }
-            }
-        } else if let Some(p) = problems
-            .iter()
-            .find(|p| p.message.starts_with(&format!("{}: ", s.name)))
-        {
-            // an entry of this setting that is not (VAR VALUE): it falls back as a bad value does
-            let at = line(p.span.start);
-            let how = fallback(s, self.before, &mut self.values, &mut self.kept);
-            self.problems.push(Problem {
-                setting: Some(s.name),
-                line: Some(at),
-                text: format!("settings.el line {at}: {}; {how}", p.message),
-            });
-        }
-    }
-}
-
-/// S's value when its own cannot be used, put in VALUES: the shipped default for a `strict` setting; for the others
-/// the last good value in BEFORE (kept on in KEPT), else the default.  What it used, as a problem says it.
-fn fallback(
-    s: &RuntimeSetting,
-    before: &Kv,
-    values: &mut RuntimeValues,
-    kept: &mut Kv,
-) -> &'static str {
-    let default = &defaults().values;
-    let reset = |values: &mut RuntimeValues| {
-        decode_default(s.name, default, values);
-    };
-    if s.on_error == OnError::Strict {
-        reset(values);
-        return "it uses the shipped default";
-    }
-    if let Some(text) = before.last_good.get(s.name)
-        && let Some(node) = one_datum(text)
-        && decode(s.name, &node, values).is_ok()
-    {
-        kept.last_good.insert(s.name.to_string(), text.clone());
-        return "it keeps its last good value";
-    }
-    reset(values);
-    "it uses its default (there is no last good value)"
-}
-
-/// TEXT's one datum, when it reads.
-fn one_datum(text: &str) -> Option<Node> {
-    let mut nodes = read_all(text.as_bytes(), Limits::default()).ok()?;
-    (nodes.len() == 1).then(|| nodes.remove(0))
-}
-
-/// NAME's value in VALUES set back to its value in DEFAULT.
-fn decode_default(name: &str, default: &RuntimeValues, values: &mut RuntimeValues) {
-    match name {
-        "drgnx-agents-profiles" => values.agents_profiles = default.agents_profiles.clone(),
-        "drgnx-agents-default" => values.agents_default = default.agents_default.clone(),
-        "drgnx-agents-mcp" => values.agents_mcp = default.agents_mcp.clone(),
-        "drgnx-agents-routes" => values.agents_routes = default.agents_routes.clone(),
-        "drgnx-agents-openrouter" => values.agents_openrouter = default.agents_openrouter.clone(),
-        "drgnx-agents-allow-unsandboxed" => {
-            values.agents_allow_unsandboxed = default.agents_allow_unsandboxed;
-        }
-        "drgnx-agents-start-env-names" => {
-            values.agents_start_env_names = default.agents_start_env_names.clone();
-        }
-        "drgnx-agents-trace-opens" => {
-            values.agents_trace_opens = default.agents_trace_opens.clone()
-        }
-        "drgnx-agents-history" => values.agents_history = default.agents_history,
-        "drgnx-agents-history-days" => values.agents_history_days = default.agents_history_days,
-        "drgnx-agents-history-providers" => {
-            values.agents_history_providers = default.agents_history_providers.clone()
-        }
-        "drgnx-ai-providers" => values.ai_providers = default.ai_providers.clone(),
-        "drgnx-ai-roles" => values.ai_roles = default.ai_roles.clone(),
-        "drgnx-agents-matrix" => values.agents_matrix = default.agents_matrix.clone(),
-        "drgnx-agents-away-after" => values.agents_away_after = default.agents_away_after,
-        "drgnx-agents-wait-refusals" => values.agents_wait_refusals = default.agents_wait_refusals,
-        "drgnx-agents-close-idle-after" => {
-            values.agents_close_idle_after = default.agents_close_idle_after;
-        }
-        "drgnx-agents-checkpoint-cap" => {
-            values.agents_checkpoint_cap = default.agents_checkpoint_cap;
-        }
-        "drgnx-agents-job-memory" => values.agents_job_memory = default.agents_job_memory.clone(),
-        "drgnx-agents-job-cpus" => values.agents_job_cpus = default.agents_job_cpus,
-        "drgnx-agents-net-hosts" => values.agents_net_hosts = default.agents_net_hosts.clone(),
-        "drgnx-agents-container-images" => {
-            values.agents_container_images = default.agents_container_images.clone();
-        }
-        "drgnx-agents-silent-after" => {
-            values.agents_silent_after = default.agents_silent_after.clone();
-        }
-        "drgnx-agents-repeat-limit" => values.agents_repeat_limit = default.agents_repeat_limit,
-        "drgnx-agents-no-progress-tokens" => {
-            values.agents_no_progress_tokens = default.agents_no_progress_tokens;
-        }
-        "drgnx-agents-manager-context" => {
-            values.agents_manager_context = default.agents_manager_context;
-        }
-        "drgnx-agents-model-prices" => {
-            values.agents_model_prices = default.agents_model_prices.clone();
-        }
-        "drgnx-runners-send" => values.runners_send = default.runners_send.clone(),
-        "drgnx-runners-heavy" => values.runners_heavy = default.runners_heavy.clone(),
-        "drgnx-runners-image" => values.runners_image = default.runners_image.clone(),
-        "drgnx-runners-weight" => values.runners_weight = default.runners_weight,
-        "drgnx-runners-project-visibility" => {
-            values.runners_project_visibility = default.runners_project_visibility.clone();
-        }
-        "drgnx-runners-shared-overlay" => {
-            values.runners_shared_overlay = default.runners_shared_overlay;
-        }
-        "drgnx-runners-job-keys" => values.runners_job_keys = default.runners_job_keys.clone(),
-        "drgnx-runners-mac-tools" => values.runners_mac_tools = default.runners_mac_tools.clone(),
-        "drgnx-runners-mac-toolchains" => {
-            values.runners_mac_toolchains = default.runners_mac_toolchains.clone();
-        }
-        "drgnx-runners-origin-key" => {
-            values.runners_origin_key = default.runners_origin_key.clone();
-        }
-        "drgnx-runners-jobs-overlay" => {
-            values.runners_jobs_overlay = default.runners_jobs_overlay.clone();
-        }
-        "drgnx-recordings-root" => values.recordings_root = default.recordings_root.clone(),
-        "drgnx-sandbox-proxy-pinned-addresses" => {
-            values.sandbox_proxy_pins = default.sandbox_proxy_pins.clone();
-        }
-        "drgnx-search-model-mirror" => {
-            values.search_model_mirror = default.search_model_mirror.clone();
-        }
-        "drgnx-search-builtin" => values.search_builtin = default.search_builtin,
-        "drgnx-search-rules" => values.search_rules = default.search_rules.clone(),
-        "drgnx-search-off" => values.search_off = default.search_off,
-        "drgnx-search-base" => values.search_base = default.search_base.clone(),
-        "drgnx-search-cache-cap" => values.search_cache_cap = default.search_cache_cap,
-        "drgnx-search-battery-engine" => {
-            values.search_battery_engine = default.search_battery_engine;
-        }
-        "drgnx-search-gpus" => values.search_gpus = default.search_gpus.clone(),
-        "drgnx-search-battery-gpu" => {
-            values.search_battery_gpu = default.search_battery_gpu.clone()
-        }
-        "drgnx-search-no-gpu" => values.search_no_gpu = default.search_no_gpu.clone(),
-        "drgnx-search-gpus-noticed" => {
-            values.search_gpus_noticed = default.search_gpus_noticed.clone()
-        }
-        "drgnx-search-cpu-limit" => values.search_cpu_limit = default.search_cpu_limit,
-        "drgnx-search-memory-limit" => values.search_memory_limit = default.search_memory_limit,
-        "drgnx-search-vram-limit" => values.search_vram_limit = default.search_vram_limit,
-        "drgnx-search-gpu-busy" => values.search_gpu_busy = default.search_gpu_busy,
-        "drgnx-search-ignore-rules" => {
-            values.search_ignore_rules = default.search_ignore_rules.clone();
-        }
-        "drgnx-agents-plugins" => values.agents_plugins = default.agents_plugins.clone(),
-        "drgnx-agents-hook-rules" => values.agents_hook_rules = default.agents_hook_rules.clone(),
-        "drgnx-agents-hook-rules-off" => {
-            values.agents_hook_rules_off = default.agents_hook_rules_off.clone();
-        }
-        "drgnx-agents-browser-program" => {
-            values.agents_browser_program = default.agents_browser_program.clone();
-        }
-        "drgnx-agents-browser-local-ports" => {
-            values.agents_browser_local_ports = default.agents_browser_local_ports.clone();
-        }
-        "drgnx-agents-browser-deny-hosts" => {
-            values.agents_browser_deny_hosts = default.agents_browser_deny_hosts.clone();
-        }
-        "drgnx-agents-browser-max-message" => {
-            values.agents_browser_max_message = default.agents_browser_max_message;
-        }
-        "drgnx-agents-browser-idle" => values.agents_browser_idle = default.agents_browser_idle,
-        "drgnx-agents-browser-once-window" => {
-            values.agents_browser_once_window = default.agents_browser_once_window;
-        }
-        "drgnx-agents-session-memory" => {
-            values.agents_session_memory = default.agents_session_memory.clone();
-        }
-        "drgnx-agents-browser-memory-high" => {
-            values.agents_browser_memory_high = default.agents_browser_memory_high;
-        }
-        _ => {}
-    }
 }

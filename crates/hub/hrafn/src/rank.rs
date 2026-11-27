@@ -3,7 +3,7 @@
 //! The names ([`names`]) are what a repository's `git ls-files -z --cached --others --exclude-standard` lists, with no
 //! file read; elsewhere a walk that follows no link and applies the `.gitignore` files it meets. Binary, large and
 //! linked files are names like any other. Hrafn's exclude globs apply to both, and the search setting
-//! (`drgnx-search-ignore-rules`, [`Ignore`]) decides whether dot paths and secret-looking names are left out as the
+//! (`search.ignore-rules`, [`Ignore`]) decides whether dot paths and secret-looking names are left out as the
 //! index leaves them out (`index`) or listed (`real`).
 //!
 //! The ranking ([`NameList::top`], and [`rank`] for the overlay's view): every word of the query (case-insensitive) is

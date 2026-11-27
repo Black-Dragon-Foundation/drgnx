@@ -42,9 +42,9 @@ use crate::settings::Settings;
 /// An installed plugin whose files the user approved and that has not changed since: what the host is handed.
 pub type Plugin = Installed;
 
-const SETTING_PLUGINS: &str = "drgnx-agents-plugins";
-const SETTING_RULES: &str = "drgnx-agents-hook-rules";
-const SETTING_RULES_OFF: &str = "drgnx-agents-hook-rules-off";
+const SETTING_PLUGINS: &str = "agents.plugins";
+const SETTING_RULES: &str = "agents.hook-rules";
+const SETTING_RULES_OFF: &str = "agents.hook-rules-off";
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
     Error {

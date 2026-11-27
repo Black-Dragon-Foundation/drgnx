@@ -253,7 +253,7 @@ pub fn section_lines(v: &Value) -> String {
             }
             for g in strings(&plan["ask_more"]) {
                 out.push_str(&format!(
-                    "\nengine: also usable, not used: {g} (drgnx-search-gpus \"all\" or \"top:N\" adds GPUs)"
+                    "\nengine: also usable, not used: {g} (search.gpus \"all\" or \"top:N\" adds GPUs)"
                 ));
             }
         }

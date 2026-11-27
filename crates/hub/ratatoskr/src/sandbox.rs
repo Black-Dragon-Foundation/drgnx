@@ -569,11 +569,8 @@ mod run {
         if a.settings_guards {
             // As phase 6's job spec builder will: your config files closed, the roots' settings files pinned.
             let config = paths::config_dir(&env);
-            let files = crate::sandbox_settings::read_user_lisp_files(&config, &ctx.home);
             ctx.closed
-                .extend(crate::sandbox_settings::closed_config_targets(
-                    &config, &files,
-                ));
+                .extend(crate::sandbox_settings::closed_config_targets(&config));
             let pins = crate::sandbox_settings::settings_pins(&spec.write);
             spec.binds.extend(pins);
         }

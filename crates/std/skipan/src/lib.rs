@@ -801,6 +801,30 @@ impl Settings {
         )
     }
 
+    /// Drop every override of the project PROJECT, or the ones for every project (None): the owner then sets the whole
+    /// set again. Watchers hear of each key that had one.
+    pub fn clear_overrides(&self, project: Option<&str>) {
+        let tag = project.unwrap_or(GLOBAL);
+        let mut g = self.lock();
+        let keys: Vec<String> = g
+            .cur
+            .entries
+            .keys()
+            .filter(|(_, l, t)| *l == Level::Override && t == tag)
+            .map(|(k, _, _)| k.clone())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let mut next = (*g.cur).clone();
+        next.entries
+            .retain(|(_, l, t), _| !(*l == Level::Override && t == tag));
+        next.generation += 1;
+        let generation = next.generation;
+        g.cur = Arc::new(next);
+        Self::announce(&mut g, keys, generation);
+    }
+
     /// An extension's override of KEY at a scoped LEVEL, for the stream, language, document or pane named SCOPE_ID (in
     /// memory; its provenance names the extension). An extension never sets a level the user's files hold, nor the
     /// built-in one: that is refused.

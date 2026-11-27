@@ -1762,7 +1762,7 @@ async fn browser_shape(
 }
 
 /// The variables an editor module asked to add to a new session's environment (`agents/start`'s `env`).  A name must be
-/// on `drgnx-agents-start-env-names` and must not look like a credential or be a provider's key variable, whatever
+/// on `agents.start-env-names` and must not look like a credential or be a provider's key variable, whatever
 /// that setting lists.  The browser's endpoint names (`browser::ENDPOINT_ENV`) are the hub's alone: an editor's value
 /// is dropped for every session (the log names the name, never the value).
 fn module_env(front: &Front, env: Option<&[EnvVar]>) -> Result<Vec<(String, String)>, Error> {
@@ -1791,7 +1791,7 @@ fn module_env(front: &Front, env: Option<&[EnvVar]>) -> Result<Vec<(String, Stri
         if !allowed.iter().any(|a| a == name) {
             return Err(invalid(
                 &format!("env[{i}].name"),
-                format!("{name} is not on drgnx-agents-start-env-names"),
+                format!("{name} is not on agents.start-env-names"),
             ));
         }
         if var.value.contains('\0') {
@@ -1806,7 +1806,7 @@ fn module_env(front: &Front, env: Option<&[EnvVar]>) -> Result<Vec<(String, Stri
 }
 
 /// The module env session SID was started with, from its notes META, as the settings allow it now: a name taken off
-/// `drgnx-agents-start-env-names` since, or one that is now a provider's key variable, is left out (and logged).
+/// `agents.start-env-names` since, or one that is now a provider's key variable, is left out (and logged).
 fn kept_env(front: &Front, sid: &str, meta: &Value) -> Vec<(String, String)> {
     let vars: Vec<EnvVar> = meta
         .get("env")
@@ -2271,7 +2271,7 @@ async fn bridge(
     } else {
         std::env::current_exe().unwrap_or(installed)
     };
-    // the search tool too, when `drgnx-agents-mcp` holds `search` (the session's `search.sock`, pinned to its folder)
+    // the search tool too, when `agents.mcp` holds `search` (the session's `search.sock`, pinned to its folder)
     let mut servers = vec![("drgnx", socket)];
     if let Some(search) = front.mcp.search_socket_of(sid) {
         servers.push(("drgnx-search", search));
@@ -5909,7 +5909,7 @@ impl Session {
     /// `agents-wait-refusals` of them in one turn the turn is cancelled; the wake prompts the session again.
     pub(crate) fn refuse_wait(self: &Arc<Self>) -> u32 {
         let n = self.wait_refusals.fetch_add(1, Ordering::Relaxed) + 1;
-        if u64::from(n) >= self.setting_u64("drgnx-agents-wait-refusals", 3) {
+        if u64::from(n) >= self.setting_u64("agents.wait-refusals", 3) {
             self.stop_turn();
         }
         n
@@ -5944,7 +5944,7 @@ impl Session {
     /// After `agents-close-idle-after` seconds of waiting on a job the agent's process ends (`session/close` where the
     /// agent has it); the wake resumes the session.  0: never.
     fn close_when_idle(self: &Arc<Self>) {
-        let after = self.setting_u64("drgnx-agents-close-idle-after", 1800);
+        let after = self.setting_u64("agents.close-idle-after", 1800);
         if after == 0 {
             return;
         }
@@ -7513,7 +7513,7 @@ mod tests {
                     .set_overrides(
                         None,
                         vec![crate::settings::overrides::Override {
-                            name: "drgnx-agents-start-env-names".into(),
+                            name: "agents.start-env-names".into(),
                             value: list,
                             source: "test".into(),
                         }],

@@ -44,7 +44,7 @@ fn restart_while_held_stays_held() {
     ratatoskr::fsio::write(
         &settings,
         format!(
-            "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock\" :command ({:?} \"acp\" \"--as\" \"claude\" \"--state\" {:?})))))\n",
+            "(settings :version 1 (agents.profiles ((\"mock\" :command ({:?} \"acp\" \"--as\" \"claude\" \"--state\" {:?})))))\n",
             mock_binary().display().to_string(),
             state.display().to_string()
         ),

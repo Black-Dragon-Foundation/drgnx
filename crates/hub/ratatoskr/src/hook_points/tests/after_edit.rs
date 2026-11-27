@@ -67,7 +67,7 @@ pub(super) async fn rig(approved: &[&str]) -> Rig {
         .set_overrides(
             None,
             vec![Override {
-                name: "drgnx-agents-plugins".into(),
+                name: "agents.plugins".into(),
                 value: json!(approved),
                 source: "test".into(),
             }],

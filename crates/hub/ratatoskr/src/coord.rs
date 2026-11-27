@@ -1015,7 +1015,7 @@ mod tests {
             crate::fsio::write(
             &file,
             format!(
-                "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :command ({mock:?} \"acp\" \"--as\" \"claude\")))))\n"
+                "(settings :version 1 (agents.profiles ((\"mock-claude\" :command ({mock:?} \"acp\" \"--as\" \"claude\")))))\n"
             ),
         )
         .unwrap();

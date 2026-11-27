@@ -461,7 +461,7 @@ async fn set_matrix(f: &Front, v: Value) {
         .set_overrides(
             None,
             vec![crate::settings::overrides::Override {
-                name: "drgnx-agents-matrix".into(),
+                name: "agents.matrix".into(),
                 value: v,
                 source: "test".into(),
             }],

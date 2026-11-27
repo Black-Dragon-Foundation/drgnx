@@ -289,7 +289,7 @@ pub struct ManageAnswer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ExtraGpusChoice {
-    /// Turn `drgnx-search-gpus` to `"all"`.
+    /// Turn `search.gpus` to `"all"`.
     Use,
     /// Leave it; the notice is not shown again for this set of GPUs.
     Dismiss,
@@ -472,7 +472,7 @@ pub struct DownloadParams {
     pub consent: ConsentParam,
 }
 
-/// Which files a text search and the ranked file query look in (the setting `drgnx-search-ignore-rules`).
+/// Which files a text search and the ranked file query look in (the setting `search.ignore-rules`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum GrepIgnore {
@@ -495,7 +495,7 @@ pub struct RunParams {
     pub view: String,
     pub root: AbsPath,
     pub search: SearchSpec,
-    /// Default: the setting `drgnx-search-ignore-rules`.
+    /// Default: the setting `search.ignore-rules`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore: Option<GrepIgnore>,
     /// The match ids of the view's last run the user unticked: a match of this run that is the same match (its file,
@@ -1157,7 +1157,7 @@ pub struct FilesParams {
     /// How many rows, 1 to 1000; default 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<u32>,
-    /// Default: the setting `drgnx-search-ignore-rules`.
+    /// Default: the setting `search.ignore-rules`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore: Option<GrepIgnore>,
     /// True: only a file whose name (the basename) holds every word (the Explorer's Find). Default false.
@@ -1849,7 +1849,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "search/extra-gpus", SearchExtraGpus(ExtraGpusParams) -> ExtraGpusAnswer,
             classes: [User], writes: true,
-            doc: "answer the one-time notice about GPUs beyond the chosen one: use turns drgnx-search-gpus to all, dismiss leaves it; either is stored (drgnx-search-gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
+            doc: "answer the one-time notice about GPUs beyond the chosen one: use turns search.gpus to all, dismiss leaves it; either is stored (search.gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
         ),
         method!(
             "search/resume", SearchResume(ManageParams) -> ManageAnswer,

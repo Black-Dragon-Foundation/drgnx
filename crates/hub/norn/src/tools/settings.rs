@@ -837,7 +837,7 @@ mod tests {
             let me = w.agent("s1");
             for name in [
                 "load-path",
-                "drgnx-agents-allow-unsandboxed",
+                "agents.allow-unsandboxed",
                 "safe-local-variable-values",
                 "after-save-hook",
                 "python-shell-interpreter",
@@ -1309,8 +1309,8 @@ mod tests {
         saman::block_on_current(async {
             let hub = EditorHub {
                 known: vec![
-                    json!({"name": "drgnx-agents-default", "value": "claude", "source": "hub"}),
-                    json!({"name": "drgnx-ai-providers", "value": [{"id": "x", "key": concat!("sk-or-", "v1-0a1b2c3d4e5f60718293a4b5c6d7e8f9")}], "source": "hub"}),
+                    json!({"name": "agents.default", "value": "claude", "source": "hub"}),
+                    json!({"name": "ai.providers", "value": [{"id": "x", "key": concat!("sk-or-", "v1-0a1b2c3d4e5f60718293a4b5c6d7e8f9")}], "source": "hub"}),
                 ],
                 ..EditorHub::default()
             };
@@ -1337,17 +1337,13 @@ mod tests {
                 out.structured["settings"][1]["value"][0]["key"],
                 "[redacted]"
             );
-            assert!(
-                out.text.contains("drgnx-agents-default = claude"),
-                "{}",
-                out.text
-            );
+            assert!(out.text.contains("agents.default = claude"), "{}", out.text);
             assert!(out.text.contains(NO_EDITOR), "{}", out.text);
             let out = w
                 .call(
                     &me,
                     "settings_get",
-                    json!({"scope": "global", "names": ["drgnx-agents-default"]}),
+                    json!({"scope": "global", "names": ["agents.default"]}),
                 )
                 .await;
             assert_eq!(out.structured["settings"].as_array().unwrap().len(), 1);

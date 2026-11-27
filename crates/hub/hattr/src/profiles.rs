@@ -4,12 +4,9 @@
 
 use std::marker::PhantomData;
 
-use huginn::value::Node;
 use runstav::methods::gateway::DataCollection;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
-
-use super::{Bad, de};
 
 /// What a message to a busy agent does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -154,75 +151,7 @@ impl<'de, V: Deserialize<'de>> Deserialize<'de> for Alist<V> {
     }
 }
 
-/// `drgnx-agents-profiles` (and the built-in ones): an alist NAME → plist.
-pub fn profiles(node: &Node) -> Result<Vec<AgentProfile>, Bad> {
-    let Alist(pairs) = de::<Alist<AgentProfile>>(node)?;
-    Ok(pairs
-        .into_iter()
-        .map(|(name, mut p)| {
-            p.name = name;
-            p
-        })
-        .collect())
-}
-
-/// `drgnx-agents-mcp`: `coordination` and `search`.
-pub fn mcp(node: &Node) -> Result<Vec<String>, Bad> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "lowercase")]
-    enum Server {
-        Coordination,
-        Search,
-    }
-    let servers: Vec<Server> = de(node)?;
-    Ok(servers
-        .into_iter()
-        .map(|s| match s {
-            Server::Coordination => "coordination".to_string(),
-            Server::Search => "search".to_string(),
-        })
-        .collect())
-}
-
-/// `drgnx-agents-routes`: an alist ROLE → a profile's name, or a list of names.
-pub fn routes(node: &Node) -> Result<Vec<AgentRoute>, Bad> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany {
-        One(String),
-        Many(Vec<String>),
-    }
-    let Alist(pairs) = de::<Alist<OneOrMany>>(node)?;
-    Ok(pairs
-        .into_iter()
-        .map(|(role, p)| AgentRoute {
-            role,
-            profiles: match p {
-                OneOrMany::One(name) => vec![name],
-                OneOrMany::Many(names) => names,
-            },
-        })
-        .collect())
-}
-
-/// `drgnx-agents-openrouter`: none when nil; a slug that is not one is refused (`^[A-Za-z0-9][A-Za-z0-9._/-]*$`,
-/// the Lisp's rule).
-pub fn openrouter(node: &Node) -> Result<Option<OpenRouterRestrictions>, Bad> {
-    let r: Option<OpenRouterRestrictions> = de(node)?;
-    if let Some(r) = &r {
-        for (key, slugs) in [("only", &r.only), ("ignore", &r.ignore)] {
-            if let Some(bad) = slugs.iter().flatten().find(|s| !slug(s)) {
-                return Err(Bad::at(
-                    node,
-                    Some(key.to_string()),
-                    format!("{bad:?} is not a provider slug (like \"anthropic\")"),
-                ));
-            }
-        }
-    }
-    Ok(r)
-}
-
+/// A provider slug: `^[A-Za-z0-9][A-Za-z0-9._/-]*$`.
 pub(crate) fn slug(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())

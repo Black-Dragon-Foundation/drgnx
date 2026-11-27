@@ -17,7 +17,7 @@
 //!   asked again at the next change); the ones that state the same fingerprint are one chain, with a backoff per
 //!   source. The built-in model's chain runs only while the main chains have nothing to fill. Between requests tier 2
 //!   waits while typing holds ([`TYPING_HOLD`] from the last [`Project::note_typing`]); on battery the local sources
-//!   (the built-in model) wait until AC, [`Project::index_now`] or `drgnx-search-battery-engine`, and remote ones go on.
+//!   (the built-in model) wait until AC, [`Project::index_now`] or `search.battery-engine`, and remote ones go on.
 //!   Idle, it stays idle until a wake finds a key missing or a down source is due. What it does is published as a
 //!   [`Status`].
 
@@ -192,7 +192,7 @@ pub struct ProjectSpec {
     /// HOME and the config directory, for the deny-list.
     pub home: PathBuf,
     pub config_dir: PathBuf,
-    /// The project's user layer (`drgnx-search-rules`) and `drgnx-search-off`, as the hub resolved them. The repo's
+    /// The project's user layer (`search.rules`) and `search.off`, as the hub resolved them. The repo's
     /// layer (`.drgnx/search.toml`) is read at every listing, not here.
     pub config: Config,
     /// Tier 2's embedders (the built-in model's worker, and the servers that answer): each fills its own model's
@@ -200,7 +200,7 @@ pub struct ProjectSpec {
     pub embedders: Vec<Arc<dyn DocEmbedder>>,
     /// The sysfs root for the battery gate (`/sys`).
     pub power_root: PathBuf,
-    /// The checkout the base is built from (`drgnx-search-base`); none: the main checkout.
+    /// The checkout the base is built from (`search.base`); none: the main checkout.
     pub base: Option<PathBuf>,
     /// Test-hooks: tier 2 takes one permit before each request.
     #[cfg(feature = "test-hooks")]
@@ -306,7 +306,7 @@ struct Gate {
 
 struct Inner {
     root: PathBuf,
-    /// The checkout tier 1 builds the base from: the main checkout, or the one `drgnx-search-base` names.
+    /// The checkout tier 1 builds the base from: the main checkout, or the one `search.base` names.
     base: PathBuf,
     id: String,
     store: CodeStore,
@@ -318,7 +318,7 @@ struct Inner {
     config: Config,
     /// Tier 2's sources: the spec's embedders, and what [`Project::add_sources`] added.
     sources: Mutex<Vec<Arc<dyn Source>>>,
-    /// `drgnx-search-battery-engine`: the local sources run on battery.
+    /// `search.battery-engine`: the local sources run on battery.
     battery_engine: std::sync::atomic::AtomicBool,
     /// Open files, edited files (newest first) and the git recency of the paths, for the order of work (MP-14).
     open_paths: Mutex<Vec<String>>,
@@ -404,7 +404,7 @@ impl Project {
                 .flatten();
                 if same.is_none() {
                     tracing::warn!(
-                        "search: drgnx-search-base {} is not a checkout of {}: the main checkout is the base",
+                        "search: search.base {} is not a checkout of {}: the main checkout is the base",
                         b.display(),
                         root.display()
                     );
@@ -480,7 +480,7 @@ impl Project {
         &self.inner.root
     }
 
-    /// The checkout the base is built from (the main checkout unless `drgnx-search-base` names another).
+    /// The checkout the base is built from (the main checkout unless `search.base` names another).
     pub fn base_root(&self) -> &Path {
         &self.inner.base
     }
@@ -711,7 +711,7 @@ impl Project {
         }
     }
 
-    /// `drgnx-search-battery-engine` as it is now: the local sources run on battery. Applies at the next pass.
+    /// `search.battery-engine` as it is now: the local sources run on battery. Applies at the next pass.
     pub fn set_battery_engine(&self, on: bool) {
         let was = self
             .inner
@@ -1554,7 +1554,7 @@ impl Inner {
     }
 
     /// Waits until the user's pause, typing and the disk floor let a request go; whether it goes as `index now`, and
-    /// what holds the local sources: the battery (unless `index now` or `drgnx-search-battery-engine`), else a busy
+    /// what holds the local sources: the battery (unless `index now` or `search.battery-engine`), else a busy
     /// machine (unless `index now`). Remote sources are held by neither.
     async fn gates(&self) -> (bool, Option<Tier2>) {
         loop {

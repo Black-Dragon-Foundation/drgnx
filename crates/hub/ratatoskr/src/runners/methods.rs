@@ -178,7 +178,7 @@ mod on {
                 bundles: bundles(),
                 images: Arc::new(move || {
                     settings
-                        .effective("drgnx-runners-image", None)
+                        .effective("runners.image", None)
                         .and_then(|(v, _)| v.as_str().map(String::from))
                         .filter(|s| !s.is_empty())
                         .into_iter()
@@ -186,7 +186,7 @@ mod on {
                 }),
                 toolchains: Arc::new(move || {
                     let mut all: Vec<String> = pins
-                        .values_everywhere("drgnx-runners-mac-toolchains")
+                        .values_everywhere("runners.mac-toolchains")
                         .into_iter()
                         .filter_map(|v| serde_json::from_value::<Vec<String>>(v).ok())
                         .flatten()

@@ -1856,7 +1856,7 @@ mod tests {
             (
                 "deny-listed under *",
                 agent_in("s2", Some(a), false),
-                new_at("option:global:drgnx-agents-allow-unsandboxed".into(), None),
+                new_at("option:global:agents.allow-unsandboxed".into(), None),
                 Err(options::DENIED),
             ),
             (

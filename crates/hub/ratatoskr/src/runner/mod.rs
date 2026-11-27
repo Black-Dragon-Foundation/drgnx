@@ -71,7 +71,7 @@ pub(crate) fn agent_slots(_front: &Front) -> usize {
 pub const START_TRIES: i64 = 3;
 /// The most characters of a blocked task's reason that are kept.
 pub const BLOCK_REASON_MAX: usize = 500;
-/// The price the user configured for PROFILE's gateway provider (`drgnx-ai-providers` `:price`); none for a profile
+/// The price the user configured for PROFILE's gateway provider (`ai.providers` `:price`); none for a profile
 /// without a gateway or a provider without a price (a subscription profile stays unpriced).
 pub(crate) fn profile_price(front: &Front, profile: &str) -> Option<(f64, f64)> {
     let p = crate::agents::session::find_profile(front, profile)?;
@@ -2407,7 +2407,7 @@ pub(crate) mod graph_plan_tests {
             .set_overrides(
                 None,
                 vec![crate::settings::overrides::Override {
-                    name: "drgnx-agents-profiles".into(),
+                    name: "agents.profiles".into(),
                     value: profiles,
                     source: "test".into(),
                 }],

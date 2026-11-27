@@ -6,10 +6,10 @@
 //! - A request needs a session's or a job's context ([`IoCtx`]), and the network cell that context launched with. With
 //!   neither, every request is refused.
 //! - The host must be one the manifest names. In `provider-only` and `provider-and-packages` it must also be on the
-//!   `plugin` tier of `drgnx-agents-net-hosts`; in `open` a manifest host needs no tier. The agent's own tiers are never
+//!   `plugin` tier of `agents.net-hosts`; in `open` a manifest host needs no tier. The agent's own tiers are never
 //!   consulted.
 //! - In every cell the target goes through the web policy's own checks: a name the policy refuses, then the address:
-//!   only a public address passes, and a name the user pinned in `drgnx-sandbox-proxy-pinned-addresses` may also reach a
+//!   only a public address passes, and a name the user pinned in `sandbox.proxy-pinned-addresses` may also reach a
 //!   LAN, ULA or CGNAT address, never loopback, the host's own, link-local or a never.
 
 use std::net::{IpAddr, SocketAddr};
@@ -34,9 +34,9 @@ pub struct HttpPolicy<'a> {
     pub ctx: Option<(&'a IoCtx, NetCell)>,
     /// The manifest's hosts, `host:port`.
     pub manifest_hosts: &'a [String],
-    /// The `plugin` tier of `drgnx-agents-net-hosts`.
+    /// The `plugin` tier of `agents.net-hosts`.
     pub plugin_tier: &'a [String],
-    /// `drgnx-sandbox-proxy-pinned-addresses`.
+    /// `sandbox.proxy-pinned-addresses`.
     pub pins: &'a [(String, IpAddr)],
     /// The host's own addresses, which count as loopback.
     pub host_addrs: &'a HostAddrs,
@@ -66,7 +66,7 @@ impl std::fmt::Display for Denied {
             Denied::Target(why) => write!(f, "not a host a plugin may reach: {why}"),
             Denied::NotInManifest => f.write_str("the plugin's manifest does not name this host"),
             Denied::NotOnTier => f.write_str(
-                "the host is not on the `plugin` tier of drgnx-agents-net-hosts for this network cell",
+                "the host is not on the `plugin` tier of agents.net-hosts for this network cell",
             ),
             Denied::Unresolved => f.write_str("the name has no address"),
             Denied::Address(ip, class) => write!(f, "{ip} is a {class:?} address"),

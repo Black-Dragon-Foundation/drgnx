@@ -164,7 +164,7 @@ pub struct StartParams {
     /// The machine: `auto` (the default: whichever allowed machine finishes it first), `local`, or a runner's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Id>,
-    /// The job is heavy: under the project's `drgnx-runners-send heavy` (the default) only heavy jobs leave this
+    /// The job is heavy: under the project's `runners.send heavy` (the default) only heavy jobs leave this
     /// machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy: Option<bool>,

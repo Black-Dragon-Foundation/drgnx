@@ -122,7 +122,7 @@ fn provider_hosts_union() {
     }
 }
 
-/// Pattern D. A session's proxy pins the names the setting pins (`drgnx-sandbox-proxy-pinned-addresses`).
+/// Pattern D. A session's proxy pins the names the setting pins (`sandbox.proxy-pinned-addresses`).
 #[test]
 fn a_sessions_pins_are_the_settings() {
     let v = crate::settings::RuntimeValues {

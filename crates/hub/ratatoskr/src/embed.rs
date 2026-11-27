@@ -6,7 +6,7 @@
 //!   (Ollama), with an in-memory editor token and no key, so the gateway counts the request in `spend` like any
 //!   other.  The hub **never starts** a provider: one that does not answer is passed over.
 //! - **The chain is the user's** ([`ordered`]): the embed role's steps in their order, each a server or `(builtin)`
-//!   (the built-in model); the built-in model goes last only when no step names it and `drgnx-search-builtin` is on.
+//!   (the built-in model); the built-in model goes last only when no step names it and `search.builtin` is on.
 //!   Nothing else is added and nothing is reordered.  `entity_vec` is keyed `(n, model)`, so each model keeps its own
 //!   vectors and the preferred one takes over again when it answers.
 //! - **A round** ([`fill_chain`]) takes at most [`BATCH`] stale entities (no vector of the first answering model,

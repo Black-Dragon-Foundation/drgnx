@@ -153,7 +153,7 @@ impl Resolved {
     }
 }
 
-/// `drgnx-search-gpus` as the card offers it once: the usable GPUs beyond the fastest.
+/// `search.gpus` as the card offers it once: the usable GPUs beyond the fastest.
 pub fn more_gpus(plan: &Plan, cfg: &Config) -> Vec<EngineDevice> {
     match plan {
         Plan::Gpu { ask_more, .. }

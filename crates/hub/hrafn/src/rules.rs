@@ -1,7 +1,7 @@
 //! What gets indexed: three layers of `include`, `ignore` and `no-embed` lists in gitignore syntax.
 //!
 //! The layers, later wins: the built-in defaults ([`builtin_rules`]), the repo's committed `.drgnx/search.toml`, and the
-//! user's own override per project (`drgnx-search-rules`). Within a layer the last matching line wins, and `!` takes a
+//! user's own override per project (`search.rules`). Within a layer the last matching line wins, and `!` takes a
 //! path back. `include`, when a layer has one, is an allowlist: only matching paths are indexed (the latest layer with
 //! one decides). `no-embed` keeps a file in keyword and symbol search with no vectors. The fixed refusals (dot paths,
 //! secret names, nested repositories, the hub's deny-list) are no layer's to lift.

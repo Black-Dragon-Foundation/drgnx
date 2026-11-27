@@ -1,14 +1,15 @@
-//! Hattr, the settings the hub reads itself (design §11.1; docs/develop/hub.md, "Settings"): `<config>/settings.el`
-//! and the shipped `settings/runtime-defaults.el`, both as data through `huginn`, never loaded and never written.  It
-//! sits on `vitni` (the last good values and the overrides are kept in `runtime.db`'s `kv`), `eykt` and `stofn`; the
-//! hub reaches it as `ratatoskr::settings`.
+//! Hattr, the settings the hub reads itself (design §11.1; docs/develop/hub.md, "Settings"): `<config>/settings.toml`,
+//! `<config>/machine.toml`, a project's `.drgnx/settings.toml` and its project-local file, read through `skipan`, and
+//! the shipped `settings/defaults.toml` as the `built-in` level.  The hub reaches it as `ratatoskr::settings`.  It sits
+//! on `vitni` (the last good values and the overrides are kept in `runtime.db`'s `kv`), `eykt` and `stofn`.
 //!
-//! Only the runtime settings ([`RUNTIME`]) are decoded; every other entry is skipped, so a package's entry never
-//! stops the hub.  A file that does not read gives the `strict` settings (the agents') their shipped defaults and the
+//! Only the runtime settings ([`RUNTIME`]) are defined; every other key of a file (the editor's, a package's) is
+//! skipped, so it never stops the hub.  One decoder serves the files and the overrides alike (`overrides::from_json`,
+//! on JSON).  A file that does not read gives the `strict` settings (the agents') their shipped defaults and the
 //! others their last good values (kept in `runtime.db`'s `kv`); an entry with a mistake falls back alone, by its own
 //! rule.  Each problem is a `notice`.
 //!
-//! - [`load`]: the file checks, the reading and the fallbacks ([`Settings::load`]).
+//! - [`load`]: the file checks, the stack of levels and the fallbacks ([`Settings::load`]).
 //! - [`profiles`]: the agents' settings (`AgentProfile`, routes, OpenRouter restrictions).
 //! - [`providers`]: the AI settings (provider entries, role chains) and the provider table (`ProviderConfig`).
 //! - [`overrides`]: the settings an agent or the user sets for a scope, kept in `runtime.db`.
@@ -22,200 +23,368 @@ pub mod matrix;
 pub mod overrides;
 pub mod profiles;
 pub mod providers;
+mod store;
 
-#[cfg(test)]
-mod conformance;
 #[cfg(test)]
 mod tests;
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
 
-use huginn::form::parse_settings;
-use huginn::read::Limits;
-use huginn::value::Node;
-use runstav::methods::hub::{SettingsFileState, SettingsStatus};
 use serde_json::{Value, json};
 
 pub use load::{FileState, Kv, Loaded, Problem};
 pub use profiles::{AgentProfile, AgentRoute, OpenRouterRestrictions};
 pub use providers::{ChainStep, ProviderEntry, RoleChain};
+pub use store::{Current, Settings};
 
-/// The shipped defaults, embedded at build time: with no editor and no `settings.el` the hub has every preset and
-/// built-in profile.  The hub and the editor are built from one checkout, so the two cannot drift (design §11.1).
-pub const DEFAULTS: &str = include_str!("../../../../settings/runtime-defaults.el");
+/// The shipped defaults, embedded at build time: with no file the hub has every preset and built-in profile.
+pub const DEFAULTS: &str = include_str!("../../../../settings/defaults.toml");
 
-/// What a runtime setting falls back to when its value cannot be used (the Lisp declaration's `:on-error`).
+/// What a runtime setting falls back to when its value cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnError {
-    /// The shipped default (`:on-error strict`): never a half-read value.
+    /// The shipped default (`strict`): never a half-read value.
     Strict,
     /// The last good value, kept in `runtime.db`'s `kv`; else the default.
     LastGood,
 }
 
-/// A runtime setting: its name, its Rust type as the Lisp declaration's `:runtime` names it, its fallback.
+/// A runtime setting: its key, its fallback and what it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeSetting {
+    /// `<area>.<rest>`: the key in a settings file (`agents.profiles`).
     pub name: &'static str,
-    pub ty: &'static str,
     pub on_error: OnError,
+    pub doc: &'static str,
 }
 
-const fn setting(name: &'static str, ty: &'static str, on_error: OnError) -> RuntimeSetting {
-    RuntimeSetting { name, ty, on_error }
+const fn setting(name: &'static str, on_error: OnError, doc: &'static str) -> RuntimeSetting {
+    RuntimeSetting {
+        name,
+        on_error,
+        doc,
+    }
 }
 
-/// The `:runtime` settings (call 7: what agents.eld and ai.eld held, and `drgnx-agents-allow-unsandboxed`).  A
-/// conformance test holds it equal to the Lisp declarations.
+const S: OnError = OnError::Strict;
+const L: OnError = OnError::LastGood;
+
+/// The runtime settings (what agents.eld and ai.eld held, and `agents.allow-unsandboxed`).
 pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
-        "drgnx-agents-profiles",
-        "Vec<AgentProfile>",
-        OnError::Strict,
-    ),
-    setting("drgnx-agents-default", "Option<String>", OnError::Strict),
-    setting("drgnx-agents-mcp", "Vec<String>", OnError::Strict),
-    setting("drgnx-agents-routes", "Vec<AgentRoute>", OnError::Strict),
-    setting(
-        "drgnx-agents-openrouter",
-        "OpenRouterRestrictions",
-        OnError::Strict,
-    ),
-    setting("drgnx-agents-allow-unsandboxed", "bool", OnError::Strict),
-    setting(
-        "drgnx-agents-start-env-names",
-        "Vec<String>",
-        OnError::Strict,
-    ),
-    setting("drgnx-agents-trace-opens", "Vec<String>", OnError::Strict),
-    setting("drgnx-agents-history", "bool", OnError::Strict),
-    setting("drgnx-agents-history-days", "u32", OnError::Strict),
-    setting(
-        "drgnx-agents-history-providers",
-        "Vec<String>",
-        OnError::Strict,
+        "agents.profiles",
+        S,
+        "The user's agent profiles, a table name to profile.",
     ),
     setting(
-        "drgnx-ai-providers",
-        "Vec<ProviderConfig>",
-        OnError::LastGood,
-    ),
-    setting("drgnx-ai-roles", "Vec<RoleChain>", OnError::LastGood),
-    setting("drgnx-agents-matrix", "AgentsMatrix", OnError::Strict),
-    setting("drgnx-agents-away-after", "u64", OnError::Strict),
-    setting("drgnx-agents-wait-refusals", "u32", OnError::Strict),
-    setting("drgnx-agents-close-idle-after", "u64", OnError::Strict),
-    setting("drgnx-agents-checkpoint-cap", "u64", OnError::Strict),
-    setting("drgnx-agents-job-memory", "String", OnError::Strict),
-    setting("drgnx-agents-job-cpus", "u32", OnError::Strict),
-    setting("drgnx-agents-net-hosts", "NetHosts", OnError::Strict),
-    setting(
-        "drgnx-agents-container-images",
-        "Vec<ContainerImage>",
-        OnError::Strict,
-    ),
-    setting("drgnx-agents-silent-after", "SilentAfter", OnError::Strict),
-    setting("drgnx-agents-repeat-limit", "u32", OnError::Strict),
-    setting("drgnx-agents-no-progress-tokens", "u64", OnError::Strict),
-    setting("drgnx-agents-manager-context", "f64", OnError::Strict),
-    setting(
-        "drgnx-agents-model-prices",
-        "Vec<ModelPrice>",
-        OnError::Strict,
+        "agents.default",
+        S,
+        "The profile an agent starts on when none is named.",
     ),
     setting(
-        "drgnx-agents-browser-program",
-        "Option<String>",
-        OnError::Strict,
+        "agents.mcp",
+        S,
+        "The MCP servers an agent session gets (coordination, search).",
     ),
     setting(
-        "drgnx-agents-browser-local-ports",
-        "Vec<u16>",
-        OnError::Strict,
+        "agents.routes",
+        S,
+        "Which profiles do a job role: a table role to profile names.",
     ),
     setting(
-        "drgnx-agents-browser-deny-hosts",
-        "Vec<String>",
-        OnError::Strict,
-    ),
-    setting("drgnx-agents-browser-max-message", "u64", OnError::Strict),
-    setting("drgnx-agents-browser-idle", "u64", OnError::Strict),
-    setting("drgnx-agents-browser-once-window", "u64", OnError::Strict),
-    setting("drgnx-agents-session-memory", "String", OnError::Strict),
-    setting("drgnx-agents-browser-memory-high", "u32", OnError::Strict),
-    setting("drgnx-runners-send", "String", OnError::Strict),
-    setting("drgnx-runners-heavy", "Vec<String>", OnError::Strict),
-    setting("drgnx-runners-image", "Option<String>", OnError::Strict),
-    setting("drgnx-runners-weight", "f64", OnError::Strict),
-    setting(
-        "drgnx-runners-project-visibility",
-        "String",
-        OnError::Strict,
-    ),
-    setting("drgnx-runners-shared-overlay", "bool", OnError::Strict),
-    setting("drgnx-runners-job-keys", "Vec<String>", OnError::Strict),
-    setting("drgnx-runners-mac-tools", "Vec<String>", OnError::Strict),
-    setting(
-        "drgnx-runners-mac-toolchains",
-        "Vec<String>",
-        OnError::Strict,
+        "agents.openrouter",
+        S,
+        "Which providers OpenRouter may use for the agents' requests.",
     ),
     setting(
-        "drgnx-runners-origin-key",
-        "Option<String>",
-        OnError::Strict,
+        "agents.allow-unsandboxed",
+        S,
+        "Whether an agent may run with no sandbox.",
     ),
     setting(
-        "drgnx-runners-jobs-overlay",
-        "Option<String>",
-        OnError::Strict,
-    ),
-    setting("drgnx-recordings-root", "Option<String>", OnError::Strict),
-    setting(
-        "drgnx-sandbox-proxy-pinned-addresses",
-        "ProxyPins",
-        OnError::LastGood,
+        "agents.start-env-names",
+        S,
+        "The names an editor module may add to a session's environment.",
     ),
     setting(
-        "drgnx-search-model-mirror",
-        "Option<String>",
-        OnError::Strict,
+        "agents.trace-opens",
+        S,
+        "The providers whose shell steps' opens are traced on Linux.",
     ),
-    setting("drgnx-search-builtin", "bool", OnError::Strict),
-    setting("drgnx-search-rules", "SearchRules", OnError::Strict),
-    setting("drgnx-search-off", "bool", OnError::Strict),
-    setting("drgnx-search-base", "Option<String>", OnError::Strict),
-    setting("drgnx-search-cache-cap", "Option<u64>", OnError::Strict),
-    setting("drgnx-search-battery-engine", "bool", OnError::Strict),
-    setting("drgnx-search-gpus", "Option<String>", OnError::Strict),
     setting(
-        "drgnx-search-battery-gpu",
-        "Option<String>",
-        OnError::Strict,
+        "agents.history",
+        S,
+        "Whether the other CLIs' past sessions are read and indexed.",
     ),
-    setting("drgnx-search-no-gpu", "Option<String>", OnError::Strict),
     setting(
-        "drgnx-search-gpus-noticed",
-        "Option<String>",
-        OnError::Strict,
+        "agents.history-days",
+        S,
+        "How many days of past sessions are read.",
     ),
-    setting("drgnx-search-cpu-limit", "Option<u32>", OnError::Strict),
-    setting("drgnx-search-memory-limit", "Option<u64>", OnError::Strict),
-    setting("drgnx-search-vram-limit", "Option<u64>", OnError::Strict),
-    setting("drgnx-search-gpu-busy", "Option<u32>", OnError::Strict),
-    setting("drgnx-search-ignore-rules", "String", OnError::Strict),
-    setting("drgnx-agents-plugins", "Vec<String>", OnError::Strict),
-    setting("drgnx-agents-hook-rules", "Vec<HookRule>", OnError::Strict),
     setting(
-        "drgnx-agents-hook-rules-off",
-        "Vec<String>",
-        OnError::Strict,
+        "agents.history-providers",
+        S,
+        "The CLIs whose past sessions are read.",
+    ),
+    setting(
+        "ai.providers",
+        L,
+        "The user's AI providers, each replacing the preset of its id.",
+    ),
+    setting("ai.roles", L, "The user's role chains."),
+    setting(
+        "agents.matrix",
+        S,
+        "The agents' permission matrix: base preset, time presets and cells.",
+    ),
+    setting(
+        "agents.away-after",
+        S,
+        "Seconds without the user before the matrix's away presets apply.",
+    ),
+    setting(
+        "agents.wait-refusals",
+        S,
+        "How many refusals an agent waits out.",
+    ),
+    setting(
+        "agents.close-idle-after",
+        S,
+        "Seconds after which an idle session closes.",
+    ),
+    setting(
+        "agents.checkpoint-cap",
+        S,
+        "The bytes of checkpoints a session keeps.",
+    ),
+    setting("agents.job-memory", S, "The memory cap of a container job."),
+    setting("agents.job-cpus", S, "The CPUs of a container job."),
+    setting(
+        "agents.net-hosts",
+        S,
+        "The hosts a granted network reaches, per tier name.",
+    ),
+    setting(
+        "agents.container-images",
+        S,
+        "The images a container job may run, by name, pinned by digest.",
+    ),
+    setting(
+        "agents.silent-after",
+        S,
+        "Seconds without an update per kind of work.",
+    ),
+    setting(
+        "agents.repeat-limit",
+        S,
+        "How often an agent may repeat a step.",
+    ),
+    setting(
+        "agents.no-progress-tokens",
+        S,
+        "Tokens without progress before the agent is stopped.",
+    ),
+    setting(
+        "agents.manager-context",
+        S,
+        "The share of a manager's context at which it hands over.",
+    ),
+    setting(
+        "agents.model-prices",
+        S,
+        "What a model costs, by model-id prefix or provider name.",
+    ),
+    setting(
+        "agents.browser-program",
+        S,
+        "The browser an agent session gets (an absolute path).",
+    ),
+    setting(
+        "agents.browser-local-ports",
+        S,
+        "The loopback ports a session with the browser may reach.",
+    ),
+    setting(
+        "agents.browser-deny-hosts",
+        S,
+        "The hosts the browser may not reach.",
+    ),
+    setting(
+        "agents.browser-max-message",
+        S,
+        "The largest message of the browser's channel, in bytes.",
+    ),
+    setting(
+        "agents.browser-idle",
+        S,
+        "Seconds after which an idle browser stops.",
+    ),
+    setting(
+        "agents.browser-once-window",
+        S,
+        "Seconds a once-approval holds.",
+    ),
+    setting(
+        "agents.session-memory",
+        S,
+        "The memory cap of a session with its browser.",
+    ),
+    setting(
+        "agents.browser-memory-high",
+        S,
+        "The percent of the session's cap at which the browser is stopped.",
+    ),
+    setting(
+        "runners.send",
+        S,
+        "Which of a project's jobs may leave this machine: all, heavy or none.",
+    ),
+    setting(
+        "runners.heavy",
+        S,
+        "The suite or command patterns whose jobs are heavy.",
+    ),
+    setting(
+        "runners.image",
+        S,
+        "The image a runner runs a project's command jobs in, by digest.",
+    ),
+    setting(
+        "runners.weight",
+        S,
+        "A project's weight in the queue's fairness.",
+    ),
+    setting(
+        "runners.project-visibility",
+        S,
+        "public or private: what makes a job public.",
+    ),
+    setting(
+        "runners.shared-overlay",
+        S,
+        "Whether a shared runner may get uncommitted files.",
+    ),
+    setting("runners.job-keys", S, "The keys a project's jobs may name."),
+    setting(
+        "runners.mac-tools",
+        S,
+        "The Homebrew packages a project's Mac jobs need.",
+    ),
+    setting(
+        "runners.mac-toolchains",
+        S,
+        "The toolchains a project's Mac jobs need, as mise pins.",
+    ),
+    setting(
+        "runners.origin-key",
+        S,
+        "The name of a project's deploy key for its private origin.",
+    ),
+    setting(
+        "runners.jobs-overlay",
+        S,
+        "A project's pack overlay folder with its own jobs.toml.",
+    ),
+    setting(
+        "recordings.root",
+        S,
+        "The folder of recorded runs the disk register counts.",
+    ),
+    setting(
+        "sandbox.proxy-pinned-addresses",
+        L,
+        "Names the proxies resolve to a fixed address.",
+    ),
+    setting(
+        "search.model-mirror",
+        S,
+        "Where models come from instead of the Hugging Face host.",
+    ),
+    setting(
+        "search.builtin",
+        S,
+        "Whether the built-in embedding model indexes.",
+    ),
+    setting(
+        "search.rules",
+        S,
+        "A project's rules for what is indexed: include, ignore, no-embed.",
+    ),
+    setting("search.off", S, "Search off for a project."),
+    setting(
+        "search.base",
+        S,
+        "The checkout a project's search base is built from.",
+    ),
+    setting(
+        "search.cache-cap",
+        S,
+        "The bytes of vectors each vector cache keeps.",
+    ),
+    setting(
+        "search.battery-engine",
+        S,
+        "Whether the local sources embed on battery.",
+    ),
+    setting(
+        "search.gpus",
+        S,
+        "Which GPUs the local engine pool uses: all, top:N or ids:DEVICE,...",
+    ),
+    setting(
+        "search.battery-gpu",
+        S,
+        "What the local engine does on battery: pause, igpu or dgpu.",
+    ),
+    setting(
+        "search.no-gpu",
+        S,
+        "What a machine with no usable GPU does: cpu, cpu-idle or pack.",
+    ),
+    setting(
+        "search.gpus-noticed",
+        S,
+        "The set of extra GPUs the one-time notice was answered for.",
+    ),
+    setting(
+        "search.cpu-limit",
+        S,
+        "The share of the machine's CPUs the engine may use, in percent.",
+    ),
+    setting(
+        "search.memory-limit",
+        S,
+        "The RAM the engine may use, in MiB.",
+    ),
+    setting(
+        "search.vram-limit",
+        S,
+        "The video memory the engine may take, in MiB.",
+    ),
+    setting(
+        "search.gpu-busy",
+        S,
+        "How busy the GPU may be while the engine embeds, in percent.",
+    ),
+    setting(
+        "search.ignore-rules",
+        S,
+        "Which files Quick Open and Find list: index or real.",
+    ),
+    setting("agents.plugins", S, "The plugins that run, in hook order."),
+    setting(
+        "agents.hook-rules",
+        S,
+        "The user's hook rules, a list of rule tables.",
+    ),
+    setting(
+        "agents.hook-rules-off",
+        S,
+        "The ids of hook rules a project switches off.",
     ),
 ];
 
-/// `drgnx-search-rules`: the alist `((include GLOB…) (ignore GLOB…) (no-embed GLOB…))` as a layer; any other key is
+/// `search.rules`: the table `{include = [GLOB…], ignore = [GLOB…], no-embed = [GLOB…]}` as a layer; any other key is
 /// refused.
 pub fn search_rules(pairs: Vec<(String, Vec<String>)>) -> villa::Result<hrafn::rules::RuleSet> {
     let mut out = hrafn::rules::RuleSet::default();
@@ -268,7 +437,7 @@ pub struct RuntimeValues {
     pub ai_providers: Vec<ProviderEntry>,
     /// The user's role chains (a role not named here has its shipped chain, [`Defaults::roles`]).
     pub ai_roles: Vec<RoleChain>,
-    /// `drgnx-agents-matrix` in the wire's words (`matrix::decode` reads it); null until read.
+    /// `agents.matrix` in the wire's words (`matrix::decode` reads it); null until read.
     pub agents_matrix: Value,
     pub agents_away_after: u64,
     pub agents_wait_refusals: u32,
@@ -340,37 +509,37 @@ pub struct RuntimeValues {
     pub search_cache_cap: Option<u64>,
     /// Whether the local sources (the built-in model, the local engine) embed on battery (default: they wait for AC).
     pub search_battery_engine: bool,
-    /// `drgnx-search-gpus`: Which GPUs the local engine pool uses: `all`, `top:N` or `ids:DEVICE,...` (none: the fastest only, and `doctor` offers the others).
+    /// `search.gpus`: Which GPUs the local engine pool uses: `all`, `top:N` or `ids:DEVICE,...` (none: the fastest only, and `doctor` offers the others).
     pub search_gpus: Option<String>,
-    /// `drgnx-search-battery-gpu`: What the local engine does on battery: `pause` (default), `igpu` (the integrated GPU) or `dgpu` (the chosen GPUs).
+    /// `search.battery-gpu`: What the local engine does on battery: `pause` (default), `igpu` (the integrated GPU) or `dgpu` (the chosen GPUs).
     pub search_battery_gpu: Option<String>,
-    /// `drgnx-search-no-gpu`: What a machine with no usable GPU does: `cpu`, `cpu-idle` or `pack` (none: bulk indexing waits for the choice).
+    /// `search.no-gpu`: What a machine with no usable GPU does: `cpu`, `cpu-idle` or `pack` (none: bulk indexing waits for the choice).
     pub search_no_gpu: Option<String>,
-    /// `drgnx-search-gpus-noticed`: The set of extra GPUs the one-time notice was answered for (written by the hub when the user uses or dismisses the notice; a different set shows it once more).
+    /// `search.gpus-noticed`: The set of extra GPUs the one-time notice was answered for (written by the hub when the user uses or dismisses the notice; a different set shows it once more).
     pub search_gpus_noticed: Option<String>,
-    /// `drgnx-search-cpu-limit`: The share of the machine's CPUs the engine may use, in percent (threads and `cpu.max`).
+    /// `search.cpu-limit`: The share of the machine's CPUs the engine may use, in percent (threads and `cpu.max`).
     pub search_cpu_limit: Option<u32>,
-    /// `drgnx-search-memory-limit`: The RAM the engine may use, in MiB (`memory.max`).
+    /// `search.memory-limit`: The RAM the engine may use, in MiB (`memory.max`).
     pub search_memory_limit: Option<u64>,
-    /// `drgnx-search-vram-limit`: The video memory the engine may take, in MiB (sizing and a check before a start).
+    /// `search.vram-limit`: The video memory the engine may take, in MiB (sizing and a check before a start).
     pub search_vram_limit: Option<u64>,
-    /// `drgnx-search-gpu-busy`: How busy the GPU may be while the engine embeds, in percent (batches are paced).
+    /// `search.gpu-busy`: How busy the GPU may be while the engine embeds, in percent (batches are paced).
     pub search_gpu_busy: Option<u32>,
     /// Which files Quick Open, Find and the text search list: `index` (the index's filters) or `real`
     /// (the rows that listed them are switched off: `view/REPLACED.md`).
     pub search_ignore_rules: String,
-    /// The plugins that run, in hook order (`drgnx-agents-plugins`). A project's list replaces it
+    /// The plugins that run, in hook order (`agents.plugins`). A project's list replaces it
     /// ([`overrides::PER_PROJECT`]); a plugin runs only when the user approved it too (the hub's `plugins`).
     pub agents_plugins: Vec<String>,
-    /// The user's hook rules as a JSON list of rule objects (`drgnx-agents-hook-rules`), checked by [`hook_rules`]; a
+    /// The user's hook rules as a JSON list of rule objects (`agents.hook-rules`), checked by [`hook_rules`]; a
     /// project's rules are added to these.
     pub agents_hook_rules: Value,
-    /// The ids of rules a project switches off (`drgnx-agents-hook-rules-off`).
+    /// The ids of rules a project switches off (`agents.hook-rules-off`).
     pub agents_hook_rules_off: Vec<String>,
 }
 
 /// A hook rule list as the settings hold it, checked by `norn::hooks::parse_rules` (a rule's keys may be written with
-/// `-`, as in the Lisp, or `_`); the list with `_` keys. A bad one is its JSON path and why. `null` is no rules.
+/// `-` or `_`); the list with `_` keys. A bad one is its JSON path and why. `null` is no rules.
 pub fn hook_rules(v: &Value) -> Result<Value, (String, String)> {
     let fixed = match v {
         Value::Null => json!([]),
@@ -446,25 +615,25 @@ pub(crate) fn check_max_message(n: u64) -> villa::Result<()> {
     }
 }
 
-/// One entry of `drgnx-agents-container-images`: a name and its image reference pinned by digest (the shared podman
+/// One entry of `agents.container-images`: a name and its image reference pinned by digest (the shared podman
 /// argv's type).
 pub use sleipnir::linux::podman::ContainerImage;
 
-/// `drgnx-agents-net-hosts`: the hosts (`host:port`) a granted network reaches, per tier name, in order.
+/// `agents.net-hosts`: the hosts (`host:port`) a granted network reaches, per tier name, in order.
 pub type NetHosts = Vec<(String, Vec<String>)>;
 
-/// `drgnx-agents-silent-after`: seconds without an update per kind of work, in order.
+/// `agents.silent-after`: seconds without an update per kind of work, in order.
 pub type SilentAfter = Vec<(String, u64)>;
 
-/// `drgnx-sandbox-proxy-pinned-addresses`: the names the proxies (a session's provider proxy, a container job's)
+/// `sandbox.proxy-pinned-addresses`: the names the proxies (a session's provider proxy, a container job's)
 /// resolve to a fixed address instead of asking DNS, in order.
 pub type ProxyPins = Vec<(String, std::net::IpAddr)>;
 
-/// One row of `drgnx-agents-model-prices`: US dollars per million tokens for a model-id prefix or a provider name.  A
+/// One row of `agents.model-prices`: US dollars per million tokens for a model-id prefix or a provider name.  A
 /// cache price left out is the input price (as OpenRouter documents for a missing cache price).
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct ModelPrice {
-    /// The alist key.
+    /// The table key.
     #[serde(skip)]
     pub key: String,
     #[serde(rename = "in")]
@@ -506,7 +675,7 @@ pub(crate) fn prices(pairs: Vec<(String, ModelPrice)>) -> villa::Result<Vec<Mode
         .collect()
 }
 
-/// An `agents-matrix` value that is valid, as a message when it is not.
+/// An `agents.matrix` value that is valid, as a message when it is not.
 pub(crate) fn check_matrix(v: &Value) -> villa::Result<()> {
     matrix::decode(v).map(drop)
 }
@@ -524,196 +693,6 @@ impl RuntimeValues {
     }
 }
 
-/// A value that does not fit its setting's type, and where.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bad {
-    /// Inside the value (`review.mode`, `[2]`); none for the value itself.
-    pub path: Option<String>,
-    pub message: String,
-    pub span: huginn::span::Span,
-}
-
-impl Bad {
-    pub(crate) fn at(node: &Node, path: Option<String>, message: impl Into<String>) -> Bad {
-        Bad {
-            path,
-            message: message.into(),
-            span: node.span,
-        }
-    }
-
-    /// The path and the message, as a problem says them.
-    pub fn text(&self) -> String {
-        match &self.path {
-            Some(p) => format!("{p}: {}", self.message),
-            None => self.message.clone(),
-        }
-    }
-}
-
-/// NODE as a `T`, through huginn's deserializer; a mistake names its path.
-pub(crate) fn de<'a, T: serde::Deserialize<'a>>(node: &'a Node) -> Result<T, Bad> {
-    serde_path_to_error::deserialize(huginn::de::Deserializer::new(node)).map_err(|e| {
-        let path = e.path().to_string();
-        let inner = e.into_inner();
-        Bad {
-            path: (path != ".").then_some(path),
-            message: inner.message,
-            span: inner.span,
-        }
-    })
-}
-
-/// The value NODE of the runtime setting NAME, decoded into VALUES (which changes only when it decodes).
-pub(crate) fn decode(name: &str, node: &Node, values: &mut RuntimeValues) -> Result<(), Bad> {
-    match name {
-        "drgnx-agents-profiles" => values.agents_profiles = profiles::profiles(node)?,
-        "drgnx-agents-default" => values.agents_default = de(node)?,
-        "drgnx-agents-mcp" => values.agents_mcp = profiles::mcp(node)?,
-        "drgnx-agents-routes" => values.agents_routes = profiles::routes(node)?,
-        "drgnx-agents-openrouter" => values.agents_openrouter = profiles::openrouter(node)?,
-        "drgnx-agents-allow-unsandboxed" => values.agents_allow_unsandboxed = de(node)?,
-        "drgnx-agents-start-env-names" => values.agents_start_env_names = de(node)?,
-        "drgnx-agents-trace-opens" => values.agents_trace_opens = de(node)?,
-        "drgnx-agents-history" => values.agents_history = de(node)?,
-        "drgnx-agents-history-providers" => values.agents_history_providers = de(node)?,
-        "drgnx-agents-history-days" => values.agents_history_days = de(node)?,
-        "drgnx-ai-providers" => values.ai_providers = providers::entries(node)?,
-        "drgnx-ai-roles" => values.ai_roles = providers::roles(node)?,
-        "drgnx-agents-matrix" => {
-            let v: Value = de(node)?;
-            check_matrix(&v).map_err(|m| Bad::at(node, None, m.message()))?;
-            values.agents_matrix = v;
-        }
-        "drgnx-agents-away-after" => values.agents_away_after = de(node)?,
-        "drgnx-agents-wait-refusals" => values.agents_wait_refusals = de(node)?,
-        "drgnx-agents-close-idle-after" => values.agents_close_idle_after = de(node)?,
-        "drgnx-agents-checkpoint-cap" => values.agents_checkpoint_cap = de(node)?,
-        "drgnx-agents-job-memory" => values.agents_job_memory = de(node)?,
-        "drgnx-agents-job-cpus" => values.agents_job_cpus = de(node)?,
-        "drgnx-agents-net-hosts" => {
-            let profiles::Alist(pairs) = de::<profiles::Alist<Vec<String>>>(node)?;
-            values.agents_net_hosts = pairs;
-        }
-        "drgnx-agents-container-images" => {
-            let profiles::Alist(pairs) = de::<profiles::Alist<String>>(node)?;
-            values.agents_container_images = images(pairs);
-        }
-        "drgnx-agents-silent-after" => {
-            let profiles::Alist(pairs) = de::<profiles::Alist<u64>>(node)?;
-            values.agents_silent_after = pairs;
-        }
-        "drgnx-agents-repeat-limit" => values.agents_repeat_limit = de(node)?,
-        "drgnx-agents-no-progress-tokens" => values.agents_no_progress_tokens = de(node)?,
-        "drgnx-agents-manager-context" => values.agents_manager_context = de(node)?,
-        "drgnx-agents-model-prices" => {
-            let profiles::Alist(pairs) = de::<profiles::Alist<ModelPrice>>(node)?;
-            values.agents_model_prices =
-                prices(pairs).map_err(|m| Bad::at(node, None, m.message()))?;
-        }
-        "drgnx-runners-send" => {
-            let v: String = de(node)?;
-            if !["all", "heavy", "none"].contains(&v.as_str()) {
-                return Err(Bad::at(node, None, "\"all\", \"heavy\" or \"none\""));
-            }
-            values.runners_send = v;
-        }
-        "drgnx-runners-heavy" => values.runners_heavy = de(node)?,
-        "drgnx-runners-image" => values.runners_image = de(node)?,
-        "drgnx-runners-weight" => values.runners_weight = de(node)?,
-        "drgnx-runners-project-visibility" => {
-            let v: String = de(node)?;
-            if !["public", "private"].contains(&v.as_str()) {
-                return Err(Bad::at(node, None, "\"public\" or \"private\""));
-            }
-            values.runners_project_visibility = v;
-        }
-        "drgnx-runners-shared-overlay" => values.runners_shared_overlay = de(node)?,
-        "drgnx-runners-job-keys" => values.runners_job_keys = de(node)?,
-        "drgnx-runners-mac-tools" => values.runners_mac_tools = de(node)?,
-        "drgnx-runners-mac-toolchains" => values.runners_mac_toolchains = de(node)?,
-        "drgnx-runners-origin-key" => values.runners_origin_key = de(node)?,
-        "drgnx-runners-jobs-overlay" => values.runners_jobs_overlay = de(node)?,
-        "drgnx-recordings-root" => values.recordings_root = de(node)?,
-        "drgnx-sandbox-proxy-pinned-addresses" => {
-            let profiles::Alist(pairs) = de::<profiles::Alist<std::net::IpAddr>>(node)?;
-            values.sandbox_proxy_pins = pairs;
-        }
-        "drgnx-search-model-mirror" => values.search_model_mirror = de(node)?,
-        "drgnx-search-builtin" => values.search_builtin = de(node)?,
-        "drgnx-search-rules" => {
-            let profiles::Alist(pairs) = de::<profiles::Alist<Vec<String>>>(node)?;
-            values.search_rules =
-                search_rules(pairs).map_err(|why| Bad::at(node, None, why.message()))?;
-        }
-        "drgnx-search-off" => values.search_off = de(node)?,
-        "drgnx-search-base" => values.search_base = de(node)?,
-        "drgnx-search-cache-cap" => values.search_cache_cap = de(node)?,
-        "drgnx-search-battery-engine" => values.search_battery_engine = de(node)?,
-        "drgnx-search-gpus" => values.search_gpus = de(node)?,
-        "drgnx-search-battery-gpu" => values.search_battery_gpu = de(node)?,
-        "drgnx-search-no-gpu" => values.search_no_gpu = de(node)?,
-        "drgnx-search-gpus-noticed" => values.search_gpus_noticed = de(node)?,
-        "drgnx-search-cpu-limit" => values.search_cpu_limit = de(node)?,
-        "drgnx-search-memory-limit" => values.search_memory_limit = de(node)?,
-        "drgnx-search-vram-limit" => values.search_vram_limit = de(node)?,
-        "drgnx-search-gpu-busy" => values.search_gpu_busy = de(node)?,
-        "drgnx-search-ignore-rules" => {
-            let v: String = de(node)?;
-            if !["index", "real"].contains(&v.as_str()) {
-                return Err(Bad::at(node, None, "\"index\" or \"real\""));
-            }
-            values.search_ignore_rules = v;
-        }
-        "drgnx-agents-plugins" => values.agents_plugins = de(node)?,
-        "drgnx-agents-hook-rules" => {
-            let v: Value = de(node)?;
-            values.agents_hook_rules = hook_rules(&v).map_err(|(path, message)| Bad {
-                path: (!path.is_empty()).then_some(path),
-                message,
-                span: node.span,
-            })?;
-        }
-        "drgnx-agents-hook-rules-off" => values.agents_hook_rules_off = de(node)?,
-        "drgnx-agents-browser-program" => {
-            let v = de(node)?;
-            check_browser_program(&v).map_err(|m| Bad::at(node, None, m.message()))?;
-            values.agents_browser_program = v;
-        }
-        "drgnx-agents-browser-local-ports" => {
-            let v: Vec<u16> = de(node)?;
-            check_browser_ports(&v).map_err(|m| Bad::at(node, None, m.message()))?;
-            values.agents_browser_local_ports = v;
-        }
-        "drgnx-agents-browser-deny-hosts" => values.agents_browser_deny_hosts = de(node)?,
-        "drgnx-agents-browser-max-message" => {
-            let v = de(node)?;
-            check_max_message(v).map_err(|m| Bad::at(node, None, m.message()))?;
-            values.agents_browser_max_message = v;
-        }
-        "drgnx-agents-browser-idle" => values.agents_browser_idle = de(node)?,
-        "drgnx-agents-browser-once-window" => values.agents_browser_once_window = de(node)?,
-        "drgnx-agents-session-memory" => {
-            let v: String = de(node)?;
-            check_memory(&v).map_err(|m| Bad::at(node, None, m.message()))?;
-            values.agents_session_memory = v;
-        }
-        "drgnx-agents-browser-memory-high" => {
-            let v = de(node)?;
-            check_memory_high(v).map_err(|m| Bad::at(node, None, m.message()))?;
-            values.agents_browser_memory_high = v;
-        }
-        other => {
-            return Err(Bad::at(
-                node,
-                None,
-                format!("{other} is not a runtime setting"),
-            ));
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn images(pairs: Vec<(String, String)>) -> Vec<ContainerImage> {
     pairs
         .into_iter()
@@ -724,13 +703,15 @@ pub(crate) fn images(pairs: Vec<(String, String)>) -> Vec<ContainerImage> {
 /// The shipped defaults, read once from [`DEFAULTS`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Defaults {
-    /// The strict default of every `strict` runtime setting; the others are empty (nil).
+    /// The default of every runtime setting.
     pub values: RuntimeValues,
-    /// `drgnx-ai-presets`: the providers drgnx knows without configuration.
+    /// The same, as JSON by setting name: the `built-in` level of the stack.
+    pub json: std::collections::BTreeMap<&'static str, Value>,
+    /// `ai.presets`: the providers drgnx knows without configuration.
     pub presets: Vec<ProviderEntry>,
-    /// `drgnx-ai-default-roles`: each role's chain when nobody names one.
+    /// `ai.default-roles`: each role's chain when nobody names one.
     pub roles: Vec<RoleChain>,
-    /// `drgnx-agents-builtin-profiles`.
+    /// `agents.builtin-profiles`.
     pub profiles: Vec<AgentProfile>,
     /// What did not read (none in a shipped build: `defaults_parse` holds it so).
     pub problems: Vec<String>,
@@ -742,46 +723,74 @@ pub fn defaults() -> &'static Defaults {
     D.get_or_init(|| parse_defaults(DEFAULTS))
 }
 
-/// TEXT (a `runtime-defaults.el`) as [`Defaults`]; what does not read is a problem, and its part stays empty.
+/// The value at the dotted KEY (`agents.profiles`) of a TOML document read as JSON.
+fn at<'a>(root: &'a Value, key: &str) -> Option<&'a Value> {
+    key.split('.').try_fold(root, |v, seg| v.get(seg))
+}
+
+/// TEXT (a `defaults.toml`) as [`Defaults`]; what does not read is a problem, and its part stays empty.
 pub fn parse_defaults(text: &str) -> Defaults {
     let mut d = Defaults::default();
-    let file = match parse_settings(text.as_bytes(), "drgnx-settings", Limits::default()) {
-        Ok(f) => f,
-        Err(r) => {
-            d.problems.push(format!("runtime-defaults.el: {r}"));
+    let root = match skipan::parse_toml(text) {
+        Ok(r) => r,
+        Err(e) => {
+            d.problems.push(format!("defaults.toml: {e}"));
             return d;
         }
     };
-    d.problems.extend(
-        file.problems
-            .iter()
-            .map(|p| format!("runtime-defaults.el: {}", p.message)),
-    );
-    for e in file.entries.iter().filter(|e| e.scope.is_empty()) {
-        let got = match e.var.as_str() {
-            "drgnx-ai-presets" => providers::entries(&e.value).map(|p| d.presets = p),
-            "drgnx-ai-default-roles" => providers::roles(&e.value).map(|r| d.roles = r),
-            "drgnx-agents-builtin-profiles" => profiles::profiles(&e.value).map(|p| d.profiles = p),
-            name if strict(name) => decode(name, &e.value, &mut d.values),
-            other => {
-                d.problems.push(format!(
-                    "runtime-defaults.el: {other} is not a runtime default"
-                ));
-                Ok(())
-            }
+    fn list<T: serde::de::DeserializeOwned>(
+        root: &Value,
+        key: &str,
+        name: &str,
+        set: impl Fn(&mut T, String),
+        problems: &mut Vec<String>,
+    ) -> Vec<T> {
+        let Some(Value::Array(items)) = at(root, key) else {
+            problems.push(format!("defaults.toml: {key} is not a list of tables"));
+            return Vec::new();
         };
-        if let Err(bad) = got {
-            d.problems
-                .push(format!("runtime-defaults.el: {}: {}", e.var, bad.text()));
+        let mut out = Vec::new();
+        for item in items {
+            match serde_json::from_value::<T>(item.clone()) {
+                Ok(mut t) => {
+                    if let Some(n) = item.get(name).and_then(Value::as_str) {
+                        set(&mut t, n.to_string());
+                    }
+                    out.push(t);
+                }
+                Err(e) => problems.push(format!("defaults.toml: {key}: {e}")),
+            }
         }
+        out
     }
-    for s in RUNTIME.iter().filter(|s| s.on_error == OnError::Strict) {
-        if !file.entries.iter().any(|e| e.var == s.name) {
-            d.problems.push(format!(
-                "runtime-defaults.el: no strict default for {}",
-                s.name
-            ));
+    d.presets = list(
+        &root,
+        "ai.presets",
+        "id",
+        |p: &mut ProviderEntry, n| p.id = n,
+        &mut d.problems,
+    );
+    d.roles = list(
+        &root,
+        "ai.default-roles",
+        "role",
+        |_: &mut RoleChain, _| {},
+        &mut d.problems,
+    );
+    d.profiles = list(
+        &root,
+        "agents.builtin-profiles",
+        "name",
+        |p: &mut AgentProfile, n| p.name = n,
+        &mut d.problems,
+    );
+    for s in RUNTIME {
+        let v = at(&root, s.name).cloned().unwrap_or(Value::Null);
+        if let Err(e) = overrides::from_json(s.name, &v, &mut d.values) {
+            d.problems
+                .push(format!("defaults.toml: {}: {}", s.name, e.message));
         }
+        d.json.insert(s.name, v);
     }
     d
 }
@@ -791,276 +800,4 @@ pub fn strict(name: &str) -> bool {
     RUNTIME
         .iter()
         .any(|s| s.name == name && s.on_error == OnError::Strict)
-}
-
-/// The last read of `settings.el`, and the file's stamp then.
-#[derive(Debug)]
-pub struct Current {
-    /// None until the file was read once (a front without a config folder: the shipped defaults).
-    stamp: Option<load::Stamp>,
-    pub loaded: Loaded,
-}
-
-impl Current {
-    /// `status.settings`.
-    pub fn status(&self) -> SettingsStatus {
-        let l = &self.loaded;
-        SettingsStatus {
-            file: match l.file {
-                FileState::Failed => SettingsFileState::Failed,
-                FileState::Ok | FileState::Absent => SettingsFileState::Ok,
-            },
-            problems: l.problems.len() as u64,
-            presets: l.providers.len() as u64,
-            profiles: l.values.profile_names().len() as u64,
-        }
-    }
-
-    /// Each problem as the `notice` event's data.
-    pub fn notices(&self) -> Vec<Value> {
-        self.loaded.problems.iter().map(notice).collect()
-    }
-}
-
-/// PROBLEM as a `notice` (one id per setting, or for the file).
-fn notice(problem: &Problem) -> Value {
-    json!({
-        "source": "hub",
-        "severity": "warn",
-        "id": format!("settings-{}", problem.setting.unwrap_or("file")),
-        "life": "event",
-        "text": problem.text,
-    })
-}
-
-/// The hub's settings: read at start, and again whenever the file's stamp changed when a session starts (and on
-/// `config/changed`, unified settings Task 21).
-pub struct Settings {
-    /// What is in effect: the file's (and the defaults'), the global overrides over it.
-    current: Mutex<Arc<Current>>,
-    /// The last read of the file alone.
-    file: Mutex<Arc<Current>>,
-    /// The editor's sets (`config/settings`).
-    overrides: Mutex<overrides::Overrides>,
-    overrides_loaded: AtomicBool,
-    /// One read, or one set of overrides, at a time.
-    reading: tokio::sync::Mutex<()>,
-    /// The config folder and `runtime.db`, once the server opened it.
-    store: OnceLock<(PathBuf, urdr::Handle)>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings::new()
-    }
-}
-
-impl Settings {
-    /// The shipped defaults only, until [`Settings::open`] and [`Settings::refresh`].
-    pub fn new() -> Settings {
-        let d = defaults();
-        let values = d.values.clone();
-        let (providers, _) = providers::table(&d.presets, &values.ai_providers);
-        let initial = Arc::new(Current {
-            stamp: None,
-            loaded: Loaded {
-                file: FileState::Absent,
-                values,
-                providers,
-                problems: Vec::new(),
-                kv: Kv::default(),
-            },
-        });
-        Settings {
-            current: Mutex::new(initial.clone()),
-            file: Mutex::new(initial),
-            overrides: Mutex::new(overrides::Overrides::default()),
-            overrides_loaded: AtomicBool::new(false),
-            reading: tokio::sync::Mutex::new(()),
-            store: OnceLock::new(),
-        }
-    }
-
-    /// `settings.el` in CONFIG_DIR as KV's last good values allow (no file: the defaults).
-    pub fn load(config_dir: &Path, kv: &Kv) -> Loaded {
-        load::load(config_dir, kv)
-    }
-
-    /// Read from CONFIG_DIR, keeping the last good values in RUNTIME (`runtime.db`).
-    pub fn open(&self, config_dir: PathBuf, runtime: urdr::Handle) {
-        stofn::soft::done(self.store.set((config_dir, runtime)), "mod");
-    }
-
-    pub fn current(&self) -> Arc<Current> {
-        saman::lock(&self.current).clone()
-    }
-
-    /// Whether [`Settings::open`] was called (the hub; a test front has no config folder).
-    pub fn is_open(&self) -> bool {
-        self.store.get().is_some()
-    }
-
-    /// Put the global overrides over the file's values: what is in effect now. The file is copied under the overrides'
-    /// lock, which is held until the result is published.
-    fn compose(&self) {
-        let overrides = saman::lock(&self.overrides);
-        let file = saman::lock(&self.file).clone();
-        let current = match overrides.scope(None) {
-            None | Some([]) => file,
-            Some(list) => {
-                let mut loaded = file.loaded.clone();
-                overrides::apply(&mut loaded.values, list);
-                let (providers, skipped) =
-                    providers::table(&defaults().presets, &loaded.values.ai_providers);
-                loaded.providers = providers;
-                loaded
-                    .problems
-                    .retain(|p| !(p.setting == Some("drgnx-ai-providers") && p.line.is_none()));
-                loaded.problems.extend(load::skipped_problems(skipped));
-                Arc::new(Current {
-                    stamp: file.stamp,
-                    loaded,
-                })
-            }
-        };
-        *saman::lock(&self.current) = current;
-    }
-
-    /// NAME's value in effect for PROJECT (none: global), as JSON of its runtime type, and whether PROJECT has ever
-    /// sent its values (phase 6's card asks).  The project's override, else the global one, else `settings.el`, else
-    /// the shipped default.  None for a name that is not a runtime setting.
-    pub fn effective(&self, name: &str, project: Option<&str>) -> Option<(Value, bool)> {
-        let overrides = saman::lock(&self.overrides);
-        let seen = project.is_none_or(|p| overrides.scope(Some(p)).is_some());
-        let own = project
-            .and_then(|p| overrides.scope(Some(p)))
-            .and_then(|l| l.iter().rev().find(|o| o.name == name));
-        let value = match own {
-            Some(o) => o.value.clone(),
-            None => overrides::to_json(name, &self.current().loaded.values)?,
-        };
-        Some((value, seen))
-    }
-
-    /// NAME's value in PROJECT's own set, or none when PROJECT never sent one for it (unlike [`Self::effective`], which
-    /// falls back to the global value): a setting a project's value is added to, not put in place of.
-    pub fn project_value(&self, name: &str, project: &str) -> Option<Value> {
-        let overrides = saman::lock(&self.overrides);
-        overrides
-            .scope(Some(project))?
-            .iter()
-            .rev()
-            .find(|o| o.name == name)
-            .map(|o| o.value.clone())
-    }
-
-    /// NAME's global value in effect and every project's own value for it (a project that never sent one adds
-    /// nothing): what a runner set up for all projects at once needs (a Mac's toolchains).
-    pub fn values_everywhere(&self, name: &str) -> Vec<Value> {
-        let projects: Vec<String> = {
-            let overrides = saman::lock(&self.overrides);
-            overrides.projects().map(String::from).collect()
-        };
-        self.effective(name, None)
-            .map(|(v, _)| v)
-            .into_iter()
-            .chain(projects.iter().filter_map(|p| self.project_value(name, p)))
-            .collect()
-    }
-
-    /// The global set of overrides now (empty when the editor never sent one).
-    pub fn global_overrides(&self) -> Vec<overrides::Override> {
-        saman::lock(&self.overrides)
-            .scope(None)
-            .map(<[_]>::to_vec)
-            .unwrap_or_default()
-    }
-
-    /// `config/settings`: LIST is the whole set of PROJECT (none: global), kept as the last good one.  A name that
-    /// is not a runtime setting, a global one in a project's set ([`overrides::PER_PROJECT`]) or a value that does
-    /// not fit its type is refused with its path, and nothing changes.
-    pub async fn set_overrides(
-        &self,
-        project: Option<&str>,
-        list: Vec<overrides::Override>,
-    ) -> Result<u64, runstav::wire::Error> {
-        if project == Some("global") {
-            return Err(runstav::wire::Error {
-                code: runstav::wire::ErrorCode::InvalidParams,
-                message: "global is the name of the global set, not a project".into(),
-                path: Some("project".into()),
-            });
-        }
-        if let Err((i, why)) = overrides::validate(&list, project.is_some()) {
-            return Err(runstav::wire::Error {
-                code: runstav::wire::ErrorCode::InvalidParams,
-                message: why.message,
-                path: Some(format!("overrides[{i}].{}", why.path)),
-            });
-        }
-        // one at a time with refresh and each other: the kv row and memory hold the same last set, and compose
-        // never publishes a file copy older than the one refresh put
-        let _one = self.reading.lock().await;
-        if let Some((_, db)) = self.store.get() {
-            vitni::kv::kv_set(db, &overrides::kv_key(project), &overrides::to_text(&list)).await;
-        }
-        let n = list.len() as u64;
-        saman::lock(&self.overrides).set(project, list);
-        self.compose();
-        Ok(n)
-    }
-
-    /// Read `settings.el` again when its stamp changed since the last read (the first time always): the notices of
-    /// the problems the last read did not have.  Nothing before [`Settings::open`].
-    pub async fn refresh(&self) -> Vec<Value> {
-        let Some((dir, db)) = self.store.get() else {
-            return Vec::new();
-        };
-        let _one = self.reading.lock().await;
-        if !self.overrides_loaded.swap(true, Ordering::Relaxed) {
-            let kept = overrides::Overrides::load(db).await;
-            let mut mine = saman::lock(&self.overrides);
-            // a set sent before the first read stays
-            for scope in std::iter::once(None).chain(kept.projects().map(Some)) {
-                if mine.scope(scope).is_none()
-                    && let Some(list) = kept.scope(scope)
-                {
-                    mine.set(scope, list.to_vec());
-                }
-            }
-        }
-        let before = saman::lock(&self.file).clone();
-        let stamp = load::stamp(&dir.join(load::FILE));
-        if before.stamp.is_some() && before.stamp == Some(stamp) {
-            self.compose();
-            return Vec::new();
-        }
-        let kv = Kv::from_text(vitni::kv::kv_get(db, load::KV_LAST_GOOD).await.as_deref());
-        let (dir2, kv2) = (dir.clone(), kv.clone());
-        let loaded = match eykt::clock::blocking(move || load::load(&dir2, &kv2)).await {
-            Ok(l) => l,
-            Err(e) => {
-                tracing::warn!("settings.el was not read: {e}");
-                return Vec::new();
-            }
-        };
-        if loaded.kv != kv {
-            vitni::kv::kv_set(db, load::KV_LAST_GOOD, &loaded.kv.to_text()).await;
-        }
-        for p in &loaded.problems {
-            tracing::warn!("{}", p.text);
-        }
-        let new: Vec<Value> = loaded
-            .problems
-            .iter()
-            .filter(|p| !before.loaded.problems.contains(p))
-            .map(notice)
-            .collect();
-        *saman::lock(&self.file) = Arc::new(Current {
-            stamp: Some(stamp),
-            loaded,
-        });
-        self.compose();
-        new
-    }
 }

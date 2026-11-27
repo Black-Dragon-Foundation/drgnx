@@ -25,7 +25,7 @@ struct Rig {
     writer: Writer,
 }
 
-/// A `runtime.db`, the settings with the `plugin` tier TIER of `drgnx-agents-net-hosts`, and a work.db for events.
+/// A `runtime.db`, the settings with the `plugin` tier TIER of `agents.net-hosts`, and a work.db for events.
 async fn rig(tier: &[&str]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
@@ -36,7 +36,7 @@ async fn rig(tier: &[&str]) -> Rig {
         .set_overrides(
             None,
             vec![Override {
-                name: "drgnx-agents-net-hosts".into(),
+                name: "agents.net-hosts".into(),
                 value: json!({ "plugin": tier }),
                 source: "test".into(),
             }],

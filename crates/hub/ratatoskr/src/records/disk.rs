@@ -546,14 +546,10 @@ pub(crate) fn add_sources(f: &crate::front::Front, data: &Path) {
     )));
     let settings = f.settings.clone();
     queue.add_disk_source(Arc::new(RecordingsSource::new(
-        Box::new(
-            move || match settings.effective("drgnx-recordings-root", None) {
-                Some((Value::String(p), _)) if Path::new(&p).is_absolute() => {
-                    Some(PathBuf::from(p))
-                }
-                _ => None,
-            },
-        ),
+        Box::new(move || match settings.effective("recordings.root", None) {
+            Some((Value::String(p), _)) if Path::new(&p).is_absolute() => Some(PathBuf::from(p)),
+            _ => None,
+        }),
         Box::new(|| {
             crate::recording::status()
                 .filter(|s| s.mode == runstav::methods::hub::RecordingMode::Record)

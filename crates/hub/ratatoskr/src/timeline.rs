@@ -273,7 +273,7 @@ impl Snap {
                     "source": "agents", "severity": "warning", "id": "agents-checkpoint-cap",
                     "life": "session",
                     "text": "Step snapshots stopped: the checkpoint cap is reached and no task has finished. \
-                             Raise drgnx-agents-checkpoint-cap or finish a task.",
+                             Raise agents.checkpoint-cap or finish a task.",
                 }),
             );
         }

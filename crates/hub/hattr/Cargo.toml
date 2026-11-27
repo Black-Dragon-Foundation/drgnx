@@ -1,6 +1,6 @@
 [package]
 name = "hattr"
-description = "Hattr, the hub's settings: settings.el and the shipped runtime defaults read as data, decoded, checked, overridden per project, kept last-good in runtime.db"
+description = "Hattr, the hub's settings: the settings files and the shipped defaults read through skipan, decoded, checked, overridden per project, kept last-good in runtime.db"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,7 +17,7 @@ runstav = { path = "../runstav", version = "0.1.0" }
 norn = { path = "../norn", version = "0.1.0" }  # the matrix and the hook rules' parser
 hrafn = { path = "../hrafn", version = "0.1.0" }  # the search rule set
 sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # ContainerImage, the container caps
-huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # settings.el and runtime-defaults.el, as data
+skipan = { path = "../../std/skipan", version = "0.1.0" }  # the levels, the TOML files and the provenance
 villa.workspace = true
 saman.workspace = true
 serde.workspace = true

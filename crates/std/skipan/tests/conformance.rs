@@ -1118,6 +1118,24 @@ fn a_levels_own_reader_checks_the_file_before_it_is_read_or_edited() {
 }
 
 #[test]
+fn clearing_a_projects_overrides_leaves_the_others() {
+    let s = settings();
+    s.set_override("editor.theme", json!("p"), Some("p1"), "user")
+        .expect("sets");
+    s.set_override("editor.theme", json!("g"), None, "user")
+        .expect("sets");
+    s.clear_overrides(Some("p1"));
+    let snap = s.snapshot();
+    assert_eq!(
+        snap.value_in("editor.theme", &project("p1"))
+            .expect("value"),
+        json!("g")
+    );
+    s.clear_overrides(None);
+    assert_eq!(s.get::<String>("editor.theme").expect("get"), "light");
+}
+
+#[test]
 fn a_toml_text_is_one_json_object() {
     let got = skipan::parse_toml("a = 1\n[t]\nb = [\"x\"]\n[[l]]\nn = 2.5\n").expect("parses");
     assert_eq!(got, json!({"a": 1, "t": {"b": ["x"]}, "l": [{"n": 2.5}]}));

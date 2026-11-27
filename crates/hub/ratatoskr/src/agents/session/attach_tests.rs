@@ -92,7 +92,7 @@ impl Fx {
         crate::fsio::write(
             &file,
             format!(
-                "(drgnx-settings :version 1 (drgnx-agents-profiles ({})))\n",
+                "(settings :version 1 (agents.profiles ({})))\n",
                 list.join(" ")
             ),
         )

@@ -387,7 +387,7 @@ fn mirror_setting_used() {
         ratatoskr::fsio::write(
             &file,
             format!(
-                "(drgnx-settings\n :version 1\n (drgnx-search-model-mirror \"{}\"))\n",
+                "(settings\n :version 1\n (search.model-mirror \"{}\"))\n",
                 r.base
             ),
         )
@@ -591,7 +591,7 @@ fn no_download_on_an_idle_path() {
     ratatoskr::fsio::write(
         &file,
         format!(
-            "(drgnx-settings\n :version 1\n (drgnx-search-model-mirror \"{}\"))\n",
+            "(settings\n :version 1\n (search.model-mirror \"{}\"))\n",
             r.base
         ),
     )
@@ -669,9 +669,7 @@ fn an_install_end_reopens_the_open_projects() {
     let file = conf.join("settings.el");
     ratatoskr::fsio::write(
         &file,
-        format!(
-            "(drgnx-settings\n :version 1\n (drgnx-search-model-mirror \"http://127.0.0.1:{port}\"))\n"
-        ),
+        format!("(settings\n :version 1\n (search.model-mirror \"http://127.0.0.1:{port}\"))\n"),
     )
     .unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();

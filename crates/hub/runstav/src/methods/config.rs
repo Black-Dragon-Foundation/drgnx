@@ -48,7 +48,7 @@ impl JsonSchema for SettingValue {
 /// One runtime setting's value.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct SettingOverride {
-    /// A runtime setting's name (`drgnx-ai-providers`, …); another name is refused.
+    /// A runtime setting's name (`ai.providers`, …); another name is refused.
     pub name: Bounded<String, 128>,
     /// The value as JSON of the setting's runtime type (an alist is an object, a plist an object).
     pub value: SettingValue,
