@@ -1,4 +1,5 @@
-//! Recording a run, and replaying one (docs/develop/recordings.md).
+//! Spegill: recording a run, and replaying one (docs/develop/recordings.md).  The hub reaches it as
+//! `ratatoskr::recording` and passes in its build's commit ([`start`]).
 //!
 //! `DRGNX_RECORD=DIR` or `DRGNX_REPLAY=DIR` in `serve`'s environment; both at once is refused at start, and so is a
 //! replay of a directory that is not a recording this hub reads.  No Lisp setting turns either on: a recording is one
@@ -35,6 +36,12 @@ use runstav::paths::Env;
 use runstav::recording::{self as rec, Roots, Scrub};
 use serde_json::{Map, Value, json};
 
+// the hub's modules this file was written against, from the crates they moved to
+use eykt::clock;
+use hattr as settings;
+use stofn::{fsio, proc, soft};
+use vitni::log;
+
 /// What this hub does with its run.
 enum Mode {
     Record(Arc<Recorder>),
@@ -67,8 +74,9 @@ fn var<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty())
 }
 
-/// At start: what ENV asks for, set up (the recorder, or the replayer started).  Err: the hub does not start.
-pub async fn start(env: &Env) -> villa::Result<()> {
+/// At start: what ENV asks for, set up (the recorder, or the replayer started).  COMMIT is the hub build's, for a
+/// recording's manifest.  Err: the hub does not start.
+pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
     match (var(env, "DRGNX_RECORD"), var(env, "DRGNX_REPLAY")) {
         (Some(_), Some(_)) => Err(villa::Error::invalid(
             "DRGNX_RECORD and DRGNX_REPLAY cannot both be set: a run is recorded or replayed",
@@ -80,7 +88,7 @@ pub async fn start(env: &Env) -> villa::Result<()> {
                     "DRGNX_RECORD_PROVENANCE is {provenance:?}: mock or live"
                 )));
             }
-            let r = Recorder::start(Path::new(dir), Roots::of_env(env), provenance)
+            let r = Recorder::start(Path::new(dir), Roots::of_env(env), provenance, commit)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             // the caps `bin/drgnx record start` was given, for the manifest and the report (the run enforces them)
             if let Some(caps) = var(env, "DRGNX_RECORD_CAPS")
@@ -331,7 +339,12 @@ pub struct Recorder {
 
 impl Recorder {
     /// A new run in DIR (made; one that holds a recording already is refused): its manifest, then the writer.
-    fn start(dir: &Path, roots: Roots, provenance: &str) -> Result<Arc<Recorder>, String> {
+    fn start(
+        dir: &Path,
+        roots: Roots,
+        provenance: &str,
+        commit: &str,
+    ) -> Result<Arc<Recorder>, String> {
         if dir.join("manifest.json").exists() {
             return Err(format!(
                 "{} holds a recording already: record into a new directory",
@@ -345,7 +358,7 @@ impl Recorder {
             "release"
         };
         let started = crate::log::rfc3339(crate::clock::wall_secs() as u64);
-        let manifest = rec::manifest(provenance, &started, crate::version::COMMIT, build, &roots);
+        let manifest = rec::manifest(provenance, &started, commit, build, &roots);
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
         crate::fsio::write(dir.join("manifest.json"), text + "\n")
             .map_err(|e| format!("cannot write {}/manifest.json: {e}", dir.display()))?;
