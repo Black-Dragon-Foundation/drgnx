@@ -1,0 +1,32 @@
+jobs = 1
+project = "fixture-python"
+
+# The image digests of these fixtures are placeholders until the desktop's registry pins the real ones.
+[toolchains.python]
+image = "docker.io/library/python:3.13@sha256:0000000000000000000000000000000000000000000000000000000000000004"
+
+[[stage]]
+name = "build"
+preset = "python"
+toolchain = "python"
+run = ["python3", "-m", "compileall", "-q", "fixture"]
+inputs = ["pyproject.toml", "fixture/**"]
+
+[[stage]]
+name = "test"
+preset = "python"
+toolchain = "python"
+run = ["python3", "-m", "pytest", "--junitxml=junit.xml"]
+inputs = ["pyproject.toml", "fixture/**", "tests/**"]
+needs = ["build"]
+
+[[stage]]
+name = "lint"
+preset = "python"
+toolchain = "python"
+run = ["python3", "-m", "pyflakes", "fixture"]
+inputs = ["fixture/**"]
+class = "light"
+
+[gate]
+stages = ["build", "test", "lint"]

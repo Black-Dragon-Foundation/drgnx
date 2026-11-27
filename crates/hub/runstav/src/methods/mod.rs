@@ -460,6 +460,8 @@ params! {
     // a runner's disk (runners W1, §4.8)
     RunnersDisk(runners::DiskParams),
     RunnersReclaim(runners::ReclaimParams),
+    RunnersTelemetrySubscribe(runners::TelemetrySubscribe),
+    RunnersTelemetryRange(runners::TelemetryRange),
     RunnersPin(runners::PinParams),
     // runner jobs (runners lane A2): checks, status, why, pins, artifacts
     JobsCheck(runners::CheckParams),

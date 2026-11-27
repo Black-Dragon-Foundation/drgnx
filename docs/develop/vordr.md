@@ -23,6 +23,27 @@ reads it with `toml_edit`, so every refusal carries its file and line (`LintErro
   base commit; then the overlay (the project setting `jobs-overlay`, a folder with its own `jobs.toml`). A job that
   comes from the overlay places only on `mine` runners, and the overlay's files are never mirrored.
 
+## Presets (`preset`, `units`)
+
+`preset::parse(text, file, name)` reads one preset file with the same `file:line` refusals; `preset::builtin(name)`
+reads the embedded ones (`presets/*.toml`, listed in `presets/builtin.rs`). `preset::resolve(pack, stage, entry)` picks
+the project's preset by name first (`JobPack::presets`, set by the caller that read `.drgnx/presets/`), then the
+built-in one, lets the stage's `env` and `parser` win over the preset's, and inlines the preset into the stage's
+entry, so `JobPack::resolve` gives a key that sees a preset change. A stage with no `preset` keeps its key.
+`render_point` turns an output's `point` and a lease's folder into env, argv items and a bind mount.
+
+The `[units]` readers are plugins in `units/`: `lines` (`NAME DIR DEP…`, for any tool that can print it),
+`cargo_metadata` and `npm_workspaces` (for tools whose own listing is not that shape).
+
+### Adding a preset
+
+1. Add `presets/NAME.toml` (copy the closest one; every key is listed in `preset.rs`) and one line in
+   `presets/builtin.rs`.
+2. `every_builtin_preset_lints_clean` covers the file; add a fixture project under `test/fixtures/projects/` when the
+   language is a launch target.
+3. A tool whose unit listing is not `NAME DIR DEP…` needs a reader in `units/` (a pure function over text) and a
+   `Reader` variant; prefer making the tool print `lines`.
+
 Tests: `the_hello_c_pack_parses`, `each_reserved_field_says_not_built_yet`, `a_limit_without_a_reason_is_refused`,
 `the_allowed_keys_are_in_the_fields_list` and the rest of `jobs::tests`.
 

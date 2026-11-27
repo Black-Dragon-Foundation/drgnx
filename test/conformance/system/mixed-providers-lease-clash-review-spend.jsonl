@@ -25,6 +25,7 @@
 {"do": "expect", "conn": "e", "json": {"event": "card", "data": {"job": "$job", "kind": "overlap", "title": "Task 1 and Task 2 both change note.txt"}}, "within_ms": 90000}
 {"do": "file", "path": "$ROOT/r.log", "contains": "[drgnx review $job#1]", "within_ms": 120000}
 {"do": "file", "path": "$ROOT/r.log", "contains": "[drgnx review $job#2]", "within_ms": 120000}
+{"do": "expect", "conn": "e", "json": {"event": "job", "data": {"id": "$job", "status": "done"}}, "within_ms": 180000}
 {"do": "expect_silent", "conn": "q", "for_ms": 25000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "job/status", "params": {"id": "$job"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"id": "$job", "status": "done", "tasks": [{"n": 1, "status": "done"}, {"n": 2, "status": "done"}]}}, "within_ms": 10000}

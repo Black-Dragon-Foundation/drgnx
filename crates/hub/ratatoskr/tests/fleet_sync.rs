@@ -658,3 +658,128 @@ mod sync_rows {
         })
     }
 }
+
+mod telemetry_rows {
+    use super::*;
+    use ratatoskr::runners::telemetry::Sink;
+    use runstav::methods::runners::TelemetryBatch;
+    use sleipnir::proto::telemetry::Level;
+    use std::sync::Mutex;
+
+    /// A sink that keeps every batch it is given.
+    fn keeping() -> (Sink, Arc<Mutex<Vec<TelemetryBatch>>>) {
+        let kept: Arc<Mutex<Vec<TelemetryBatch>>> = Arc::default();
+        let k = kept.clone();
+        (
+            Box::new(move |v| {
+                if let Ok(b) = serde_json::from_value(v) {
+                    k.lock().unwrap().push(b);
+                }
+                true
+            }),
+            kept,
+        )
+    }
+
+    /// The first sample at LEVEL under ID in BATCHES with METRIC among its values.
+    fn seen(
+        batches: &Mutex<Vec<TelemetryBatch>>,
+        level: &str,
+        id: impl Fn(&str) -> bool,
+        metric: &str,
+    ) -> Option<runstav::methods::runners::TelemetrySample> {
+        batches
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|b| b.samples.iter())
+            .find(|s| s.level == level && id(&s.id) && s.values.iter().any(|v| v.metric == metric))
+            .cloned()
+    }
+
+    /// [C] A synced job runs on r1 (so it holds a slot) while a viewer watches the job, slot and runner levels: the
+    /// stream shows the job's memory under its id, the slot with the job on it (one job, its memory), and the
+    /// machine's memory; and a range over the last minute finds the job's series in the runner's own history.
+    #[test]
+    #[ignore = "fleet"]
+    fn fleet_runner_top_shows_a_running_job_and_its_slot() {
+        saman::block_on_current(async move {
+            let (prefix, hub) = ("fltop", "hubtop");
+            let root = root("r1", "fl-top");
+            let img = image("r1");
+            let dir = tempfile::tempdir().unwrap();
+            let p = Project::new(dir.path(), "r1");
+            // shared: the runner fetches the pushed commit from the origin itself (a `mine` runner's job is sent as a
+            // bundle, built on the caller's thread)
+            let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
+            let mut outcomes = vec![];
+            ready(&q, &mut events, &mut outcomes).await;
+            let (jobs, job_batches) = keeping();
+            let (slots, slot_batches) = keeping();
+            let (machine, machine_batches) = keeping();
+            let watches = [
+                q.telemetry_watch("r1", Level::Job, vec![], 50, jobs),
+                q.telemetry_watch("r1", Level::Slot, vec![], 50, slots),
+                q.telemetry_watch("r1", Level::Runner, vec![], 50, machine),
+            ]
+            .map(|w| w.expect("watch"));
+            q.submit(job("xtop", "sleep 20", p.freeze(false), &img), now());
+            drive(
+                &q,
+                &mut events,
+                &mut outcomes,
+                "the job's memory seen",
+                |_, _| seen(&job_batches, "job", |id| id == "xtop", "mem_mib"),
+            )
+            .await;
+            let slot = drive(&q, &mut events, &mut outcomes, "its slot seen", |_, _| {
+                seen(&slot_batches, "slot", |_| true, "mem_mib").filter(|s| {
+                    s.values
+                        .iter()
+                        .any(|v| v.metric == "jobs" && v.value == 1.0)
+                })
+            })
+            .await;
+            assert!(!slot.id.is_empty(), "{slot:?}");
+            assert!(
+                seen(
+                    &machine_batches,
+                    "runner",
+                    |id| id == "runner",
+                    "mem_avail_mib"
+                )
+                .is_some(),
+                "the machine's series came too"
+            );
+            let at = stund::wall()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            let mut rx = q
+                .telemetry_range(
+                    "r1",
+                    sleipnir::proto::telemetry::Range {
+                        level: Level::Job,
+                        ids: vec!["xtop".into()],
+                        from: at - 60_000,
+                        to: at + 1000,
+                        step_ms: 0,
+                    },
+                )
+                .expect("ask the history");
+            let h = drive(&q, &mut events, &mut outcomes, "the history", |_, _| {
+                rx.try_recv().ok()
+            })
+            .await;
+            assert!(
+                h.series
+                    .iter()
+                    .any(|s| s.id == "xtop" && s.metric == "mem_mib"),
+                "{h:?}"
+            );
+            for w in watches {
+                q.telemetry_unwatch(w);
+            }
+        })
+    }
+}

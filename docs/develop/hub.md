@@ -2,6 +2,17 @@
 
 User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-the-gateway).
 
+## Crates of the hub
+
+`ratatoskr` is being split into crates, one wave at a time (plan: the ratatoskr split). A crate depends only on the
+crates above it in this table, and `standards.toml` (`[[layer]]`) fails a back-edge, a dev-dependency back-edge too.
+`ratatoskr` re-exports each moved module under its old path (`ratatoskr::fsio`, `crate::soft`), so callers did not change.
+
+| Crate | What | Depends on |
+|---|---|---|
+| `stofn` | the standards shims (`soft`, `fsio`, `proc`), `shell_env`, the wire error helpers, `Origin`, `Caller` and `peer_allowed`, a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
+| `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`) and `project::project_of` | `eitri`, `gleipnir`, `norn`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
+
 ## Processes
 
 - **The client** (`core/drgnx-hub-client.el`, feature `drgnx-hub-client`): everything an editor, the CLI or the
@@ -19,7 +30,7 @@ User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-t
   and never a provider key (`drgnx-hub-ensure` unsets every provider's `:key-env` for the start). Keys come over the
   socket instead (`gateway/keys`, below). Its `PATH` is the starting Emacs's, until an Emacs that read the user's
   login shell (`core/drgnx-shell-env.el`, at start and Shell: Reload Environment) finds `PATH`
-  changed and sends `env/set`. The front serves `env/set` itself (`ratatoskr/src/shell_env.rs`): the variables
+  changed and sends `env/set`. The front serves `env/set` itself (`stofn/src/shell_env.rs`): the variables
   are an overlay in the hub's memory (`ShellEnv`), and every process the hub starts next (agent sessions, jobs, podman,
   git for plan runs) takes its environment from the process's with the overlay applied, so `PATH` is the login
   shell's directories, then the hub's own that the shell's do not name. The hub's own environment is never changed.
@@ -1587,6 +1598,8 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |
 | `runners/remove` | user | `{confirm: boolean, name: Id}` | `{name: string}` | yes |
 | `runners/set` | user | `{accept?: "all" \| "heavy", island?: string, name: Id, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, trust?: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/telemetry/range` | user | `{from: natnum, ids?: [string], level: string, runner: Id, step_ms?: natnum, to: natnum}` | `{markers?: [TelemetryMarker], series?: [TelemetrySeries]}` | no |
+| `runners/telemetry/subscribe` | user | `{every_ms?: natnum, ids?: [string], level: string, runner: Id}` | `{every_ms: natnum, level: string, runner: Id, watch: natnum}` | no |
 | `runners/unbench` | user | `{name: Id}` | `Runner` | yes |
 | `say/end` | user | `{id: Id}` | `boolean` | yes |
 | `say/revise` | user | `{id: Id, text: Text}` | `boolean` | yes |
@@ -1734,7 +1747,7 @@ result is (`event(NAME).check`):
 | `lease-released` | the hub's housekeeping | `{task, agent, job}` |
 | `fallback` | the gateway (the front), jobs (the backend) | `{agent, from, to, why}`, from a job with `job` and `task` too |
 | `card` | jobs | `{id, job, task, kind, title}` |
-| `job` | jobs | `{id}`: its status, tasks or open cards changed |
+| `job` | jobs | `{id, status}`: its status, tasks or open cards changed; `status` is the job's status then |
 | `budget` | the gateway | `{job, spent, budget}` |
 | `request` | the gateway | `{job, task, agent, provider, model, status, input, output, cost}` |
 | `gateway/need-keys` | the gateway | `{providers: [Id]}`: a request needed these providers' keys, which the hub does not hold (at most once a minute each; a subscriber that connects later gets the pending ones after its `subscribe` answer) |
@@ -4856,6 +4869,25 @@ of rotation, its reason on a line of its own. `runner remove` without `--yes` on
 Tests: `norn::write::runners::` [D]; `runners::registry::` and `runner_cli::` [D]; `work::machines::` [D]; conformance
 `runners/methods-are-user-only` [B]; `tests/fleet_registry.rs` [C]: add (probe, copy, pull, bench, link), the contract's
 refusal with its list, the hub's own machine, a removal that leaves nothing of ours.
+
+## Runners: resource telemetry
+
+`runners/telemetry.rs` (the relay), `runners/queue.rs`, `runners/methods.rs`, `runner_cli.rs` (Task 38; the runner's
+half is docs/develop/sleipnir.md, "Resource telemetry"). The hub holds no samples: a runner keeps its own history.
+
+- **`runners/telemetry/subscribe {runner, level, ids, every_ms}`** (user): the queue asks the runner to stream
+  (`telemetry-watch`) and the answer is the stream's id. Each batch the runner sends reaches the caller's connection
+  as the event `runners-telemetry` (`{watch, runner, every_ms, samples, markers}`); a connection that has gone is
+  unwatched at its next batch, and the runner told. A lost link ends its runner's streams.
+- **`runners/telemetry/range {runner, level, ids, from, to, step_ms}`** (user): asked of the runner
+  (`telemetry-range`, answered within 30 s); at most 366 days.
+- **CLI.** `runner top` subscribes to the runner, slot and job levels on one connection and redraws `format_top`;
+  `runner telemetry` calls the range and prints JSON (`--json`) or one line a series.
+- **Settings.** The rates are the runner's own (`runner.conf` `[telemetry]`), not hub settings: they differ per
+  machine and apply on the machine without the hub.
+
+Tests: `runners::telemetry::` and `runner_cli::` [D]; `runstav` `telemetry_tests` [D]; conformance
+`runners/telemetry-is-user-only` [B]; `tests/fleet_sync.rs` `telemetry_rows::` [C] (a synced job, so it holds a slot).
 
 ## Runners: the disk
 

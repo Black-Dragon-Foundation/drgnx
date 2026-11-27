@@ -104,6 +104,9 @@ pub struct CardChoice {
 #[serde(deny_unknown_fields)]
 pub struct JobChanged {
     pub id: String,
+    /// The job's status as of this change: a subscriber waits for `done` on the event, not on a clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -262,6 +265,11 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "runners-changed",
             crate::methods::runners::Runners,
             "the runners changed (one added, removed, benched or back in rotation, its trust or state, its load): the whole list"
+        ),
+        event!(
+            "runners-telemetry",
+            crate::methods::runners::TelemetryBatch,
+            "a runner's resource samples and markers for a stream the connection subscribed to (runners/telemetry/subscribe), batched per 16 ms of the runner's clock"
         ),
         event!(
             "plugin",
@@ -550,6 +558,7 @@ mod tests {
                     // agent system part 2
                     "machines-changed",
                     "runners-changed",
+                    "runners-telemetry",
                     "plugin",
                     "runners/need-keys",
                     "runners/check-ended",

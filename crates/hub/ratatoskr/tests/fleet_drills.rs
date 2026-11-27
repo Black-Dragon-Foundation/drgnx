@@ -255,6 +255,10 @@ struct Drill {
     /// A set of jobs (the throughput row) meets the machine full as well as the gap between starts: the queue offers
     /// the job again, so those refusals are let through.
     a_set: bool,
+    /// The row sends trees to the runner (see `in_the_queue_thread`).
+    sends_trees: bool,
+    /// The opt-in container features the runner's `serve` is told it may give (`--feature PROJECT:FEATURE`).
+    features: Vec<String>,
     _user: UserConfig,
 }
 
@@ -295,6 +299,8 @@ impl Drill {
             told,
             sessions_max: 0,
             a_set: false,
+            sends_trees: false,
+            features: vec![],
             _user: user,
         }
     }
@@ -321,24 +327,28 @@ impl Drill {
 
     /// How the hub reaches the runner: `serve` on the control session, `cat` holding the bulk ones (the registry's).
     fn cfg(&self) -> RunnerCfg {
+        let mut control = vec![
+            format!("{}/bin/test/sleipnir", self.root),
+            "serve".into(),
+            "--root".into(),
+            self.root.clone(),
+            "--prefix".into(),
+            self.prefix.clone(),
+            "--hub-id".into(),
+            self.hub.clone(),
+            "--profile".into(),
+            self.profile.into(),
+        ];
+        for f in &self.features {
+            control.extend(["--feature".to_string(), f.clone()]);
+        }
         RunnerCfg {
             name: self.runner.clone(),
             host: self.runner.clone(),
             linger: true,
             cloud: None,
             remote: Remote {
-                control: vec![
-                    format!("{}/bin/test/sleipnir", self.root),
-                    "serve".into(),
-                    "--root".into(),
-                    self.root.clone(),
-                    "--prefix".into(),
-                    self.prefix.clone(),
-                    "--hub-id".into(),
-                    self.hub.clone(),
-                    "--profile".into(),
-                    self.profile.into(),
-                ],
+                control,
                 bulk_in: vec!["cat".into()],
                 bulk_out: vec!["cat".into()],
             },
@@ -420,10 +430,28 @@ impl Drill {
                 e => e,
             };
             let at = self.now();
-            self.outcomes.extend(self.q.on_link(ev, at));
+            let out = self.in_the_queue_thread(move |q| q.on_link(ev, at));
+            self.outcomes.extend(out);
         }
         let at = self.now();
-        self.outcomes.extend(self.q.tick(at).outcomes);
+        let out = self.in_the_queue_thread(move |q| q.tick(at).outcomes);
+        self.outcomes.extend(out);
+    }
+
+    /// F on the queue. A row that sends a tree (`inputs`) has the queue build its bundle with git, which starts a
+    /// runtime of its own: F then runs on a thread outside this one's runtime, as the hub's own callers run it.
+    fn in_the_queue_thread(
+        &self,
+        f: impl FnOnce(Arc<Queue>) -> Vec<Outcome> + Send + 'static,
+    ) -> Vec<Outcome> {
+        let q = self.q.clone();
+        if !self.sends_trees {
+            return f(q);
+        }
+        saman::spawn_thread("drill-queue", move || f(q))
+            .expect("a thread for the queue")
+            .join()
+            .expect("the queue's thread")
     }
 
     /// Pumps the queue until CHECK (on the queue, its outcomes so far and the losses heard) gives a value.
@@ -510,7 +538,11 @@ impl Drill {
     }
 
     fn submit(&self, s: Submit) {
-        self.q.submit(s, self.now());
+        let at = self.now();
+        self.in_the_queue_thread(move |q| {
+            q.submit(s, at);
+            vec![]
+        });
     }
 
     fn hold(&self, value: &str) {
@@ -1711,6 +1743,365 @@ mod net {
                     "{log}"
                 );
             }
+            d.end().await;
+        })
+    }
+}
+
+/// The artifact, cache, ptrace and allow-list rows of the runners plan's Tasks 12-17 (Wave C1), on a real runner.
+mod artifact_rows {
+    use super::*;
+    use forseti::{ArtifactBuild, ArtifactKey, ArtifactUse, CacheSpec, ImageBuild, Role, Sharing};
+    use ratatoskr::runners::sync::{self, Frozen, Visibility};
+    use sleipnir::linux::podman::Feature;
+    use std::collections::BTreeSet;
+
+    fn key(c: char) -> ArtifactKey {
+        ArtifactKey(c.to_string().repeat(64))
+    }
+
+    fn command_build(d: &Drill, key: &ArtifactKey, name: &str, step: &str) -> JobSpec {
+        let mut s = d.job("xbuild", "true", &[]).spec;
+        s.derived.expand = true;
+        s.derived.build = Some(ArtifactBuild {
+            kind: "command".into(),
+            key: key.clone(),
+            name: name.into(),
+            steps: vec![vec!["sh".into(), "-c".into(), step.into()]],
+            keep: None,
+            image: None,
+        });
+        s
+    }
+
+    fn uses(name: &str, kind: &str, use_: &str, key: &ArtifactKey, build: JobSpec) -> ArtifactUse {
+        ArtifactUse {
+            name: name.into(),
+            kind: kind.into(),
+            use_: use_.into(),
+            key: key.clone(),
+            route: None,
+            build: Some(Box::new(build)),
+        }
+    }
+
+    /// Submits S and waits for its result: its verdict and the hub's copy of its log.
+    async fn run(d: &mut Drill, s: Submit) -> (Value, String) {
+        let id = s.id.clone();
+        d.submit(s);
+        let (_, result) = d.done(&id).await;
+        let log = String::from_utf8_lossy(&d.hub_log(&id)).into_owned();
+        (result, log)
+    }
+
+    fn passed(result: &Value, log: &str) {
+        assert_eq!(result["verdict"], "Pass", "{result}\n{log}");
+    }
+
+    /// A git tree of FILES the runner can be sent (its origin a bare folder beside it), frozen as a job's inputs.
+    fn tree(dir: &Path, files: &[(&str, &str)]) -> (Frozen, JobTrust) {
+        let git = |args: &[&str]| {
+            let out = ratatoskr::proc::Command::new("git")
+                .args(["-C", dir.join("work").to_str().unwrap()])
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?}: {:?}", out.stderr);
+        };
+        let origin = dir.join("origin.git");
+        if !origin.exists() {
+            std::fs::create_dir_all(dir.join("work")).unwrap();
+            let o = ratatoskr::proc::Command::new("git")
+                .args(["init", "-q", "--bare", origin.to_str().unwrap()])
+                .output()
+                .expect("git");
+            assert!(o.status.success());
+            git(&["init", "-q"]);
+            git(&["config", "user.email", "t@t"]);
+            git(&["config", "user.name", "t"]);
+            git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        }
+        for (f, text) in files {
+            ratatoskr::fsio::write(dir.join("work").join(f), text).unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "c"]);
+        git(&["push", "-q", origin.to_str().unwrap(), "HEAD:main"]);
+        git(&[
+            "fetch",
+            "-q",
+            origin.to_str().unwrap(),
+            "+refs/heads/*:refs/remotes/origin/*",
+        ]);
+        let frozen = sync::freeze(
+            &dir.join("work"),
+            &[],
+            Visibility::Private,
+            false,
+            &dir.join("blobs"),
+        )
+        .expect("the inputs freeze");
+        let trust = frozen.trust(&[]);
+        (frozen, trust)
+    }
+
+    /// Job ID in the tree FROZEN, running SCRIPT.
+    fn on_tree(d: &Drill, id: &str, script: &str, (frozen, trust): (Frozen, JobTrust)) -> Submit {
+        let mut s = d.job(id, script, &[]);
+        s.spec.tree = frozen.worktree.clone();
+        s.spec.trust = trust;
+        s.inputs = Some(frozen);
+        s
+    }
+
+    fn image_build(key: &ArtifactKey, digest: Option<&str>) -> ArtifactBuild {
+        ArtifactBuild {
+            kind: "image".into(),
+            key: key.clone(),
+            name: "ci".into(),
+            steps: vec![],
+            keep: None,
+            image: Some(ImageBuild {
+                containerfile: "Containerfile".into(),
+                context: ".".into(),
+                repo: "registry.invalid/ci".into(),
+                digest: digest.map(String::from),
+                index: None,
+                allow: vec![],
+            }),
+        }
+    }
+
+    /// [C] A `command` artifact is made by one job, committed, and mounted read-only at its placeholder in the next:
+    /// the consumer reads what was made and a write into it fails.
+    #[test]
+    #[ignore = "fleet"]
+    fn a_command_artifact_mounts_read_only_at_its_placeholder() {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let mut d = Drill::new("artc", "r1", "dedicated");
+            d.link().await;
+            let k = key('c');
+            let build = command_build(&d, &k, "gen", "echo hello > {out}/f");
+            let mut s = d.job(
+                "xart1",
+                "cat {art:gen}/f; if sh -c 'echo x > {art:gen}/g' 2>/dev/null; then echo wrote; else echo readonly; fi",
+                &[],
+            );
+            s.spec.derived.expand = true;
+            s.spec.artifacts = vec![uses("gen", "command", "ro", &k, build)];
+            let (result, log) = run(&mut d, s).await;
+            passed(&result, &log);
+            assert!(log.lines().any(|l| l == "hello"), "{log}");
+            assert!(log.lines().any(|l| l == "readonly"), "{log}");
+            assert!(!log.contains("wrote"), "{log}");
+            d.end().await;
+        })
+    }
+
+    /// A job of ROLE using the cache `cc` (shared), running SCRIPT.
+    fn cache_job(d: &Drill, id: &str, role: Role, script: &str) -> Submit {
+        let mut s = d.job(id, script, &[]);
+        s.spec.role = role;
+        s.spec.derived.expand = true;
+        s.spec.derived.caches = vec![CacheSpec {
+            name: "cc".into(),
+            inside: "/cc".into(),
+            kind: None,
+            sharing: Sharing::Shared,
+            budget_gib: None,
+            env: vec![],
+            readonly_env: vec![],
+        }];
+        s
+    }
+
+    /// [C] What an author plants in its cache never reaches a gate: the gate's partition is its own, the author sees
+    /// the gate's read-only (a write fails), and the gate's next run lists only what gates made.
+    #[test]
+    #[ignore = "fleet"]
+    fn an_authors_planted_ccache_entry_never_reaches_a_gate() {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let mut d = Drill::new("artk", "r1", "dedicated");
+            d.link().await;
+            let g1 = cache_job(&d, "xg1", Role::Gate, "echo gate > {cache:cc}/g");
+            let (r, log) = run(&mut d, g1).await;
+            passed(&r, &log);
+            let a1 = cache_job(
+                &d,
+                "xa1",
+                Role::Author,
+                "echo planted > {cache:cc}/planted; echo seen $(ls {gate:cc}); \
+                 if sh -c 'echo x > {gate:cc}/z' 2>/dev/null; then echo wrote-gate; else echo gate-readonly; fi",
+            );
+            let (r, log) = run(&mut d, a1).await;
+            passed(&r, &log);
+            assert!(log.lines().any(|l| l == "seen g"), "{log}");
+            assert!(log.lines().any(|l| l == "gate-readonly"), "{log}");
+            let g2 = cache_job(&d, "xg2", Role::Gate, "echo has $(ls {cache:cc})");
+            let (r, log) = run(&mut d, g2).await;
+            passed(&r, &log);
+            assert!(log.lines().any(|l| l == "has g"), "{log}");
+            d.end().await;
+        })
+    }
+
+    /// [C] An `image` artifact is built from the tree once for two consumers, who run in it by its id: the one image
+    /// on the runner carries the artifact's key as its label.
+    #[test]
+    #[ignore = "fleet"]
+    fn an_image_artifact_is_built_once_and_used_by_id() {
+        // frozen outside the runtime: the freeze runs its own
+        let base = "registry.fedoraproject.org/fedora:45";
+        let dir = tempfile::tempdir().unwrap();
+        let containerfile = format!("FROM {base}\nRUN echo built-here > /marker\n");
+        let frozen = tree(dir.path(), &[("Containerfile", &containerfile)]);
+        saman::block_on_current(async move {
+            let mut d = Drill::new("arti", "r1", "dedicated");
+            d.sends_trees = true;
+            d.link().await;
+            let k = key('1');
+            let art = |d: &Drill| {
+                let mut b = d.job("xbuild", "true", &[]).spec;
+                b.derived.build = Some(image_build(&k, None));
+                b.tree = frozen.0.worktree.clone();
+                uses("ci", "image", "image", &k, b)
+            };
+            let mut c1 = on_tree(&d, "xi1", "cat /marker", frozen.clone());
+            c1.spec.artifacts = vec![art(&d)];
+            let mut c2 = on_tree(&d, "xi2", "cat /marker; true", frozen.clone());
+            c2.spec.artifacts = vec![art(&d)];
+            d.submit(c1);
+            d.submit(c2);
+            for id in ["xi1", "xi2"] {
+                let (_, r) = d.done(id).await;
+                let log = String::from_utf8_lossy(&d.hub_log(id)).into_owned();
+                passed(&r, &log);
+                assert!(log.lines().any(|l| l == "built-here"), "{log}");
+            }
+            let labelled = sh(
+                "r1",
+                &format!(
+                    "podman images --filter label=org.drgnx.artifact={} --format '{{{{.ID}}}}' | sort -u | wc -l",
+                    k.0
+                ),
+            );
+            assert_eq!(labelled, "1", "one image built for two consumers");
+            d.end().await;
+        })
+    }
+
+    /// [C] A tree whose image inputs changed never runs on the image of the older tree: its key differs, so it is
+    /// built again, and its job sees the new Containerfile, while the older image stays under its own label.
+    /// (The plan's registry holding only the older tag reaches the same place: no digest for the new key.)
+    #[test]
+    #[ignore = "fleet"]
+    fn a_tree_whose_image_inputs_changed_never_runs_on_the_registrys_older_image() {
+        // both trees frozen outside the runtime: the freeze runs its own
+        let base = "registry.fedoraproject.org/fedora:45";
+        let dir = tempfile::tempdir().unwrap();
+        let trees: Vec<_> = [("old", key('2')), ("new", key('3'))]
+            .into_iter()
+            .map(|(marker, k)| {
+                let containerfile = format!("FROM {base}\nRUN echo {marker} > /marker\n");
+                (k, tree(dir.path(), &[("Containerfile", &containerfile)]))
+            })
+            .collect();
+        saman::block_on_current(async move {
+            let mut d = Drill::new("artr", "r1", "dedicated");
+            d.sends_trees = true;
+            d.link().await;
+            let mut seen = vec![];
+            for (n, (k, frozen)) in trees.into_iter().enumerate() {
+                let mut b = d.job("xbuild", "true", &[]).spec;
+                b.derived.build = Some(image_build(&k, None));
+                b.tree = frozen.0.worktree.clone();
+                let id = format!("xr{n}");
+                let mut c = on_tree(&d, &id, &format!("cat /marker; echo run{n}"), frozen);
+                c.spec.artifacts = vec![uses("ci", "image", "image", &k, b)];
+                let (r, log) = run(&mut d, c).await;
+                passed(&r, &log);
+                seen.push(
+                    log.lines()
+                        .find(|l| *l == "old" || *l == "new")
+                        .map(String::from),
+                );
+            }
+            assert_eq!(seen, [Some("old".into()), Some("new".into())]);
+            // the runner's store holds other rows' images too: count the two keys' own
+            let ids: Vec<String> = [key('2'), key('3')]
+                .iter()
+                .map(|k| {
+                    sh(
+                        "r1",
+                        &format!(
+                            "podman images --filter label=org.drgnx.artifact={} --format '{{{{.ID}}}}' | sort -u",
+                            k.0
+                        ),
+                    )
+                })
+                .collect();
+            assert!(
+                ids.iter().all(|i| !i.is_empty() && !i.contains('\n')) && ids[0] != ids[1],
+                "each key has its own image: {ids:?}"
+            );
+            d.end().await;
+        })
+    }
+
+    /// [C] An image digest the project's allow-list lacks waits `not allowed`, with the command that allows it, and
+    /// holds nothing; once the user allows it the runner pulls by that digest (here the registry is a name that does
+    /// not resolve, so the pull fails and the consumer ends as infra naming the artifact).
+    #[test]
+    #[ignore = "fleet"]
+    fn an_image_digest_waits_not_allowed_until_the_user_allows_it() {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let mut d = Drill::new("arta", "r1", "dedicated");
+            d.link().await;
+            let digest = format!("sha256:{}", "d".repeat(64));
+            let k = key('4');
+            let mut b = d.job("xbuild", "true", &[]).spec;
+            b.derived.build = Some(image_build(&k, Some(&digest)));
+            let mut c = d.job("xal1", "true", &[]);
+            c.spec.artifacts = vec![uses("ci", "image", "image", &k, b)];
+            d.submit(c);
+            let build = ratatoskr::runners::artifacts::job_id(&k, Role::Author).0;
+            let why = d
+                .drive("the build job waits not allowed", |q, _, _| {
+                    q.row(&build)
+                        .and_then(|r| r.waiting)
+                        .filter(|w| w.contains("jobs allow p image"))
+                })
+                .await;
+            assert!(why.contains(&digest), "{why}");
+            assert_eq!(d.q.row(&build).unwrap().machine, None);
+            d.q.set_allow(&"p".into(), "image", &digest, true).unwrap();
+            let (_, result) = d.done("xal1").await;
+            assert!(result["verdict"].get("Infra").is_some(), "{result}");
+            d.end().await;
+        })
+    }
+
+    /// [C] `ptrace` gives a job `CAP_SYS_PTRACE` only on a runner whose user enabled it for the project: the job that
+    /// names it has the capability, the one that doesn't has not.
+    #[test]
+    #[ignore = "fleet"]
+    fn ptrace_adds_only_the_ptrace_capability_on_a_runner() {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let mut d = Drill::new("artp", "r1", "dedicated");
+            d.features = vec!["p:ptrace".into()];
+            d.link().await;
+            d.q.set_enabled("r1", BTreeSet::from([(Feature::Ptrace, "p".into())]));
+            let script = "v=$(sed -n 's/^CapEff:\\t//p' /proc/self/status); echo ptrace $(( (0x$v >> 19) & 1 ))";
+            let mut with = d.job("xp1", script, &[]);
+            with.spec.features = vec!["ptrace".into()];
+            let (r, log) = run(&mut d, with).await;
+            passed(&r, &log);
+            assert!(log.lines().any(|l| l == "ptrace 1"), "{log}");
+            // another command: a job's time box comes from the history of its command, and xp1's is short
+            let without = d.job("xp2", &format!("{script}; true"), &[]);
+            let (r, log) = run(&mut d, without).await;
+            passed(&r, &log);
+            assert!(log.lines().any(|l| l == "ptrace 0"), "{log}");
             d.end().await;
         })
     }

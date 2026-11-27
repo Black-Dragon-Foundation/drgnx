@@ -1,0 +1,33 @@
+jobs = 1
+project = "fixture-node"
+
+# The image digests of these fixtures are placeholders until the desktop's registry pins the real ones.
+[toolchains.node]
+image = "docker.io/library/node:22@sha256:0000000000000000000000000000000000000000000000000000000000000002"
+
+[[stage]]
+name = "build"
+preset = "pnpm"
+toolchain = "node"
+run = ["pnpm", "-r", "build"]
+inputs = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "packages/**"]
+
+[[stage]]
+name = "test"
+preset = "pnpm"
+toolchain = "node"
+run = ["pnpm", "-r", "test"]
+inputs = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "packages/**"]
+needs = ["build"]
+split = "units"
+
+[[stage]]
+name = "lint"
+preset = "pnpm"
+toolchain = "node"
+run = ["pnpm", "-r", "lint"]
+inputs = ["packages/**"]
+class = "light"
+
+[gate]
+stages = ["build", "test", "lint"]

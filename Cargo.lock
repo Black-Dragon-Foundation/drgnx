@@ -1755,6 +1755,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "eykt"
+version = "0.1.0"
+dependencies = [
+ "eitri",
+ "gleipnir",
+ "libc",
+ "norn",
+ "rustix",
+ "saman",
+ "skuld",
+ "stofn",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5754,6 +5774,7 @@ dependencies = [
  "bytes",
  "draugr",
  "eitri",
+ "eykt",
  "fastwebsockets",
  "ferja",
  "flate2",
@@ -5808,6 +5829,7 @@ dependencies = [
  "skuld",
  "sleipnir",
  "stig",
+ "stofn",
  "stund",
  "subtle",
  "tar",
@@ -6982,6 +7004,7 @@ dependencies = [
  "gleipnir",
  "hlaup",
  "libc",
+ "libloading",
  "proptest",
  "quick-xml 0.42.0",
  "regex",
@@ -7167,6 +7190,28 @@ dependencies = [
  "rustix",
  "tempfile",
  "villa",
+]
+
+[[package]]
+name = "stofn"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "flate2",
+ "libc",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "stig",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "villa",
+ "zip",
 ]
 
 [[package]]

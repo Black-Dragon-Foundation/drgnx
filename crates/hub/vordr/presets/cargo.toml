@@ -1,0 +1,30 @@
+# The Rust toolchain: one reused `target` folder, cargo's registry as a packages cache, sccache as the compiler cache.
+tools = ["cargo", "rustc"]
+jobs-env = "CARGO_BUILD_JOBS"
+
+[outputs.target]
+path = "target"
+point = { env = "CARGO_TARGET_DIR" }
+mtime = true
+reuse = "always"
+trim = { unread-days = 14, dirs = ["deps", "build", ".fingerprint", "examples", "incremental"], drop-order = ["release", "debug"] }
+
+[caches.cargo-home]
+kind = "packages"
+env = { CARGO_HOME = "{cache:cargo-home}" }
+
+[caches.sccache]
+kind = "compiler"
+env = { RUSTC_WRAPPER = "sccache", SCCACHE_DIR = "{cache:sccache}" }
+
+[units]
+command = ["cargo", "metadata", "--no-deps", "--format-version", "1"]
+reader = "cargo-metadata"
+dialect = "nextest"
+name = "the suite name before ::"
+
+[results]
+parser = "junit"
+report = "target/nextest/ci/junit.xml"
+pass-exits = [4]
+unit = "suite"

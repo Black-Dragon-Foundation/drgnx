@@ -1,0 +1,32 @@
+jobs = 1
+project = "fixture-cmake"
+
+# The image digests of these fixtures are placeholders until the desktop's registry pins the real ones.
+[toolchains.gcc]
+image = "docker.io/library/gcc:14@sha256:0000000000000000000000000000000000000000000000000000000000000005"
+
+[[stage]]
+name = "build"
+preset = "cmake"
+toolchain = "gcc"
+run = ["sh", "-c", "cmake -S . -B build -G Ninja && cmake --build build -j {jobs}"]
+inputs = ["CMakeLists.txt", "src/**"]
+
+[[stage]]
+name = "test"
+preset = "cmake"
+toolchain = "gcc"
+run = ["ctest", "--test-dir", "build", "--output-junit", "junit.xml"]
+inputs = ["CMakeLists.txt", "src/**"]
+needs = ["build"]
+
+[[stage]]
+name = "lint"
+preset = "cmake"
+toolchain = "gcc"
+run = ["sh", "-c", "cmake -S . -B build-lint -DCMAKE_C_FLAGS=-Werror"]
+inputs = ["CMakeLists.txt", "src/**"]
+class = "light"
+
+[gate]
+stages = ["build", "test", "lint"]
