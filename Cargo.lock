@@ -7004,6 +7004,7 @@ dependencies = [
  "gleipnir",
  "hlaup",
  "libc",
+ "libloading",
  "proptest",
  "quick-xml 0.42.0",
  "regex",
