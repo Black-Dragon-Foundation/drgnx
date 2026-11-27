@@ -424,7 +424,7 @@ fn entity_vectors_fill_with_builtin() {
             json!([tei(&format!("http://127.0.0.1:{}", dead_port()))]),
         )
         .await;
-        let down = g.embedders(&[]).unwrap().remove(0);
+        let down = g.embedders(&tei_chain()).unwrap().remove(0);
         let own = builtin(dir.path());
         let db = CoordDb::spawn(dir.path().join("work.db"));
         for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
@@ -468,7 +468,7 @@ fn entity_round_writes_fingerprint_hex() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = g.embedders(&[]).unwrap().remove(0);
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
         let id = e.probe().await.unwrap();
         let db = CoordDb::spawn(dir.path().join("work.db"));
         for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
