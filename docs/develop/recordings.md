@@ -227,6 +227,12 @@ not `provenance: "mock"`** (`not-mock`): repository fixtures are made only from 
 in the developer's own folder and never enter a public repository. Screenshots cannot be linted: a smoke run never
 shows a key on screen.
 
+## Recordings as runs
+
+Each `complete` recording becomes a run record in `work.db` (`records.md`, "Run records"): the recordings source
+writes it the first time it lists the recording, with its provenance, spend and the replay command. A recording the
+disk register removes keeps its run, with the replay marked gone. An `incomplete` recording makes none.
+
 ## The commands
 
 `bin/drgnx record` and `replay` set the hub's variables for a command; the rest is `core/drgnx-record.el` in a batch

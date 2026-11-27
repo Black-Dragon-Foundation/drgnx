@@ -60,6 +60,8 @@ stofn = { clean = true }
 eykt = { clean = true }
 vitni = { clean = true }
 hattr = { clean = true }
+kall = { clean = true }
+safn = { clean = true }
 spegill = { clean = true }
 las = { clean = true }
 kanna = { clean = true }
@@ -267,6 +269,18 @@ dev = true
 [[layer]]
 crate = "hattr"
 may_not_depend = ["ratatoskr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+# kall (the editors' feed) and safn (the extensions catalog) went together (one branch); safn uses none of the crates
+# between them, so its row names only the later ones.
+[[layer]]
+crate = "kall"
+may_not_depend = ["ratatoskr", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+dev = true
+
+[[layer]]
+crate = "safn"
+may_not_depend = ["ratatoskr", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
 dev = true
 
 # spegill went before kall (the hub settings' rewrite goes first): its row does not name kall.

@@ -14,7 +14,6 @@
 //! - [`rewind`]: the restore level a provider gives and where a conversation is cut for a step.
 //! - [`wheel`]: the user takes an agent's wheel and gives it back with what they changed.
 
-pub mod attention;
 pub mod before_tool_tool;
 pub mod config;
 pub mod deliver;
@@ -24,19 +23,19 @@ pub mod handoff;
 pub mod identity;
 pub mod launch;
 pub use las as lock;
-pub mod markdown;
 pub mod net;
 pub mod past;
 pub mod probe;
 pub mod queue;
 pub mod rewind;
 pub mod session;
-pub mod tool_output;
 pub mod transcript;
 pub mod trust;
 pub mod wake;
 pub mod wheel;
-pub mod wire;
+
+// the editors' feed lives in `kall`: what an entry looks like on the wire, and what waits on the user
+pub use kall::{attention, markdown, tool_output, wire};
 
 use crate::dispatch::Caller;
 use crate::front::Front;

@@ -821,15 +821,14 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::extensions::rank;
+    use crate::rank;
     use skuld::{Bound, Partial, every_order};
     use std::cell::{Cell, RefCell};
 
-    const CATALOG: &str = include_str!("../../../../../test/fixtures/extensions/catalog.json");
-    const LOCK: &str = include_str!("../../../../../test/fixtures/extensions/drgnx.lock.eld");
-    const WANTED: &str =
-        include_str!("../../../../../test/fixtures/extensions/packages-wanted.eld");
-    const PACKAGES: &str = include_str!("../../../../../test/fixtures/extensions/packages.eld");
+    const CATALOG: &str = include_str!("../../../../test/fixtures/extensions/catalog.json");
+    const LOCK: &str = include_str!("../../../../test/fixtures/extensions/drgnx.lock.eld");
+    const WANTED: &str = include_str!("../../../../test/fixtures/extensions/packages-wanted.eld");
+    const PACKAGES: &str = include_str!("../../../../test/fixtures/extensions/packages.eld");
 
     /// Files held in memory: a write bumps the signature, and every read is counted.
     #[derive(Default)]

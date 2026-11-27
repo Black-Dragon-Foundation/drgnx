@@ -1,0 +1,34 @@
+[package]
+name = "kall"
+description = "Kall, the hub's call to the editors: the connections' outboxes, the editors that agents' settings tools ask, and what the agents' entries look like on the wire to them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# A test build of the hub: a held write for the sequencer (`set_hold`), the outbox's events and `take_lines`.
+test-hooks = []
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+runstav = { path = "../runstav", version = "0.1.0" }
+norn = { path = "../norn", version = "0.1.0" }  # EditorAnswer, what a settings tool waits for
+villa.workspace = true
+saman.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+pulldown-cmark.workspace = true  # agent messages as Markdown blocks
+
+[dev-dependencies]
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+skuld = { path = "../skuld", version = "0.1.0" }  # every order of the outbox's pure core
+tokio = { workspace = true, features = ["test-util"] }  # paused time: the pacer's tests take their instants from it
+saman = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

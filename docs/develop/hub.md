@@ -13,7 +13,9 @@ crates above it in this table, and `standards.toml` (`[[layer]]`) fails a back-e
 | `stofn` | the standards shims (`soft`, `fsio`, `proc`), `shell_env`, the wire error helpers, `Origin`, `Caller` and `peer_allowed`, a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
 | `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`) and `project::project_of` | `eitri`, `gleipnir`, `norn`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
 | `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`) | `eitri`, `eykt`, `saman`, `stofn`, `urdr`, `villa` |
-| `hattr` | the settings the hub reads itself (`settings.el` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps); the hub's `settings::agents` (the editors the agents' settings tools ask) stays in `ratatoskr` | `eitri`, `eykt`, `hrafn`, `huginn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `urdr`, `villa`, `vitni` |
+| `hattr` | the settings the hub reads itself (`settings.el` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps) | `eitri`, `eykt`, `hrafn`, `huginn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `urdr`, `villa`, `vitni` |
+| `kall` | the hub's call to the editors: a client's outbox (`conn::Outbox` and its pure core), the editors the agents' settings tools ask (`settings::agents::Editors`), where an event goes (`debug::{Sink, Delivery}`), `event_line`, and what the agents' entries look like on the wire to an editor (`agents::{wire, markdown, tool_output, attention}`) | `eykt`, `norn`, `runstav`, `saman`, `stofn`, `villa` |
+| `safn` | the Extensions view's catalog: the sources, the cache, the ranking, the language packs and the installed plugins as rows (`extensions` less its methods) | `huginn`, `runstav`, `skald`, `villa` |
 | `spegill` | recording a run and replaying one (`DRGNX_RECORD`, `DRGNX_REPLAY`: the gateway's tap, the agents' line taps, the MCP calls, the worktree's changes; the replayer and the provider substitution); the hub passes in its build's commit; `recording_cli` stays in `ratatoskr` | `bifrost`, `draugr`, `eykt`, `hattr`, `hermod`, `mimir`, `runstav`, `saman`, `stofn`, `stund`, `villa`, `vitni` |
 | `las` | the provider locks (`LaunchPlan`, `Enforced`, the files each agent CLI reads, the paths a session may not change, the hooked kinds); the hub reaches it as `agents::lock` | `gleipnir`, `hattr`, `hermod`, `norn`, `runstav`, `stig`, `stofn` |
 | `kanna` | the agent's browser: where to find one (`resolve`), `browser install | list` (`install`), the host in the sandbox (`host`), the CDP broker (`broker`, which acts on the gate's decision, `stofn::gate::Gate`), what no grant opens (`nevers`); `browser::check` and `browser::web` stay in `ratatoskr` | `bifrost`, `eitri`, `eykt`, `gleipnir`, `hattr`, `heimdall`, `hlaup`, `mimir`, `runstav`, `saman`, `stig`, `stofn`, `stund`, `villa` |
@@ -563,9 +565,9 @@ lines and limits, with these differences:
 
 ### One connection
 
-The queue and the choice between reading and stopping are a pure core, `conn/pure.rs` (`ConnCore`). It has no I/O,
-clock or threads. The shell (`conn.rs`: `Outbox`, the writer task, the reader, the sequencer's path) does the I/O and
-feeds every event through `ConnCore::step`:
+The queue and the choice between reading and stopping are a pure core, `crates/hub/kall/src/pure.rs` (`ConnCore`). It has no I/O,
+clock or threads. The shell (`kall`'s `Outbox`, and in `conn.rs` the writer task, the reader, the sequencer's path)
+does the I/O and feeds every event through `ConnCore::step`:
 
 - `Push {len}`, `Close`, `ClientEof`, `ReadError`, `LineRead`, `Written {len}`, `WriteRefused`, `WriteStuck`,
   `Attach`.
@@ -578,7 +580,7 @@ feeds every event through `ConnCore::step`:
 A refused write (the client left) drops the queue, but reading goes on to the client's end of file. A close, a read
 error, a malformed line, a stuck write or a queue over 16 MiB stops both.
 
-`conn/pure/tests.rs` runs the core in every order of the hub `[Push×3, Close]`, the writer `[Written×2,
+`kall/src/pure/tests.rs` runs the core in every order of the hub `[Push×3, Close]`, the writer `[Written×2,
 WriteRefused]` and a client `[LineRead×3, ClientEof]` (skuld, exhaustive: 5,280 orders). The third push leaves a line
 for the refused write to be writing. It also runs the over-limit close in every order, and 500 random orders of four
 sources of six. The edges those orders take as given are the shell's, each
@@ -1264,7 +1266,7 @@ truth: the hub never writes one, and nothing it records applies a value.
 
 The tools `settings_get` and `settings_change` (`crates/hub/norn/src/tools/settings.rs`; design §13) are every
 agent's. The hub never writes a settings file: it asks the editor, through two events to the subscribers (every
-subscriber is a user's connection; none is no editor; `ratatoskr/src/settings/agents.rs`), and the editor
+subscriber is a user's connection; none is no editor; `crates/hub/kall/src/editors.rs`), and the editor
 answers with two methods.
 
 - **`settings_change {scope, name, value, reason}`**: `scope` is `global`, `private` or `shared`; the id is
@@ -4939,7 +4941,7 @@ app gate, the ladder, the local pass never removing what is in use); `runner_cli
 
 ## Extensions
 
-`extensions/*` (`ratatoskr/src/extensions/`) serve the Extensions view's list from memory. The hub never installs
+`extensions/*` (the catalog in `crates/hub/safn/src/`, the methods in `ratatoskr/src/extensions/methods.rs`) serve the Extensions view's list from memory. The hub never installs
 and never reaches the network here: the refresh job (`drgnx extensions refresh`) writes
 `<cache>/extensions/catalog.json` (docs/develop/extensions.md), `drgnx sync` writes the lock, and the hub reads them.
 
