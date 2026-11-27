@@ -138,7 +138,7 @@ reserved: a pack that uses one is refused with "not built yet (after launch)" an
 
 drgnx builds and tests itself with this file: `.drgnx/jobs.toml` in this repository. Its toolchain is an `image` artifact
 (the container `test/container/Containerfile.rust` builds, keyed by the files its tag hashes), `CARGO_HOME` and sccache
-are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser and `select = "args:{name}"`), `doctest`, `deny`, `xtask` and `measure` (the timing lane). Two pipelines: `quick` (`fmt clippy build`) and
+are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser and `select = "args:--filterset=test(={name})"`), `doctest`, `deny`, `xtask` and `measure` (the timing lane). Two pipelines: `quick` (`fmt clippy build`) and
 `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).

@@ -89,7 +89,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "nextest"
 toolchain = "ci-rust"
-units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "nextest", name = "the suite name before ::" }
+units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})", name = "the suite name before ::" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 needs = ["build"]
@@ -101,10 +101,10 @@ run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; exec "$@"',
   "{art:hub-grammars}",
   "cargo", "nextest", "run", "--locked", "--no-fail-fast", "--retries", "0", "--workspace",
-  "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "--exact", "{rows}",
+  "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
 ]
 parser = "junit"
-select = "args:{name}"
+select = "args:--filterset=test(={name})"
 class = "io-heavy"
 caches = ["cargo-home", "sccache"]
 mem = [2048, 12288]
