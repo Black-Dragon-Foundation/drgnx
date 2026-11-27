@@ -588,14 +588,18 @@ impl Front {
             // a session starts on the settings as the file says now
             Params::McpSession(p) => {
                 let t = crate::clock::real_now();
-                self.refresh_settings().await;
-                if t.elapsed() > sessions::SLOW_OPEN {
-                    let ms = t.elapsed().as_millis() as u64;
-                    tracing::warn!(ms, "mcp/session: the settings took {ms} ms to refresh");
-                }
-                self.mcp.open(p).await.map(|a| json!(a))
+                arm!({
+                    self.refresh_settings().await;
+                    if t.elapsed() > sessions::SLOW_OPEN {
+                        let ms = t.elapsed().as_millis() as u64;
+                        tracing::warn!(ms, "mcp/session: the settings took {ms} ms to refresh");
+                    }
+                    self.mcp.open(p).await.map(|a| json!(a))
+                })
             }
-            Params::McpSessionClose(p) => self.mcp.close(p.sid.as_str()).await.map(|b| json!(b)),
+            Params::McpSessionClose(p) => {
+                arm!(self.mcp.close(p.sid.as_str()).await.map(|b| json!(b)))
+            }
             // the answer goes out first; the connection loop then hands the connection to MCP
             // with the role the user bound for its kind in its folder's project (none: unbound)
             Params::McpAttach(p) => match sessions::outside(s, p.kind.as_str()) {
@@ -609,15 +613,21 @@ impl Front {
                 Err(e) => Err(e),
             },
             // the gateway's
-            Params::Spend(p) => self.gate.spend(&caller, p).await.map(|r| json!(r)),
+            Params::Spend(p) => arm!(self.gate.spend(&caller, p).await.map(|r| json!(r))),
             Params::GatewayRegister(p) => {
                 let before = self.gate.keys_held();
-                let r = self.gate.register(p, s.peer_pid, &self.mcp).await;
+                let peer = s.peer_pid;
+                let r = arm!(
+                    self.gate
+                        .register(p, peer, &self.mcp)
+                        .await
+                        .map(|r| json!(r))
+                );
                 self.keys_changed(&before);
-                r.map(|r| json!(r))
+                r
             }
             Params::GatewayUnregister(p) => {
-                self.gate.unregister(&p.token.0).await.map(|b| json!(b))
+                arm!(self.gate.unregister(&p.token.0).await.map(|b| json!(b)))
             }
             Params::GatewayKeys(p) => self.gate.protects_keys().map(|()| {
                 let before = self.gate.keys_held();
@@ -632,15 +642,16 @@ impl Front {
                 Ok(json!(had))
             }
             Params::GatewayEditorToken(_) => {
-                self.gate.editor_token(s.peer_pid).await.map(|r| json!(r))
+                let peer = s.peer_pid;
+                arm!(self.gate.editor_token(peer).await.map(|r| json!(r)))
             }
             Params::GatewayKeysHeld(_) => Ok(json!(self.gate.keys_held())),
-            Params::GatewaySetBudget(p) => self.gate.set_budget(p).await.map(|b| json!(b)),
-            Params::ConfigSettings(p) => self.config_settings(p).await.map(|r| json!(r)),
-            Params::ConfigChanged(_) => {
+            Params::GatewaySetBudget(p) => arm!(self.gate.set_budget(p).await.map(|b| json!(b))),
+            Params::ConfigSettings(p) => arm!(self.config_settings(p).await.map(|r| json!(r))),
+            Params::ConfigChanged(_) => arm!({
                 self.refresh_settings().await;
                 Ok(json!(true))
-            }
+            }),
             Params::EnvSet(p) => {
                 let vars = p
                     .env
@@ -655,7 +666,7 @@ impl Front {
             Params::SettingsConfirm(p) => {
                 let (tx, ok) = (i64::try_from(p.tx).unwrap_or(i64::MAX), p.ok);
                 let error = p.error.as_ref().map(|e| e.to_string());
-                let r = crate::graph::settings_confirm(&self.writer, &caller, p).await;
+                let r = arm!(crate::graph::settings_confirm(&self.writer, &caller, p).await);
                 if r.is_ok() {
                     self.editors.confirmed(tx, ok, error);
                 }
@@ -724,7 +735,8 @@ impl Front {
             | Params::TermList(_)
             | Params::TermSessionEnd(_)
             | Params::TermAttach(_)) => {
-                crate::term::methods::serve(&self.core.terms, s.conn, p).await
+                let conn = s.conn;
+                arm!(crate::term::methods::serve(&self.core.terms, conn, p).await)
             }
             Params::OrchEvidence(p) => {
                 arm!(
@@ -911,6 +923,14 @@ impl Front {
             | Params::RunnersDisk(_)
             | Params::RunnersReclaim(_)
             | Params::RunnersPin(_)
+            | Params::JobsCheck(_)
+            | Params::JobsCheckState(_)
+            | Params::JobsStatus(_)
+            | Params::JobsWhy(_)
+            | Params::JobsHistory(_)
+            | Params::JobsPin(_)
+            | Params::JobsArtifacts(_)
+            | Params::JobsRetire(_)
             | Params::RunnersTelemetrySubscribe(_)
             | Params::RunnersTelemetryRange(_)
             | Params::WorkConclusions(_)
@@ -1095,14 +1115,17 @@ impl Front {
             ),
         };
         if let (Some(card), Ok(_)) = (settled, &result) {
-            self.core.agents.card_settled(card).await;
-            if let Some(me) = self.tool_hub.front() {
-                self.core.huddles.card_settled(&me, card).await;
-            }
-            self.core.plugins.card_settled(card);
-            if let Some(me) = self.tool_hub.front() {
-                crate::work::machines::card_settled(&me, card).await;
-            }
+            Box::pin(async {
+                self.core.agents.card_settled(card).await;
+                if let Some(me) = self.tool_hub.front() {
+                    self.core.huddles.card_settled(&me, card).await;
+                }
+                self.core.plugins.card_settled(card);
+                if let Some(me) = self.tool_hub.front() {
+                    crate::work::machines::card_settled(&me, card).await;
+                }
+            })
+            .await;
         }
         if let Err(e) = &result
             && e.code != ErrorCode::Internal

@@ -1,0 +1,6 @@
+{"scenario": "jobs/check-needs-a-tree", "requires": ["v1"], "doc": "jobs/check of a folder that is no git worktree is refused with invalid-params, before any job is made."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/check", "params": {"worktree": "$ROOT", "stages": ["quick"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 10000}

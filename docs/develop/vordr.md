@@ -46,3 +46,8 @@ The `[units]` readers are plugins in `units/`: `lines` (`NAME DIR DEP…`, for a
 
 Tests: `the_hello_c_pack_parses`, `each_reserved_field_says_not_built_yet`, `a_limit_without_a_reason_is_refused`,
 `the_allowed_keys_are_in_the_fields_list` and the rest of `jobs::tests`.
+
+- **Caches** (`[caches.NAME]`): `kind`, `env`, `sharing` (`shared` or `locked`) and `budget-gib` are parsed into
+  `CacheDef` and written in the entry's canonical form, so `runners::check` resolves a stage's caches
+  (`forseti::caches::CacheSpec`) from the pack alone. drgnx's own pack is `.drgnx/jobs.toml`; the test
+  `crates/hub/vordr/tests/drgnx_pack.rs` lints it and keeps its machine names out.
