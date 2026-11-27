@@ -12,7 +12,6 @@
 //! After `mcp/attach` is answered (an outside agent's bridge), the connection is MCP's: the answer and any call in
 //! flight are written, and the bytes after the attach line go to [`crate::sessions::Sessions::serve_outside`].
 
-mod pure;
 #[cfg(test)]
 mod tests;
 
