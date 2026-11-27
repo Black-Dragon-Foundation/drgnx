@@ -580,11 +580,12 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     match (&dialect, listed.is_empty()) {
         (Some(d), false) => {
             // the dialect refuses a name it cannot render safely: refused here, at submit, naming it
-            forseti::dialect::by_name_for(d, &parser)?.selector(&listed)?;
+            forseti::dialect::by_name_for(d, &Default::default())?.selector(&listed)?;
             suite = Some(Suite {
                 parser: parser.clone(),
                 dialect: Some(d.clone()),
                 listed: listed.clone(),
+                classes: Default::default(),
             });
         }
         (Some(d), true) => {
@@ -593,6 +594,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
                 parser: parser.clone(),
                 dialect: Some(d.clone()),
                 listed: vec![],
+                classes: Default::default(),
             });
         }
         (None, false) => {

@@ -3246,6 +3246,7 @@ pub fn suite_of(p: &StartParams) -> Option<queue::Suite> {
         parser: r.parser.to_string(),
         dialect: r.dialect.as_ref().map(|d| d.to_string()),
         listed: r.listed.iter().map(|l| l.to_string()).collect(),
+        classes: Default::default(),
     })
 }
 

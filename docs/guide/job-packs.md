@@ -37,7 +37,8 @@ one the exit code decides. The runner knows no tool: a test tool's output is rea
 one, or have a reporter for it) or by a `regex:PATTERN` over its lines; the old `libtest` and `libtest-json` parsers are
 refused with this advice. To run only some rows (a requeue after a lost machine), the stage names `select = "args:TEMPLATE"`
 (one argv item per row: `{name}` is the row's whole name; with the `junit` parser a row is `classname::name`, and `{class}`
-and `{test}` are its parts, split at the first `::`; for any other parser `{class}` is empty and `{test}` is the whole name;
+is the `classname` the report gave it (nextest's binary id) and `{test}` the testcase name, never a split of the row's name;
+a row with no reported class has an empty `{class}` and the whole name as `{test}`;
 the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). The old `libtest-exact` and `nextest` dialects are refused the same way.
 
 ## Limits need a reason

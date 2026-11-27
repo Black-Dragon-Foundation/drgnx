@@ -110,7 +110,7 @@ impl Case {
         } else {
             format!("{}::{}", self.classname, self.name)
         };
-        match self.outcome {
+        let row = match self.outcome {
             None => {
                 let r = Row::pass(&name);
                 match self.flaky {
@@ -126,6 +126,11 @@ impl Case {
                     None => r,
                 }
             }
+        };
+        if self.classname.is_empty() {
+            row
+        } else {
+            row.with_classname(&self.classname)
         }
     }
 }
@@ -209,6 +214,20 @@ mod tests {
 
     fn row<'a>(p: &'a Parsed, name: &str) -> &'a Row {
         p.rows.iter().find(|r| r.name == name).expect(name)
+    }
+
+    /// [D] A row keeps its `classname` as its own field (the name is `classname::name`); a testcase with none has no group.
+    #[test]
+    fn a_row_keeps_its_classname_apart() {
+        let xml = r#"<testsuite name="s"><testcase name="tests::good" classname="mycrate::bin/mycrate"/><testcase name="bare"/></testsuite>"#;
+        let p = parse(xml.as_bytes());
+        assert_eq!(
+            row(&p, "mycrate::bin/mycrate::tests::good")
+                .classname
+                .as_deref(),
+            Some("mycrate::bin/mycrate")
+        );
+        assert_eq!(row(&p, "bare").classname, None);
     }
 
     /// [D] A report as nextest writes it: a failure, a flaky pass (its first attempt in `flakyFailure`), a skip.

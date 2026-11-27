@@ -8,6 +8,8 @@
 //! A selector is always argv items, never shell text. Every row name is checked first ([`check_name`]): a name that
 //! could be read as an option or break out of an expression is refused.
 
+use std::collections::BTreeMap;
+
 use crate::row::Row;
 
 /// The longest row name a dialect renders.
@@ -97,12 +99,13 @@ pub fn class_of(dialect: Option<&str>, select: Option<&str>) -> &'static str {
     }
 }
 
-/// The dialect a wire or settings string names, for rows a parser of PARSER read: with `junit`, a row `class::test` is
-/// split at its first `::` into `{class}` and `{test}`; with any other parser `{class}` is empty and `{test}` is the whole
-/// name. (`{name}` is the whole row either way.)
-pub fn by_name_for(s: &str, parser: &str) -> villa::Result<Box<dyn Dialect>> {
+/// The dialect a wire or settings string names, for rows whose parser reported a group: CLASSES maps a row's name to its
+/// `classname` ([`Row::classname`], set only by the `junit` parser). A row in the map renders `{class}` as that group and
+/// `{test}` as the name after `<class>::`; any other row has an empty `{class}` and the whole name as `{test}`. The
+/// name is never split by guessing. (`{name}` is the whole row either way.)
+pub fn by_name_for(s: &str, classes: &BTreeMap<String, String>) -> villa::Result<Box<dyn Dialect>> {
     match s.strip_prefix("args:") {
-        Some(template) => Ok(Box::new(Args::new(template)?.for_parser(parser))),
+        Some(template) => Ok(Box::new(Args::new(template)?.with_classes(classes.clone()))),
         None => dialect(&DialectSpec::Named(s.to_string())),
     }
 }
@@ -111,7 +114,8 @@ pub fn by_name_for(s: &str, parser: &str) -> villa::Result<Box<dyn Dialect>> {
 /// `{test}` (a row's: see [`by_name_for`]).
 pub struct Args {
     template: String,
-    junit: bool,
+    /// Row name to the group its parser reported ([`Row::classname`]).
+    classes: BTreeMap<String, String>,
 }
 
 impl Args {
@@ -129,24 +133,28 @@ impl Args {
         }
         Ok(Args {
             template: template.to_string(),
-            junit: false,
+            classes: BTreeMap::new(),
         })
     }
 
-    /// This dialect for rows of PARSER (`junit` rows split into `{class}` and `{test}`).
-    pub fn for_parser(mut self, parser: &str) -> Args {
-        self.junit = parser == "junit";
+    /// This dialect for rows with the groups CLASSES gives (row name to `classname`).
+    pub fn with_classes(mut self, classes: BTreeMap<String, String>) -> Args {
+        self.classes = classes;
         self
     }
 
-    /// The items for ROWS: `{class}` and `{test}` from each row's parts.
+    /// The items for ROWS: `{class}` is a row's reported group and `{test}` its name after it.
     pub fn render_rows(&self, rows: &[String]) -> villa::Result<Vec<String>> {
         rows.iter()
             .map(|row| {
                 check_name(row)?;
-                let (class, test) = match row.split_once("::") {
-                    Some((c, t)) if self.junit => (c, t),
-                    _ => ("", row.as_str()),
+                let class = self.classes.get(row).map_or("", String::as_str);
+                let test = if class.is_empty() {
+                    row.as_str()
+                } else {
+                    row.strip_prefix(class)
+                        .and_then(|t| t.strip_prefix("::"))
+                        .unwrap_or(row)
                 };
                 Ok(self
                     .template
@@ -226,25 +234,37 @@ mod tests {
     }
 
     #[test]
-    fn a_junit_row_splits_at_its_first_separator_and_any_other_row_has_no_class() {
-        // [D] pure: `{class}` and `{test}` are the row's parts for the junit parser; for tap or lines rows the class is
-        // empty and the test is the whole name; `{name}` is the whole row either way
+    fn a_rows_class_is_the_one_its_parser_reported_never_a_split_of_its_name() {
+        // [D] pure: `{class}` is the row's reported group and `{test}` its name after it: a lib row, an integration
+        // binary's row and a bin row, whose binary ids hold `::` or `/`; a row without a group has an empty class and the
+        // whole name as its test; `{name}` is the whole row either way
         let t = "--filterset=binary_id(={class}) & test(={test}) # {name}";
-        let junit = Args::new(t).unwrap().for_parser("junit");
+        let classes: BTreeMap<String, String> = [
+            ("pkg::mod::t", "pkg"),
+            ("pkg::it::foo", "pkg::it"),
+            ("pkg::bin/pkg::tests::foo", "pkg::bin/pkg"),
+        ]
+        .into_iter()
+        .map(|(r, c)| (r.to_string(), c.to_string()))
+        .collect();
+        let d = by_name_for(&format!("args:{t}"), &classes).unwrap();
         assert_eq!(
-            junit.selector(&v(&["pkg::mod::t", "bare"])).unwrap(),
+            d.selector(&v(&[
+                "pkg::mod::t",
+                "pkg::it::foo",
+                "pkg::bin/pkg::tests::foo",
+                "bare::x"
+            ]))
+            .unwrap(),
             v(&[
                 "--filterset=binary_id(=pkg) & test(=mod::t) # pkg::mod::t",
-                "--filterset=binary_id(=) & test(=bare) # bare",
+                "--filterset=binary_id(=pkg::it) & test(=foo) # pkg::it::foo",
+                "--filterset=binary_id(=pkg::bin/pkg) & test(=tests::foo) # pkg::bin/pkg::tests::foo",
+                "--filterset=binary_id(=) & test(=bare::x) # bare::x",
             ])
         );
-        let tap = Args::new(t).unwrap().for_parser("tap");
-        assert_eq!(
-            tap.selector(&v(&["pkg::mod::t"])).unwrap(),
-            v(&["--filterset=binary_id(=) & test(=pkg::mod::t) # pkg::mod::t"])
-        );
         assert!(
-            by_name_for("args:{class}::{test}", "junit")
+            by_name_for("args:{class}::{test}", &classes)
                 .unwrap()
                 .selector(&v(&["a b"]))
                 .is_err()

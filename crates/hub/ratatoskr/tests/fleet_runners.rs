@@ -650,6 +650,7 @@ mod drill {
                             parser: "tap".into(),
                             dialect: Some("args:{name}".into()),
                             listed: (1..=240).map(|i| format!("t{i}")).collect(),
+                            classes: Default::default(),
                         }),
                         ..Placement::default()
                     },
