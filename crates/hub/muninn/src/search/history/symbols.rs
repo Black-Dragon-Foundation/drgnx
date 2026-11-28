@@ -56,7 +56,7 @@ pub(super) fn of_file(
             .any(|&(s, e)| lines.iter().any(|l| s <= *l && *l <= e))
     };
     let mut out = Vec::new();
-    let mut names: Vec<&String> = a.keys().chain(b.keys()).collect();
+    let mut names: Vec<&String> = a.keys().collect();
     names.sort();
     names.dedup();
     for name in names {
