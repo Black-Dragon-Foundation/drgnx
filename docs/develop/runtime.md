@@ -1597,8 +1597,10 @@ One engine for every mode, over one snapshot:
   or vendored, a binary one (a NUL in its first 8000 bytes) and one over 1 MiB are listed by their blob alone
   (`file.parsed = 0`: no chunks, symbols or references), for the exact modes. Visibility is per caller and per query:
   a dot path and a gitignored file need `include_ignored`; a secret-looking name is never shown to an agent, and to
-  the user only with `include_ignored`. The wire's `search/query` is always an agent's admission.
-- **Exact search** (`hrafn::exact`). `scan(snapshot, root, door, query)` runs `grep-regex` and `grep-searcher` over
+  the user only with `include_ignored`. The wire's `search/query` is always an agent's admission. The gitignored files
+  pass the admission's refusal too (`hrafn::files::ignored_admitted`, `Rules::out_whatever`): one on the hub's
+  deny-list, inside a nested repository or with a newline in its name never answers, whatever the query asks.
+- **Exact search** (`hrafn::exact`). `scan(snapshot, root, door, allow, query)` runs `grep-regex` and `grep-searcher` over
   the visible files of one snapshot (and the gitignored ones with `include_ignored`), in path order. A file's bytes
   count only when their git blob id is the snapshot's; the door is asked once for the others (git's conversions), and
   a file whose blob still differs is `moved`, not searched. Case is smart by default, `word` and multi-line matches

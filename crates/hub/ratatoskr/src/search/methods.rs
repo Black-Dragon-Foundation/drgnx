@@ -1016,11 +1016,16 @@ impl Hub {
                 .unwrap_or(true);
         let snap = p.store().snapshot(of.view).await.map_err(internal)?;
         let root = of.root.clone();
+        let project = Arc::clone(p);
         let found = crate::clock::blocking(move || {
             let door = hrafn::door::door(hrafn::DoorKind::for_tree(touched));
+            // the deny-list holds for the ignored files too (one-engine design §3a rule 2)
+            let allow = |rel: &str| project.allowed_under(&root, rel);
             match &pattern {
-                Some(pat) => hrafn::exact::scan_pattern(&snap, &root, door.as_ref(), pat, &eq),
-                None => hrafn::exact::scan(&snap, &root, door.as_ref(), &eq),
+                Some(pat) => {
+                    hrafn::exact::scan_pattern(&snap, &root, door.as_ref(), &allow, pat, &eq)
+                }
+                None => hrafn::exact::scan(&snap, &root, door.as_ref(), &allow, &eq),
             }
         })
         .await

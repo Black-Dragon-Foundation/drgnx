@@ -72,7 +72,7 @@ impl Repo {
     }
 
     async fn scan(&self, q: &ExactQuery) -> ExactAnswer {
-        scan(&*self.snap().await, &self.root, &GitCli, q).unwrap()
+        scan(&*self.snap().await, &self.root, &GitCli, &ALLOW_ALL, q).unwrap()
     }
 }
 
@@ -253,6 +253,30 @@ fn visibility_rows_per_caller() {
     });
 }
 
+/// Pattern D (h6b, one-engine design §3a rule 2). `include_ignored` takes the files git ignores through the one
+/// admission: one the deny-list refuses never answers, for an agent or the user.
+#[test]
+fn an_ignored_file_on_the_deny_list_never_answers() {
+    saman::block_on_current(async {
+        let r = Repo::new(&[(".gitignore", b"build/\n"), ("a.rs", b"needle\n")]).await;
+        write(&r.root, "build/out.txt", b"needle\n");
+        write(&r.root, "build/private/notes.txt", b"needle\n");
+        let deny = |p: &str| !p.starts_with("build/private/");
+        let snap = r.snap().await;
+        for caller in [Caller::Agent, Caller::User] {
+            let q = ExactQuery {
+                caller,
+                include_ignored: true,
+                ..text("needle")
+            };
+            let a = scan(&snap, &r.root, &GitCli, &deny, &q).unwrap();
+            let paths: Vec<&str> = a.hits.iter().map(|h| h.path.as_str()).collect();
+            assert_eq!(paths, ["a.rs", "build/out.txt"], "{caller:?}");
+            assert!(a.complete, "a refused file is not a gap: {a:?}");
+        }
+    });
+}
+
 /// Pattern D. Bytes on disk count only when they are the snapshot's blob: a file edited after the snapshot is
 /// reported moved and not searched in its newer state.
 #[test]
@@ -261,7 +285,7 @@ fn a_file_changed_since_the_snapshot_is_moved() {
         let r = Repo::new(&[("a.txt", b"needle\n"), ("b.txt", b"needle\n")]).await;
         let snap = r.snap().await;
         write(&r.root, "b.txt", b"other\nneedle now\n");
-        let a = scan(&snap, &r.root, &GitCli, &text("needle")).unwrap();
+        let a = scan(&snap, &r.root, &GitCli, &ALLOW_ALL, &text("needle")).unwrap();
         assert_eq!(at(&a), [("a.txt".to_string(), 1)]);
         assert_eq!(a.moved, ["b.txt"]);
         assert!(!a.complete, "a moved file leaves the answer incomplete");

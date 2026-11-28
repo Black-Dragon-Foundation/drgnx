@@ -169,12 +169,13 @@ struct Target {
 }
 
 /// Search Q over SNAP's files under ROOT (the view's checkout), asking DOOR for the blobs of files whose bytes differ,
-/// and, when Q includes ignored files, for the files git ignores. The hits are in path order, each file's in file
-/// order.
+/// and, when Q includes ignored files, for the files git ignores that the one admission lets in (ALLOW is the hub's
+/// deny-list, as the listing takes it). The hits are in path order, each file's in file order.
 pub fn scan(
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
+    allow: &dyn Fn(&str) -> bool,
     q: &ExactQuery,
 ) -> Result<ExactAnswer, ExactError> {
     let m = matcher(q)?;
@@ -189,6 +190,7 @@ pub fn scan(
         snap,
         root,
         door,
+        allow,
         q,
         &|_, _| true,
         &mut |path, blob, bytes, room| {
@@ -214,6 +216,7 @@ pub fn scan_pattern(
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
+    allow: &dyn Fn(&str) -> bool,
     pattern: &crate::structural::Pattern,
     q: &ExactQuery,
 ) -> Result<ExactAnswer, ExactError> {
@@ -226,6 +229,7 @@ pub fn scan_pattern(
         snap,
         root,
         door,
+        allow,
         q,
         &of_lang,
         &mut |path, blob, bytes, room| {
@@ -272,7 +276,8 @@ type FileHits = Result<Result<Vec<ExactHit>, Skip>, ExactError>;
 type SearchFile<'a> = dyn FnMut(&str, &str, &[u8], usize) -> FileHits + 'a;
 
 /// The scan's core: the files of SNAP that Q lets its caller see and WANT keeps (by path, and the snapshot's entry;
-/// none for an ignored file), and with `include_ignored` the files git ignores, each read once under ROOT and handed
+/// none for an ignored file), and with `include_ignored` the files git ignores that the one admission lets in (ALLOW,
+/// the deny-list: [`crate::files::ignored_admitted`]), each read once under ROOT and handed
 /// to SEARCH (path, blob, bytes, the hits it may still add) only when its bytes are the snapshot's blob. A file whose
 /// bytes differ waits, holding its bytes, for one question to DOOR at the end; the others are not held. The scan stops
 /// once more than Q's limit is found, and the answer is the first `limit` hits in path order.
@@ -280,6 +285,7 @@ fn over(
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
+    allow: &dyn Fn(&str) -> bool,
     q: &ExactQuery,
     want: &dyn Fn(&str, Option<&crate::snapshot::Entry>) -> bool,
     search: &mut SearchFile<'_>,
@@ -296,7 +302,8 @@ fn over(
         })
         .collect();
     if q.include_ignored {
-        let ignored = door.as_git().ignored(root).map_err(ExactError::Io)?;
+        let ignored =
+            crate::files::ignored_admitted(root, door.as_git(), allow).map_err(ExactError::Io)?;
         targets.extend(
             ignored
                 .into_iter()

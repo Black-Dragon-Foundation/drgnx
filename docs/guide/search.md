@@ -60,7 +60,8 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 
 `case` is `smart` by default (any case unless the text has an upper-case letter), or `sensitive`, or `insensitive`;
 `word: true` matches whole words only. `include_ignored: true` searches dot paths (`.github/`) and gitignored files too;
-a file whose name looks like a key or a secret (`*.pem`, `.env`, `id_rsa`) is never in an agent's answer.
+a file whose name looks like a key or a secret (`*.pem`, `.env`, `id_rsa`) is never in an agent's answer, and a file
+on your deny-list (`personal-notes-deny.json`) is never in any answer.
 
 `find_usages` pages: `k` is the page size, and an answer with more says `next`, a cursor for the next page. A cursor
 is of the index as it was; once a file changed, it is refused, and the first page is asked again.

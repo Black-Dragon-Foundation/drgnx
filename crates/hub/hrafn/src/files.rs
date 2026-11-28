@@ -975,6 +975,22 @@ enum Fresh {
     Unparsed(u64),
 }
 
+/// The files git ignores in the checkout ROOT that `include_ignored` may bring in: every one the one admission's
+/// refusal lets through ([`Rules::out_whatever`]: no newline in the name, not inside a nested repository, not on the
+/// hub's deny-list ALLOW). The rules' layers do not apply (the file is ignored already); names are still shown per
+/// caller ([`visible_name`]).
+pub fn ignored_admitted(
+    root: &Path,
+    git: &dyn Git,
+    allow: &dyn Fn(&str) -> bool,
+) -> io::Result<Vec<String>> {
+    let none = RuleSet::default();
+    let rules = Rules::new(&none, &none, &none, &git.nested(root)?);
+    let mut paths = git.ignored(root)?;
+    paths.retain(|p| !rules.out_whatever(p, allow));
+    Ok(paths)
+}
+
 /// The files of the project at `root` that Hrafn lists, sorted by path: the ones it parses, and the ones it lists
 /// unparsed for the exact modes (`Listed::parsed`: a dot path, a secret-looking name, a file `.gitattributes` marks
 /// generated or vendored, a binary one or one over [`MAX_FILE_BYTES`]). `allow` is the hub's deny-list check on a path

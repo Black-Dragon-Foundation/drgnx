@@ -291,12 +291,19 @@ impl Rules {
         }
     }
 
+    /// The part of [`Rules::admit`] nothing lifts, not even `include_ignored` (one-engine design §3a rule 2): a newline in
+    /// PATH's name, inside a nested repository, or on the hub's deny-list (ALLOW). The files git ignores pass it too
+    /// ([`crate::files::ignored_admitted`]).
+    pub fn out_whatever(&self, path: &str, allow: &dyn Fn(&str) -> bool) -> bool {
+        path.contains('\n') || self.nested.iter().any(|p| path.starts_with(p)) || !allow(path)
+    }
+
     /// The one admission (one-engine design §3a.1) of a listed PATH: out (a newline in its name, inside a nested
     /// repository, on the deny-list, or out by the rules' layers), listed unparsed (a dot path, a secret-looking name:
     /// for the exact modes alone, which [`crate::files::visible_name`] shows per caller), or parsed. Size, binary and
     /// `.gitattributes` are the listing's: they need the file.
     pub fn admit(&self, path: &str, allow: &dyn Fn(&str) -> bool) -> Admit {
-        if path.contains('\n') || self.nested.iter().any(|p| path.starts_with(p)) || !allow(path) {
+        if self.out_whatever(path, allow) {
             return Admit::Out;
         }
         if dot_path(path) || sensitive_name(path) {
