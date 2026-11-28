@@ -600,12 +600,15 @@ impl Project {
         self.inner.status.subscribe()
     }
 
-    /// The watcher's events from now on; `tick` feeds them to the settle core.
+    /// The watcher's events from now on; `tick` feeds them to the settle core, and tier 2 takes them while it waits. A
+    /// tier 2 already waiting with no watcher waits for a wake alone (no timer), so the watcher wakes it: it looks
+    /// again and settles the saves from now on.
     pub fn watch(&self, w: Arc<hrafn::ProjectWatch>) {
         {
             let mut e = saman::lock(&self.inner.events);
             *e = Some(hrafn::Watch::events(&*w));
         }
+        self.inner.wake.notify_one();
         {
             let mut h = saman::lock(&self.inner.watcher);
             *h = Some(w);

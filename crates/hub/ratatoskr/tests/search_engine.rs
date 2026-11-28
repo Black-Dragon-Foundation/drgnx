@@ -1338,6 +1338,21 @@ proptest::proptest! {
     fn the_engine_ends_absent_from_every_state(
         evs in proptest::collection::vec(0u8..5, 1..10)
     ) {
+        engine_events(evs);
+    }
+}
+
+/// Pattern P. The property's seed of 2026-11-28 (`proptest-regressions/search_engine.txt`), replayed by name: one
+/// document answered, then the close, leaves the engine absent and no process behind.
+#[test]
+fn one_document_then_a_close_ends_absent() {
+    engine_events(vec![0]);
+}
+
+/// The engine property's run of EVS (see `the_engine_ends_absent_from_every_state`): 0 a document, 1 a question, 2 a
+/// close, 3 the idle time, 4 a request given up midway.
+fn engine_events(evs: Vec<u8>) {
+    {
         on_hub_runtime(async move {
             let r = Rig::new(&[]);
             let e = r.engine();

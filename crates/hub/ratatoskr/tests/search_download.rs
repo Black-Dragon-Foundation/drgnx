@@ -807,6 +807,44 @@ proptest::proptest! {
     /// by hand is no install. The row is checked against a model of it.
     #[test]
     fn an_install_ends_and_restarts_idempotently(evs in proptest::collection::vec(install_ev(), 1..24)) {
+        run_installs(evs);
+    }
+}
+
+/// Pattern D. The proptest's seed of 2026-11-29 (`proptest-regressions/search_download.txt`), replayed by name: an
+/// install interrupted by restarts, failed and done while nothing runs, started again, its file deleted while it runs
+/// and put back by hand.
+#[test]
+fn an_install_started_after_restarts_and_its_file_deleted_mid_run() {
+    use ratatoskr::search::install::By;
+    run_installs(vec![
+        InstallEv::Restart { twice: false },
+        InstallEv::Fail,
+        InstallEv::Start(By::Download),
+        InstallEv::PutBack,
+        InstallEv::Restart { twice: true },
+        InstallEv::Restart { twice: true },
+        InstallEv::PutBack,
+        InstallEv::Fail,
+        InstallEv::Restart { twice: true },
+        InstallEv::Done,
+        InstallEv::Start(By::Download),
+        InstallEv::Delete,
+        InstallEv::PutBack,
+    ]);
+}
+
+/// The hub's end for STORE: its thread stopped and joined, so its connection is closed (on a blocking thread, never a
+/// blocking stop on the runtime).
+async fn end(store: urdr::Store) {
+    saman::spawn_blocking("test: runtime.db ends", move || store.shutdown())
+        .await
+        .unwrap();
+}
+
+/// The install property's run of EVS against its model (see `an_install_ends_and_restarts_idempotently`).
+fn run_installs(evs: Vec<InstallEv>) {
+    {
         use ratatoskr::search::install::{By, Event, Install, InstallFailure, Installs, Refused};
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -841,9 +879,14 @@ proptest::proptest! {
                     }
                     InstallEv::Done | InstallEv::Fail => {
                         let e = if matches!(ev, InstallEv::Done) {
-                            Event::Done { sha: "s".into(), assets: Vec::new() }
+                            Event::Done {
+                                sha: "s".into(),
+                                assets: Vec::new(),
+                            }
                         } else {
-                            Event::Fail { detail: "cut".into() }
+                            Event::Fail {
+                                detail: "cut".into(),
+                            }
                         };
                         let got = i.transition("m", e).await;
                         match &model {
@@ -852,9 +895,10 @@ proptest::proptest! {
                         }
                     }
                     InstallEv::Restart { twice } => {
-                        // the store's thread is told to stop (dropped: never a blocking stop on the runtime)
+                        // the old hub has ended (its connection closed) before the new one opens, as a process's end
+                        // does: an open racing the old close found the file locked (mrg-h6, the 2026-11-29 seed)
                         drop(i);
-                        drop(store);
+                        end(store).await;
                         (store, i) = open();
                         i.at_start(&["m"]).await;
                         let once = i.row("m").await;
@@ -863,7 +907,9 @@ proptest::proptest! {
                             assert_eq!(i.row("m").await, once, "the start story is idempotent");
                         }
                         if let Some(Install::Installing { .. }) = model {
-                            model = Some(Install::Failed { reason: InstallFailure::Interrupted });
+                            model = Some(Install::Failed {
+                                reason: InstallFailure::Interrupted,
+                            });
                         }
                     }
                     InstallEv::Delete => {
@@ -900,13 +946,15 @@ proptest::proptest! {
             }
             // stop from every state: the hub's end ends whatever runs
             drop(i);
-            drop(store);
-            let (_store, i) = open();
+            end(store).await;
+            let (store, i) = open();
             i.at_start(&["m"]).await;
             assert!(
                 !matches!(i.row("m").await, Some(Install::Installing { .. })),
                 "nothing runs across the hub's end"
             );
+            drop(i);
+            end(store).await;
         });
     }
 }
