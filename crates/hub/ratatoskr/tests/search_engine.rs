@@ -1296,8 +1296,7 @@ fn f3b_a_failed_member_revives_after_its_wait() {
     on_hub_runtime(async {
         let (a, b) = (Fake::new(true), Fake::new(false));
         let p = pool_of(&[("ROCm0", &a, 5.0), ("ROCm1", &b, 5.0)]);
-        // batches under the measuring size, so the rates stay equal and the member back gets its share
-        assert!(in_order(&p.embed_docs(&numbered(3)).await.unwrap()));
+        assert!(in_order(&p.embed_docs(&numbered(10)).await.unwrap()));
         assert!(
             matches!(&p.members()[0], (id, MemberState::Down { .. }) if id == "ROCm0"),
             "{:?}",
@@ -1305,7 +1304,7 @@ fn f3b_a_failed_member_revives_after_its_wait() {
         );
         a.fail.store(false, std::sync::atomic::Ordering::SeqCst);
         clock::advance(DOWN_FOR).await;
-        assert!(in_order(&p.embed_docs(&numbered(3)).await.unwrap()));
+        assert!(in_order(&p.embed_docs(&numbered(10)).await.unwrap()));
         assert!(a.count() > 0, "the member is back");
         assert_eq!(p.members()[0].1, MemberState::Live);
     });
