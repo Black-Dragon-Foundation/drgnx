@@ -25,9 +25,8 @@ trust, profile, features, island and IO limit stay as they were, and nothing nee
 `old bundle:` line saying why. Fix the cause, then run `drgnx runner upgrade NAME` to copy it again now. The old
 bundle's folder goes at the runner's next cleanup.
 
-Before launch, an upgrade may reset the hub's stores: the old ones are moved aside, not deleted, and new ones start
-empty. Jobs queued at the upgrade are then lost (start them again), and the hub builds each artifact again the first
-time a job needs it. On a runner that holds the artifact already, the build passes and the runner keeps its copy
+Before v1, an upgrade may delete the hub's stores and start them empty. The queue then starts empty: jobs queued at the
+upgrade are lost (start them again), and the hub builds each artifact again the first time a job needs it. On a runner that holds the artifact already, the build passes and the runner keeps its copy
 (`already-present`). Run history starts empty too (each project keeps its own): the first runs of a stage get its
 project file's time box, and later ones the box their own history gives.
 
