@@ -170,10 +170,9 @@ fn a_birth_under_a_plan_needs_its_file_adopted_and_links_through_the_writer() {
             &user,
         )
     });
-    assert_eq!(
-        got.map(|_| ()),
-        Err(Refused::ImportedNotAdopted { file: FILE.into() })
-    );
+    // the link writer's refusal (`ends`), as the store's error
+    let why = got.map(|_| ()).unwrap_err().to_string();
+    assert!(why.contains("imported but not adopted"), "{why}");
     assert!(
         entity::by_id(&fx.c, "task:under-imported")
             .unwrap()
@@ -340,6 +339,7 @@ fn a_plan_is_made_and_retitled_by_its_writer() {
                 project: Some(p),
                 title: Some("A plan".into()),
                 body: None,
+                status: None,
                 data: json!({}),
                 origin: Origin::Recorded,
                 source: None,

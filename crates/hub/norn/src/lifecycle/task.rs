@@ -592,7 +592,86 @@ pub const EXITS: &[Exit] = &[
         event: "reopen",
         to: &["open"],
     },
+    // a birth ([`born`]): the exit from none, always to open (any other state is the next event)
+    Exit {
+        from: "none",
+        event: "create",
+        to: &["open"],
+    },
+    // the file's own event ([`file_status`]): a piece of a record file is in the state its file says, from any state
+    // but a held one (a file holds no lease)
+    Exit {
+        from: "open",
+        event: "file",
+        to: FILE_TO,
+    },
+    Exit {
+        from: "claimed",
+        event: "file",
+        to: FILE_TO,
+    },
+    Exit {
+        from: "running",
+        event: "file",
+        to: FILE_TO,
+    },
+    Exit {
+        from: "in-review",
+        event: "file",
+        to: FILE_TO,
+    },
+    Exit {
+        from: "needs-input",
+        event: "file",
+        to: FILE_TO,
+    },
+    Exit {
+        from: "waiting",
+        event: "file",
+        to: FILE_TO,
+    },
+    Exit {
+        from: "done",
+        event: "file",
+        to: FILE_TO,
+    },
+    Exit {
+        from: "accepted",
+        event: "file",
+        to: FILE_TO,
+    },
+    Exit {
+        from: "dropped",
+        event: "file",
+        to: FILE_TO,
+    },
+    Exit {
+        from: "parked",
+        event: "file",
+        to: FILE_TO,
+    },
+    Exit {
+        from: "superseded",
+        event: "file",
+        to: FILE_TO,
+    },
 ];
+
+/// The states a file's own event leads to: every state but the held ones (a lease is an agent's, never a file's).
+const FILE_TO: &[&str] = &[
+    "open",
+    "in-review",
+    "needs-input",
+    "waiting",
+    "done",
+    "accepted",
+    "dropped",
+    "parked",
+    "superseded",
+];
+
+/// The file's words that say a task waits (on a task, a merge, the user or nothing named).
+const WAIT_WORDS: &[&str] = &["waiting", "blocked", "needs-input"];
 
 /// The row's `status` and `data` as a state; [`Corrupt`] when they are not one.
 /// A held state's holder, epoch and bound come from `data.state` here; [`of_ent`] reads them from the lease columns.
@@ -782,33 +861,239 @@ pub(crate) fn writable(e: &Ent) -> Result<(), Refused> {
 /// [`write`] with them.  The doors that write no event of their own (plans/write, the importer) call this; the
 /// tracker's ops call [`born`] (the op writes its one event).
 pub fn create(tx: &mut Tx<'_>, birth: Birth, caller: &Caller) -> Result<(Ent, State), Refused> {
-    let now = tx.at();
-    born(tx, birth, caller, now)
+    let file = match &birth.from {
+        BirthFrom::File { status, reason, .. } => Some((
+            status.clone().unwrap_or_else(|| "open".into()),
+            reason.clone(),
+        )),
+        BirthFrom::Tracker => None,
+    };
+    let (e, state) = born(tx, birth, caller)?;
+    after(tx, caller, &e, &state, "create", e.ver)?;
+    if let Some((word, reason)) = file
+        && let Some(state) = file_status(tx, &e, &word, reason.as_deref(), caller)?
+    {
+        let e = super::live(tx.sql(), "task", &e.id)?;
+        return Ok((e, state));
+    }
+    Ok((e, state))
 }
 
 /// The task BIRTH born by CALLER at NOW, in TX: the exit from none (`create`), the one place a task's row is made.
-/// Its state and `data.state` are the birth's (open for the tracker, [`of_file`] for a file's piece) and its
-/// `parent_of` link is the link writer's (`tracker::ops::link_birth`); no event row ([`create`] adds it).
-pub fn born(
-    _tx: &mut Tx<'_>,
-    _birth: Birth,
-    _caller: &Caller,
-    _now: f64,
-) -> Result<(Ent, State), Refused> {
-    Err(Refused::NoReason)
+/// It is born open, its `data.state` written as every transition writes it; a file's word is the next event
+/// ([`create`], [`file_status`]).  Its `parent_of` link is the link writer's (`tracker::ops::link_birth`, which refuses
+/// a parent of a file only imported); a closed parent gains no part ([`Refused::ParentClosed`]).  No event row: the
+/// tracker's op writes its own, [`create`] adds one for the other doors.
+pub fn born(tx: &mut Tx<'_>, birth: Birth, caller: &Caller) -> Result<(Ent, State), Refused> {
+    super::exit(EXITS, "task", "none", "create")?;
+    let mut data = match birth.data {
+        Value::Object(m) => Value::Object(m),
+        _ => json!({}),
+    };
+    let origin = match &birth.from {
+        BirthFrom::Tracker => {
+            // a tracker birth into a record file's structure needs the file adopted; a job's task is the job's
+            if let Some(file) = data.pointer("/records/file").and_then(Value::as_str)
+                && data.pointer("/records/mirror") != Some(&json!(true))
+            {
+                return Err(Refused::ImportedNotAdopted {
+                    file: file.to_owned(),
+                });
+            }
+            if data.get("job").is_some() {
+                return Err(Refused::BadTarget {
+                    what: "tracker task (a job's tasks are the job's)",
+                    id: birth.id,
+                });
+            }
+            entity::Origin::Recorded
+        }
+        BirthFrom::File { file, .. } => {
+            if data.pointer("/records/file").is_none() {
+                data["records"]["file"] = json!(file);
+            }
+            entity::Origin::Imported
+        }
+    };
+    if let Some(p) = &birth.parent
+        && p.kind == "task"
+        && of_ent(p).map_err(Refused::Corrupt)?.closed()
+    {
+        return Err(Refused::ParentClosed {
+            parent: p.id.clone(),
+        });
+    }
+    let state = State::Open;
+    data["state"] = super::state_patch(KEYS, state.fields());
+    let e = entity::create(
+        tx,
+        entity::EntityNew {
+            id: birth.id,
+            kind: "task".into(),
+            project: birth.project,
+            title: birth.title,
+            status: Some(state.word().into()),
+            body: birth.body,
+            priority: birth.priority,
+            assignee: None,
+            data,
+            origin,
+            source: birth.source,
+        },
+    )?;
+    if let Some(p) = &birth.parent {
+        crate::tracker::ops::link_birth(tx, caller, p, &e)?;
+    }
+    Ok((e, state))
 }
 
 /// What a file's status WORD (with the line's REASON) of a piece of FILE is as a state, and the `data.records` keys
 /// that keep a word no state holds without the hub moving it (a wait, a question): the hub runs no bound or timer on
-/// a file it does not own.
-pub fn of_file(_word: &str, _reason: Option<&str>, _file: &str) -> (State, Value) {
-    (State::Open, json!({}))
+/// a file it does not own.  A held word (`running`, `claimed`) is open: a lease is an agent's.
+pub fn of_file(word: &str, reason: Option<&str>, file: &str) -> (State, Value) {
+    let by = file.to_owned();
+    let state = match word {
+        "in-review" => State::InReview { by },
+        "done" => State::Done { by },
+        "accepted" => State::Accepted { by },
+        "parked" => State::Parked { by },
+        "superseded" => State::Superseded { by },
+        "dropped" => State::Dropped {
+            why: Reason("the file says dropped".into()),
+        },
+        w if WAIT_WORDS.contains(&w) => {
+            return (
+                State::Open,
+                json!({"status_word": w, "status_reason": reason}),
+            );
+        }
+        _ => State::Open,
+    };
+    (state, json!({}))
 }
 
-/// The adoption of E's file, in TX by CALLER at NOW: a status word the file kept ([`of_file`]) becomes a real state
-/// now, through [`write`] (a wait on a task or a merge, the user's question); E as it is when it kept none.
-pub fn adopted(_tx: &mut Tx<'_>, _e: &Ent, _caller: &Caller, _now: f64) -> Result<State, Refused> {
-    Ok(State::Open)
+/// The `data.records` keys of a word no state holds, cleared.
+fn no_kept_word() -> Value {
+    json!({"status_word": null, "status_reason": null})
+}
+
+/// What the file of the piece E says now, WORD with the line's REASON, through the piece's one writer: the file's
+/// event ([`Event::File`]) with its event row, in TX by CALLER.  While the file is only imported the word maps by
+/// [`of_file`]; once adopted the hub owns the task, so a wait on a task or a merge is a wait with its bound and a
+/// question to the user is one ([`file_wait`]).  None when E is in that state already (nothing written).
+pub fn file_status(
+    tx: &mut Tx<'_>,
+    e: &Ent,
+    word: &str,
+    reason: Option<&str>,
+    caller: &Caller,
+) -> Result<Option<State>, Refused> {
+    let file = file_of(e)?;
+    let now = tx.at();
+    let from = of_ent(e).map_err(Refused::Corrupt)?;
+    let adopted = e.data.pointer("/records/mirror") == Some(&json!(true));
+    let kept_now = |k: &str| e.data["records"].get(k).cloned().unwrap_or(Value::Null);
+    let (to, kept) = if adopted && from.word() == word {
+        // the hub's own state, rendered into the file: nothing new
+        (from.clone(), no_kept_word())
+    } else if adopted && WAIT_WORDS.contains(&word) {
+        match file_wait(tx, e, &from, reason.unwrap_or(""), now)? {
+            Some(s) => (s, no_kept_word()),
+            None => (
+                State::Open,
+                json!({"status_word": word, "status_reason": reason}),
+            ),
+        }
+    } else {
+        let (s, k) = of_file(word, reason, &file);
+        (s, if k == json!({}) { no_kept_word() } else { k })
+    };
+    let same_kept = kept
+        .as_object()
+        .is_some_and(|m| m.iter().all(|(k, v)| &kept_now(k) == v));
+    let same_state = match (&from, &to) {
+        (State::Waiting { on: a, .. }, State::Waiting { on: b, .. }) => a == b,
+        _ => from.word() == to.word(),
+    };
+    if same_state && same_kept {
+        return Ok(None);
+    }
+    let extra = Changes {
+        data_patch: Some(json!({ "records": kept })),
+        ..Changes::default()
+    };
+    match write(tx, e, Event::File { to }, caller, extra, None, now)? {
+        Wrote::Done { state, ver } => {
+            after(tx, caller, e, &state, "file", ver)?;
+            Ok(Some(state))
+        }
+        Wrote::Conflict { .. } => Err(Refused::Store(urdr::graph::WriteError::Refused(format!(
+            "{} changed meanwhile",
+            e.id
+        )))),
+    }
+}
+
+/// The record file the piece E is of (`data.records.file`).
+fn file_of(e: &Ent) -> Result<String, Refused> {
+    e.data
+        .pointer("/records/file")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Refused::BadTarget {
+            what: "piece of a record file",
+            id: e.id.clone(),
+        })
+}
+
+/// What a wait the adopted file of E says (REASON, the line's) is, from FROM at NOW: a wait on the task or merge it
+/// names, bounded by [`WAIT_SECS`]; the user's question (its card made here, unless E asks one already); none when it
+/// names nothing (E stays open, the word kept for the views).
+fn file_wait(
+    tx: &mut Tx<'_>,
+    e: &Ent,
+    from: &State,
+    reason: &str,
+    now: f64,
+) -> Result<Option<State>, Refused> {
+    match blocked_on(tx.sql(), e.n, reason) {
+        Ok(Event::Wait { on, .. }) => Ok(Some(State::Waiting {
+            on,
+            until: now + WAIT_SECS,
+        })),
+        Ok(Event::Ask { .. }) => Ok(Some(match from {
+            State::NeedsInput { card } => State::NeedsInput { card: *card },
+            _ => State::NeedsInput {
+                card: ask_card(tx, e, reason)?,
+            },
+        })),
+        Ok(_) | Err(Refused::BlockedOnNothing { .. }) => Ok(None),
+        Err(r) => Err(r),
+    }
+}
+
+/// The adoption of E's file, in TX (by the tx's writer): a status word the file kept while only imported
+/// ([`of_file`]) becomes a real state now, through the file's event ([`file_status`]); E's state as it is when it kept
+/// none.  E is read after its `records.mirror` mark was set.
+pub fn adopted(tx: &mut Tx<'_>, e: &Ent) -> Result<State, Refused> {
+    let Some(word) = e
+        .data
+        .pointer("/records/status_word")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return of_ent(e).map_err(Refused::Corrupt);
+    };
+    let reason = e
+        .data
+        .pointer("/records/status_reason")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let caller = super::caller_of(tx);
+    match file_status(tx, e, &word, reason.as_deref(), &caller)? {
+        Some(s) => Ok(s),
+        None => of_ent(e).map_err(Refused::Corrupt),
+    }
 }
 
 /// E after EVENT by CALLER at NOW, in TX, with the fields of EXTRA (title, body, priority, a data patch: never the
@@ -824,7 +1109,19 @@ pub(crate) fn write(
     expect: Option<i64>,
     now: f64,
 ) -> Result<Wrote, Refused> {
-    writable(e)?;
+    // a piece's file is the one writer of its state while the file is only imported; every other event is refused
+    // there ([`writable`])
+    if matches!(event, Event::File { .. }) {
+        file_of(e)?;
+        if e.kind != "task" || crate::tracker::job_of(e).is_some() {
+            return Err(Refused::BadTarget {
+                what: "task of a record file",
+                id: e.id.clone(),
+            });
+        }
+    } else {
+        writable(e)?;
+    }
     let mut from = of_ent(e).map_err(Refused::Corrupt)?;
     let mut lease_end: Option<Value> = None;
     // a claim of a held task whose lease ran out takes it over
@@ -1043,7 +1340,10 @@ pub(crate) fn write(
             release(&mut lease);
             State::Dropped { why }
         }
-        Event::File { to } => to,
+        Event::File { to } => {
+            release(&mut lease);
+            to
+        }
         Event::Create => {
             return Err(Refused::NoExit {
                 kind: "task",
