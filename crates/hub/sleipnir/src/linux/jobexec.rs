@@ -574,7 +574,10 @@ fn judge_run(
         }
         // a report the preset names and the stage did not write: said in its log, and the stage's red when it must show
         // rows (every stage of a preset carries the report; a build or a lint never writes one)
-        Verdict::Pass if missing.is_some() && spec.expect.min_ran.is_some_and(|n| n > 0) => {
+        // (its rows' shortfall alone would read as a suspect run, run again for nothing)
+        Verdict::Pass | Verdict::Suspect(_)
+            if missing.is_some() && spec.expect.min_ran.is_some_and(|n| n > 0) =>
+        {
             Verdict::Red
         }
         v => v,
