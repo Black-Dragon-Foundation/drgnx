@@ -1050,7 +1050,7 @@ delivery (`agents::wheel::tests`); the rows are `test/conformance/wheel/*` and t
 ## The permissions matrix
 
 `norn::matrix` (`crates/hub/norn/src/matrix/`) is the policy on the wire's vocabulary
-(`runstav::methods::matrix`). Rows are the 25 `Action`s (ids such as `agents.start`, `push.main`); columns are
+(`runstav::methods::matrix`). Rows are the 35 `Action`s (ids such as `agents.start`, `push.main`); columns are
 roles (manager, worker, chat), named agents and providers; a cell is `Allow`, `Ask` or `Never` with an optional
 limit (`amount` in a `Unit`).
 
@@ -1065,7 +1065,7 @@ limit (`amount` in a `Unit`).
   later layer replaces a cell), then takes the most restrictive of the columns that match the session: `Never >
   Ask > Allow`. A provider or agent column can tighten a role, never widen it. At the same verdict a limit beats
   none and the smaller limit wins; limits in different units do not compare, so the cell becomes Ask with no limit.
-  `unsandboxed` and `user.private` are Never whatever a layer says (`always_never`); an action without a cell is
+  `unsandboxed`, `user.private` and `accept-level.change` are Never whatever a layer says (`always_never`); an action without a cell is
   Never. `browser.private` is capped at Ask (`always_ask`): after the merge an Allow there becomes Ask with its limit
   kept, whichever layer or column said Allow; a Never stays Never.
 - **Deciding:** `decide(effective, action, amount)` is the cell's verdict; over the cell's limit it is Ask if
@@ -1076,6 +1076,23 @@ limit (`amount` in a `Unit`).
   no limit, or in another unit, is wider). Otherwise `Widening { action }` names the first offender.
 - **Time presets:** `active(base, time_presets, away, minute)` picks the first `Away` preset while the user is away,
   else the first `Between(from, to)` holding at that minute of day (wrapping past midnight), else the base.
+- **Acceptance** (the editing model's levels: off, auto when green, full auto). Two rows, both decided here and
+  consumed by the stream acceptance code:
+  - `stream.accept` (accept a stream's events onto a real branch): Ask for a manager, Never for a worker and a chat,
+    at every preset. A user layer may change it like any row.
+  - `accept-level.change` (change a task's or an agent's acceptance level): only the user changes a level, so it is
+    in `always_never` and Never for every agent column whatever a layer says. An agent asks instead:
+    `norn::write::cards::accept_level_card(tx, task, asked_by, level, now)` makes an open `accept-level` card (data
+    `{asked_by, level, task}`, ids and the level only; the same open question is the same card). It refuses a level
+    other than `off`, `auto-when-green` or `full-auto`, a task or asker that is not a plain id, an agent asking in
+    another's name (an agent's or outside agent's tx must name its own actor) and a user's tx. `card_settle` and
+    `card_set` refuse any tx but the user's on such a card (the class is the tx's, from the connection), so neither
+    an agent, an outside agent nor the hub can answer it. `card_create` refuses the `accept-level` kind, so every such
+    card was made by `accept_level_card`. One agent has at most `OPEN_ASKS` (8) open asks; one more is refused until
+    the user answers. `card_withdraw` on such a card is the user's, the hub's (the asker's session ended) or the
+    asker's own; another agent's or outside agent's tx is refused. The hub's tx may name any agent as the asker (it
+    relays the agent it serves). The card changes nothing by itself.
+  - Both rows are in `OUTSIDE_NEVER`: an outside agent never accepts and never changes a level.
 
 Tests: `cargo test -p norn matrix` (the Balanced table cell by cell, the browser rows in every preset, the Ask cap
 in every layer, combination, overrides, narrowing as a property test and for the browser rows, units, time presets).
@@ -1142,8 +1159,8 @@ from an attached, bound bridge) is an outside agent's. `effective_for` gives it:
 - with no role (unbound): Never at every action, whatever any layer says;
 - else its role's and its kind's (`ext:KIND`) cells from every layer, as for a session (an agent column only
   tightens), then `norn::matrix::outside_effective`: every row of `OUTSIDE_NEVER` (task done, the pushes and merge,
-  starting or steering agents, spending, containers and keys, machines, `settings.change`, and the two rows no one
-  gets) is Never, and on a record it did not create (`ActionCtx.own_record` false) each row of `OUTSIDE_ASK_AT_MOST`
+  starting or steering agents, spending, containers and keys, machines, `settings.change`, the two rows no one
+  gets, and the two acceptance rows) is Never, and on a record it did not create (`ActionCtx.own_record` false) each row of `OUTSIDE_ASK_AT_MOST`
   (`graph.change`) is at most Ask. `matrix/get` shows both lists as `outside: {never, ask_at_most}`, read from these
   same constants.
 No delegation is ever read for it. An Ask's card keeps `own_record` in its data, and `recheck` reads it back, so the

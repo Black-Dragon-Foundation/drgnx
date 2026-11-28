@@ -1617,6 +1617,51 @@ fn a_bound_worker_outside_agent_follows_the_worker_column() {
     })
 }
 
+/// [Task 19] An outside agent never accepts a stream and never changes an acceptance level: a bound manager under
+/// Autonomous, with a user layer allowing both rows in its role's and its kind's columns, gets Never at the gate (no
+/// card), on its own record or another's. A drgnx manager under the same layer may accept a stream, but a level
+/// change stays Never for it too.
+#[test]
+fn an_outside_agent_never_accepts() {
+    saman::block_on_current(async move {
+        let (_d, db) = db();
+        let g = MatrixGate::default();
+        let mut cells = Vec::new();
+        for a in [Action::StreamAccept, Action::AcceptLevelChange] {
+            for column in [json!({"role": "manager"}), json!({"agent": "ext:claude"})] {
+                cells.push(json!({"action": a.id(), "column": column, "verdict": "allow"}));
+            }
+        }
+        g.apply_setting(&json!({"preset": "autonomous", "cells": cells}))
+            .unwrap();
+        for own in [true, false] {
+            let e = cells_of(&db, &g, outside(Some(Role::Manager)), outside_ctx(own)).await;
+            for a in [Action::StreamAccept, Action::AcceptLevelChange] {
+                assert_eq!(e.cell(a).verdict, Verdict::Never, "{} own={own}", a.id());
+                let r = gate_of(&db, &g, outside(Some(Role::Manager)), a, outside_ctx(own)).await;
+                assert!(matches!(r, Gate::Never(_)), "{} own={own}: {r:?}", a.id());
+            }
+        }
+        assert_eq!(db.read(|c| Ok(count_cards(c))).await.unwrap(), 0, "no card");
+        let manager = Who {
+            role: Some(Role::Manager),
+            ..Who::default()
+        };
+        let e = cells_of(&db, &g, manager.clone(), ActionCtx::default()).await;
+        assert_eq!(e.cell(Action::StreamAccept).verdict, Verdict::Allow);
+        assert_eq!(e.cell(Action::AcceptLevelChange).verdict, Verdict::Never);
+        let r = gate_of(
+            &db,
+            &g,
+            manager,
+            Action::AcceptLevelChange,
+            ActionCtx::default(),
+        )
+        .await;
+        assert!(matches!(r, Gate::Never(_)), "{r:?}");
+    })
+}
+
 /// [MP-2] The agent column of an outside agent's kind narrows its role's column and never widens it.
 #[test]
 fn the_agent_column_only_tightens() {

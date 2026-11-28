@@ -52,7 +52,18 @@ fn ev(
 }
 
 /// `drgnx-coord-card-create`: a new open card; an `ask` card is a question to the user (its `ref` is that event).
+/// An `accept-level` card is made only by [`accept_level_card`], which checks what it holds: refused here.
 pub fn card_create(tx: &mut WTx<'_>, c: NewCard, now: f64) -> Result<i64, CoordError> {
+    if c.kind.as_deref() == Some(ACCEPT_LEVEL) {
+        return Err(CoordError::Refused(
+            "an acceptance level card is made only by accept_level_card".into(),
+        ));
+    }
+    insert_card(tx, c, now)
+}
+
+/// C as a new open card, with its event.
+fn insert_card(tx: &mut WTx<'_>, c: NewCard, now: f64) -> Result<i64, CoordError> {
     let by = tx.id();
     tx.sql().execute(
         "insert into card (job, task, kind, title, data, state, at, tx) values (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7)",
@@ -101,7 +112,9 @@ pub fn card_create(tx: &mut WTx<'_>, c: NewCard, now: f64) -> Result<i64, CoordE
 }
 
 /// `drgnx-coord-card-settle`: settle open card `id` with `choice`; false when it was not open (nothing happens twice).
+/// An `accept-level` card is settled only in the user's tx (refused otherwise, whatever its state).
 pub fn card_settle(tx: &mut WTx<'_>, id: i64, choice: &str, now: f64) -> Result<bool, CoordError> {
+    only_the_user_answers(tx, id)?;
     let by = tx.id();
     let n = tx.sql().execute(
         "update card set state = 'settled', settled_at = ?1, choice = ?2, tx = ?4 where id = ?3 and state = 'open'",
@@ -151,8 +164,9 @@ pub fn card_settle(tx: &mut WTx<'_>, id: i64, choice: &str, now: f64) -> Result<
 
 /// Open card `id` is withdrawn: the question it asked has nobody waiting on the answer any more (a permission request
 /// answered cancelled).  It leaves the open cards, with a `card` event; false when it was not open (a card the user
-/// settled first stays settled).
+/// settled first stays settled).  An `accept-level` card is withdrawn only by the user, the hub or the agent that asked.
 pub fn card_withdraw(tx: &mut WTx<'_>, id: i64, now: f64) -> Result<bool, CoordError> {
+    only_the_asker_withdraws(tx, id)?;
     let by = tx.id();
     let n = tx.sql().execute(
         "update card set state = 'withdrawn', tx = ?2 where id = ?1 and state = 'open'",
@@ -220,8 +234,9 @@ pub fn withdraw_orphaned_matrix_cards(tx: &mut WTx<'_>, now: f64) -> Result<usiz
 }
 
 /// `drgnx-coord-card-set`: change card `id`'s title, data and/or state.  A change of state (a reopened card) leaves a
-/// `card` event.
+/// `card` event.  An `accept-level` card changes only in the user's tx.
 pub fn card_set(tx: &mut WTx<'_>, id: i64, set: CardSet, now: f64) -> Result<(), CoordError> {
+    only_the_user_answers(tx, id)?;
     let by = tx.id();
     if let Some(title) = &set.title {
         tx.sql().execute(
@@ -273,6 +288,145 @@ pub fn card_set(tx: &mut WTx<'_>, id: i64, set: CardSet, now: f64) -> Result<(),
                 ),
             )?;
         }
+    }
+    Ok(())
+}
+
+/// The kind of an acceptance-level card.
+pub const ACCEPT_LEVEL: &str = "accept-level";
+
+/// The acceptance levels (editing-model spec §4.3): off, auto when green, full auto.
+pub const ACCEPT_LEVELS: [&str; 3] = ["off", "auto-when-green", "full-auto"];
+
+/// Whether ID is an id as the hub writes them (`PREFIX…`, at most 200 of `A-Za-z0-9._:#/-`), never free text.
+fn plain_id(id: &str, prefixes: &[&str]) -> bool {
+    id.len() <= 200
+        && prefixes
+            .iter()
+            .any(|p| id.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:#/-".contains(c))
+}
+
+/// An agent's ask that the user set TASK's acceptance level to LEVEL: an open `accept-level` card (the same open
+/// question is that card). Only the user changes a level (the matrix row `accept-level.change` is Never for every
+/// agent), and only the user's tx settles the card ([`card_settle`], [`card_set`]); the card itself changes nothing
+/// (the consumer applies an allowed level). Refused: a level that is none of [`ACCEPT_LEVELS`], a task or an asker
+/// that is not a plain id, an asker other than the tx's own actor when an agent or an outside agent writes it, and a
+/// user's tx (the user sets a level, and asks no one), and an ask past [`OPEN_ASKS`] open ones of that agent. The hub's
+/// own tx may name any agent as the asker (it relays the agent it serves). The card holds the ids and the level only,
+/// never agent text; [`card_create`] refuses the kind, so every such card was made here.
+pub fn accept_level_card(
+    tx: &mut WTx<'_>,
+    task: &str,
+    asked_by: &str,
+    level: &str,
+    now: f64,
+) -> Result<i64, CoordError> {
+    use urdr::graph::Class;
+    let refused = |why: &str| Err(CoordError::Refused(format!("acceptance level card: {why}")));
+    if !ACCEPT_LEVELS.contains(&level) {
+        return refused("the level is off, auto-when-green or full-auto");
+    }
+    if !plain_id(task, &["task:"]) {
+        return refused("it names no task");
+    }
+    if !plain_id(asked_by, &["agent:", "ext:"]) {
+        return refused("only an agent asks");
+    }
+    let meta = tx.meta();
+    match meta.class {
+        Class::Agent | Class::Ext if meta.actor != asked_by => {
+            return refused("an agent asks in its own name only");
+        }
+        Class::User => return refused("the user sets a level and asks no one"),
+        Class::Agent | Class::Ext | Class::System => {}
+    }
+    let data = json!({"asked_by": asked_by, "level": level, "task": task});
+    let open: Option<i64> = tx
+        .sql()
+        .query_row(
+            "select id from card where kind = ?1 and state = 'open' and data = ?2 order by id limit 1",
+            (ACCEPT_LEVEL, data.to_string()),
+            |r| r.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            urdr::SqliteError::QueryReturnedNoRows => Ok(None),
+            e => Err(e),
+        })?;
+    if let Some(id) = open {
+        return Ok(id);
+    }
+    let asking: i64 = tx.sql().query_row(
+        "select count(*) from card where kind = ?1 and state = 'open' and json_extract(data, '$.asked_by') = ?2",
+        (ACCEPT_LEVEL, asked_by),
+        |r| r.get(0),
+    )?;
+    if asking >= OPEN_ASKS {
+        return refused("this agent has as many open asks as it may; the user answers them first");
+    }
+    insert_card(
+        tx,
+        NewCard {
+            job: None,
+            task: Some(task.to_string()),
+            kind: Some(ACCEPT_LEVEL.into()),
+            title: Some(format!(
+                "{asked_by} asks to set {task}'s acceptance to {level}"
+            )),
+            data: Some(data),
+        },
+        now,
+    )
+}
+
+/// How many open `accept-level` cards one agent may have: an ask past them is refused (no card, no event).
+pub const OPEN_ASKS: i64 = 8;
+
+/// Card ID's kind and its data's `asked_by` (none: no such card).
+fn kind_and_asker(tx: &WTx<'_>, id: i64) -> Result<(Option<String>, Option<String>), CoordError> {
+    tx.sql()
+        .query_row(
+            "select kind, json_extract(data, '$.asked_by') from card where id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .or_else(|e| match e {
+            urdr::SqliteError::QueryReturnedNoRows => Ok((None, None)),
+            e => Err(e),
+        })
+        .map_err(CoordError::from)
+}
+
+/// Refused when card ID is an `accept-level` card and TX is an agent's or an outside agent's other than the one that
+/// asked: the user, the hub (its session ended) and the asker may withdraw the ask.
+fn only_the_asker_withdraws(tx: &WTx<'_>, id: i64) -> Result<(), CoordError> {
+    use urdr::graph::Class;
+    let meta = tx.meta();
+    if matches!(meta.class, Class::User | Class::System) {
+        return Ok(());
+    }
+    let (kind, asker) = kind_and_asker(tx, id)?;
+    if kind.as_deref() == Some(ACCEPT_LEVEL) && asker.as_deref() != Some(meta.actor.as_str()) {
+        return Err(CoordError::Refused(
+            "an acceptance level card is withdrawn only by the agent that asked".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Refused unless TX is the user's when card ID is an `accept-level` card: only the user answers one or changes it.
+fn only_the_user_answers(tx: &WTx<'_>, id: i64) -> Result<(), CoordError> {
+    if tx.meta().class == urdr::graph::Class::User {
+        return Ok(());
+    }
+    let (kind, _) = kind_and_asker(tx, id)?;
+    if kind.as_deref() == Some(ACCEPT_LEVEL) {
+        return Err(CoordError::Refused(
+            "an acceptance level card is the user's to answer".into(),
+        ));
     }
     Ok(())
 }
@@ -579,6 +733,216 @@ mod tests {
         assert_eq!(state(&mut tx, settled), "settled");
         assert_eq!(state(&mut tx, question), "open");
         assert_eq!(withdraw_orphaned_matrix_cards(&mut tx, 5.0).unwrap(), 0);
+    }
+
+    /// A transaction on C written by ACTOR in CLASS (the class comes from the connection, never from an argument).
+    fn tx_as<'c>(c: &'c mut urdr::Connection, actor: &str, class: urdr::graph::Class) -> WTx<'c> {
+        let mut guard = urdr::graph::guard::Guard::default();
+        crate::grants::register(&mut guard);
+        WTx::for_test(
+            c,
+            urdr::graph::TxMeta::new(actor, class, "test"),
+            std::sync::Arc::new(guard),
+        )
+    }
+
+    fn card_row(c: &urdr::Connection, id: i64) -> (String, Option<String>, String, Option<String>) {
+        c.query_row(
+            "select kind, task, state, choice from card where id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap()
+    }
+
+    /// [Task 19] An agent asks for an acceptance level through a card; only the user's tx settles it (an agent, an
+    /// outside agent and the hub itself are refused; a change through `card_set`: the next test), and the card holds only
+    /// the ids and the level, which must be one of the three. An agent asks only in its own name.
+    #[test]
+    fn an_accept_level_card_is_settled_only_by_the_user() {
+        use urdr::graph::Class;
+        let mut c = db7();
+        let mut tx = tx_as(&mut c, "agent:s-1", Class::Agent);
+        let id =
+            accept_level_card(&mut tx, "task:t-1", "agent:s-1", "auto-when-green", 1.0).unwrap();
+        // in another's name, or a level that is none of the three: refused, no card
+        for (asked_by, level) in [
+            ("agent:s-2", "full-auto"),
+            ("user", "off"),
+            ("agent:s-1", "always"),
+        ] {
+            let r = accept_level_card(&mut tx, "task:t-1", asked_by, level, 1.0);
+            assert!(
+                matches!(r, Err(CoordError::Refused(_))),
+                "{asked_by} {level}: {r:?}"
+            );
+        }
+        let r = accept_level_card(&mut tx, "", "agent:s-1", "off", 1.0);
+        assert!(matches!(r, Err(CoordError::Refused(_))), "no task: {r:?}");
+        let n: i64 = tx
+            .sql()
+            .query_row("select count(*) from card", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "one card");
+        tx.commit_for_test().unwrap();
+        assert_eq!(
+            card_row(&c, id),
+            (
+                "accept-level".into(),
+                Some("task:t-1".into()),
+                "open".into(),
+                None
+            )
+        );
+        let data: String = c
+            .query_row("select data from card where id = ?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&data).unwrap(),
+            json!({"asked_by": "agent:s-1", "level": "auto-when-green", "task": "task:t-1"})
+        );
+        for (actor, class) in [
+            ("agent:s-1", Class::Agent),
+            ("ext:claude:1-abc", Class::Ext),
+            ("hub", Class::System),
+        ] {
+            let mut tx = tx_as(&mut c, actor, class);
+            let r = card_settle(&mut tx, id, "allow", 2.0);
+            assert!(matches!(r, Err(CoordError::Refused(_))), "{actor}: {r:?}");
+            drop(tx);
+            assert_eq!(card_row(&c, id).2, "open", "{actor}");
+        }
+        let mut tx = tx_as(&mut c, "user", Class::User);
+        assert!(card_settle(&mut tx, id, "allow", 3.0).unwrap());
+        tx.commit_for_test().unwrap();
+        assert_eq!(card_row(&c, id).2, "settled");
+        assert_eq!(card_row(&c, id).3.as_deref(), Some("allow"));
+    }
+
+    /// [Task 19] No tx but the user's changes an acceptance level card: not its state, its data (the level) or its
+    /// title; another kind of card stays as before.
+    #[test]
+    fn only_the_user_changes_an_accept_level_card() {
+        use urdr::graph::Class;
+        let mut c = db7();
+        let mut tx = tx_as(&mut c, "agent:s-1", Class::Agent);
+        let id = accept_level_card(&mut tx, "task:t-1", "agent:s-1", "off", 1.0).unwrap();
+        let other = card_create(&mut tx, card("rate"), 1.0).unwrap();
+        tx.commit_for_test().unwrap();
+        let changes = || {
+            [
+                CardSet {
+                    state: Some("settled".into()),
+                    ..CardSet::default()
+                },
+                CardSet {
+                    data: Some(
+                        json!({"asked_by": "agent:s-1", "level": "full-auto", "task": "task:t-1"}),
+                    ),
+                    ..CardSet::default()
+                },
+                CardSet {
+                    title: Some("t".into()),
+                    ..CardSet::default()
+                },
+            ]
+        };
+        for (actor, class) in [
+            ("agent:s-1", Class::Agent),
+            ("ext:claude:1-abc", Class::Ext),
+            ("hub", Class::System),
+        ] {
+            let mut tx = tx_as(&mut c, actor, class);
+            for set in changes() {
+                let r = card_set(&mut tx, id, set.clone(), 2.0);
+                assert!(
+                    matches!(r, Err(CoordError::Refused(_))),
+                    "{actor} {set:?}: {r:?}"
+                );
+            }
+            card_set(&mut tx, other, changes()[2].clone(), 2.0).unwrap();
+            drop(tx);
+            assert_eq!(card_row(&c, id).2, "open", "{actor}");
+        }
+        let mut tx = tx_as(&mut c, "user", Class::User);
+        card_set(&mut tx, id, changes()[0].clone(), 3.0).unwrap();
+        tx.commit_for_test().unwrap();
+        assert_eq!(card_row(&c, id).2, "settled");
+    }
+
+    /// [Task 19, review] An acceptance level card is made only through `accept_level_card`: `card_create` refuses the
+    /// kind from any tx.
+    #[test]
+    fn card_create_refuses_an_accept_level_card() {
+        use urdr::graph::Class;
+        let mut c = db7();
+        for class in [Class::System, Class::User, Class::Agent] {
+            let mut tx = tx_as(&mut c, "agent:s-1", class);
+            let r = card_create(&mut tx, card(ACCEPT_LEVEL), 1.0);
+            assert!(matches!(r, Err(CoordError::Refused(_))), "{class:?}: {r:?}");
+        }
+    }
+
+    /// [Task 19, review] One agent has at most `OPEN_ASKS` open asks; the same open question stays that card.
+    #[test]
+    fn an_agent_has_at_most_open_asks_accept_level_cards() {
+        use urdr::graph::Class;
+        let mut c = db7();
+        let mut tx = tx_as(&mut c, "agent:s-1", Class::Agent);
+        let ids: Vec<i64> = (0..OPEN_ASKS)
+            .map(|n| {
+                accept_level_card(&mut tx, &format!("task:t-{n}"), "agent:s-1", "off", 1.0).unwrap()
+            })
+            .collect();
+        let r = accept_level_card(&mut tx, "task:t-more", "agent:s-1", "off", 1.0);
+        assert!(
+            matches!(r, Err(CoordError::Refused(_))),
+            "past the cap: {r:?}"
+        );
+        assert_eq!(
+            accept_level_card(&mut tx, "task:t-0", "agent:s-1", "off", 1.0).unwrap(),
+            ids[0]
+        );
+        tx.commit_for_test().unwrap();
+        // another agent has its own asks
+        let mut tx = tx_as(&mut c, "agent:s-2", Class::Agent);
+        accept_level_card(&mut tx, "task:t-0", "agent:s-2", "off", 1.0).unwrap();
+    }
+
+    /// [Task 19, review] Another agent or an outside agent cannot withdraw an ask; the asker and the hub can.
+    #[test]
+    fn an_accept_level_ask_is_withdrawn_only_by_its_asker_or_the_hub() {
+        use urdr::graph::Class;
+        let mut c = db7();
+        let mut tx = tx_as(&mut c, "agent:s-1", Class::Agent);
+        let ids: Vec<i64> = (0..2)
+            .map(|n| {
+                accept_level_card(&mut tx, &format!("task:t-{n}"), "agent:s-1", "off", 1.0).unwrap()
+            })
+            .collect();
+        tx.commit_for_test().unwrap();
+        let mut tx = tx_as(&mut c, "agent:s-2", Class::Agent);
+        let r = card_withdraw(&mut tx, ids[0], 2.0);
+        assert!(
+            matches!(r, Err(CoordError::Refused(_))),
+            "another agent: {r:?}"
+        );
+        drop(tx);
+        let mut tx = tx_as(&mut c, "ext:claude:1-abc", Class::Ext);
+        let r = card_withdraw(&mut tx, ids[0], 2.0);
+        assert!(
+            matches!(r, Err(CoordError::Refused(_))),
+            "an outside agent: {r:?}"
+        );
+        drop(tx);
+        assert_eq!(card_row(&c, ids[0]).2, "open");
+        let mut tx = tx_as(&mut c, "agent:s-1", Class::Agent);
+        assert!(card_withdraw(&mut tx, ids[0], 3.0).unwrap(), "the asker");
+        // a slot is free again
+        accept_level_card(&mut tx, "task:t-more", "agent:s-1", "off", 3.0).unwrap();
+        tx.commit_for_test().unwrap();
+        let mut tx = tx_as(&mut c, "hub", Class::System);
+        assert!(card_withdraw(&mut tx, ids[1], 4.0).unwrap(), "the hub");
     }
 
     #[test]

@@ -87,15 +87,20 @@ pub(crate) const NEVER: Cell = Cell {
     limit: None,
 };
 
-/// The rows no layer, column or override can open.
+/// The rows no layer, column or override can open: `accept-level.change` too, because only the user changes an
+/// acceptance level (editing-model spec §4.3; an agent asks through `crate::write::cards::accept_level_card`).
 pub(crate) fn always_never(a: Action) -> bool {
-    matches!(a, Action::Unsandboxed | Action::UserPrivate)
+    matches!(
+        a,
+        Action::Unsandboxed | Action::UserPrivate | Action::AcceptLevelChange
+    )
 }
 
 /// The rows an outside agent (Claude Code, Codex… that the user bound: `crate::bindings`) never gets, whatever any
 /// layer says (MP-2): the design's never-rows (a task done, a push), whatever starts work or spends (jobs stay
-/// drgnx's), `settings.change` (so an agent cannot widen its own rights), and the rows no one gets.
-pub const OUTSIDE_NEVER: [Action; 15] = [
+/// drgnx's), `settings.change` (so an agent cannot widen its own rights), the rows no one gets, and acceptance (an
+/// outside agent never accepts a stream and never changes a level).
+pub const OUTSIDE_NEVER: [Action; 17] = [
     Action::TaskDone,
     Action::PushCi,
     Action::PushMain,
@@ -111,6 +116,8 @@ pub const OUTSIDE_NEVER: [Action; 15] = [
     Action::SettingsChange,
     Action::Unsandboxed,
     Action::UserPrivate,
+    Action::StreamAccept,
+    Action::AcceptLevelChange,
 ];
 
 /// The rows that are at most Ask for an outside agent on a record it did not create (MP-2): an Allow reads as Ask.
@@ -182,7 +189,8 @@ fn tighter(x: Cell, y: Cell) -> Cell {
 }
 
 /// The cells WHO gets from LAYERS (preset, user overrides, project, plan; a later layer replaces a cell), the most
-/// restrictive of the matching columns.  `unsandboxed` and `user.private` are Never whatever the layers say, and an
+/// restrictive of the matching columns.  `unsandboxed`, `user.private` and `accept-level.change` are Never whatever
+/// the layers say, and an
 /// Allow of `browser.private` is Ask.
 pub fn effective(layers: &[&Matrix], who: &Who) -> Effective {
     let mut merged: BTreeMap<&(Action, Column), Cell> = BTreeMap::new();
