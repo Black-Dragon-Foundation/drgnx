@@ -8624,23 +8624,28 @@ mod tests {
             env: vec![],
             readonly_env: vec![],
         }];
-        s.spec.artifacts = vec![forseti::ArtifactUse {
-            name: "hub-grammars".into(),
-            kind: "command".into(),
-            use_: "ro".into(),
-            key: forseti::ArtifactKey("k".repeat(64)),
-            route: None,
-            build: None,
-        }];
-        s.place.pack = Some(super::super::check::PackJob {
-            stage: "nextest".into(),
-            outputs: vec!["target".into()],
-            ..Default::default()
-        });
         q.submit(s, 100);
         q.tick(100);
         let r = current(&q, "x1");
         admitted(&q, "r1", &r, 64, 100);
+        // an artifact nobody built would keep the job queued: it is set on the running job
+        {
+            let mut st = q.lock();
+            let j = st.jobs.get_mut("x1").unwrap();
+            j.s.spec.artifacts = vec![forseti::ArtifactUse {
+                name: "hub-grammars".into(),
+                kind: "command".into(),
+                use_: "ro".into(),
+                key: forseti::ArtifactKey("k".repeat(64)),
+                route: None,
+                build: None,
+            }];
+            j.s.place.pack = Some(super::super::check::PackJob {
+                stage: "nextest".into(),
+                outputs: vec!["target".into()],
+                ..Default::default()
+            });
+        }
         // an order the machine has not answered: below the floor, one old build folder goes
         let day = 24 * 3600;
         let gb = 1u64 << 30;
