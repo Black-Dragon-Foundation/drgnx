@@ -631,7 +631,8 @@ impl Project {
             return Ok(FreshEmbed::default());
         }
         let deadline = clock::now() + within;
-        let items = self.inner.fresh_items(cache).await?;
+        let paths = self.inner.fresh_paths();
+        let items = self.inner.fresh_items(cache, &paths).await?;
         let chunks = |items: &[Item]| {
             items
                 .iter()
@@ -681,10 +682,8 @@ impl Project {
                 Ok(FillOutcome::AllDown | FillOutcome::Nothing) | Err(_) => break,
             }
         }
-        if out.left == 0 {
-            // every key is filled: the paths leave the set
-            self.inner.fresh_items(cache).await?;
-        }
+        // the paths stay in the set though this cache has them: tier 2's fresh step takes them out once every main
+        // cache has them
         Ok(out)
     }
 
@@ -1663,33 +1662,41 @@ impl Inner {
         !saman::lock(&self.fresh).is_empty()
     }
 
-    /// The keys CACHE lacks of the dirty set's files (at most [`FRESH_KEYS`]); with none, the paths read leave the set.
-    async fn fresh_items(&self, cache: &VectorCache) -> Result<Vec<Item>, ProjectError> {
-        let paths = saman::lock(&self.fresh).clone();
-        let items = hrafn::missing_of(
+    /// The dirty set's paths now.
+    fn fresh_paths(&self) -> Vec<String> {
+        saman::lock(&self.fresh).iter().cloned().collect()
+    }
+
+    /// The keys CACHE lacks of PATHS' files (at most [`FRESH_KEYS`]). The dirty set is not changed here: one cache
+    /// filled is not every cache filled ([`Inner::fresh_pass`] empties it).
+    async fn fresh_items(
+        &self,
+        cache: &VectorCache,
+        paths: &[String],
+    ) -> Result<Vec<Item>, ProjectError> {
+        Ok(hrafn::missing_of(
             &self.store,
             cache,
             FRESH_KEYS,
             hrafn::query::DIR_WEIGHT > 0.0,
-            &paths,
+            paths,
         )
-        .await?;
-        if items.is_empty() {
-            let mut f = saman::lock(&self.fresh);
-            f.retain(|p| !paths.contains(p));
-        }
-        Ok(items)
+        .await?)
     }
 
     /// Tier 2's fresh step (Hrafn Task 36): each main chain fills its cache's keys of the dirty set past the battery
-    /// rule (the user's pause and the disk floor still hold, in [`Inner::gates`]). The chunk vectors written.
+    /// rule (the user's pause and the disk floor still hold, in [`Inner::gates`]). The paths every main cache has
+    /// leave the set. The chunk vectors written.
     async fn fresh_pass(&self, slots: &mut [Slot]) -> Result<usize, ProjectError> {
         let mut chunks = 0;
+        let mut complete = true;
+        let read = self.fresh_paths();
         for slot in slots.iter_mut().filter(|s| !s.chain.is_builtin()) {
-            let items = self.fresh_items(&slot.cache).await?;
+            let items = self.fresh_items(&slot.cache, &read).await?;
             if items.is_empty() {
                 continue;
             }
+            complete = false;
             let batch = slot.chain.batch();
             for part in items.chunks(batch) {
                 match slot.chain.fill_fresh(&slot.cache, part, clock::now()).await {
@@ -1698,9 +1705,12 @@ impl Inner {
                 }
             }
         }
-        // filled, the next pass reads the set again (a filled path leaves it there); nothing filled (no source could
-        // take the keys), the set is the backlog's: tier 2 does not come back to it
-        if chunks == 0 {
+        // every main cache has the paths read: they leave the set; filled, the next pass reads the set again; nothing
+        // filled (no source could take the keys), the set is the backlog's: tier 2 does not come back to it
+        if complete {
+            let mut f = saman::lock(&self.fresh);
+            f.retain(|p| !read.contains(p));
+        } else if chunks == 0 {
             let mut f = saman::lock(&self.fresh);
             f.clear();
         }

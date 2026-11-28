@@ -1773,10 +1773,12 @@ hub's clock) without one, and started again, once, when it dies inside a request
   8,192, so a 6 GB laptop card with 3.5 GB free takes the whole context. Without the memory, CTX is the longest text
   rounded up to 512 and a request that needs more starts the engine again with more. UB, the physical batch, is
   `engine::PHYSICAL_BATCH` (2,048 real tokens), at most CTX: at the whole context the first index of 277 chunks took
-  13.9 s on the RX 7900 XTX against 7.6 s. The hub's `ubatch` (a request's budget) is the whole context, and it counts
-  a token per byte, so a request holds fewer real tokens; a longer request or text is split over physical batches by
-  llama.cpp (last-token pooling allows that). That index took 6.2 s so, against 7.2 s at 2,048 a request. Vectors come
-  back in the caller's order, normalised.
+  13.9 s on the RX 7900 XTX against 7.6 s. The hub's `ubatch` (a request's budget) is `engine::DOC_REQUEST_TOKENS`,
+  one physical batch, and it counts a token per byte, so a request holds fewer real tokens; a longer text is split
+  over physical batches by llama.cpp (last-token pooling allows that). A question waits for at most the one request in
+  flight, so it is one physical batch, not the whole context (four, which on a slow GPU can pass the question's one
+  second). The first index costs about the same: 7.2 s on the RX 7900 XTX against 6.2 s at the whole context, 22.7 s
+  against 23.5 s on an RTX 2060 Max-Q. Vectors come back in the caller's order, normalised.
 - **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
   tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question is being
   embedded, so a question waits for at most the one document request in flight. Its own request is answered within
@@ -1823,7 +1825,8 @@ hub's clock) without one, and started again, once, when it dies inside a request
   request still in flight at the limit is dropped, and the lag line adds `N chunks newer than the vectors`. Tier 2
   embeds the set before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits.
 - **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine stays up from its
-  first request until the hub stops, about 0.7 GB of video memory, and the engine's label says `kept warm`;
+  first request until the hub stops, holding `vram_need_mib` of its context (about 1.9 GB for the 0.6B model at
+  8,192 tokens), and the engine's label says `kept warm`;
   `on-demand` ends it after five idle minutes. `doctor` prints which.
 - **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store; after that a change is followed: a store
   write reads the key index again (keys that went are dropped, keys that came are looked up one probe each), a cache
@@ -1943,6 +1946,13 @@ hub's clock) without one, and started again, once, when it dies inside a request
   model, as `drgnx-search-builtin` says). TEI and Ollama stay providers the user runs and names in the role (their
   fingerprints from `/info` and `/api/show`); the hub starts neither. The work graph's entity vectors (MP-17) take the
   engine, the built-in model and servers on this machine only: a provider elsewhere never gets work-graph text.
+- **The usage golden (`hrafn::eval::usages`, `eval/drgnx/usages.jsonl`).** About forty names of drgnx's own tree at a
+  pinned commit (`USAGES_PIN`), each with its definitions and the files that use it, read from the code: types,
+  constants, statics, fields, `Self::` and path calls, trait methods, generics, `impl` heads, macros, `Type::name`
+  and exact texts. The row `usage_golden::every_listed_usage_is_found_at_the_pin` reads the files at the pin from the
+  checkout's git, indexes them and asks `find_usages` (a text: the search); every listed definition and site must be
+  found, and a miss prints per kind with every answer. A pattern the reference queries miss fails this row rather than
+  an agent's search; a new pattern gets a case here. Move the pin only by rewriting the cases' lines and sites at it.
 - **The eval (`hrafn::eval`, `ratatoskr search eval`).** `eval gen ROOT` makes questions from the project's own history
   (commit subjects without ticket ids, dropping those that name an identifier; the answer is the top-level forms the
   commit changed, found again at HEAD by name) into `crates/hub/hrafn/eval/<project>/{dev,test}.jsonl`, which are

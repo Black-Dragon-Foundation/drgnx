@@ -451,6 +451,50 @@ pub(super) fn depths(
     Ok(depth)
 }
 
+/// Every commit's parents: `sha → parents`.
+fn parent_map(c: &Connection) -> rusqlite::Result<HashMap<String, Vec<String>>> {
+    let mut st = c.prepare("select sha, parents from commits")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    rows.map(|r| r.map(|(s, p)| (s, p.split_whitespace().map(str::to_string).collect())))
+        .collect()
+}
+
+/// The commits that descend from BASE (BASE not among them), by the parents the history holds: what came after it,
+/// whatever the dates say (a rebase keeps a commit's author date).
+pub(super) fn descendants(c: &Connection, base: &str) -> rusqlite::Result<HashSet<String>> {
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    for (sha, parents) in parent_map(c)? {
+        for p in parents {
+            children.entry(p).or_default().push(sha.clone());
+        }
+    }
+    let mut out = HashSet::new();
+    let mut todo = vec![base.to_string()];
+    while let Some(s) = todo.pop() {
+        for k in children.get(&s).into_iter().flatten() {
+            if out.insert(k.clone()) {
+                todo.push(k.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The ancestors of SHA (SHA not among them), by the parents the history holds.
+pub(super) fn ancestors(c: &Connection, sha: &str) -> rusqlite::Result<HashSet<String>> {
+    let parents = parent_map(c)?;
+    let mut out = HashSet::new();
+    let mut todo = vec![sha.to_string()];
+    while let Some(s) = todo.pop() {
+        for p in parents.get(&s).into_iter().flatten() {
+            if out.insert(p.clone()) {
+                todo.push(p.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The commits that touched PATH (at it, or renamed from it), newest first: `(sha, time, old_path of a rename to it)`.
 pub(super) fn touching(
     c: &Connection,

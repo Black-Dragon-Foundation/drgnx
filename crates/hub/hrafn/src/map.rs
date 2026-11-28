@@ -249,6 +249,10 @@ pub async fn repo_map(store: &CodeStore, view: View, ask: &MapAsk) -> Result<Rep
         .await?)
 }
 
+/// How many definitions of a path's last segment `find_usages Type::name` reads before it keeps Type's (a find reads
+/// at most this many).
+const QUALIFIED_DEFS: usize = 2000;
+
 /// `Q::name` of a path NAME (`TreeSpec::main`, `a::b::c` as `b::c`): its last segment and the one before it.
 fn qualified(name: &str) -> Option<(&str, &str)> {
     let (path, last) = name.rsplit_once("::")?;
@@ -275,8 +279,8 @@ pub async fn usages(
             kinds: Vec::new(),
             glob: None,
             scope: Scope::All,
-            // a common last segment (`main`, `new`) has many definitions; the path keeps its own
-            k: if path.is_some() { 200 } else { 20 },
+            // a common last segment (`main`, `new`) has many definitions: all a find reads, the path keeps its own
+            k: if path.is_some() { QUALIFIED_DEFS } else { 20 },
         },
     )
     .await?
@@ -295,8 +299,10 @@ pub async fn usages(
                         .and_then(|s| s.to_str()),
                     s => s,
                 };
+                // the impl's type as written: `Foo<T>` and `crate::x::Foo` are `Foo`
                 h.container.as_deref().map_or(stem == Some(q), |c| {
-                    c.split('<').next().map(str::trim) == Some(q)
+                    let base = c.split('<').next().unwrap_or(c).trim();
+                    base.rsplit("::").next() == Some(q)
                 })
             })
             .take(20)
