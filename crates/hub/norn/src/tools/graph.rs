@@ -30,8 +30,7 @@ pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
 struct GraphReadArgs {
     /// neighbors, path, history or who_touched
     op: String,
-    /// neighbors, history: the entity's id (neighbors: `runners:` is the runners' resource graph, `runners:job:ID` the part
-    /// around one node)
+    /// neighbors, history: the entity's id
     id: Option<String>,
     /// neighbors, path: only these link kinds (needed past depth 3)
     kinds: Option<Vec<String>>,

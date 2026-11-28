@@ -147,18 +147,20 @@ pub fn admit(
     limits: &Limits,
 ) -> Result<(), WaitReason> {
     timing(job, m)?;
-    if let Some(n) = limits.fixed_slots {
-        return if m.running.len() as u64 >= u64::from(n) {
-            Err(WaitReason::Threads)
-        } else {
-            Ok(())
-        };
+    if let Some(n) = limits.fixed_slots
+        && m.running.len() as u64 >= u64::from(n)
+    {
+        return Err(WaitReason::Threads);
     }
+    // a machine admitted by count (no probe, or macOS) keeps the machine's own rules: light-only and the battery
     if limits.light_only_at(m.now) && job.spec.heavy() {
         return Err(WaitReason::Mode);
     }
     if limits.no_jobs_on_battery && !m.on_ac {
         return Err(WaitReason::OnBattery);
+    }
+    if limits.fixed_slots.is_some() {
+        return Ok(());
     }
     // the gap lets the last start's memory show before this one is judged; two small jobs in a row need none
     let gap = if small(exp) && m.last_start_small {

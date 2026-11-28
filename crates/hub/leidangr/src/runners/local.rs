@@ -169,10 +169,7 @@ impl LocalRunner {
         }
         .with_battery_ok(self.battery_ok.load(Ordering::Relaxed))
         .with_heavy_until((until > 0).then_some(until));
-        match own
-            .clone()
-            .with_max_job_mib((ceiling > 0).then_some(ceiling))
-        {
+        match own.with_max_job_mib((ceiling > 0).then_some(ceiling)) {
             Ok(l) => l,
             Err(_) => own,
         }

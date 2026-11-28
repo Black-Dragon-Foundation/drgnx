@@ -7341,14 +7341,23 @@ mod tests {
             s.spec.project = ProjectId::from("drgnx");
             s.spec.name = "bench".into();
             s.spec.derived.host = true;
+            // the allow names the stage as it is now (its command and environment), not the bare name
+            let value = host_value(&s.spec);
+            assert!(value.starts_with("bench@"), "{value}");
             q.submit(s, 100);
             assert_eq!(placed(&q, 100), None);
             let why = q.row("x1").unwrap().waiting.unwrap();
-            assert!(why.contains("drgnx jobs allow drgnx host bench"), "{why}");
-            q.set_allow(&ProjectId::from("other"), "host", "bench", true)
+            assert!(
+                why.contains(&format!("drgnx jobs allow drgnx host {value}")),
+                "{why}"
+            );
+            q.set_allow(&ProjectId::from("drgnx"), "host", "bench", true)
+                .unwrap();
+            assert_eq!(placed(&q, 100), None, "a bare stage name allows nothing");
+            q.set_allow(&ProjectId::from("other"), "host", &value, true)
                 .unwrap();
             assert_eq!(placed(&q, 101), None, "another project's list");
-            q.set_allow(&ProjectId::from("drgnx"), "host", "bench", true)
+            q.set_allow(&ProjectId::from("drgnx"), "host", &value, true)
                 .unwrap();
             q.set_runner("r1", RunnerTrust::MyCloud, Accept::All);
             assert_eq!(placed(&q, 102), None, "not a `mine` runner");
@@ -8596,8 +8605,12 @@ mod tests {
     fn the_graph_has_cache_artifact_lease_and_evicts_nodes() {
         use forseti::disk::{DiskItem, DiskReport, ItemKind};
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
         let mut s = job("x1", Priority::P3, 64);
+        s.place.machine = Machine::Runner("r1".into());
         s.spec.derived.caches = vec![forseti::CacheSpec {
             name: "cargo-home".into(),
             inside: "/cache/cargo-home".into(),
@@ -8621,7 +8634,9 @@ mod tests {
             ..Default::default()
         });
         q.submit(s, 100);
-        assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+        q.tick(100);
+        let r = current(&q, "x1");
+        admitted(&q, "r1", &r, 64, 100);
         // an order the machine has not answered: below the floor, one old build folder goes
         let day = 24 * 3600;
         let gb = 1u64 << 30;
@@ -8653,11 +8668,11 @@ mod tests {
         let now = 100 + 3 * day;
         {
             let mut st = q.lock();
-            st.disk.report("desk", &report(500, vec![old]), now);
-            st.disk.report("desk", &report(50, vec![]), now);
+            st.disk.report("r1", &report(500, vec![old]), now);
+            st.disk.report("r1", &report(50, vec![]), now);
             let order = st
                 .disk
-                .order("desk", &forseti::disk::DiskRules::standard(), now);
+                .order("r1", &forseti::disk::DiskRules::standard(), now);
             assert!(order.is_some(), "the machine is below its floor");
         }
         q.graph_tick(now);
