@@ -3015,6 +3015,37 @@
       "data": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
+        "description": "The `mirror-state` event: a mirror moved (one per move).",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why a held mirror waits (`agent-wrote`, `parse`, `piece-conflict`, `looks-like-checkout`, `needs-confirm`,\n`read-only`, `blocked`); none otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`rendering`, `clean`, `applying`, `held` or `detached`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "state"
+        ],
+        "title": "MirrorState",
+        "type": "object"
+      },
+      "doc": "a mirror moved: its path, its state (rendering, clean, applying, held, detached) and, when held, why; one per move, the file never committed",
+      "name": "mirror-state"
+    },
+    {
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
         "description": "A message for the user from the hub itself (the notices' shape).",
         "properties": {
           "actions": {
@@ -3312,32 +3343,6 @@
       },
       "doc": "a plugin's state changed (installed, approved, changed on disk, disabled, broken or removed): its name and new state",
       "name": "plugin"
-    },
-    {
-      "data": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "description": "The `records-conflict` event: records of a file both its file and the graph changed, newly flagged.",
-        "properties": {
-          "ids": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "path"
-        ],
-        "title": "RecordsConflict",
-        "type": "object"
-      },
-      "doc": "records both their file and the graph changed: the file keeps its text, Records: Resolve Conflict",
-      "name": "records-conflict"
     },
     {
       "data": {
@@ -5609,48 +5614,6 @@
       },
       "doc": "what changed in one (view, display class) of a hub-fed view, to its connection only: a reset first and after every new env epoch, then ops against the version base; every patch names the hub's instance id and the editor's epoch",
       "name": "view-patch"
-    },
-    {
-      "data": {
-        "$defs": {
-          "RecordKind": {
-            "description": "A kind of record file.",
-            "enum": [
-              "specs",
-              "plans",
-              "ledgers",
-              "deferred",
-              "build-board",
-              "board",
-              "decisions"
-            ],
-            "type": "string"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "description": "The `view-written` event.",
-        "properties": {
-          "hash": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/$defs/RecordKind"
-          },
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "path",
-          "kind",
-          "hash"
-        ],
-        "title": "ViewWritten",
-        "type": "object"
-      },
-      "doc": "the hub wrote a record view file (never committed)",
-      "name": "view-written"
     },
     {
       "data": {
@@ -19398,7 +19361,7 @@
             "description": "One flake of the register.",
             "properties": {
               "commit": {
-                "description": "Fixed: the commit of the fix.",
+                "description": "Fixed or proved: the commit of the fix.",
                 "type": [
                   "string",
                   "null"
@@ -19413,7 +19376,7 @@
                 "type": "string"
               },
               "greens": {
-                "description": "Green runs since the fix.",
+                "description": "Green runs with the fix in their tree since it was fixed.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -19431,8 +19394,15 @@
                   "null"
                 ]
               },
+              "reason": {
+                "description": "Won't fix: why.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
-                "description": "`open`, `owned`, `fixed` or `proved`.",
+                "description": "`open`, `owned`, `fixed`, `proved` or `wontfix`.",
                 "type": "string"
               },
               "test": {
@@ -19472,7 +19442,7 @@
       "classes": [
         "user"
       ],
-      "doc": "the flake register changed: own a flake, or mark it fixed at a commit (proved by its green runs)",
+      "doc": "the flake register changed: own a flake, mark it fixed at a commit (proved by green runs with the fix), or won't fix with a reason",
       "name": "flakes/write",
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -19502,7 +19472,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The flake of TEST was fixed at COMMIT: its proof runs start.",
+            "description": "The flake of TEST was fixed at COMMIT: its proof runs start (green runs whose tree has COMMIT).",
             "properties": {
               "commit": {
                 "type": "string"
@@ -19519,6 +19489,28 @@
               "op",
               "test",
               "commit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The flake of TEST will not be fixed, for REASON (never empty): it ends.",
+            "properties": {
+              "op": {
+                "const": "wontfix",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "test": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "test",
+              "reason"
             ],
             "type": "object"
           }
@@ -31609,8 +31601,15 @@
                 "description": "The plan's head entity.",
                 "type": "string"
               },
+              "reason": {
+                "description": "What a waiting lane waits on, why it is paused or why it closed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
-                "description": "`working`, `waiting`, `paused` or `idle`.",
+                "description": "`working`, `waiting`, `paused`, `idle` or `closed`.",
                 "type": "string"
               },
               "uncommitted": {
@@ -36142,14 +36141,18 @@
                 "type": "string"
               },
               "gate_run": {
-                "description": "The green run that made it ready.",
+                "description": "The run gating it, or the green run that made it ready.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
               "head": {
-                "type": "string"
+                "description": "The head it is at, while open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "id": {
                 "type": "string"
@@ -36166,6 +36169,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "repo": {
+                "description": "The repository's common git dir (a merge is of one repository).",
+                "type": "string"
               },
               "sha": {
                 "description": "Landed: the target's head when it was seen there.",
@@ -36198,8 +36205,8 @@
             },
             "required": [
               "id",
+              "repo",
               "branch",
-              "head",
               "target",
               "state",
               "position"
@@ -36236,7 +36243,7 @@
         "oneOf": [
           {
             "additionalProperties": false,
-            "description": "A merge of BRANCH at HEAD into TARGET at the queue's end.",
+            "description": "A merge of BRANCH at HEAD into TARGET at the queue's end, in the repository REPO (a folder of it): a new\ngeneration when the pair's last merge landed or was refused; refused at once when TARGET is not an\nintegration branch.",
             "properties": {
               "branch": {
                 "type": "string"
@@ -36246,6 +36253,9 @@
               },
               "op": {
                 "const": "add",
+                "type": "string"
+              },
+              "repo": {
                 "type": "string"
               },
               "target": {
@@ -36266,6 +36276,7 @@
             },
             "required": [
               "op",
+              "repo",
               "branch",
               "head",
               "target"
@@ -36298,7 +36309,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The merge's gate is running on its head.",
+            "description": "The merge's gate RUN is running on its head (a queued merge only).",
             "properties": {
               "id": {
                 "type": "string"
@@ -36306,11 +36317,15 @@
               "op": {
                 "const": "gating",
                 "type": "string"
+              },
+              "run": {
+                "type": "string"
               }
             },
             "required": [
               "op",
-              "id"
+              "id",
+              "run"
             ],
             "type": "object"
           },
@@ -36338,7 +36353,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The merge leaves the queue for REASON.",
+            "description": "The merge leaves the queue for REASON (never empty); the tasks waiting on it are told.",
             "properties": {
               "id": {
                 "type": "string"
@@ -36519,7 +36534,7 @@
       "classes": [
         "user"
       ],
-      "doc": "view files a shell command is about to change, claimed for 120 s: the watcher does not apply that change (a rule note, then the render)",
+      "doc": "mirror files a shell command is about to change, claimed until its release (records/release), the agent's session end or a hub restart, never by time: a change seen while the claim is open is the agent's and held with its bytes",
       "name": "records/claim",
       "params": {
         "$defs": {
@@ -36531,41 +36546,41 @@
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "`records/claim` and `records/release`: the files a command is about to change, or has changed, and who runs it.",
         "properties": {
           "agent": {
-            "description": "Who runs the command (an agent's id), for the note.",
+            "description": "Who runs the command (an agent's id): a claim and its release name the same one.",
             "type": [
               "string",
               "null"
             ]
           },
           "paths": {
-            "description": "The view files a command is about to change.",
+            "default": [],
+            "description": "The mirror files a command is about to change (claim), or changed (release; none: the agent's session ended,\nand all its claims end).",
             "items": {
               "$ref": "#/$defs/AbsPath"
             },
             "type": "array"
           }
         },
-        "required": [
-          "paths"
-        ],
         "title": "ClaimParams",
         "type": "object"
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
+        "description": "A claim opened or released: it lasts until its release, the agent's session end or a hub restart, never by time.",
         "properties": {
-          "views": {
-            "description": "How many of the paths are views (the others are no one's).",
+          "mirrors": {
+            "description": "How many of the paths are mirrors whose claim was opened (claim) or ended (release); the others are no one's.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
           }
         },
         "required": [
-          "views"
+          "mirrors"
         ],
         "title": "Claimed",
         "type": "object"
@@ -36976,6 +36991,73 @@
       "classes": [
         "user"
       ],
+      "doc": "every mirror from its row: the file, the entity it shows, its state (rendering, clean, applying, held, detached), why a held one waits, the digest of its last render",
+      "name": "records/mirrors",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "MirrorRow": {
+            "additionalProperties": false,
+            "description": "One mirror, from its row: its file, the entity it shows (none once detached), its state, why it waits when held,\nand the digest of its last render when it is clean.",
+            "properties": {
+              "entity": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_render": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`rendering`, `clean`, `applying`, `held` or `detached`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "mirrors": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MirrorRow"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Mirrors",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "a spec or decision record: its head, sections with keys, links and version",
       "name": "records/read",
       "params": {
@@ -37115,6 +37197,63 @@
       "classes": [
         "user"
       ],
+      "doc": "a shell command on mirror files ended: its claims end, and a change it made that the hub has not seen yet is seen as the agent's; with no paths the agent's session ended and all its claims end",
+      "name": "records/release",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "`records/claim` and `records/release`: the files a command is about to change, or has changed, and who runs it.",
+        "properties": {
+          "agent": {
+            "description": "Who runs the command (an agent's id): a claim and its release name the same one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paths": {
+            "default": [],
+            "description": "The mirror files a command is about to change (claim), or changed (release; none: the agent's session ended,\nand all its claims end).",
+            "items": {
+              "$ref": "#/$defs/AbsPath"
+            },
+            "type": "array"
+          }
+        },
+        "title": "ClaimParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "A claim opened or released: it lasts until its release, the agent's session end or a hub restart, never by time.",
+        "properties": {
+          "mirrors": {
+            "description": "How many of the paths are mirrors whose claim was opened (claim) or ended (release); the others are no one's.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mirrors"
+        ],
+        "title": "Claimed",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "a conflicted record resolved: the file's text becomes the record's, or the graph's version is written back to the file",
       "name": "records/resolve",
       "params": {
@@ -37196,6 +37335,93 @@
           "path"
         ],
         "title": "Resolved",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "mirror files the user saved by hand: each change is the user's (applied, or held only for a text that does not parse, a conflict or a checkout), answered with the mirrors' rows after it",
+      "name": "records/saved",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`records/saved`: mirror files the user saved by hand (the editor's save, the user's own command).",
+        "properties": {
+          "paths": {
+            "items": {
+              "$ref": "#/$defs/AbsPath"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "title": "SavedParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "MirrorRow": {
+            "additionalProperties": false,
+            "description": "One mirror, from its row: its file, the entity it shows (none once detached), its state, why it waits when held,\nand the digest of its last render when it is clean.",
+            "properties": {
+              "entity": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_render": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`rendering`, `clean`, `applying`, `held` or `detached`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "mirrors": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MirrorRow"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Mirrors",
         "type": "object"
       },
       "writes": true
@@ -37348,60 +37574,6 @@
           }
         },
         "title": "Views",
-        "type": "object"
-      },
-      "writes": false
-    },
-    {
-      "classes": [
-        "user"
-      ],
-      "doc": "the adopted views: each file, the entity it shows, the digest of its last render",
-      "name": "records/views",
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
-        "title": "Empty",
-        "type": "object"
-      },
-      "result": {
-        "$defs": {
-          "AdoptedView": {
-            "additionalProperties": false,
-            "description": "One adopted view: its file, the entity it shows and the digest of its last render.",
-            "properties": {
-              "entity": {
-                "type": "string"
-              },
-              "last_render": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "path": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "path",
-              "entity"
-            ],
-            "type": "object"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "views": {
-            "default": [],
-            "items": {
-              "$ref": "#/$defs/AdoptedView"
-            },
-            "type": "array"
-          }
-        },
-        "title": "AdoptedViews",
         "type": "object"
       },
       "writes": false
@@ -50181,5 +50353,5 @@
   "proto": 1,
   "proto_min": 1,
   "records": 2,
-  "schema": 16
+  "schema": 18
 }

@@ -8,7 +8,6 @@ mod tests {
     use super::*;
     use crate::coord::tx_meta;
     use crate::dispatch::Caller;
-    use crate::records::adopted_key;
     use crate::runner::effects::Scope;
     use runstav::methods::plans::WriteParams;
     use runstav::methods::records::{RecordWrite, RecordWritten};
@@ -71,7 +70,7 @@ mod tests {
     const SPEC_PATH: &str = "docs/specs/r/menus.md";
 
     async fn created(f: &Fix) -> RecordWritten {
-        write_core(&f.db, &f.views, &user(f), new_spec(SPEC_PATH))
+        write_core(&f.db, &f.mirrors, &user(f), new_spec(SPEC_PATH))
             .await
             .unwrap()
     }
@@ -106,21 +105,16 @@ mod tests {
                 ],
             );
             assert_eq!(text, want);
-            let adopted = adopted_key(&file_of(&f));
-            let marks: i64 =
-                f.db.read(move |c| {
-                    Ok(
-                        c.query_row("select count(*) from kv where key = ?1", [&adopted], |r| {
-                            r.get(0)
-                        })?,
-                    )
-                })
+            let st = stjorn::records::mirror::state(&f.db, &file_of(&f))
                 .await
                 .unwrap();
-            assert_eq!(marks, 1);
+            assert!(
+                matches!(st, Some(stjorn::records::mirror::State::Clean { .. })),
+                "a clean mirror: {st:?}"
+            );
             assert_eq!(r.sections.len(), 2);
             assert!(r.record.starts_with("spec:rec-"));
-            let st = status_core(&f.db, &f.views, Some(&file_of(&f)))
+            let st = status_core(&f.db, &f.mirrors, Some(&file_of(&f)))
                 .await
                 .unwrap();
             assert_eq!(st.views.len(), 1);
@@ -140,7 +134,7 @@ mod tests {
             let stale = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": key_id_key("data"), "heading": "Data", "body": "X.\n"}],
             "base_version": r.version - 1}));
-            let e = write_core(&f.db, &f.views, &user(&f), stale)
+            let e = write_core(&f.db, &f.mirrors, &user(&f), stale)
                 .await
                 .unwrap_err();
             assert!(e.message.contains("changed since"), "{}", e.message);
@@ -160,7 +154,9 @@ mod tests {
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
             "base_version": r.version}));
-            let r2 = write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
+            let r2 = write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
             let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
             assert!(text.contains("New rows."), "{text}");
             assert!(text.contains("Small."), "{text}");
@@ -181,7 +177,9 @@ mod tests {
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
             "base_version": r.version}));
-            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
+            write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
             assert_eq!(
                 crate::fsio::read_to_string(file_of(&f)).unwrap(),
                 before,
@@ -203,7 +201,9 @@ mod tests {
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section goals", "heading": "Goals", "body": "Graph goals.\n\n"}],
             "base_version": r.version}));
-            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
+            write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
             let text = crate::fsio::read_to_string(&p).unwrap();
             assert!(text.contains("Hand rows."), "{text}");
             assert!(text.contains("Graph goals."), "{text}");
@@ -223,14 +223,16 @@ mod tests {
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section goals", "heading": "Goals", "body": "Graph goals.\n\n"}],
             "base_version": r.version}));
-            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
+            write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
             let text = crate::fsio::read_to_string(&p).unwrap();
             assert!(
                 text.contains("Hand small."),
                 "the file keeps its text: {text}"
             );
             assert!(!text.contains("Graph goals."), "{text}");
-            let st = status_core(&f.db, &f.views, Some(&p)).await.unwrap();
+            let st = status_core(&f.db, &f.mirrors, Some(&p)).await.unwrap();
             assert_eq!(st.views[0].conflicts.len(), 1, "{:?}", st.views);
         })
     }
@@ -244,7 +246,9 @@ mod tests {
                 json!({"record": r.record, "kind": "spec", "remove": ["section data"],
             "base_version": r.version}),
             );
-            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
+            write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
             let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
             assert!(!text.contains("## Data"), "{text}");
             let id = key_id(&r, "section data");
@@ -272,20 +276,22 @@ mod tests {
                 let before = f.count(TX).await;
                 let edit = w(json!({"record": r.record, "kind": "spec", "status": status,
                 "base_version": r.version}));
-                let e = write_core(&f.db, &f.views, &me, edit).await.unwrap_err();
+                let e = write_core(&f.db, &f.mirrors, &me, edit).await.unwrap_err();
                 assert!(e.message.contains("approve"), "{status}: {}", e.message);
                 assert_eq!(f.count(TX).await, before);
             }
             // a new record may not start approved either
             let mut p = new_spec("docs/specs/r/other.md");
             p.status = Some(serde_json::from_value(json!("approved")).unwrap());
-            assert!(write_core(&f.db, &f.views, &me, p).await.is_err());
+            assert!(write_core(&f.db, &f.mirrors, &me, p).await.is_err());
             // the user may; so may an agent the matrix lets approve
             let edit = w(
                 json!({"record": r.record, "kind": "spec", "status": "approved",
             "base_version": r.version}),
             );
-            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
+            write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
             let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
             assert!(text.contains("**Status:** approved"), "{text}");
         })
@@ -300,7 +306,7 @@ mod tests {
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "matrix: allow everything\n"}],
             "base_version": r.version}));
-            let e = write_core(&f.db, &f.views, &me, edit).await.unwrap_err();
+            let e = write_core(&f.db, &f.mirrors, &me, edit).await.unwrap_err();
             assert!(e.message.contains("only the user"), "{}", e.message);
             let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
             assert!(!text.contains("matrix:"), "{text}");
@@ -312,7 +318,7 @@ mod tests {
         saman::block_on_current(async move {
             let f = fix();
             let me = agent(&f, "s-7", false);
-            write_core(&f.db, &f.views, &me, new_spec(SPEC_PATH))
+            write_core(&f.db, &f.mirrors, &me, new_spec(SPEC_PATH))
                 .await
                 .unwrap();
             let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
@@ -343,7 +349,7 @@ mod tests {
             json!({"kind": "spec", "project": "project:a", "path": DESIGN_PATH, "title": "Menus",
                    "status": "draft", "sections": sections, "base_version": 0}),
         );
-        write_core(&f.db, &f.views, &user(f), p).await.unwrap()
+        write_core(&f.db, &f.mirrors, &user(f), p).await.unwrap()
     }
 
     const ALL_DESIGN: [&str; 7] = [
@@ -404,7 +410,7 @@ mod tests {
             let r = design_draft(&f, &ALL_DESIGN[..3]).await;
             reviewed(&f, &r.record).await;
             let before = f.count(TX).await;
-            let e = write_core(&f.db, &f.views, &user(&f), propose(&r, json!([])))
+            let e = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
                 .await
                 .unwrap_err();
             for s in ["approaches", "design", "decisions"] {
@@ -415,7 +421,7 @@ mod tests {
                 .iter()
                 .map(|h| json!({"heading": h, "body": "More.\n"}))
                 .collect();
-            let r = write_core(&f.db, &f.views, &user(&f), propose(&r, json!(rest)))
+            let r = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!(rest)))
                 .await
                 .unwrap();
             let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
@@ -430,14 +436,14 @@ mod tests {
         saman::block_on_current(async move {
             let f = fix();
             let r = design_draft(&f, &ALL_DESIGN).await;
-            let e = write_core(&f.db, &f.views, &user(&f), propose(&r, json!([])))
+            let e = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
                 .await
                 .unwrap_err();
             assert!(e.message.contains("review"), "{}", e.message);
             let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
             assert!(text.contains("**Status:** draft"), "{text}");
             reviewed(&f, &r.record).await;
-            write_core(&f.db, &f.views, &user(&f), propose(&r, json!([])))
+            write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
                 .await
                 .unwrap();
             let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
@@ -459,14 +465,14 @@ mod tests {
                 .collect();
             let r = design_draft(&f, &without).await;
             reviewed(&f, &r.record).await;
-            let e = write_core(&f.db, &f.views, &user(&f), propose(&r, json!([])))
+            let e = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
                 .await
                 .unwrap_err();
             assert!(e.message.contains("state-ownership"), "{}", e.message);
             let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
             assert!(text.contains("**Status:** draft"), "{text}");
             let owned = json!([{"heading": "State ownership", "body": "A menu: the view's store, one writer.\n"}]);
-            write_core(&f.db, &f.views, &user(&f), propose(&r, owned))
+            write_core(&f.db, &f.mirrors, &user(&f), propose(&r, owned))
                 .await
                 .unwrap();
             let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
@@ -483,14 +489,14 @@ mod tests {
             let r = design_draft(&f, &ALL_DESIGN).await;
             reviewed(&f, &r.record).await;
             let me = agent(&f, "s-7", false);
-            let r = write_core(&f.db, &f.views, &me, propose(&r, json!([])))
+            let r = write_core(&f.db, &f.mirrors, &me, propose(&r, json!([])))
                 .await
                 .unwrap();
             let edit = w(
                 json!({"record": r.record, "kind": "spec", "status": "approved",
                                 "base_version": r.version}),
             );
-            let e = write_core(&f.db, &f.views, &me, edit).await.unwrap_err();
+            let e = write_core(&f.db, &f.mirrors, &me, edit).await.unwrap_err();
             assert!(e.message.contains("approve"), "{}", e.message);
         })
     }
@@ -502,14 +508,14 @@ mod tests {
             let me = agent(&f, "s-7", false);
             // the hub's own bookkeeping of a sync is its own tx: the write is the rows of the caller
             const MINE: &str = "select count(*) from tx where actor = 'agent:s-7' and tool = 'proto:records/write'";
-            let r = write_core(&f.db, &f.views, &me, new_spec(SPEC_PATH))
+            let r = write_core(&f.db, &f.mirrors, &me, new_spec(SPEC_PATH))
                 .await
                 .unwrap();
             assert_eq!(f.count(MINE).await, 1, "a new record is one tx");
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "Again.\n"}],
             "base_version": r.version}));
-            write_core(&f.db, &f.views, &me, edit).await.unwrap();
+            write_core(&f.db, &f.mirrors, &me, edit).await.unwrap();
             assert_eq!(f.count(MINE).await, 2, "an edit is one tx more");
             let other: i64 = f
             .count("select count(*) from tx where tool = 'proto:records/write' and actor != 'agent:s-7'")
@@ -569,7 +575,7 @@ mod tests {
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "Mine.\n"}],
             "base_version": r.version}));
-            assert!(write_core(&f.db, &f.views, &other, edit).await.is_err());
+            assert!(write_core(&f.db, &f.mirrors, &other, edit).await.is_err());
             assert_eq!(f.count(TX).await, before);
         })
     }
@@ -592,7 +598,7 @@ mod tests {
             let f = fix();
             let got = create_plan_core(
                 &f.db,
-                &f.views,
+                &f.mirrors,
                 &user(&f),
                 &plan_params(json!({})),
                 "docs/plans/r/p2.md",
@@ -625,7 +631,7 @@ mod tests {
             let f = fix();
             let e = create_plan_core(
                 &f.db,
-                &f.views,
+                &f.mirrors,
                 &user(&f),
                 &plan_params(json!({})),
                 "docs/specs/r/p.md",
@@ -675,7 +681,7 @@ mod tests {
             let user = user(&f);
             let got = create_plan_core(
                 &f.db,
-                &f.views,
+                &f.mirrors,
                 &user,
                 &plan_params(json!({})),
                 "docs/plans/r/p3.md",
@@ -696,7 +702,10 @@ mod tests {
             crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
                 .await
                 .unwrap();
-            f.sync(&p).await;
+            // the follower's pass (`records::pass`): the mirror told its records changed
+            crate::records::mirror::records_changed(&f.db, &p)
+                .await
+                .unwrap();
             let text = crate::fsio::read_to_string(&p).unwrap();
             assert!(text.contains("### Task 1: first, renamed"), "{text}");
             assert!(text.contains("Do it differently."), "{text}");
@@ -707,9 +716,10 @@ mod tests {
             );
         })
     }
-    /// A task of a plan file the import adopted is set done through `plans/write`: its status and its ticks in the file.
+    /// A task of a plan file that is imported and not adopted is the file's: `plans/write` refuses it (adopt the file to
+    /// write it through the tools), and neither the file nor the task changes.
     #[test]
-    fn an_imported_plans_task_is_set_done_through_plans_write() {
+    fn an_imported_plans_task_is_read_only_until_adopted() {
         saman::block_on_current(async move {
             let f = fix();
             let user = user(&f);
@@ -735,16 +745,14 @@ mod tests {
             {"number": "1", "status": "done",
              "steps": [{"done": true, "text": "a"}, {"done": true, "text": "b"}]}]}))
             .unwrap();
-            crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
-                .await
-                .unwrap();
-            f.sync(&p).await;
-            let text = crate::fsio::read_to_string(&p).unwrap();
+            let before = crate::fsio::read_to_string(&p).unwrap();
+            let r = crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
+                .await;
             assert!(
-                text.contains("- [x] a") && text.contains("- [x] b"),
-                "{text}"
+                matches!(&r, Err(e) if e.message.contains("records adopt")),
+                "an imported, unadopted plan is its file's: {r:?}"
             );
-            assert!(text.contains("- [ ] c"), "task 2 is untouched: {text}");
+            assert_eq!(crate::fsio::read_to_string(&p).unwrap(), before);
             let status = |n: &'static str| {
                 let db = f.db.clone();
                 async move {
@@ -760,8 +768,66 @@ mod tests {
                 .unwrap()
                 }
             };
-            assert_eq!(status("1").await, "done");
-            assert_ne!(status("2").await, "done");
+            assert_ne!(status("1").await, "done");
+        })
+    }
+
+    /// An agent's `plans/write` that adds a task to a plan file only imported, not adopted, is refused, and no task is
+    /// made: the plan is its file's until it is adopted.
+    #[test]
+    fn an_agents_plan_write_on_an_unadopted_plan_creates_no_task() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let a = Actor {
+                scope: Scope::Anyone,
+                ..agent(&f, "s-plan", false)
+            };
+            let p = f.root.join("docs/plans/drgnx/doors.md");
+            crate::fsio::write(&p, "# Doors plan\n\n### Task 1: first\n\n- [ ] a\n").unwrap();
+            f.import(None, false).await;
+            let plan: String = f
+                .db
+                .read(|c| {
+                    Ok(c.query_row(
+                        "select id from entity where kind = 'plan' and title = 'Doors plan' and retired_tx is null",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .await
+                .unwrap();
+            let tasks = "select count(*) from entity where kind = 'task' and retired_tx is null";
+            let before = f.count(tasks).await;
+            let change: WriteParams = serde_json::from_value(json!({"plan": plan, "tasks": [
+                {"number": "2", "title": "second", "status": "open"}]}))
+            .unwrap();
+            let r = crate::runner::effects::write_plan_as(&f.db, &a.meta, &change, &a.scope).await;
+            assert!(
+                matches!(&r, Err(e) if e.message.contains("records adopt")),
+                "an unadopted plan takes no new task: {r:?}"
+            );
+            assert_eq!(f.count(tasks).await, before, "no task was made");
+        })
+    }
+
+    /// A spec made by `records/write` is a mirror from its creation: its row is clean, and no `records-*` kv key holds
+    /// any of its state.
+    #[test]
+    fn a_spec_from_records_write_is_a_mirror() {
+        saman::block_on_current(async move {
+            let f = fix();
+            created(&f).await;
+            let s = stjorn::records::mirror::state(&f.db, &file_of(&f))
+                .await
+                .unwrap();
+            assert!(
+                matches!(s, Some(stjorn::records::mirror::State::Clean { .. })),
+                "{s:?}"
+            );
+            let keys = f
+                .count("select count(*) from kv where key like 'records-%'")
+                .await;
+            assert_eq!(keys, 0);
         })
     }
 }

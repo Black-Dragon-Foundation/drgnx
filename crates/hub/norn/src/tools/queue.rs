@@ -21,8 +21,13 @@ fn rows(conn: &urdr::Connection) -> Result<serde_json::Value, crate::store::Coor
     let all: Vec<serde_json::Value> = merges::list(conn)?
         .into_iter()
         .map(|m| {
-            json!({"id": m.id, "branch": m.branch, "head": m.head, "target": m.target, "state": m.state.word(),
-                   "position": m.position, "tasks": m.tasks, "waits_for": m.waits_for, "gate_run": m.gate_run})
+            let reason = match &m.state {
+                crate::lifecycle::merge::State::Refused { why } => Some(why.text()),
+                _ => None,
+            };
+            json!({"id": m.id, "repo": m.repo, "branch": m.branch, "head": m.head, "target": m.target,
+                   "state": m.state.word(), "position": m.position, "tasks": m.tasks, "waits_for": m.waits_for,
+                   "gate_run": m.gate_run, "reason": reason})
         })
         .collect();
     Ok(json!({ "merges": all }))
@@ -72,6 +77,8 @@ pub struct QueueWriteArgs {
     op: String,
     /// The merge (all but add)
     id: Option<String>,
+    /// add: a folder of the repository (default: the folder you work in)
+    repo: Option<String>,
     /// add: the branch, its head commit and the target branch
     branch: Option<String>,
     head: Option<String>,
@@ -82,17 +89,23 @@ pub struct QueueWriteArgs {
     waits_for: Option<Vec<String>>,
     /// order: 1 is next
     position: Option<u32>,
-    /// ready: the green run on the head
+    /// gating: the gate run; ready: the green run on the head
     run: Option<String>,
     /// refuse: why
     reason: Option<String>,
 }
 
-/// A's op as the wire's change.
-fn change(a: QueueWriteArgs) -> Result<QueueWrite, String> {
+/// A's op as the wire's change; an add's repository is HOME (the caller's folder) when it names none.
+fn change(a: QueueWriteArgs, home: Option<&std::path::Path>) -> Result<QueueWrite, String> {
     let need = |v: Option<String>, what: &str| v.ok_or_else(|| format!("{} needs {what}", a.op));
     Ok(match a.op.as_str() {
         "add" => QueueWrite::Add {
+            repo: need(
+                a.repo
+                    .clone()
+                    .or_else(|| home.map(|h| h.to_string_lossy().into_owned())),
+                "repo",
+            )?,
             branch: need(a.branch.clone(), "branch")?,
             head: need(a.head.clone(), "head")?,
             target: need(a.target.clone(), "target")?,
@@ -105,6 +118,7 @@ fn change(a: QueueWriteArgs) -> Result<QueueWrite, String> {
         },
         "gating" => QueueWrite::Gating {
             id: need(a.id.clone(), "id")?,
+            run: need(a.run.clone(), "run")?,
         },
         "ready" => QueueWrite::Ready {
             id: need(a.id.clone(), "id")?,
@@ -135,7 +149,25 @@ impl CoordTool for QueueWriteTool {
         args: QueueWriteArgs,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            let args = change(args)?;
+            let home = match who {
+                Identity::Outside { home, .. } => home.clone(),
+                _ => None,
+            };
+            let args = change(args, home.as_deref())?;
+            // an add's folder as its repository's common git dir, read before the write (git never runs under it)
+            let repo = match &args {
+                QueueWrite::Add { repo, .. } => {
+                    let dir = std::path::PathBuf::from(repo);
+                    let found =
+                        saman::spawn_blocking("queue-repo", move || crate::project::repo_of(&dir))
+                            .await
+                            .map_err(|e| format!("git: {e}"))?
+                            .map_err(|e| format!("git: {e}"))?;
+                    Some(found.ok_or_else(|| format!("{repo} is not in a git repository"))?)
+                }
+                _ => None,
+            };
+            let watched = integration_branches(coord);
             let w = who.clone();
             let ok = coord
                 .db()
@@ -152,6 +184,7 @@ impl CoordTool for QueueWriteTool {
                 .write(who.tx_meta("mcp:queue_write"), move |tx| {
                     Ok(match args {
                         QueueWrite::Add {
+                            repo: _,
                             branch,
                             head,
                             target,
@@ -161,19 +194,21 @@ impl CoordTool for QueueWriteTool {
                             tx,
                             &caller,
                             NewMerge {
+                                repo: repo.unwrap_or_default(),
                                 branch,
                                 head,
                                 target,
                                 tasks,
                                 waits_for,
                             },
+                            &watched,
                         )?,
                         QueueWrite::Order { id, position } => {
                             merges::order(tx, &id, position)?;
                             id
                         }
-                        QueueWrite::Gating { id } => {
-                            merges::gating(tx, &id)?;
+                        QueueWrite::Gating { id, run } => {
+                            merges::gating(tx, &id, &run)?;
                             id
                         }
                         QueueWrite::Ready { id, run } => {
@@ -192,6 +227,23 @@ impl CoordTool for QueueWriteTool {
             Ok(json!({ "id": id }).to_string())
         })
     }
+}
+
+/// The integration branches (`work.integration-branches`) as the hub read them; a hub that names none (no settings)
+/// gives the shipped default, `main` and `master`, as the records' ledger reader does.
+fn integration_branches(coord: &Coord) -> Vec<String> {
+    let names = ["work.integration-branches".to_owned()];
+    let rows = coord.hub().known_settings(Some(names.as_slice()));
+    rows.iter()
+        .find(|r| r["name"] == "work.integration-branches")
+        .and_then(|r| r["value"].as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_else(|| vec!["main".to_owned(), "master".to_owned()])
 }
 
 /// This file's tools, in the order of [`super::OUTSIDE_WORK_TOOLS`].

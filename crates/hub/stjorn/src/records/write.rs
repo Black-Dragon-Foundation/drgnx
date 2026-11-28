@@ -1,19 +1,22 @@
-//! `records/write` and a new plan's view file: specs, decisions and plans written through the graph, one transaction
-//! as the caller, the file created from the render and adopted, later changes reaching it at the next sync.
+//! `records/write` and a new plan's mirror: specs, decisions and plans written through the graph, one transaction as
+//! the caller; a new record's file is created and becomes a mirror in that same transaction
+//! ([`super::mirror::create`]), and a change of a mirror's records reaches its file through the mirror's move.  An
+//! imported file is the truth and read one way: its records are not written here (adopt it first).
 
+use super::mirror::{self, State};
 use super::paths;
 use super::{
-    Piece, ViewEvent, Views, adopted_key, apply_acts, data_of, diff, link_structure, pieces,
+    Mirrors, Piece, apply_acts, data_of, diff, kind_name, link_structure, pieces, pieces_in,
 };
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
 use crate::runner::effects::Scope;
-use norn::store::CoordDb;
+use norn::store::{CoordDb, CoordError, WTx};
 use runstav::methods::plans::{PlanWritten, TaskId, WriteParams};
 use runstav::methods::records::{DocKind, RecordKind, RecordWrite, RecordWritten, SectionId};
 use runstav::wire::{Error, ErrorCode};
-use saga::import::{self, AnyDoc};
+use saga::import::{self, AnyDoc, GraphOp};
 use saga::spec::{SectionEdit, SpecEdits};
 use std::path::{Path, PathBuf};
 use urdr::graph::TxMeta;
@@ -112,7 +115,7 @@ fn approves(word: &str) -> bool {
 
 /// The refusal of a text only the user may write (`matrix: …`).
 fn user_only(texts: &[&str]) -> Result<(), Error> {
-    if texts.iter().any(|t| saga::merge::touches_user_only(t)) {
+    if texts.iter().any(|t| saga::user_only::touches_user_only(t)) {
         return Err(refuse(
             "that text sets a field only the user may set (`matrix`): an agent does not write it",
         ));
@@ -191,8 +194,8 @@ fn text_of(ps: &[Piece]) -> String {
     ps.iter().map(|p| p.body.as_str()).collect()
 }
 
-/// Make the graph hold TEXT (a record file's text) as the pieces of PATH, in one transaction as ACTOR's meta; with
-/// ADOPT (the root it is adopted under) the file is marked adopted in the same one.  Answers the tx id.
+/// Make the graph hold TEXT (a record file's text) as the pieces of PATH, in one transaction as ACTOR's meta.
+/// Answers the tx id.
 async fn apply_text(
     db: &CoordDb,
     actor: &Actor,
@@ -200,31 +203,55 @@ async fn apply_text(
     rk: RecordKind,
     parse: &'static str,
     text: &str,
-    adopt: Option<&Path>,
 ) -> Result<u64, Error> {
-    let doc: AnyDoc = import::parse(parse, text).ok_or_else(|| invalid("unknown record kind"))?;
-    let ops = import::ops(&doc, path);
-    let data: Vec<serde_json::Value> = ops.iter().map(|o| data_of(o, path, rk)).collect();
-    // the mark holds the root the file is adopted under, as an import's does (the sync asks that root's git rules)
-    let mark = adopt.map(|root| (adopted_key(path), root.to_string_lossy().into_owned()));
-    db.write(actor.meta.clone(), move |tx| {
-        let acts = diff(tx.sql(), &ops, &data)?;
-        apply_acts(acts, &ops, &data, Some(&mut *tx))?;
-        link_structure(tx, &ops)?;
-        if let Some((k, root)) = &mark {
-            tx.sql().execute(
-                "insert or replace into kv (key, value) values (?1, ?2)",
-                (k, root),
-            )?;
-        }
-        Ok(tx.id() as u64)
-    })
-    .await
-    .map_err(fail)
+    let mirror = mirror::head(db, path)
+        .await
+        .map_err(super::structure::wire_of)?
+        .is_some();
+    let (ops, data) = graph_of(path, rk, parse, text, mirror)?;
+    db.write(actor.meta.clone(), move |tx| apply_in(tx, &ops, &data))
+        .await
+        .map_err(fail)
 }
 
-/// Create the file at REL under the actor's root with TEXT, adopt it and put it in the graph.  A failed import removes
-/// the file again.
+/// TEXT of PATH (of kind RK, parsed as PARSE) as graph operations and their data (with the mirror mark when MIRROR).
+fn graph_of(
+    path: &Path,
+    rk: RecordKind,
+    parse: &'static str,
+    text: &str,
+    mirror: bool,
+) -> Result<(Vec<GraphOp>, Vec<serde_json::Value>), Error> {
+    let doc: AnyDoc = import::parse(parse, text).ok_or_else(|| invalid("unknown record kind"))?;
+    let ops = import::ops(&doc, path);
+    let data = ops
+        .iter()
+        .map(|o| {
+            let mut d = data_of(o, path, rk);
+            if mirror {
+                d["records"]["mirror"] = serde_json::json!(true);
+            }
+            d
+        })
+        .collect();
+    Ok((ops, data))
+}
+
+/// [`apply_text`]'s transaction: OPS (with DATA) made the graph's, in TX: its id.
+fn apply_in(
+    tx: &mut WTx<'_>,
+    ops: &[GraphOp],
+    data: &[serde_json::Value],
+) -> Result<u64, CoordError> {
+    let acts = diff(tx.sql(), ops, data)?;
+    apply_acts(acts, ops, data, Some(&mut *tx))?;
+    link_structure(tx, ops)?;
+    Ok(tx.id() as u64)
+}
+
+/// Create the file at REL under the actor's root with TEXT, then put it in the graph and make it a mirror in one
+/// transaction as the actor ([`mirror::create`]: a revert of that tx takes the records and the mirror's mark
+/// together).  A failed write removes the file again.
 async fn create_file(
     db: &CoordDb,
     actor: &Actor,
@@ -238,26 +265,57 @@ async fn create_file(
         .ok_or_else(|| invalid("a new record needs a project with a root folder"))?;
     let file = paths::planning_path(root, rel, rk).map_err(invalid)?;
     actor.scope.allows_path(&file).map_err(fail)?;
+    let (ops, data) = graph_of(&file, rk, super::parse_of(rk), text, false)?;
     paths::create_new_file(root, &file, text).map_err(invalid)?;
-    let parse = super::parse_of(rk);
-    match apply_text(db, actor, &file, rk, parse, text, Some(root)).await {
-        Ok(tx) => Ok((file, tx)),
+    let at = file.clone();
+    let made = mirror::create(
+        db,
+        &file,
+        &kind_name(rk),
+        Some(root),
+        actor.meta.clone(),
+        move |tx| {
+            let id = apply_in(tx, &ops, &data)?;
+            let head = pieces_in(tx.sql(), &at)?
+                .first()
+                .map(|p| p.id.clone())
+                .ok_or_else(|| CoordError::Refused("the record has no pieces".into()))?;
+            Ok((head, id))
+        },
+    )
+    .await;
+    match made {
+        Ok((_, tx)) => Ok((file, tx)),
         Err(e) => {
             crate::soft::done(std::fs::remove_file(&file), "std::fs::remove_file");
-            Err(e)
+            Err(super::structure::wire_of(e))
         }
     }
 }
 
-/// The sync after a write: the file takes the graph's change and a hand edit is merged; the events it makes.
-async fn sync_after(
-    db: &CoordDb,
-    views: &Views,
-    path: &Path,
-    rk: RecordKind,
-) -> Result<Vec<ViewEvent>, Error> {
-    let (fl, _acts, flagged) = views.sync_flagged(db, path).await?;
-    Ok(Views::events_of(path, rk, &fl, flagged))
+/// The record file at PATH may take a write: it is a mirror (an imported file is read one way, never written by the
+/// hub: Q2).
+async fn writable(db: &CoordDb, path: &Path) -> Result<(), Error> {
+    if mirror::head(db, path)
+        .await
+        .map_err(super::structure::wire_of)?
+        .is_none()
+    {
+        return Err(refuse(format!(
+            "{} is an imported file, read one way: edit the file, or adopt it (`ratatoskr records adopt`) to write \
+             its records",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// After a write of a mirror's records: the mirror's move (a clean mirror is rendered).  Its state.
+async fn after_write(db: &CoordDb, path: &Path) -> Result<(PathBuf, State), Error> {
+    let s = mirror::records_changed(db, path)
+        .await
+        .map_err(super::structure::wire_of)?;
+    Ok((path.to_path_buf(), s))
 }
 
 /// The review gate (work tracking §5.10): a spec that follows a template (`saga::templates::for_spec`) moves to
@@ -320,23 +378,24 @@ async fn proposal_gate(
     Ok(())
 }
 
-/// `records/write`: as [`write_core_events`], the events dropped (tests).
+/// `records/write`: as [`write_core_states`], the mirror's state dropped (tests).
 #[cfg(any(test, feature = "test-support"))]
 pub async fn write_core(
     db: &CoordDb,
-    views: &Views,
+    mirrors: &Mirrors,
     actor: &Actor,
     p: RecordWrite,
 ) -> Result<RecordWritten, Error> {
-    write_core_events(db, views, actor, p).await.map(|x| x.0)
+    write_core_states(db, mirrors, actor, p).await.map(|x| x.0)
 }
 
-pub async fn write_core_events(
+/// `records/write` on DB: the answer, and the mirror's state after it (the hub broadcasts it as `mirror-state`).
+pub async fn write_core_states(
     db: &CoordDb,
-    views: &Views,
+    _mirrors: &Mirrors,
     actor: &Actor,
     p: RecordWrite,
-) -> Result<(RecordWritten, Vec<ViewEvent>), Error> {
+) -> Result<(RecordWritten, Option<(PathBuf, State)>), Error> {
     let (rk, parse) = kinds(p.kind);
     if actor.agent {
         let mut texts: Vec<&str> = p
@@ -394,8 +453,11 @@ pub async fn write_core_events(
             let text = saga::spec::new_text(title.as_str(), &word, &sections);
             proposal_gate(db, Path::new(rel.as_str()), p.kind, None, "", &text).await?;
             let (file, tx) = create_file(db, actor, rel.as_str(), rk, &text).await?;
-            let events = sync_after(db, views, &file, rk).await?;
-            Ok((written(db, &file, tx).await?, events))
+            let state = mirror::state(db, &file)
+                .await
+                .map_err(super::structure::wire_of)?
+                .map(|s| (file.clone(), s));
+            Ok((written(db, &file, tx).await?, state))
         }
         Some(id) => {
             let (file, kind) = locate(db, id.as_str()).await?;
@@ -403,6 +465,7 @@ pub async fn write_core_events(
                 return Err(invalid("that record is of the other kind"));
             }
             actor.scope.allows_path(&file).map_err(fail)?;
+            writable(db, &file).await?;
             let ps = pieces(db, &file).await?;
             let current = version_of(db, &file).await?;
             if p.base_version != current {
@@ -444,18 +507,18 @@ pub async fn write_core_events(
                     ));
                 }
             }
-            let tx = apply_text(db, actor, &file, rk, parse, &new, None).await?;
-            let events = sync_after(db, views, &file, rk).await?;
-            Ok((written(db, &file, tx).await?, events))
+            let tx = apply_text(db, actor, &file, rk, parse, &new).await?;
+            let state = after_write(db, &file).await?;
+            Ok((written(db, &file, tx).await?, Some(state)))
         }
     }
 }
 
-/// A new plan with a view file at REL: the file made from the tasks (`saga::plan::new_text`), adopted and imported as
-/// the caller; the answer names the imported ids.
+/// A new plan with a mirror at REL: the file made from the tasks (`saga::plan::new_text`), imported as the caller and
+/// made a mirror; the answer names the imported ids.
 pub async fn create_plan_core(
     db: &CoordDb,
-    views: &Views,
+    _mirrors: &Mirrors,
     actor: &Actor,
     p: &WriteParams,
     rel: &str,
@@ -497,7 +560,6 @@ pub async fn create_plan_core(
         .collect();
     let text = saga::plan::new_text(title.as_str(), &tasks);
     let (file, tx) = create_file(db, actor, rel, RecordKind::Plans, &text).await?;
-    sync_after(db, views, &file, RecordKind::Plans).await?;
     let ps = pieces(db, &file).await?;
     let plan = ps
         .first()
@@ -582,10 +644,9 @@ pub async fn records_write(
         "records/write",
     )
     .await?;
-    let (out, events) = write_core_events(&f.writer().db, f.records(), &actor, p).await?;
-    for e in events {
-        let (name, body) = e.parts();
-        f.broadcast(name, body);
+    let (out, state) = write_core_states(&f.writer().db, f.records(), &actor, p).await?;
+    if let Some((path, s)) = state {
+        f.broadcast("mirror-state", super::worker::state_body(&path, &s));
     }
     Ok(out)
 }

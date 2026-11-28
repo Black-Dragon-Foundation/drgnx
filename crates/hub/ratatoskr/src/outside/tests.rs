@@ -518,8 +518,16 @@ fn an_outside_write_is_a_tx_with_its_ext_actor() {
         let revert: Params =
             Params::GraphRevert(serde_json::from_value(json!({"tx": tx})).unwrap());
         let coord = w.f.mcp.coord();
-        let r =
-            crate::graph::serve(&w.f.writer, &coord, None, &w.f.settings, &user(), revert).await;
+        let r = crate::graph::serve(
+            &w.f.writer,
+            &coord,
+            None,
+            None,
+            &w.f.settings,
+            &user(),
+            revert,
+        )
+        .await;
         match r {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => panic!("the revert: {}", e.message),
@@ -1741,6 +1749,7 @@ fn card_settle_applies_it() {
         stjorn::graph::settle_with(
             &w.f.writer,
             Some(&*coord),
+            None,
             &user(),
             n,
             "once".into(),
@@ -1789,6 +1798,7 @@ fn a_declined_card_changes_nothing() {
         stjorn::graph::settle_with(
             &w.f.writer,
             Some(&*coord),
+            None,
             &user(),
             n,
             "refuse".into(),

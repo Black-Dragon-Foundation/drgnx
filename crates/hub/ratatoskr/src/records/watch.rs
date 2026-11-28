@@ -1,0 +1,198 @@
+//! The mirrors' watch (`docs/develop/records.md`, "Who edits a mirror"): the hub's one task that moves the mirrors.
+//! At the start every mirror is finished from its row ([`Worker::restart`]); then it takes, in the order they come,
+//! the follower's passes (a quiet [`DEBOUNCE`] after the front's writes: [`stjorn::records::pass`]) and the OS's word
+//! of a changed file in a mirror's folder (`notify`, not recursive), each sent to the worker as `FileSeen` by the
+//! agent of an open claim or by nobody.  An overflow or a watch error is a rescan: every mirror is looked at.  No
+//! poll and no timer.  It keeps no state of a mirror: the folders it watches are read again from the mirror rows after
+//! every pass and every change it sends, and the rows are the only truth.
+
+use notify::{RecursiveMode, Watcher};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use stjorn::host::Host;
+use stjorn::records::DEBOUNCE;
+use stjorn::records::mirror::{self, Event};
+use stjorn::records::worker::Worker;
+use tokio::sync::mpsc;
+
+/// What the OS said.
+#[derive(Debug, PartialEq)]
+pub enum Seen {
+    /// These files changed (or their folder did).
+    Files(Vec<PathBuf>),
+    /// Events were lost (an overflow, a watch error): every mirror may have changed.
+    Rescan,
+}
+
+/// The OS watch on the folders that hold the mirrors.
+pub struct Watch {
+    os: notify::RecommendedWatcher,
+    rx: mpsc::UnboundedReceiver<Seen>,
+    /// The folders the OS watches now (what `notify` was told; the mirror rows decide what it should be).
+    dirs: HashSet<PathBuf>,
+    /// The mirrors the hooks' list names now (what was written; the mirror rows decide what it should be).
+    listed: Option<Vec<PathBuf>>,
+}
+
+impl Watch {
+    /// A watch on no folder yet.
+    pub fn start() -> villa::Result<Watch> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let seen = match res {
+                Ok(ev) if ev.need_rescan() => Seen::Rescan,
+                Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) => return,
+                Ok(ev) => Seen::Files(ev.paths),
+                Err(_) => Seen::Rescan,
+            };
+            if tx.send(seen).is_err() {
+                tracing::debug!("records: the mirrors' watch ended");
+            }
+        })
+        .map_err(|e| villa::Error::internal(format!("the mirrors' OS watch: {e}")))?;
+        Ok(Watch {
+            os,
+            rx,
+            dirs: HashSet::new(),
+            listed: None,
+        })
+    }
+
+    /// The watch and the hooks' mirrors list (`<hub state>/records/mirrors.json`) follow the mirror rows again: after
+    /// every pass (a front write that may have adopted or ended a mirror: `records/adopt`, `records/write`, a forget)
+    /// and every change sent.  The list is written when the set of mirrors changed.
+    pub async fn follow(&mut self, worker: &Worker) {
+        let now = live(worker).await;
+        self.set(&now);
+        if self.listed.as_ref() == Some(&now) {
+            return;
+        }
+        match worker.write_list().await {
+            Ok(()) => self.listed = Some(now),
+            Err(e) => tracing::warn!("records: the mirrors list not written: {}", e.message()),
+        }
+    }
+
+    /// The OS now watches the folders of MIRRORS, and only those.  A folder that cannot be watched (gone, the
+    /// inotify limit) is left out and tried again at the next call; its mirrors are seen at the next rescan.
+    pub fn set(&mut self, mirrors: &[PathBuf]) {
+        let want: HashSet<PathBuf> = mirrors
+            .iter()
+            .filter_map(|p| p.parent().map(Path::to_path_buf))
+            .collect();
+        for gone in self.dirs.difference(&want).cloned().collect::<Vec<_>>() {
+            if let Err(e) = self.os.unwatch(&gone) {
+                tracing::debug!(dir = %gone.display(), "records: unwatch: {e}");
+            }
+            self.dirs.remove(&gone);
+        }
+        for dir in want {
+            if self.dirs.contains(&dir) {
+                continue;
+            }
+            match self.os.watch(&dir, RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    self.dirs.insert(dir);
+                }
+                Err(e) => {
+                    tracing::info!(dir = %dir.display(), "records: a mirror's folder not watched: {e}")
+                }
+            }
+        }
+    }
+
+    /// The next word from the OS; none when the watch ended.
+    pub async fn next(&mut self) -> Option<Seen> {
+        self.rx.recv().await
+    }
+}
+
+/// The mirrors among LIVE that SEEN names (every one for a rescan).
+pub fn hits(seen: Seen, live: &[PathBuf]) -> Vec<PathBuf> {
+    match seen {
+        Seen::Rescan => live.to_vec(),
+        Seen::Files(ps) => live.iter().filter(|m| ps.contains(m)).cloned().collect(),
+    }
+}
+
+/// The mirrors that are not detached, from their rows (none when the store cannot be read: told).
+async fn live(worker: &Worker) -> Vec<PathBuf> {
+    match mirror::live(worker.db()).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("records: mirrors not read: {}", e.message());
+            Vec::new()
+        }
+    }
+}
+
+/// SEEN sent to the worker for each mirror it names, by the claim's agent or nobody; then the OS watch and the list
+/// follow the rows again.
+pub async fn on_seen(worker: &Worker, watch: &mut Watch, seen: Seen) {
+    let now = live(worker).await;
+    for path in hits(seen, &now) {
+        let author = match mirror::author_of(worker.db(), &path).await {
+            Ok(a) => a,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), "records: who wrote it: {}", e.message());
+                continue;
+            }
+        };
+        if let Err(e) = worker.send(&path, Event::FileSeen { author }).await {
+            tracing::warn!(path = %path.display(), "records: {}", e.message());
+        }
+    }
+    watch.follow(worker).await;
+}
+
+/// The hub's mirrors task (spawned once at the hub's start).
+pub async fn run(front: Arc<dyn Host>) {
+    let Some(hub) = front.dirs().get().map(|d| d.hub.clone()) else {
+        tracing::warn!("records: no hub folder: the mirrors are not watched");
+        return;
+    };
+    let tell = front.clone();
+    let worker = Worker::start(
+        front.writer().db.clone(),
+        hub,
+        Arc::new(move |name: &str, body| tell.broadcast(name, body)),
+    );
+    // an edit made while the hub was down, or a render a crash cut short, is finished first
+    if let Err(e) = worker.restart().await {
+        tracing::warn!("records: mirrors not restarted: {}", e.message());
+    }
+    let mut watch = match Watch::start() {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::warn!("records: {}", e.message());
+            return;
+        }
+    };
+    watch.follow(&worker).await;
+    let signals = front.writer().signals.clone();
+    loop {
+        tokio::select! {
+            () = signals.records.notified() => {
+                loop {
+                    tokio::select! {
+                        () = signals.records.notified() => {}
+                        () = crate::clock::sleep(DEBOUNCE) => break,
+                    }
+                }
+                stjorn::records::pass(&*front).await;
+                watch.follow(&worker).await;
+            }
+            seen = watch.next() => {
+                let Some(seen) = seen else {
+                    tracing::warn!("records: the mirrors' OS watch ended");
+                    return;
+                };
+                on_seen(&worker, &mut watch, seen).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

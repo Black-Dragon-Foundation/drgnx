@@ -137,8 +137,9 @@ const _: () = assert!(
 
 /// What a bound outside agent's list adds to every outside agent's (`records::outside_tools`: the plan and record
 /// tools, MP-3).  6,083 since `queue_read` and `queue_write` joined it (work tracking, Task 9: 1,183 bytes over 4,900);
-/// 7,559 since `lane_read`, `lane_write` and `flake_read` did (Tasks 14 and 15: 1,476 bytes more).
-const BUDGET_OUTSIDE: usize = 7_559;
+/// 7,559 since `lane_read`, `lane_write` and `flake_read` did (Tasks 14 and 15: 1,476 bytes more); 8,069 since the
+/// lifecycles (w5: `queue_write`'s `repo`, `lane_write`'s states and `reason`, 510 bytes more).
+const BUDGET_OUTSIDE: usize = 8_069;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",

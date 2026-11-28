@@ -10,7 +10,15 @@ use urdr::graph::{Class, TxMeta};
 
 /// L as the wire's row.
 pub fn row(l: lanes::Lane) -> runstav::methods::lanes::LaneRow {
+    use norn::lifecycle::lane::State;
+    let reason = match &l.state {
+        State::Waiting { on } => Some(on.as_str().to_owned()),
+        State::Paused { why } => Some(why.as_str().to_owned()),
+        State::Closed { why } => Some(why.text()),
+        _ => None,
+    };
     runstav::methods::lanes::LaneRow {
+        reason,
         state: l.state.word().to_owned(),
         id: l.id,
         plan: l.plan,
@@ -46,8 +54,9 @@ pub async fn list(
     })
 }
 
-/// The paths BRANCH changed against BASE in REPO (`git diff --name-only BASE...BRANCH`); none when git cannot say.
-pub fn changed(repo: &Path, base: &str, branch: &str) -> Vec<String> {
+/// The paths BRANCH changed against BASE in REPO (`git diff --name-only BASE...BRANCH`); `None` when git cannot say
+/// (a removed worktree, a missing ref): no verdict, never an empty change list.
+pub fn changed(repo: &Path, base: &str, branch: &str) -> Option<Vec<String>> {
     git_out(
         repo,
         &["diff", "--name-only", &format!("{base}...{branch}")],
@@ -58,7 +67,6 @@ pub fn changed(repo: &Path, base: &str, branch: &str) -> Vec<String> {
             .map(str::to_owned)
             .collect()
     })
-    .unwrap_or_default()
 }
 
 /// The diff BRANCH made to PATH against BASE in REPO (`git diff BASE...BRANCH -- PATH`).
@@ -108,19 +116,29 @@ pub fn head(repo: &Path, branch: &str) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-/// Every live lane's `head` and `uncommitted`, read from its worktree again; how many changed.
+/// What the refresh saw of one lane's worktree.
+enum Seen {
+    /// Its branch's head and the uncommitted count.
+    At(Option<String>, u32),
+    /// The worktree folder is gone: the lane closes.
+    Gone,
+}
+
+/// Every open lane's `head` and `uncommitted`, read from its worktree again (a closed lane is never read); a lane whose
+/// worktree folder is gone closes (`WorktreeGone`). How many changed.
 pub async fn refresh_all(db: &CoordDb) -> villa::Result<usize> {
     let internal = |e: CoordError| villa::Error::internal(e.to_string());
-    let all = db
-        .read(|c| Ok(lanes::list(c, None)?))
-        .await
-        .map_err(internal)?;
-    let seen: Vec<(String, Option<String>, Option<u32>)> = crate::clock::blocking(move || {
+    let all = db.read(|c| Ok(lanes::open(c)?)).await.map_err(internal)?;
+    let seen: Vec<(String, Seen)> = crate::clock::blocking(move || {
         all.into_iter()
-            .map(|l| {
-                let wt = Path::new(&l.worktree);
-                let n = wt.exists().then(|| uncommitted(wt).len() as u32);
-                (l.id, head(wt, &l.branch), n)
+            .map(|(id, worktree, branch)| {
+                let wt = Path::new(&worktree);
+                let s = if wt.is_dir() {
+                    Seen::At(head(wt, &branch), uncommitted(wt).len() as u32)
+                } else {
+                    Seen::Gone
+                };
+                (id, s)
             })
             .collect()
     })
@@ -131,11 +149,31 @@ pub async fn refresh_all(db: &CoordDb) -> villa::Result<usize> {
     }
     db.write(TxMeta::new("hub", Class::System, "refs:lanes"), move |tx| {
         let mut n = 0;
-        for (id, h, u) in seen {
-            n += usize::from(lanes::refresh(tx, &id, h.as_deref(), u)?);
+        for (id, s) in seen {
+            match s {
+                Seen::At(h, u) => n += usize::from(lanes::refresh(tx, &id, h.as_deref(), Some(u))?),
+                Seen::Gone => {
+                    lanes::worktree_gone(tx, &id)?;
+                    n += 1;
+                }
+            }
         }
         Ok(n)
     })
     .await
     .map_err(internal)
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: git against a temp folder that is no repository.
+
+    /// C5: a worktree git cannot read gives no verdict, never "nothing changed" (which would turn a regression into a
+    /// flake).
+    #[test]
+    fn changed_in_a_removed_worktree_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("removed-worktree");
+        assert_eq!(super::changed(&gone, "rel", "task/x"), None);
+    }
 }

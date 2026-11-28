@@ -1,18 +1,23 @@
 //! The ref watcher (work tracking §5.3; `docs/develop/records.md`, "The merge queue"): when a repository's refs move
 //! (Hrafn's `WatchEvent::Git`, or `WatchEvent::Ref` for an integration branch the project's watcher watches by its
 //! ref, so a merge made in a worktree the hub does not watch counts too), the lanes' heads are read again
-//! (`crate::lanes`) and each open merge of the queue (`norn::write::merges`) into one of the integration
-//! branches (`work.integration-branches`) is checked:
+//! (`crate::lanes`) and each open merge of the queue (`norn::write::merges`) of this repository (its common git dir;
+//! a merge of another repository with the same branch name is never touched) is checked:
+//! - its target no longer one of the integration branches (`work.integration-branches`): it could never land, so it is
+//!   refused (`TargetNotWatched`);
 //! - its head in the target (`git merge-base --is-ancestor HEAD TARGET`): the merge lands at the target's head, and the
-//!   waits on the tasks it carries clear;
+//!   waits on it and on the tasks it carries clear;
+//! - its branch gone (and not landed): refused (`BranchGone`);
 //! - its branch moved: the merge takes the new head (a `gating` or `ready` one goes back to `queued`).
 //!
-//! A landed merge whose head is no longer in its target (the branch was reset) stays landed: the watcher leaves a
-//! `rule` note on it, once, and lands nothing again.  A target outside the integration branches is never checked.
+//! A landed merge whose landing commit is no longer in its target (the branch was reset) stays landed: the watcher
+//! leaves a `rule` note on it, once, and lands nothing again.  The same write ends the gating and ready merges past
+//! their bound (`norn::lifecycle::merge::on_start`, the hub's timer too).
 
 use crate::records::git_out;
+use norn::lifecycle::merge::{self as lifecycle, RefuseWhy, State as MergeState};
 use norn::store::{CoordDb, CoordError};
-use norn::write::merges::{self, MergeState};
+use norn::write::merges;
 use std::path::Path;
 use urdr::graph::entity;
 use urdr::graph::{Class, TxMeta};
@@ -48,7 +53,7 @@ pub async fn on_git_event(
     if acts.is_empty() {
         return Ok(Vec::new());
     }
-    let at = crate::clock::wall_secs() as u64;
+    let at = crate::clock::wall_secs();
     db.write(TxMeta::new("hub", Class::System, "refs"), move |tx| {
         let mut landed = Vec::new();
         for a in acts {
@@ -58,9 +63,12 @@ pub async fn on_git_event(
                     landed.push(l);
                 }
                 Act::Head { merge, head } => merges::set_head(tx, &merge, &head)?,
+                Act::Refuse { merge, why } => merges::refuse_for(tx, &merge, why)?,
                 Act::Warn { merge, target } => warn(tx, &merge, &target)?,
             }
         }
+        lifecycle::on_start(tx, at, lifecycle::TIMEOUT_SECS)
+            .map_err(urdr::graph::WriteError::from)?;
         Ok(landed)
     })
     .await
@@ -122,7 +130,16 @@ pub fn watch(
 enum Act {
     Land(Landed),
     Head { merge: String, head: String },
+    Refuse { merge: String, why: RefuseWhy },
     Warn { merge: String, target: String },
+}
+
+/// The repository DIR is in ([`norn::project::repo_of`]); `None` outside one or when git cannot say (logged).
+pub fn repo_of(dir: &Path) -> Option<String> {
+    norn::project::repo_of(dir).unwrap_or_else(|e| {
+        tracing::warn!("refs: the repository of {}: {e}", dir.display());
+        None
+    })
 }
 
 /// Whether commit A is in B's history in REPO.
@@ -144,35 +161,51 @@ fn head_of(repo: &Path, name: &str) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-/// What the refs of REPO mean for each merge of QUEUE into one of BRANCHES.
+/// What the refs of REPO mean for each merge of QUEUE of this repository, BRANCHES the integration branches. A git
+/// that cannot say where a ref is gives no act (never a refusal on a failed read).
 fn acts(repo: &Path, branches: &[String], queue: &[merges::Merge]) -> Vec<Act> {
     let mut out = Vec::new();
-    for m in queue.iter().filter(|m| branches.contains(&m.target)) {
+    let Some(this) = repo_of(repo) else {
+        return out;
+    };
+    for m in queue.iter().filter(|m| m.repo == this) {
+        if m.state.open() && !branches.contains(&m.target) {
+            out.push(Act::Refuse {
+                merge: m.id.clone(),
+                why: RefuseWhy::TargetNotWatched,
+            });
+            continue;
+        }
         let Some(target) = head_of(repo, &m.target) else {
             continue;
         };
-        match &m.state {
-            s if s.open() => {
-                if in_history(repo, &m.head, &target) {
+        match (&m.state, m.head.as_deref()) {
+            (s, Some(head)) if s.open() => {
+                if in_history(repo, head, &target) {
                     out.push(Act::Land(Landed {
                         merge: m.id.clone(),
                         target: m.target.clone(),
                         sha: target,
                         tasks: m.tasks.clone(),
                     }));
-                } else if let Some(h) = head_of(repo, &m.branch)
-                    && h != m.head
-                {
-                    out.push(Act::Head {
+                } else if let Some(h) = head_of(repo, &m.branch) {
+                    if h != head {
+                        out.push(Act::Head {
+                            merge: m.id.clone(),
+                            head: h,
+                        });
+                    }
+                } else if branch_gone(repo, &m.branch) {
+                    out.push(Act::Refuse {
                         merge: m.id.clone(),
-                        head: h,
+                        why: RefuseWhy::BranchGone,
                     });
                 }
             }
-            MergeState::Landed { .. } => {
+            (MergeState::Landed { sha, .. }, _) if branches.contains(&m.target) => {
                 let known =
-                    git_out(repo, &["cat-file", "-e", &format!("{}^{{commit}}", m.head)]).is_some();
-                if known && !in_history(repo, &m.head, &target) {
+                    git_out(repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some();
+                if known && !in_history(repo, sha, &target) {
                     out.push(Act::Warn {
                         merge: m.id.clone(),
                         target: m.target.clone(),
@@ -183,6 +216,15 @@ fn acts(repo: &Path, branches: &[String], queue: &[merges::Merge]) -> Vec<Act> {
         }
     }
     out
+}
+
+/// Whether git says BRANCH is not a branch of REPO (it answered, and the ref is not there): a failed git is not "gone".
+fn branch_gone(repo: &Path, branch: &str) -> bool {
+    git_out(
+        repo,
+        &["for-each-ref", "--format=%(refname)", "refs/heads/"],
+    )
+    .is_some_and(|refs| !refs.lines().any(|l| l == format!("refs/heads/{branch}")))
 }
 
 /// A `rule` note on merge ID: its head is no longer in TARGET (the branch moved back).  Once.

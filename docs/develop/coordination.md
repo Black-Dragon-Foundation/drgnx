@@ -317,6 +317,36 @@ commits, and the caller answers with the kept answer.
 - **Secrets:** a title, body, acceptance, label or note that looks like a credential (`runstav::secrets`) is
   refused with the rule's name.
 
+### The lifecycles (`crates/hub/norn/src/lifecycle`)
+
+Every entity with a lifecycle (task, merge, lane, flake, grant, card) has one state type, one store and one writer:
+`<kind>::transition(tx, id, event, caller)`, checked against the kind's exit table and the caller's class, in the
+caller's tx. The store is the row: its `status` (a card's `state` column) is the state's word and `data.state` its
+typed fields; nothing else holds the state, and a row no state reads is reported by name and refused for writes
+(`Refused::Corrupt`), never read as a fallback. Every open state has a stored bound or waits only on the user: the
+hub fires the bounds at its start and every minute (`lifecycle::on_start`: task leases and waits, a gating or ready
+merge's 24 h, a fixed flake's 14 days of no proving run, a grant's expiry; an expired grant is stored, then
+retired). A refusal is typed (`Refused`), so a door can say it.
+
+- **Tasks:** `open`, `claimed`, `running`, `in-review`, `needs-input {card}`, `waiting {on, until}`, `done`,
+  `accepted`, `dropped {why}`, `parked` (the user's), `superseded {by}`. Every change of state clears the lease. A
+  closed task opens again only by the user's reopen. `**Status:** blocked — REASON` maps to a wait: on a task or a
+  merge it is `waiting`, on the user `needs-input`; one that names neither is refused. Readiness is one function
+  over the `blocks` links. A piece of a record file that was imported but not adopted is read-only
+  (`Refused::ImportedNotAdopted`, naming `records adopt`).
+- **Cards:** `open`, `settled {choice, follow_up}` and `withdrawn {why}`. A settle whose follow-up runs after its tx
+  (a settings card's allowed change; a job card's action) settles `pending`, and the result is its own event: done,
+  or failed with why, which waits on the user again (settle it again, or withdraw it). An ask, an acceptance level,
+  a proposed close and an access card are settled by the user only (the user's connection; never the hub's own tx or
+  an agent). `card_set` changes a card's title and data and
+  never its state.
+- Merges, lanes and flakes: [records.md](records.md), "Overlap, lanes and flakes" and "Wait points and the merge
+  queue". Grants: [store.md](store.md), "Scope and grants".
+
+Each kind has a property test over random events with restarts (`lifecycle/tests.rs`): every non-terminal state has
+a reason, everything ends or waits only on the user with a bound, stop works from every state, and a restart changes
+nothing twice.
+
 ### Leases
 
 `claim` takes a ready task (or one whose lease ran out): status `claimed`, assignee and holder the caller, 15

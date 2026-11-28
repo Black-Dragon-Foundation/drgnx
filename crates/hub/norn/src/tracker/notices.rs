@@ -143,6 +143,8 @@ pub fn on_status_changed(
                 wait_cleared(tx, by, task, d, &cleared)?;
             }
         }
+        // the tasks whose state waits on this one (`waiting` on its status)
+        crate::lifecycle::task::status_reached(tx, by, task, new)?;
     }
     Ok(())
 }
@@ -247,7 +249,7 @@ mod tests {
                         body: None,
                         priority: None,
                         assignee,
-                        data: serde_json::json!({"records": {"view": true, "seq": 1}}),
+                        data: serde_json::json!({"records": {"mirror": true, "seq": 1}}),
                         origin: Origin::Imported,
                         source: Some("records:f".into()),
                     },

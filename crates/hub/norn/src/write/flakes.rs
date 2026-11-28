@@ -1,54 +1,48 @@
-//! The flake register (work tracking §5.6; `docs/develop/coordination.md`, "Flakes"): one `flake` entity per test that
-//! failed where nothing touched it, `flake:<12 hex>` (a hash of the test's row name), `status` its state and `data
-//! {test, first_run, last_run, count, owner?, commit?, greens}`.
+//! The flake register (work tracking §5.6; `docs/develop/coordination.md`, "Flakes"): the doors to a flake's lifecycle
+//! ([`crate::lifecycle::flake`], its one writer). One `flake` entity per test that failed where nothing touched it,
+//! `flake:<12 hex>` (a hash of the test's row name), `status` its state's word and `data {test, first_run, last_run,
+//! count, state}`.
 //! - a failing row of a run whose branch did not touch its package or case opens one, or counts again
-//!   ([`from_run`]); a gate's `flaky` hold (a row that failed, then passed on the same tree) opens one too;
-//! - `open → owned → fixed { commit } → proved`: a fixed flake is proved by `work.flake-proof-runs` green runs of its
-//!   test after the fix; a failure after the fix opens it again.
+//!   ([`from_run`]); a gate's `flaky` hold (a row that failed, then passed on the same tree) opens one too; a run
+//!   whose touched paths git could not read opens nothing;
+//! - `open → owned → fixed { commit } → proved`: a fixed flake is proved by `work.flake-proof-runs` green runs whose
+//!   tree has the fix commit; a failure after the fix sends it back to its owner; `wontfix` ends it with a reason.
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Ent};
 use urdr::graph::{Tx, WriteError};
 
-/// A flake's state.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "lowercase")]
-pub enum FlakeState {
-    Open,
-    Owned,
-    Fixed { commit: String },
-    Proved,
-}
-
-impl FlakeState {
-    pub fn word(&self) -> &'static str {
-        match self {
-            FlakeState::Open => "open",
-            FlakeState::Owned => "owned",
-            FlakeState::Fixed { .. } => "fixed",
-            FlakeState::Proved => "proved",
-        }
-    }
-}
+use crate::lifecycle::flake::{self, Event, State, Touch};
+use crate::lifecycle::{Corrupt, Reason};
 
 /// One flake, as the register lists it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Flake {
     pub id: String,
     pub test: String,
     pub first_run: String,
     pub last_run: String,
     pub count: u32,
+    /// Its owner, or who fixed it.
     pub owner: Option<String>,
-    pub state: FlakeState,
-    /// Green runs since the fix.
+    pub state: State,
+    /// Green runs with the fix since it was fixed (or that proved it).
     pub greens: u32,
 }
 
-fn refused(t: impl Into<String>) -> WriteError {
-    WriteError::Refused(t.into())
+impl Flake {
+    /// The flake as the tools answer it: its fields, `state` its word, the fix `commit` and a won't-fix `reason`.
+    pub fn to_json(&self) -> serde_json::Value {
+        let reason = match &self.state {
+            State::WontFix { why } => Some(why.as_str()),
+            _ => None,
+        };
+        serde_json::json!({
+            "id": self.id, "test": self.test, "first_run": self.first_run, "last_run": self.last_run,
+            "count": self.count, "owner": self.owner, "state": self.state.word(), "commit": self.state.commit(),
+            "greens": self.greens, "reason": reason,
+        })
+    }
 }
 
 /// The flake of the row TEST's id.
@@ -62,145 +56,106 @@ pub fn flake_id(test: &str) -> String {
     format!("flake:{hex}")
 }
 
-/// E as a flake.
-pub fn of(e: &Ent) -> Flake {
+/// E as a flake; [`Corrupt`] when its state cannot be read.
+pub fn of(e: &Ent) -> Result<Flake, Corrupt> {
     let d = &e.data;
     let s = |k: &str| d[k].as_str().unwrap_or("").to_owned();
-    let state = match e.status.as_deref().unwrap_or("open") {
-        "owned" => FlakeState::Owned,
-        "fixed" => FlakeState::Fixed {
-            commit: s("commit"),
-        },
-        "proved" => FlakeState::Proved,
-        _ => FlakeState::Open,
+    let state = flake::of(&e.id, e.status.as_deref().unwrap_or(""), d)?;
+    let greens = match &state {
+        State::Fixed { runs, .. } | State::Proved { runs, .. } => runs.len() as u32,
+        _ => 0,
     };
-    Flake {
+    Ok(Flake {
         id: e.id.clone(),
         test: s("test"),
         first_run: s("first_run"),
         last_run: s("last_run"),
         count: d["count"].as_u64().unwrap_or(0) as u32,
-        owner: d["owner"].as_str().map(str::to_owned),
+        owner: state.owner().map(str::to_owned),
         state,
-        greens: d["greens"].as_u64().unwrap_or(0) as u32,
-    }
+        greens,
+    })
 }
 
-fn word(what: &str, v: &str) -> Result<(), WriteError> {
-    if v.is_empty() || v.len() > 500 || v.chars().any(char::is_control) {
-        return Err(refused(format!(
-            "a flake's {what} is a name of 1 to 500 bytes, not {v:?}"
-        )));
-    }
-    Ok(())
+fn caller(tx: &Tx<'_>) -> crate::scope::Caller {
+    crate::lifecycle::caller_of(tx)
 }
 
-fn live(tx: &Tx<'_>, test: &str) -> Result<Option<Ent>, WriteError> {
-    Ok(entity::by_id(tx.sql(), &flake_id(test))?
-        .filter(|e| e.kind == "flake" && e.retired_tx.is_none()))
+fn missing(test: &str) -> WriteError {
+    WriteError::Refused(format!("no flake for {test}"))
 }
 
-fn patch(tx: &mut Tx<'_>, e: &Ent, status: Option<&str>, data: Value) -> Result<(), WriteError> {
-    entity::update(
-        tx,
-        e.n,
-        None,
-        Changes {
-            status: status.map(|s| Some(s.to_owned())),
-            data_patch: Some(data),
-            ..Changes::default()
-        },
-    )?;
-    Ok(())
-}
-
-/// TEST failed in RUN where nothing touched it: a new flake, or one more count of the one there (a fixed or proved one
-/// opens again: the fix did not hold).  Its id.
+/// TEST failed in RUN where nothing touched it: a new flake, or one more count of the one there (a fixed one goes back
+/// to its owner, a proved one opens again: the fix did not hold).  Its id.
 pub fn failed(tx: &mut Tx<'_>, test: &str, run: &str) -> Result<String, WriteError> {
-    word("test", test)?;
-    word("run", run)?;
-    let id = flake_id(test);
-    match live(tx, test)? {
-        Some(e) => {
-            let f = of(&e);
-            if f.last_run == run {
-                return Ok(id);
-            }
-            let status = match f.state {
-                FlakeState::Fixed { .. } | FlakeState::Proved => {
-                    Some(if f.owner.is_some() { "owned" } else { "open" })
-                }
-                _ => None,
-            };
-            patch(
-                tx,
-                &e,
-                status,
-                json!({"last_run": run, "count": f.count + 1, "greens": 0}),
-            )?;
-        }
-        None => {
-            entity::create(
-                tx,
-                EntityNew {
-                    id: id.clone(),
-                    kind: "flake".into(),
-                    project: None,
-                    title: Some(format!("flaky: {test}")),
-                    status: Some("open".into()),
-                    body: None,
-                    priority: None,
-                    assignee: None,
-                    data: json!({"test": test, "first_run": run, "last_run": run, "count": 1, "greens": 0}),
-                    origin: Origin::Recorded,
-                    source: None,
-                },
-            )?;
-        }
-    }
-    Ok(id)
+    let c = caller(tx);
+    flake::transition(
+        tx,
+        test,
+        Event::Failed {
+            run: run.into(),
+            touch: Touch::Untouched,
+        },
+        &c,
+    )?;
+    Ok(flake_id(test))
 }
 
 /// The flake of TEST is OWNER's to fix.
 pub fn own(tx: &mut Tx<'_>, test: &str, owner: &str) -> Result<String, WriteError> {
-    word("owner", owner)?;
-    let e = live(tx, test)?.ok_or_else(|| refused(format!("no flake for {test}")))?;
-    patch(tx, &e, Some("owned"), json!({"owner": owner}))?;
-    Ok(e.id)
+    let c = caller(tx);
+    flake::transition(tx, test, Event::Own { who: owner.into() }, &c)?
+        .ok_or_else(|| missing(test))?;
+    Ok(flake_id(test))
 }
 
 /// The flake of TEST was fixed at COMMIT: its proof runs start.
 pub fn fixed(tx: &mut Tx<'_>, test: &str, commit: &str) -> Result<String, WriteError> {
-    word("commit", commit)?;
-    let e = live(tx, test)?.ok_or_else(|| refused(format!("no flake for {test}")))?;
-    patch(
+    let c = caller(tx);
+    flake::transition(
         tx,
-        &e,
-        Some("fixed"),
-        json!({"commit": commit, "greens": 0}),
-    )?;
-    Ok(e.id)
+        test,
+        Event::Fixed {
+            commit: commit.into(),
+        },
+        &c,
+    )?
+    .ok_or_else(|| missing(test))?;
+    Ok(flake_id(test))
 }
 
-/// TEST passed in RUN: a fixed flake counts a green run, and is proved at PROOF_RUNS of them.  True when it is proved
-/// now.
-pub fn passed(tx: &mut Tx<'_>, test: &str, run: &str, proof_runs: u32) -> Result<bool, WriteError> {
-    let Some(e) = live(tx, test)? else {
-        return Ok(false);
-    };
-    let f = of(&e);
-    if !matches!(f.state, FlakeState::Fixed { .. }) || f.last_run == run {
+/// The flake of TEST will not be fixed, for REASON (never empty): it ends.
+pub fn wontfix(tx: &mut Tx<'_>, test: &str, reason: &str) -> Result<String, WriteError> {
+    let c = caller(tx);
+    let why = Reason::new(reason)?;
+    flake::transition(tx, test, Event::WontFix { why }, &c)?.ok_or_else(|| missing(test))?;
+    Ok(flake_id(test))
+}
+
+/// TEST passed in RUN, whose tree has the fix commit when HAS_FIX says so (`None`: git could not say): a fixed flake
+/// counts it, and is proved at PROOF_RUNS of them.  True when it is proved now. A test with no fixed flake is left.
+pub fn passed(
+    tx: &mut Tx<'_>,
+    test: &str,
+    run: &str,
+    has_fix: Option<bool>,
+    proof_runs: u32,
+) -> Result<bool, WriteError> {
+    if !matches!(flake::read(tx.sql(), test)?, Some(State::Fixed { .. })) {
         return Ok(false);
     }
-    let greens = f.greens + 1;
-    let proved = greens >= proof_runs.max(1);
-    patch(
+    let c = caller(tx);
+    let to = flake::transition(
         tx,
-        &e,
-        proved.then_some("proved"),
-        json!({"greens": greens, "last_run": run}),
+        test,
+        Event::Passed {
+            run: run.into(),
+            has_fix,
+            proof_runs,
+        },
+        &c,
     )?;
-    Ok(proved)
+    Ok(matches!(to, Some(State::Proved { .. })))
 }
 
 /// The package a row's name starts with (`norn::tools::x`, `norn tools::x`), or none for a conformance case.
@@ -233,24 +188,44 @@ pub fn touched(row: &str, changed: &[String]) -> bool {
     }
 }
 
-/// RUN failed on the rows FAILED; its branch changed the paths CHANGED against its target: each failing row whose
-/// package or case the branch did not touch is a flake.  The flakes it opened or counted.
+/// RUN failed on the rows FAILED; its branch changed the paths CHANGED against its target (`None`: git could not say,
+/// so no row is judged): each failing row whose package or case the branch did not touch is a flake.  The flakes it
+/// opened or counted.
 pub fn from_run(
     tx: &mut Tx<'_>,
     run: &str,
     failed_rows: &[String],
-    changed: &[String],
+    changed: Option<&[String]>,
 ) -> Result<Vec<String>, WriteError> {
+    let c = caller(tx);
     let mut out = Vec::new();
     for row in failed_rows {
-        if !touched(row, changed) {
-            out.push(failed(tx, row, run)?);
+        let touch = match changed {
+            None => Touch::Unknown {
+                why: "git could not say what the branch changed".into(),
+            },
+            Some(ch) if touched(row, ch) => Touch::Touched,
+            Some(_) => Touch::Untouched,
+        };
+        let opened = !matches!(touch, Touch::Untouched);
+        let to = flake::transition(
+            tx,
+            row,
+            Event::Failed {
+                run: run.into(),
+                touch,
+            },
+            &c,
+        )?;
+        if !opened && to.is_some() {
+            out.push(flake_id(row));
         }
     }
     Ok(out)
 }
 
-/// The register: open and owned flakes first, then fixed, then proved; by test within each.
+/// The register: open and owned flakes first, then fixed, then proved and won't-fix; by test within each. A row whose
+/// state cannot be read is left out and logged by name.
 pub fn list(conn: &Connection) -> Result<Vec<Flake>, urdr::SqliteError> {
     let mut st = conn
         .prepare("select id from entity where kind = 'flake' and retired_tx is null order by n")?;
@@ -258,13 +233,16 @@ pub fn list(conn: &Connection) -> Result<Vec<Flake>, urdr::SqliteError> {
     let mut all = Vec::new();
     for id in ids {
         if let Some(e) = entity::by_id(conn, &id)? {
-            all.push(of(&e));
+            match of(&e) {
+                Ok(f) => all.push(f),
+                Err(c) => tracing::warn!("{}", crate::lifecycle::Refused::Corrupt(c)),
+            }
         }
     }
     let rank = |f: &Flake| match f.state {
-        FlakeState::Open | FlakeState::Owned => 0,
-        FlakeState::Fixed { .. } => 1,
-        FlakeState::Proved => 2,
+        State::Open { .. } | State::Owned { .. } => 0,
+        State::Fixed { .. } => 1,
+        State::Proved { .. } | State::WontFix { .. } => 2,
     };
     all.sort_by(|a, b| (rank(a), &a.test).cmp(&(rank(b), &b.test)));
     Ok(all)

@@ -240,6 +240,7 @@ async fn touches(db: &CoordDb, side: &Side) -> villa::Result<Vec<Touch>> {
 /// What BRANCH changed against BASE in REPO, and (WORKTREE) what is uncommitted there.
 fn now_of(repo: &Path, base: &str, branch: &str, worktree: Option<&str>) -> Vec<Touch> {
     let mut out: Vec<Touch> = stjorn::lanes::changed(repo, base, branch)
+        .unwrap_or_default()
         .into_iter()
         .map(|path| Touch {
             path,
