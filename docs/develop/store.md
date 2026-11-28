@@ -894,7 +894,7 @@ schema 19 is `Ready { 19 }` and one above it is read-only. Tests:
 
 Births (`docs/develop/records.md`, "Births") change no table: a store from before them may hold task rows the
 lifecycle cannot read (an import's bare `waiting`), refused as `Corrupt`. There is no migration before launch: such a
-store is moved aside, made again and its records imported again from the docs.
+store is deleted, recreated and re-imported from the docs.
 
 ## Parsed entities (Task 15a)
 
