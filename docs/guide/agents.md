@@ -36,8 +36,8 @@ What each CLI gets:
 - **Servers.** `drgnx-search` serves the project's folder (with `--user`, the folder the agent starts in). Each
   repository inside the project that the hub serves gets a `drgnx-code` server, named `drgnx-code-NAME` when there are
   several. `drgnx-work` is the hub's work tools (`ratatoskr mcp-bridge --outside`).
-- **The rules** are four texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait` and
-  `drgnx-knowledge`.
+- **The rules** are five texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait`,
+  `drgnx-knowledge` and `drgnx-design`.
 - opencode and Zed both read `AGENTS.md`, so they share one block there (`<!-- drgnx:begin agents, for opencode and
   Zed … -->`) with the same text from either setup. Setting up the second changes nothing in it, and `--remove` for
   one leaves it while the other is still set up.
