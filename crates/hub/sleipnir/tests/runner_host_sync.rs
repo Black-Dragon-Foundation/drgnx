@@ -360,17 +360,24 @@ fn push_into_the_mirror_runs_no_hook() {
 
 /// The fake origin's `ssh`, first on PATH for the fetch: it records what the per-fetch agent holds (`ssh-add -L`) and
 /// where it listens, says `ready`, waits on the FIFO `go` while the test looks at the disk, then runs the remote
-/// command here (`git-upload-pack` on the local origin), or fails when `FAKE_SSH_FAIL` is set.
-const FAKE_SSH: &str = r#"#!/bin/sh
-d="$FAKE_SSH_DIR"
+/// command here (`git-upload-pack` on the local origin), or fails when the file `fail` is in the folder DIR. The folder
+/// is written into the script: git's environment is the runner's tool environment, which carries no variable of the
+/// test's own.
+fn fake_ssh(dir: &Path) -> String {
+    format!(
+        r#"#!/bin/sh
+d='{}'
 printf '%s\n' "$SSH_AUTH_SOCK" > "$d/agent.path"
 ssh-add -L > "$d/agent.keys" 2>&1
 : > "$d/ssh.ready"
 read go < "$d/go"
-[ -z "$FAKE_SSH_FAIL" ] || exit 128
+[ ! -e "$d/fail" ] || exit 128
 for last; do :; done
 exec sh -c "$last"
-"#;
+"#,
+        dir.display()
+    )
+}
 
 /// The processes whose command line holds NEEDLE.
 fn processes_naming(needle: &str) -> Vec<u32> {
@@ -438,7 +445,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
     assert!(!body.is_empty());
     let bin = w.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    hlaup::write(&bin.join("ssh"), FAKE_SSH).unwrap();
+    hlaup::write(&bin.join("ssh"), fake_ssh(w)).unwrap();
     let path = format!(
         "{}:{}",
         bin.display(),
@@ -453,11 +460,11 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         let ok =
             sleipnir::tool::limited(Path::new("mkfifo"), &[w.join("go")], &[], TOOL_LIMIT).unwrap();
         assert!(ok.status.success());
-        let mut extra: Vec<(&str, &std::ffi::OsStr)> =
-            vec![("PATH", path.as_ref()), ("FAKE_SSH_DIR", w.as_os_str())];
+        drop(fs::remove_file(w.join("fail")));
         if fail {
-            extra.push(("FAKE_SSH_FAIL", "1".as_ref()));
+            sleipnir::fsio::write(w.join("fail"), "1\n").unwrap();
         }
+        let extra: Vec<(&str, &std::ffi::OsStr)> = vec![("PATH", path.as_ref())];
         let args: Vec<&std::ffi::OsStr> = vec![
             "sync-fetch".as_ref(),
             "--root".as_ref(),
