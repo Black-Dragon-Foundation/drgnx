@@ -182,9 +182,15 @@ pub(crate) fn assemble(input: Input) -> (Vec<Chunk>, Vec<Symbol>) {
     for group in merge(&units, &nws, budget) {
         let (start, end) = (units[group.start].start, units[group.end - 1].end);
         let group_forms: Vec<&Form> = forms[group.clone()].iter().flatten().collect();
+        // a struct's fields are symbols, not the chunk's header: the text and its key stay what they were
         let defs: Vec<(String, String)> = group_forms
             .iter()
-            .flat_map(|f| f.defs.iter().map(|d| (d.name.clone(), d.kind.to_string())))
+            .flat_map(|f| {
+                f.defs
+                    .iter()
+                    .filter(|d| d.kind != "field")
+                    .map(|d| (d.name.clone(), d.kind.to_string()))
+            })
             .collect();
         let docs: Vec<String> = group_forms
             .iter()
