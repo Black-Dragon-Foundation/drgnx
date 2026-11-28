@@ -679,7 +679,8 @@ struct St {
     disk: super::disk::DiskRegister,
     /// What each project allows its jobs to pull or run ([`super::allow`]).
     allow: super::allow::Allow,
-    /// This machine builds image artifacts: podman is on its PATH ([`Queue::set_local_podman`]).
+    /// Podman is on this machine's PATH ([`Queue::set_local_podman`]): it runs container jobs and builds image
+    /// artifacts ([`Queue::no_podman_here`]).
     local_podman: bool,
     /// This machine's opt-in features per project (`drgnx runner feature local FEATURE on --project P`), kept in
     /// `runtime.db`'s `kv` as `local-feature/<project>` ([`Queue::set_local_feature`]).

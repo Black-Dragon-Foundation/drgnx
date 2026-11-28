@@ -918,17 +918,17 @@ fn a_container_job_on_a_hub_without_podman_ends_at_placement_with_a_doctor_hint(
                 .container
         );
         let id = r.start(spec).await.unwrap();
-        let row = r
-            .list(None, false)
-            .into_iter()
-            .find(|row| row.id == id)
-            .expect("the job's row");
-        assert!(
-            !matches!(row.status, ExecStatus::Queued | ExecStatus::Running),
-            "{row:?}"
-        );
+        // its end is recorded off the start (the queue's outcome, then `finish`): waited for by its event
+        let row = ended(&r, &id).await;
         assert_eq!(row.machine, None, "never launched: {row:?}");
-        assert!(format!("{row:?}").contains("drgnx doctor"), "{row:?}");
+        // the end, as the job store keeps it and `jobs why` renders it
+        let kept = r
+            .queue()
+            .unwrap()
+            .job(&id)
+            .expect("the store keeps the ended job");
+        let end = crate::runners::job::render::phase(&kept.phase);
+        assert!(end.contains("drgnx doctor"), "{end}");
     })
 }
 
