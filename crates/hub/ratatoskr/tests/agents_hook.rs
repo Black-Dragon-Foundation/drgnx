@@ -1248,32 +1248,50 @@ fn hook_call(root: &support::Root, proj: &Path, event: &str, input: &Value) -> (
     )
 }
 
-/// The other events through the built binary and a real hub (the real-path row): the wait rule on `pre-bash` and
-/// `pre-monitor`, an edit report and a session end that call the hub's methods, and the log with each call's event and
-/// every rule that fired.
-#[test]
-fn the_other_events_run_through_the_binary_and_a_real_hub() {
+/// A hub whose user settings file holds SETTINGS (TOML), and the project folder the hooks run in.
+fn hub_with(settings: &str) -> (support::Root, PathBuf, support::Hub) {
     let root = support::Root::new();
     let proj = root.dir.path().join("h/proj");
     std::fs::create_dir_all(&proj).unwrap();
-    // the hub's settings: this machine does not build, names its check command, and asks the main session at a stop
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
-    ratatoskr::fsio::write(
-        conf.join("settings.toml"),
-        "agents.local-builds = \"deny\"\nagents.check-command = \"tooling/check.sh WT tag=T STAGES\"\nagents.hook-stop-decisions = [\"main\"]\n",
-    )
-    .unwrap();
+    ratatoskr::fsio::write(conf.join("settings.toml"), settings).unwrap();
     let mut hub = support::Hub::start(&root, 1);
     hub.wait_ready(&root.socket());
-    let build = json!({"tool_name": "Bash", "tool_input": {"command": "cargo build"}, "cwd": proj, "session_id": "s-ev"});
+    (root, proj, hub)
+}
+
+/// `agents.local-builds = "deny"` through a real hub: a local build is refused, and with no check command set the
+/// refusal says so in general terms.
+#[test]
+fn the_local_builds_setting_reaches_the_build_rule() {
+    let (root, proj, _hub) = hub_with("agents.local-builds = \"deny\"\n");
+    let build = json!({"tool_name": "Bash", "tool_input": {"command": "cargo build"}, "cwd": proj, "session_id": "s-lb"});
     let (code, out) = hook_call(&root, &proj, "pre-bash", &build);
     assert_eq!(code, 0);
     assert!(
         out.contains("Blocked: cargo on this machine")
-            && out.contains("tooling/check.sh WT tag=T STAGES"),
-        "the setting reached the rule: {out}"
+            && out.contains("the project's check command"),
+        "{out}"
     );
+}
+
+/// `agents.check-command` through a real hub: the build refusal names the project's own command.
+#[test]
+fn the_check_command_setting_reaches_the_refusal() {
+    let (root, proj, _hub) = hub_with(
+        "agents.local-builds = \"deny\"\nagents.check-command = \"tooling/check.sh WT tag=T STAGES\"\n",
+    );
+    let build = json!({"tool_name": "Bash", "tool_input": {"command": "cargo build"}, "cwd": proj, "session_id": "s-cc"});
+    let (_, out) = hook_call(&root, &proj, "pre-bash", &build);
+    assert!(out.contains("tooling/check.sh WT tag=T STAGES"), "{out}");
+}
+
+/// `agents.hook-stop-decisions` through a real hub: the main session is asked once after the user's words, and a
+/// session the setting does not name is not (the default is no question).
+#[test]
+fn the_stop_decisions_setting_reaches_the_stop() {
+    let (root, proj, _hub) = hub_with("agents.hook-stop-decisions = [\"main\"]\n");
     let transcript = root.dir.path().join("t/transcript.jsonl");
     ratatoskr::fsio::write(
         &transcript,
@@ -1293,6 +1311,64 @@ fn the_other_events_run_through_the_binary_and_a_real_hub() {
         (0, String::new()),
         "the same words ask once"
     );
+    let logged =
+        ratatoskr::fsio::read_to_string(log::path(&root.dir.path().join("s/drgnx"))).unwrap();
+    assert!(logged.contains("stop-asked"), "{logged}");
+}
+
+/// `agents.hook-search` through a real hub: enforced by default, and `relaxed` lets the same definition grep through
+/// with the log naming `relaxed-deny-def`.
+#[test]
+fn the_hook_search_setting_changes_the_search_verdict() {
+    // a definition grep inside a served repository, under a hub with SETTINGS: what the hook prints, and its log
+    let def_grep = |settings: &str| -> (String, String) {
+        let (root, proj, _hub) = hub_with(settings);
+        let repo = proj.join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        ratatoskr::fsio::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "one"],
+        ] {
+            let st = ratatoskr::proc::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        }
+        let mut c = support::Client::open(&root.socket());
+        c.hello(&root.socket());
+        c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
+        let (a, _) = c.answer(1);
+        assert!(a.get("error").is_none(), "{a}");
+        let input = json!({"tool_name": "Bash", "cwd": proj, "session_id": "s-hs",
+                           "tool_input": {"command": format!("grep -n 'fn alpha' {}/x.rs", repo.display())}});
+        let (code, out) = hook_call(&root, &proj, "pre-bash", &input);
+        assert_eq!(code, 0);
+        let logged =
+            ratatoskr::fsio::read_to_string(log::path(&root.dir.path().join("s/drgnx"))).unwrap();
+        (out, logged)
+    };
+    let (out, _) = def_grep("");
+    assert!(
+        out.contains("\"permissionDecision\":\"deny\""),
+        "enforced by default: {out}"
+    );
+    let (out, logged) = def_grep("agents.hook-search = \"relaxed\"\n");
+    assert_eq!(out, "", "relaxed lets it through");
+    assert!(logged.contains("relaxed-deny-def"), "{logged}");
+}
+
+/// The other events through the built binary and a real hub (the real-path row): the wait rule on `pre-bash` and
+/// `pre-monitor`, an edit report and a session end that call the hub's methods, and the log with each call's event and
+/// every rule that fired.
+#[test]
+fn the_other_events_run_through_the_binary_and_a_real_hub() {
+    let (root, proj, _hub) = hub_with("");
     let looping = "until [ -f x ]; do sleep 5; done";
     let bash = json!({"tool_name": "Bash", "tool_input": {"command": looping}, "cwd": proj, "session_id": "s-ev"});
     let (code, out) = hook_call(&root, &proj, "pre-bash", &bash);
@@ -1337,7 +1413,6 @@ fn the_other_events_run_through_the_binary_and_a_real_hub() {
         "\"event\":\"pre-edit\"",
         "\"event\":\"post-edit\"",
         "\"event\":\"session-end\"",
-        "\"event\":\"stop\"",
         "deny-wait",
         "report-edit",
         "claims-ended",
