@@ -599,14 +599,22 @@ impl Settings {
                 .map(|(d, _)| d.clone())
                 .ok_or_else(|| villa::Error::refused("The hub has no config folder."))
         };
+        // a fresh install has no config folder until the first file is written
+        let made = |dir: PathBuf| {
+            std::fs::create_dir_all(&dir)
+                .map(|()| dir.clone())
+                .map_err(|e| villa::Error::refused(format!("{}: {e}", dir.display())))
+        };
         match level {
             "user" => {
+                let dir = made(dir()?)?;
                 self.stack.set(key, value, skipan::Level::User)?;
-                Ok(dir()?.join(load::FILE))
+                Ok(dir.join(load::FILE))
             }
             "machine" => {
+                let dir = made(dir()?)?;
                 self.stack.set(key, value, skipan::Level::Machine)?;
-                Ok(dir()?.join(load::MACHINE_FILE))
+                Ok(dir.join(load::MACHINE_FILE))
             }
             "project-local" => {
                 let folder = need_folder()?;
@@ -661,12 +669,17 @@ impl Settings {
     /// Set whether only the user closes tasks: at the `user` level, or in the project-local file of FOLDER's project.
     pub fn set_only_user_closes(&self, on: bool, folder: Option<&Path>) -> villa::Result<()> {
         const KEY: &str = "work.only-user-closes";
-        match folder {
-            None if self.store.get().is_none() => Err(villa::Error::refused(
+        match (folder, self.store.get()) {
+            (None, None) => Err(villa::Error::refused(
                 "The hub has no config folder, so no settings file to write.",
             )),
-            None => self.stack.set(KEY, json!(on), skipan::Level::User),
-            Some(f) => self.set_project_local_for_root(f, KEY, json!(on)),
+            // a fresh install has no config folder until the first file is written
+            (None, Some((dir, _))) => {
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| villa::Error::refused(format!("{}: {e}", dir.display())))?;
+                self.stack.set(KEY, json!(on), skipan::Level::User)
+            }
+            (Some(f), _) => self.set_project_local_for_root(f, KEY, json!(on)),
         }
     }
 

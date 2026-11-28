@@ -641,6 +641,16 @@ fn a_set_on_a_fresh_install_makes_the_config_folder() {
         let text = eitri::read_string(&config.join(file), 1 << 20).unwrap_or_default();
         assert!(text.contains("only-user-closes = true"), "{level}: {text}");
     }
+    // `graph settings only-user-closes on` writes the user's file the same way
+    let fresh = home.path().join("other").join("config");
+    let db_dir2 = tempfile::tempdir().unwrap();
+    let (_store2, db2) = vitni::runtime_db::open(db_dir2.path()).unwrap();
+    let s = Settings::new();
+    s.open(fresh.clone(), db2);
+    let r = s.set_only_user_closes(true, None);
+    assert!(r.is_ok(), "{r:?}");
+    let text = eitri::read_string(&fresh.join(load::FILE), 1 << 20).unwrap_or_default();
+    assert!(text.contains("only-user-closes = true"), "{text}");
 }
 
 #[test]

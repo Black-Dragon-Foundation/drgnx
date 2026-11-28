@@ -105,7 +105,8 @@ ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--p
 
 `VALUE` is JSON (`30`, `true`, `["a", "b"]`, `"text"`); text that is not JSON is taken as a string. The hub checks it
 with the setting's own decoder and refuses a value that does not fit, naming where in the value the mistake is. At the
-`project` level a key from the table above that a repository may not set is refused, with its reason.
+`project` level a key from the table above that a repository may not set is refused, with its reason. The level's
+file and its folder are made on the first set (a fresh install has no config folder yet).
 
 ### Why do I have this value?
 
