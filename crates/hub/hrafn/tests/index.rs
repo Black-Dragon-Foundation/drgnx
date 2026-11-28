@@ -330,7 +330,9 @@ fn v8_drops_vec_and_reembeds() {
             })
             .await
             .unwrap();
-        assert_eq!((tables, schema.as_deref()), (0, Some("8")));
+        // migrated to the last schema (v8 dropped `vec`)
+        let latest = hrafn::schema::MIGRATIONS.last().unwrap().0.to_string();
+        assert_eq!((tables, schema), (0, Some(latest)));
         let cache = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
         let tree = Tree::new(&[("a.el", A), ("b.el", B)]);
         let r = run_in(&s, &cache, &tree, &[el("a.el", "a1"), el("b.el", "b1")]).await;

@@ -657,7 +657,8 @@ fn builtin_fills_while_main_is_down() {
             .await
             .unwrap();
         assert!(out.filled, "{out:?}");
-        assert_eq!((main.embeds().len(), builtin.embeds().len()), (1, 1));
+        // a down source is asked three times (the batch and its two halves: F6, a key refused alone is no failure)
+        assert_eq!((main.embeds().len(), builtin.embeds().len()), (3, 1));
         run_pass(
             &mut slots,
             p.store(),
@@ -667,7 +668,7 @@ fn builtin_fills_while_main_is_down() {
         )
         .await
         .unwrap();
-        assert_eq!(main.embeds().len(), 1, "waits its backoff");
+        assert_eq!(main.embeds().len(), 3, "waits its backoff");
         assert_eq!(builtin.embeds().len(), 2);
     })
 }

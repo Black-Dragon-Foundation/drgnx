@@ -421,7 +421,8 @@ fn f2_a_pass_cut_midway_leaves_whole_rows_and_resumes() {
             if !done {
                 cut_somewhere = true;
                 let st = state::index_state(&fx.s).await.unwrap();
-                if now != before {
+                // a cut after the pass's last transaction (its caches' step still to come) finds it whole and idle
+                if now != before && now != clean {
                     assert!(
                         matches!(st, IndexState::Building { .. }),
                         "cut after {polls} polls: the pass resumes ({st:?})"

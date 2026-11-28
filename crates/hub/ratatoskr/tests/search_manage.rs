@@ -233,11 +233,15 @@ fn pause_finishes_the_batch_then_holds() {
         until_calls(&e, 1).await;
         p.pause().await.unwrap();
         assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
+        // tier 2's state says the pause at once (it is the user's); the loop finishes its batch, then holds
+        assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::User));
         hold.add_permits(1000);
-        until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
+        skuld::wait_until_async("the batch in flight was written", 30, || async {
+            (missing(&p, &id).await == before - 8).then_some(())
+        })
+        .await;
         assert_eq!(e.calls(), 1, "no request after the pause");
         assert_eq!(e.texts().len(), 8, "the batch in flight finished");
-        assert_eq!(missing(&p, &id).await, before - 8, "and was written");
     })
 }
 

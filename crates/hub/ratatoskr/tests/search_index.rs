@@ -1030,9 +1030,9 @@ fn watch_budget_unwatches_lru_tree() {
 }
 
 /// Pattern D. A query in an unwatched tree answers at once from its rows; its check reads only the stat-dirty file,
-/// and a burst of queries within the TTL runs one check.
+/// and a burst of queries runs the check in flight and at most one more after it (no time to live: F7).
 #[test]
-fn query_check_is_stat_bound_and_ttl() {
+fn query_check_is_stat_bound_and_coalesced() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let (_f, p, trees) = with_trees(1).await;
         let key = seeded(&p, &trees[0]).await;
@@ -1046,8 +1046,16 @@ fn query_check_is_stat_bound_and_ttl() {
         }
         p.settle_trees().await;
         let l = tree_live(&p, &key).await;
-        assert_eq!(l.checks, before + 1, "one check for the burst");
-        assert_eq!(l.last.map(|s| s.read), Some(1), "{:?}", l.last);
+        assert!(
+            (before + 1..=before + 2).contains(&l.checks),
+            "the check, and at most one after it, for the burst: {}",
+            l.checks - before
+        );
+        assert!(
+            l.last.as_ref().is_some_and(|s| s.read <= 1),
+            "stat-bound: {:?}",
+            l.last
+        );
         assert_eq!(tree_rows(&p, &key).await.len(), 1);
     })
 }
