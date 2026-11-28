@@ -2135,6 +2135,39 @@ mod tests {
         })
     }
 
+    // [D] (the org hub's step 9, 2026-11-28): this machine is the runner `local`: `runner feature local build-net on
+    // --project P` lets it build P's images, and off takes that back; no runner record is made for it
+    #[test]
+    fn runner_feature_local_switches_this_machines_build_net_per_project() {
+        saman::block_on_current(async move {
+            let r = rig().await;
+            let p = |on: bool| -> wire::FeatureParams {
+                serde_json::from_value(serde_json::json!(
+                    {"name": "local", "project": "drgnx", "feature": "build-net", "on": on}
+                ))
+                .unwrap()
+            };
+            let row = r.reg.feature(p(true)).await;
+            assert!(row.is_ok(), "{row:?}");
+            let row = row.unwrap();
+            assert_eq!(row.name, "local");
+            assert!(
+                row.features.contains(&"drgnx:build-net".to_string()),
+                "{row:?}"
+            );
+            let drgnx = ProjectId::from("drgnx");
+            assert!(r.q.local_feature(&drgnx, Feature::BuildNet));
+            assert!(!r.q.local_feature(&ProjectId::from("other"), Feature::BuildNet));
+            assert_eq!(
+                r.store.list().await.unwrap().len(),
+                1,
+                "no record for local"
+            );
+            r.reg.feature(p(false)).await.unwrap();
+            assert!(!r.q.local_feature(&drgnx, Feature::BuildNet));
+        })
+    }
+
     // [D] the org hub, 2026-11-28 (`runner add` answered `unreachable` for a runner it had linked): what a link
     // shows once `connect` returns is the link's settled state, its `hello-ok` heard
     #[test]

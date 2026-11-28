@@ -143,6 +143,10 @@ pub struct ContainerJob {
     pub image: String,
     pub caps: container::Caps,
     pub net: Option<NetCell>,
+    /// The image artifact the job runs in (a pack stage's `toolchain` or `image`): here, the image this machine made
+    /// for its key (the queue's artifact job, [`Inner::build_image`]), never the allow-list's `image`.
+    #[serde(default)]
+    pub artifact: Option<forseti::ArtifactBuild>,
 }
 
 /// What the hub hears of the jobs: a job's end.  (`Queued` and `Admitted` are no longer sent: a job that finds the

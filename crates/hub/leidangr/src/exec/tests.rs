@@ -414,6 +414,7 @@ fn a_container_jobs_grant_is_the_hosts_a_runner_gets() {
         image: "fedora".into(),
         caps: caps.clone(),
         net,
+        artifact: None,
     };
     let want =
         crate::sandbox::allowed_hosts(NetCell::ProviderAndPackages, &d.values.agents_net_hosts);
@@ -872,6 +873,7 @@ fn container_spec(cwd: &Path) -> ExecSpec {
                 pins: vec![],
             },
             net: None,
+            artifact: None,
         }),
         user: UserJob::default(),
         place: Placement::default(),
@@ -958,6 +960,78 @@ fn a_container_job_runs_the_fixed_podman_line() {
         assert_eq!(log.first().map(String::as_str), Some("run"));
         assert!(log.contains(&"--network=none".to_string()));
         assert_eq!(&log[log.len() - 3..], [REF, "make", "test"]);
+    })
+}
+
+/// [D] (the org hub's step 9, 2026-11-28): a stage whose toolchain is an image artifact, with this machine alone: the
+/// image's job runs here through the shared builder (here a pull by digest, on the recipe's allow-list), and the stage
+/// then runs in that image, not on the host
+#[test]
+fn a_local_toolchain_image_is_made_by_the_shared_builder_and_its_stage_runs_in_it() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let fake = d.path().join("podman");
+        let calls = d.path().join("calls");
+        hlaup::write(
+            &fake,
+            format!(
+                "#!/bin/sh\n{INFO_ENFORCES}echo \"$@\" >> {}\nif [ \"$1\" = image ] || [ \"$1\" = pull ]; then \
+                 exit 0; fi\nprintf '%s\\n' \"$@\"\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        let r = Runner::default();
+        r.open(
+            d.path().join("exec"),
+            Hooks {
+                podman: Some(fake),
+                ..hooks()
+            },
+        );
+        let digest = format!("sha256:{}", "c".repeat(64));
+        let reference = format!("registry.example/ci@{digest}");
+        let key = forseti::ArtifactKey("d".repeat(64));
+        let build = forseti::ArtifactBuild {
+            kind: "image".into(),
+            key: key.clone(),
+            name: "ci".into(),
+            steps: vec![],
+            keep: None,
+            image: Some(forseti::ImageBuild {
+                containerfile: "Containerfile".into(),
+                context: ".".into(),
+                repo: "registry.example/ci".into(),
+                digest: Some(digest.clone()),
+                index: None,
+                allow: vec![digest.clone()],
+            }),
+        };
+        let mut bspec = queue::blank_spec("build");
+        bspec.derived.build = Some(build.clone());
+        let mut spec = container_spec(d.path());
+        let c = spec.container.as_mut().unwrap();
+        c.image = "ci".into();
+        c.artifact = Some(build);
+        spec.place.pack = Some(crate::runners::check::PackJob {
+            artifacts: vec![forseti::ArtifactUse {
+                name: "ci".into(),
+                kind: "image".into(),
+                use_: "toolchain".into(),
+                key,
+                route: None,
+                build: Some(Box::new(bspec)),
+            }],
+            ..Default::default()
+        });
+        let id = r.start(spec).await.unwrap();
+        let row = ended(&r, &id).await;
+        let log = r.log_slice(&id, 0, 100);
+        assert_eq!(row.status, ExecStatus::Done, "{log:?}");
+        let made = crate::fsio::read_to_string(&calls).unwrap_or_default();
+        assert!(made.contains(&format!("pull -q {reference}")), "{made}");
+        assert_eq!(log.first().map(String::as_str), Some("run"));
+        assert_eq!(&log[log.len() - 3..], [reference.as_str(), "make", "test"]);
     })
 }
 

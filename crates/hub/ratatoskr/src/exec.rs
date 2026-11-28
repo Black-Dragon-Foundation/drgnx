@@ -574,6 +574,7 @@ async fn start_as(
             image: image.to_string(),
             caps: crate::settings::containers::caps(&f.settings.current().loaded.values),
             net,
+            artifact: None,
         }),
         (None, CheckKind::Container) => {
             return Err(error(

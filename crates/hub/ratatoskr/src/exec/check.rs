@@ -616,6 +616,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             image: image.clone(),
             caps: crate::settings::containers::caps(&f.settings.current().loaded.values),
             net: None,
+            artifact: None,
         });
         let spec = ExecSpec {
             starter: c.sid.clone().map_or(Starter::User, Starter::Session),
