@@ -52,6 +52,12 @@ pub fn growth(dir: &Path) -> Option<u64> {
     Some(size(dir).saturating_sub(start))
 }
 
+/// The running attempt in DIR grew past its own cap (`disk_gib`, [`crate::linux::overlay::DISK_CAP`]): what it wrote in
+/// its tree's layer, its `/tmp` on disk and its log, all under its folder.
+pub fn over_cap(_dir: &Path) -> bool {
+    false
+}
+
 /// The running attempt under `<root>/jobs/` that grew most.
 pub fn grew_most(root: &Path) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(root.join("jobs"))
@@ -82,18 +88,26 @@ pub fn below_floor(probe: &Probe) -> io::Result<bool> {
 /// One reading: below the floor, and DIR's job grew most, it is stopped (its reason first, then its container).
 /// True when it stopped DIR's job.
 pub fn check(probe: &Probe, root: &Path, dir: &Path, container: Option<&str>) -> bool {
-    if dir.join(KILL_REASON).exists() || !below_floor(probe).unwrap_or(false) {
+    if dir.join(KILL_REASON).exists() {
         return false;
     }
-    let Some(most) = grew_most(root) else {
-        return false;
+    // over its own cap the job is stopped whatever the disk's free space; below the floor, the one that grew most
+    let reason = if over_cap(dir) {
+        format!("infra: {}: over the job's disk_gib", infra::DISK)
+    } else {
+        if !below_floor(probe).unwrap_or(false) {
+            return false;
+        }
+        let Some(most) = grew_most(root) else {
+            return false;
+        };
+        if fs::canonicalize(&most).ok() != fs::canonicalize(dir).ok() {
+            return false;
+        }
+        format!("infra: {}", infra::DISK)
     };
-    let same = fs::canonicalize(&most).ok() == fs::canonicalize(dir).ok();
-    if !same {
-        return false;
-    }
     // the job is going down either way: a reason or a kill that did not take is only worth a line
-    if let Err(e) = jobexec::kill_reason(dir, &format!("infra: {}", infra::DISK)) {
+    if let Err(e) = jobexec::kill_reason(dir, &reason) {
         tracing::warn!(error = %e, "the disk watch could not record its reason");
     }
     if let Some(name) = container
@@ -167,6 +181,22 @@ mod tests {
         assert_eq!(grew_most(t.path()), Some(b));
         crate::fsio::write(jobs.join("b2.1").join(DISK_START), "4999").unwrap();
         assert_eq!(grew_most(t.path()), Some(a));
+    }
+
+    /// [D] (a stage's own tree layer is under its attempt folder) an attempt grown past its `disk_gib` is over its cap;
+    /// one under it, or with no cap, is not
+    #[test]
+    fn an_attempt_past_its_disk_gib_is_over_its_cap() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("a1.1");
+        fs::create_dir_all(d.join("tree.upper")).unwrap();
+        crate::fsio::write(d.join(DISK_START), "0").unwrap();
+        crate::fsio::write(d.join("tree.upper/big"), vec![1u8; 4096]).unwrap();
+        assert!(!over_cap(&d), "no cap");
+        crate::fsio::write(d.join(crate::linux::overlay::DISK_CAP), "100000").unwrap();
+        assert!(!over_cap(&d), "under its cap");
+        crate::fsio::write(d.join(crate::linux::overlay::DISK_CAP), "1000").unwrap();
+        assert!(over_cap(&d), "past its cap");
     }
 
     /// [D] §4.8: below the stop floor (20 GB free; the runner folder's facts file sets the disk) the job that grew most

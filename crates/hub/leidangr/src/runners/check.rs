@@ -1181,6 +1181,42 @@ full = ["after", "unit", "perf"]
         p.iter().map(|x| x.stage.as_str()).collect()
     }
 
+    /// [D] (step 9: the preset's report was read nowhere: the junit parser read the log, and its outputs reached no
+    /// runner, so cmake's test stage never saw the build stage's `build/`) a stage carries its preset's report and its
+    /// declared outputs to the runner; a stage whose preset names none carries none
+    #[test]
+    fn a_stage_carries_its_presets_report_and_outputs() {
+        let text = pack_text(D).replace(
+            "[pipelines]",
+            "[[stage]]\nname = \"py\"\npreset = \"python\"\ntoolchain = \"gcc\"\nrun = [\"pytest\"]\n\n[pipelines]",
+        );
+        let f = jobpack::discover(Role::Author, &Text(text))
+            .unwrap()
+            .unwrap();
+        let p = plan_with(&f, Role::Author, false, "stamp-a", &["py", "lint"]).unwrap();
+        let of = |s: &str| {
+            p.iter()
+                .find(|x| x.stage == s)
+                .unwrap()
+                .job
+                .derived
+                .report
+                .clone()
+        };
+        assert_eq!(of("py").as_deref(), Some("junit.xml"));
+        assert_eq!(of("lint"), None);
+        let outs = |s: &str| -> Vec<(String, String)> {
+            let j = &p.iter().find(|x| x.stage == s).unwrap().job;
+            j.derived
+                .outputs
+                .iter()
+                .map(|o| (o.name.clone(), o.path.clone()))
+                .collect()
+        };
+        assert_eq!(outs("py"), [("venv".to_string(), ".venv".to_string())]);
+        assert!(outs("lint").is_empty());
+    }
+
     /// [D] pure
     #[test]
     fn a_word_is_a_stage_or_stage_equals_selector() {

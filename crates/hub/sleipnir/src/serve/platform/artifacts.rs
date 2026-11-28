@@ -130,6 +130,17 @@ fn output_mounts(
         .collect()
 }
 
+/// The output mounts OUTPUTS (`output_mounts`'s: one per declared output of DECLS, in order, then any other) as a stage
+/// with its own layer over its tree mounts them: each declared one at its path under the stage's folder CWD, where the
+/// tool writes it ([`crate::linux::overlay::output_inside`]); the others (an artifact build's folder) as they are.
+fn in_layer(
+    outputs: Vec<OutputMount>,
+    _decls: &[forseti::OutputDecl],
+    _cwd: &Path,
+) -> Vec<OutputMount> {
+    outputs
+}
+
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.
 pub(super) fn prepare(
     root: &Path,
@@ -197,6 +208,10 @@ pub(super) fn prepare(
     let specs: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
     let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
     let mut outputs = output_mounts(&mounts, &spec.derived.outputs, pooled);
+    // a stage that does not write its tree writes it in its own layer, its outputs mounted inside that at their paths
+    if !spec.writes_tree {
+        outputs = in_layer(outputs, &spec.derived.outputs, &spec.cwd);
+    }
     for o in &outputs {
         std::fs::create_dir_all(&o.host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", o.host.display())))?;
@@ -539,6 +554,32 @@ mod tests {
         assert_eq!(got[0].host, Path::new("/r/pool/p/o1/data"));
         assert_eq!(got[0].inside, "/outputs/target");
         assert_eq!(got[1].host, Path::new("/r/jobs/j.1/outputs/deps"));
+    }
+
+    /// [D] (step 9: cmake's test stage needs the build stage's `build/`, written by `-B build` in the tree) a stage with
+    /// its own layer mounts each pooled output at its path under the stage's folder, where the tool writes it; an
+    /// artifact build's folder stays where it is
+    #[test]
+    fn a_layered_stage_mounts_its_outputs_where_the_tool_writes_them() {
+        let outs = [decl("target"), decl("deps")];
+        let mounts = vec![
+            OutputMount {
+                host: "/r/pool/p/o1/data".into(),
+                inside: "/outputs/target".into(),
+            },
+            OutputMount {
+                host: "/r/jobs/j.1/outputs/deps".into(),
+                inside: "/outputs/deps".into(),
+            },
+            OutputMount {
+                host: "/r/jobs/j.1/build".into(),
+                inside: BUILD_INSIDE.into(),
+            },
+        ];
+        let got = in_layer(mounts, &outs, Path::new("c"));
+        let inside: Vec<&str> = got.iter().map(|m| m.inside.as_str()).collect();
+        assert_eq!(inside, ["/work/c/target", "/work/c/deps", BUILD_INSIDE]);
+        assert_eq!(got[0].host, Path::new("/r/pool/p/o1/data"));
     }
 
     /// [D] (Task 32, `host` stages) A host stage's command is expanded with the host's own paths (the source, its

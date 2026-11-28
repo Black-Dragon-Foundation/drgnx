@@ -1,7 +1,7 @@
 //! The Linux side of a runner: what a scheduler reads about the machine ([`probe`]), the files two schedulers on one
 //! machine share ([`reserve`]), and the executor: the slice tree ([`slices`]), a job's unit ([`unit`]), job-exec
 //! ([`jobexec`]) and its `result.json` ([`result`]), a job's disk watch ([`disk`]), live resizing ([`resize`]), the row parsers ([`parse`]), the one
-//! podman argv ([`podman`]), whether podman can run a networked job ([`netcheck`]), a confined SELinux login that can't
+//! podman argv ([`podman`]), a stage's writable layer over its tree ([`overlay`]), whether podman can run a networked job ([`netcheck`]), a confined SELinux login that can't
 //! run containers ([`confined`]), jobq's shim ([`shim`]) and the progress guard ([`progress`]).
 //!
 //! systemd and the cgroup files are a desktop-distro fact, so those modules are `target_os = "linux"` only. Android
@@ -11,6 +11,8 @@
 
 pub mod confined;
 pub mod netcheck;
+/// a stage's own writable layer over its read-only tree, and where its report is (pure but the folders it makes)
+pub mod overlay;
 pub mod parse;
 pub mod podman;
 pub mod result;

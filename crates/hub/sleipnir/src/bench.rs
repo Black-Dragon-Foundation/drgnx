@@ -106,6 +106,7 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
         keys: None,
         runner: Some(RunnerMounts {
             writes_tree: false,
+            overlay: None,
             outputs: vec![OutputMount {
                 host: target.to_path_buf(),
                 inside: "/outputs/scratch".into(),

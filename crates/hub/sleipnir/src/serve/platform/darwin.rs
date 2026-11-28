@@ -286,6 +286,8 @@ impl Platform for DarwinPlatform {
             cwd: Some(valid.spec().chdir.clone()),
             log: dir.join(LOG),
             state_logs: vec![],
+            overlay: None,
+            report: None,
             keyed: false,
             parser,
             expect: meta.spec.expect,

@@ -136,6 +136,10 @@ pub struct ContainerReq {
 pub struct RunnerMounts {
     /// The source is the job's private copy, which it may write.
     pub writes_tree: bool,
+    /// The attempt's own writable layer over the read-only source (podman's overlay volume, `:O`): what the stage
+    /// writes in its tree (a lock file, a report, a build folder) lands there and never in the source, another stage
+    /// or the cache keys. None: the source is mounted read-only, as it is.
+    pub overlay: Option<Overlay>,
     /// The build-output folders the job's stage declares, each `rw,Z` at its own fixed path inside.
     pub outputs: Vec<OutputMount>,
     pub caches: Vec<CacheMount>,
@@ -153,6 +157,8 @@ pub struct RunnerMounts {
     /// builder's own, or one that is not a plain name, is refused. Never a key: keys come through `drgnx-key`.
     pub env: Vec<(String, String)>,
 }
+
+pub use crate::linux::overlay::Overlay;
 
 /// One build-output folder of the job: a host folder at its fixed path inside ([`forseti::outputs::inside_of`]). How the
 /// tool finds it (an env var or a flag) is the stage's `env` and argv, expanded from `{out:NAME}`.
@@ -805,15 +811,11 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         Some(m) => {
             a.push("-v".into());
             // the slot is shared by the jobs of one slot key: `z` (shared label) and read-only; a private copy is the
-            // job's own
-            a.push(
-                if m.writes_tree {
-                    format!("{source}:{WORK}:rw,Z")
-                } else {
-                    format!("{source}:{WORK}:ro,z")
-                }
-                .into(),
-            );
+            // job's own; an overlay keeps the slot as its read-only lower layer and the attempt's writes in its upper
+            a.push(match (&m.overlay, m.writes_tree) {
+                (_, true) => format!("{source}:{WORK}:rw,Z").into(),
+                (_, false) => format!("{source}:{WORK}:ro,z").into(),
+            });
             // the stage's declared outputs, each at its fixed path; how the tool finds one is the stage's own `env`
             // and argv (from its preset), never the builder's
             for o in &m.outputs {
@@ -1390,6 +1392,7 @@ mod tests {
             worktree: "/r/slots/k1".into(),
             runner: Some(RunnerMounts {
                 writes_tree: false,
+                overlay: None,
                 outputs: vec![OutputMount {
                     host: "/r/slots/k1-target".into(),
                     inside: "/outputs/target".into(),
@@ -1949,6 +1952,22 @@ mod tests {
                 "/r/slots/k1-target:/outputs/target:rw,Z"
             ]
         );
+        // [D] (step 9: the rust build red at /work/Cargo.lock, pnpm's per-package node_modules) a stage with its own
+        // layer mounts the slot as that layer's read-only lower one: what it writes goes to the attempt's upper folder
+        let mut r = runner_req(&["make"]);
+        r.runner.as_mut().unwrap().overlay = Some(Overlay {
+            upper: "/r/jobs/x1a.1/tree.upper".into(),
+            work: "/r/jobs/x1a.1/tree.work".into(),
+        });
+        let a = on_runner(&r, &rcaps()).unwrap();
+        assert_eq!(
+            mounts(&a)[0],
+            "/r/slots/k1:/work:O,upperdir=/r/jobs/x1a.1/tree.upper,workdir=/r/jobs/x1a.1/tree.work"
+        );
+        // a private copy is written in place: no layer over it
+        r.runner.as_mut().unwrap().writes_tree = true;
+        let a = on_runner(&r, &rcaps()).unwrap();
+        assert_eq!(mounts(&a)[0], "/r/slots/k1:/work:rw,Z");
         // a cache that would shadow the source, an output or our sockets, or climb out, is refused
         for inside in [
             "/work",

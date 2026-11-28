@@ -295,6 +295,7 @@ fn podman_run_tmp(
         keys: None,
         runner: Some(RunnerMounts {
             writes_tree: false,
+            overlay: None,
             outputs: vec![OutputMount {
                 host: target.to_path_buf(),
                 inside: "/outputs/scratch".into(),
@@ -312,6 +313,49 @@ fn podman_run_tmp(
     let mut a = vec!["podman".to_string()];
     a.extend(
         podman::argv(&req, &caps(memory), &ra)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap()),
+    );
+    a
+}
+
+/// [`podman_run`] with the source under the attempt's own writable layer LAYER.
+fn podman_run_layer(
+    id: &str,
+    source: &Path,
+    target: &Path,
+    cmd: &[&str],
+    layer: &sleipnir::linux::overlay::Overlay,
+) -> Vec<String> {
+    let req = ContainerReq {
+        features: vec![],
+        image: "base".into(),
+        argv: cmd.iter().map(|s| s.to_string()).collect(),
+        worktree: source.to_path_buf(),
+        subdir: PathBuf::new(),
+        job: id.into(),
+        net: false,
+        keys: None,
+        runner: Some(RunnerMounts {
+            writes_tree: false,
+            overlay: Some(layer.clone()),
+            outputs: vec![OutputMount {
+                host: target.to_path_buf(),
+                inside: "/outputs/scratch".into(),
+            }],
+            caches: vec![],
+            git_ro: None,
+            jobserver: None,
+            uses: vec![],
+            out: None,
+            env: vec![],
+        }),
+    };
+    let ra = RunnerArgs::runner(PREFIX, "hubtest", &slices::job_slice(ROOT, id).unwrap());
+    let mut a = vec!["podman".to_string()];
+    a.extend(
+        podman::argv(&req, &caps("256M"), &ra)
             .unwrap()
             .into_iter()
             .map(|s| s.into_string().unwrap()),
@@ -458,6 +502,8 @@ fn spec(id: &str, j: &JobDir, argv: Vec<String>) -> JobExec {
         cwd: None,
         log: j.dir.join(format!("{id}.1.log")),
         state_logs: vec![],
+        overlay: None,
+        report: None,
         keyed: false,
         parser: Parser::Exit,
         expect: forseti::Expect::default(),
@@ -834,6 +880,84 @@ fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
         512 << 20
     );
     skuld::wait_until("the container gone", 120, || gone("sltest-run-t1"));
+}
+
+/// [C] (step 9: the read-only slot refused cargo's Cargo.lock, pnpm's per-package node_modules, a junit report at the
+/// top and cmake's `-B build-lint`) a stage writes all over its tree in its own layer: every write lands in the layer's
+/// upper folder, the source is untouched, and the next stage, on a fresh layer, sees none of it.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    std::fs::create_dir_all(j.source.join("packages/app")).unwrap();
+    sleipnir::fsio::write(j.source.join("packages/app/package.json"), "{}\n").unwrap();
+    let writes = "echo lock > Cargo.lock && mkdir -p packages/app/node_modules/@f && ln -s ../../../util \
+                  packages/app/node_modules/@f/util && echo '<testsuites/>' > junit.xml && mkdir build-lint && \
+                  echo ok > build-lint/CMakeCache.txt && echo wrote";
+    let first = sleipnir::linux::overlay::make(&j.dir, "tree").unwrap();
+    let s = spec(
+        "w1",
+        &j,
+        podman_run_layer("w1", &j.source, &j.target, &["sh", "-c", writes], &first),
+    );
+    start_job("sltest-w1-1", &s, &j);
+    let r = result_of(&j);
+    assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
+    for f in [
+        "Cargo.lock",
+        "junit.xml",
+        "build-lint/CMakeCache.txt",
+        "packages/app/node_modules/@f/util",
+    ] {
+        assert!(
+            std::fs::symlink_metadata(first.upper.join(f)).is_ok(),
+            "{f} is in the layer"
+        );
+        assert!(
+            std::fs::symlink_metadata(j.source.join(f)).is_err(),
+            "{f} never reaches the source"
+        );
+    }
+    skuld::wait_until("the container gone", 120, || gone("sltest-run-w1"));
+    // the next stage: its own fresh layer over the same source
+    let k = JobDir {
+        dir: j.dir.with_file_name("job2"),
+        source: j.source.clone(),
+        target: j.target.clone(),
+        _d: tempfile::tempdir().unwrap(),
+    };
+    std::fs::create_dir_all(&k.dir).unwrap();
+    let second = sleipnir::linux::overlay::make(&k.dir, "tree").unwrap();
+    let s = spec(
+        "w2",
+        &k,
+        podman_run_layer(
+            "w2",
+            &k.source,
+            &k.target,
+            &[
+                "sh",
+                "-c",
+                "test ! -e Cargo.lock && test ! -e junit.xml && test ! -d build-lint",
+            ],
+            &second,
+        ),
+    );
+    start_job("sltest-w2-1", &s, &k);
+    let r = result_of(&k);
+    assert_eq!(
+        r.verdict,
+        forseti::Verdict::Pass,
+        "the next stage saw the first's writes: {r:?}"
+    );
+    skuld::wait_until("the container gone", 120, || gone("sltest-run-w2"));
+    sleipnir::linux::overlay::remove(&first);
+    sleipnir::linux::overlay::remove(&second);
+    assert!(
+        !first.upper.exists() && !second.upper.exists(),
+        "the layers go"
+    );
 }
 
 /// [C] (Task 32) A job at its memory cap, with the kernel reclaiming to keep it there (`memory.events` `max` climbing)
@@ -1481,6 +1605,7 @@ fn sandbox_unmasks_proc_under_the_runners_argv() {
             keys: None,
             runner: Some(RunnerMounts {
                 writes_tree: false,
+                overlay: None,
                 outputs: vec![OutputMount {
                     host: j.target.clone(),
                     inside: "/outputs/scratch".into(),

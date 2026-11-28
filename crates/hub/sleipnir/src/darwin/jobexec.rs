@@ -436,6 +436,8 @@ mod tests {
             cwd: Some(dir.to_path_buf()),
             log: dir.join("log"),
             state_logs: vec![],
+            overlay: None,
+            report: None,
             keyed: false,
             parser: Parser::Exit,
             expect: Expect::default(),

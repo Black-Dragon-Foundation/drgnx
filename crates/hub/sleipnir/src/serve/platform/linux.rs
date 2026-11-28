@@ -355,6 +355,30 @@ impl Platform for LinuxPlatform {
             ..job_caps(&meta.grant, image, req.pins.clone())
         };
         let keyed = keys.is_some();
+        let subdir = if meta.spec.cwd == Path::new(".") {
+            PathBuf::new()
+        } else {
+            meta.spec.cwd.clone()
+        };
+        // a container stage writes its tree in its own layer over the read-only slot (none for a private copy, which it
+        // writes itself, or a host stage); the preset's report is read from that layer or from its output folder
+        let (overlay, report) = match &plan {
+            super::artifacts::Plan::Run(r) if !meta.spec.writes_tree => {
+                let o = crate::linux::overlay::make(dir, "tree")?;
+                let report = meta.spec.derived.report.as_deref().map(|rel| {
+                    crate::linux::overlay::report_file(
+                        rel,
+                        &subdir,
+                        &meta.spec.derived.outputs,
+                        &r.outputs,
+                        &o.upper,
+                    )
+                });
+                (Some(o), report)
+            }
+            _ => (None, None),
+        };
+        crate::linux::overlay::set_disk_cap(dir, meta.spec.disk_gib)?;
         let creq = ContainerReq {
             features: meta
                 .spec
@@ -371,16 +395,13 @@ impl Platform for LinuxPlatform {
                 super::artifacts::Plan::Host { .. } => vec![],
             },
             worktree: req.src.to_path_buf(),
-            subdir: if meta.spec.cwd == Path::new(".") {
-                PathBuf::new()
-            } else {
-                meta.spec.cwd.clone()
-            },
+            subdir,
             job: id.clone(),
             net: hub_allow.is_some(),
             keys,
             runner: Some(RunnerMounts {
                 writes_tree: meta.spec.writes_tree,
+                overlay: overlay.clone(),
                 outputs: match &plan {
                     super::artifacts::Plan::Run(r) => r.outputs.clone(),
                     _ => vec![],
@@ -438,6 +459,8 @@ impl Platform for LinuxPlatform {
             cwd: host_cwd,
             log: log.clone(),
             state_logs: vec![],
+            overlay,
+            report,
             keyed,
             parser,
             expect: meta.spec.expect,
@@ -538,6 +561,8 @@ impl Platform for LinuxPlatform {
                     ));
                 };
                 let caps = job_caps(&m.grant, image, req.pins.clone());
+                // the listing writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
+                let units_layer = crate::linux::overlay::make(dir, "units")?;
                 let creq = ContainerReq {
                     features: vec![],
                     image: r.image.clone(),
@@ -553,6 +578,7 @@ impl Platform for LinuxPlatform {
                     keys: None,
                     runner: Some(RunnerMounts {
                         writes_tree: false,
+                        overlay: Some(units_layer.clone()),
                         outputs: r.outputs.clone(),
                         caches: r.caches.clone(),
                         git_ro: req.git_ro.map(Path::to_path_buf),
@@ -583,6 +609,7 @@ impl Platform for LinuxPlatform {
                 ) {
                     crate::eline!("sleipnir serve: the units container {name}: {e}");
                 }
+                crate::linux::overlay::remove(&units_layer);
                 out?
             }
         };

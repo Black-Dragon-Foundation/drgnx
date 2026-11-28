@@ -54,6 +54,13 @@ pub struct JobExec {
     pub log: PathBuf,
     /// The `check.log` files of the job's state dirs.
     pub state_logs: Vec<PathBuf>,
+    /// The attempt's writable layer over its tree ([`crate::linux::overlay`]): removed once the job is judged.
+    #[serde(default)]
+    pub overlay: Option<crate::linux::overlay::Overlay>,
+    /// The preset's report, where the stage writes it: the parser reads it, not the log, and a report the stage did
+    /// not write is a red that names it.
+    #[serde(default)]
+    pub report: Option<crate::linux::overlay::ReportFile>,
     /// The job gets keys: refused unless its service can't swap.
     pub keyed: bool,
     pub parser: Parser,
@@ -455,6 +462,10 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
             eline!("sleipnir job-exec: stopping the slice: {e}");
         }
     }
+    // what the stage wrote in its tree goes with the attempt, now that its report is read
+    if let Some(o) = &spec.overlay {
+        crate::linux::overlay::remove(o);
+    }
     result
 }
 
@@ -465,6 +476,16 @@ fn guard_limits(spec: &JobExec) -> GuardLimits {
         stall_s: spec.stall_s.unwrap_or(progress::STALL_S),
         silent_s: spec.silent_s.unwrap_or(progress::SILENT_S),
         ..GuardLimits::defaults(spec.timeout_s.max(1))
+    }
+}
+
+/// A line of job-exec's own at the end of the attempt's LOG.
+fn note_in_log(log: &Path, line: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = crate::fsio::append(log, false)
+        && let Err(e) = writeln!(f, "sleipnir job-exec: {line}")
+    {
+        eline!("sleipnir job-exec: {line}: {e}");
     }
 }
 
@@ -519,7 +540,12 @@ fn judge_run(
     after: &CgroupStat,
     wall: Duration,
 ) -> ResultJson {
-    let parsed = parse::parse(&spec.parser, &read_log(&spec.log));
+    // the preset's report when it names one (where the stage wrote it), else the log
+    let (text, missing) = crate::linux::overlay::report_text(spec.report.as_ref(), &spec.log);
+    if let Some(why) = &missing {
+        note_in_log(&spec.log, why);
+    }
+    let parsed = parse::parse(&spec.parser, &text.unwrap_or_else(|| read_log(&spec.log)));
     let reason = read_kill_reason(dir);
     // a key that never came is the runner's failure, known from the helper's record, never from the exit code alone
     let key_missed = dir.join(KEY_TIMEOUT).exists();
@@ -546,6 +572,8 @@ fn judge_run(
         Verdict::Red if disturbed => {
             Verdict::Suspect("disturbed: paused or evicted while it ran".into())
         }
+        // a report the preset names and the stage did not write: the stage's red, said in its log
+        Verdict::Pass if missing.is_some() => Verdict::Red,
         v => v,
     };
     let infra = match &verdict {
@@ -597,6 +625,8 @@ mod tests {
             cwd: None,
             log: log.to_path_buf(),
             state_logs: vec![],
+            overlay: None,
+            report: None,
             keyed: false,
             parser: Parser::Tap,
             expect: Expect::default(),
@@ -646,6 +676,39 @@ mod tests {
         }
         kill_reason(d.path(), "infra: disk").unwrap();
         assert_eq!(judge(&exited(75)).verdict, Verdict::Infra("disk".into()));
+    }
+
+    /// [D] (step 9: the preset's report was never read; the junit parser read the log, which holds no XML) the rows
+    /// come from the report the stage wrote; a stage that exits 0 without writing it is red, its log saying which
+    #[test]
+    fn the_rows_come_from_the_report_and_a_missing_one_is_red() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("a3f.1.log");
+        crate::fsio::write(&log, "collected 2 items\n").unwrap();
+        let mut s = spec(&log);
+        s.parser = Parser::from_name("junit").unwrap();
+        let host = d.path().join("tree.upper/junit.xml");
+        s.report = Some(crate::linux::overlay::ReportFile {
+            rel: "junit.xml".into(),
+            host: host.clone(),
+        });
+        let st = CgroupStat::default();
+        let ok = Seen {
+            exit_code: Some(0),
+            ..Default::default()
+        };
+        let r = judge_run(d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
+        assert_eq!(r.verdict, Verdict::Red, "no report");
+        let said = crate::fsio::read_to_string(&log).unwrap();
+        assert!(said.contains("junit.xml"), "the log names it: {said}");
+        std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+        crate::fsio::write(
+            &host,
+            r#"<testsuites><testsuite name="t" tests="1"><testcase classname="a" name="b"/></testsuite></testsuites>"#,
+        )
+        .unwrap();
+        let r = judge_run(d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
+        assert_eq!((&r.verdict, r.rows.len()), (&Verdict::Pass, 1), "{r:?}");
     }
 
     /// [D] A paused or evicted run is disturbed: its red is `Suspect` (to be run again undisturbed), its pass and its

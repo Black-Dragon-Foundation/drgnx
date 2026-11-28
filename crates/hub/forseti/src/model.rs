@@ -337,6 +337,10 @@ pub struct Derived {
     /// with none gets no build folder and mounts none.
     #[serde(default)]
     pub outputs: Vec<crate::outputs::OutputDecl>,
+    /// The preset's report, relative to the stage's folder (`junit.xml`, `target/nextest/ci/junit.xml`): the runner's
+    /// parser reads it where the stage wrote it, and a report the stage did not write is its red.
+    #[serde(default)]
+    pub report: Option<String>,
     /// The stage opted out of the output pool (`outputs-pool = false`): its outputs are folders of its own attempt.
     /// By default a stage's declared outputs are pooled ([`crate::outputs`]).
     #[serde(default)]
