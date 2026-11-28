@@ -8,6 +8,7 @@
 use super::attach_tests::Fx;
 use super::*;
 use runstav::methods::agents::{Grant, SessionStatus, StartParams};
+use runstav::wire::Error;
 use serde_json::json;
 
 async fn start(fx: &Fx) -> String {
@@ -141,6 +142,126 @@ fn a_sessions_snapshot_says_since_from_its_row() {
         };
         assert!(matches!(row.life, life::Life::Closed { .. }), "{row:?}");
         assert_eq!(s.snapshot().since, Some(row.since as f64 / 1000.0));
+    })
+}
+
+/// Until session SID's row (as its object holds it) is resuming: the launch is under way and has not landed (it waits
+/// on the agent's process, which cannot answer before this task yields).
+async fn until_resuming(s: &std::sync::Arc<Session>) {
+    let mut w = s.watch();
+    while !matches!(s.row().life, life::Life::Resuming { .. }) {
+        w.changed().await.unwrap();
+    }
+}
+
+/// Whether a process of a fixture's mock agent still runs (its command line names the fixture's folder DIR).
+fn mock_runs_in(dir: &std::path::Path) -> bool {
+    let mark = dir.to_string_lossy().into_owned();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
+        .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+        .any(|c| String::from_utf8_lossy(&c).contains(&mark))
+}
+
+/// A closed session resumed, and EV done to it once its launch is under way (its object as the hub's table has it,
+/// the old one): what the resume answered.
+async fn during_resume<F, Fut>(fx: &Fx, sid: &str, ev: F) -> Result<std::sync::Arc<Session>, Error>
+where
+    F: FnOnce(std::sync::Arc<Session>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let agents = &fx.front.core.agents;
+    let old = agents.find(sid).unwrap();
+    old.close_now().await;
+    let (resumed, ()) = tokio::join!(resume_closed(agents, &fx.front, sid), async {
+        until_resuming(&old).await;
+        ev(old.clone()).await;
+    });
+    resumed
+}
+
+/// The shared row: a send that reaches the session while its resume launches is delivered by the new launch.
+#[test]
+fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        let (agents, id) = (&fx.front.core.agents, sid.as_str());
+        let resumed = during_resume(&fx, &sid, move |_| async move {
+            agents
+                .send(id, "late hi".into())
+                .expect("the send is taken");
+        })
+        .await;
+        assert!(resumed.is_ok(), "the resume lands");
+        let path = fx.dir.path().join("a.log");
+        let got = crate::clock::blocking(move || {
+            skuld::wait_until("the late send prompted", 30, || {
+                crate::fsio::read_to_string(&path)
+                    .unwrap_or_default()
+                    .contains("late hi")
+                    .then_some(())
+            })
+        })
+        .await;
+        assert!(got.is_ok(), "the send reached the new launch's agent");
+    })
+}
+
+/// The shared row: a stop while the resume launches ends the session (the stop wins over the launch that lands).
+#[test]
+fn a_stop_during_a_resume_ends_the_session() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        let (agents, id) = (&fx.front.core.agents, sid.as_str());
+        let resumed = during_resume(&fx, &sid, move |_| async move {
+            agents.stop(id).await.unwrap();
+        })
+        .await;
+        assert!(resumed.is_err(), "the launch does not install");
+        assert!(fx.front.core.agents.find(&sid).is_err(), "no live session");
+        let row = store::read(&fx.runtime, &sid)
+            .await
+            .unwrap()
+            .map(|r| r.life);
+        assert!(
+            matches!(
+                row,
+                Some(life::Life::Ended {
+                    reason: life::EndReason::UserStop,
+                    ..
+                })
+            ),
+            "{row:?}"
+        );
+    })
+}
+
+/// The shared row: a kill while the resume launches leaves no agent process behind.
+#[test]
+fn a_kill_during_a_resume_leaves_no_process() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        let (agents, id) = (&fx.front.core.agents, sid.as_str());
+        let resumed = during_resume(&fx, &sid, move |_| async move {
+            agents.kill(id).await.unwrap();
+        })
+        .await;
+        assert!(resumed.is_err(), "the launch does not install");
+        assert!(fx.front.core.agents.find(&sid).is_err(), "no live session");
+        // the group is ended at once; its reaping is the kernel's
+        let dir = fx.dir.path().to_path_buf();
+        let gone = crate::clock::blocking(move || {
+            skuld::wait_until("the agent's process gone", 30, || {
+                (!mock_runs_in(&dir)).then_some(())
+            })
+        })
+        .await;
+        assert!(gone.is_ok(), "no agent process is left over");
     })
 }
 
