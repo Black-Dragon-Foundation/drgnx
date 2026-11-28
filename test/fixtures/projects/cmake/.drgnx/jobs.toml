@@ -1,9 +1,8 @@
 jobs = 1
 project = "fixture-cmake"
 
-# The image digests of these fixtures are placeholders until the desktop's registry pins the real ones.
 [toolchains.gcc]
-image = "docker.io/library/gcc:14@sha256:0000000000000000000000000000000000000000000000000000000000000005"
+image = "docker.io/library/gcc:14@sha256:f375269b730513536aa99b37f5386a39592e45e6e3fa7d29de3aa4d7610290b1"
 
 [[stage]]
 name = "build"
