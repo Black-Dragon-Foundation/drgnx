@@ -19,6 +19,8 @@ pub const BIN: &str = env!("CARGO_BIN_EXE_ratatoskr");
 
 pub struct Root {
     pub dir: tempfile::TempDir,
+    /// More variables for the hub and the CLI (a test-hooks override a row needs).
+    pub extra: Vec<(String, String)>,
 }
 
 impl Root {
@@ -36,7 +38,7 @@ impl Root {
         ratatoskr::fsio::write(q.join("devices/system/cpu/online"), "0-3\n").unwrap();
         ratatoskr::fsio::write(q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
         ratatoskr::fsio::write(q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
-        Root { dir }
+        Root { dir, extra: vec![] }
     }
 
     pub fn vars(&self) -> Vec<(String, String)> {
@@ -63,6 +65,7 @@ impl Root {
                 v.push((k.into(), x));
             }
         }
+        v.extend(self.extra.iter().cloned());
         v
     }
 

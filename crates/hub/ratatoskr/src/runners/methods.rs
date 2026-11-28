@@ -113,7 +113,13 @@ mod on {
 
     /// This machine's boot id, as a runner's `serve` reports its own: `runner add` of the hub's machine is refused.
     /// Linux's `/proc/sys/kernel/random/boot_id`; a Mac's `kern.bootsessionuuid`. Empty when unreadable (no refusal).
+    /// A test-hooks build takes `DRGNX_TEST_HUB_BOOT_ID` first: a fleet's hub and runners are containers on one kernel,
+    /// so they share its boot id, and the real-path row's hub stands for another machine.
     pub(crate) fn hub_boot_id() -> String {
+        #[cfg(feature = "test-hooks")]
+        if let Ok(id) = std::env::var("DRGNX_TEST_HUB_BOOT_ID") {
+            return id;
+        }
         #[cfg(target_os = "macos")]
         {
             let mut buf = [0u8; 64];

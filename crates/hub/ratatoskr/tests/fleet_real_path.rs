@@ -101,7 +101,11 @@ fn git(dir: &Path, args: &[&str]) {
 fn a_check_runs_on_a_real_runner_through_the_cli() {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    let root = Root::new();
+    let mut root = Root::new();
+    // the fleet's hub and r1 are containers on one kernel (one boot id): the hub stands for another machine, or it
+    // refuses r1 as its own
+    root.extra
+        .push(("DRGNX_TEST_HUB_BOOT_ID".into(), "the-real-path-hub".into()));
     // the hub reaches r1 over the harness's ssh: its key and config (absolute paths) under the hub's HOME
     let harness_ssh = PathBuf::from(std::env::var(stig::HOME_VAR).unwrap()).join(".ssh");
     let ssh = root.dir.path().join("h/.ssh");

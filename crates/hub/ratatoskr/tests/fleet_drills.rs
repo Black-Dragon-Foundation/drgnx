@@ -1029,16 +1029,19 @@ mod drill {
         d.t = Arc::new(OpensshTransport::new(d.dir.path().join("run")));
         // the hub starts again on the same folders
         let (store, db) = runtime_db::open(&d.dir.path().join("hub")).unwrap();
-        let (jobs, attempts) = rq::stored(&db).await;
-        assert!(
-            jobs.iter().any(|j| j.submit.id == id && j.attempt == 1),
-            "the job kept: {jobs:?}"
-        );
         let (q, events) = Drill::queue(d.dir.path(), &d.hub, db.clone());
+        // the job store kept it, with its attempt
+        let kept = q.job(&id);
+        assert!(
+            kept.as_ref().is_some_and(|j| j.attempt == 1),
+            "the job kept: {kept:?}"
+        );
         let to = d.told.clone();
         q.keys()
             .set_tell(move |e, data| saman::lock(&to).push((e.to_string(), data)));
-        q.restore(jobs, attempts, d.now());
+        // its restart story, from the store alone: nothing here ran, the attempt on r1 is detached until its hello
+        q.restore_kept(rq::kept(&db).await);
+        q.restart(&|_| false, d.now());
         (d.q, d.events, d.store, d.db) = (q, events, Some(store), db);
         if editor {
             d.hold(&v);
