@@ -269,8 +269,26 @@ impl Model {
 
     fn apply(&mut self, ev: Event) -> Result<(), String> {
         let was_ended = self.ended();
+        let exited = matches!(ev, Event::Exited(_));
         let fx = transition(&mut self.row, &mut self.core, ev, self.now, &self.policy);
+        self.count_relaunch(exited, &fx);
         self.effects(fx, was_ended)
+    }
+
+    /// A relaunch is the launch an exit starts; a restart launching it again, or its retry, is the same relaunch.
+    fn count_relaunch(&mut self, exited: bool, fx: &[Effect]) {
+        let relaunch = fx.iter().any(|e| {
+            matches!(
+                e,
+                Effect::Launch {
+                    cause: ResumeCause::Exit,
+                    ..
+                }
+            )
+        });
+        if exited && relaunch {
+            self.relaunches.push(self.now);
+        }
     }
 
     fn effects(&mut self, fx: Vec<Effect>, was_ended: bool) -> Result<(), String> {
@@ -280,12 +298,9 @@ impl Model {
                 self.after_end.push(e.clone());
             }
             match e {
-                Effect::Launch { epoch, cause } => {
+                Effect::Launch { epoch, .. } => {
                     if let Some(other) = self.launching {
                         return Err(format!("a launch of {epoch} while {other} is under way"));
-                    }
-                    if cause == ResumeCause::Exit {
-                        self.relaunches.push(self.now);
                     }
                     self.launching = Some(epoch);
                 }
@@ -329,6 +344,7 @@ impl Model {
                 self.now,
                 &self.policy,
             );
+            self.count_relaunch(true, &fx);
             self.effects(fx, was_ended)?;
         }
         Ok(())
