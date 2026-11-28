@@ -1764,9 +1764,12 @@ hub's clock) without one, and started again, once, when it dies inside a request
   and one spare). A text whose bound passes the fingerprint's 8,192 tokens is counted by the engine (`/tokenize`); one
   over the limit is an error to the caller, and no embeddings request goes out. The chunker keeps chunks under it.
 - **Batches.** A request's texts go shortest first (`hrafn_embed::pace::by_length`), in batches of at most `ubatch`
-  tokens (`Pacer::fixed`, the engine's own budget; the built-in engine keeps its stall-measured one). CTX is the longest
-  text rounded up to 512, at most 8,192; a request that needs more starts the engine again with more. Vectors come
-  back in the caller's order, normalised.
+  tokens (`Pacer::fixed`, the engine's own budget; the built-in engine keeps its stall-measured one). CTX is the
+  spec's whole context (8,192) when the device's free memory and `search.vram-limit` allow it, so a longer request goes
+  to the running engine: a start (process, model, self-check) cost 543 ms on an RX 7900 XTX against 22 ms for one
+  text's embed, and made one edit's tier 2 take 622 ms (Hrafn Task 33). Without the memory, CTX is the longest text
+  rounded up to 512 and a request that needs more starts the engine again with more. Vectors come back in the caller's
+  order, normalised.
 - **The self-check.** After each start the engine embeds the reference text of
   `hrafn-embed/data/qwen3-embedding-0.6b.selfcheck.json` and compares it with the stored F16 reference vector
   (Transformers on the safetensors in float16 on the CPU, last-token pooling, normalised; the text is a typical chunk of

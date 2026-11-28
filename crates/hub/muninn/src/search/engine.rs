@@ -3,8 +3,11 @@
 //!
 //! - It is started through `draugr` in a process group of its own, with an allowlisted environment, as `llama-server -m
 //!   GGUF --embedding --pooling last -c CTX -b CTX -ub CTX -ngl 999 --host 127.0.0.1 --port 0 --no-webui`: a free port
-//!   on the loopback, read from its log line, and the whole model on the GPU. CTX is the longest text of the request
-//!   rounded up to 512 (never past the spec's `ctx`); a request that needs more starts it again with more.
+//!   on the loopback, read from its log line, and the whole model on the GPU. CTX is the spec's `ctx` when the
+//!   device's free memory and `search.vram-limit` allow it, so a longer request later goes to the running process (a
+//!   start costs the process, the model and the self-check: 543 ms on an RX 7900 XTX, against 22 ms for one text's
+//!   embed). Else it is the longest text of the request rounded up to 512, and a request that needs more starts it again
+//!   with more.
 //! - It never truncates. A text's tokens are bounded by its bytes (a token is at least one byte) plus the special
 //!   tokens; a text whose bound passes the fingerprint's `max_tokens` is counted by the engine (`/tokenize`), and one
 //!   over the limit is an error back to the caller (the chunker splits long chunks): no embeddings request is sent.
@@ -402,21 +405,29 @@ impl LocalEngine {
         Ok(port)
     }
 
-    /// A new process with context CTX, its port read and its model loaded, and its idle timer started.
-    async fn start(&self, ctx: u32) -> Result<Running, EmbedError> {
+    /// A new process with a context of at least NEED, its port read and its model loaded, and its idle timer started.
+    /// It takes the spec's whole context when the device's free memory (and `search.vram-limit`) allow it, so a longer
+    /// batch later is sent to it instead of costing a start; else NEED's.
+    async fn start(&self, need: u32) -> Result<Running, EmbedError> {
         let s = &self.spec;
-        let ctx_arg = ctx.to_string();
-        // the video memory is checked before the start: the device's free memory against what this context needs
+        // the video memory is checked before the start: the device's free memory against what the context needs
         let gpu = s.device.as_deref().filter(|d| *d != "none");
         let before = match gpu {
             Some(d) => self.device_free(d).await,
             None => None,
         };
-        if gpu.is_some() {
-            let need = engine_limits::vram_need_mib(self.gguf_bytes(), ctx);
-            engine_limits::vram_check(need, before, s.limits.vram_mib)
-                .map_err(|e| EmbedError(e.to_string()))?;
-        }
+        let full = s.ctx.max(need);
+        let fits = |ctx: u32| {
+            let mib = engine_limits::vram_need_mib(self.gguf_bytes(), ctx);
+            engine_limits::vram_check(mib, before, s.limits.vram_mib)
+        };
+        let ctx = if gpu.is_none() || fits(full).is_ok() {
+            full
+        } else {
+            fits(need).map_err(|e| EmbedError(e.to_string()))?;
+            need
+        };
+        let ctx_arg = ctx.to_string();
         let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
         let threads = s.limits.threads(ncpu).map(|t| t.to_string());
         let mut args: Vec<OsString> = [
