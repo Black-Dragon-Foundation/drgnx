@@ -272,8 +272,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             "allow-own-account",
             "allow-admin",
             "reserve-mib",
+            "io-pct",
         ],
-        "profile" => &["reserve-mib", "island", "heavy-until", "battery-ok"],
+        "profile" => &[
+            "reserve-mib",
+            "island",
+            "io-pct",
+            "heavy-until",
+            "battery-ok",
+        ],
         "why" => &["at"],
         "uses" => &[],
         "graph" => &["around", "depth", "at"],
@@ -1561,6 +1568,37 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 params: json!({"name": "desk", "profile": "dedicated", "island": "0-5,12-17"}),
             })
         );
+        // the IO gate's limit (Task 23: the desktop's is 35), at add and after
+        assert_eq!(
+            p(&[
+                "add",
+                "desktop",
+                "--trust",
+                "mine",
+                "--profile",
+                "dedicated",
+                "--root",
+                "/srv/builder/runner",
+                "--prefix",
+                "bld-run",
+                "--io-pct",
+                "35"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/add",
+                params: json!({"host": "desktop", "trust": "mine", "profile": "dedicated",
+                    "root": "/srv/builder/runner", "prefix": "bld-run", "io_pct": 35}),
+            })
+        );
+        assert_eq!(
+            p(&["profile", "desktop", "dedicated", "--io-pct", "35"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/set",
+                params: json!({"name": "desktop", "profile": "dedicated", "io_pct": 35}),
+            })
+        );
+        assert!(p(&["add", "desktop", "--trust", "mine", "--io-pct", "lots"]).is_err());
+        assert!(p(&["profile", "desktop", "dedicated", "--io-pct", "-1"]).is_err());
         // a container feature, per runner and per project
         assert_eq!(
             p(&["feature", "desk", "render", "on", "--project", "drgnx"]),

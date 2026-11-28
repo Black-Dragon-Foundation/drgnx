@@ -696,6 +696,54 @@ mod tests {
         assert!(!whole.is_empty());
     }
 
+    /// [D] pure (Task 22 verdict, nit): a whole-tree record past the stage's `max-age` is as missing as none, so a gate
+    /// run whose units are all fresh still runs everything (`jobs green --run` would loop otherwise)
+    #[test]
+    fn a_stale_whole_record_counts_as_missing() {
+        let mut uc = claimed(tree());
+        uc.whole_if_missing = true;
+        uc.max_age = Some(100);
+        let whole = uc.whole_key("conformance").unwrap();
+        let units = read_units("lines", METADATA).unwrap();
+        let keys = uc.keys("conformance", &units).unwrap();
+        let now = 1000;
+        // every unit recorded just now; the whole-tree record at AT
+        let have_at = |at: u64| {
+            let (keys, whole) = (keys.clone(), whole.clone());
+            move |u: &str, k: &str| {
+                let unit = u != "." && keys.get(u).map(String::as_str) == Some(k);
+                let all = u == "." && k == whole;
+                if unit {
+                    Some(now)
+                } else if all {
+                    Some(at)
+                } else {
+                    None
+                }
+            }
+        };
+        let fresh = answer(&uc, "conformance", METADATA, false, now, &have_at(now - 50));
+        assert!(
+            fresh.skip,
+            "a fresh whole record, fresh units: nothing runs"
+        );
+        let stale = answer(
+            &uc,
+            "conformance",
+            METADATA,
+            false,
+            now,
+            &have_at(now - 101),
+        );
+        assert!(!stale.skip, "a stale whole record is missing");
+        let run = stale.run.unwrap();
+        assert_eq!(run.record.len(), run.units.len(), "every unit runs again");
+        // no max-age: a record of any age counts
+        uc.max_age = None;
+        let old = answer(&uc, "conformance", METADATA, false, now, &have_at(1));
+        assert!(old.skip);
+    }
+
     /// [D] a pass records every unit it ran; a red run only the units whose rows all passed.
     #[test]
     fn a_pass_records_the_units_it_ran() {

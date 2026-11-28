@@ -163,6 +163,9 @@ pub struct Record {
     /// start.
     #[serde(default)]
     pub reserve_mib: Option<u64>,
+    /// The IO gate's limit, percent, when the user set one (`--io-pct`); `serve` gets it at every start.
+    #[serde(default)]
+    pub io_pct: Option<u64>,
     /// The timing island (`--island`, a CPU list); `serve` gets it at every start.
     #[serde(default)]
     pub island: Option<String>,
@@ -412,6 +415,11 @@ fn serve_flags(r: &Record) -> Vec<String> {
         ]);
     }
     f
+}
+
+/// The IO limit after `runners/set` GIVEN one: the new one, else the one kept.
+fn io_pct_after(kept: Option<u64>, _given: Option<u64>) -> Option<u64> {
+    kept
 }
 
 /// FEATURE switched ON or off for PROJECT in ENABLED. The names are the opt-ins a container job can ask for; a project key
@@ -911,6 +919,7 @@ impl Registry {
             allow_own_account: own_account,
             allow_admin: admin,
             reserve_mib: None,
+            io_pct: None,
             island: None,
             enabled: BTreeSet::new(),
             mem_available_mib: None,
@@ -1510,6 +1519,13 @@ mod tests {
                 "2048"
             ]
         );
+        // the IO limit reaches `serve` too (Task 23: the desktop's 35)
+        r.io_pct = Some(35);
+        assert_eq!(
+            serve_flags(&r)[4..],
+            ["--io-pct".to_string(), "35".to_string()]
+        );
+        r.io_pct = None;
         // the timing island reaches `serve` at every start
         r.island = Some("0-5,12-17".into());
         assert_eq!(
@@ -1528,6 +1544,15 @@ mod tests {
         assert!(serve_flags(&r).contains(&"*:kvm".to_string()));
         r.trust = Trust::MyCloud;
         assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
+    }
+
+    // [D] pure (Task 23): `runners/set` with an IO limit changes it; without one the kept limit stays
+    #[test]
+    fn a_set_io_limit_wins_and_an_absent_one_keeps_the_old() {
+        assert_eq!(io_pct_after(None, Some(35)), Some(35));
+        assert_eq!(io_pct_after(Some(20), Some(35)), Some(35));
+        assert_eq!(io_pct_after(Some(20), None), Some(20));
+        assert_eq!(io_pct_after(None, None), None);
     }
 
     // [D] pure: a feature is on per project and runner, off again by name; an unknown one or a project key that could

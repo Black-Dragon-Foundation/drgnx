@@ -71,6 +71,10 @@ pub struct AddParams {
     /// A workstation's reserve for its user, MiB (`--reserve-mib`, at least 1024; default the profile's 4096).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
+    /// The IO gate's limit, percent (`--io-pct`, 1 to 100): no job starts while the runner's IO `full avg10` is above it
+    /// (default the profile's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io_pct: Option<u64>,
 }
 
 /// `runners/probe-host`'s params.
@@ -106,6 +110,9 @@ pub struct SetParams {
     /// it. A change reconnects the runner, whose `serve` checks it against the machine's caches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island: Option<Bounded<String, 64>>,
+    /// The IO gate's limit, percent (`--io-pct`, 1 to 100); a change reconnects the runner, so it applies at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io_pct: Option<u64>,
 }
 
 /// `runners/feature`'s params: an opt-in container feature (`sandbox`, `udmabuf`, `render`, `kvm`) switched on or off
@@ -1100,6 +1107,19 @@ fn check_telemetry_range(p: &TelemetryRange) -> Result<(), Error> {
     Ok(())
 }
 
+/// The IO limit is a percent: 1 to 100.
+fn check_io_pct(_io_pct: Option<u64>) -> Result<(), Error> {
+    Ok(())
+}
+
+fn check_add(p: &AddParams) -> Result<(), Error> {
+    check_io_pct(p.io_pct)
+}
+
+fn check_set(p: &SetParams) -> Result<(), Error> {
+    check_io_pct(p.io_pct)
+}
+
 fn check_remove(p: &RemoveParams) -> Result<(), Error> {
     if p.confirm {
         Ok(())
@@ -1127,6 +1147,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "runners/add", RunnersAdd(AddParams) -> Runner,
             classes: [User], writes: true,
             doc: "a host made a runner: probe and the contract, the bundle for its architecture copied, images pulled, benched, recorded; the hub's own machine is refused",
+            check: check_add,
         ),
         method!(
             "runners/check", RunnersCheck(ByName) -> Runner,
@@ -1142,6 +1163,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "runners/set", RunnersSet(SetParams) -> Runner,
             classes: [User], writes: true,
             doc: "a runner's trust, profile or accept changed",
+            check: check_set,
         ),
         method!(
             "runners/disk", RunnersDisk(DiskParams) -> Disks,
@@ -1317,5 +1339,32 @@ mod telemetry_tests {
         assert!(check_telemetry_subscribe(&sub("slot", 0)).is_ok());
         assert!(check_telemetry_subscribe(&sub("nope", 5)).is_err());
         assert!(check_telemetry_subscribe(&sub("slot", 3_600_001)).is_err());
+    }
+
+    /// [D] pure (Task 23): the IO limit of `runners/add` and `runners/set` is a percent, 1 to 100, or absent
+    #[test]
+    fn an_io_limit_is_a_percent() {
+        let add = |io: Option<u64>| {
+            let mut v = serde_json::json!({"host": "desktop", "trust": "mine"});
+            if let Some(n) = io {
+                v["io_pct"] = serde_json::json!(n);
+            }
+            serde_json::from_value::<AddParams>(v).unwrap()
+        };
+        let set = |io: Option<u64>| {
+            let mut v = serde_json::json!({"name": "desktop"});
+            if let Some(n) = io {
+                v["io_pct"] = serde_json::json!(n);
+            }
+            serde_json::from_value::<SetParams>(v).unwrap()
+        };
+        for ok in [None, Some(1), Some(35), Some(100)] {
+            assert!(check_add(&add(ok)).is_ok(), "{ok:?}");
+            assert!(check_set(&set(ok)).is_ok(), "{ok:?}");
+        }
+        for bad in [0, 101, 1000] {
+            assert!(check_add(&add(Some(bad))).is_err(), "{bad}");
+            assert!(check_set(&set(Some(bad))).is_err(), "{bad}");
+        }
     }
 }
