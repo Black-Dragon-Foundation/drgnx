@@ -326,6 +326,10 @@ job-keys = []
 mac-tools = []
 mac-toolchains = []
 
+[jobs]
+# seconds a job may wait for what may never come (an hour); a wait behind other jobs has no limit
+wait-limit = 3600
+
 [records]
 adopt = true
 

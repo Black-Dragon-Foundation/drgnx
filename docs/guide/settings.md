@@ -79,6 +79,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `runners.mac-tools`, `runners.mac-toolchains` | no | what runs on a Mac runner |
 | `runners.origin-key` | no | the key a runner trusts |
 | `runners.jobs-overlay` | no | what a runner's jobs overlay |
+| `jobs.wait-limit` | no | how long the machine's queue holds a job |
 | `recordings.root` | no | a folder outside the project |
 | `records.adopt` | yes | a team's choice about its own record files |
 | `work.only-user-closes` | no | decides who may close your tasks |

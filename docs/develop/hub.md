@@ -4595,7 +4595,7 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   machines that only the user can end (every refusal `NeedsUser` or `Never`) ends the job at once as infra, naming
   every machine with its command; a wait that may never be met (a gap, a priority ahead, a machine that never comes, a
   refusal no card answers) ends at its deadline (`since + min(timeout_s, jobs.wait-limit)`, kept from the first such
-  wait), naming each machine with when it was last heard from. A wait the jobs ahead bound has no deadline
+  wait; the setting is read at each transition through `Queue::read_wait_limit`, so a change applies to the next wait), naming each machine with when it was last heard from. A wait the jobs ahead bound has no deadline
   (`Why::bounded_by_others`: a drain, or a machine refusing only for its room, the head's reservation, its island,
   threads, disk bandwidth or an output folder): each job ahead has its own time box, and its end frees the wait. A
   card waits for the user with no deadline. A stop works from every phase that has not ended: one with no attempt ends

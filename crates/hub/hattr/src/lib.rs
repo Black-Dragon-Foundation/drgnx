@@ -293,6 +293,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "A project's pack overlay folder with its own jobs.toml.",
     ),
     setting(
+        "jobs.wait-limit",
+        S,
+        "How long a job may wait, in seconds, for what may never come (a machine, a gap, a priority ahead); a wait behind other jobs has none.",
+    ),
+    setting(
         "recordings.root",
         S,
         "The folder of recorded runs the disk register counts.",
@@ -509,6 +514,9 @@ pub struct RuntimeValues {
     pub runners_origin_key: Option<String>,
     /// A project's pack overlay: a folder on the user's machine with its own `jobs.toml` (per project).
     pub runners_jobs_overlay: Option<String>,
+    /// `jobs.wait-limit`: how long a job may wait for what may never come, seconds (a wait behind other jobs has no
+    /// limit: each of them has its own time box).
+    pub jobs_wait_limit: u64,
     /// The folder of recorded runs the disk register counts (an absolute path; none: no recordings are counted).
     pub recordings_root: Option<String>,
     /// Whether a folder's record files are adopted (`records/forget-root` turns it off for a project).

@@ -44,7 +44,8 @@ snapshot, whatever you edit meanwhile.
   runner feature local build-net on --project P); desktop: benched (ratatoskr runner unbench desktop)`. With no runner
   at all it says `ratatoskr runner add HOST`. A runner that is only away for now (unreachable, draining) keeps the job
   waiting, and the wait names each machine the same way.
-- A wait that may never be met ends after an hour (`jobs.wait-limit`), or after the job's own time box when that is
+- A wait that may never be met ends after an hour (the setting `jobs.wait-limit`, in seconds: `ratatoskr settings set
+  jobs.wait-limit 7200 --level user`; a change applies to the next wait), or after the job's own time box when that is
   shorter: a machine that never comes back, a priority that stays ahead, a refusal no card of yours answers. It ends
   as infra, naming each machine with when it was last heard from. A job queued behind others (a machine full, the
   head of the queue holding its room, a drain) waits as long as they run: each of them has its own time box, so the

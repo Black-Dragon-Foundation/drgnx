@@ -105,7 +105,8 @@ impl Queue {
             let effects = st.attempts.step(now, AEvent::HubRestarted);
             self.apply(&mut st, effects, now, &mut out);
         }
-        match st.store.restart(alive, &St::ctx(now)) {
+        let ctx = st.ctx(now);
+        match st.store.restart(alive, &ctx) {
             Ok(fx) => self.carry(&mut st, fx, None, now, &mut out),
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
         }
@@ -140,7 +141,7 @@ impl Queue {
             pending: Value::Null,
             inputs: None,
         };
-        let ctx = St::ctx(now);
+        let ctx = st.ctx(now);
         let entered = st.store.submit(new_job(&s, now), &ctx).and_then(|_| {
             st.store.apply(
                 id,
@@ -220,7 +221,8 @@ impl Queue {
             by: by.to_string(),
             at: now,
         };
-        let fx = st.store.apply(id, jb::Event::Stop(stop), &St::ctx(now))?;
+        let ctx = st.ctx(now);
+        let fx = st.store.apply(id, jb::Event::Stop(stop), &ctx)?;
         let mut out = vec![];
         self.carry(&mut st, fx, Some(id), now, &mut out);
         st.outbox.extend(out);

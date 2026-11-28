@@ -859,6 +859,28 @@ fn a_wait_names_every_machine_and_drops_a_removed_runner() {
     })
 }
 
+// [D] pure: the wait limit is `jobs.wait-limit` as the settings say at the wait (`Queue::read_wait_limit`): a job
+// pinned to a runner that never comes ends at that limit, naming it, not at the default hour
+#[test]
+fn a_wait_on_a_runner_that_never_comes_ends_at_the_settings_limit() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        q.read_wait_limit(std::sync::Arc::new(|| 5));
+        add(&q, "r1", 600);
+        let mut s = job("xl", Priority::P3, 64);
+        s.place.machine = Machine::Runner("r1".into());
+        q.submit(s, 100);
+        assert_eq!(end_of(&q.tick(100), "xl"), None, "it waits for r1 first");
+        assert_eq!(end_of(&q.tick(104), "xl"), None, "within the limit");
+        let end = end_of(&q.tick(106), "xl").unwrap_or_default();
+        assert!(
+            end.contains("r1"),
+            "it ends at the limit, naming r1: {end:?}"
+        );
+    })
+}
+
 // [D] pure (review finding 5: `jobs stop` on a queue-made build already on a runner answered "no job"): the stop
 // of a job offered to a runner answers Stopping, its cancel sent there
 #[test]

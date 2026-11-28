@@ -140,6 +140,11 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
             hooks.memory = m;
         }
         hooks.runtime = f.core.agents.db().cloned();
+        // read at each of the queue's transitions, so a change applies to the next wait at once
+        let settings = f.settings.clone();
+        hooks.wait_limit = Some(Arc::new(move || {
+            settings.current().loaded.values.jobs_wait_limit
+        }));
         hooks.history = Some(Arc::new(Histories {
             hubs: f.core.history.clone(),
             state: dirs.hub.clone(),

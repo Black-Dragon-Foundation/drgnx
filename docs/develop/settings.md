@@ -15,7 +15,7 @@ The user's side is [docs/guide/settings.md](../guide/settings.md).
   `<config>/projects/<id>/settings.toml` (project-local, never committed; `<id>` is the first 16 hex digits of the
   sha256 of the main checkout's canonical path, `hattr::project::project_id`). The shipped defaults are
   `crates/hub/hattr/src/settings/defaults.toml` (embedded as `DEFAULTS`).
-- **Names.** A key is `<area>.<rest>` (`search.battery-gpu`, `runners.jobs-overlay`, `recordings.root`); the 67 runtime
+- **Names.** A key is `<area>.<rest>` (`search.battery-gpu`, `runners.jobs-overlay`, `recordings.root`); the runtime
   settings are the `RUNTIME` list in `hattr`. Provider and profile fields stay snake_case.
 - **The store.** `hattr::Settings` holds the stack, serves a root (`serve`, which attaches the two project levels),
   keeps the last good values in `runtime.db` (kv) and answers `RuntimeValues`. A file that does not parse or a value of

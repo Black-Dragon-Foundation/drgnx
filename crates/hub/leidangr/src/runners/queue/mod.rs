@@ -611,6 +611,8 @@ struct St {
     outbox: Vec<Outcome>,
     /// When the store last dropped its old ended jobs ([`ENDED_KEPT_S`]).
     store_pruned: u64,
+    /// The reader of `jobs.wait-limit` ([`Queue::read_wait_limit`]), asked at every transition; none: the default.
+    wait_limit: Option<WaitLimit>,
     local_running: BTreeMap<String, RunningJob>,
     last_local_start: forseti::LastStart,
     /// The jobs here whose slice couldn't be read, said once each; and how many times that was said.
@@ -704,6 +706,7 @@ impl St {
             store,
             outbox: vec![],
             store_pruned: 0,
+            wait_limit: None,
             local_running: Default::default(),
             last_local_start: Default::default(),
             unread: Default::default(),
@@ -791,11 +794,14 @@ impl St {
             .count()
     }
 
-    /// The store's rule's context at NOW.
-    fn ctx(now: u64) -> jb::Ctx {
+    /// The store's rule's context at NOW: `jobs.wait-limit` as the settings say now.
+    fn ctx(&self, now: u64) -> jb::Ctx {
         jb::Ctx {
             now,
-            wait_limit_s: jb::WAIT_LIMIT_S,
+            wait_limit_s: self
+                .wait_limit
+                .as_ref()
+                .map_or(jb::WAIT_LIMIT_S, |read| read()),
             stop_wait_s: jb::STOP_WAIT_S,
         }
     }
@@ -803,7 +809,8 @@ impl St {
     /// EV happens to job ID at NOW (the store's one writer): what it causes. An event the job's phase can't take (a
     /// frame that came after its end, a requeue of a job the user stopped) changes nothing.
     fn apply(&mut self, id: &str, ev: jb::Event, now: u64) -> Vec<(String, jb::Effect)> {
-        match self.store.apply(id, ev, &Self::ctx(now)) {
+        let ctx = self.ctx(now);
+        match self.store.apply(id, ev, &ctx) {
             Ok(fx) => fx,
             Err(e) => {
                 tracing::debug!("runners: job {id}: {}", e.message());
@@ -1338,6 +1345,9 @@ type CheckEndedCb = Box<dyn Fn(&runstav::methods::runners::CheckEnded) + Send + 
 
 /// The reader of a job's use on this machine, by job id: its slice's memory less page cache, in MiB.
 pub type LocalUse = Box<dyn Fn(&str) -> Option<u64> + Send + Sync>;
+
+/// The reader of `jobs.wait-limit` in seconds, as the settings say now ([`Queue::read_wait_limit`]).
+pub type WaitLimit = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// The log file of attempt R of a job whose current attempt is CURRENT.
 fn log_file(root: &std::path::Path, r: &JobRef, late: bool) -> PathBuf {
@@ -2451,6 +2461,11 @@ impl Queue {
         *saman::lock(&self.local_use) = Some(read);
     }
 
+    /// `jobs.wait-limit` from now on, as READ says at each transition (never kept: a change applies at once).
+    pub fn read_wait_limit(&self, read: WaitLimit) {
+        self.lock().wait_limit = Some(read);
+    }
+
     /// Each running job here counts what its slice uses now: a job whose slice can't be read counts its whole
     /// reservation, and the queue says so once for it.
     fn count_local_use(&self, st: &mut St) {
@@ -2693,7 +2708,8 @@ impl Queue {
                 tracing::warn!("runners: artifact {}: {}", row.key, e.message());
             }
         }
-        let fx = st.store.enter(j, s.inputs.as_ref(), &St::ctx(now));
+        let ctx = st.ctx(now);
+        let fx = st.store.enter(j, s.inputs.as_ref(), &ctx);
         st.entering.remove(&s.id);
         let mut out = vec![];
         match fx {

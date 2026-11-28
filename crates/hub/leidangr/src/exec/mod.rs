@@ -269,6 +269,8 @@ pub struct Hooks {
     /// The projects' edit histories and the state folder they live in: a runner's applied changes are one version
     /// there. None: they are applied unrecorded (tests).
     pub history: Option<Arc<dyn ReturnedHistory>>,
+    /// `jobs.wait-limit` as the settings say now, read at each of the queue's transitions; none: the default (an hour).
+    pub wait_limit: Option<queue::WaitLimit>,
     /// Unit tests: a session's job runs as the user's do (they have no sandbox helper).
     #[cfg(any(test, feature = "test-support"))]
     pub plain_sessions: bool,
@@ -331,6 +333,7 @@ impl Default for Hooks {
             guard_slice: None,
             guard_read: None,
             history: None,
+            wait_limit: None,
             #[cfg(any(test, feature = "test-support"))]
             plain_sessions: false,
         }
@@ -851,6 +854,9 @@ impl Runner {
             #[cfg(target_os = "linux")]
             if hooks.systemd && hooks.admission == crate::runners::local::Admission::Live {
                 queue.read_local_use(crate::runners::local::local_use());
+            }
+            if let Some(read) = hooks.wait_limit.clone() {
+                queue.read_wait_limit(read);
             }
             // this machine builds image artifacts only with podman
             queue.set_local_podman(hooks.podman.is_some());

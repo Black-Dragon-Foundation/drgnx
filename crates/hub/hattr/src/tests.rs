@@ -22,6 +22,16 @@ fn ids(l: &Loaded) -> Vec<&str> {
     l.providers.iter().map(|p| p.id.as_str()).collect()
 }
 
+// [D] pure: `jobs.wait-limit` takes seconds, at least one: a zero would end every wait at once
+#[test]
+fn the_wait_limit_refuses_zero() {
+    let mut v = defaults().values.clone();
+    assert!(overrides::from_json("jobs.wait-limit", &json!(0), &mut v).is_err());
+    overrides::from_json("jobs.wait-limit", &json!(600), &mut v).unwrap();
+    assert_eq!(v.jobs_wait_limit, 600);
+    assert_eq!(overrides::to_json("jobs.wait-limit", &v), Some(json!(600)));
+}
+
 #[test]
 fn defaults_parse() {
     let d = defaults();
@@ -74,6 +84,7 @@ fn defaults_parse() {
     assert!(d.values.agents_profiles.is_empty());
     assert_eq!(d.values.agents_matrix, json!({"preset": "balanced"}));
     assert_eq!(d.values.runners_send, "heavy");
+    assert_eq!(d.values.jobs_wait_limit, 3600);
     assert_eq!(d.values.agents_model_prices.len(), 5);
     // with no file: every preset and built-in profile
     let none = tempfile::tempdir().unwrap();

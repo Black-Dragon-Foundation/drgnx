@@ -228,6 +228,7 @@ pub mod deny {
         "agents.trace-opens",
         "ai.providers",
         "ai.roles",
+        "jobs.wait-limit",
         "recordings.root",
         "runners.heavy",
         "runners.image",

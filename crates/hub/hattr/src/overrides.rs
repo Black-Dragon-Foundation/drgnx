@@ -192,6 +192,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "runners.mac-toolchains" => values.runners_mac_toolchains = de(v)?,
         "runners.origin-key" => values.runners_origin_key = de(v)?,
         "runners.jobs-overlay" => values.runners_jobs_overlay = de(v)?,
+        "jobs.wait-limit" => {
+            let n: u64 = de(v)?;
+            if n == 0 {
+                return Err(refused("", "seconds, at least 1"));
+            }
+            values.jobs_wait_limit = n;
+        }
         "recordings.root" => values.recordings_root = de(v)?,
         "records.adopt" => values.records_adopt = de(v)?,
         "work.only-user-closes" => values.work_only_user_closes = de(v)?,
@@ -361,6 +368,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "runners.mac-toolchains" => json!(values.runners_mac_toolchains),
         "runners.origin-key" => json!(values.runners_origin_key),
         "runners.jobs-overlay" => json!(values.runners_jobs_overlay),
+        "jobs.wait-limit" => json!(values.jobs_wait_limit),
         "recordings.root" => json!(values.recordings_root),
         "records.adopt" => json!(values.records_adopt),
         "work.only-user-closes" => json!(values.work_only_user_closes),

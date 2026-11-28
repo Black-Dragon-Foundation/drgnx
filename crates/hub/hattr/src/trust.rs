@@ -160,6 +160,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
     ("runners.mac-toolchains", D, "what runs on a Mac runner"),
     ("runners.origin-key", D, "the key a runner trusts"),
     ("runners.jobs-overlay", D, "what a runner's jobs overlay"),
+    (
+        "jobs.wait-limit",
+        D,
+        "how long the machine's queue holds a job",
+    ),
     ("recordings.root", D, "a folder outside the project"),
     (
         "records.adopt",
