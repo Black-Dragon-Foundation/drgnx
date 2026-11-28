@@ -1588,21 +1588,29 @@ fn a_listing_is_planned_from_the_records_and_a_pass_records_its_units() {
             "{plan}"
         );
         assert_eq!(plan["skip"], false, "{plan}");
-        assert_eq!(q.lock().records.len(), 0);
+        assert_eq!(q.lock().store.pass_count(), 0);
         passed(&q, &r, &["u1::t", "u2::t"]);
-        assert_eq!(q.lock().records.len(), 2, "a pass records each unit it ran");
+        assert_eq!(
+            q.lock().store.pass_count(),
+            2,
+            "a pass records each unit it ran"
+        );
         // the same tree again: every unit has a record, nothing runs
         let (r, plan) = listed_plan(&q, &mut heard, "x2", text, None, 2).await;
         assert_eq!(plan["skip"], true, "{plan}");
         assert!(plan["argv"].is_null(), "{plan}");
         passed(&q, &r, &[]);
-        assert_eq!(q.lock().records.len(), 2, "a skipped unit records nothing");
+        assert_eq!(
+            q.lock().store.pass_count(),
+            2,
+            "a skipped unit records nothing"
+        );
         // a listing that failed: no plan, the job runs as it is, and nothing is recorded
         let (r, plan) = listed_plan(&q, &mut heard, "x3", "", Some("boom"), 3).await;
         assert_eq!(plan["skip"], false, "{plan}");
         assert!(plan["argv"].is_null(), "{plan}");
         passed(&q, &r, &["u1::t", "u2::t"]);
-        assert_eq!(q.lock().records.len(), 2, "no listing, no records");
+        assert_eq!(q.lock().store.pass_count(), 2, "no listing, no records");
     })
 }
 
@@ -1643,7 +1651,7 @@ fn a_pass_on_another_arch_never_skips_a_unit() {
         let text = "u1 u1\nu2 u2\n";
         let (r, _) = listed_plan(&q, &mut heard, "a1", text, None, 1).await;
         passed(&q, &r, &["u1::t", "u2::t"]);
-        assert_eq!(q.lock().records.len(), 2);
+        assert_eq!(q.lock().store.pass_count(), 2);
         // the same runner and arch again: nothing runs
         let (r, plan) = listed_plan(&q, &mut heard, "a2", text, None, 2).await;
         assert_eq!(plan["skip"], true, "{plan}");
@@ -2312,7 +2320,7 @@ fn a_job_that_dies_part_way_records_no_unit() {
                 listed_plan(&q, &mut heard, &format!("d{n}"), text, None, n as u64 + 1).await;
             finished(&q, &r, json!({"verdict": v, "wall_s": 1.0, "rows": rows}));
             assert_eq!(
-                q.lock().records.len(),
+                q.lock().store.pass_count(),
                 0,
                 "{v} must record nothing, it passed some rows and died"
             );
@@ -2324,7 +2332,7 @@ fn a_job_that_dies_part_way_records_no_unit() {
             &r,
             json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows}),
         );
-        assert_eq!(q.lock().records.len(), 2);
+        assert_eq!(q.lock().store.pass_count(), 2);
     })
 }
 
@@ -2351,7 +2359,7 @@ fn a_unit_is_not_recorded_from_rows_another_machine_gave() {
             json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows}),
         );
         assert_eq!(
-            q.lock().records.len(),
+            q.lock().store.pass_count(),
             0,
             "a stranger's row is never a record"
         );
@@ -2365,7 +2373,7 @@ fn a_unit_is_not_recorded_from_rows_another_machine_gave() {
             &r,
             json!({"verdict": "Pass", "wall_s": 1.0, "rows": mine}),
         );
-        assert_eq!(q.lock().records.len(), 2);
+        assert_eq!(q.lock().store.pass_count(), 2);
     })
 }
 

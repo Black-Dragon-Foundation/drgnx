@@ -988,82 +988,7 @@ impl Queue {
         if st.attempts.frame_ok(runner, r) != Some(false) {
             return;
         }
-        let Some(j) = st.job(&r.job) else {
-            return;
-        };
-        let (fresh, project, role) = (j.spec.fresh, j.spec.project.0.clone(), j.spec.role);
-        let Some(pack) = j.place.pack.clone() else {
-            return;
-        };
-        let Some(uc) = pack.units.as_ref() else {
-            return;
-        };
-        // the keys are the runner's: its architecture is in them; the files they are of are kept beside the job
-        let arch = st
-            .runners
-            .get(runner)
-            .map_or_else(String::new, |r| r.r.arch.clone());
-        let mut keyed = uc.with_arch(&arch);
-        keyed.files = st.store.unit_files(&r.job);
-        let uc = &keyed;
-        if let Some(e) = err {
-            tracing::warn!(
-                "runners: {}: the units could not be listed ({e}): no pass records for it",
-                r.job
-            );
-        }
-        let ans = if err.is_some() {
-            super::unitcache::Answer {
-                argv: None,
-                skip: false,
-                run: None,
-            }
-        } else {
-            let mine = Self::mine_names(st);
-            let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
-            let records = &mut st.records;
-            // one batched look at every unit's record: a hit counts only for what the job then skips
-            let have = |u: &str, k: &str| {
-                records.peek(
-                    &super::records::Want {
-                        stage: &pack.stage,
-                        key: k,
-                        unit: u,
-                        project: &project,
-                        role,
-                    },
-                    &m,
-                )
-            };
-            super::unitcache::answer(uc, &pack.stage, text, fresh, now, &have)
-        };
-        if let Some(run) = &ans.run {
-            // a hit sets `last_hit` for each unit the job skips
-            let mine = Self::mine_names(st);
-            let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
-            for u in &run.cached {
-                if let Some(k) = run.keys.get(u) {
-                    st.records.lookup(
-                        &super::records::Want {
-                            stage: &pack.stage,
-                            key: k,
-                            unit: u,
-                            project: &project,
-                            role,
-                        },
-                        now,
-                        &m,
-                    );
-                }
-            }
-            self.flush_records(st);
-            self.keep_unit_list(st, &project, role, &pack.stage, &uc.tree_key, &run.units);
-        }
-        if let Some(run) = ans.run {
-            st.unit_runs.insert(r.job.clone(), run);
-        } else {
-            st.unit_runs.remove(&r.job);
-        }
+        let ans = Self::plan_units(st, &r.job, text, err, now);
         if let Some(rr) = st.runners.get(runner) {
             rr.session.send(Frame::UnitsPlan {
                 r: r.clone(),
@@ -1073,87 +998,115 @@ impl Queue {
         }
     }
 
-    /// The pass records a finished unit-keyed job leaves: each unit it ran that passed (the job's result, rows by unit).
-    fn record_units(
-        &self,
+    /// The answer to job JOB's listing TEXT of its stage's units (`units-plan`): the command to run, from the passes the
+    /// job store holds at the units' keys. A listing that failed (ERR), or that cannot be keyed, answers none: the job
+    /// runs whole and leaves no evidence. What the listing and the plan are is kept beside the job, for its end.
+    pub(super) fn plan_units(
         st: &mut St,
+        job: &str,
+        text: &str,
+        err: Option<&str>,
+        now: u64,
+    ) -> super::unitcache::Answer {
+        let off = super::unitcache::Answer {
+            argv: None,
+            skip: false,
+            run: None,
+        };
+        let Some(j) = st.job(job) else {
+            return off;
+        };
+        let Some(mut uc) = j.place.pack.as_ref().and_then(|p| p.units.clone()) else {
+            return off;
+        };
+        let id = j.place.pack.map(|p| p.stage_id).unwrap_or_default();
+        if let Some(e) = err {
+            tracing::warn!("runners: {job}: the units could not be listed ({e}): no passes for it");
+            return off;
+        }
+        // the files the keys are of are kept beside the job, not in its row
+        uc.files = st.store.unit_files(job);
+        let digest = id.digest();
+        let ans = {
+            let store = &st.store;
+            let have = |u: &str, k: &str| store.pass(&digest, u, k).map(|(_, at)| at);
+            super::unitcache::answer(&uc, &id, text, j.spec.fresh, now, &have)
+        };
+        if let Some(run) = &ans.run {
+            let plan = jb::passes::Listed {
+                units: run.units.clone(),
+                record: run.record.clone(),
+                whole: run.whole.clone(),
+            };
+            if let Err(e) = st.store.put_plan(job, &plan) {
+                tracing::warn!("runners: {job}: its units are not kept: {}", e.message());
+            }
+        }
+        ans
+    }
+
+    /// What a finished stage job gives the pass index with its end: each unit it ran that passed, from the plan kept
+    /// beside the job and the rows of its RESULT. Nothing for a run that did not go to its end (a timeout, a kill, a
+    /// crash, an eviction or an infra stop left rows half written), for a machine that is not the user's (a shared
+    /// runner's word is no pass: MACHINE is where it ran, none for here), and for a job that kept no plan.
+    pub(super) fn evidence_of(
+        st: &St,
         job: &str,
         result: &Value,
         machine: Option<&str>,
-        now: u64,
-    ) {
-        let Some(run) = st.unit_runs.remove(job) else {
-            return;
+    ) -> jb::Evidence {
+        let none = jb::Evidence::default();
+        let Some(verdict @ (forseti::Verdict::Pass | forseti::Verdict::Red)) = verdict_of(result)
+        else {
+            return none;
         };
-        // only a run that went to its end says what passed: a timeout, an out-of-memory kill, a crash, an eviction or
-        // an infra stop left rows half written
-        if !matches!(
-            verdict_of(result),
-            Some(forseti::Verdict::Pass | forseti::Verdict::Red)
-        ) {
-            return;
-        }
-        // a record is the user's machines' word: a row an earlier attempt got from another runner is not
         let mine = Self::mine_names(st);
+        let is_mine = |m: &str| m == LOCAL || mine.iter().any(|n| n == m);
+        // a row an earlier attempt got from another runner is not the user's machines' word either
         let foreign = result
             .get("rows")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|r| r.get("machine").and_then(Value::as_str))
-            .any(|m| m != LOCAL && !mine.iter().any(|n| n == m));
-        if foreign {
-            return;
+            .any(|m| !is_mine(m));
+        if foreign || machine.is_some_and(|m| !is_mine(m)) {
+            return none;
         }
         let Some(j) = st.job(job) else {
-            return;
+            return none;
         };
         let Some(pack) = j.place.pack.as_ref() else {
-            return;
+            return none;
+        };
+        let (Some(listed), Some(files)) = (st.store.plan_of(job), st.store.unit_files(job)) else {
+            return none;
         };
         let ok_exits = pack
             .units
             .as_ref()
             .map(|u| u.ok_exits.clone())
             .unwrap_or_default();
-        let passed = matches!(verdict_of(result), Some(forseti::Verdict::Pass));
+        let run = super::unitcache::Run {
+            keys: pack.stage_id.unit_keys(&listed.units, &files),
+            units: listed.units,
+            record: listed.record,
+            cached: vec![],
+            whole: listed.whole,
+        };
         let rows = super::unitcache::rows_of(result);
-        let (stage, project, role, tree) = (
-            pack.stage.clone(),
-            j.spec.project.0.clone(),
-            j.spec.role,
-            pack.units
-                .as_ref()
-                .map(|u| u.tree_key.clone())
-                .unwrap_or_default(),
-        );
-        let machine = machine.unwrap_or(LOCAL).to_string();
-        for (unit, key, tests) in super::unitcache::recordable(&run, &rows, passed, &ok_exits) {
-            self.record_in(
-                st,
-                super::records::Record {
-                    stage: stage.clone(),
-                    key,
+        let passed = verdict == forseti::Verdict::Pass;
+        jb::Evidence {
+            units: super::unitcache::recordable(&run, &rows, passed, &ok_exits)
+                .into_iter()
+                .map(|(unit, key, tests)| jb::UnitResult {
                     unit,
-                    project: project.clone(),
-                    role,
-                    machine: machine.clone(),
-                    commit: tree.clone(),
-                    dirty: false,
-                    tag: None,
+                    key,
+                    passed: true,
                     tests,
-                    at: now,
-                    last_hit: now,
-                },
-            );
+                })
+                .collect(),
         }
-        self.flush_records(st);
-    }
-
-    fn record_in(&self, st: &mut St, rec: super::records::Record) -> bool {
-        let mine = Self::mine_names(st);
-        let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
-        st.records.put(rec, &m)
     }
 
     /// The `start` of attempt R on RUNNER: the job's image (a health check's canary's: the runner's own), the hosts its
@@ -1375,7 +1328,8 @@ impl Queue {
     /// Job ID's attempt on a runner ended as RAN says (its rows merged into the result): the store's end (a job the user
     /// stopped ends cancelled, whatever its runner said), and the job layer is told with that result, the runner named.
     fn ended_there(&self, st: &mut St, id: &str, ran: Ran, now: u64, out: &mut Vec<Outcome>) {
-        let fx = st.apply(id, jb::Event::Verdict(ran.verdict), now);
+        st.keep_counts(id, &ran.result);
+        let fx = st.apply_ended(id, ran.verdict, &ran.evidence, now);
         // a job that ended before (its stop wait ran out) was told then
         let ended = fx
             .iter()
@@ -1506,10 +1460,9 @@ impl Queue {
                             self.record_run(st, &spec, r, &ran, now);
                         }
                         result = merged(&result, &rows, &spec, suite.as_ref());
-                        // the units it ran that passed are recorded
-                        self.record_units(st, &job, &result, runner.as_deref(), now);
                     }
-                    st.unit_runs.remove(&job);
+                    // the units it ran that passed go with its end, in the store's one transaction
+                    let evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
                     let ran = Ran {
                         attempt,
@@ -1518,6 +1471,7 @@ impl Queue {
                         shared,
                         machine: runner,
                         back,
+                        evidence,
                     };
                     self.ended_there(st, &job, ran, now, out);
                 }
@@ -1551,6 +1505,8 @@ impl Queue {
                                         .get(r)
                                         .is_some_and(|x| x.r.trust == RunnerTrust::Shared)
                                 });
+                                let evidence =
+                                    Self::evidence_of(st, &job, &result, runner.as_deref());
                                 let ran = Ran {
                                     attempt: n,
                                     verdict: verdict_of(&result).unwrap_or(forseti::Verdict::Pass),
@@ -1558,6 +1514,7 @@ impl Queue {
                                     shared,
                                     machine: runner,
                                     back: None,
+                                    evidence,
                                 };
                                 self.ended_there(st, &job, ran, now, out);
                                 continue;
@@ -1661,4 +1618,6 @@ struct Ran {
     shared: Option<String>,
     machine: Option<String>,
     back: Option<returned::Back>,
+    /// The units it ran that passed: the end's evidence for the store's pass index.
+    evidence: jb::Evidence,
 }

@@ -6,7 +6,8 @@
 //! - **Per project.** A project's list never applies to another's: the lookup is keyed by the project first.
 //! - **Only the user** edits a list (`jobs/allow` is a user-class method): a connection that is an agent's is refused
 //!   at the dispatch, whatever the class, `host` included.
-//! - Stored in `runtime.db`'s `kv` as `allow/<project>/<class>` (a JSON array), so no migration number is taken.
+//! - Kept in the job store's `runner_allow` table (one row per project and class), written by the store's one
+//!   connection ([`crate::runners::job::Store::put_allow`]); this is the in-memory read of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,11 +16,6 @@ use forseti::ProjectId;
 /// The classes of an allow-list.
 pub const CLASSES: [&str; 4] = ["image", "tool", "host", "fetch"];
 
-/// The `kv` key of PROJECT's CLASS list.
-pub fn kv_key(project: &str, class: &str) -> String {
-    format!("allow/{project}/{class}")
-}
-
 /// Every project's lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Allow {
@@ -27,22 +23,13 @@ pub struct Allow {
 }
 
 impl Allow {
-    /// Rows `(kv key, JSON array)` as `runtime.db` holds them; a key or value that does not parse is dropped.
-    pub fn from_kv(rows: impl IntoIterator<Item = (String, String)>) -> Allow {
+    /// Rows `(project, class, values)` as the store holds them; a row of a class nobody knows is dropped.
+    pub fn from_rows(rows: impl IntoIterator<Item = (String, String, Vec<String>)>) -> Allow {
         let mut a = Allow::default();
-        for (key, value) in rows {
-            let mut parts = key.splitn(3, '/');
-            let (Some("allow"), Some(project), Some(class)) =
-                (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            if !CLASSES.contains(&class) {
-                continue;
-            }
-            if let Ok(values) = serde_json::from_str::<BTreeSet<String>>(&value) {
+        for (project, class, values) in rows {
+            if CLASSES.contains(&class.as_str()) {
                 a.rows
-                    .insert((ProjectId(project.to_string()), class.to_string()), values);
+                    .insert((ProjectId(project), class), values.into_iter().collect());
             }
         }
         a
@@ -56,14 +43,14 @@ impl Allow {
             .unwrap_or_default()
     }
 
-    /// VALUE added to (ON) or removed from PROJECT's CLASS list; the list and its JSON for `runtime.db`.
+    /// VALUE added to (ON) or removed from PROJECT's CLASS list; the list after, for the store.
     pub fn set(
         &mut self,
         project: &ProjectId,
         class: &str,
         value: &str,
         on: bool,
-    ) -> villa::Result<(Vec<String>, String)> {
+    ) -> villa::Result<Vec<String>> {
         if !CLASSES.contains(&class) {
             return Err(villa::Error::invalid(format!(
                 "{class:?} is not an allow class: image, tool, host or fetch"
@@ -89,10 +76,7 @@ impl Allow {
         } else {
             set.remove(value);
         }
-        let list: Vec<String> = set.iter().cloned().collect();
-        let json =
-            serde_json::to_string(&list).map_err(|e| villa::Error::internal(e.to_string()))?;
-        Ok((list, json))
+        Ok(set.iter().cloned().collect())
     }
 
     /// Whether PROJECT's list of CLASS has VALUE. The project is the first key of the lookup: another project's list
@@ -165,17 +149,13 @@ mod tests {
 
     // [D] pure
     #[test]
-    fn a_list_round_trips_through_the_kv_rows() {
+    fn a_list_round_trips_through_the_stores_rows() {
         let mut a = Allow::default();
-        let (_, json) = a.set(&p("drgnx"), "host", "make-docs", true).unwrap();
-        let back = Allow::from_kv([(kv_key("drgnx", "host"), json)]);
+        let list = a.set(&p("drgnx"), "host", "make-docs", true).unwrap();
+        let back = Allow::from_rows([("drgnx".to_string(), "host".to_string(), list)]);
         assert_eq!(back, a);
-        // a stray key or a broken value is dropped, never read as a list
-        let back = Allow::from_kv([
-            ("allow/drgnx/bogus".to_string(), "[\"x\"]".to_string()),
-            ("allow/drgnx/image".to_string(), "not json".to_string()),
-            ("other".to_string(), "[]".to_string()),
-        ]);
+        // a row of a class nobody knows is dropped, never read as a list
+        let back = Allow::from_rows([("drgnx".to_string(), "bogus".to_string(), vec!["x".into()])]);
         assert_eq!(back, Allow::default());
         assert!(a.set(&p("drgnx"), "bogus", "x", true).is_err());
         assert!(a.set(&p("drgnx"), "host", "", true).is_err());

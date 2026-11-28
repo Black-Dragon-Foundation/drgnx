@@ -14,7 +14,6 @@
 
 use std::collections::BTreeMap;
 
-use forseti::cachekey::KeyParts;
 use forseti::caches::{CacheSpec, Sharing};
 use forseti::{
     ArtifactBuild, ArtifactKey, ArtifactUse, Canon, Derived, Expect, JobSpec, Keep, Kind, Range,
@@ -76,6 +75,9 @@ pub struct PackJob {
     /// it is kept under, where it may be placed (its arch).
     #[serde(default)]
     pub stage_id: forseti::stage::StageId,
+    /// The frozen tree's key the job runs at: with the identity, where the job sits in the store's pass index.
+    #[serde(default)]
+    pub tree_key: String,
 }
 
 impl PackJob {
@@ -121,22 +123,11 @@ pub struct TreeFacts<'a> {
     pub overlay: &'a [ManifestEntry],
     /// This machine's toolchain stamp ([`crate::exec::env_stamp`]), with the platform.
     pub env_stamp: &'a str,
+    /// The project the check is of ([`forseti::stage::StageId::project`]).
+    pub project: &'a str,
+    /// The architecture the stages are placed on and keyed for (`std::env::consts::ARCH` names this machine's).
+    pub arch: &'a str,
     pub tree: &'a dyn TreeFiles,
-}
-
-/// The parts of a job's identity.
-pub struct IdentityParts<'a> {
-    pub stage: &'a str,
-    pub selector: Option<&'a str>,
-    /// The matrix cell; empty while the pack has none.
-    pub cell: &'a str,
-    pub tree_key: &'a str,
-    pub artifact_keys: &'a [String],
-    pub env_stamp: &'a str,
-    pub toolchain: &'a str,
-    pub argv: &'a [String],
-    /// Marks that keep two otherwise equal jobs apart (`light`, a lane, the role).
-    pub flags: &'a [String],
 }
 
 /// `STAGE` or `STAGE=SELECTOR` as a [`Word`].
@@ -684,39 +675,31 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     }
     let timing = str_of(&canon, "lane").as_deref() == Some("timing");
     let class = e.class;
-    let mut flags = vec![
-        format!("role:{}", cx.req.role.name()),
-        format!(
-            "class:{}",
-            match class {
-                Class::Light => "light",
-                Class::Normal => "normal",
-                Class::IoHeavy => "io-heavy",
-            }
-        ),
-    ];
-    if timing {
-        flags.push("lane:timing".into());
-    }
-    // a pass with a toolcheck is not one without
-    if !tools.is_empty() {
-        flags.push(format!("tools:{}", tools.join(",")));
-    }
     let toolchain = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
+    // the stage's one identity, built once: the canon is resolved (its tools, `env`, command and dialect are in the
+    // entry hash), the role and the architecture are in it, so a join, a reuse and a unit key all read this
+    let stage_id = forseti::stage::StageId {
+        project: cx.facts.project.to_string(),
+        role: cx.req.role,
+        stage: w.stage.clone(),
+        selector: w.select.clone().unwrap_or_default(),
+        entry_hash: super::unitcache::entry_hash(&canon),
+        toolchain: toolchain.clone(),
+        artifacts: keys.clone(),
+        env_stamp: cx.facts.env_stamp.to_string(),
+        arch: cx.facts.arch.to_string(),
+        key: super::unitcache::key_cfg(
+            &canon,
+            &e.inputs,
+            &e.key_ignore,
+            canon.get("units").and_then(|u| u.get("command")).is_some(),
+        ),
+    };
+    // a timing run measures and a fresh one rebuilds: neither joins a job in flight nor reuses a pass
     let ident = if timing || cx.req.fresh {
         String::new()
     } else {
-        identity(&IdentityParts {
-            stage: &w.stage,
-            selector: w.select.as_deref(),
-            cell: "",
-            tree_key: cx.facts.tree_key,
-            artifact_keys: &keys,
-            env_stamp: cx.facts.env_stamp,
-            toolchain: &toolchain,
-            argv: &argv,
-            flags: &flags,
-        })
+        stage_id.join_key(cx.facts.tree_key)
     };
     // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
     // where the stage wrote it) go to the runner with the job
@@ -809,19 +792,14 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         env,
         dir: str_of(&canon, "dir"),
         machine: str_of(&canon, "machine"),
-        stage_id: forseti::stage::StageId::default(),
+        stage_id,
+        tree_key: cx.facts.tree_key.to_string(),
         // a timing run measures, so it never skips
         units: if timing {
             None
         } else {
             super::unitcache::UnitCache::of(
                 &canon,
-                &e.inputs,
-                &e.key_ignore,
-                w.select.as_deref().unwrap_or(""),
-                // the artifacts the stage uses are in every unit's key: one that changes its steps or its inputs
-                // outside the stage's own `inputs` changes the key
-                &format!("{toolchain}|{}|{}", cx.facts.env_stamp, keys.join(",")),
                 &template,
                 w.select.is_some(),
                 cx.facts.tree_key,
@@ -872,27 +850,6 @@ pub fn graph(
         stack: vec![],
     };
     words.iter().map(|w| plan_stage(&mut cx, w)).collect()
-}
-
-/// The identity of a job: 64 hex digits (`forseti::cachekey`'s encoding), so a reused pass and a join agree.
-pub fn identity(p: &IdentityParts) -> String {
-    forseti::cachekey::cache_key(&KeyParts {
-        kind: p.stage.to_string(),
-        suite: p.selector.map(String::from),
-        rows: vec![],
-        command: p.argv.to_vec(),
-        env: vec![],
-        outer_image: p.toolchain.to_string(),
-        inner_images: vec![],
-        wrapper_hash: String::new(),
-        mise_hash: p.env_stamp.to_string(),
-        tree_id: p.tree_key.to_string(),
-        overlay_hash: p.cell.to_string(),
-        inputs_extra: p.flags.to_vec(),
-        inputs_outside: vec![],
-        artefact_keys: p.artifact_keys.to_vec(),
-        machine: None,
-    })
 }
 
 /// The check's verdict: the worst of its stages (infra over fail over stopped over pass); a check without stages passes.
@@ -1113,6 +1070,8 @@ full = ["after", "unit", "perf"]
             listing: &listing,
             overlay: &[],
             env_stamp: stamp,
+            project: "p",
+            arch: "x86_64",
             tree: &tree,
         };
         let ws = words(w);
@@ -1144,6 +1103,8 @@ full = ["after", "unit", "perf"]
             listing: &listing,
             overlay: &[],
             env_stamp: "s",
+            project: "p",
+            arch: "x86_64",
             tree: &tree,
         };
         let ws = words(w);
@@ -1415,9 +1376,10 @@ full = ["after", "unit", "perf"]
     #[test]
     fn the_units_key_material_names_the_artifacts_a_stage_uses() {
         let p = plan(&["unit"]);
-        let uc = p[0].job.units.as_ref().unwrap();
+        let id = &p[0].job.stage_id;
         let key = &p[0].job.artifacts[0].key.0;
-        assert!(uc.platform.contains(key.as_str()), "{}", uc.platform);
+        assert!(id.artifacts.contains(key), "{id:?}");
+        assert!(id.platform().contains(key.as_str()), "{}", id.platform());
     }
 
     /// [D] pure (Review 22, should-fix 5): a gate's check keeps its unit records within the gate's `max-age` too, so a
@@ -1481,58 +1443,50 @@ full = ["after", "unit", "perf"]
         assert_eq!(by("perf").job.kind, "timing");
     }
 
-    fn parts<'a>(f: impl FnOnce(&mut IdentityParts<'a>)) -> String {
-        static KEYS: [String; 0] = [];
-        let mut p = IdentityParts {
-            stage: "unit",
-            selector: None,
-            cell: "",
-            tree_key: "t",
-            artifact_keys: &KEYS,
-            env_stamp: "stamp",
-            toolchain: "sha256:x",
-            argv: &[],
-            flags: &[],
+    /// [D] pure: the identity's parts each change what two jobs join on (the forseti identity's own test covers every
+    /// field; here the plan fills them)
+    #[test]
+    fn a_selection_and_another_tree_never_join() {
+        let f = found(D);
+        let id = |tree: &str, sel: &[&str]| {
+            let ws: Vec<Word> = sel.iter().map(|w| parse_word(w)).collect();
+            let files = MapTree(BTreeMap::from([(
+                "src/a.c".to_string(),
+                b"int main(){}".to_vec(),
+            )]));
+            let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+            let facts = TreeFacts {
+                tree_key: tree,
+                listing: &listing,
+                overlay: &[],
+                env_stamp: "stamp-a",
+                project: "p",
+                arch: "x86_64",
+                tree: &files,
+            };
+            graph(
+                &f,
+                &Request {
+                    check: "c",
+                    role: Role::Author,
+                    fresh: false,
+                    words: &ws,
+                    image: None,
+                },
+                &facts,
+                &NoRegistry,
+                &mut TagDigests::default(),
+                vec![],
+            )
+            .unwrap()[0]
+                .job
+                .identity
+                .clone()
         };
-        f(&mut p);
-        identity(&p)
-    }
-
-    /// [D] pure
-    #[test]
-    fn an_identical_job_has_one_identity() {
-        assert_eq!(parts(|_| {}), parts(|_| {}));
-        assert_eq!(parts(|_| {}).len(), 64);
-    }
-
-    /// [D] pure
-    #[test]
-    fn different_env_stamps_never_join() {
-        assert_ne!(parts(|_| {}), parts(|p| p.env_stamp = "other"));
-    }
-
-    /// [D] pure
-    #[test]
-    fn contention_flags_never_join() {
-        let flags = vec!["io-heavy".to_string()];
-        assert_ne!(parts(|_| {}), parts(|p| p.flags = &flags));
-    }
-
-    /// [D] pure
-    #[test]
-    fn two_cells_never_join() {
-        assert_ne!(parts(|_| {}), parts(|p| p.cell = "linux-arm64"));
-    }
-
-    /// [D] pure
-    #[test]
-    fn a_selector_a_tree_and_an_artifact_key_each_change_the_identity() {
-        let keys = vec!["k".to_string()];
-        let base = parts(|_| {});
-        assert_ne!(base, parts(|p| p.selector = Some("a")));
-        assert_ne!(base, parts(|p| p.tree_key = "t2"));
-        assert_ne!(base, parts(|p| p.artifact_keys = &keys));
-        assert_ne!(base, parts(|p| p.stage = "lint"));
+        assert_eq!(id("t", &["lint"]), id("t", &["lint"]));
+        assert_eq!(id("t", &["lint"]).len(), 64);
+        assert_ne!(id("t", &["lint"]), id("t2", &["lint"]));
+        assert_ne!(id("t", &["lint"]), id("t", &["unit"]));
     }
 
     /// [D] pure

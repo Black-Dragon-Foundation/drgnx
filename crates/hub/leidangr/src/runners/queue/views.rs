@@ -1,8 +1,5 @@
 use super::*;
 
-/// How many finished checks the queue keeps to answer `jobs/check-state` after the end.
-const CHECKS_KEPT: usize = 256;
-
 /// Who may hold a pin of the user's (`jobs pin`).
 const USER_PIN: &str = "user";
 
@@ -13,22 +10,10 @@ impl Queue {
         saman::lock(&self.check_cb).push(cb);
     }
 
-    /// The checks that ended since the last call, told to their callbacks and returned. A stage's log is the job's own.
+    /// The checks that ended and were not told yet (the store's outbox), told to their callbacks and returned, then
+    /// acknowledged: one that dies between is told again at the next start. A stage's log is the job's own.
     pub fn take_check_ends(&self) -> Vec<runstav::methods::runners::CheckEnded> {
-        let mut ends = {
-            let mut st = self.lock();
-            let ends = std::mem::take(&mut st.check_ends);
-            for e in &ends {
-                st.finished_checks.insert(e.check.clone(), e.clone());
-            }
-            while st.finished_checks.len() > CHECKS_KEPT {
-                let Some(k) = st.finished_checks.keys().next().cloned() else {
-                    break;
-                };
-                st.finished_checks.remove(&k);
-            }
-            ends
-        };
+        let mut ends = self.lock().store.untold();
         for e in &mut ends {
             for s in &mut e.stages {
                 if s.log.is_none() {
@@ -47,6 +32,17 @@ impl Queue {
                 }
             }
         }
+        let mut st = self.lock();
+        for e in &ends {
+            if let Err(err) = st.store.told(&e.check) {
+                tracing::warn!(
+                    "runners: check {}: its end is not acknowledged: {}",
+                    e.check,
+                    err.message()
+                );
+            }
+        }
+        drop(st);
         ends
     }
 
@@ -55,29 +51,17 @@ impl Queue {
         super::checks::join(&self.lock().in_flight(), identity, role)
     }
 
-    /// The author's pass of IDENTITY to reuse, judged under WANT.
-    pub fn reusable(
-        &self,
-        identity: &str,
-        want: &forseti::cachekey::Want,
-        now: u64,
-    ) -> Option<forseti::cachekey::Cached> {
-        self.lock().checks.reuse(identity, want, now)
-    }
-
     /// A check under way. REUSED are the stages a reused pass answered; the rest end as their jobs do in the store (a
-    /// fast one may have ended already): a check with none left ends at once.
+    /// fast one may have ended already): a check with none left ends at once, and the store tells it from its outbox.
     pub fn open_check(
         &self,
         rec: super::checks::CheckRec,
         reused: BTreeMap<String, super::checks::JobEnd>,
     ) {
         let mut st = self.lock();
-        let mut checks = std::mem::take(&mut st.checks);
-        let done = checks.open_with(rec, reused, &|job| st.stage_end(job));
-        st.checks = checks;
-        if let Some(done) = done {
-            st.check_ends.push(done);
+        let ctx = st.ctx(crate::clock::wall_secs() as u64);
+        if let Err(e) = st.store.open_check(&rec, &reused, &ctx) {
+            tracing::warn!("runners: check {}: {}", rec.check, e.message());
         }
     }
 
@@ -117,19 +101,16 @@ impl Queue {
                 .collect(),
             ended: Some(e.clone()),
         };
-        if let Some(e) = st.finished_checks.get(check) {
+        // the check is the store's: its end once every stage ended, else how each stage stands
+        let (rec, state) = st.store.check(check)?;
+        if let jb::check::CheckState::Ended(e) = &state {
             return Some(from_ended(e));
         }
-        if let Some(e) = st.check_ends.iter().find(|e| e.check == check) {
-            return Some(from_ended(e));
-        }
-        // a stage's end: a reused pass's, else its job's in the store
-        let (rec, ends) = st.checks.open_checks().find(|(r, _)| r.check == check)?;
         let stages = rec
             .stages
             .iter()
             .map(|s| {
-                if let Some(end) = ends.get(&s.job).cloned().or_else(|| st.stage_end(&s.job)) {
+                if let Some(end) = st.store.job_end(&s.job) {
                     let row = super::checks::stage_row(s, &end);
                     return StageState {
                         stage: s.stage.clone(),

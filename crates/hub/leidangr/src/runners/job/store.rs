@@ -320,6 +320,14 @@ impl Store {
             .unwrap_or(-1)
     }
 
+    /// How many unit passes the store holds (the tests read it).
+    #[cfg(test)]
+    pub fn pass_count(&self) -> i64 {
+        self.c
+            .query_row("select count(*) from job_unit_pass", [], |r| r.get(0))
+            .unwrap_or(-1)
+    }
+
     /// The transactions made since the last call, in order.
     #[cfg(test)]
     pub fn take_writes(&mut self) -> Vec<Write> {

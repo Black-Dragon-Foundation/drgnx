@@ -20,7 +20,7 @@ use super::redact::{self, Redactor};
 use super::returned;
 use super::sync::{self, Frozen, SyncPlan};
 // the sibling modules the split-off files name as `super::…`
-use super::{check, checks, disk, graph, local, records, telemetry, unitcache, waits};
+use super::{check, checks, disk, graph, local, telemetry, unitcache, waits};
 use crate::exec::Starter;
 use forseti::{
     Accept, Candidate, Drr, Expect, Expected, HistRow, Job, JobId, JobSpec, JobState, JobTrust,
@@ -49,7 +49,6 @@ pub const TICK: Duration = Duration::from_secs(2);
 pub const LOCAL: &str = "local";
 
 /// The `kv` key prefix of this machine's opt-in features of a project (`local-feature/<project>`).
-pub const LOCAL_FEATURE_KV: &str = "local-feature/";
 /// How much sooner a cloud machine must finish than the best own one (`runners-cloud-after`, phase 2).
 const CLOUD_AFTER_S: f64 = 120.0;
 /// How long `connect` waits for a new link's `hello-ok` before it returns with the link still `unreachable` (the link
@@ -449,7 +448,10 @@ fn new_job(s: &Submit, now: u64) -> QJob {
         pending: s.pending.clone(),
         input: s.inputs.as_ref().map(|f| f.input_key.clone()),
         builds: s.spec.derived.build.as_ref().map(|b| b.key.0.clone()),
-        stage: None,
+        stage: s.place.pack.as_ref().map(|p| jb::StageRef {
+            digest: p.stage_id.digest(),
+            tree: p.tree_key.clone(),
+        }),
         shared_why,
         placed_why: None,
         room: None,
@@ -638,12 +640,13 @@ const LOCAL_DISK_EVERY_S: u64 = 600;
 
 /// How long an ended job stays in the job store (`jobs.ended-days`, until its setting comes): a week.
 const ENDED_KEPT_S: u64 = 7 * 24 * 3600;
+/// How long a pass is kept: it goes with its job ([`jb::Store::prune`]), so this is how old an ended job `jobs records
+/// prune` drops.
+const PASSES_KEPT_S: u64 = forseti::passkey::PRUNE_DAYS * 24 * 3600;
 
 struct St {
     /// Every job's one truth ([`super::job::Store`]): the queue keeps no job of its own, and reads it at every look.
     store: jb::Store,
-    /// The jobs' folders (`<state>/hub/exec`): a stage's log is its job's `log` there.
-    logs: PathBuf,
     /// The ends the store gave outside a tick (a release, a stop), for the job layer at the next tick.
     outbox: Vec<Outcome>,
     /// When the store last dropped its old ended jobs ([`ENDED_KEPT_S`]).
@@ -688,8 +691,8 @@ struct St {
     /// Podman is on this machine's PATH ([`Queue::set_local_podman`]): it runs container jobs and builds image
     /// artifacts ([`Queue::no_podman_here`]).
     local_podman: bool,
-    /// This machine's opt-in features per project (`drgnx runner feature local FEATURE on --project P`), kept in
-    /// `runtime.db`'s `kv` as `local-feature/<project>` ([`Queue::set_local_feature`]).
+    /// This machine's opt-in features per project (`drgnx runner feature local FEATURE on --project P`), kept in the
+    /// job store's `local_feature` table ([`Queue::set_local_feature`]).
     local_enabled: BTreeSet<(Feature, ProjectId)>,
     /// The artifact jobs a consumer's `enter` made but has not yet put in the queue: their `Building` row is no stale one.
     entering: BTreeSet<String>,
@@ -708,15 +711,7 @@ struct St {
     drain_off: BTreeMap<String, u64>,
     drain_gave_up: BTreeSet<String>,
     drain_evicted: BTreeSet<String>,
-    /// The per-unit pass records (`pass_records`, migration 17).
-    records: super::records::Records,
-    /// When the pass records are next pruned (seconds since the epoch; daily).
-    records_next: u64,
-    /// The units each unit-keyed job listed and what it will record, until it ends ([`super::unitcache`]).
-    unit_runs: BTreeMap<String, super::unitcache::Run>,
-    /// The unit list of each (project, role, stage)'s last run: its tree's key and the `NAME DIR DEP…` lines.
-    unit_lists: BTreeMap<(String, String, String), (String, String)>,
-    /// The checks under way, the jobs in flight by identity and the author's recent passes ([`super::checks`]).
+    /// The checks under way and the jobs in flight by identity ([`super::checks`]); the passes are the job store's.
     checks: super::checks::Checks,
     /// What the announcements said last of each waiting job ([`super::waits::Said`]); its waits are the store's.
     said: super::waits::Said,
@@ -727,10 +722,6 @@ struct St {
     /// The disk items each machine holds as last read, and when.
     graph_stored: Vec<(String, String)>,
     graph_disk_at: u64,
-    /// Checks that ended and are not yet told ([`Queue::take_check_ends`]).
-    check_ends: Vec<runstav::methods::runners::CheckEnded>,
-    /// The last finished checks, so `jobs/check-state` answers after the end.
-    finished_checks: BTreeMap<String, runstav::methods::runners::CheckEnded>,
     /// The progress guard's stops not yet said ([`Queue::guard_stop`]).
     stops: Vec<super::checks::Notice>,
     /// The guard's line of each local job under it (job id to line), as of its last reading.
@@ -739,10 +730,22 @@ struct St {
 
 impl St {
     /// The queue's state over STORE, nothing else known yet; LOGS: the jobs' folders (`<state>/hub/exec`).
-    fn new(store: jb::Store, logs: PathBuf) -> St {
+    fn new(store: jb::Store) -> St {
+        // the allow-lists and this machine's opt-in features are the store's own rows
+        let allow = super::allow::Allow::from_rows(store.allow_rows());
+        let local_enabled = store
+            .local_feature_rows()
+            .into_iter()
+            .flat_map(|(project, names)| {
+                names
+                    .into_iter()
+                    .filter_map(|n| Feature::parse(&n))
+                    .map(move |f| (f, ProjectId(project.clone())))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         St {
             store,
-            logs,
             outbox: vec![],
             store_pruned: 0,
             wait_limit: None,
@@ -764,9 +767,9 @@ impl St {
             head_told: None,
             prefs: Default::default(),
             disk: Default::default(),
-            allow: Default::default(),
+            allow,
             local_podman: false,
-            local_enabled: Default::default(),
+            local_enabled,
             entering: Default::default(),
             telemetry: Default::default(),
             local_disk_next: 0,
@@ -776,10 +779,6 @@ impl St {
             drain_off: Default::default(),
             drain_gave_up: Default::default(),
             drain_evicted: Default::default(),
-            records: Default::default(),
-            records_next: 0,
-            unit_runs: Default::default(),
-            unit_lists: Default::default(),
             checks: Default::default(),
             said: Default::default(),
             graph: Default::default(),
@@ -787,8 +786,6 @@ impl St {
             graph_pruned: 0,
             graph_stored: vec![],
             graph_disk_at: 0,
-            check_ends: vec![],
-            finished_checks: Default::default(),
             stops: vec![],
             guards: Default::default(),
         }
@@ -888,81 +885,45 @@ impl St {
         }
     }
 
-    /// Job ID ended with VERDICT (the store's [`jb::Effect::Ended`]): what its end means for the checks (an artifact
-    /// job's end is its artifact's: present where it passed, else absent, [`jb::Store::artifact`]).
-    fn on_end(&mut self, id: &str, verdict: &forseti::Verdict) {
-        self.note_check_end(id, verdict);
+    /// Job ID's verdict VERDICT arrives at NOW with the units it ran that passed (EV): its end and their passes, in the
+    /// store's one transaction ([`jb::Store::apply_ended`]).
+    fn apply_ended(
+        &mut self,
+        id: &str,
+        verdict: forseti::Verdict,
+        ev: &jb::Evidence,
+        now: u64,
+    ) -> Vec<(String, jb::Effect)> {
+        let ctx = self.ctx(now);
+        match self.store.apply_ended(id, verdict, ev, &ctx) {
+            Ok(fx) => fx,
+            Err(e) => {
+                tracing::debug!("runners: job {id}: {}", e.message());
+                vec![]
+            }
+        }
     }
 
-    /// What job ID's end means for the checks: an author's pass is kept for reuse (a red or an infra end is kept as a
-    /// red, so it is never answered), and every check whose last stage this was is ready to be told.
-    fn note_check_end(&mut self, id: &str, verdict: &forseti::Verdict) {
-        let now = crate::clock::wall_secs() as u64;
-        let (ran, failed) = self.counts(id);
-        let pack = self.store.get(id).and_then(|j| j.place.pack.clone());
-        if let Some(p) = pack.filter(|p| p.role == forseti::Role::Author) {
-            let pass = matches!(
-                verdict,
-                forseti::Verdict::Pass | forseti::Verdict::Cached(_)
-            );
-            self.checks.record(
-                &p.identity,
-                id,
-                forseti::cachekey::Counts {
-                    ran,
-                    skipped: 0,
-                    failed,
-                    crashed: 0,
-                    counts_rows: ran > 0,
-                },
-                !pass,
-                now,
+    /// Job ID's test rows RESULT says, kept beside the job in the store (how many ran and how many did not pass) before
+    /// its end, for its stage's row in a check: the store reads them in the transaction that ends the job.
+    fn keep_counts(&mut self, id: &str, result: &Value) {
+        let rows = result.get("rows").and_then(Value::as_array);
+        let ran = rows.map_or(0, Vec::len);
+        let failed = rows.into_iter().flatten().filter(|r| {
+            !matches!(
+                r.get("verdict").and_then(Value::as_str),
+                Some("pass" | "skip" | "skipped")
+            )
+        });
+        let failed = failed.count();
+        if ran > 0
+            && let Err(e) = self.store.put_tests(id, ran as u32, failed as u32)
+        {
+            tracing::warn!(
+                "runners: job {id}: its test rows are not kept: {}",
+                e.message()
             );
         }
-        // the checks are taken out while each stage's end is read from the rest of the state
-        let mut checks = std::mem::take(&mut self.checks);
-        let ends = checks.ended(id, &|job| self.stage_end(job));
-        self.checks = checks;
-        self.check_ends.extend(ends);
-    }
-
-    /// Job ID's test rows: how many ran and how many of them did not pass.
-    fn counts(&self, id: &str) -> (u32, u32) {
-        let rows = self.rows.get(id).map(Rows::union).unwrap_or_default();
-        let failed = rows
-            .values()
-            .filter(|r| !matches!(r.verdict.as_str(), "pass" | "skip" | "skipped"))
-            .count() as u32;
-        (rows.len() as u32, failed)
-    }
-
-    /// How job ID ended, as its check's stage row says it, read from the store: its end, the machine its last attempt
-    /// ran on and when that attempt started (its phase history), and its log in its folder (what ran here wrote, or the
-    /// hub's copy of a runner's); none while it goes on.
-    pub(super) fn stage_end(&self, id: &str) -> Option<super::checks::JobEnd> {
-        let j = self.store.get(id)?;
-        let end = j.phase.ended()?.clone();
-        let events = self.store.events(id);
-        let machine = events
-            .iter()
-            .rev()
-            .find_map(|e| e.phase.site().map(|s| s.name().to_string()))
-            .unwrap_or_default();
-        let started = events
-            .iter()
-            .rev()
-            .find(|e| matches!(e.phase, Phase::Running { .. }))
-            .map_or(j.submitted, |e| e.at);
-        let (ran, failed) = self.counts(id);
-        let log = self.logs.join(id).join("log");
-        Some(super::checks::JobEnd {
-            verdict: end.verdict,
-            tests: (ran > 0).then_some((ran, failed)),
-            machine,
-            started,
-            ended: end.at,
-            log: log.is_file().then(|| log.display().to_string()),
-        })
     }
 
     /// The store's jobs in flight that carry a stage's identity: what a job of that identity joins.
@@ -1134,15 +1095,11 @@ pub struct Kept {
     pub history: Vec<HistRow>,
     /// The machine the user moved each recorded session's next jobs to (`asession.machine`): (session, machine).
     pub prefs: Vec<(String, String)>,
-    /// The pass records (`pass_records`).
-    pub records: Vec<super::records::Record>,
-    /// The unit lists of the stages' last runs (`pass_units`).
-    pub unit_lists: Vec<UnitList>,
     /// The resource graph's events (`graph_event`), oldest first.
     pub graph: Vec<super::graph::Event>,
 }
 
-/// What `rq_rows`, `rq_history` and `pass_records` hold.
+/// What `rq_rows` and `rq_history` hold.
 pub async fn kept(db: &urdr::Handle) -> Kept {
     let rows = db
         .read(|c| {
@@ -1224,83 +1181,6 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
             tracing::warn!("runners: the sessions' machines in runtime.db: {e}");
             vec![]
         });
-    let records = db
-        .read(|c| {
-            let mut st = c.prepare(
-                "select stage, key, unit, project, role, machine, \"commit\", dirty, tag, tests, at, last_hit \
-                 from pass_records",
-            )?;
-            let rows = st
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, String>(6)?,
-                        r.get::<_, i64>(7)?,
-                        r.get::<_, Option<String>>(8)?,
-                        r.get::<_, i64>(9)?,
-                        r.get::<_, i64>(10)?,
-                        r.get::<_, i64>(11)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("runners: the pass records in runtime.db: {e}");
-            vec![]
-        })
-        .into_iter()
-        .filter_map(
-            |(stage, key, unit, project, role, machine, commit, dirty, tag, tests, at, last_hit)| {
-                Some(super::records::Record {
-                    stage,
-                    key,
-                    unit,
-                    project,
-                    role: match role.as_str() {
-                        "gate" => forseti::Role::Gate,
-                        "author" => forseti::Role::Author,
-                        _ => return None,
-                    },
-                    machine,
-                    commit,
-                    dirty: dirty != 0,
-                    tag,
-                    tests: tests.max(0) as u32,
-                    at: at.max(0) as u64,
-                    last_hit: last_hit.max(0) as u64,
-                })
-            },
-        )
-        .collect();
-    let unit_lists = db
-        .read(|c| {
-            let mut st =
-                c.prepare("select project, role, stage, tree_key, units from pass_units")?;
-            let rows = st
-                .query_map([], |r| {
-                    Ok(UnitList {
-                        project: r.get(0)?,
-                        role: r.get(1)?,
-                        stage: r.get(2)?,
-                        tree_key: r.get(3)?,
-                        units: r.get(4)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("runners: the unit lists in runtime.db: {e}");
-            vec![]
-        });
     let graph = db.read(super::graph::load).await.unwrap_or_else(|e| {
         tracing::warn!("runners: the graph's events in runtime.db: {e}");
         vec![]
@@ -1309,21 +1189,8 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
         rows,
         history,
         prefs,
-        records,
-        unit_lists,
         graph,
     }
-}
-
-/// The units a unit-keyed stage listed on its last run (`pass_units`): what `jobs green` keys the gate's stages from.
-/// UNITS is the listing as `NAME DIR DEP…` lines, TREE_KEY the frozen tree it was listed at.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnitList {
-    pub project: String,
-    pub role: String,
-    pub stage: String,
-    pub tree_key: String,
-    pub units: String,
 }
 
 /// A keyed attempt's log as the hub writes it: every key sent masked, and how far into the runner's log it has read.
@@ -1643,7 +1510,7 @@ impl Queue {
                 e.message()
             ),
         };
-        let mut st = St::new(store, cfg.exec_root.clone());
+        let mut st = St::new(store);
         // the disk register writes its rows through the queue's store thread
         if let Some(tx) = db.clone() {
             st.disk = super::disk::DiskRegister::new().with_persist(move |op| {
@@ -2057,12 +1924,8 @@ impl Queue {
         }
     }
 
-    /// The allow-lists as `runtime.db` holds them (`kv` rows `allow/<project>/<class>`), loaded once at the start.
-    pub fn load_allow(&self, rows: Vec<(String, String)>) {
-        self.lock().allow = super::allow::Allow::from_kv(rows);
-    }
-
-    /// VALUE added to (ON) or removed from PROJECT's CLASS allow-list, kept in `runtime.db`; the list after.
+    /// VALUE added to (ON) or removed from PROJECT's CLASS allow-list, kept in the job store (`runner_allow`); the list
+    /// after.
     pub fn set_allow(
         &self,
         project: &ProjectId,
@@ -2070,16 +1933,9 @@ impl Queue {
         value: &str,
         on: bool,
     ) -> villa::Result<Vec<String>> {
-        let (list, json) = self.lock().allow.set(project, class, value, on)?;
-        let key = super::allow::kv_key(project.as_str(), class);
-        self.persist(Box::new(move |c| {
-            c.execute(
-                "insert into kv(key, value) values (?1, ?2) on conflict(key) do update set value = excluded.value",
-                [&key, &json],
-            )
-            .map(|_| ())?;
-            Ok(())
-        }));
+        let mut st = self.lock();
+        let list = st.allow.set(project, class, value, on)?;
+        st.store.put_allow(project.as_str(), class, &list)?;
         Ok(list)
     }
 
@@ -2093,60 +1949,35 @@ impl Queue {
         self.lock().local_podman = on;
     }
 
-    /// This machine's opt-in features, as `runtime.db` keeps them (`kv` rows `local-feature/<project>`, a JSON array
-    /// of feature names), loaded once at the start. A row that does not parse is dropped.
-    pub fn load_local_features(&self, rows: Vec<(String, String)>) {
-        let mut set = BTreeSet::new();
-        for (key, value) in rows {
-            let Some(project) = key.strip_prefix(LOCAL_FEATURE_KV) else {
-                continue;
-            };
-            let Ok(names) = serde_json::from_str::<Vec<String>>(&value) else {
-                continue;
-            };
-            for f in names.iter().filter_map(|n| Feature::parse(n)) {
-                set.insert((f, ProjectId(project.to_string())));
-            }
-        }
-        self.lock().local_enabled = set;
-    }
-
-    /// FEATURE switched ON or off on this machine for PROJECT's jobs, kept in `runtime.db`; the set after.
+    /// FEATURE switched ON or off on this machine for PROJECT's jobs, kept in the job store (`local_feature`); the set
+    /// after.
     pub fn set_local_feature(
         &self,
         project: &ProjectId,
         feature: Feature,
         on: bool,
     ) -> BTreeSet<(Feature, ProjectId)> {
-        let (set, names) = {
-            let mut st = self.lock();
-            let entry = (feature, project.clone());
-            if on {
-                st.local_enabled.insert(entry);
-            } else {
-                st.local_enabled.remove(&entry);
-            }
-            let names: Vec<&str> = st
-                .local_enabled
-                .iter()
-                .filter(|(_, p)| p == project)
-                .map(|(f, _)| f.name())
-                .collect();
-            (
-                st.local_enabled.clone(),
-                serde_json::json!(names).to_string(),
-            )
-        };
-        let key = format!("{LOCAL_FEATURE_KV}{}", project.as_str());
-        self.persist(Box::new(move |c| {
-            c.execute(
-                "insert into kv(key, value) values (?1, ?2) on conflict(key) do update set value = excluded.value",
-                [&key, &names],
-            )
-            .map(|_| ())?;
-            Ok(())
-        }));
-        set
+        let mut st = self.lock();
+        let entry = (feature, project.clone());
+        if on {
+            st.local_enabled.insert(entry);
+        } else {
+            st.local_enabled.remove(&entry);
+        }
+        let names: Vec<String> = st
+            .local_enabled
+            .iter()
+            .filter(|(_, p)| p == project)
+            .map(|(f, _)| f.name().to_string())
+            .collect();
+        if let Err(e) = st.store.put_local_features(project.as_str(), &names) {
+            tracing::warn!(
+                "runners: the local features of {}: {}",
+                project.as_str(),
+                e.message()
+            );
+        }
+        st.local_enabled.clone()
     }
 
     /// This machine's opt-in features, per project.
@@ -2390,133 +2221,42 @@ impl Queue {
         for (sid, machine) in k.prefs {
             st.prefs.insert(sid, Machine::parse(Some(&machine)));
         }
-        st.records = super::records::Records::load(k.records);
-        let now = crate::clock::wall_secs() as u64;
-        st.records.prune(now);
-        self.flush_records(&mut st);
-        for l in k.unit_lists {
-            st.unit_lists
-                .insert((l.project, l.role, l.stage), (l.tree_key, l.units));
-        }
         // the graph of the last run's end is the baseline: what the hub starts with is then a change from it
         st.graph = super::graph::at(&k.graph, u64::MAX);
         st.graph_events = k.graph;
     }
 
-    /// The unit list stage STAGE of PROJECT's ROLE listed on its last run, when that run was of the tree TREE_KEY: the
-    /// units with their dependencies. None: it never listed (or the tree changed since), so no key can be made.
+    /// The unit list the latest job of stage ID listed at the tree TREE_KEY: the units with their dependencies. None: none
+    /// listed at this tree, so no key can be made (the passes are the job store's, [`jb::Store::unit_list`]).
     pub fn unit_list(
         &self,
-        project: &str,
-        role: forseti::Role,
-        stage: &str,
+        id: &forseti::stage::StageId,
         tree_key: &str,
     ) -> Option<Vec<forseti::passkey::UnitDef>> {
-        let st = self.lock();
-        let (tree, text) = st.unit_lists.get(&(
-            project.to_string(),
-            role.name().to_string(),
-            stage.to_string(),
-        ))?;
-        if tree != tree_key {
-            return None;
-        }
-        super::unitcache::read_units("lines", text).ok()
+        self.lock().store.unit_list(&id.digest(), tree_key)
     }
 
-    /// Keeps the unit list a run of STAGE listed at TREE_KEY (and writes it to `runtime.db`).
-    fn keep_unit_list(
+    /// The units of stage ID at TREE_KEY (its files FILES) that `jobs green` finds no pass for within MAX_AGE of NOW
+    /// ([`jb::Store::green`]); none: the stage's units were never listed at this tree.
+    pub fn green_missing(
         &self,
-        st: &mut St,
-        project: &str,
-        role: forseti::Role,
-        stage: &str,
+        id: &forseti::stage::StageId,
         tree_key: &str,
-        units: &[forseti::passkey::UnitDef],
-    ) {
-        let text: String = units
-            .iter()
-            .map(|u| format!("{} {} {}\n", u.name, u.dir, u.deps.join(" ")))
-            .collect();
-        let key = (
-            project.to_string(),
-            role.name().to_string(),
-            stage.to_string(),
-        );
-        if st.unit_lists.get(&key) == Some(&(tree_key.to_string(), text.clone())) {
-            return;
-        }
-        st.unit_lists
-            .insert(key.clone(), (tree_key.to_string(), text.clone()));
-        let (p, r, s, t) = (key.0, key.1, key.2, tree_key.to_string());
-        self.persist(Box::new(move |c| {
-            c.execute(
-                "insert or replace into pass_units(project, role, stage, tree_key, units) \
-                 values (?1, ?2, ?3, ?4, ?5)",
-                (p, r, s, t, text),
-            )?;
-            Ok(())
-        }));
+        files: &[(String, String)],
+        now: u64,
+        max_age: Option<u64>,
+    ) -> Option<Vec<String>> {
+        self.lock().store.green(id, tree_key, files, now, max_age)
     }
 
-    /// Writes what the pass records changed to `runtime.db`.
-    fn flush_records(&self, st: &mut St) {
-        use super::records::Change;
-        for change in st.records.take_changes() {
-            self.persist(Box::new(move |c| {
-                match change {
-                    Change::Put(r) => {
-                        c.execute(
-                            "insert or replace into pass_records(stage, key, unit, project, role, machine, \
-                             \"commit\", dirty, tag, tests, at, last_hit) \
-                             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                            (
-                                r.stage,
-                                r.key,
-                                r.unit,
-                                r.project,
-                                r.role.name(),
-                                r.machine,
-                                r.commit,
-                                i64::from(r.dirty),
-                                r.tag,
-                                i64::from(r.tests),
-                                r.at as i64,
-                                r.last_hit as i64,
-                            ),
-                        )?;
-                    }
-                    Change::Hit {
-                        stage,
-                        key,
-                        unit,
-                        project,
-                        role,
-                        at,
-                    } => {
-                        c.execute(
-                            "update pass_records set last_hit = ?1 where stage = ?2 and key = ?3 and unit = ?4 \
-                             and project = ?5 and role = ?6",
-                            (at as i64, stage, key, unit, project, role.name()),
-                        )?;
-                    }
-                    Change::Drop {
-                        stage,
-                        key,
-                        unit,
-                        project,
-                        role,
-                    } => {
-                        c.execute(
-                            "delete from pass_records where stage = ?1 and key = ?2 and unit = ?3 \
-                             and project = ?4 and role = ?5",
-                            (stage, key, unit, project, role.name()),
-                        )?;
-                    }
-                }
-                Ok(())
-            }));
-        }
+    /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse`]).
+    pub fn reuse(
+        &self,
+        id: &forseti::stage::StageId,
+        tree_key: &str,
+        files: &[(String, String)],
+    ) -> Option<(String, u64)> {
+        self.lock().store.reuse(id, tree_key, files)
     }
 
     /// The machines that are the user's own: this one, and the runners of trust `mine`.
@@ -2528,36 +2268,13 @@ impl Queue {
             .collect()
     }
 
-    /// Keeps a pass record (the caller wrote it after a pass on a `mine` runner); false when refused.
-    pub fn record_pass(&self, rec: super::records::Record) -> bool {
-        let mut st = self.lock();
-        let mine = Self::mine_names(&st);
-        let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
-        let ok = st.records.put(rec, &m);
-        self.flush_records(&mut st);
-        ok
-    }
-
-    /// The `at` of the usable record of WANT; counts a hit unless PEEK.
-    pub fn pass_record(&self, want: &super::records::Want, now: u64, peek: bool) -> Option<u64> {
-        let mut st = self.lock();
-        let mine = Self::mine_names(&st);
-        let m = |name: &str| name == LOCAL || mine.iter().any(|n| n == name);
-        let got = if peek {
-            st.records.peek(want, &m)
-        } else {
-            st.records.lookup(want, now, &m)
-        };
-        self.flush_records(&mut st);
-        got
-    }
-
-    /// `jobs records prune`: drops the records unused for 14 days; how many went.
+    /// `jobs records prune`: the passes go with their jobs, so this drops the jobs ended for [`PASSES_KEPT_S`] (14
+    /// days); how many went.
     pub fn prune_records(&self, now: u64) -> usize {
-        let mut st = self.lock();
-        let n = st.records.prune(now);
-        self.flush_records(&mut st);
-        n
+        self.lock()
+            .store
+            .prune(now.saturating_sub(PASSES_KEPT_S))
+            .unwrap_or_default()
     }
 
     /// Count what each job here uses from now on, as READ says (design §0.3 R2, C1): the hub gives its jobs' slices.

@@ -20,6 +20,14 @@ pub struct StageRef {
     pub tree: String,
 }
 
+/// What a stage's job listed and planned: its units, the ones its run records, and the whole-tree key it also records.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub units: Vec<UnitDef>,
+    pub record: Vec<String>,
+    pub whole: Option<String>,
+}
+
 /// One unit of a job's result: its key at the tree, whether it passed, and how many tests it ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitResult {
@@ -85,6 +93,19 @@ impl Store {
 
     /// Keeps the unit list job JOB's stage listed (`NAME DIR DEP…`), beside its row.
     pub fn put_listing(&mut self, job: &str, units: &[UnitDef]) -> villa::Result<()> {
+        self.put_plan(
+            job,
+            &Listed {
+                units: units.to_vec(),
+                record: vec![],
+                whole: None,
+            },
+        )
+    }
+
+    /// Keeps what job JOB listed and what its run will record: the units it runs (a pass of each that passes is its end's
+    /// evidence) and the whole-tree key of a stage with `key-paths`.
+    pub fn put_plan(&mut self, job: &str, plan: &Listed) -> villa::Result<()> {
         let stage = self.get(job).and_then(|j| j.stage).unwrap_or(StageRef {
             digest: String::new(),
             tree: String::new(),
@@ -92,14 +113,14 @@ impl Store {
         self.c
             .execute(
                 "insert or replace into job_listing(job, stage, tree, body) values (?1, ?2, ?3, ?4)",
-                (job, &stage.digest, &stage.tree, encode(&units)?),
+                (job, &stage.digest, &stage.tree, encode(plan)?),
             )
             .map_err(db)?;
         Ok(())
     }
 
-    /// The unit list job JOB listed.
-    pub fn listing(&self, job: &str) -> Option<Vec<UnitDef>> {
+    /// What job JOB listed and planned to record.
+    pub fn plan_of(&self, job: &str) -> Option<Listed> {
         let body: String = self
             .c
             .query_row("select body from job_listing where job = ?1", [job], |r| {
@@ -107,6 +128,11 @@ impl Store {
             })
             .ok()?;
         decode(&body).ok()
+    }
+
+    /// The unit list job JOB listed.
+    pub fn listing(&self, job: &str) -> Option<Vec<UnitDef>> {
+        self.plan_of(job).map(|p| p.units)
     }
 
     /// The unit list of the latest job of STAGE at TREE that listed one.
@@ -119,7 +145,7 @@ impl Store {
                 |r| r.get(0),
             )
             .ok()?;
-        decode(&body).ok()
+        decode::<Listed>(&body).ok().map(|p| p.units)
     }
 
     /// The keys of stage ID's units at TREE (its files FILES): what a job of it is judged by (`gate`: the keys `jobs

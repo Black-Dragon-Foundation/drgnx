@@ -166,7 +166,11 @@ impl StageId {
         let key = self.stage_key(&platform);
         if unit == passkey::PROJECT {
             // the whole tree: every file the stage reads, whatever the units are
-            return passkey::unit_keys(&key, &[], files, &self.key.extras).remove(passkey::PROJECT);
+            let extras = Extras {
+                key_paths: vec![],
+                ..self.key.extras.clone()
+            };
+            return passkey::unit_keys(&key, &[], files, &extras).remove(passkey::PROJECT);
         }
         passkey::unit_keys(&key, units, files, &self.key.extras).remove(unit)
     }

@@ -877,6 +877,15 @@ mod pool_rows {
         let mut s = pooled(id, &script, frozen.clone(), img, "/src/a", Reuse::Always);
         s.place.pack = Some(PackJob {
             stage: "units".into(),
+            stage_id: forseti::stage::StageId {
+                stage: "units".into(),
+                key: forseti::stage::KeyCfg {
+                    lists: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            tree_key: frozen.input_key.clone(),
             units: Some(UnitCache {
                 list: vec!["sh".into(), "-c".into(), "printf 'u1 u1\\nu2 u2\\n'".into()],
                 reader: "lines".into(),
@@ -935,14 +944,26 @@ mod pool_rows {
             .to_vec();
         s.place.pack = Some(PackJob {
             stage: "conformance".into(),
+            stage_id: forseti::stage::StageId {
+                stage: "conformance".into(),
+                key: forseti::stage::KeyCfg {
+                    lists: true,
+                    extras: forseti::passkey::Extras {
+                        key_paths: vec![
+                            ("g1".into(), vec!["g1/".into()]),
+                            ("g2".into(), vec!["g2/".into()]),
+                        ],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            tree_key: frozen.input_key.clone(),
             units: Some(UnitCache {
                 list: vec!["sh".into(), "-c".into(), "printf 'g1 g1\\ng2 g2\\n'".into()],
                 reader: "lines".into(),
                 dialect: Some("args:{name}".into()),
-                key_paths: vec![
-                    ("g1".into(), vec!["g1/".into()]),
-                    ("g2".into(), vec!["g2/".into()]),
-                ],
                 template,
                 tree_key: frozen.input_key.clone(),
                 files: Some(Arc::new(files)),

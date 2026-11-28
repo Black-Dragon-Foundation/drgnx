@@ -30492,6 +30492,14 @@
             "maxLength": 4096,
             "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
             "type": "string"
+          },
+          "CheckRole": {
+            "description": "Whose check it is: an author's (an agent's or the user's tip, the default) or a merge gate's (`jobs check --role\ngate`: the user's or the manager's only; its pack is the base commit's and it shares no warm state with authors).",
+            "enum": [
+              "author",
+              "gate"
+            ],
+            "type": "string"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -30504,6 +30512,17 @@
               "string",
               "null"
             ]
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CheckRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whose passes answer: the gate's (the default; the gate's stages are read from the base commit) or the author's\nown (`--role author`; the stages the check of the tip would run)."
           },
           "run": {
             "type": "boolean"

@@ -2002,12 +2002,12 @@ fn a_job_whose_tree_moved_under_it_keeps_no_facts() {
          git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm two",
             Duration::from_secs(30),
         );
-        let (a, _) = r.start_or_reuse(moved.clone()).await.unwrap();
+        let a = r.start(moved.clone()).await.unwrap();
         let row = ended(&r, &a).await;
         assert_eq!(row.status, ExecStatus::Done);
         assert_eq!(r.facts(&a), None, "the tree moved: no facts");
-        let (b, reused) = r.start_or_reuse(moved).await.unwrap();
-        assert!(!reused && b != a);
+        let b = r.start(moved).await.unwrap();
+        assert!(b != a);
         ended(&r, &b).await;
     })
 }
@@ -2025,7 +2025,7 @@ fn an_edit_left_uncommitted_while_a_job_ran_moves_its_tree() {
             "echo 'test a ... ok'; echo changed > a.txt",
             Duration::from_secs(30),
         );
-        let (a, _) = r.start_or_reuse(edited).await.unwrap();
+        let a = r.start(edited).await.unwrap();
         let row = ended(&r, &a).await;
         assert_eq!(row.status, ExecStatus::Done);
         assert_eq!(
@@ -2052,7 +2052,7 @@ fn a_moved_job_names_the_files_that_changed() {
             "echo 'test a ... ok'; for n in 1 2 3 4 5 6; do echo x > out$n.log; done; rm a.txt",
             Duration::from_secs(30),
         );
-        let (a, _) = r.start_or_reuse(writes).await.unwrap();
+        let a = r.start(writes).await.unwrap();
         ended(&r, &a).await;
         assert_eq!(r.facts(&a), None);
         let (files, facts) = r.moved(&a).expect("its tree moved");
@@ -2101,10 +2101,10 @@ fn repo_with_a_commit(dir: &Path) -> String {
     git(&["rev-parse", "HEAD^{tree}"])
 }
 
-/// Every job records what it ran on (tree key, env stamp, platform, selector); a green job with the same facts is
-/// reused, a red one never is, a change to the tree is a new key, and a selector the pack marks `no-cache` always runs.
+/// Every job records what it ran on (tree key, env stamp, platform, selector); a change to the tree is a new key. (A pass
+/// is reused from the job store's pass index, by a stage's identity: never by scanning the jobs' folders.)
 #[test]
-fn a_green_job_is_reused_and_a_red_one_never() {
+fn a_job_records_what_it_ran_on() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let w = d.path().join("w");
@@ -2116,8 +2116,7 @@ fn a_green_job_is_reused_and_a_red_one_never() {
             "echo 'test a ... ok'",
             Duration::from_secs(30),
         );
-        let (a, reused) = r.start_or_reuse(green.clone()).await.unwrap();
-        assert!(!reused);
+        let a = r.start(green.clone()).await.unwrap();
         ended(&r, &a).await;
         let f = r.facts(&a).expect("the job's facts");
         assert_eq!(f.tree_key, tree);
@@ -2132,28 +2131,11 @@ fn a_green_job_is_reused_and_a_red_one_never() {
             f.selector
         );
         assert!(!f.env_stamp.is_empty());
-        assert_eq!(
-            r.start_or_reuse(green.clone()).await.unwrap(),
-            (a.clone(), true)
-        );
-
-        let red = spec(
-            Starter::User,
-            &w,
-            "echo 'test b ... FAILED'; exit 101",
-            Duration::from_secs(30),
-        );
-        let (b, reused) = r.start_or_reuse(red.clone()).await.unwrap();
-        assert!(!reused);
-        ended(&r, &b).await;
-        let (b2, reused) = r.start_or_reuse(red).await.unwrap();
-        assert!(!reused && b2 != b);
-        ended(&r, &b2).await;
 
         // uncommitted work is another tree key
         crate::fsio::write(w.join("a.txt"), "changed\n").unwrap();
-        let (c, reused) = r.start_or_reuse(green.clone()).await.unwrap();
-        assert!(!reused && c != a);
+        let c = r.start(green).await.unwrap();
+        assert!(c != a);
         ended(&r, &c).await;
         assert!(
             r.facts(&c)
@@ -2161,12 +2143,6 @@ fn a_green_job_is_reused_and_a_red_one_never() {
                 .tree_key
                 .starts_with(&format!("{tree}+"))
         );
-
-        // a no-cache selector runs every time
-        r.set_no_cache(vec!["test a".into()]);
-        let (e, reused) = r.start_or_reuse(green).await.unwrap();
-        assert!(!reused && e != c);
-        ended(&r, &e).await;
     })
 }
 

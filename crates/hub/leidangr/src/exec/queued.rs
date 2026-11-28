@@ -43,28 +43,6 @@ impl Inner {
         Some(f)
     }
 
-    /// The newest green job whose facts are F: done, exit 0, no failed row, not on a `shared` runner.
-    pub(super) fn green_with(&self, f: &vordr::facts::Facts) -> Option<String> {
-        let rd = std::fs::read_dir(&self.root).ok()?;
-        let mut found: Vec<(f64, String)> = rd
-            .flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter_map(|id| {
-                let end = self.end(&id)?;
-                let green = end.status == ExecStatus::Done
-                    && end.exit == Some(0)
-                    && !end
-                        .rows
-                        .iter()
-                        .any(|r| r.verdict == vordr::rows::Verdict::Fail)
-                    && !self.dir(&id).join(SHARED).exists();
-                (green && self.facts(&id).as_ref() == Some(f)).then_some((end.ended, id))
-            })
-            .collect();
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        found.into_iter().next().map(|(_, id)| id)
-    }
-
     pub(super) fn save_meta(&self, m: &Meta) -> Result<(), Refusal> {
         let dir = self.dir(&m.id);
         let tmp = dir.join("meta.tmp");

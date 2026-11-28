@@ -119,6 +119,8 @@ pub enum Sub {
         target: String,
         run: bool,
         tag: Option<String>,
+        /// Whose passes answer: the gate's (the default) or the author's own.
+        role: CheckRole,
     },
     /// `records prune`: the pass records unused for 14 days go now.
     RecordsPrune,
@@ -444,11 +446,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             _ => return Err(bad("records is `prune`")),
         },
         Some("green") => {
-            allowed(&["run", "tag"])?;
+            allowed(&["run", "tag", "role"])?;
+            let role = match val("role").as_deref() {
+                None | Some("gate") => CheckRole::Gate,
+                Some("author") => CheckRole::Author,
+                Some(other) => return Err(bad(format!("--role is author or gate, not {other:?}"))),
+            };
             Sub::Green {
                 target: one("a worktree or a commit", &rest)?,
                 run: has("run"),
                 tag: val("tag"),
+                role,
             }
         }
         Some("project") => match rest.split_first() {
@@ -586,7 +594,12 @@ impl JobsCommand {
                 kind.as_ref()
                     .map_or_else(|| json!({}), |k| json!({"kind": k})),
             ),
-            Sub::Green { target, run, tag } => {
+            Sub::Green {
+                target,
+                run,
+                tag,
+                role,
+            } => {
                 let is_commit = (7..=40).contains(&target.len())
                     && target.bytes().all(|b| b.is_ascii_hexdigit())
                     && !cwd.join(target).exists();
@@ -600,6 +613,9 @@ impl JobsCommand {
                 }
                 if let Some(t) = tag {
                     p["tag"] = json!(t);
+                }
+                if *role == CheckRole::Author {
+                    p["role"] = json!("author");
                 }
                 ("jobs/green", p)
             }
@@ -1708,6 +1724,16 @@ mod tests {
                 json!({"worktree": "/w/wt", "run": true, "tag": "g1"})
             ))
         );
+        // --role author asks the author's passes; the gate's is the default and is not sent
+        assert_eq!(
+            m(&["green", "wt", "--role", "author"]),
+            Some(("jobs/green", json!({"worktree": "/w/wt", "role": "author"})))
+        );
+        assert_eq!(
+            m(&["green", "wt", "--role", "gate"]),
+            Some(("jobs/green", json!({"worktree": "/w/wt"})))
+        );
+        assert!(p(&["green", "wt", "--role", "x"]).is_err());
         assert!(p(&["green"]).is_err());
         assert!(p(&["green", "a", "b"]).is_err());
         assert!(p(&["green", "wt", "--wat"]).is_err());

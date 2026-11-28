@@ -40,10 +40,12 @@ impl Queue {
         for name in names {
             self.health(&mut st, &name, now);
         }
-        // the clock: deadlines of waits, the stop waits, the graces of detached attempts
-        for j in st.store.live() {
-            let fx = st.apply(&j.id, jb::Event::Clock, now);
-            self.carry(&mut st, fx, None, now, &mut t.outcomes);
+        // the clock: deadlines of waits, the stop waits, the graces of detached attempts: only the jobs whose time has
+        // come are looked at ([`jb::Store::run_due`])
+        let ctx = st.ctx(now);
+        match st.store.run_due(&ctx) {
+            Ok(fx) => self.carry(&mut st, fx, None, now, &mut t.outcomes),
+            Err(e) => tracing::warn!("runners: the job store's clock: {}", e.message()),
         }
         // a job's needs before anything else (design §5.2 item 2): the store holds a job whose need hasn't ended, and
         // ends one whose need failed; a path held exclusively (a `locked` cache, `state`): one job at a time; of two
@@ -95,12 +97,6 @@ impl Queue {
             if !t.evict.contains(&id) {
                 t.evict.push(id);
             }
-        }
-        // the pass records unused for 14 days, once a day
-        if now >= st.records_next {
-            st.records_next = now + 86_400;
-            st.records.prune(now);
-            self.flush_records(&mut st);
         }
         // and its disk, every ten minutes: the runner's guard in process, its report into the register
         if now >= st.local_disk_next {

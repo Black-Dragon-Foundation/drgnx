@@ -38,7 +38,6 @@ pub mod link;
 pub mod local;
 pub mod projects;
 pub mod queue;
-pub mod records;
 pub mod redact;
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod registry;

@@ -2,7 +2,7 @@
 //!
 //! - [`exec`]: the execution layer: a job's unit or process group, its log, result and wake, its sandbox, its
 //!   container and network, the progress guard, and the job's queue entry;
-//! - [`runners`]: the queue over every machine, the runners' link, sync, keys, returned changes, records and clouds.
+//! - [`runners`]: the queue over every machine, the runners' link, sync, keys, returned changes and clouds.
 //!
 //! The `exec/*` and `runners/*` method handlers stay in `ratatoskr` (they read the front); it reaches this crate as
 //! `crate::exec` and `crate::runners`.  What a job reaches above this crate comes in through [`exec::Hooks`]: the

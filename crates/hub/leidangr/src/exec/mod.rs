@@ -650,8 +650,6 @@ pub struct Runner {
     inner: OnceLock<Arc<Inner>>,
     live: Arc<Live>,
     events: tokio::sync::broadcast::Sender<JobEvent>,
-    /// The rule pack's `no-cache` words ([`Runner::set_no_cache`]).
-    no_cache: Mutex<Vec<String>>,
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
     starting: Mutex<Vec<PathBuf>>,
     unsettled: Arc<Unsettled>,
@@ -667,7 +665,6 @@ impl Default for Runner {
             inner: OnceLock::new(),
             live: Arc::default(),
             events: tokio::sync::broadcast::channel(256).0,
-            no_cache: Mutex::default(),
             starting: Mutex::default(),
             unsettled: Arc::default(),
             #[cfg(feature = "test-hooks")]
@@ -889,35 +886,6 @@ impl Runner {
             }
             // this machine builds image artifacts only with podman
             queue.set_local_podman(hooks.podman.is_some());
-            // the allow-lists and this machine's opt-in features, as `runtime.db` keeps them
-            if let Some(handle) = hooks.runtime.clone() {
-                let q = queue.clone();
-                crate::clock::spawn("runners:allow-load", async move {
-                    let rows = handle
-                        .read(|c| {
-                            let mut s = c.prepare(
-                                "select key, value from kv where key like 'allow/%' or key like 'local-feature/%'",
-                            )?;
-                            let rows = s
-                                .query_map([], |r| {
-                                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                                })?
-                                .collect::<Result<Vec<_>, _>>()?;
-                            Ok(rows)
-                        })
-                        .await;
-                    match rows {
-                        Ok(rows) => {
-                            let (local, allow): (Vec<_>, Vec<_>) = rows
-                                .into_iter()
-                                .partition(|(k, _)| k.starts_with(queue::LOCAL_FEATURE_KV));
-                            q.load_local_features(local);
-                            q.load_allow(allow);
-                        }
-                        Err(e) => tracing::warn!("runners: the allow-lists in runtime.db: {e}"),
-                    }
-                });
-            }
             let inner = Arc::new(Inner {
                 root,
                 hooks,
@@ -946,7 +914,10 @@ impl Runner {
             }));
             fresh = Some(links);
             crate::soft::done(
-                self.live.jobs.set(Arc::downgrade(&inner)).map_err(|_| "set"),
+                self.live
+                    .jobs
+                    .set(Arc::downgrade(&inner))
+                    .map_err(|_| "set"),
                 "the live jobs' view",
             );
             inner
@@ -1005,28 +976,6 @@ impl Runner {
     /// once; the user's servers (no time box) never queue.
     pub async fn start(&self, spec: ExecSpec) -> Result<String, Refusal> {
         self.inner()?.clone().start(spec).await
-    }
-
-    /// Start SPEC, or answer the green job that already ran it on the same facts (`vordr::facts`: tree key, env stamp,
-    /// platform, selector): `(id, reused)`.  Only a green counts (exit 0, no failed row, not run on a `shared`
-    /// runner); a red is never reused, and a selector holding one of the `no-cache` words ([`Runner::set_no_cache`])
-    /// always runs.
-    pub async fn start_or_reuse(&self, spec: ExecSpec) -> Result<(String, bool), Refusal> {
-        let i = self.inner()?.clone();
-        let facts = facts_of(&spec).await;
-        if let Some((f, _)) = &facts
-            && vordr::facts::cacheable(&f.selector, &saman::lock(&self.no_cache))
-            && let Some(id) = i.green_with(f)
-        {
-            return Ok((id, true));
-        }
-        i.start_with(spec, facts).await.map(|id| (id, false))
-    }
-
-    /// The words the rule pack marks `no-cache` (clock-, network- or machine-dependent groups): a job whose selector
-    /// holds one is never served from the cache.
-    pub fn set_no_cache(&self, words: Vec<String>) {
-        *saman::lock(&self.no_cache) = words;
     }
 
     /// Job ID's facts as recorded at its submit, with the machine it ran on (a runner's job: `runner/NAME`, its env

@@ -933,6 +933,10 @@ pub struct GreenParams {
     pub run: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<Bounded<String, 64>>,
+    /// Whose passes answer: the gate's (the default; the gate's stages are read from the base commit) or the author's
+    /// own (`--role author`; the stages the check of the tip would run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<CheckRole>,
 }
 
 /// One gate unit without a usable pass record (`unit` is empty for a stage that lists none).

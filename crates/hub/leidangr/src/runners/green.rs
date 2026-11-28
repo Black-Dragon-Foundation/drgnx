@@ -6,22 +6,10 @@
 //! Exit codes: 0 green, 1 something is missing, 2 no answer (no hub, no project file, no `[gate]`, key material failed).
 //! A stage that was never recorded is never assumed green.
 
-use std::collections::BTreeMap;
-
 use forseti::Role;
 use vordr::jobs::JobPack;
 
 use super::jobpack::Source;
-
-/// One stage of the gate with the keys of its units at this tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GateStage {
-    pub stage: String,
-    /// A record older than this counts as missing.
-    pub max_age: Option<u64>,
-    /// `unit -> key`.
-    pub units: BTreeMap<String, String>,
-}
 
 /// What a tree lacks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,28 +42,15 @@ pub fn gate_of(src: &dyn Source) -> villa::Result<Vec<(String, Option<u64>)>> {
     gate_stages(&found.pack)
 }
 
-/// Which units of the gate's stages lack a usable record at NOW. HAVE gives the `at` of the record of (stage, unit, key),
-/// when one exists.
-pub fn check(
-    stages: &[GateStage],
-    now: u64,
-    have: &dyn Fn(&str, &str, &str) -> Option<u64>,
-) -> Green {
-    let mut missing = Vec::new();
-    for s in stages {
-        if s.units.is_empty() {
-            missing.push((s.stage.clone(), String::new()));
-            continue;
-        }
-        for (unit, key) in &s.units {
-            let ok = have(&s.stage, unit, key)
-                .is_some_and(|at| forseti::passkey::fresh_enough(at, now, s.max_age));
-            if !ok {
-                missing.push((s.stage.clone(), unit.clone()));
-            }
-        }
+/// The gate's missing units from the job store's answers: `(stage, units without a fresh pass)`, in the gate's order. The
+/// store ([`super::job::Store::green`]) keys each stage's units and reads the passes; this only lists what it found.
+pub fn missing_of(answers: Vec<(String, Vec<String>)>) -> Green {
+    Green {
+        missing: answers
+            .into_iter()
+            .flat_map(|(stage, units)| units.into_iter().map(move |u| (stage.clone(), u)))
+            .collect(),
     }
-    Green { missing }
 }
 
 /// The `MISSING stage unit` lines, one each.
@@ -114,82 +89,24 @@ mod tests {
     use super::*;
     use forseti::Role;
 
-    fn stage(name: &str, max_age: Option<u64>, units: &[(&str, &str)]) -> GateStage {
-        GateStage {
-            stage: name.into(),
-            max_age,
-            units: units
-                .iter()
-                .map(|(u, k)| (u.to_string(), k.to_string()))
-                .collect(),
-        }
-    }
-
-    fn gate() -> Vec<GateStage> {
-        vec![
-            stage("clippy", None, &[("a", "ka"), ("b", "kb")]),
-            stage("nextest", None, &[("a", "na"), ("b", "nb")]),
-            stage("deny", Some(24 * 3600), &[(".", "kd")]),
-        ]
-    }
-
-    /// Every (stage, unit, key) of the fixture at time 100.
-    fn all(stage: &str, unit: &str, key: &str) -> Option<u64> {
-        let known = [
-            ("clippy", "a", "ka"),
-            ("clippy", "b", "kb"),
-            ("nextest", "a", "na"),
-            ("nextest", "b", "nb"),
-            ("deny", ".", "kd"),
-        ];
-        known.contains(&(stage, unit, key)).then_some(100)
-    }
-
-    // [D] pure
+    // [D] pure: the store's answers (the units without a fresh pass; its own tests cover the keys, the age and the
+    // architecture) become the MISSING lines and the exit code
     #[test]
-    fn green_is_0_only_when_every_record_exists() {
-        let g = check(&gate(), 200, &all);
+    fn green_is_0_only_when_nothing_is_missing() {
+        let g = missing_of(vec![("clippy".into(), vec![]), ("deny".into(), vec![])]);
         assert_eq!(g, Green::default());
         assert_eq!(lines(&g), "");
         assert_eq!(exit_code(&Ok(g)), 0);
-        let none = |_: &str, _: &str, _: &str| None;
-        let g = check(&gate(), 200, &none);
-        assert_eq!(g.missing.len(), 5);
+        let g = missing_of(vec![
+            ("clippy".into(), vec!["b".into()]),
+            ("nextest".into(), vec!["a".into(), "b".into()]),
+        ]);
+        assert_eq!(g.missing.len(), 3);
+        assert_eq!(
+            lines(&g),
+            "MISSING clippy b\nMISSING nextest a\nMISSING nextest b\n"
+        );
         assert_eq!(exit_code(&Ok(g)), 1);
-        // a stage that was never recorded is never assumed green: an empty gate has nothing to ask, and a gate whose
-        // stage lists no unit is missing the stage itself
-        let nothing = [stage("clippy", None, &[])];
-        let g = check(&nothing, 200, &all);
-        assert_eq!(g.missing, [("clippy".to_string(), String::new())]);
-    }
-
-    // [D] pure
-    #[test]
-    fn a_missing_record_is_listed() {
-        // b's key moved: its clippy record is for the old one
-        let moved = |stage: &str, unit: &str, key: &str| -> Option<u64> {
-            if (stage, unit) == ("clippy", "b") && key == "kb" {
-                None
-            } else {
-                all(stage, unit, key)
-            }
-        };
-        let g = check(&gate(), 200, &moved);
-        assert_eq!(g.missing, [("clippy".to_string(), "b".to_string())]);
-        assert_eq!(lines(&g), "MISSING clippy b\n");
-    }
-
-    // [D] pure
-    #[test]
-    fn an_old_record_past_max_age_is_missing() {
-        // the deny record is at 100; 24 h later and a second it is too old, a second earlier it still counts
-        let at = 100 + 24 * 3600;
-        assert_eq!(check(&gate(), at, &all), Green::default());
-        let g = check(&gate(), at + 1, &all);
-        assert_eq!(g.missing, [("deny".to_string(), ".".to_string())]);
-        // a stage without a max-age never expires
-        let g = check(&gate()[..2], 100 + 365 * 24 * 3600, &all);
-        assert_eq!(g, Green::default());
     }
 
     // [D] pure

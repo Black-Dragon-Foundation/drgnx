@@ -16,10 +16,8 @@ impl Queue {
         for (id, e) in fx {
             match e {
                 jb::Effect::Ended(v) => {
-                    st.on_end(&id, &v);
                     st.attempts.forget(&id);
                     Self::put_attempts(st, &id);
-                    st.unit_runs.remove(&id);
                     st.on.remove(&id);
                     self.drop_rows(st, &id);
                     if told == Some(id.as_str()) {
@@ -194,17 +192,30 @@ impl Queue {
         wall_s: f64,
         now: u64,
     ) -> Option<End> {
+        let result = json!({"verdict": verdict, "wall_s": wall_s});
+        self.end_here(id, verdict, &result, jb::Evidence::default(), now)
+    }
+
+    /// Job ID ended here with VERDICT as RESULT says, with the units it ran that passed (EV): the store's one end.
+    fn end_here(
+        &self,
+        id: &str,
+        verdict: forseti::Verdict,
+        result: &Value,
+        ev: jb::Evidence,
+        now: u64,
+    ) -> Option<End> {
         let mut st = self.lock();
         if let Some(j) = st.job(id).filter(|j| j.phase.here()) {
-            let result = json!({"verdict": verdict, "wall_s": wall_s});
-            let fx = st.apply(id, jb::Event::Verdict(verdict.clone()), now);
+            st.keep_counts(id, result);
+            let fx = st.apply_ended(id, verdict.clone(), &ev, now);
             let mut out = vec![];
             self.carry(&mut st, fx, Some(id), now, &mut out);
             st.outbox.extend(out);
             if j.kind != jb::Kind::Server
                 && matches!(verdict, forseti::Verdict::Pass | forseti::Verdict::Red)
             {
-                self.record_run(&mut st, &j.spec, LOCAL, &result, now);
+                self.record_run(&mut st, &j.spec, LOCAL, result, now);
             }
         }
         st.store.get(id)?.phase.ended().cloned()
@@ -219,8 +230,10 @@ impl Queue {
         text: &str,
         now: u64,
     ) -> Option<(Option<Vec<String>>, bool)> {
-        let _stub = (id, text, now, &self.local);
-        None
+        let mut st = self.lock();
+        let ans = Self::plan_units(&mut st, id, text, None, now);
+        ans.run.as_ref()?;
+        Some((ans.argv, ans.skip))
     }
 
     /// Job ID's attempt here ended as RESULT says (its verdict and rows, as a runner's `finished` frame gives them): the
@@ -228,8 +241,8 @@ impl Queue {
     /// history row and what the job layer is told. The job's end as the store keeps it.
     pub fn finish_here(&self, id: &str, result: &Value, now: u64) -> Option<End> {
         let verdict = verdict_of(result)?;
-        let wall_s = result.get("wall_s").and_then(Value::as_f64).unwrap_or(0.0);
-        self.ended_here(id, verdict, wall_s, now)
+        let ev = Self::evidence_of(&self.lock(), id, result, None);
+        self.end_here(id, verdict, result, ev, now)
     }
 
     /// Job ID's process here exited, or it never started (its slot dropped): its room goes with the store's end. One
