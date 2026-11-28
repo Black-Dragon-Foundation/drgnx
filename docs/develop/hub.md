@@ -1553,7 +1553,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/project-remove` | user | `{id: string}` | `boolean` | yes |
 | `jobs/records-prune` | user | `{}` | `{pruned: natnum}` | no |
 | `jobs/retire` | user | `{paths: [AbsPath]}` | `{released: natnum}` | no |
-| `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine]}` | no |
+| `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine], waiters?: [WaiterLine]}` | no |
 | `jobs/why` | user, agent | `{id: Id}` | `{steps?: [WhyStep]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
 | `machines/move` | user | `{machine: string, target: string}` | `{card?: string, moved: boolean, said: string}` | yes |
@@ -1615,6 +1615,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/check` | user | `{name: Id}` | `Runner` | yes |
 | `runners/disk` | user, agent | `{name?: Id}` | `{machines?: [MachineDisk]}` | no |
 | `runners/feature` | user | `{feature: string, name: Id, on: boolean, project: string}` | `Runner` | yes |
+| `runners/graph` | user, agent | `{around?: string, at?: natnum, depth?: natnum}` | `{edges?: [GraphEdge], nodes?: [GraphNode]}` | no |
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
 | `runners/keys-held` | user | `{}` | `{names?: [KeyName]}` | no |
 | `runners/list` | user | `{}` | `{runners?: [Runner]}` | no |
@@ -1623,9 +1624,12 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |
 | `runners/remove` | user | `{confirm: boolean, name: Id}` | `{name: string}` | yes |
 | `runners/set` | user | `{accept?: "all" \| "heavy", island?: string, name: Id, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, trust?: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/switch` | user | `{battery_ok?: boolean, heavy_for_min?: natnum, max_job_mib?: natnum}` | `{battery_ok: boolean, heavy_until?: natnum, max_job_mib?: natnum}` | no |
 | `runners/telemetry/range` | user | `{from: natnum, ids?: [string], level: string, runner: Id, step_ms?: natnum, to: natnum}` | `{markers?: [TelemetryMarker], series?: [TelemetrySeries]}` | no |
 | `runners/telemetry/subscribe` | user | `{every_ms?: natnum, ids?: [string], level: string, runner: Id}` | `{every_ms: natnum, level: string, runner: Id, watch: natnum}` | no |
 | `runners/unbench` | user | `{name: Id}` | `Runner` | yes |
+| `runners/uses` | user, agent | `{item: string}` | `{holders?: [string]}` | no |
+| `runners/why` | user, agent | `{at?: natnum, job: string}` | `{lines?: [string]}` | no |
 | `say/end` | user | `{id: Id}` | `boolean` | yes |
 | `say/revise` | user | `{id: Id, text: Text}` | `boolean` | yes |
 | `say/start` | user | `{profile?: string, project?: Id, repo: AbsPath, text: Text}` | `{id: string}` | yes |
