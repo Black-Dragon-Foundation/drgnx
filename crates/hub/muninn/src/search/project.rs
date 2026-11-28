@@ -32,7 +32,7 @@
 
 use super::caches::Caches;
 use super::history::{Filter, History, HistoryStatus, SyncReport};
-use super::manage::{META_STATE, PauseWhy, RootState, UserState};
+use super::manage::{META_STATE, PauseWhy, RootState, UserSet, UserState};
 use super::sources::{
     ChainEntry, DocSource, FillOutcome, Item, Slot, Source, SourceChain, run_pass_with,
 };
@@ -370,8 +370,6 @@ struct Gate {
     hold_until: Option<tokio::time::Instant>,
     /// A task waits for the hold to end.
     timer: bool,
-    /// `index now`: tier 2 runs on battery until nothing is missing.
-    overriding: bool,
 }
 
 struct Inner {
@@ -403,9 +401,12 @@ struct Inner {
     /// The hub's state directory: the disk floor is its filesystem's.
     state_dir: PathBuf,
     gate: Mutex<Gate>,
-    /// What the user set (`search/pause`, `resume`, `stop`), as the store's `index_state` keeps it.
-    user: Mutex<UserState>,
+    /// What the user set (`search/pause`, `resume`, `stop`, `index now`), as the store's `index_state` keeps it.
+    user: Mutex<UserSet>,
     wake: Notify,
+    /// What tier 2's loop did last (its one writer): one input of [`Inner::tier2_state`].
+    pass: Mutex<Tier2>,
+    /// [`Inner::tier2_state`] as of its inputs' last change, sent to every reader.
     status: watch::Sender<Status>,
     tier1: tokio::sync::Mutex<()>,
     events: Mutex<Option<Receiver<WatchEvent>>>,
@@ -505,7 +506,7 @@ impl Project {
         }
         // edits may have happened while the hub was down: every tree is checked on its next use
         store.trees_reopened().await?;
-        let user = UserState::parse(store.meta_get(META_STATE).await?.as_deref());
+        let user = UserSet::parse(store.meta_get(META_STATE).await?.as_deref());
         let (status, _) = watch::channel(Status {
             tier2: Tier2::Waiting(Wait::User),
             embedded: 0,
@@ -537,6 +538,7 @@ impl Project {
                 gate: Mutex::new(Gate::default()),
                 user: Mutex::new(user),
                 wake: Notify::new(),
+                pass: Mutex::new(Tier2::Waiting(Wait::User)),
                 status,
                 tier1: tokio::sync::Mutex::new(()),
                 events: Mutex::new(None),
@@ -555,6 +557,7 @@ impl Project {
             }),
             tier2: Mutex::new(None),
         };
+        p.inner.restate();
         // what changed while the hub was down is dirty now; a listing that fails leaves it to the first pass, which
         // says why
         let inner = p.inner.clone();
@@ -844,13 +847,11 @@ impl Project {
     }
 
     /// `search/index` with `now`: tier 2 runs on battery and on a busy machine too (not below the disk floor), until
-    /// nothing is missing.
-    pub fn index_now(&self) {
-        {
-            let mut g = saman::lock(&self.inner.gate);
-            g.overriding = true;
-        }
+    /// nothing is missing. Kept in the store with the user's state: a restart, a stop or a resume keeps it.
+    pub async fn index_now(&self) -> Result<(), ProjectError> {
+        self.inner.set_now(true).await?;
         self.inner.wake.notify_one();
+        Ok(())
     }
 
     /// More sources for tier 2 (a lookup source, an engine): before [`start_tier2`](Self::start_tier2).
@@ -859,6 +860,7 @@ impl Project {
             let mut s = saman::lock(&self.inner.sources);
             s.extend(more);
         }
+        self.inner.restate();
     }
 
     /// Tier 2's sources are SOURCES from now on, and WAIT why the engine is not among them (none: it is, or the chain
@@ -874,6 +876,7 @@ impl Project {
             *s = sources;
             *saman::lock(&self.inner.engine_wait) = wait;
         }
+        self.inner.restate();
         self.inner.wake.notify_one();
     }
 
@@ -931,37 +934,33 @@ impl Project {
             h.abort();
             crate::soft::done(h.await, "project");
         }
-        self.inner.publish(Tier2::Waiting(Wait::User));
         Ok(())
     }
 
-    /// The root's state as the user sees it: the user's pause or stop first, then what tier 2 waits for.
+    /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.
     pub fn state(&self) -> RootState {
         match self.inner.user() {
             UserState::Stopped => return RootState::Stopped,
             UserState::Paused => return RootState::Paused(PauseWhy::User),
             UserState::On => {}
         }
-        match self.inner.status.borrow().tier2 {
+        let tier2 = self.inner.status.borrow().tier2.clone();
+        match tier2 {
             Tier2::Waiting(Wait::Battery) => RootState::Paused(PauseWhy::Battery),
             Tier2::Waiting(Wait::Load) => RootState::Paused(PauseWhy::Load),
             Tier2::Waiting(Wait::DiskFloor) => RootState::Paused(PauseWhy::DiskFloor),
-            Tier2::Failed { .. } => RootState::Paused(PauseWhy::NoEmbedder),
+            // no source at all, or none answered its probe (a built-in model not downloaded, a server not there)
+            Tier2::Waiting(Wait::NoSource(Some(why))) => RootState::Paused(PauseWhy::Engine(why)),
+            Tier2::Waiting(Wait::NoSource(None)) => RootState::Paused(PauseWhy::NoEmbedder),
+            Tier2::Waiting(Wait::Held { device, by }) => {
+                RootState::Paused(PauseWhy::Engine(format!("{by} uses {device}")))
+            }
+            Tier2::Failed { reason, .. } => {
+                RootState::Paused(PauseWhy::Failed(reason.detail().to_owned()))
+            }
             Tier2::Running | Tier2::Waiting(Wait::Typing) => RootState::Running,
-            // no source at all, or none answered its probe (no chain formed: a built-in model not downloaded, a
-            // server not there)
-            Tier2::Idle | Tier2::Waiting(Wait::User | Wait::NoSource(_) | Wait::Held { .. })
-                if self.inner.sources().is_empty()
-                    || saman::lock(&self.inner.chains).is_empty() =>
-            {
-                match saman::lock(&self.inner.engine_wait).clone() {
-                    Some(why) => RootState::Paused(PauseWhy::Engine(why)),
-                    None => RootState::Paused(PauseWhy::NoEmbedder),
-                }
-            }
-            Tier2::Idle | Tier2::Waiting(Wait::User | Wait::NoSource(_) | Wait::Held { .. }) => {
-                RootState::Idle
-            }
+            // the user's wait while the user's state is on: tier 2 has not looked yet
+            Tier2::Idle | Tier2::Waiting(Wait::User) => RootState::Idle,
         }
     }
 
@@ -1973,24 +1972,83 @@ impl Inner {
     }
 
     fn user(&self) -> UserState {
+        self.user_set().state
+    }
+
+    /// `index now` holds.
+    fn now(&self) -> bool {
+        self.user_set().now
+    }
+
+    fn user_set(&self) -> UserSet {
         {
             let u = saman::lock(&self.user);
             *u
         }
     }
 
-    /// The user's state, kept in the store first.
+    /// The user's state (`index now` kept), in the store first.
     async fn set_user(&self, state: UserState) -> Result<(), ProjectError> {
-        self.store.meta_set(META_STATE, state.as_str()).await?;
+        let set = UserSet {
+            state,
+            now: self.now(),
+        };
+        self.write_user(set).await
+    }
+
+    /// `index now` on or off (the user's state kept), in the store first; nothing written when it is so already.
+    async fn set_now(&self, now: bool) -> Result<(), ProjectError> {
+        let set = UserSet {
+            state: self.user(),
+            now,
+        };
+        if set == self.user_set() {
+            return Ok(());
+        }
+        self.write_user(set).await
+    }
+
+    /// The one writer of what the user set: the store first, then the value, then tier 2's state.
+    async fn write_user(&self, set: UserSet) -> Result<(), ProjectError> {
+        self.store.meta_set(META_STATE, &set.as_string()).await?;
         {
             let mut u = saman::lock(&self.user);
-            *u = state;
+            *u = set;
         }
+        self.restate();
         Ok(())
     }
 
-    fn publish(&self, tier2: Tier2) {
+    /// What tier 2's loop did: its pass, from which [`tier2_state`](Self::tier2_state) derives the state.
+    fn publish(&self, pass: Tier2) {
+        {
+            let mut p = saman::lock(&self.pass);
+            *p = pass;
+        }
+        self.restate();
+    }
+
+    /// Tier 2's one state, from the user's state, the sources (and the engine's wait) and the loop's pass: the user's
+    /// pause or stop first, then no source, then what the pass did (a pass with no chain says no source, and gets the
+    /// engine's reason here).
+    fn tier2_state(&self) -> Tier2 {
+        if self.user() != UserState::On {
+            return Tier2::Waiting(Wait::User);
+        }
+        let pass = saman::lock(&self.pass).clone();
+        let engine = || saman::lock(&self.engine_wait).clone();
+        match pass {
+            _ if self.sources().is_empty() => Tier2::Waiting(Wait::NoSource(engine())),
+            Tier2::Waiting(Wait::NoSource(_)) => Tier2::Waiting(Wait::NoSource(engine())),
+            other => other,
+        }
+    }
+
+    /// Sends [`tier2_state`](Self::tier2_state) when it changed: called after each of its inputs is written (and with
+    /// none of their locks held). It is read under the watch's lock, so two of them never send in the wrong order.
+    fn restate(&self) {
         self.status.send_if_modified(|s| {
+            let tier2 = self.tier2_state();
             let changed = s.tier2 != tier2;
             s.tier2 = tier2;
             changed
@@ -2008,10 +2066,11 @@ impl Inner {
                 self.wake.notified().await;
                 continue;
             }
-            let (typing, overriding) = {
+            let typing = {
                 let g = saman::lock(&self.gate);
-                (g.hold_until.is_some_and(|t| t > clock::now()), g.overriding)
+                g.hold_until.is_some_and(|t| t > clock::now())
             };
+            let overriding = self.now();
             // typing holds the backlog only: an edit's dirty set goes on (Hrafn Task 36)
             if typing && !self.has_fresh().await {
                 self.publish(Tier2::Waiting(Wait::Typing));
@@ -2135,7 +2194,7 @@ impl Inner {
     async fn tier2(self: Arc<Self>) {
         // no source yet: tier 2 waits for one ([`Project::set_sources`] wakes it)
         while self.sources().is_empty() {
-            self.publish(Tier2::Idle);
+            self.publish(Tier2::Waiting(Wait::NoSource(None)));
             self.wake.notified().await;
         }
         let mut slots: Vec<Slot> = Vec::new();
@@ -2230,21 +2289,33 @@ impl Inner {
                 break;
             }
             if !sent {
-                {
-                    let mut g = saman::lock(&self.gate);
-                    g.overriding = false;
-                }
+                self.end_now().await;
                 // (unreferenced vectors are the caches' to collect: their hourly sweep)
-                if !matches!(self.status.borrow().tier2, Tier2::Failed { .. }) {
-                    self.publish(Tier2::Idle);
-                }
                 let now = clock::now();
                 let mut due = slots.iter().filter_map(|s| s.chain.next_due(now)).min();
                 if slots.is_empty() {
                     // no chain formed: no backoff to wait out, so ask the sources again after a while
                     due = Some(PROBE_POLL);
                 }
+                let pass = saman::lock(&self.pass).clone();
+                match pass {
+                    // a failure says when it is tried again: when a down source is due, else after RETRY
+                    Tier2::Failed { reason, .. } => {
+                        let wait = due.unwrap_or(hrafn::state::RETRY);
+                        due = Some(wait);
+                        self.publish(Tier2::Failed {
+                            reason,
+                            retry_at: Some(now + wait),
+                        });
+                    }
+                    _ if slots.is_empty() => self.publish(Tier2::Waiting(Wait::NoSource(None))),
+                    _ => self.publish(Tier2::Idle),
+                }
                 self.until_missing(due).await;
+                // the retry: running again until the pass says otherwise
+                if matches!(*saman::lock(&self.pass), Tier2::Failed { .. }) {
+                    self.publish(Tier2::Running);
+                }
             }
         }
     }
@@ -2332,10 +2403,17 @@ impl Inner {
                     return;
                 }
             }
-            {
-                let mut g = saman::lock(&self.gate);
-                g.overriding = false;
-            }
+            self.end_now().await;
+        }
+    }
+
+    /// `index now` ends: nothing is missing.
+    async fn end_now(&self) {
+        if let Err(e) = self.set_now(false).await {
+            tracing::warn!(
+                "search: the end of `index now` in {} is not kept: {e}",
+                self.root.display()
+            );
         }
     }
 }

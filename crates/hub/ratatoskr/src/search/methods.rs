@@ -2155,7 +2155,7 @@ impl Hub {
     async fn index(&self, front: &Front, i: w::IndexParams) -> Result<w::Started, Error> {
         let p = self.project(front, Path::new(i.root.as_str())).await?;
         if i.now == Some(true) {
-            p.index_now();
+            p.index_now().await.map_err(project_error)?;
         }
         if i.rebuild == Some(true) {
             p.rebuild().await.map_err(project_error)?;
@@ -2211,7 +2211,7 @@ impl Hub {
         let open = self.opened(id);
         let st = match &open {
             Some(p) => p.state(),
-            None => match super::manage::UserState::parse(user.as_deref()) {
+            None => match super::manage::UserSet::parse(user.as_deref()).state {
                 super::manage::UserState::Paused => RootState::Paused(PauseWhy::User),
                 super::manage::UserState::Stopped => RootState::Stopped,
                 super::manage::UserState::On => RootState::Idle,
@@ -2273,8 +2273,17 @@ impl Hub {
                 None => {
                     let store = hrafn::CodeStore::open(&super::project::store_path(&state, &id))
                         .map_err(internal)?;
+                    // the user's state written, `index now` kept
+                    let was = store
+                        .meta_get(super::manage::META_STATE)
+                        .await
+                        .map_err(internal)?;
+                    let set = super::manage::UserSet {
+                        state: user,
+                        ..super::manage::UserSet::parse(was.as_deref())
+                    };
                     store
-                        .meta_set(super::manage::META_STATE, user.as_str())
+                        .meta_set(super::manage::META_STATE, &set.as_string())
                         .await
                         .map_err(internal)?;
                 }

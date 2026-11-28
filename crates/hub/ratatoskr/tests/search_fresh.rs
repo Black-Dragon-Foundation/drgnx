@@ -837,7 +837,7 @@ fn f5_index_now_survives_a_restart() {
         let bat = power(false);
         let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         let fx = fixture(vec![m.clone()], bat.path(), 1000).await;
-        fx.p.index_now();
+        fx.p.index_now().await.unwrap();
         let fx = reopen(fx, vec![m.clone()], bat.path(), 1000, |_| {}).await;
         fx.p.start_tier2();
         until("the backlog filled on battery", || {

@@ -33,6 +33,8 @@ pub enum PauseWhy {
     NoEmbedder,
     /// The `embed` chain names the local engine, and it waits (on battery, no GPU, not installed): its own reason.
     Engine(String),
+    /// The last pass failed (the store, a cache, every source of a chain down): its reason; tried again when due.
+    Failed(String),
 }
 
 impl PauseWhy {
@@ -44,6 +46,7 @@ impl PauseWhy {
             PauseWhy::DiskFloor => "disk-floor",
             PauseWhy::NoEmbedder => "no-embedder",
             PauseWhy::Engine(_) => "engine",
+            PauseWhy::Failed(_) => "failed",
         }
     }
 
@@ -56,6 +59,7 @@ impl PauseWhy {
             PauseWhy::DiskFloor => "the disk is near its floor: waits for space".into(),
             PauseWhy::NoEmbedder => "no embedder answers: waits for one".into(),
             PauseWhy::Engine(why) => format!("waits for the engine: {why}"),
+            PauseWhy::Failed(why) => format!("the last pass failed: {why}; it is tried again"),
         }
     }
 }
@@ -113,6 +117,35 @@ impl UserState {
             Some("paused") => UserState::Paused,
             Some("stopped") => UserState::Stopped,
             _ => UserState::On,
+        }
+    }
+}
+
+/// What the user set, all of it: the state, and `index now` (tier 2 runs on battery and on a busy machine until nothing
+/// is missing). Both are kept in the store's [`META_STATE`] (`on`, `paused now`, …), so a restart, a stop or a resume
+/// keeps `index now` until nothing is missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserSet {
+    pub state: UserState,
+    pub now: bool,
+}
+
+impl UserSet {
+    pub fn as_string(self) -> String {
+        match self.now {
+            true => format!("{} now", self.state.as_str()),
+            false => self.state.as_str().to_owned(),
+        }
+    }
+
+    pub fn parse(s: Option<&str>) -> UserSet {
+        let (state, now) = match s.and_then(|s| s.strip_suffix(" now")) {
+            Some(rest) => (Some(rest), true),
+            None => (s, false),
+        };
+        UserSet {
+            state: UserState::parse(state),
+            now,
         }
     }
 }

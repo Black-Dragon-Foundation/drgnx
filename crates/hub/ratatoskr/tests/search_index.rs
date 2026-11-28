@@ -735,7 +735,7 @@ fn index_now_overrides_battery() {
         p.refresh_now().await.unwrap();
         p.start_tier2();
         status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
-        p.index_now();
+        p.index_now().await.unwrap();
         let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
         assert_eq!(done.embedded, 3);
         let facts = embedder.facts();
@@ -769,7 +769,7 @@ fn a_wake_with_nothing_missing_stays_idle() {
         let p = Project::open(s).await.unwrap();
         assert_eq!(p.refresh_now().await.unwrap().keys_missing, 3);
         p.start_tier2();
-        p.index_now();
+        p.index_now().await.unwrap();
         permits.add_permits(3);
         let done = status_until(&p, "the request's end", |s| {
             s.embedded == 3 && s.tier2 != Tier2::Running

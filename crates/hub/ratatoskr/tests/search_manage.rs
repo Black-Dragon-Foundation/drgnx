@@ -693,7 +693,7 @@ fn index_now_goes_through_the_load() {
         .await;
         p.start_tier2();
         until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
-        p.index_now();
+        p.index_now().await.unwrap();
         until(&p, "done", |t| *t == Tier2::Idle).await;
         assert!(!local.texts().is_empty());
     })
@@ -724,7 +724,7 @@ fn the_disk_floor_pauses_even_index_now() {
         )
         .await;
         // asked to go now before tier 2 starts: its first gates already see the override, and the floor still holds
-        p.index_now();
+        p.index_now().await.unwrap();
         p.start_tier2();
         until(&p, "held by the disk floor", |t| {
             *t == Tier2::Waiting(Wait::DiskFloor)
