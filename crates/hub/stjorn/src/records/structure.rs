@@ -55,7 +55,7 @@ pub(super) fn villa_of(e: Error) -> villa::Error {
 }
 
 /// The seam's error as a method's.
-pub(super) fn wire_of(e: villa::Error) -> Error {
+pub(crate) fn wire_of(e: villa::Error) -> Error {
     let code = match e.kind() {
         villa::Kind::Refused => ErrorCode::NotAllowed,
         villa::Kind::Invalid | villa::Kind::NotFound => ErrorCode::InvalidParams,
@@ -355,7 +355,7 @@ pub(super) fn diff(
                 let same = e.title == op.title
                     && e.status == op.status
                     && e.body.as_deref() == Some(op.body.as_str())
-                    && e.data == data[i];
+                    && patch_is_noop(&e.data, &data[i]);
                 if !same {
                     acts.push(Act::Update(e.n, i));
                 }
@@ -376,6 +376,20 @@ pub(super) fn diff(
         }
     }
     Ok(acts)
+}
+
+/// Whether PATCH, a merge patch (RFC 7396, as [`changes_of`] writes a piece's data), leaves TARGET as it is: the keys
+/// other writers keep on a piece (a ledger's marks) are not the file's, so they never make its piece changed.
+fn patch_is_noop(target: &Value, patch: &Value) -> bool {
+    let Value::Object(p) = patch else {
+        return target == patch;
+    };
+    p.iter().all(|(k, v)| match (target.get(k), v) {
+        (None, Value::Null) => true,
+        (None, _) => false,
+        (Some(t), Value::Object(_)) if t.is_object() => patch_is_noop(t, v),
+        (Some(t), v) => t == v,
+    })
 }
 
 fn changes_of(op: &GraphOp, data: &Value) -> Changes {
