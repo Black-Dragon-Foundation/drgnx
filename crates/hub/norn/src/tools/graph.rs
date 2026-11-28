@@ -298,7 +298,8 @@ async fn walk_answer(coord: &Coord, out: WalkOut) -> Result<Answer, String> {
         .map_err(err)
 }
 
-/// The sessions that touched the file PATH (`file ← touched ← session → run_by → agent`) from tx SINCE, and where
+/// The sessions, lanes and tasks that touched the file PATH (`file ← touched ← session → run_by → agent`; a lane's
+/// agent is its own `data.agent`) from tx SINCE, and where
 /// the file is now: `current`, `moved` (to the end of its `renamed_to` links) or `gone`.
 fn who_touched(
     c: &Connection,
@@ -361,7 +362,9 @@ fn who_touched(
                 ),
                 [sn],
                 |r| r.get(0),
-            ))?;
+            ))?
+            // a lane names its agent itself (its edits come from `report_edit` and the edit hook)
+            .or_else(|| s.data["agent"].as_str().map(str::to_owned));
             let at: Option<f64> =
                 opt(c.query_row("select at from tx where id = ?1", [tx], |r| r.get(0)))?;
             touched.push(json!({"session": s.id, "agent": agent, "tx": tx, "at": at}));

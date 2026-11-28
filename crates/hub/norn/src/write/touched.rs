@@ -2,10 +2,11 @@
 //! the reporter's lane, and the task the lane works on, to each file it changed (`touched`, to a `file:<path>` entity,
 //! the path relative to the lane's worktree).  `graph_read`'s `who_touched` reads them back.
 
-use std::path::Path;
+use serde_json::json;
+use std::path::{Path, PathBuf};
 use urdr::Connection;
-use urdr::graph::entity::{self, Ent};
-use urdr::graph::{Tx, WriteError};
+use urdr::graph::entity::{self, Ent, EntityNew, Origin};
+use urdr::graph::{Tx, WriteError, link};
 
 /// The live lane of AGENT (the one whose worktree holds ROOT when it has several), else, with no agent's lane, the
 /// live lane whose worktree holds ROOT (the deepest).
@@ -52,14 +53,64 @@ pub fn lane_for(
         .cloned())
 }
 
-/// `touched` links from LANE (and from the live task it works on) to each of RELS (relative to ROOT; a file outside
-/// the lane's worktree is left out), the files made in the lane's project when new; a file touched before gets its
-/// link again in this tx.  How many files it linked.
-pub fn record(
-    _tx: &mut Tx<'_>,
-    _lane: &Ent,
-    _root: &Path,
-    _rels: &[String],
-) -> Result<usize, WriteError> {
-    Ok(0)
+/// `touched` links from LANE (and from the live task it works on) to each of FILES (absolute; a file outside the
+/// lane's worktree is left out), the `file:<path>` entities made in the lane's project when new; a file touched before
+/// gets its link again in this tx, so `who_touched` lists the newest edit first.  How many files it linked.
+pub fn record(tx: &mut Tx<'_>, lane: &Ent, files: &[PathBuf]) -> Result<usize, WriteError> {
+    let Some(wt) = lane.data["worktree"].as_str().filter(|w| !w.is_empty()) else {
+        return Ok(0);
+    };
+    let wt = Path::new(wt);
+    let mut srcs = vec![lane.n];
+    if let Some(task) = lane.data["current"].as_str()
+        && let Some(t) = entity::by_id(tx.sql(), task)?.filter(|t| t.retired_tx.is_none())
+    {
+        srcs.push(t.n);
+    }
+    let mut linked = 0;
+    for f in files {
+        let Ok(rel) = f.strip_prefix(wt) else {
+            continue;
+        };
+        let rel = rel.to_string_lossy();
+        if rel.is_empty() {
+            continue;
+        }
+        let file = file_entity(tx, &format!("file:{rel}"), lane.project)?;
+        for &src in &srcs {
+            link::retire(tx, src, "touched", file)?;
+            link::add(tx, src, "touched", file, None, Origin::Recorded, None)?;
+        }
+        linked += 1;
+    }
+    Ok(linked)
+}
+
+/// The live file entity ID (made in PROJECT when there is none, brought back when retired): its `n`.
+fn file_entity(tx: &mut Tx<'_>, id: &str, project: Option<i64>) -> Result<i64, WriteError> {
+    match entity::by_id(tx.sql(), id)? {
+        Some(e) => {
+            if e.retired_tx.is_some() {
+                entity::unretire(tx, e.n)?;
+            }
+            Ok(e.n)
+        }
+        None => Ok(entity::create(
+            tx,
+            EntityNew {
+                id: id.to_owned(),
+                kind: "file".into(),
+                project,
+                title: id.strip_prefix("file:").map(str::to_owned),
+                status: None,
+                body: None,
+                priority: None,
+                assignee: None,
+                data: json!({}),
+                origin: Origin::Recorded,
+                source: None,
+            },
+        )?
+        .n),
+    }
 }

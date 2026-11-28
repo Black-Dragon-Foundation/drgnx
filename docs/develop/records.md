@@ -214,6 +214,12 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
 - **Outside agents.** A harness hook reads `ratatoskr records views --json` to refuse an agent's file edit of a view
   (naming the tool to use), and claims the views a shell command names with `ratatoskr records claim PATH…` before it
   runs.
+- **Edit provenance.** The org's edit hook (PostToolUse on Edit, Write and Bash) reports each edit with the tool that
+  made it: `ratatoskr records edited PATH… --tool edit|write|shell|script|formatter|generator [--agent ID] [--note
+  TEXT]` (`records/edited`, user class). The hub writes an `edit` event with the tool, `touched` links from the lane
+  whose worktree holds the files (and from the task it works on), and the hook's note as a `rule` note on that lane:
+  the hook adds one when a shell command changed a tracked source file outside `cargo fmt`, a registered generator and
+  the check scripts. Files no lane holds are in the event only.
 - **Hub-run agents.** Their file writes come through the ACP client's `fs/write_text_file` (einherjar
   `Session::write_file`) or a project chat's pair door; both ask `adopt::view_refusal` first, and a view is refused
   (`-32000`) with the tools that change its records.

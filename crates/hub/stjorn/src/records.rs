@@ -3054,15 +3054,88 @@ pub async fn claim(
 }
 
 /// `records/edited`: files an outside agent's tool changed, as its hook reports them (work tracking §5.7).
+/// The lane whose worktree holds the files (the deepest) gets `touched` links to them, and the hook's NOTE (a shell
+/// command that changed source outside the tools) as a `rule` note; the edit event keeps the tool.  Files no lane holds
+/// are in the event only.
 pub async fn edited(
-    _f: &dyn Host,
+    f: &dyn Host,
     _: &Caller,
-    _p: runstav::methods::records::EditedParams,
+    p: runstav::methods::records::EditedParams,
 ) -> Result<runstav::methods::records::Edited, Error> {
-    Ok(runstav::methods::records::Edited {
-        touched: 0,
-        noted: None,
-    })
+    let files: Vec<PathBuf> = p
+        .paths
+        .iter()
+        .map(|a| lexical(Path::new(a.as_str())))
+        .collect();
+    let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
+    let (tool, note) = (
+        p.tool.word(),
+        p.note.as_ref().map(|n| n.as_str().to_owned()),
+    );
+    let (touched, noted) = f
+        .writer()
+        .db
+        .write(meta(), move |tx| {
+            let lane = match files.first() {
+                Some(first) => norn::write::touched::lane_for(tx.sql(), None, first)?,
+                None => None,
+            };
+            let (root, rel): (String, Vec<String>) = match lane
+                .as_ref()
+                .and_then(|l| l.data["worktree"].as_str().map(PathBuf::from))
+            {
+                Some(wt) => (
+                    wt.to_string_lossy().into_owned(),
+                    files
+                        .iter()
+                        .map(|f| {
+                            f.strip_prefix(&wt)
+                                .unwrap_or(f)
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .collect(),
+                ),
+                None => (
+                    "/".into(),
+                    files
+                        .iter()
+                        .map(|f| {
+                            f.strip_prefix("/")
+                                .unwrap_or(f)
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .collect(),
+                ),
+            };
+            let n = rel.len();
+            norn::write::event::event(
+                tx,
+                norn::write::event::Event {
+                    at: crate::clock::wall_secs(),
+                    agent: Some(agent),
+                    job: None,
+                    task: None,
+                    kind: norn::write::event::EventKind::Edit,
+                    summary: format!("{n} file{} ({tool})", if n == 1 { "" } else { "s" }),
+                    data: Some(json!({"root": root, "paths": rel, "tool": tool})),
+                    turn: false,
+                },
+            )?;
+            let Some(lane) = lane else {
+                return Ok((0, None));
+            };
+            let touched = norn::write::touched::record(tx, &lane, &files)?;
+            let noted = match &note {
+                Some(text) => norn::tracker::ops::add_note(tx, &lane, "rule", text)?,
+                None => None,
+            };
+            Ok((touched as u64, noted))
+        })
+        .await
+        .map_err(fail)?;
+    Ok(runstav::methods::records::Edited { touched, noted })
 }
 
 pub async fn status(f: &dyn Host, _: &Caller, p: ByPath) -> Result<ViewsAnswer, Error> {

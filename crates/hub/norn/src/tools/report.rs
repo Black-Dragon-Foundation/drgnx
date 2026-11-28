@@ -831,7 +831,8 @@ async fn touched(coord: &Coord, me: &str, root: &str, paths: &[String]) -> Resul
             urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "mcp:report_edit"),
             move |tx| {
                 if let Some(lane) = crate::write::touched::lane_for(tx.sql(), Some(&me), &root)? {
-                    crate::write::touched::record(tx, &lane, &root, &paths)?;
+                    let files: Vec<PathBuf> = paths.iter().map(|p| root.join(p)).collect();
+                    crate::write::touched::record(tx, &lane, &files)?;
                 }
                 Ok(())
             },
