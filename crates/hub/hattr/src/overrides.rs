@@ -245,6 +245,24 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         }
         "agents.hook-rules-off" => values.agents_hook_rules_off = de(v)?,
         "agents.hook-exempt" => values.agents_hook_exempt = de(v)?,
+        "agents.hook-search" => {
+            let s: String = de(v)?;
+            if !["enforce", "relaxed"].contains(&s.as_str()) {
+                return Err(refused("", "\"enforce\" or \"relaxed\""));
+            }
+            values.agents_hook_search = s;
+        }
+        "agents.local-builds" => {
+            let s: String = de(v)?;
+            if !["allow", "deny"].contains(&s.as_str()) {
+                return Err(refused("", "\"allow\" or \"deny\""));
+            }
+            values.agents_local_builds = s;
+        }
+        "agents.check-command" => values.agents_check_command = de(v)?,
+        "agents.remote-commands" => values.agents_remote_commands = de(v)?,
+        "agents.hook-generators" => values.agents_hook_generators = de(v)?,
+        "agents.hook-stop-decisions" => values.agents_hook_stop_decisions = de(v)?,
         "agents.browser-program" => {
             let p = de(v)?;
             super::check_browser_program(&p).map_err(|m| refused("", m.message()))?;
@@ -416,6 +434,12 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         },
         "agents.hook-rules-off" => json!(values.agents_hook_rules_off),
         "agents.hook-exempt" => json!(values.agents_hook_exempt),
+        "agents.hook-search" => json!(values.agents_hook_search),
+        "agents.local-builds" => json!(values.agents_local_builds),
+        "agents.check-command" => json!(values.agents_check_command),
+        "agents.remote-commands" => json!(values.agents_remote_commands),
+        "agents.hook-generators" => json!(values.agents_hook_generators),
+        "agents.hook-stop-decisions" => json!(values.agents_hook_stop_decisions),
         "agents.browser-program" => json!(values.agents_browser_program),
         "agents.browser-local-ports" => json!(values.agents_browser_local_ports),
         "agents.browser-deny-hosts" => json!(values.agents_browser_deny_hosts),

@@ -23,6 +23,12 @@ fn the_old_defaults_convert_to_the_new_defaults() {
     // after it (`agents.hook-exempt`, `work.integration-branches`, `work.flake-proof-runs`)
     for k in [
         ".agents.hook-exempt",
+        ".agents.hook-search",
+        ".agents.local-builds",
+        ".agents.check-command",
+        ".agents.remote-commands",
+        ".agents.hook-generators",
+        ".agents.hook-stop-decisions",
         ".ai.providers",
         ".ai.roles",
         ".sandbox.proxy-pinned-addresses",
