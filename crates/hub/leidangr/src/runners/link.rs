@@ -144,11 +144,9 @@ impl Session {
     /// it is.
     pub async fn close(&self) {
         let tasks = std::mem::take(&mut *self.0.tasks());
+        // `stop`, not `abort`: an aborted task's future is dropped later, and the next dial was refused meanwhile
         for t in &tasks {
-            t.abort();
-        }
-        for t in tasks {
-            crate::soft::done(t.await, "link");
+            crate::soft::done(t.stop().await, "link");
         }
     }
 }
@@ -336,8 +334,75 @@ pub fn append_at(path: &Path, offset: u64, bytes: &[u8]) -> std::io::Result<u64>
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::transport::Channel;
     use super::*;
+
+    /// A reader that holds a place in a runner's session budget until it is dropped, as a transport's session holds
+    /// its process and permit.
+    pub(in super::super) struct Held<R> {
+        inner: R,
+        _place: tokio::sync::OwnedSemaphorePermit,
+    }
+
+    impl<R> Held<R> {
+        pub(in super::super) fn new(inner: R, place: tokio::sync::OwnedSemaphorePermit) -> Held<R> {
+            Held {
+                inner,
+                _place: place,
+            }
+        }
+    }
+
+    impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Held<R> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    struct NoRoute;
+
+    impl Route for NoRoute {
+        fn log_path(&self, _: &str, _: &JobRef) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    // [D] the cause of a reconnect refused with "sessions are open already" (the org hub, 2026-11-28): a session's
+    // channels, and the places in the runner's session budget they hold, are gone once `close` returns, so the dial
+    // after it may take them
+    #[test]
+    fn a_closed_sessions_channels_are_gone_when_close_returns() {
+        saman::block_on_current(async move {
+            let budget = Arc::new(tokio::sync::Semaphore::new(3));
+            let held = || {
+                let p = budget.clone().try_acquire_owned().unwrap();
+                Box::new(Held::new(tokio::io::empty(), p)) as Reader
+            };
+            // the control channel stays open (the test keeps its far end), so only `close` ends the session
+            let (rx, _far) = tokio::io::duplex(64);
+            let p = budget.clone().try_acquire_owned().unwrap();
+            let channels = Channels {
+                control: Channel::new(Box::new(tokio::io::sink()), Box::new(Held::new(rx, p))),
+                bulk_in: Channel::new(Box::new(tokio::io::sink()), held()),
+                bulk_out: Channel::new(Box::new(tokio::io::sink()), held()),
+            };
+            let (events, _heard) = mpsc::unbounded_channel();
+            let s = Session::start("r1", channels, Arc::new(NoRoute), events);
+            assert_eq!(budget.available_permits(), 0, "the session holds all three");
+            s.close().await;
+            assert_eq!(
+                budget.available_permits(),
+                3,
+                "the channels are gone when close returns"
+            );
+            assert!(s.ended());
+        })
+    }
 
     // [D] pure (a file): a chunk sent again is not doubled, a gap is refused, the rest is appended
     #[test]

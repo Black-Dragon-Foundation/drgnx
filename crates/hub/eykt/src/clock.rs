@@ -50,9 +50,23 @@ impl<T> Spawned<T> {
         }
     }
 
-    /// End the task now (its output is gone).
+    /// End the task now (its output is gone). It only asks: the task's future is dropped a moment later, on the
+    /// runtime; [`Spawned::stop`] waits for that.
     pub fn abort(&self) {
         drop(saman::lock(&self.task).take());
+    }
+
+    /// End the task and return once it is gone: its future dropped, and with it everything it held (a session's
+    /// channels, a permit). Its output, or the cancelled error; one aborted before is answered as cancelled at once.
+    pub async fn stop(&self) -> villa::Result<T> {
+        let task = saman::lock(&self.task).take();
+        match task {
+            Some(t) => {
+                t.abort();
+                t.await
+            }
+            None => Err(villa::Error::cancelled("The task was aborted.")),
+        }
     }
 
     /// Whether the task has ended (finished, panicked or been aborted).

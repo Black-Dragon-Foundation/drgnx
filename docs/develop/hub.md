@@ -4303,7 +4303,9 @@ Transport`):
   0700 and refused when a link or another user's, `ssh_config::control_dir`), then `true` on it, so a dead link
   or a login banner shows before any session of ours starts, then three sessions: control, bulk in, bulk out. Each
   `Channel` has `tx`, `rx` and `err`; `Channel::new(tx, rx)` makes one over any pipe, for a link's tests. At most
-  `SESSIONS` (3) per runner, kept by a semaphore: a second `open` while they are open is refused.
+  `SESSIONS` (3) per runner, kept by a semaphore: a second `open` while they are open is refused. A link's
+  `Session::close` returns only once its tasks are gone (`clock::Spawned::stop`), so a reconnect right after it
+  (`runners/set`, `runners/feature`, a bench) finds the sessions free.
 - `round_trip(r) -> Duration`, within `ROUND_TRIP_DEADLINE` (60 s, the keep-alive's 15 s × 4): `true` while a session
   is free, else the next bytes on the control channel (both ends ping every 10 s), so the check never needs a fourth
   session. `-O check` only asks the master's local socket, which still answers after its link died: it is
@@ -4951,9 +4953,13 @@ home or a top-level folder. `remove` refuses while a job is on the runner (`Queu
 
 `check` links a runner whose link is gone again (`Registry::connect`: the old session ended with `Session::close`, so the
 transport's three sessions are free) and makes its health check due; `set` changes trust and accept at once, a new
-profile starts `serve` again; `unbench` is `Queue::unbench`; `bench` ends the link, runs the bench, links again. At the
-hub's start every record is linked in the background (`runners::methods::start`); one that can't be reached stays
-recorded and shows `not connected`. **Nothing redials a lost link by itself yet**: `runners/check` does it.
+profile starts `serve` again; `unbench` is `Queue::unbench`; `bench` ends the link, runs the bench, links again.
+`connect` returns once the new link has settled (`Queue::settled`: its `hello-ok` came or the link ended, at most 5 s),
+so the list an `add`, `set` or `check` answers with shows the link's state, not the `unreachable` of a dial not yet
+answered. At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
+reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
+The list's `checked` is the later of the record's (the last `runners/check`) and the queue's last passing health
+check.
 
 `runners/list` and the others are the user's alone (`runstav::methods::runners`); each change sends `runners-changed`
 with the whole list and gives the runner names to the machine registry (`work::machines::set_runners`), which lists them
