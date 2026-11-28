@@ -40,8 +40,9 @@ pub const LOCAL: &str = "local";
 /// How much sooner a cloud machine must finish than the best own one (`runners-cloud-after`, phase 2).
 const CLOUD_AFTER_S: f64 = 120.0;
 /// How long `connect` waits for a new link's `hello-ok` before it returns with the link still `unreachable` (the link
-/// goes on either way): the org hub's link took 3 s for one ssh call, and `serve` starts after it.
-pub const HELLO_SETTLE: Duration = Duration::from_secs(5);
+/// goes on either way): the org hub's link took 3 s for one ssh call, and `serve` starts after it; a busy runner (load
+/// 33 on 24 cores, 2026-11-28) answered past 5 s, so the wait is the link's own timeout's scale.
+pub const HELLO_SETTLE: Duration = Duration::from_secs(30);
 
 /// What started a job, besides who: a request (the user's or an agent's), the splitter (F2), a plan's or gate's bulk,
 /// or the hub's own upkeep (image builds, cache warm-ups).
@@ -3901,12 +3902,25 @@ impl Queue {
 
     fn link_lost(&self, st: &mut St, runner: &str, now: u64, out: &mut Vec<Outcome>) {
         st.telemetry.lost(runner);
+        // a health check the loss cut short is no verdict on the runner: its canary's attempt is no job that ran
+        let canary = st
+            .runners
+            .get(runner)
+            .and_then(|r| r.check.as_ref())
+            .and_then(|c| c.canary.clone());
         // a link lost while jobs ran is a strike the second time in a day
-        let ran = st
-            .attempts
-            .attempts()
-            .any(|(_, a)| a.runner == runner && a.state.open());
+        let ran = st.attempts.attempts().any(|((job, _), a)| {
+            a.runner == runner && a.state.open() && Some(job) != canary.as_ref()
+        });
         if let Some(r) = st.runners.get_mut(runner) {
+            // the check is dropped, never judged, and a fresh one is due on the next link (its canary's end, when
+            // the loss ends it, finds no check and is ignored)
+            if r.check.take().is_some() {
+                r.next_check = now;
+                tracing::info!(
+                    "runners: {runner}: the link was lost during the health check; it runs again"
+                );
+            }
             // a Mac on battery that goes quiet is asleep (its lid closed): no strike, its attempts keep their grace
             let asleep = r.r.os == Os::Macos && r.ready.as_ref().is_some_and(|n| n.on_battery);
             if ran && !asleep {
@@ -3935,6 +3949,9 @@ impl Queue {
         );
         let jobs = jobs_of(&effects);
         self.apply(st, effects, now, out);
+        if let Some(job) = canary {
+            st.attempts.forget(&job);
+        }
         for j in st.jobs.keys().cloned().collect::<Vec<_>>() {
             if st
                 .attempts
