@@ -222,6 +222,10 @@ fn a_moved_ref_indexes_only_new_commits() {
         }
         let rep = h.sync(&f, T0, None).await.unwrap();
         assert_eq!(rep.read, 2, "only the two new commits were read");
+        assert_eq!(
+            rep.listed, 2,
+            "and only they were listed: the old tips are left out"
+        );
         assert_eq!(h.counts().await.unwrap().commits, 5);
         assert_eq!(h.sync(&f, T0, None).await.unwrap().read, 0, "nothing moved");
     })

@@ -123,6 +123,8 @@ impl Filter {
 /// What a [`History::sync`] did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {
+    /// Commits the refs gained since the last complete read (what `rev-list NEW --not OLD` listed).
+    pub listed: usize,
     /// Commits read.
     pub read: usize,
     /// Commits dropped (gone longer than the grace).
@@ -336,12 +338,16 @@ impl History {
         };
         let probe = listed.clone();
         let known = self.read(move |c| store::known(c, &probe)).await?;
-        let mut todo: Vec<String> = listed.into_iter().filter(|s| !known.contains(s)).collect();
+        let (listed, mut todo): (usize, Vec<String>) = (
+            listed.len(),
+            listed.into_iter().filter(|s| !known.contains(s)).collect(),
+        );
         let more = limit.is_some_and(|l| todo.len() > l);
         if let Some(l) = limit {
             todo.truncate(l);
         }
         let mut report = SyncReport {
+            listed,
             more,
             ..SyncReport::default()
         };
