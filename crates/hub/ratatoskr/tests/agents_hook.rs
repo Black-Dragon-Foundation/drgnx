@@ -395,7 +395,7 @@ fn the_hook_answers_a_refusal_as_a_deny_and_nothing_else() {
             .contains("symbols")
     );
     for input in [
-        json!({"tool_input": {"command": "grep -F alpha drgnx/x.rs"}, "cwd": ORG}),
+        json!({"tool_input": {"command": "grep -c alpha drgnx/x.rs"}, "cwd": ORG}),
         json!({"tool_input": {}, "cwd": ORG}),
         json!({"cwd": ORG}),
     ] {
@@ -1256,8 +1256,43 @@ fn the_other_events_run_through_the_binary_and_a_real_hub() {
     let root = support::Root::new();
     let proj = root.dir.path().join("h/proj");
     std::fs::create_dir_all(&proj).unwrap();
+    // the hub's settings: this machine does not build, names its check command, and asks the main session at a stop
+    let conf = root.dir.path().join("h/c");
+    std::fs::create_dir_all(&conf).unwrap();
+    ratatoskr::fsio::write(
+        conf.join("settings.toml"),
+        "agents.local-builds = \"deny\"\nagents.check-command = \"tooling/check.sh WT tag=T STAGES\"\nagents.hook-stop-decisions = [\"main\"]\n",
+    )
+    .unwrap();
     let mut hub = support::Hub::start(&root, 1);
     hub.wait_ready(&root.socket());
+    let build = json!({"tool_name": "Bash", "tool_input": {"command": "cargo build"}, "cwd": proj, "session_id": "s-ev"});
+    let (code, out) = hook_call(&root, &proj, "pre-bash", &build);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("Blocked: cargo on this machine")
+            && out.contains("tooling/check.sh WT tag=T STAGES"),
+        "the setting reached the rule: {out}"
+    );
+    let transcript = root.dir.path().join("t/transcript.jsonl");
+    ratatoskr::fsio::write(
+        &transcript,
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"one worktree per plan\"}}\n",
+    )
+    .unwrap();
+    let asked =
+        json!({"session_id": "s-ev", "transcript_path": transcript, "stop_hook_active": false});
+    let (code, out) = hook_call(&root, &proj, "stop", &asked);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("\"decision\":\"block\"") && out.contains("record_decision"),
+        "{out}"
+    );
+    assert_eq!(
+        hook_call(&root, &proj, "stop", &asked),
+        (0, String::new()),
+        "the same words ask once"
+    );
     let looping = "until [ -f x ]; do sleep 5; done";
     let bash = json!({"tool_name": "Bash", "tool_input": {"command": looping}, "cwd": proj, "session_id": "s-ev"});
     let (code, out) = hook_call(&root, &proj, "pre-bash", &bash);
@@ -1293,12 +1328,6 @@ fn the_other_events_run_through_the_binary_and_a_real_hub() {
     assert_eq!(
         hook_call(&root, &proj, "session-end", &end),
         (0, String::new())
-    );
-    let stop = json!({"session_id": "s-ev", "transcript_path": "/none", "stop_hook_active": false});
-    assert_eq!(
-        hook_call(&root, &proj, "stop", &stop),
-        (0, String::new()),
-        "no agent is asked until the setting names one"
     );
     let state = root.dir.path().join("s/drgnx");
     let logged = ratatoskr::fsio::read_to_string(log::path(&state)).unwrap();
