@@ -396,7 +396,16 @@ impl Queue {
         let (mut off, mut no_room) = (vec![], None);
         let never = |m: &str, why: String| refusal(m, WaitReason::Trust(why), Class::Never, None);
         // an artifact build this machine can't make, or an artifact on a runner, keeps the job off this machine
-        if let Some((why, class)) = Self::local_refusal(st, job) {
+        // the stage's architecture is the plan's choice: a machine of another one never takes the job
+        let want = q.place.arch.as_deref();
+        let wrong_arch = |machine: &str, have: &str| {
+            want.filter(|w| *w != have)
+                .map(|w| format!("it is for {w}; {machine} is {have}"))
+        };
+        if let Some(why) = wrong_arch("this machine", LOCAL_ARCH) {
+            cands.clear();
+            off.push(never(LOCAL, why));
+        } else if let Some((why, class)) = Self::local_refusal(st, job) {
             cands.clear();
             off.push(refusal(LOCAL, why, class, None));
         }
@@ -424,6 +433,10 @@ impl Queue {
         let bound = Self::bound_to(st, job);
         let inputs = q.input.as_ref().and_then(|_| st.store.input(&q.id));
         for (name, r) in &st.runners {
+            if let Some(why) = wrong_arch(name, &r.r.arch) {
+                off.push(never(name, why));
+                continue;
+            }
             if let Some(hosts) = &bound
                 && !hosts.contains(name)
             {
@@ -972,6 +985,8 @@ impl Queue {
             });
         }
         Self::put_attempts(st, &id);
+        // the offer is out: its start is carried out
+        Self::started_ack(st, &id, &Site::Runner(name.into()));
         self.carry(st, fx, None, now, out);
     }
 }

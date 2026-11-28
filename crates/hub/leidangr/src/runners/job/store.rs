@@ -6,7 +6,7 @@
 use super::super::attempts::Attempt;
 use super::super::health::Health;
 use super::super::sync::Frozen;
-use super::phase::{End, Held, How, Job, Phase};
+use super::phase::{End, Held, How, Job, Kind, Phase};
 use super::transition::{self, Ctx, Effect, Event};
 use forseti::Role;
 use serde::{Deserialize, Serialize};
@@ -267,8 +267,17 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// The jobs that have not ended, by id.
+    /// The jobs that have not ended, by id, but a runner's canary: that is its health check's, never placed, counted or
+    /// shown with the user's jobs ([`Store::live_all`] has it).
     pub fn live(&self) -> Vec<Job> {
+        self.live_all()
+            .into_iter()
+            .filter(|j| j.kind != Kind::Canary)
+            .collect()
+    }
+
+    /// Every job that has not ended, by id: a canary too.
+    pub fn live_all(&self) -> Vec<Job> {
         self.query(
             "select body from job where phase != 'ended' order by id",
             None,
@@ -451,6 +460,32 @@ impl Store {
             &id,
             Event::Placed {
                 site: super::phase::Site::Local,
+                attempt: 1,
+                room: None,
+            },
+            ctx,
+        )?);
+        Ok(fx)
+    }
+
+    /// A runner's health check's canary JOB enters offered to RUNNER at once, as a [`Kind::Canary`]: the check places it
+    /// itself, so the tick never does; each change after is [`Store::apply`]'s (its verdict, a stop when the runner
+    /// refused it or the link was lost, a hub restart that ends it).
+    pub fn canary(
+        &mut self,
+        mut job: Job,
+        runner: &str,
+        ctx: &Ctx,
+    ) -> villa::Result<Vec<(String, Effect)>> {
+        job.kind = Kind::Canary;
+        job.spec.needs.clear();
+        job.spec.artifacts.clear();
+        let id = job.id.clone();
+        let mut fx = self.enter(job, None, ctx)?;
+        fx.extend(self.apply(
+            &id,
+            Event::Placed {
+                site: super::phase::Site::Runner(runner.into()),
                 attempt: 1,
                 room: None,
             },
@@ -737,7 +772,7 @@ impl Store {
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
         let mut out = vec![];
-        for j in self.live() {
+        for j in self.live_all() {
             let ev = Event::HubRestarted {
                 alive: alive(&j.id),
             };

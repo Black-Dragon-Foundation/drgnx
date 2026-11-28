@@ -48,6 +48,9 @@ pub const TICK: Duration = Duration::from_secs(2);
 /// This machine's name in rows and placement.
 pub const LOCAL: &str = "local";
 
+/// The architecture of this machine, its own fact (a runner's comes from its probe).
+pub const LOCAL_ARCH: &str = std::env::consts::ARCH;
+
 /// The `kv` key prefix of this machine's opt-in features of a project (`local-feature/<project>`).
 /// How much sooner a cloud machine must finish than the best own one (`runners-cloud-after`, phase 2).
 const CLOUD_AFTER_S: f64 = 120.0;
@@ -2259,6 +2262,25 @@ impl Queue {
         self.lock().store.reuse(id, tree_key, files)
     }
 
+    /// The architecture a stage is planned for: what its entry names (`arch = "…"`), else the one placement would take:
+    /// a `host` stage's is this machine's, any other's is its first runner's (the runners are the fleet; none: this
+    /// machine, which is then the only one to run it). The plan makes it the stage's identity and the job's placement
+    /// constraint, so a pass is of the machine kind that ran it and the hub's own arch decides nothing for a runner's job.
+    pub fn target_arch(&self, declared: Option<&str>, host: bool) -> String {
+        if let Some(a) = declared.filter(|a| !a.is_empty()) {
+            return a.to_string();
+        }
+        if host {
+            return LOCAL_ARCH.to_string();
+        }
+        self.lock()
+            .runners
+            .values()
+            .map(|r| r.r.arch.clone())
+            .find(|a| !a.is_empty())
+            .unwrap_or_else(|| LOCAL_ARCH.to_string())
+    }
+
     /// The machines that are the user's own: this one, and the runners of trust `mine`.
     fn mine_names(st: &St) -> Vec<String> {
         st.runners
@@ -2535,6 +2557,8 @@ impl Slot {
     /// for the next hub's restart to adopt or end.
     pub fn to_process(mut self) {
         self.armed = false;
+        // the launch is carried out: its start is acknowledged in the store's outbox
+        Queue::started_ack(&mut self.q.lock(), &self.id, &jb::Site::Local);
     }
 }
 

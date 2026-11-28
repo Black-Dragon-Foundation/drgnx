@@ -48,6 +48,26 @@ impl Queue {
             spec.mem_mib = Range { min: 64, max: 256 };
             spec.timeout_s = 60;
             spec.restartable = false;
+            // the canary is a job of the store (kind canary, offered to this runner): its end, its stop and a restart
+            // are the store's transitions, as any job's
+            let canary_job = id.clone();
+            let canary = new_job(
+                &Submit {
+                    id: id.clone(),
+                    session: None,
+                    own: Priority::P1,
+                    spec: spec.clone(),
+                    place: Placement::default(),
+                    pending: Value::Null,
+                    inputs: None,
+                },
+                now,
+            );
+            let ctx = st.ctx(now);
+            match st.store.canary(canary, name, &ctx) {
+                Ok(fx) => self.carry(st, fx, Some(&id), now, &mut vec![]),
+                Err(e) => tracing::warn!("runners: {name}: its canary {id}: {}", e.message()),
+            }
             st.attempts.step(
                 now,
                 AEvent::Placed {
@@ -69,6 +89,7 @@ impl Queue {
                     expected: None,
                 });
             }
+            Self::started_ack(st, &canary_job, &jb::Site::Runner(name.into()));
             return;
         }
         if !done {
@@ -125,6 +146,13 @@ impl Queue {
             }
         }
         if let Some(job) = c.canary {
+            // a canary the check gave up waiting for ends cancelled (a no-op when it ended with its verdict)
+            self.canary_event(
+                st,
+                &job,
+                jb::Event::Verdict(forseti::Verdict::Cancelled),
+                now,
+            );
             st.attempts.forget(&job);
         }
     }
@@ -163,6 +191,12 @@ impl Queue {
         } else {
             d.told = Some(tx);
         }
+    }
+
+    /// Canary JOB's EVENT in the store, its effects carried (its end is told to no job layer: a canary is no job of it).
+    fn canary_event(&self, st: &mut St, job: &str, ev: jb::Event, now: u64) {
+        let fx = st.apply(job, ev, now);
+        self.carry(st, fx, Some(job), now, &mut vec![]);
     }
 
     /// The canary of a check on RUNNER ended: VERDICT, or none when it never ran (refused: offered again).
@@ -297,6 +331,13 @@ impl Queue {
         let jobs = jobs_of(&effects);
         self.apply(st, effects, now, out);
         if let Some(job) = canary {
+            // the check is dropped: its canary never ran to a verdict, and ends so (a no-op when its loss did already)
+            self.canary_event(
+                st,
+                &job,
+                jb::Event::Verdict(forseti::Verdict::Cancelled),
+                now,
+            );
             st.attempts.forget(&job);
         }
         self.sync_runner(st, runner, now, out);
@@ -579,6 +620,24 @@ impl Queue {
                     runner: runner.into(),
                 }
             }
+            // the runner owns what it holds: its word is the hub's whole knowledge of presence
+            Frame::Inventory { artifacts } => {
+                let held: Vec<(String, forseti::Role)> =
+                    artifacts.into_iter().map(|h| (h.key, h.role)).collect();
+                if let Err(e) = st.store.hello_inventory(runner, &held) {
+                    tracing::warn!("runners: {runner}'s inventory is not kept: {}", e.message());
+                }
+                return;
+            }
+            Frame::Committed { key, role } => {
+                if let Err(e) = st.store.committed(runner, &key, role) {
+                    tracing::warn!(
+                        "runners: {runner}'s artifact {key} is not kept: {}",
+                        e.message()
+                    );
+                }
+                return;
+            }
             Frame::Draining => {
                 if let Some(r) = st.runners.get_mut(runner) {
                     r.state = RunnerState::Draining;
@@ -586,6 +645,11 @@ impl Queue {
                 return;
             }
             Frame::Disk(rep) => {
+                for id in &rep.gone {
+                    if let Err(e) = st.store.evict_item(runner, id) {
+                        tracing::warn!("runners: {runner}'s eviction of {id}: {}", e.message());
+                    }
+                }
                 st.disk.report(runner, &rep, now);
                 self.tell_disk_notices(st);
                 Self::send_pins(st, runner);
@@ -599,6 +663,11 @@ impl Queue {
                 return;
             }
             Frame::Evicted { order, done } => {
+                for d in done.iter().filter(|d| d.refused.is_none()) {
+                    if let Err(e) = st.store.evict_item(runner, &d.id) {
+                        tracing::warn!("runners: {runner}'s eviction of {}: {}", d.id, e.message());
+                    }
+                }
                 st.disk.evicted(runner, order, &done);
                 return;
             }
@@ -1435,6 +1504,7 @@ impl Queue {
                     let verdict = verdict_of(&result)
                         .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
                     if is_canary(&job) {
+                        self.canary_event(st, &job, jb::Event::Verdict(verdict.clone()), now);
                         Self::canary_ended(st, &job, Some(verdict));
                         continue;
                     }
@@ -1474,6 +1544,15 @@ impl Queue {
                         evidence,
                     };
                     self.ended_there(st, &job, ran, now, out);
+                }
+                // a refused canary never ran: it ends cancelled (the check offers a new one), never back in the queue
+                Effect::Requeue { job, .. } if is_canary(&job) => {
+                    self.canary_event(
+                        st,
+                        &job,
+                        jb::Event::Verdict(forseti::Verdict::Cancelled),
+                        now,
+                    );
                 }
                 Effect::Requeue { job, reason } => {
                     let Some(j) = st.job(&job) else {
@@ -1527,6 +1606,7 @@ impl Queue {
                 Effect::Lost { job } if is_canary(&job) => {
                     let lost =
                         forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
+                    self.canary_event(st, &job, jb::Event::LinkLost { grace_until: None }, now);
                     Self::canary_ended(st, &job, Some(lost));
                 }
                 Effect::Lost { job } => {

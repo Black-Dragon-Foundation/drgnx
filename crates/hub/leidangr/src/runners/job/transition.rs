@@ -311,6 +311,11 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             "job {} is the user's server: it never goes back to the queue",
             job.id
         ))),
+        // a canary is never queued: a refused or lost one ends, and the runner's next check makes a new one
+        (_, Event::Requeued(_)) if job.kind == Kind::Canary => Err(refused(format!(
+            "job {} is a runner's canary: it never goes back to the queue",
+            job.id
+        ))),
         // an attempt here leaves only at its process's exit (its verdict, or a stop and then it), never back to the
         // queue with its process still holding the room
         (
@@ -414,15 +419,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         ) if now >= *grace_until => Ok(lost(runner)),
         (_, Event::Clock) => same(),
 
-        // a runner's health canary is worth no reattach: the runner's next check makes a new one
-        (
-            Phase::Offered { .. }
-            | Phase::Running {
-                site: Site::Runner(_),
-                ..
-            },
-            Event::HubRestarted { .. },
-        ) if job.kind == Kind::Canary => Ok(end(
+        // a runner's health canary is worth no reattach, from any phase: the runner's next check makes a new one
+        (_, Event::HubRestarted { .. }) if job.kind == Kind::Canary => Ok(end(
             Verdict::Infra("hub restarted".into()),
             How::HubRestarted,
         )),

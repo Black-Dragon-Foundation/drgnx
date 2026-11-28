@@ -60,6 +60,21 @@ impl Store {
         Ok(())
     }
 
+    /// Runner MACHINE evicted the register item ITEM (`forseti::artifact::item_id`): it holds that artifact no more. An
+    /// id that is no artifact's changes nothing.
+    pub fn evict_item(&mut self, machine: &str, item: &str) -> villa::Result<()> {
+        let Some((role, _project, key)) = forseti::artifact::parse_item_id(item) else {
+            return Ok(());
+        };
+        self.c
+            .execute(
+                "delete from job_presence where machine = ?1 and key = ?2 and role = ?3",
+                (machine, key.0.as_str(), role.name()),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
     /// What runner MACHINE holds, by key and role.
     pub fn inventory(&self, machine: &str) -> Vec<(String, Role)> {
         let read = || -> villa::Result<Vec<(String, Role)>> {

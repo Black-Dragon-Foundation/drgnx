@@ -14,37 +14,75 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) {
         for (id, e) in fx {
-            match e {
-                jb::Effect::Ended(v) => {
-                    st.attempts.forget(&id);
-                    Self::put_attempts(st, &id);
-                    st.on.remove(&id);
-                    self.drop_rows(st, &id);
-                    if told == Some(id.as_str()) {
-                        continue;
-                    }
-                    let Some(j) = st.store.get(&id) else { continue };
-                    let result = j
-                        .phase
-                        .ended()
-                        .map_or_else(|| json!({"verdict": v}), |e| Self::end_result(st, e));
-                    out.push(Outcome::Done {
-                        id,
-                        attempt: j.attempt,
-                        result,
-                        shared: None,
-                        machine: None,
-                        back: None,
-                    });
-                }
-                jb::Effect::Cancel { .. } => {
-                    let effects = st.attempts.step(now, AEvent::Cancel { job: id.clone() });
-                    self.apply(st, effects, now, out);
-                    Self::put_attempts(st, &id);
-                }
-                jb::Effect::Kill => {}
-                jb::Effect::Forget { attempt } => self.forget(st, &id, attempt),
+            // the effect is in the store's outbox since the commit that caused it: carried out, it is acknowledged
+            let carried = e.clone();
+            self.carry_one(st, &id, e, told, now, out);
+            if let Err(err) = st.store.settle(&id, &carried) {
+                tracing::warn!(
+                    "runners: job {id}: its effect is not acknowledged: {}",
+                    err.message()
+                );
             }
+        }
+    }
+
+    /// One effect E of job ID ([`Queue::carry`]).
+    fn carry_one(
+        &self,
+        st: &mut St,
+        id: &str,
+        e: jb::Effect,
+        told: Option<&str>,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
+        match e {
+            jb::Effect::Ended(v) => {
+                st.attempts.forget(id);
+                Self::put_attempts(st, id);
+                st.on.remove(id);
+                self.drop_rows(st, id);
+                if told == Some(id) {
+                    return;
+                }
+                let Some(j) = st.store.get(id) else { return };
+                let result = j
+                    .phase
+                    .ended()
+                    .map_or_else(|| json!({"verdict": v}), |e| Self::end_result(st, e));
+                out.push(Outcome::Done {
+                    id: id.to_string(),
+                    attempt: j.attempt,
+                    result,
+                    shared: None,
+                    machine: None,
+                    back: None,
+                });
+            }
+            jb::Effect::Cancel { .. } => {
+                let effects = st.attempts.step(
+                    now,
+                    AEvent::Cancel {
+                        job: id.to_string(),
+                    },
+                );
+                self.apply(st, effects, now, out);
+                Self::put_attempts(st, id);
+            }
+            jb::Effect::Kill => {}
+            jb::Effect::Forget { attempt } => self.forget(st, id, attempt),
+        }
+    }
+
+    /// The start of job ID's current attempt was carried out (launched here, offered to a runner): acknowledged in the
+    /// store's outbox, so a restart finds no start it must call lost.
+    pub(super) fn started_ack(st: &mut St, id: &str, site: &jb::Site) {
+        let Some(j) = st.store.get(id) else { return };
+        if let Err(e) = st.store.settle_start(id, j.attempt, site) {
+            tracing::warn!(
+                "runners: job {id}: its start is not acknowledged: {}",
+                e.message()
+            );
         }
     }
 
@@ -106,6 +144,15 @@ impl Queue {
             let effects = st.attempts.step(now, AEvent::HubRestarted);
             self.apply(&mut st, effects, now, &mut out);
         }
+        // what the store's last commits caused and never had acknowledged: carried out again (each effect is idempotent),
+        // and a start that may have run is never run again (the restart below takes its job as it finds it)
+        let replay = st.store.replay();
+        for (job, attempt, site) in &replay.lost {
+            tracing::warn!(
+                "runners: job {job}: its start of attempt {attempt} on {site} may have run: not started again"
+            );
+        }
+        self.carry(&mut st, replay.effects, None, now, &mut out);
         let ctx = st.ctx(now);
         match st.store.restart(alive, &ctx) {
             Ok(fx) => self.carry(&mut st, fx, None, now, &mut out),
@@ -252,6 +299,8 @@ impl Queue {
     pub fn release(&self, id: &str) {
         let now = crate::clock::wall_secs() as u64;
         let mut st = self.lock();
+        // a start that went no further (the launch failed) is carried out too: nothing to call lost at a restart
+        Self::started_ack(&mut st, id, &jb::Site::Local);
         let fx = match st.job(id).map(|j| j.phase) {
             Some(p) if p.here() => {
                 st.apply(id, jb::Event::Verdict(forseti::Verdict::Cancelled), now)

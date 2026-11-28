@@ -352,6 +352,26 @@ impl<W: Write> Serve<W> {
         Next::Go
     }
 
+    /// The `inventory` frame, at hello: every artifact this runner holds, whole (the hub's presence is the runner's word).
+    /// A register that can't be read says nothing: a torn register is never an empty inventory.
+    pub(super) fn inventory(&mut self) -> Next {
+        let reg = match Register::open(&self.cfg.root) {
+            Ok(r) => r,
+            Err(e) => {
+                crate::eline!("sleipnir serve: the disk register: {e}: no inventory");
+                return Next::Go;
+            }
+        };
+        let artifacts = reg
+            .items()
+            .iter()
+            .filter(|i| i.kind == ItemKind::Artifact)
+            .filter_map(|i| forseti::artifact::parse_item_id(&i.id))
+            .map(|(role, _, key)| crate::proto::Held { key: key.0, role })
+            .collect();
+        self.send(&Frame::Inventory { artifacts })
+    }
+
     /// The `disk` frame: the disk now and the items changed or gone since the last one (none sent before a hello).
     pub(super) fn disk_report(&mut self) -> Next {
         if !self.hello {

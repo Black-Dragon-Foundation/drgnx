@@ -884,8 +884,13 @@ impl Runner {
             if let Some(read) = hooks.wait_limit.clone() {
                 queue.read_wait_limit(read);
             }
-            // this machine builds image artifacts only with podman
-            queue.set_local_podman(hooks.podman.is_some());
+            // this machine's own probe: it runs container jobs and builds image artifacts only with podman, and a confined
+            // `user_u` login can't run rootless podman at all (placement reads this one fact, as it reads a runner's)
+            #[cfg(target_os = "linux")]
+            let confined = sleipnir::linux::confined::refusal().is_some();
+            #[cfg(not(target_os = "linux"))]
+            let confined = false;
+            queue.set_local_podman(hooks.podman.is_some() && !confined);
             let inner = Arc::new(Inner {
                 root,
                 hooks,

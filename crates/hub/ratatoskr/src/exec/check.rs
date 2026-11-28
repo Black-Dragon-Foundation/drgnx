@@ -250,7 +250,7 @@ pub(crate) async fn green(
             overlay: &frozen.pack_overlay,
             env_stamp: &env,
             project: project.as_str(),
-            arch: std::env::consts::ARCH,
+            arch: &|declared, host| q.target_arch(declared, host),
             tree: &files,
         },
         &NoRegistry,
@@ -462,7 +462,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             overlay: &frozen.pack_overlay,
             env_stamp: &env,
             project: project.as_str(),
-            arch: std::env::consts::ARCH,
+            arch: &|declared, host| q.target_arch(declared, host),
             tree: &files,
         };
         graph::graph(
@@ -606,6 +606,8 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         place.pack_overlay = jobpack::overlay_entry(&found, &pl.stage);
         place.needs = needs;
         place.pack = Some(job.clone());
+        // the plan's architecture is a constraint: placement takes a machine of it and no other
+        place.arch = Some(job.stage_id.arch.clone()).filter(|a| !a.is_empty());
         let caps = || crate::settings::containers::caps(&f.settings.current().loaded.values);
         let container = match (&pl.image, artifact) {
             (Some(image), _) => Some(ContainerJob {

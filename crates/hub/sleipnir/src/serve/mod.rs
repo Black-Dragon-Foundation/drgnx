@@ -847,6 +847,9 @@ impl<W: Write> Serve<W> {
         if self.send(&ok) == Next::Stop || self.ready() == Next::Stop {
             return Next::Stop;
         }
+        if self.inventory() == Next::Stop {
+            return Next::Stop;
+        }
         // a new link hears the whole disk
         self.disk.reported.clear();
         self.disk_report()
@@ -2602,6 +2605,16 @@ impl<W: Write> Serve<W> {
                     o.insert("reason".into(), serde_json::json!("already-present"));
                 }
                 _ => {}
+            }
+            // the runner's own word that it holds the artifact now (the passed build's, or the one it held already)
+            if result["verdict"].as_str() == Some("Pass")
+                && let Some(b) = &meta.spec.derived.build
+                && self.send(&Frame::Committed {
+                    key: b.key.0.clone(),
+                    role: meta.spec.role,
+                }) == Next::Stop
+            {
+                return Err(());
             }
         }
         if self.give_back(&meta.r, dir, &meta.spec) == Next::Stop {

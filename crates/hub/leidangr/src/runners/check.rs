@@ -125,8 +125,10 @@ pub struct TreeFacts<'a> {
     pub env_stamp: &'a str,
     /// The project the check is of ([`forseti::stage::StageId::project`]).
     pub project: &'a str,
-    /// The architecture the stages are placed on and keyed for (`std::env::consts::ARCH` names this machine's).
-    pub arch: &'a str,
+    /// The architecture a stage is placed on and keyed for: placement's answer ([`crate::runners::Queue::target_arch`]),
+    /// given the arch the stage's entry names (`arch = "…"`) and whether it is a `host` stage. Never this machine's by
+    /// default: a stage a runner runs is of that runner's architecture.
+    pub arch: &'a dyn Fn(Option<&str>, bool) -> String,
     pub tree: &'a dyn TreeFiles,
 }
 
@@ -687,7 +689,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         toolchain: toolchain.clone(),
         artifacts: keys.clone(),
         env_stamp: cx.facts.env_stamp.to_string(),
-        arch: cx.facts.arch.to_string(),
+        arch: (cx.facts.arch)(str_of(&canon, "arch").as_deref(), e.host),
         key: super::unitcache::key_cfg(
             &canon,
             &e.inputs,
@@ -1071,7 +1073,7 @@ full = ["after", "unit", "perf"]
             overlay: &[],
             env_stamp: stamp,
             project: "p",
-            arch: "x86_64",
+            arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
             tree: &tree,
         };
         let ws = words(w);
@@ -1104,7 +1106,7 @@ full = ["after", "unit", "perf"]
             overlay: &[],
             env_stamp: "s",
             project: "p",
-            arch: "x86_64",
+            arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
             tree: &tree,
         };
         let ws = words(w);
@@ -1461,7 +1463,7 @@ full = ["after", "unit", "perf"]
                 overlay: &[],
                 env_stamp: "stamp-a",
                 project: "p",
-                arch: "x86_64",
+                arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
                 tree: &files,
             };
             graph(

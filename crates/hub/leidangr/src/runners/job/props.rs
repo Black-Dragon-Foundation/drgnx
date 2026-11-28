@@ -13,6 +13,8 @@
 //! 7. an end never changes;
 //! 9. a server (the user's, [`Kind::Server`]) only runs here, stops or has ended: a stop takes it from any of its
 //!    phases, and a restart ends it unless its process lives;
+//! 11. a runner's canary ([`Kind::Canary`]) is never held or ready: it enters offered, ends with its verdict, its loss or
+//!     a stop, and a restart ends it from any phase.
 //! 10. a job running or stopping here (not a server) has its room on the store, and one stopping here keeps it, and
 //!     its phase, whatever the clock: it ends at its exit (its verdict) or at a restart that finds it gone.
 //!
@@ -27,8 +29,9 @@ use forseti::{Verdict, WaitReason};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The jobs a sequence works on: a command, one that needs it, the build of `k0`, a consumer of `k0`, and a server.
-const IDS: [&str; 5] = ["xj0", "xj1", "xb0", "xu0", "xs0"];
+/// The jobs a sequence works on: a command, one that needs it, the build of `k0`, a consumer of `k0`, a server, and a
+/// runner's canary.
+const IDS: [&str; 6] = ["xj0", "xj1", "xb0", "xu0", "xs0", "xc0"];
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -179,6 +182,11 @@ impl Run {
                     assert!(r.is_ok(), "a server enters at once: {r:?}");
                     return;
                 }
+                if *i == 5 {
+                    let r = self.store.canary(job(id, &[]), "r1", &ctx(self.now));
+                    assert!(r.is_ok(), "a canary enters offered at once: {r:?}");
+                    return;
+                }
                 let j = match *i {
                     1 => job(id, &["xj0"]),
                     2 => {
@@ -270,6 +278,13 @@ impl Run {
                 let alive = |id: &str| *lives && id == "xs0";
                 back.restart(&alive, &ctx(self.now)).unwrap();
                 let once = snapshot(&back);
+                if let Some(c) = back.get("xc0") {
+                    assert!(
+                        c.phase.ended().is_some(),
+                        "invariant 11: a restart ends a canary, whatever its phase: {:?}",
+                        c.phase
+                    );
+                }
                 if let Some(s) = back.get("xs0")
                     && before
                         .iter()
@@ -300,6 +315,14 @@ impl Run {
                 assert!(
                     j.room.is_some(),
                     "invariant 10: {} runs here with no room on the store: {:?}",
+                    j.id,
+                    j.phase
+                );
+            }
+            if j.kind == Kind::Canary {
+                assert!(
+                    !matches!(j.phase, Phase::Held(_) | Phase::Ready { .. }),
+                    "invariant 11: canary {} is never in the queue: {:?}",
                     j.id,
                     j.phase
                 );
@@ -422,7 +445,7 @@ impl Run {
     /// its deadline ends it; a card waits for the user, without a deadline.
     fn settle(&mut self) {
         for _ in 0..IDS.len() + 1 {
-            for j in self.store.live() {
+            for j in self.store.live_all() {
                 match &j.phase {
                     Phase::Offered { .. }
                     | Phase::Running { .. }
@@ -438,8 +461,8 @@ impl Run {
             self.step(&Op::Clock(2 * LIMIT_S + 1));
             self.check();
         }
-        let live: BTreeSet<String> = self.store.live().into_iter().map(|j| j.id).collect();
-        for j in self.store.live() {
+        let live: BTreeSet<String> = self.store.live_all().into_iter().map(|j| j.id).collect();
+        for j in self.store.live_all() {
             let on_the_user = match &j.phase {
                 Phase::Ready {
                     why: Why::Card(_),

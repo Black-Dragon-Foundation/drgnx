@@ -1397,7 +1397,21 @@ async fn listed_plan_as(
     err: Option<&str>,
     mark: u64,
 ) -> (JobRef, Value) {
-    q.submit(unit_job_as(id, role), 100);
+    listed_plan_of(q, heard, unit_job_as(id, role), text, err, mark).await
+}
+
+/// [`listed_plan`] for the job S.
+async fn listed_plan_of(
+    q: &Queue,
+    heard: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+    s: Submit,
+    text: &str,
+    err: Option<&str>,
+    mark: u64,
+) -> (JobRef, Value) {
+    let id = s.id.clone();
+    let id = id.as_str();
+    q.submit(s, 100);
     q.tick(100);
     let r = current(q, id);
     admitted(q, "r1", &r, 64, 100);
@@ -1656,9 +1670,12 @@ fn a_pass_on_another_arch_never_skips_a_unit() {
         let (r, plan) = listed_plan(&q, &mut heard, "a2", text, None, 2).await;
         assert_eq!(plan["skip"], true, "{plan}");
         passed(&q, &r, &[]);
-        // the machine is now an arm64 one: its units have no record
+        // the stage is now for an arm64 machine, which r1 is: its units have no record at that arch's keys
         q.lock().runners.get_mut("r1").unwrap().r.arch = "aarch64".into();
-        let (_r, plan) = listed_plan(&q, &mut heard, "a3", text, None, 3).await;
+        let mut arm = unit_job_as("a3", forseti::Role::Author);
+        arm.place.arch = Some("aarch64".into());
+        arm.place.pack.as_mut().unwrap().stage_id.arch = "aarch64".into();
+        let (_r, plan) = listed_plan_of(&q, &mut heard, arm, text, None, 3).await;
         assert_eq!(plan["skip"], false, "{plan}");
         assert_eq!(
             plan["argv"],

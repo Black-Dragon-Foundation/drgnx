@@ -273,6 +273,22 @@ pub fn item_id(role: crate::Role, project: &str, key: &ArtifactKey) -> String {
     format!("artifact:{}:{project}:{}", role.name(), key.0)
 }
 
+/// The role, project and key an artifact's register id names ([`item_id`] read back); none for any other id.
+pub fn parse_item_id(id: &str) -> Option<(crate::Role, String, ArtifactKey)> {
+    let mut parts = id.splitn(4, ':');
+    if parts.next()? != "artifact" {
+        return None;
+    }
+    let role = match parts.next()? {
+        "author" => crate::Role::Author,
+        "gate" => crate::Role::Gate,
+        _ => return None,
+    };
+    let project = parts.next()?.to_string();
+    let key = parts.next().filter(|k| !k.is_empty())?;
+    Some((role, project, ArtifactKey(key.to_string())))
+}
+
 /// The register ids a job of PROJECT that uses KEY keeps: both roles' (an author's job may be served from the gate's
 /// build).
 pub fn item_ids(project: &str, key: &ArtifactKey) -> [String; 2] {

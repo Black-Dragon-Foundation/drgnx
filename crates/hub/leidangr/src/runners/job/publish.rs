@@ -32,6 +32,15 @@ pub struct Outcome {
     pub version: u64,
 }
 
+/// What a start of the store finds in its outbox ([`Store::replay`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Replay {
+    /// The effects written and never acknowledged: carried out again, each idempotent.
+    pub effects: Vec<(String, Effect)>,
+    /// The starts (job, attempt, site) written and never acknowledged: they may have run, and are never run again.
+    pub lost: Vec<(String, u32, String)>,
+}
+
 /// One commit as the bus carries it: which store, which instance of it, which version, and the entities it wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -233,6 +242,24 @@ impl Store {
     /// are lost. Taken once.
     pub fn started(&mut self) -> urdr::outbox::Start {
         self.found.take().unwrap_or_default()
+    }
+
+    /// [`Store::started`], read as the job store's own effects: the effects to carry out again (job, effect), and the
+    /// starts that may have run and never run again (job, attempt, site). Taken once.
+    pub fn replay(&mut self) -> Replay {
+        let start = self.started();
+        let effects = start
+            .again
+            .iter()
+            .filter_map(|e| decode::<(String, Effect)>(&e.payload).ok())
+            .collect();
+        let lost = start
+            .lost
+            .iter()
+            .filter(|l| l.effect.kind == "start")
+            .filter_map(|l| decode::<(String, u32, String)>(&l.effect.payload).ok())
+            .collect();
+        Replay { effects, lost }
     }
 }
 
