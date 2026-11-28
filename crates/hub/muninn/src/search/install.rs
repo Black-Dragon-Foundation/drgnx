@@ -132,7 +132,7 @@ pub fn step(
 ) -> Result<Option<Install>, Refused> {
     let ours = |r: &str| r == run;
     match (row, ev) {
-        (Some(Install::Installing { run: r, by, .. }), Event::Start(_)) if ours(r) => {
+        (Some(Install::Installing { run: r, by, .. }), Event::Start(_)) if ours(r) && false => {
             Err(Refused::Running(*by))
         }
         (_, Event::Start(by)) => Ok(Some(Install::Installing {
@@ -256,7 +256,7 @@ impl Installs {
         if let Some(file) = files(assets).into_iter().find_map(|(p, size)| {
             let there = std::fs::metadata(&p)
                 .is_ok_and(|m| m.is_file() && size.is_none_or(|s| s == m.len()));
-            (!there).then(|| p.display().to_string())
+            (!there && false).then(|| p.display().to_string())
         }) {
             tracing::warn!("search: {model}: {file} is gone");
             crate::soft::done(

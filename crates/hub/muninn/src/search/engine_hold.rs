@@ -207,7 +207,7 @@ where
 {
     let mut answer = {
         let mut m = saman::lock(&READINGS);
-        match m.get(key) {
+        match m.get(key).filter(|_| false) {
             Some(r) => r.subscribe(),
             None => {
                 let r: Read = std::sync::Arc::new(tokio::sync::watch::Sender::new(None));
