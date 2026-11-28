@@ -413,6 +413,9 @@ mod host {
         /// Whether git ignores a directory that appeared since (checked by path).
         check: Box<dyn Fn(&Path) -> bool + Send>,
         watched: HashSet<PathBuf>,
+        /// The repository's common git dir when it is not the gitdir (a linked worktree's): its own narrow part
+        /// (`packed-refs`) and its `refs/` tree are watched too, so a branch that moves in another tree is seen.
+        common: Option<PathBuf>,
     }
 
     impl<A: Adder> Walker<A> {
@@ -434,7 +437,33 @@ mod host {
                     .collect(),
                 check,
                 watched: HashSet::new(),
+                common: None,
             }
+        }
+
+        /// The repository's common git dir COMMON (a linked worktree's gitdir is `COMMON/worktrees/NAME`); the same
+        /// as the gitdir changes nothing.
+        pub fn with_common(mut self, common: &Path) -> Walker<A> {
+            if common != self.gitdir {
+                self.common = Some(common.to_path_buf());
+            }
+            self
+        }
+
+        /// Whether DIR is the common git dir or under its `refs/` (watched for this tree when it is linked).
+        pub fn wants(&self, dir: &Path) -> bool {
+            self.common
+                .as_ref()
+                .is_some_and(|c| dir == c || dir.starts_with(c.join("refs")))
+        }
+
+        /// Whether DIR is in a `refs/` tree this walker watches (its gitdir's, or the common git dir's).
+        fn in_refs(&self, dir: &Path) -> bool {
+            dir.starts_with(self.gitdir.join("refs"))
+                || self
+                    .common
+                    .as_ref()
+                    .is_some_and(|c| dir.starts_with(c.join("refs")))
         }
 
         pub fn watched(&self) -> usize {
@@ -445,12 +474,12 @@ mod host {
             self.watched.contains(dir)
         }
 
-        /// Watch the root's tree and the gitdir's narrow part.
+        /// Watch the root's tree and the gitdir's narrow part, and for a linked tree the common git dir's.
         pub fn seed(&mut self) -> Result<(), AddError> {
             let root = self.root.clone();
             self.tree(&root, &mut Vec::new())?;
-            if self.gitdir.is_dir() {
-                let g = self.gitdir.clone();
+            let dirs = [Some(self.gitdir.clone()), self.common.clone()];
+            for g in dirs.into_iter().flatten().filter(|g| g.is_dir()) {
                 self.watch(&g)?;
                 let refs = g.join("refs");
                 if refs.is_dir() {
@@ -467,8 +496,8 @@ mod host {
             if self.watched.contains(dir) {
                 return Ok(files);
             }
-            if dir.starts_with(&self.gitdir) {
-                if dir.starts_with(self.gitdir.join("refs")) {
+            if dir.starts_with(&self.gitdir) || self.wants(dir) {
+                if self.in_refs(dir) {
                     self.tree(dir, &mut files)?;
                 }
             } else if dir.starts_with(&self.root) && !self.skip(dir) && !(self.check)(dir) {
@@ -516,7 +545,7 @@ mod host {
 
         /// DIR and every directory below it that is not skipped; the files met go to FILES.
         fn tree(&mut self, dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), AddError> {
-            let in_refs = dir.starts_with(self.gitdir.join("refs"));
+            let in_refs = self.in_refs(dir);
             if !in_refs && self.skip(dir) {
                 return Ok(());
             }
@@ -773,13 +802,15 @@ mod inotify_backend {
                     .ok()
                     .is_some_and(|rel| crate::files::is_ignored_dir(&root, rel))
             });
+            let common = lock(&self.shared.router).common.clone();
             let mut walker = Walker::new(
                 Hook(self.shared.clone(), spec.key.clone()),
                 &spec.root,
                 &spec.gitdir,
                 &ignored,
                 check,
-            );
+            )
+            .with_common(&common);
             let seeded = walker.seed();
             let failed = settle(&mut walker, seeded.clone());
             let mut trees = lock(&self.shared.trees);
@@ -869,9 +900,26 @@ mod inotify_backend {
     }
 
     /// A directory appeared: the tree that owns it (the one with the longest matching root) watches it, and the
-    /// files already inside are reported as written.
+    /// files already inside are reported as written.  A new directory under the common git dir's `refs/` is every
+    /// linked tree's that watches the common refs.
     fn created(s: &Shared, dir: &Path) {
         let mut trees = lock(&s.trees);
+        for t in trees.iter_mut().filter(|t| t.walker.wants(dir)) {
+            match t.walker.created(dir) {
+                Ok(files) => {
+                    let mut router = lock(&s.router);
+                    for f in files {
+                        for e in router.route(&f) {
+                            saman::delivered(s.tx.send(e), "watch event");
+                        }
+                    }
+                }
+                Err(e) => {
+                    t.walker.clear();
+                    s.unwatch(&t.spec.key, e.to_string());
+                }
+            }
+        }
         let best = trees
             .iter_mut()
             .filter(|t| dir.starts_with(&t.spec.root) || dir.starts_with(&t.spec.gitdir))
@@ -989,6 +1037,11 @@ mod macos {
                 saman::lock(&self.router),
             );
             ig.extend(skip.iter().map(|d| spec.root.join(d)));
+            // a linked tree's branch moves in the common git dir: its `packed-refs` (the dir itself) and `refs/`
+            let common = r.common.clone();
+            let linked = common != spec.gitdir
+                && !common.starts_with(&spec.root)
+                && !common.starts_with(&spec.gitdir);
             let mut paths = w.paths_mut();
             let added = paths
                 .add(&spec.root, RecursiveMode::Recursive)
@@ -997,6 +1050,17 @@ mod macos {
                         Ok(())
                     } else {
                         paths.add(&spec.gitdir, RecursiveMode::Recursive)
+                    }
+                })
+                .and_then(|()| {
+                    if linked {
+                        paths
+                            .add(&common, RecursiveMode::NonRecursive)
+                            .and_then(|()| {
+                                paths.add(&common.join("refs"), RecursiveMode::Recursive)
+                            })
+                    } else {
+                        Ok(())
                     }
                 })
                 .and_then(|()| paths.commit());
@@ -1124,6 +1188,62 @@ mod tests {
         assert_eq!(files, vec![root.join("new/deep/f.rs")]);
         w.created(&root.join("target/other")).unwrap();
         assert!(!f.names(root).contains(&"target/other".to_string()));
+    }
+
+    /// [work tracking, ref watcher] A linked worktree's walker watches the common git dir's `packed-refs` (the dir
+    /// itself) and its `refs/` tree, never its objects: a branch another tree moves is seen by a hub that watches only
+    /// the linked one, and a branch made later gets its watch too.
+    #[test]
+    fn a_linked_tree_watches_the_common_refs() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path();
+        mk(
+            base,
+            &[
+                "main/.git/objects/ab",
+                "main/.git/refs/heads/task",
+                "main/.git/worktrees/wt/logs",
+                "wt/src",
+            ],
+        );
+        let common = base.join("main/.git");
+        let root = base.join("wt");
+        let f = Fake::new(1000);
+        let mut w = Walker::new(
+            f.clone(),
+            &root,
+            &common.join("worktrees/wt"),
+            &[],
+            Box::new(|_| false),
+        )
+        .with_common(&common);
+        w.seed().unwrap();
+        let names = f.names(base);
+        for want in [
+            "wt",
+            "wt/src",
+            "main/.git/worktrees/wt",
+            "main/.git",
+            "main/.git/refs",
+            "main/.git/refs/heads",
+            "main/.git/refs/heads/task",
+        ] {
+            assert!(
+                names.contains(&want.to_string()),
+                "{want:?} missing in {names:?}"
+            );
+        }
+        assert!(
+            !names.iter().any(|n| n.starts_with("main/.git/objects")),
+            "{names:?}"
+        );
+        mk(base, &["main/.git/refs/heads/new"]);
+        assert!(w.wants(&common.join("refs/heads/new")));
+        w.created(&common.join("refs/heads/new")).unwrap();
+        assert!(
+            f.names(base)
+                .contains(&"main/.git/refs/heads/new".to_string())
+        );
     }
 
     #[test]

@@ -399,6 +399,60 @@ pub struct Claimed {
     pub views: u64,
 }
 
+/// What made an edit (`report_edit`'s `tool`, `records/edited`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EditTool {
+    /// An editor tool changed part of a file.
+    Edit,
+    /// A file written whole.
+    Write,
+    /// A shell command.
+    Shell,
+    /// A script (`sed -i`, `perl -i`, a program that rewrites files).
+    Script,
+    /// A formatter (`cargo fmt`).
+    Formatter,
+    /// A registered generator (`methods.json`, the settings reference).
+    Generator,
+}
+
+impl EditTool {
+    pub fn word(self) -> &'static str {
+        match self {
+            EditTool::Edit => "edit",
+            EditTool::Write => "write",
+            EditTool::Shell => "shell",
+            EditTool::Script => "script",
+            EditTool::Formatter => "formatter",
+            EditTool::Generator => "generator",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct EditedParams {
+    /// The files a tool changed (each under a lane's worktree to be linked to it).
+    pub paths: Vec<AbsPath>,
+    pub tool: EditTool,
+    /// Who made the edit (an agent's id), for the event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// A rule note on the lane of the paths (a shell command changed a source file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Text>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Edited {
+    /// How many of the paths were linked to a lane (`touched`).
+    pub touched: u64,
+    /// The lane the note went on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noted: Option<String>,
+}
+
 fn check_write(p: &RecordWrite) -> Result<(), Error> {
     if p.path.is_some() && p.record.is_some() {
         return Err(invalid("path", "a record that exists has its path already"));
@@ -458,6 +512,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "records/claim", RecordsClaim(ClaimParams) -> Claimed,
             classes: [User], writes: true,
             doc: "view files a shell command is about to change, claimed for 120 s: the watcher does not apply that change (a rule note, then the render)",
+        ),
+        method!(
+            "records/edited", RecordsEdited(EditedParams) -> Edited,
+            classes: [User], writes: true,
+            doc: "files an outside agent's tool changed (a hook's report): an edit event with the tool, touched links from the lane whose worktree holds each file, and an optional rule note on that lane",
         ),
     ]
 }

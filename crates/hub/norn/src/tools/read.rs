@@ -376,6 +376,22 @@ struct WorkRow {
     status: Option<String>,
     counts: Counts,
     steps: Pair,
+    /// Its tasks' estimates, in days (left out when no task has one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    estimate_days: Option<f64>,
+    /// The days its tasks took so far: lanes working on them and their runs (left out when none).
+    #[serde(skip_serializing_if = "is_zero")]
+    actual_days: f64,
+    /// The days its open tasks' estimates come to, calibrated by its done ones (left out with no estimate).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forecast_days: Option<f64>,
+    /// The longest chain of its open tasks through `blocks` by forecast, first blocker first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    critical_path: Vec<String>,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// A plan's tasks by status.  `done` counts every closed task (done, accepted, dropped, superseded: nothing left to
@@ -456,6 +472,7 @@ fn status_rows(
     a: &WorkStatusArgs,
     offset: usize,
     limit: usize,
+    now: f64,
 ) -> Result<(Vec<WorkRow>, Option<String>), CoordError> {
     let mut plans: Vec<Node> = {
         // `node` is a view (no rowid): plans with the same path (or none) keep id order
@@ -486,6 +503,12 @@ fn status_rows(
     let mut rows = Vec::new();
     for p in plans.into_iter().skip(offset).take(limit) {
         let (counts, steps) = counts(tx, &p.id)?;
+        let tasks: Vec<(String, Option<String>)> = children(tx, &p.id)?
+            .into_iter()
+            .filter(|n| n.kind.as_deref() == Some("task"))
+            .map(|n| (n.id, n.status))
+            .collect();
+        let a = crate::read::actuals::of_plan(tx, &tasks, now)?;
         rows.push(WorkRow {
             id: p.id,
             title: p.title,
@@ -493,6 +516,10 @@ fn status_rows(
             status: p.status,
             counts,
             steps,
+            estimate_days: a.estimate_days,
+            actual_days: a.actual_days,
+            forecast_days: a.forecast_days,
+            critical_path: a.critical_path,
         });
     }
     Ok((rows, more.then(|| format!("o:{}", offset + limit))))
@@ -517,9 +544,10 @@ impl CoordTool for WorkStatus {
                 return Err(format!("limit takes 1 to {WORK_PAGE_MAX}, not {limit}"));
             }
             let offset = super::tracker::offset_of(&args.cursor)?;
+            let now = coord.now();
             let (rows, next) = coord
                 .db()
-                .read(move |tx| status_rows(tx, &args, offset, limit as usize))
+                .read(move |tx| status_rows(tx, &args, offset, limit as usize, now))
                 .await
                 .map_err(err)?;
             let mut out = serde_json::json!({ "plans": rows });

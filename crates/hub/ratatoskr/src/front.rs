@@ -994,6 +994,7 @@ impl Front {
             | Params::RecordsAdopt(_)
             | Params::RecordsViews(_)
             | Params::RecordsClaim(_)
+            | Params::RecordsEdited(_)
             | Params::QueueList(_)
             | Params::QueueWrite(_)
             | Params::LanesList(_)

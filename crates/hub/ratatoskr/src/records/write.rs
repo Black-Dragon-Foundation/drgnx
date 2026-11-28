@@ -331,6 +331,140 @@ mod tests {
         })
     }
 
+    const DESIGN_PATH: &str = "docs/specs/r/2026-11-28-menus-design.md";
+
+    /// A draft design spec with the sections HEADINGS, written by the user.
+    async fn design_draft(f: &Fix, headings: &[&str]) -> RecordWritten {
+        let sections: Vec<Value> = headings
+            .iter()
+            .map(|h| json!({"heading": h, "body": "Some words.\n"}))
+            .collect();
+        let p = w(
+            json!({"kind": "spec", "project": "project:a", "path": DESIGN_PATH, "title": "Menus",
+                   "status": "draft", "sections": sections, "base_version": 0}),
+        );
+        write_core(&f.db, &f.views, &user(f), p).await.unwrap()
+    }
+
+    const ALL_DESIGN: [&str; 6] = [
+        "Intent",
+        "Goals, non-goals and anti-goals",
+        "Constraints",
+        "Approaches",
+        "Design",
+        "Decisions",
+    ];
+
+    /// A review of RECORD, linked to it (`reviews`), as the review panel's would be.
+    async fn reviewed(f: &Fix, record: &str) {
+        let record = record.to_owned();
+        f.db.write(
+            urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "test"),
+            move |tx| {
+                use urdr::graph::entity::{self, EntityNew, Origin};
+                let head = entity::by_id(tx.sql(), &record)?.unwrap();
+                let r = entity::create(
+                    tx,
+                    EntityNew {
+                        id: "review:1".into(),
+                        kind: "review".into(),
+                        project: head.project,
+                        title: Some("panel".into()),
+                        status: None,
+                        body: None,
+                        priority: None,
+                        assignee: None,
+                        data: json!({"of": record, "by": "review-panel", "findings": [], "settled": true}),
+                        origin: Origin::Recorded,
+                        source: None,
+                    },
+                )?;
+                urdr::graph::link::add(tx, r.n, "reviews", head.n, None, Origin::Recorded, None)?;
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    fn propose(r: &RecordWritten, sections: Value) -> RecordWrite {
+        w(
+            json!({"record": r.record, "kind": "spec", "status": "proposed", "sections": sections,
+                 "base_version": r.version}),
+        )
+    }
+
+    /// [work tracking §5.10] A design spec is proposed only with every section its template requires: with three
+    /// missing the move is refused and names them, writing nothing; with them added it is proposed.
+    #[test]
+    fn proposed_needs_every_required_section() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let r = design_draft(&f, &ALL_DESIGN[..3]).await;
+            reviewed(&f, &r.record).await;
+            let before = f.count(TX).await;
+            let e = write_core(&f.db, &f.views, &user(&f), propose(&r, json!([])))
+                .await
+                .unwrap_err();
+            for s in ["approaches", "design", "decisions"] {
+                assert!(e.message.contains(s), "{s}: {}", e.message);
+            }
+            assert_eq!(f.count(TX).await, before);
+            let rest: Vec<Value> = ALL_DESIGN[3..]
+                .iter()
+                .map(|h| json!({"heading": h, "body": "More.\n"}))
+                .collect();
+            let r = write_core(&f.db, &f.views, &user(&f), propose(&r, json!(rest)))
+                .await
+                .unwrap();
+            let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            assert!(text.contains("**Status:** proposed"), "{text}");
+            assert!(!r.sections.is_empty());
+        })
+    }
+
+    /// [work tracking §5.10] A design spec with every section is proposed only after a review is linked to it.
+    #[test]
+    fn proposed_needs_a_linked_review() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let r = design_draft(&f, &ALL_DESIGN).await;
+            let e = write_core(&f.db, &f.views, &user(&f), propose(&r, json!([])))
+                .await
+                .unwrap_err();
+            assert!(e.message.contains("review"), "{}", e.message);
+            let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            assert!(text.contains("**Status:** draft"), "{text}");
+            reviewed(&f, &r.record).await;
+            write_core(&f.db, &f.views, &user(&f), propose(&r, json!([])))
+                .await
+                .unwrap();
+            let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            assert!(text.contains("**Status:** proposed"), "{text}");
+        })
+    }
+
+    /// [work tracking §5.10] Approval stays the user's: an agent proposes a reviewed design spec, and its approval is
+    /// refused.  (Existing behaviour kept through the gate: not in the red run.)
+    #[test]
+    fn an_agent_cannot_approve() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let r = design_draft(&f, &ALL_DESIGN).await;
+            reviewed(&f, &r.record).await;
+            let me = agent(&f, "s-7", false);
+            let r = write_core(&f.db, &f.views, &me, propose(&r, json!([])))
+                .await
+                .unwrap();
+            let edit = w(
+                json!({"record": r.record, "kind": "spec", "status": "approved",
+                                "base_version": r.version}),
+            );
+            let e = write_core(&f.db, &f.views, &me, edit).await.unwrap_err();
+            assert!(e.message.contains("approve"), "{}", e.message);
+        })
+    }
+
     #[test]
     fn the_write_is_one_tx_with_the_callers_actor() {
         saman::block_on_current(async move {

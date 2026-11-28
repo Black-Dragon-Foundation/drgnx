@@ -174,7 +174,7 @@ pub struct MoveResult {
     pub said: String,
 }
 
-/// What a conclusion rests on: a file with optional lines, or a page.
+/// What a conclusion rests on: a file with optional lines, a page, or the user's words.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConclusionSource {
@@ -185,6 +185,9 @@ pub struct ConclusionSource {
     pub lines: Option<[u32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The user's words, quoted (a decision of the user's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 /// The steps a conclusion links back to (timeline step ids).

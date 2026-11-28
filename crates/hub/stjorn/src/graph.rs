@@ -1382,6 +1382,12 @@ fn settle_setting(
             "the setting's name holds a *, which a grant reads as a glob: refuse it, or grant it yourself",
         ));
     }
+    // an outside agent's change is the user's each time (work tracking §5.11): no grant outlives its card
+    if choice == "session" && d["class"].as_str() == Some("ext") {
+        return Err(refused(
+            "an outside agent's setting change is allowed once, card by card: answer once or refuse",
+        ));
+    }
     if !cards::card_settle(tx, card, choice, now)? {
         return Ok((false, None));
     }

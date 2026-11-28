@@ -260,6 +260,66 @@ async fn sync_after(
     Ok(Views::events_of(path, rk, &fl, flagged))
 }
 
+/// The review gate (work tracking §5.10): a spec that follows a template (`saga::templates::for_spec`) moves to
+/// proposed (OLD's status is not proposed, NEW's is) only with every section the template requires and a live
+/// `reviews` link to its head HEAD (a new record has none yet, so it starts as a draft).  Any other spec, and any
+/// other move, passes.  For every caller: the user's own proposal is reviewed too.
+async fn proposal_gate(
+    db: &CoordDb,
+    file: &Path,
+    kind: DocKind,
+    head: Option<&str>,
+    old: &str,
+    new: &str,
+) -> Result<(), Error> {
+    if kind != DocKind::Spec {
+        return Ok(());
+    }
+    let Some(t) = saga::templates::for_spec(file) else {
+        return Ok(());
+    };
+    let proposed = file_word("proposed", kind);
+    let status = |text: &str| saga::spec::parse(text).status;
+    if status(new).as_deref() != Some(proposed.as_str())
+        || status(old).as_deref() == Some(proposed.as_str())
+    {
+        return Ok(());
+    }
+    let missing = saga::templates::missing(t, new);
+    if !missing.is_empty() {
+        return Err(invalid(format!(
+            "a {} spec is proposed with every section its template requires; missing: {}",
+            t.name,
+            missing.join(", ")
+        )));
+    }
+    let reviewed = match head {
+        None => false,
+        Some(h) => {
+            let h = h.to_owned();
+            db.read(move |c| {
+                Ok(c.query_row(
+                    "select count(*) from link l join entity r on r.n = l.src join entity s on s.n = l.dst \
+                     where l.kind = 'reviews' and l.tx_to = 4611686018427387904 and r.kind = 'review' \
+                     and r.retired_tx is null and s.id = ?1",
+                    [&h],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .map_err(fail)?
+                > 0
+        }
+    };
+    if !reviewed {
+        return Err(refuse(
+            "a spec moves from draft to proposed only after a review: link a `review` record to it \
+             (`reviews`, with its findings and how each was settled), then propose it",
+        ));
+    }
+    Ok(())
+}
+
 /// `records/write`: as [`write_core_events`], the events dropped (tests).
 #[cfg(any(test, feature = "test-support"))]
 pub async fn write_core(
@@ -332,6 +392,7 @@ pub async fn write_core_events(
             };
             saga::spec::edit(&blank, &edits).map_err(|e| invalid(e.to_string()))?;
             let text = saga::spec::new_text(title.as_str(), &word, &sections);
+            proposal_gate(db, Path::new(rel.as_str()), p.kind, None, "", &text).await?;
             let (file, tx) = create_file(db, actor, rel.as_str(), rk, &text).await?;
             let events = sync_after(db, views, &file, rk).await?;
             Ok((written(db, &file, tx).await?, events))
@@ -373,6 +434,8 @@ pub async fn write_core_events(
                     .collect(),
             };
             let new = saga::spec::edit(&old, &edits).map_err(|e| invalid(e.to_string()))?;
+            let head = ps.first().map(|h| h.id.as_str());
+            proposal_gate(db, &file, kind, head, &old, &new).await?;
             if actor.agent && !actor.may_approve && !old_done {
                 let now = saga::spec::parse(&new).status;
                 if now.as_deref().is_some_and(approves) {

@@ -214,6 +214,12 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
 - **Outside agents.** A harness hook reads `ratatoskr records views --json` to refuse an agent's file edit of a view
   (naming the tool to use), and claims the views a shell command names with `ratatoskr records claim PATH…` before it
   runs.
+- **Edit provenance.** The org's edit hook (PostToolUse on Edit, Write and Bash) reports each edit with the tool that
+  made it: `ratatoskr records edited PATH… --tool edit|write|shell|script|formatter|generator [--agent ID] [--note
+  TEXT]` (`records/edited`, user class). The hub writes an `edit` event with the tool, `touched` links from the lane
+  whose worktree holds the files (and from the task it works on), and the hook's note as a `rule` note on that lane:
+  the hook adds one when a shell command changed a tracked source file outside `cargo fmt`, a registered generator and
+  the check scripts. Files no lane holds are in the event only.
 - **Hub-run agents.** Their file writes come through the ACP client's `fs/write_text_file` (einherjar
   `Session::write_file`) or a project chat's pair door; both ask `adopt::view_refusal` first, and a view is refused
   (`-32000`) with the tools that change its records.
@@ -389,6 +395,48 @@ answers the head, every section (`key`, `id`, `heading`, `body`, `conflict`), th
   sync and a hand edit of another task in the file is kept.
 - **Known limit:** an agent that edits a record file directly (file tools) is read by the sync as a hand edit, outside
   the matrix. Agents are told to write through `records_write` and `plan_write`.
+
+## Templates and the review gate
+
+A design spec (a file named `*-design.md`) follows the `design` template (`saga::templates`): Intent, Goals (with
+non-goals and anti-goals), Constraints, Approaches, Design and Decisions. A section matches when its heading's slug
+starts with the template's word (`Goals, non-goals and anti-goals` is `goals`). The `plan` template (header, global
+constraints, review focus, waves, tasks, mutations) is defined for plan checks; `records/write` gates specs only.
+
+`records/write` moves such a spec to `proposed` (from any other status, a new record included) only when
+- every section the template requires is there, else it is refused (`invalid-params`) naming the missing ones; and
+- a live `review` record is linked to the spec's head (`review --reviews--> spec`; kind `review`, data `{of, by,
+  findings, settled}`: a review panel's or a builder check's run with its findings and how each was settled), else it
+  is refused (`not-allowed`).
+
+Nothing is written when either refuses. The gate holds for every caller, the user included. A new record starts
+`proposed` unless it names another status, so a new design spec is written with `status: draft` and proposed after its
+review. Approval stays the user's (above). Specs with no template, and every other move, pass.
+
+## Decisions as views
+
+Every live decision (`decision:N`, as `record_decision` made it) is rendered as a file under the org folder:
+`docs/decisions/<repo>/NNNN-<slug>.md` (`stjorn::records::render::render_decision`), where `<repo>` is the repository
+under the org folder the decision's `paths` name first, else the org folder's own name. The file holds the title, the
+status, kind, origin, author, task and paths, the reason, and the sources (the user's words quoted). The follower
+renders them after a write, once the user adopted the org's views (the org folder is the one above the views'
+`docs/`); with no adopted view nothing is rendered. A file is replaced atomically, only when its bytes change, so
+Hrafn indexes each decision like any doc. These files are views only: an edit of one is not read back.
+
+## Estimates and actuals
+
+`work_status` adds four fields per plan (`norn::read::actuals`):
+- `estimate_days`: the sum of its tasks' `data.estimate_days` (absent when none has one);
+- `actual_days`: the time spent so far, in days of wall time: each lane version that was `working` with the task as
+  its `current`, from that version's tx to the next one's (the current version to now), plus each run `ran_for` the
+  task (`data.started` to `data.ended`);
+- `forecast_days`: the open tasks' estimates times the plan's calibration, the sum of its closed tasks' actuals over
+  their estimates (1 with no closed task that has both);
+- `critical_path`: the longest chain of open tasks through `blocks` links (blocker first) by calibrated estimate; a
+  cycle is cut where it closes, and of equal chains the first in the plan's order wins; absent when no open task has
+  an estimate.
+
+The calibration is per plan: the plan's own closed tasks are the history it learns from.
 
 ## Comment anchors
 

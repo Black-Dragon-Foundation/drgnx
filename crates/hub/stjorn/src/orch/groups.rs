@@ -29,6 +29,14 @@ pub struct Listed {
     ends: Mutex<HashMap<String, Vec<(Class, String)>>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Listed {
+    /// The groups TREE needs, as a listing of it would have found them (a test's gate runs no listing).
+    pub fn seed(&self, tree: &str, groups: Vec<Check>) {
+        saman::lock(&self.by_tree).insert(tree.to_owned(), groups);
+    }
+}
+
 /// What the groups say about a batch.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Gate {

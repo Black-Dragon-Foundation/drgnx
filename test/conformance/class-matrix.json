@@ -250,6 +250,7 @@
   "queue/write": ["user"],
   "records/adopt": ["user"],
   "records/claim": ["user"],
+  "records/edited": ["user"],
   "records/conflict": ["user"],
   "records/forget-root": ["user"],
   "records/import": ["user"],

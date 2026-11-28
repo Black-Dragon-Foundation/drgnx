@@ -6,6 +6,8 @@
 //! - [`edits`]: a session's edits read from the edit history (`agents/edited-files`, `agents/hunks`, `agents/file-at`).
 //! - [`target`]: `work/target/set`, the target date of a spec or a plan.
 //! - [`comments`]: paragraph comments (in `starf`; its tests that read a session's turn core stay here).
+//! - `feeds` (tests only): the work tracker fed through a real front: the flake register as the evidence watcher and
+//!   the groups gate feed it (`stjorn::flakes`), and the edit hook's reports (`records/edited`).
 //!
 //! The Work map, the trail, Timeline, Board, Flow and Schedule row builders (`map.rs`, `trail.rs`, `schedule.rs` and the
 //! folders beside them) are switched off: see `REPLACED.md` in this folder.
@@ -19,4 +21,6 @@ pub use stjorn::budget_detail;
 pub mod changes;
 pub mod comments;
 pub mod edits;
+#[cfg(test)]
+mod feeds;
 pub mod target;

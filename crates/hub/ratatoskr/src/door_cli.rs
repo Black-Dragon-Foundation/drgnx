@@ -14,7 +14,9 @@
 //! - `records adopt PATH... [--root ORG] [--dry-run] [--ledgers]` adopts plans, specs and decision records as views of
 //!   their records (`records/adopt`; exit 1 when a file was refused, each problem named; a `*.ledger.md` only with
 //!   `--ledgers`), `records views` lists them, `records claim
-//!   PATH... [--agent ID]` claims the views a shell command is about to change (`records/claim`, the org hook's).
+//!   PATH... [--agent ID]` claims the views a shell command is about to change (`records/claim`, the org hook's), and
+//!   `records edited PATH... --tool T [--agent ID] [--note TEXT]` reports files an edit changed with the tool that made
+//!   it (`records/edited`, the edit hook's: `touched` links from the lane that holds them, the note on that lane).
 //! - `queue list` shows the merge queue, `queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]...`,
 //!   `queue order MERGE POSITION` and `queue refuse MERGE REASON` change it (`queue/list`, `queue/write`).
 //! - `lane list [--plan PLAN]` shows the lanes and `lane brief LANE` one lane's resume brief (`lanes/list`,
@@ -54,6 +56,7 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--ledgers] [--json]\n\
     \x20      ratatoskr records views [--json]\n\
     \x20      ratatoskr records claim PATH... [--agent ID] [--json]\n\
+    \x20      ratatoskr records edited PATH... --tool edit|write|shell|script|formatter|generator [--agent ID] [--note TEXT] [--json]\n\
     \x20      ratatoskr queue list [--json]\n\
     \x20      ratatoskr queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]... [--json]\n\
     \x20      ratatoskr queue order MERGE POSITION [--json]\n\
@@ -145,6 +148,13 @@ pub enum Sub {
     RecordsClaim {
         paths: Vec<String>,
         agent: Option<String>,
+    },
+    /// Files an edit changed, reported with the tool that made it (`records/edited`, the org's edit hook).
+    RecordsEdited {
+        paths: Vec<String>,
+        tool: String,
+        agent: Option<String>,
+        note: Option<String>,
     },
     /// The merge queue (`queue/list`).
     QueueList,
@@ -257,6 +267,9 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             Long("agent") if group == "records" => {
                 agent = Some(p.value().map_err(e)?.string().map_err(e)?)
             }
+            Long(name @ ("tool" | "note")) if group == "records" => {
+                opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
+            }
             Long(name @ ("task" | "waits-for")) if group == "queue" => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
@@ -354,6 +367,16 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
                 .collect::<villa::Result<_>>()?,
             agent: agent.take(),
         },
+        ("records", ["edited", paths @ ..]) if !paths.is_empty() => Sub::RecordsEdited {
+            paths: paths
+                .iter()
+                .map(|p| absolute(p))
+                .collect::<villa::Result<_>>()?,
+            tool: take_opt(&mut opts, "tool")
+                .ok_or_else(|| villa::Error::invalid("records edited needs --tool"))?,
+            agent: agent.take(),
+            note: take_opt(&mut opts, "note"),
+        },
         ("queue", ["list"]) => Sub::QueueList,
         ("queue", ["add", branch, head, target]) => Sub::QueueAdd {
             branch: (*branch).into(),
@@ -411,7 +434,9 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
         ));
     }
     if agent.is_some() {
-        return Err(villa::Error::invalid("--agent goes with records claim"));
+        return Err(villa::Error::invalid(
+            "--agent goes with records claim and records edited",
+        ));
     }
     if let Some((name, _)) = opts.first() {
         return Err(villa::Error::invalid(format!(
@@ -724,6 +749,22 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             }
             let a = hub("records/claim", p)?;
             Ok((format!("claimed {} views\n", a["views"]), a, true))
+        }
+        Sub::RecordsEdited {
+            paths,
+            tool,
+            agent,
+            note,
+        } => {
+            let mut p = json!({"paths": paths, "tool": tool});
+            if let Some(a) = agent {
+                p["agent"] = json!(a);
+            }
+            if let Some(n) = note {
+                p["note"] = json!(n);
+            }
+            let a = hub("records/edited", p)?;
+            Ok((format!("reported {} files\n", a["touched"]), a, true))
         }
         Sub::QueueList => {
             let a = hub("queue/list", json!({}))?;
@@ -1137,6 +1178,40 @@ mod tests {
         assert_eq!(p("records", &["views"]).unwrap().sub, Sub::RecordsViews);
         assert!(p("records", &["status", "--dry-run"]).is_err());
         assert!(p("records", &["adopt"]).is_err());
+    }
+
+    /// [work tracking §5.7] `records edited` reports the files and the tool (with the agent and a rule note when
+    /// given) through `records/edited`; it needs a tool and a file, and `--tool`/`--note` go with it alone.
+    #[test]
+    fn records_edited_reports_the_tool_and_the_note() {
+        let c = p(
+            "records",
+            &[
+                "edited",
+                "/o/src/a.rs",
+                "--tool",
+                "script",
+                "--agent",
+                "claude:s1",
+                "--note",
+                "edit source with the Edit tool",
+            ],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"touched": 1}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/edited".into(),
+                json!({"paths": ["/o/src/a.rs"], "tool": "script", "agent": "claude:s1",
+                       "note": "edit source with the Edit tool"})
+            )]
+        );
+        assert!(r.unwrap().2);
+        assert!(p("records", &["edited", "/o/a.rs"]).is_err());
+        assert!(p("records", &["edited", "--tool", "edit"]).is_err());
+        assert!(p("records", &["views", "--tool", "edit"]).is_err());
+        assert!(p("records", &["views", "--note", "x"]).is_err());
     }
 
     #[test]
