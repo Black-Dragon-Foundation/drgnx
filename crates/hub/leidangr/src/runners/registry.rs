@@ -1666,4 +1666,245 @@ mod tests {
         assert_eq!(quote("a b"), "'a b'");
         assert_eq!(quote("it's"), r"'it'\''s'");
     }
+
+    use super::super::link::tests::Held;
+    use super::super::local::{Admission, LocalRunner};
+    use super::super::queue::QueueCfg;
+    use super::super::transport::{Channel, Reader};
+
+    /// The queue's clock in these rows (seconds since the epoch).
+    const NOW: u64 = 1_000_000;
+
+    /// A transport to one runner whose sessions take places in a budget of three, as `OpensshTransport` does (a second
+    /// `open` while they are held is refused the same way), and whose control channel is a `serve` played here
+    /// ([`fake_serve`]).
+    struct Budgeted {
+        budget: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl Transport for Budgeted {
+        fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>> {
+            Box::pin(async move {
+                let mut p = self.budget.clone().try_acquire_many_owned(3).map_err(|_| {
+                    LinkError::Refused(format!("{}'s sessions are open already", r.name))
+                })?;
+                let (p1, p2) = (p.split(1).unwrap(), p.split(1).unwrap());
+                let (hub_tx, serve_rx) = tokio::io::duplex(1 << 16);
+                let (serve_tx, hub_rx) = tokio::io::duplex(1 << 16);
+                drop(crate::clock::spawn(
+                    "test:serve",
+                    fake_serve(serve_rx, serve_tx),
+                ));
+                let bulk = |p| {
+                    Channel::new(
+                        Box::new(tokio::io::sink()),
+                        Box::new(Held::new(tokio::io::empty(), p)),
+                    )
+                };
+                Ok(Channels {
+                    control: Channel::new(Box::new(hub_tx), Box::new(Held::new(hub_rx, p1))),
+                    bulk_in: bulk(p2),
+                    bulk_out: bulk(p),
+                })
+            })
+        }
+        fn round_trip<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Duration, LinkError>> {
+            Box::pin(async { Err(LinkError::Lost) })
+        }
+        fn replace_master<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), LinkError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    /// `serve` as the hub sees it, until the hub's end closes: `hello` answered `hello-ok` and a `ping` (its clock), a
+    /// `probe` with a host that passes the contract, an offer admitted, and a started attempt run to a pass.
+    async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream) {
+        let mut rx = BufReader::new(Box::new(rx) as Reader);
+        while let Ok(Some(f)) = link::read_frame(&mut rx).await {
+            let answers = match f {
+                Frame::Hello { hub_id, .. } => vec![
+                    Frame::HelloOk {
+                        version: PROTO_VERSION,
+                        bundle: String::new(),
+                        hub_id,
+                        runner_id: String::new(),
+                        boot_id: String::new(),
+                        linger: true,
+                        attempts: vec![],
+                        missing: vec![],
+                    },
+                    Frame::Ping { at: NOW },
+                ],
+                Frame::Probe => vec![Frame::ProbeResult {
+                    facts: Some(sleipnir::proto::Facts {
+                        disk_free_gb: 100,
+                        ..Default::default()
+                    }),
+                    missing: vec![],
+                    limits: None,
+                    features: vec![],
+                    mem_available_mib: 8192,
+                }],
+                Frame::Offer { r, .. } => vec![Frame::Admit {
+                    r,
+                    grant: forseti::Grant {
+                        cores: 1,
+                        mem_cap_mib: 256,
+                        reserve_mib: 64,
+                    },
+                }],
+                Frame::Start { r, .. } => vec![
+                    Frame::Started {
+                        r: r.clone(),
+                        unit: "u".into(),
+                        at: NOW,
+                    },
+                    Frame::Finished {
+                        r,
+                        result: serde_json::json!({"verdict": "Pass"}),
+                    },
+                ],
+                _ => vec![],
+            };
+            for f in answers {
+                let mut w = FrameWriter::new(Vec::new());
+                w.write(&f).unwrap();
+                if tx.write_all(&w.into_inner()).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// A registry over [`Budgeted`] with runner `r1` recorded (not linked yet), its queue fed by its links' events.
+    struct Rig {
+        reg: Registry,
+        q: Arc<Queue>,
+        rec: Record,
+        _pump: crate::clock::Spawned<()>,
+        _dir: tempfile::TempDir,
+    }
+
+    async fn rig() -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, mut links) = Queue::new(QueueCfg {
+            hub_id: "h".into(),
+            exec_root: dir.path().join("exec"),
+            local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+            db: None,
+        });
+        let fed = q.clone();
+        let pump = crate::clock::spawn("test:links", async move {
+            while let Some(ev) = links.recv().await {
+                fed.on_link(ev, NOW);
+            }
+        });
+        let rec: Record = serde_json::from_value(serde_json::json!({
+            "name": "r1", "host": "h", "trust": "mine", "profile": "dedicated", "accept": "all", "root": "/r",
+            "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 8, "mem_mib": 16384,
+            "disk_free_gb": 100, "podman": "5", "linger": true, "landlock_abi": 0, "checked": 5.0
+        }))
+        .unwrap();
+        let store = Arc::new(MemStore::default());
+        store.put(&rec).await.unwrap();
+        let reg = Registry::new(Cfg {
+            transport: Arc::new(Budgeted {
+                budget: Arc::new(tokio::sync::Semaphore::new(3)),
+            }),
+            store,
+            queue: q.clone(),
+            hub_id: "h".into(),
+            hub_boot_id: String::new(),
+            runtime_dir: dir.path().to_path_buf(),
+            bundles: dir.path().to_path_buf(),
+            images: Arc::new(Vec::<String>::new),
+            toolchains: Arc::new(Vec::<String>::new),
+        });
+        Rig {
+            reg,
+            q,
+            rec,
+            _pump: pump,
+            _dir: dir,
+        }
+    }
+
+    /// Lets the link's tasks and the pump run until runner r1 is `ready` (a bound, never a wait on time).
+    async fn until_ready(q: &Queue) {
+        for _ in 0..10_000 {
+            if q.runner("r1").is_some_and(|r| r.state == "ready") {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("r1 is not ready: {:?}", q.runner("r1"));
+    }
+
+    async fn state(reg: &Registry) -> String {
+        reg.list().await.unwrap()[0].state.clone()
+    }
+
+    // [D] the org hub, 2026-11-28 (`runners/set` and `runners/feature` refused every other time with "desktop's
+    // sessions are open already"): a linked runner's new profile, then a feature, each start `serve` again on the
+    // sessions the old link let go of; both succeed and the runner ends `ready`
+    #[test]
+    fn a_new_profile_and_a_feature_relink_a_linked_runner() {
+        saman::block_on_current(async move {
+            let r = rig().await;
+            r.reg.connect(&r.rec).await.unwrap();
+            until_ready(&r.q).await;
+            let set: wire::SetParams =
+                serde_json::from_value(serde_json::json!({"name": "r1", "io_pct": 35})).unwrap();
+            let after = r.reg.set(set).await;
+            assert!(after.is_ok(), "the new profile: {after:?}");
+            assert_eq!(after.unwrap().state, "ready");
+            let on: wire::FeatureParams = serde_json::from_value(
+                serde_json::json!({"name": "r1", "project": "drgnx", "feature": "render", "on": true}),
+            )
+            .unwrap();
+            let after = r.reg.feature(on).await;
+            assert!(after.is_ok(), "the feature: {after:?}");
+            assert_eq!(after.unwrap().state, "ready");
+        })
+    }
+
+    // [D] the org hub, 2026-11-28 (`runner add` answered `unreachable` for a runner it had linked): what a link
+    // shows once `connect` returns is the link's settled state, its `hello-ok` heard
+    #[test]
+    fn a_link_shows_its_settled_state_when_connect_returns() {
+        saman::block_on_current(async move {
+            let r = rig().await;
+            r.reg.connect(&r.rec).await.unwrap();
+            assert_eq!(state(&r.reg).await, "ready");
+        })
+    }
+
+    // [D] the org hub, 2026-11-28 (a check passed at 04:36, the list still said 04:31, the time of `add`): after a
+    // passing health check the list shows that check's time
+    #[test]
+    fn a_passing_health_check_is_the_lists_checked_time() {
+        saman::block_on_current(async move {
+            let r = rig().await;
+            r.reg.connect(&r.rec).await.unwrap();
+            until_ready(&r.q).await;
+            assert_eq!(r.reg.list().await.unwrap()[0].checked, Some(5.0));
+            r.q.check_now("r1");
+            r.q.tick(NOW);
+            for _ in 0..10_000 {
+                // the probe's answer, the clock and the canary's pass come back through the pump; the next tick judges
+                r.q.tick(NOW + 1);
+                if r.reg.list().await.unwrap()[0].checked == Some((NOW + 1) as f64) {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!(
+                "the list's checked time after a passing check: {:?}",
+                r.reg.list().await.unwrap()[0].checked
+            );
+        })
+    }
 }

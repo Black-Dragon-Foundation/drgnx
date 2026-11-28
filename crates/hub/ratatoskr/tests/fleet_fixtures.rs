@@ -1,8 +1,10 @@
 //! Task 37, the generic proof: the runners on five projects that are not drgnx (`test/fixtures/projects/*`), through
 //! the CLI against a hub that has a runner for each fixture's image (the org hub, Task 23). They run only there
-//! (`#[ignore = "fleet"]`): `DRGNX_FIXTURE_HUB=1 cargo test -p ratatoskr --features fleet --test fleet fleet_fixtures:: --
-//! --ignored --test-threads=1`, as the user whose hub it is, from the tree's root, with `DRGNX_FIXTURE_RATATOSKR` naming
-//! that hub's own `ratatoskr`. Each row copies a fixture to a git repository of its own.
+//! (`#[ignore = "fleet"]`): the `fleet` test binary (`--features fleet`) with `--ignored --test-threads=1 --exact
+//! fleet_fixtures::…`, as the user whose hub it is, from the tree's root, with `DRGNX_FIXTURE_RATATOSKR` naming that
+//! hub's own `ratatoskr` and the hub's environment set. A runner never pulls a stage's image: each fixture's toolchain
+//! image (its `.drgnx/jobs.toml`) must be on the runner first. Each row copies a fixture to a git repository of its
+//! own and registers it as `fixture-NAME`.
 //!
 //! Not covered here: `FIXTURE_RED=1` (a job's environment is the project file's, so there is no way to set it from
 //! `jobs check`), and the reused-output-folder check (rust `target`, node `node_modules`, ...), which is the fake
@@ -46,6 +48,8 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> (i32, String) {
     (out.status.code().unwrap_or(-1), text)
 }
 
+/// Git ARGS in DIR, its commits dated and signed alike every run: the same fixture's first commit is the same root
+/// commit in every copy, so every run's copy is the one project the hub registered.
 fn git(dir: &Path, args: &[&str]) {
     let mut all = vec![
         "-c",
@@ -56,11 +60,25 @@ fn git(dir: &Path, args: &[&str]) {
         "commit.gpgsign=false",
     ];
     all.extend_from_slice(args);
-    let (rc, text) = run(dir, "git", &all);
-    assert_eq!(rc, 0, "git {args:?}: {text}");
+    let date = "2026-01-01T00:00:00Z";
+    let out = ratatoskr::proc::Command::new("git")
+        .current_dir(dir)
+        .args(&all)
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .unwrap_or_else(|e| panic!("git: {e}"));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
-/// A copy of fixture NAME as a git repository with one commit, in TMP.
+/// A copy of fixture NAME as a git repository with one commit, in TMP, registered with the hub as `fixture-NAME` (a
+/// tree in no registered project never leaves this machine). A later run's copy has the same root commit, so the hub
+/// resolves it to that project; its add is refused with the name taken (`the name "fixture-NAME" is project …'s`).
 fn repo(name: &str, tmp: &Path) -> PathBuf {
     let wt = tmp.join(name);
     let (rc, text) = run(
@@ -72,6 +90,23 @@ fn repo(name: &str, tmp: &Path) -> PathBuf {
     git(&wt, &["init", "-q", "-b", "main"]);
     git(&wt, &["add", "-A"]);
     git(&wt, &["commit", "-q", "-m", "fixture"]);
+    let project = format!("fixture-{name}");
+    let (rc, text) = run(
+        &wt,
+        &ratatoskr(),
+        &[
+            "jobs",
+            "project",
+            "add",
+            wt.to_str().unwrap(),
+            "--name",
+            &project,
+        ],
+    );
+    assert!(
+        rc == 0 || text.contains(&format!("\"{project}\" is project")),
+        "{name}: jobs project add: {text}"
+    );
     wt
 }
 
