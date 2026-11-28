@@ -556,8 +556,6 @@ fn bare_id(s: &str) -> &str {
 /// An image reference we may pull: `<repository>@sha256:<64 hex>`, its digest (or INDEX, the registry's index digest
 /// that lists it) on the project's image allow-list, the hub's own list of digests ([`forseti::image_allowed`]).
 pub fn check_pull(reference: &str, index: Option<&str>, allow: &[String]) -> Result<()> {
-    // stub: the repository is compared, the index unread
-    let _index = index;
     let bad = |why| Err(refused(reference.as_bytes(), why));
     let Some((repo, digest)) = reference.split_once("@sha256:") else {
         return bad("an image is pulled by digest only");
@@ -569,7 +567,11 @@ pub fn check_pull(reference: &str, index: Option<&str>, allow: &[String]) -> Res
     {
         return bad("not a sha256 digest");
     }
-    if repo.starts_with('-') || !allow.iter().any(|a| a == repo) {
+    if repo.is_empty() || repo.starts_with('-') {
+        return bad("not an image repository");
+    }
+    let on_list = |e: &str| allow.iter().any(|a| a == e);
+    if !forseti::image_allowed(on_list, &format!("sha256:{digest}"), index) {
         return bad("not on the project's image allow-list");
     }
     Ok(())

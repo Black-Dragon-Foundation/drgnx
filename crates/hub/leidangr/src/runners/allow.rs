@@ -74,6 +74,12 @@ impl Allow {
                 "an allow entry is one non-empty line",
             ));
         }
+        if class == "image" && on && !forseti::image_entry_ok(value) {
+            return Err(villa::Error::invalid(format!(
+                "{value:?} is not an image entry: an image entry is one digest, sha256:<64 hex> (an image's \
+                 platform digest, or its registry's index digest)"
+            )));
+        }
         let set = self
             .rows
             .entry((project.clone(), class.to_string()))

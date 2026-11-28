@@ -354,8 +354,11 @@ pub struct ImageBuild {
 /// Whether ENTRY is an `image` allow-list entry: one digest, `sha256:<64 lower-case hex>` (a platform digest, or an
 /// index digest, which allows every platform it lists). The one format the hub's list holds and the runner reads.
 pub fn image_entry_ok(entry: &str) -> bool {
-    // stub: anything is taken
-    !entry.is_empty()
+    entry.strip_prefix("sha256:").is_some_and(|h| {
+        h.len() == 64
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 /// Whether an `image` allow-list (ON_LIST says if it holds an entry) lets a job pull the image of platform digest
