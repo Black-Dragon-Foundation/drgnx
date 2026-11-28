@@ -123,7 +123,7 @@ impl Memo {
 
 /// The store's generation: the changes this connection made (every write runs on the store thread's one connection) and
 /// SQLite's `data_version`, which moves when another connection commits.
-fn generation(c: &Connection) -> rusqlite::Result<(u64, i64)> {
+pub(crate) fn generation(c: &Connection) -> rusqlite::Result<(u64, i64)> {
     Ok((
         c.total_changes(),
         c.query_row("pragma data_version", [], |r| r.get(0))?,

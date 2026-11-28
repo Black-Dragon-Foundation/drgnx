@@ -382,8 +382,9 @@ struct Inner {
     store: CodeStore,
     /// The state's vector caches, shared with every project of the state.
     caches: Arc<Caches>,
-    /// The fingerprints (hex) whose cache holds the store's live key set as of the last refresh.
-    held: Mutex<HashSet<String>>,
+    /// The fingerprints (hex) whose cache was told the store's live key set, each with the store's generation then
+    /// (keyed by version: a write since, a worktree's rows too, makes it a miss and the set is told again).
+    held: Mutex<HashMap<String, (u64, i64)>>,
     deny: DenyList,
     config: Config,
     /// Tier 2's sources: the spec's embedders, and what [`Project::add_sources`] added.
@@ -516,7 +517,7 @@ impl Project {
                 id,
                 store,
                 caches: Caches::shared(&spec.state),
-                held: Mutex::new(HashSet::new()),
+                held: Mutex::new(HashMap::new()),
                 deny,
                 config: spec.config,
                 sources: Mutex::new(
@@ -1899,33 +1900,32 @@ impl Inner {
         let r = hrafn::state::apply(&self.store, listed, &read, &refs, &pass).await?;
         self.note_recent(saved.iter());
         // the store's live key set, to each cache (MP-21); a fingerprint first proved later is held by tier 2
-        {
-            let mut h = saman::lock(&self.held);
-            h.clear();
-        }
         for c in &caches {
             self.hold(c).await?;
         }
         Ok(r)
     }
 
-    /// The store's live key set reported to CACHE (once per refresh and fingerprint).
+    /// The store's live key set reported to CACHE, recorded at the store's generation read before it (a write while it
+    /// runs is told at the next look).
     async fn hold(&self, cache: &VectorCache) -> Result<(), ProjectError> {
+        let at = self.store.generation().await?;
         let now_ms = (clock::wall_secs() * 1000.0) as i64;
         hrafn::hold(&self.store, cache, &self.base, now_ms).await?;
         {
             let mut h = saman::lock(&self.held);
-            h.insert(cache.fp_hex().to_string());
+            h.insert(cache.fp_hex().to_string(), at);
         }
         Ok(())
     }
 
-    /// ID's cache, holding the store's live key set (reported now when no refresh has since ID was first proved).
+    /// ID's cache, holding the store's live key set (told again when the store was written since it was last told).
     async fn cache_held(&self, id: &Identity) -> Result<Arc<VectorCache>, ProjectError> {
         let cache = self.caches.get(id).await?;
+        let now = self.store.generation().await?;
         let held = {
             let h = saman::lock(&self.held);
-            h.contains(cache.fp_hex())
+            h.get(cache.fp_hex()) == Some(&now)
         };
         if !held {
             self.hold(&cache).await?;
