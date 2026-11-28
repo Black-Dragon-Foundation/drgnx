@@ -265,13 +265,58 @@ async fn sync_after(
 /// `reviews` link to its head HEAD (a new record has none yet, so it starts as a draft).  Any other spec, and any
 /// other move, passes.  For every caller: the user's own proposal is reviewed too.
 async fn proposal_gate(
-    _db: &CoordDb,
-    _file: &Path,
-    _kind: DocKind,
-    _head: Option<&str>,
-    _old: &str,
-    _new: &str,
+    db: &CoordDb,
+    file: &Path,
+    kind: DocKind,
+    head: Option<&str>,
+    old: &str,
+    new: &str,
 ) -> Result<(), Error> {
+    if kind != DocKind::Spec {
+        return Ok(());
+    }
+    let Some(t) = saga::templates::for_spec(file) else {
+        return Ok(());
+    };
+    let proposed = file_word("proposed", kind);
+    let status = |text: &str| saga::spec::parse(text).status;
+    if status(new).as_deref() != Some(proposed.as_str())
+        || status(old).as_deref() == Some(proposed.as_str())
+    {
+        return Ok(());
+    }
+    let missing = saga::templates::missing(t, new);
+    if !missing.is_empty() {
+        return Err(invalid(format!(
+            "a {} spec is proposed with every section its template requires; missing: {}",
+            t.name,
+            missing.join(", ")
+        )));
+    }
+    let reviewed = match head {
+        None => false,
+        Some(h) => {
+            let h = h.to_owned();
+            db.read(move |c| {
+                Ok(c.query_row(
+                    "select count(*) from link l join entity r on r.n = l.src join entity s on s.n = l.dst \
+                     where l.kind = 'reviews' and l.tx_to = 4611686018427387904 and r.kind = 'review' \
+                     and r.retired_tx is null and s.id = ?1",
+                    [&h],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .map_err(fail)?
+                > 0
+        }
+    };
+    if !reviewed {
+        return Err(refuse(
+            "a spec moves from draft to proposed only after a review: link a `review` record to it \
+             (`reviews`, with its findings and how each was settled), then propose it",
+        ));
+    }
     Ok(())
 }
 

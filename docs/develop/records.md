@@ -396,6 +396,23 @@ answers the head, every section (`key`, `id`, `heading`, `body`, `conflict`), th
 - **Known limit:** an agent that edits a record file directly (file tools) is read by the sync as a hand edit, outside
   the matrix. Agents are told to write through `records_write` and `plan_write`.
 
+## Templates and the review gate
+
+A design spec (a file named `*-design.md`) follows the `design` template (`saga::templates`): Intent, Goals (with
+non-goals and anti-goals), Constraints, Approaches, Design and Decisions. A section matches when its heading's slug
+starts with the template's word (`Goals, non-goals and anti-goals` is `goals`). The `plan` template (header, global
+constraints, review focus, waves, tasks, mutations) is defined for plan checks; `records/write` gates specs only.
+
+`records/write` moves such a spec to `proposed` (from any other status, a new record included) only when
+- every section the template requires is there, else it is refused (`invalid-params`) naming the missing ones; and
+- a live `review` record is linked to the spec's head (`review --reviews--> spec`; kind `review`, data `{of, by,
+  findings, settled}`: a review panel's or a builder check's run with its findings and how each was settled), else it
+  is refused (`not-allowed`).
+
+Nothing is written when either refuses. The gate holds for every caller, the user included. A new record starts
+`proposed` unless it names another status, so a new design spec is written with `status: draft` and proposed after its
+review. Approval stays the user's (above). Specs with no template, and every other move, pass.
+
 ## Decisions as views
 
 Every live decision (`decision:N`, as `record_decision` made it) is rendered as a file under the org folder:
