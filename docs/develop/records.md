@@ -190,7 +190,8 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   fields}`), made by the move that enters the hold (`mirror::put`, its id kept in the hold) and withdrawn (`moot`) by
   every move that leaves it: a newer edit, `forget`, a detach. Answering it (`cards/settle`, the user only; the choice
   `mine`, `record` or `discard`) is `records/resolve` with that answer, and `records/resolve` settles the card in its
-  own transaction. A restart keeps the hold and its card.
+  own transaction. The answer's move is broadcast as a `mirror-state`, as every move is (`stjorn::graph::serve` tells
+  the front's broadcast). A restart keeps the hold and its card.
 - **A git-ignored file is no mirror.** Every render but the adoption's asks the git rules of the mirror's root first: a
   file that became ignored is moved to `detached {ignored}` by that move (its pieces' marks cleared), never written.
 

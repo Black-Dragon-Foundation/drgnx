@@ -1241,18 +1241,29 @@ impl Front {
             | Params::TasksReady(_)
             | Params::TasksFind(_)
             | Params::TasksWrite(_)) => {
-                arm!(
-                    crate::graph::serve(
-                        &self.writer,
-                        &self.tools,
-                        self.dirs.get(),
-                        &self.settings,
-                        &caller,
-                        p,
-                    )
-                    .await
-                    .unwrap_or_else(|_| unserved(method))
+                // a card's answer that moves a mirror tells it (`mirror-state`), broadcast once the method answered
+                let told: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+                let emit: stjorn::records::worker::Emit = {
+                    let told = told.clone();
+                    Arc::new(move |name: &str, body| {
+                        saman::lock(&told).push((name.to_owned(), body))
+                    })
+                };
+                let answer = crate::graph::serve(
+                    &self.writer,
+                    &self.tools,
+                    Some(&emit),
+                    self.dirs.get(),
+                    &self.settings,
+                    &caller,
+                    p,
                 )
+                .await
+                .unwrap_or_else(|_| unserved(method));
+                for (name, body) in std::mem::take(&mut *saman::lock(&told)) {
+                    self.broadcast(&name, body);
+                }
+                arm!(answer)
             }
             // the coordination writes
             p @ (Params::MessagesSend(_)

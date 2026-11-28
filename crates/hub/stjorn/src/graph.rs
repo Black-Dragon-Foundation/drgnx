@@ -13,7 +13,8 @@
 //!   write, one tx of kind `option` per call ([`norn::write::options`]).
 //! - **Cards** ([`settle`]): an `access` card settles into a grant (`session`, `project`, `profile`) or nothing
 //!   (`refuse`, `resolved`), a `close` card into done (`accept`, at the version the card names) or a notice
-//!   (`reject`, `resolved`). The requester hears either way.
+//!   (`reject`, `resolved`). The requester hears either way. A `mirror-confirm` card's answer is the mirror's resolve,
+//!   its move told as a `mirror-state` like every other.
 //! - **Errors** as the front's other writes: a refusal is `invalid-params` with its text, a newer file `schema`, the
 //!   rest `internal`; what only the user may do, asked by another class, is `not-allowed`.
 
@@ -26,6 +27,7 @@ use std::time::Duration;
 
 use crate::coord::{self, Writer};
 use crate::dispatch::Caller;
+use crate::records::worker::Emit;
 use norn::deny::{DenyList, may_export, may_import};
 use norn::grants::{self, Access, What, Who};
 use norn::lifecycle::card::FollowUpResult;
@@ -227,10 +229,12 @@ async fn write_or_undo<R: Send + 'static>(
     }
 }
 
-/// The store's methods (`graph/*`, `tasks/*`) when PARAMS is one; any other method's params come back.
+/// The store's methods (`graph/*`, `tasks/*`) when PARAMS is one; any other method's params come back.  EMIT hears
+/// the mirror moves a card's answer makes (the host's broadcast).
 pub async fn serve(
     w: &Writer,
     tools: &Coord,
+    emit: Option<&Emit>,
     dirs: Option<&StoreDirs>,
     hub: &Arc<hattr::Settings>,
     caller: &Caller,
@@ -259,7 +263,7 @@ pub async fn serve(
         // here rather than in crate::coord: a settings card's allowed change is proposed through the tools
         Params::CardsSettle(p) => {
             let choice = p.choice.as_str().to_owned();
-            settle_with(w, Some(tools), caller, int(p.card), choice, now()).await
+            settle_with(w, Some(tools), emit, caller, int(p.card), choice, now()).await
         }
         Params::TasksReady(p) => tasks_ready(w, p).await,
         Params::TasksFind(p) => tasks_find(w, p).await,
@@ -1708,7 +1712,7 @@ fn settle_change(
     Ok(true)
 }
 
-/// `cards/settle` without the tools (`crate::coord`'s, the tests'): [`settle_with`] with none.
+/// `cards/settle` without the tools and with no one to tell (`crate::coord`'s, the tests'): [`settle_with`] with none.
 pub async fn settle(
     w: &Writer,
     caller: &Caller,
@@ -1716,14 +1720,16 @@ pub async fn settle(
     choice: String,
     now: f64,
 ) -> Result<Value, Error> {
-    settle_with(w, None, caller, card, choice, now).await
+    settle_with(w, None, None, caller, card, choice, now).await
 }
 
 /// A `mirror-confirm` card is the view of a mirror's hold: answering it is the user's `records resolve` (the choice
-/// `mine`, `record` or `discard`), which settles it in the move that leaves the hold.  `None`: CARD is another kind;
-/// `Some(false)`: the mirror no longer waits on it.
+/// `mine`, `record` or `discard`): the move's outcome is told to EMIT as the mirrors' worker tells every move
+/// (`mirror-state`, [`crate::records::worker::state_body`]), and the move that leaves the hold settles the card.  `None`: CARD is another
+/// kind; `Some(false)`: the mirror no longer waits on it.
 async fn settle_mirror_confirm(
     w: &Writer,
+    emit: Option<&Emit>,
     caller: &Caller,
     card: i64,
     choice: &str,
@@ -1770,23 +1776,31 @@ async fn settle_mirror_confirm(
     {
         return Ok(Some(false));
     }
-    crate::records::mirror::resolve(&w.db, &path, r)
+    let s = crate::records::mirror::resolve(&w.db, &path, r)
         .await
         .map_err(crate::records::structure::wire_of)?;
+    if let Some(tell) = emit {
+        tell(
+            "mirror-state",
+            crate::records::worker::state_body(&path, &s),
+        );
+    }
     Ok(Some(true))
 }
 
 /// `cards/settle`: an access, a close or a browser card as above (the choice checked first), any other card settled as
-/// it is. A settings card's allowed change is proposed through TOOLS after the settle committed ([`allow`]).
+/// it is. A settings card's allowed change is proposed through TOOLS after the settle committed ([`allow`]); a mirror
+/// confirm card's move is told to EMIT ([`settle_mirror_confirm`]).
 pub async fn settle_with(
     w: &Writer,
     tools: Option<&Coord>,
+    emit: Option<&Emit>,
     caller: &Caller,
     card: i64,
     choice: String,
     now: f64,
 ) -> Result<Value, Error> {
-    if let Some(settled) = settle_mirror_confirm(w, caller, card, &choice).await? {
+    if let Some(settled) = settle_mirror_confirm(w, emit, caller, card, &choice).await? {
         return Ok(json!(Settled { settled }));
     }
     let refusal: Arc<Mutex<Option<Error>>> = Arc::default();
