@@ -576,9 +576,8 @@ pub(super) fn data_of(op: &GraphOp, file: &Path, kind: RecordKind) -> Value {
 }
 
 /// The paths a task's `**Files:**` line names, as its data keeps them.
-fn owned_files(_files: &[String]) -> Vec<String> {
-    // stub (red first): nothing is kept yet
-    Vec::new()
+fn owned_files(files: &[String]) -> Vec<String> {
+    files.to_vec()
 }
 
 /// Read, parse and diff one file; apply the diff unless DRY (through the seam, [`structure::apply_text`]).  Answers
