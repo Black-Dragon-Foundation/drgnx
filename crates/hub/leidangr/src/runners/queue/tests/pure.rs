@@ -338,7 +338,87 @@ fn a_local_job_counts_what_its_slice_uses() {
     q.submit(job("x1", Priority::P3, 4096), 100);
     assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
     q.tick(101);
-    assert_eq!(q.lock().local_running["x1"].current_mib, 2560);
+    assert_eq!(here(&q, "x1").current_mib, 2560);
+}
+
+/// Job ID as this machine's room counts it now (the store's job here, its use as last measured).
+fn here(q: &Queue, id: &str) -> RunningJob {
+    q.lock()
+        .local_running_now()
+        .into_iter()
+        .find(|r| r.id.0 == id)
+        .expect("the job runs here")
+}
+
+// [D] pure (the room's one owner, w5f commit 11): a stop here holds the job's room until its process exits, however
+// long past the stop's wait: the next job starts only after the exit
+#[test]
+fn the_room_is_held_from_the_kill_until_the_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(dir.path(), None, false);
+    q.submit(job("x1", Priority::P3, 64), 100);
+    assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+    q.stop("x1", "you", 101).unwrap();
+    q.submit(job("x2", Priority::P3, 64), 101);
+    let late = 101 + jb::STOP_WAIT_S * 10;
+    assert!(
+        q.tick(late).starts.is_empty(),
+        "x1's process still holds the room"
+    );
+    assert!(
+        matches!(q.job("x1").map(|j| j.phase), Some(Phase::Stopping { .. })),
+        "a stop here ends at the exit, not at its wait"
+    );
+    assert_eq!(q.local_slots(), (1, 0));
+    q.ended_here("x1", Verdict::Cancelled, 5.0, late + 1);
+    q.release("x1");
+    assert_eq!(q.tick(late + 2).starts, vec!["x2".to_string()]);
+}
+
+// [D] pure (temp runtime.db; the room's one owner): a restarted hub's room is the store's alone: the job still running
+// here holds what its placing granted, and the next job waits for it
+#[test]
+fn a_restart_rebuilds_the_room_from_the_store_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let granted = {
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        q.submit(job("x1", Priority::P3, 4096), 100);
+        assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+        here(&q, "x1")
+    };
+    let (q, _rx) = test_queue(dir.path(), None, false);
+    q.restart(&|id| id == "x1", 200);
+    let back = here(&q, "x1");
+    assert_eq!(
+        (back.reserve_mib, back.cores, back.started),
+        (granted.reserve_mib, granted.cores, granted.started)
+    );
+    assert_eq!(q.local_slots(), (1, 0));
+    q.submit(job("x2", Priority::P3, 64), 201);
+    assert!(q.tick(201).starts.is_empty(), "x1 still holds the room");
+}
+
+// [D] pure (the room's one owner): a job adopted after a restart counts once, with its placing's room, never a second
+// default one beside it
+#[test]
+fn an_adopted_job_counts_once_with_its_placings_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let granted = {
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        q.submit(job("x1", Priority::P3, 4096), 100);
+        assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+        here(&q, "x1")
+    };
+    let (q, _rx) = test_queue(dir.path(), None, false);
+    q.restart(&|id| id == "x1", 200);
+    q.adopt("x1", Priority::P3, 200);
+    let st = q.lock();
+    let room = st.local_running_now();
+    assert_eq!(room.len(), 1, "{room:?}");
+    assert_eq!(
+        (room[0].reserve_mib, room[0].started),
+        (granted.reserve_mib, 100)
+    );
 }
 
 // [D] pure: a slice that can't be read counts the job's whole reservation as used, and the queue says so once
@@ -351,10 +431,9 @@ fn an_unreadable_slice_counts_its_reserve_and_says_so_once() {
     q.tick(100);
     q.tick(101);
     q.tick(102);
-    let st = q.lock();
-    let rj = &st.local_running["x1"];
+    let rj = here(&q, "x1");
     assert_eq!(rj.current_mib, rj.reserve_mib);
-    assert_eq!(st.unread_said, 1, "said once, not per tick");
+    assert_eq!(q.lock().unread_said, 1, "said once, not per tick");
 }
 
 /// Job ID (see [`job`]) that needs the jobs NEEDS.
@@ -542,7 +621,7 @@ fn a_consumer_waits_as_needs_and_holds_nothing() {
     assert_eq!(t.starts, vec!["img".to_string()]);
     let row = q.row("use").unwrap();
     assert_eq!(row.waiting.as_deref(), Some("waits for job img"), "{row:?}");
-    assert!(!q.lock().local_running.contains_key("use"));
+    assert!(q.lock().local_running_now().iter().all(|r| r.id.0 != "use"));
     q.ended_here("img", Verdict::Pass, 5.0, 110);
     q.release("img");
     assert_eq!(q.tick(111).starts, vec!["use".to_string()]);
@@ -558,7 +637,7 @@ fn a_p1_consumer_lifts_its_need_to_p1() {
     q.submit(needing("use", Priority::P1, &["img"]), 101);
     q.tick(101);
     // what eviction reads: the running job's priority
-    assert_eq!(q.lock().local_running["img"].priority, Priority::P1);
+    assert_eq!(here(&q, "img").priority, Priority::P1);
 }
 
 // [D] pure: a need that ends without passing ends its consumer, never run, as infra naming the need

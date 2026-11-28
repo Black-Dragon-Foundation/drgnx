@@ -7,7 +7,7 @@ pub mod render;
 pub mod store;
 pub mod transition;
 
-pub use phase::{Class, End, Held, How, Job, Kind, Phase, Refusal, Requeue, Site, Stop, Why};
+pub use phase::{Class, End, Held, How, Job, Kind, Phase, Refusal, Requeue, Room, Site, Stop, Why};
 pub use store::{Artifact, ArtifactRow, Store, Write, serving};
 pub use transition::{Ctx, Effect, Event, STOP_WAIT_S, WAIT_LIMIT_S, transition};
 

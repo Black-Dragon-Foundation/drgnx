@@ -83,18 +83,14 @@ impl Queue {
                 queued.push(Self::forseti_job(&j));
             }
         }
-        // a consumer lifts what it needs, queued or running: eviction reads a running job's priority
+        // a consumer lifts what it needs, queued or running: eviction reads a running job's priority (each look at
+        // the jobs here lifts it, [`St::local_running`])
         let all: Vec<Job> = st.store.live().iter().map(Self::forseti_job).collect();
         let eff = forseti::effective_priorities(&all, &[], &[]);
-        for (id, rj) in st.local_running.iter_mut() {
-            if let Some(&p) = eff.get(&JobId(id.clone())) {
-                rj.priority = rj.priority.max(p);
-            }
-        }
         Self::drains(&mut st, &eff, now);
         t.evict = self.drain_evict(&mut st, &eff, now, &mut t.outcomes);
         // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)
-        let running: Vec<RunningJob> = st.local_running.values().cloned().collect();
+        let running = st.local_running(&eff);
         for id in self.local.ladder(&running, st.last_local_start, now) {
             if !t.evict.contains(&id) {
                 t.evict.push(id);
@@ -156,7 +152,7 @@ impl Queue {
         for id in &order {
             let job = by_id[id];
             let e = eff.get(id).copied().unwrap_or(job.own);
-            self.place(&mut st, job, e, now, &mut t);
+            self.place(&mut st, job, (e, &eff), now, &mut t);
         }
         let need = st.reservation.as_ref().map(|r| need_of(by_id[&r.job]));
         Self::tell_head(&mut st, need);
@@ -177,7 +173,7 @@ impl Queue {
             .iter()
             .filter(|j| !whole(j))
             .map(prio)
-            .chain(st.local_running.values().map(|r| r.priority))
+            .chain(st.local_running(eff).iter().map(|r| r.priority))
             .filter(|p| *p >= Priority::P2)
             .max();
         let may_start = forseti::drain_may_start(st.drain_behind.is_some());
@@ -250,10 +246,10 @@ impl Queue {
         let mut here = vec![];
         for (on, whole) in due {
             let victims: Vec<String> = if on == LOCAL {
-                st.local_running
-                    .keys()
-                    .filter(|k| **k != whole && upkeep(st, k))
-                    .cloned()
+                st.local_running(eff)
+                    .into_iter()
+                    .map(|r| r.id.0)
+                    .filter(|k| *k != whole && upkeep(st, k))
                     .collect()
             } else {
                 st.on
@@ -345,7 +341,7 @@ impl Queue {
             forseti::filter(head, c, q.place.send.forseti(), q.place.machines_cell).is_ok()
         }) {
             if c.local {
-                let running: Vec<RunningJob> = st.local_running.values().cloned().collect();
+                let running = st.local_running(eff);
                 for rj in &running {
                     let end = forseti::expected_end(rj.started, rj.expected.minutes * 60.0);
                     ends.insert(rj.id.clone(), end);
@@ -671,8 +667,16 @@ impl Queue {
     }
 
     /// Places JOB: here (admitted: started), on a runner (offered), or not yet (why). The head's reservation holds a
-    /// machine against a job that wouldn't end before the head's start there; that job may still go elsewhere.
-    fn place(&self, st: &mut St, job: &Job, eff: Priority, now: u64, t: &mut Ticked) {
+    /// machine against a job that wouldn't end before the head's start there; that job may still go elsewhere. EFF:
+    /// its effective priority, and every job's (EFFS: what the jobs here are lifted to).
+    fn place(
+        &self,
+        st: &mut St,
+        job: &Job,
+        (eff, effs): (Priority, &HashMap<JobId, Priority>),
+        now: u64,
+        t: &mut Ticked,
+    ) {
         let id = job.id.0.clone();
         if let Some(why) = Self::whole_machine_waits(st, job) {
             let fx = st.apply(&id, jb::Event::Waits(why), now);
@@ -745,7 +749,7 @@ impl Queue {
                         continue;
                     }
                     let e = expect(c);
-                    let running: Vec<RunningJob> = st.local_running.values().cloned().collect();
+                    let running = st.local_running(effs);
                     let exp = st.expected_on(&job.spec, LOCAL);
                     match self
                         .local
@@ -798,11 +802,20 @@ impl Queue {
         }
         match placed {
             Placed::Here(g, e) => {
+                // its room is the store's, kept with its phase: it holds it until its process exits
+                let room = jb::Room {
+                    reserve_mib: g.reserve_mib,
+                    cores: g.cores,
+                    expected_s: e,
+                    since: now,
+                    priority: eff,
+                };
                 let fx = st.apply(
                     &id,
                     jb::Event::Placed {
                         site: Site::Local,
                         attempt: q.attempt + 1,
+                        room: Some(room),
                     },
                     now,
                 );
@@ -811,9 +824,6 @@ impl Queue {
                     self.carry(st, fx, None, now, &mut t.outcomes);
                     return;
                 }
-                let mut rj = running(&id, eff, now, g.reserve_mib, g.cores);
-                rj.expected.minutes = e / 60.0;
-                st.local_running.insert(id.clone(), rj);
                 st.last_local_start = forseti::LastStart {
                     at: Some(now),
                     small: forseti::admit::small(&st.expected_on(&job.spec, LOCAL)),
@@ -851,7 +861,9 @@ impl Queue {
             return Some(Why::Behind(st.drain_behind.unwrap_or(Priority::P2)));
         };
         let busy = if on == LOCAL {
-            st.local_running.keys().any(|k| k != id)
+            st.local_running(&HashMap::new())
+                .iter()
+                .any(|r| r.id.0 != *id)
         } else {
             st.on.iter().any(|(k, o)| o.machine == *on && k != id)
         };
@@ -880,6 +892,7 @@ impl Queue {
             jb::Event::Placed {
                 site: Site::Runner(name.into()),
                 attempt,
+                room: None,
             },
             now,
         );

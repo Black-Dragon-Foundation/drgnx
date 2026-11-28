@@ -304,6 +304,7 @@ impl Store {
             Event::Placed {
                 site: super::phase::Site::Local,
                 attempt: 1,
+                room: None,
             },
             ctx,
         )?);
@@ -443,6 +444,10 @@ impl Store {
             let ended = phase.ended().cloned().filter(|_| j.phase.ended().is_none());
             if let Some(n) = attempt_of(&phase) {
                 j.attempt = n;
+            }
+            // what a job placed here holds is the placing's, kept with its phase
+            if let Event::Placed { room, .. } = &ev {
+                j.room = *room;
             }
             let was = std::mem::replace(&mut j.phase, phase);
             put(&tx, &j, Some(&was), ctx.now)?;

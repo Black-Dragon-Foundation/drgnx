@@ -245,6 +245,21 @@ pub enum Kind {
     Server,
 }
 
+/// What a job placed here holds of this machine while its attempt runs or stops here: its grant, what its history
+/// expects of it, and since when. This machine's room in use is the store's jobs here and their rooms, read at every
+/// look; the room goes in the transition that sees the process exit, never before.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Room {
+    pub reserve_mib: u64,
+    pub cores: u32,
+    /// Its expected wall time here, seconds.
+    pub expected_s: f64,
+    /// When it was placed here (seconds since the epoch).
+    pub since: u64,
+    /// Its effective priority when it was placed (what eviction reads; a consumer's need lifts it at each look).
+    pub priority: Priority,
+}
+
 /// A job as the store holds it: what it is, and its phase.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Job {
@@ -268,6 +283,10 @@ pub struct Job {
     /// Why it was placed where its attempt runs ([`super::super::queue`]'s `why_placed`); none until placed.
     #[serde(default)]
     pub placed_why: Option<String>,
+    /// What it holds here, written by the placing here ([`super::Event::Placed`]'s room) in the same transaction;
+    /// none for a job never placed here (a server takes no room).
+    #[serde(default)]
+    pub room: Option<Room>,
     pub attempt: u32,
     pub phase: Phase,
 }

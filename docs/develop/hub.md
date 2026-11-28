@@ -4600,8 +4600,18 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   (`Why::bounded_by_others`: a drain, or a machine refusing only for its room, the head's reservation, its island,
   threads, disk bandwidth or an output folder): each job ahead has its own time box, and its end frees the wait. A
   card waits for the user with no deadline. A stop works from every phase that has not ended: one with no attempt ends
-  cancelled, one on a runner is `Stopping` (its cancel sent) until its end or the stop wait. A restart detaches what
-  ran on runners, ends what ran here when its unit is gone, keeps a stop, and changes nothing the second time.
+  cancelled, one on a runner is `Stopping` (its cancel sent) until its end or the stop wait, one here is `Stopping`
+  (its kill asked) until its process exits, whatever the clock. A restart detaches what ran on runners, ends what ran
+  here when its unit is gone, keeps a stop, and changes nothing the second time.
+- **This machine's room** (`Job::room`): the placing here writes the job's grant (memory, cores), its expected time,
+  its start and its priority on the job in the `Placed` transition. The room in use is the store's jobs running or
+  stopping here with their rooms (`St::local_running`, read at every look and lifted to each job's effective
+  priority); a job's room goes only in the transition that sees its process exit (its verdict, or a restart that finds
+  its unit gone), never at a kill, a time box or a requeue (an attempt here never goes back to the queue). What each
+  job's slice uses is an observation of the tick, keyed by the store's jobs here, never a list of what runs. A restart
+  reads the room back from the store alone; an adopted job keeps its placing's room. The reservation file each job
+  here gets under the admission lock is what other schedulers on the machine read of it (written at admission,
+  removed when its slot is released); the hub never reads its own back.
 - **The one writer** (`job/store.rs`): `Store::apply(id, event)` reads the job, runs the transition and writes the job,
   its `job_event` row (the phase history) and what an end causes to the jobs held for it (a need that ended without
   passing ends its consumer as infra) in one transaction; an event the phase can't take is refused and nothing is

@@ -12,7 +12,9 @@
 //! 6. a job is never placed where one of its artifacts is not;
 //! 7. an end never changes;
 //! 9. a server (the user's, [`Kind::Server`]) only runs here, stops or has ended: a stop takes it from any of its
-//!    phases, and a restart ends it unless its process lives.
+//!    phases, and a restart ends it unless its process lives;
+//! 10. a job running or stopping here (not a server) has its room on the store, and one stopping here keeps it, and
+//!     its phase, whatever the clock: it ends at its exit (its verdict) or at a restart that finds it gone.
 //!
 //! And at the end of every sequence (8): with the clock past every bound and the jobs ahead ended, every job has
 //! ended or waits only on the user (a card, or the job it needs waits on one).
@@ -206,14 +208,9 @@ impl Run {
                     .hosts_of(&j)
                     .is_some_and(|hosts| !hosts.contains(site.name()));
                 let before = snapshot(&self.store);
-                let r = self.store.apply(
-                    id,
-                    Event::Placed {
-                        site,
-                        attempt: j.attempt + 1,
-                    },
-                    &ctx(self.now),
-                );
+                let r = self
+                    .store
+                    .apply(id, placed(site, j.attempt + 1, self.now), &ctx(self.now));
                 if off {
                     assert!(r.is_err(), "invariant 6: {id} placed off its artifacts");
                     assert_eq!(snapshot(&self.store), before);
@@ -243,8 +240,22 @@ impl Run {
             Op::Clock(dt) => {
                 self.now += dt;
                 for id in IDS {
-                    if self.store.get(id).is_some() {
-                        self.apply(id, Event::Clock);
+                    let Some(was) = self.store.get(id) else {
+                        continue;
+                    };
+                    self.apply(id, Event::Clock);
+                    if matches!(
+                        was.phase,
+                        Phase::Stopping {
+                            site: Site::Local,
+                            ..
+                        }
+                    ) {
+                        assert_eq!(
+                            self.store.get(id).map(|j| j.phase),
+                            Some(was.phase),
+                            "invariant 10: {id} stopping here holds its room until its exit, whatever the clock"
+                        );
                     }
                 }
             }
@@ -285,6 +296,14 @@ impl Run {
 
     fn check(&mut self) {
         for j in self.store.jobs() {
+            if j.phase.here() && j.kind != Kind::Server {
+                assert!(
+                    j.room.is_some(),
+                    "invariant 10: {} runs here with no room on the store: {:?}",
+                    j.id,
+                    j.phase
+                );
+            }
             if j.kind == Kind::Server {
                 assert!(
                     matches!(

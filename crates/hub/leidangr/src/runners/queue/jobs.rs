@@ -2,9 +2,9 @@ use super::*;
 
 impl Queue {
     /// Carries out what the store's transitions caused (FX): an end goes to the artifact index and the checks, the
-    /// maps of its attempts go, and the job layer hears it (OUT), unless its caller tells it itself (TOLD) or it ran
-    /// here (the job layer's own); a cancel goes to the attempt's runner; a forgotten attempt leaves every map keyed
-    /// by it. A unit here is stopped by the job layer, which asked for the stop.
+    /// maps of its attempts go, and the job layer hears it (OUT), unless its caller tells it itself (TOLD: a job here
+    /// ends only at its exit, which the job layer tells); a cancel goes to the attempt's runner; a forgotten attempt
+    /// leaves every map keyed by it. A unit here is stopped by the job layer, which asked for the stop.
     pub(super) fn carry(
         &self,
         st: &mut St,
@@ -22,7 +22,7 @@ impl Queue {
                     st.unit_runs.remove(&id);
                     st.on.remove(&id);
                     self.drop_rows(st, &id);
-                    if told == Some(id.as_str()) || st.local_running.contains_key(&id) {
+                    if told == Some(id.as_str()) {
                         continue;
                     }
                     let Some(j) = st.store.get(&id) else { continue };
@@ -127,11 +127,10 @@ impl Queue {
     }
 
     /// A job that runs here since before a hub restart (its unit adopted): it counts against this machine's room until
-    /// it ends. One the store doesn't hold as running here (it never knew it) enters as running here.
+    /// it ends, with the room its placing kept on the store. One the store doesn't hold as running here (it never knew
+    /// it) enters as running here, holding a small room (512 MiB, one core) from NOW.
     pub fn adopt(&self, id: &str, own: Priority, now: u64) {
         let mut st = self.lock();
-        st.local_running
-            .insert(id.to_string(), running(id, own, now, 512, 1));
         if st.job(id).is_some_and(|j| j.phase.here()) {
             return;
         }
@@ -151,6 +150,13 @@ impl Queue {
                 jb::Event::Placed {
                     site: Site::Local,
                     attempt: 1,
+                    room: Some(jb::Room {
+                        reserve_mib: 512,
+                        cores: 1,
+                        expected_s: forseti::history::DEFAULT_MINUTES * 60.0,
+                        since: now,
+                        priority: own,
+                    }),
                 },
                 &ctx,
             )
@@ -198,12 +204,13 @@ impl Queue {
         st.store.get(id)?.phase.ended().cloned()
     }
 
-    /// Job ID ended here, or never started: it frees its room. One that left without a verdict ([`Queue::ran_here`]:
-    /// stopped, timed out, never started) ends cancelled for the jobs that need it; one still queued is stopped.
+    /// Job ID's process here exited, or it never started (its slot dropped): its room goes with the store's end. One
+    /// that left without a verdict ([`Queue::ran_here`]: stopped, timed out, never started) ends cancelled for the
+    /// jobs that need it; one still queued is stopped. Its reservation file, what other schedulers read of it, goes
+    /// too.
     pub fn release(&self, id: &str) {
         let now = crate::clock::wall_secs() as u64;
         let mut st = self.lock();
-        let ran_here = st.local_running.remove(id).is_some();
         let fx = match st.job(id).map(|j| j.phase) {
             Some(p) if p.here() => {
                 st.apply(id, jb::Event::Verdict(forseti::Verdict::Cancelled), now)
@@ -222,9 +229,7 @@ impl Queue {
         self.carry(&mut st, fx, Some(id), now, &mut out);
         st.outbox.extend(out);
         drop(st);
-        if ran_here {
-            self.local.release(id);
-        }
+        self.local.release(id);
     }
 
     /// The user's (BY's) stop of job ID at NOW, wherever it is: its phase after (ended cancelled when it was queued,

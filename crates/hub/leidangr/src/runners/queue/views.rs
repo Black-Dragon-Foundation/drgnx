@@ -215,14 +215,13 @@ impl Queue {
     fn graph_facts(st: &St) -> super::graph::Facts {
         use super::graph::{Facts, Kind, Running, WaitOn, Waiting};
         let mut by_machine: BTreeMap<String, Vec<(String, u64, Option<u64>)>> = BTreeMap::new();
-        for (id, r) in &st.local_running {
+        for r in st.local_running_now() {
             let until =
                 (r.expected.minutes > 0.0).then(|| r.started + (r.expected.minutes * 60.0) as u64);
-            by_machine.entry(LOCAL.to_string()).or_default().push((
-                id.clone(),
-                r.reserve_mib,
-                until,
-            ));
+            by_machine
+                .entry(LOCAL.to_string())
+                .or_default()
+                .push((r.id.0, r.reserve_mib, until));
         }
         for (id, o) in &st.on {
             let until = (o.expected_s > 0.0).then(|| o.since + o.expected_s as u64);
@@ -489,7 +488,7 @@ impl Queue {
         };
         let st = self.lock();
         let mut lines = vec![];
-        let running: Vec<RunningJob> = st.local_running.values().cloned().collect();
+        let running = st.local_running_now();
         let reserved: u64 = running.iter().map(|r| r.reserve_mib).sum();
         let mut local = MachineLine {
             name: LOCAL.to_string(),

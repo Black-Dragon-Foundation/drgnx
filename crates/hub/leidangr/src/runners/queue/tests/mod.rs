@@ -1793,7 +1793,7 @@ fn with_artifacts(rows: Vec<(jb::ArtifactRow, String)>) -> (tempfile::TempDir, A
                 jb::Site::Runner(runner)
             };
             for ev in [
-                jb::Event::Placed { site, attempt: 1 },
+                crate::runners::job::testkit::placed(site, 1, ctx.now),
                 jb::Event::Accepted,
                 jb::Event::Verdict(forseti::Verdict::Pass),
             ] {

@@ -200,8 +200,12 @@ mod tests {
         b.spec.role = role;
         s.submit(b, &ctx(100)).unwrap();
         let site = Site::Runner(runner.into());
-        s.apply(&job_.0, Event::Placed { site, attempt: 1 }, &ctx(101))
-            .unwrap();
+        let placed = Event::Placed {
+            site,
+            attempt: 1,
+            room: None,
+        };
+        s.apply(&job_.0, placed, &ctx(101)).unwrap();
         s.apply(&job_.0, Event::Accepted, &ctx(101)).unwrap();
         s.apply(&job_.0, Event::Verdict(v), &ctx(102)).unwrap();
     }

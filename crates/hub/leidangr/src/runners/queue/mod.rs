@@ -27,7 +27,7 @@ use forseti::{
     Kind, Lane, Learned, Os, Pick, PlaceCtx, Priority, ProjectId, Range, RunnerState, RunnerTrust,
     RunningJob, WaitReason, Warmth, Weight,
 };
-use place::{jobs_of, running, waits};
+use place::{jobs_of, waits};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sleipnir::linux::podman::Feature;
@@ -446,6 +446,7 @@ fn new_job(s: &Submit, now: u64) -> QJob {
         builds: s.spec.derived.build.as_ref().map(|b| b.key.0.clone()),
         shared_why,
         placed_why: None,
+        room: None,
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
     }
@@ -643,7 +644,9 @@ struct St {
     store_pruned: u64,
     /// The reader of `jobs.wait-limit` ([`Queue::read_wait_limit`]), asked at every transition; none: the default.
     wait_limit: Option<WaitLimit>,
-    local_running: BTreeMap<String, RunningJob>,
+    /// What each job here used at this tick's reading of its slice (MiB): an observation keyed by the store's jobs
+    /// here, never what runs here (that is the store's, [`St::local_running`]).
+    measured: BTreeMap<String, u64>,
     last_local_start: forseti::LastStart,
     /// The jobs here whose slice couldn't be read, said once each; and how many times that was said.
     unread: BTreeSet<String>,
@@ -736,7 +739,7 @@ impl St {
             outbox: vec![],
             store_pruned: 0,
             wait_limit: None,
-            local_running: Default::default(),
+            measured: Default::default(),
             last_local_start: Default::default(),
             unread: Default::default(),
             unread_said: 0,
@@ -806,6 +809,37 @@ impl St {
             .get(key)
             .map(|m| m.values().flatten().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// This machine's room in use: the store's jobs running or stopping here, each with the room its placing kept on
+    /// it (a server takes none), lifted to its effective priority in EFF, and its use as this tick measured it. Read
+    /// at every look: a job holds its room until the transition that sees its process exit.
+    fn local_running(&self, eff: &HashMap<JobId, Priority>) -> Vec<RunningJob> {
+        self.store
+            .live()
+            .into_iter()
+            .filter(|j| j.phase.here())
+            .filter_map(|j| {
+                let room = j.room?;
+                let lifted = eff.get(&JobId(j.id.clone())).copied();
+                let mut rj = place::running(
+                    &j.id,
+                    lifted.map_or(room.priority, |p| p.max(room.priority)),
+                    room.since,
+                    room.reserve_mib,
+                    room.cores,
+                );
+                rj.expected.minutes = room.expected_s / 60.0;
+                rj.current_mib = self.measured.get(&j.id).copied().unwrap_or(0);
+                Some(rj)
+            })
+            .collect()
+    }
+
+    /// [`St::local_running`] outside a tick: each job lifted as the store's jobs lift it now.
+    fn local_running_now(&self) -> Vec<RunningJob> {
+        let all: Vec<Job> = self.store.live().iter().map(Queue::forseti_job).collect();
+        self.local_running(&forseti::effective_priorities(&all, &[], &[]))
     }
 
     /// Job ID, while it is live (not ended).
@@ -1942,7 +1976,7 @@ impl Queue {
     /// This machine's job slots, `(all, free)`: what it takes at once ([`LocalRunner::slots`], never fewer than run
     /// here now) and how many of them no queued job here holds.
     pub fn local_slots(&self) -> (usize, usize) {
-        let running = self.lock().local_running.len();
+        let running = self.lock().local_running_now().len();
         let all = self.local.slots().max(running);
         (all, all - running)
     }
@@ -2525,23 +2559,21 @@ impl Queue {
         self.lock().wait_limit = Some(read);
     }
 
-    /// Each running job here counts what its slice uses now: a job whose slice can't be read counts its whole
-    /// reservation, and the queue says so once for it.
+    /// Each job the store holds here counts what its slice uses now (this tick's reading, keyed by the store's jobs
+    /// here, replacing the last): a job whose slice can't be read counts its whole reservation, and the queue says so
+    /// once for it.
     fn count_local_use(&self, st: &mut St) {
         let read = saman::lock(&self.local_use);
         let Some(read) = read.as_ref() else { return };
-        let St {
-            local_running,
-            unread,
-            unread_said,
-            ..
-        } = st;
-        for (id, rj) in local_running.iter_mut() {
-            rj.current_mib = match read(id) {
+        let here = st.local_running(&HashMap::new());
+        let mut measured = BTreeMap::new();
+        for rj in &here {
+            let id = &rj.id.0;
+            let mib = match read(id) {
                 Some(mib) => mib,
                 None => {
-                    if unread.insert(id.clone()) {
-                        *unread_said += 1;
+                    if st.unread.insert(id.clone()) {
+                        st.unread_said += 1;
                         tracing::warn!(
                             "runners: job {id}'s slice can't be read; it counts its whole reservation"
                         );
@@ -2549,8 +2581,10 @@ impl Queue {
                     rj.reserve_mib
                 }
             };
+            measured.insert(id.clone(), mib);
         }
-        unread.retain(|id| local_running.contains_key(id));
+        st.unread.retain(|id| measured.contains_key(id));
+        st.measured = measured;
     }
 
     /// Whether a job of SPEC (its name the job's id) may need what it names: each a job the queue holds or saw end,

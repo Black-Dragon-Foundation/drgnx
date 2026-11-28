@@ -1,7 +1,7 @@
 //! The job's one writer's rule: [`transition`], pure. The store ([`super::store`]) applies its result in one
 //! transaction; nothing else changes a job's phase.
 
-use super::phase::{Class, End, Held, How, Job, Kind, Phase, Requeue, Site, Stop, Why};
+use super::phase::{Class, End, Held, How, Job, Kind, Phase, Requeue, Room, Site, Stop, Why};
 use forseti::Verdict;
 
 /// What a transition needs besides the job and the event.
@@ -36,8 +36,13 @@ pub enum Event {
     HolderGone,
     /// The tick looked at it and it waits, for WHY.
     Waits(Why),
-    /// The tick placed it: started here, or offered to a runner, as ATTEMPT.
-    Placed { site: Site, attempt: u32 },
+    /// The tick placed it: started here, or offered to a runner, as ATTEMPT. ROOM: what it holds here (its grant), kept
+    /// on the job in the same transaction; none on a runner.
+    Placed {
+        site: Site,
+        attempt: u32,
+        room: Option<Room>,
+    },
     /// Its runner admitted (or started) the offered attempt.
     Accepted,
     /// Its attempt went back to the queue, for REQUEUE.
@@ -267,7 +272,12 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 ))
             }
         }
-        (Phase::Ready { .. }, Event::Placed { site, attempt: n }) => {
+        (
+            Phase::Ready { .. },
+            Event::Placed {
+                site, attempt: n, ..
+            },
+        ) => {
             if *n <= attempt {
                 return Err(refused(format!(
                     "attempt {n} of job {} is not new (it had {attempt})",
@@ -301,8 +311,15 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             "job {} is the user's server: it never goes back to the queue",
             job.id
         ))),
+        // an attempt here leaves only at its process's exit (its verdict, or a stop and then it), never back to the
+        // queue with its process still holding the room
         (
-            Phase::Offered { .. } | Phase::Running { .. } | Phase::Detached { .. },
+            Phase::Offered { .. }
+            | Phase::Running {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Detached { .. },
             Event::Requeued(r),
         ) => Ok(requeue(*r)),
         (Phase::Running { site, .. }, Event::Verdict(v)) => {
@@ -374,7 +391,17 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 How::WaitedPast { limit_s, machines },
             ))
         }
-        (Phase::Stopping { stop, since, .. }, Event::Clock) if now >= since + ctx.stop_wait_s => {
+        // a stop on a runner ends after its wait however the runner answers; one here ends at its process's exit
+        // (its verdict), which holds its room until then
+        (
+            Phase::Stopping {
+                stop,
+                since,
+                site: Site::Runner(_),
+                ..
+            },
+            Event::Clock,
+        ) if now >= since + ctx.stop_wait_s => {
             Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
         }
         (

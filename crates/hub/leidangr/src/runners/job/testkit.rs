@@ -39,12 +39,34 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         builds: None,
         shared_why: None,
         placed_why: None,
+        room: None,
         attempt: 0,
         phase: Phase::Ready {
             why: Why::New(None),
             since: 100,
             deadline: Some(100 + LIMIT_S),
         },
+    }
+}
+
+/// What a job placed here at NOW holds in the tests: 512 MiB, one core, ten minutes expected.
+pub fn room(now: u64) -> super::phase::Room {
+    super::phase::Room {
+        reserve_mib: 512,
+        cores: 1,
+        expected_s: 600.0,
+        since: now,
+        priority: Priority::P3,
+    }
+}
+
+/// The placing of a job on SITE as ATTEMPT at NOW: here with its room, on a runner without.
+pub fn placed(site: super::phase::Site, attempt: u32, now: u64) -> super::transition::Event {
+    let room = (site == super::phase::Site::Local).then(|| room(now));
+    super::transition::Event::Placed {
+        site,
+        attempt,
+        room,
     }
 }
 

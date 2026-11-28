@@ -15,7 +15,7 @@ fn phase(s: &Store, id: &str) -> Phase {
 }
 
 fn placed(s: &mut Store, id: &str, site: Site, now: u64) {
-    s.apply(id, Event::Placed { site, attempt: 1 }, &ctx(now))
+    s.apply(id, super::testkit::placed(site, 1, now), &ctx(now))
         .unwrap();
 }
 
