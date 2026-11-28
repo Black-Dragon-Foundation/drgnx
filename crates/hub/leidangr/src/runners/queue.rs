@@ -489,8 +489,8 @@ struct Remote {
     /// When the next health check is due (0: not yet set).
     next_check: u64,
     check: Option<Check>,
-    /// The runner's clock minus the hub's at its last `ping`.
-    skew_s: Option<i64>,
+    /// The runner's clock against the hub's, from its last `pong`.
+    skew: Option<health::Skew>,
     /// What its last `hello` said of linger: without it the runner's jobs end with its login, so an attempt there gets
     /// no grace.
     linger: bool,
@@ -1797,7 +1797,7 @@ impl Queue {
                 strikes: Strikes::default(),
                 next_check: 0,
                 check: None,
-                skew_s: None,
+                skew: None,
                 linger: true,
                 ready: None,
                 synced: vec![],
@@ -3740,7 +3740,7 @@ impl Queue {
         let Some(c) = r.check.as_mut() else {
             return;
         };
-        c.facts.skew_s = r.skew_s;
+        c.facts.skew = r.skew;
         let offer = c.canary.is_none() && now >= c.last_offer + 2 && c.facts.canary.is_none();
         let done = c.facts.complete() || now >= c.started + health::CHECK_WAIT_S;
         if offer && !done {
@@ -3797,6 +3797,9 @@ impl Queue {
                     r.state = RunnerState::Ready;
                 }
                 tracing::info!("runners: {name}: the health check passed");
+                if let Some(note) = health::clock_note(&c.facts) {
+                    tracing::info!("runners: {name}: {note}");
+                }
             }
             Err(why) => {
                 tracing::info!("runners: {name}: the health check failed: {why}");
@@ -3847,9 +3850,10 @@ impl Queue {
         let mut out = vec![];
         match ev {
             LinkEvent::Logged { r, upto, .. } => st.attempts.logged(&r, upto),
-            LinkEvent::Clock { runner, at } => {
+            // read where the pong was received (the session), never against this event's handling
+            LinkEvent::Clock { runner, skew } => {
                 if let Some(r) = st.runners.get_mut(&runner) {
-                    r.skew_s = Some(at as i64 - now as i64);
+                    r.skew = Some(skew);
                 }
             }
             LinkEvent::Lost { runner, why } => {
@@ -7697,7 +7701,7 @@ mod tests {
         assert!(
             q.lock().runners[runner]
                 .session
-                .send(Frame::Ping { at: mark })
+                .send(Frame::Ping { at: mark, ms: 0 })
         );
         let mut heads = vec![];
         while let Some(line) = lines.next_line().await.unwrap() {
@@ -7762,7 +7766,7 @@ mod tests {
         assert!(
             q.lock().runners[runner]
                 .session
-                .send(Frame::Ping { at: mark })
+                .send(Frame::Ping { at: mark, ms: 0 })
         );
         let mut plans = vec![];
         while let Some(line) = lines.next_line().await.unwrap() {

@@ -448,8 +448,12 @@ mod tests {
                     markers: vec![],
                 },
             },
-            Frame::Ping { at: 7 },
-            Frame::Pong { at: 8 },
+            Frame::Ping { at: 7, ms: 7_001 },
+            Frame::Pong {
+                at: 8,
+                ms: 8_001,
+                now_ms: 8_050,
+            },
             Frame::Bye { why: "done".into() },
         ]
     }
@@ -615,7 +619,7 @@ mod tests {
         fn codec_never_panics_on_any_bytes(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
             drop(read_all(&bytes));
             // and the same bytes after a valid frame
-            let mut s = wire(&[Frame::Ping { at: 1 }]);
+            let mut s = wire(&[Frame::Ping { at: 1, ms: 0 }]);
             s.extend_from_slice(&bytes);
             drop(read_all(&s));
         }

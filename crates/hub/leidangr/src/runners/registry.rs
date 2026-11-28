@@ -1728,25 +1728,25 @@ mod tests {
         }
     }
 
-    /// `serve` as the hub sees it, until the hub's end closes: `hello` answered `hello-ok` and a `ping` (its clock), a
+    /// `serve` as the hub sees it, until the hub's end closes: `hello` answered `hello-ok`, the hub's `ping` a `pong`
+    /// with the hub's own time (its clock), a
     /// `probe` with a host that passes the contract, an offer admitted, and a started attempt run to a pass.
     async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream) {
         let mut rx = BufReader::new(Box::new(rx) as Reader);
         while let Ok(Some(f)) = link::read_frame(&mut rx).await {
             let answers = match f {
-                Frame::Hello { hub_id, .. } => vec![
-                    Frame::HelloOk {
-                        version: PROTO_VERSION,
-                        bundle: String::new(),
-                        hub_id,
-                        runner_id: String::new(),
-                        boot_id: String::new(),
-                        linger: true,
-                        attempts: vec![],
-                        missing: vec![],
-                    },
-                    Frame::Ping { at: NOW },
-                ],
+                Frame::Hello { hub_id, .. } => vec![Frame::HelloOk {
+                    version: PROTO_VERSION,
+                    bundle: String::new(),
+                    hub_id,
+                    runner_id: String::new(),
+                    boot_id: String::new(),
+                    linger: true,
+                    attempts: vec![],
+                    missing: vec![],
+                }],
+                // its clock is the hub's
+                Frame::Ping { at, ms } => vec![Frame::Pong { at, ms, now_ms: ms }],
                 Frame::Probe => vec![Frame::ProbeResult {
                     facts: Some(sleipnir::proto::Facts {
                         disk_free_gb: 100,

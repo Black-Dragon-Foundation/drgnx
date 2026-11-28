@@ -250,6 +250,13 @@ fn now_s() -> u64 {
         .unwrap_or(0)
 }
 
+fn now_ms() -> u64 {
+    stund::wall()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// An attempt this `serve` knows: admitted here, or found running in the folder.
 struct Live {
     dir: PathBuf,
@@ -711,7 +718,12 @@ impl<W: Write> Serve<W> {
     fn handle(&mut self, f: Frame) -> Next {
         match f {
             Frame::Hello { version, hub_id } => self.hello(version, &hub_id),
-            Frame::Ping { at } => self.send(&Frame::Pong { at }),
+            // the hub reads this runner's clock from the answer: NOW_MS as it is sent
+            Frame::Ping { at, ms } => self.send(&Frame::Pong {
+                at,
+                ms,
+                now_ms: now_ms(),
+            }),
             Frame::Bye { .. } => {
                 self.send(&Frame::Bye {
                     why: "the hub said bye".into(),
@@ -2375,7 +2387,11 @@ impl<W: Write> Serve<W> {
         }
         if self.last_ping.elapsed() >= PING_EVERY {
             self.last_ping = Instant::now();
-            if self.send(&Frame::Ping { at: now_s() }) == Next::Stop {
+            if self.send(&Frame::Ping {
+                at: now_s(),
+                ms: now_ms(),
+            }) == Next::Stop
+            {
                 return Next::Stop;
             }
         }

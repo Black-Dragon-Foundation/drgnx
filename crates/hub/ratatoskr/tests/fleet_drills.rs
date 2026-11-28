@@ -403,13 +403,10 @@ impl Drill {
     fn pump(&mut self) {
         while let Ok(ev) = self.events.try_recv() {
             let ev = match ev {
-                // the runner's clock moved with the hub's: the time the row skips passed for both
-                LinkEvent::Clock { runner, at } => {
+                // the session reads the skew on the wall clock of both ends, which the row's jump never moves
+                ev @ LinkEvent::Clock { .. } => {
                     self.clocks += 1;
-                    LinkEvent::Clock {
-                        runner,
-                        at: at + self.jump,
-                    }
+                    ev
                 }
                 LinkEvent::Lost { runner, why } => {
                     self.lost.push(why.clone());

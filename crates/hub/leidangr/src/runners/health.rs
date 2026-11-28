@@ -17,6 +17,31 @@ pub const CHECK_EVERY_S: u64 = 300;
 pub const CHECK_WAIT_S: u64 = 120;
 /// How far a runner's clock may be off the hub's.
 pub const CLOCK_SKEW_S: i64 = 2;
+/// A clock reading less sure than this (half its round trip) judges nothing: the check says so and never benches.
+pub const CLOCK_JUDGE_MAX_MS: u64 = 5_000;
+
+/// The runner's clock against the hub's, read NTP-style from one `ping`/`pong`: MS the runner's minus the hub's, and
+/// WITHIN_MS how sure that is (half the round trip: the runner answered somewhere inside it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Skew {
+    pub ms: i64,
+    pub within_ms: u64,
+}
+
+/// The skew of a runner that answered at RUNNER_MS (its clock) a ping the hub sent at SENT_MS and heard back at
+/// BACK_MS (the hub's clock at the pong's receipt): the runner's time against the midpoint of the two.
+pub fn skew_of(_sent_ms: u64, runner_ms: u64, back_ms: u64) -> Skew {
+    // stub: the old reading, the runner's time against the receipt
+    Skew {
+        ms: runner_ms as i64 - back_ms as i64,
+        within_ms: 0,
+    }
+}
+
+/// What the check says of a clock it could not judge (a round trip too long to tell a skew from the link's delay).
+pub fn clock_note(_f: &Facts) -> Option<String> {
+    None
+}
 /// The disk that stays free on a runner: at least this many GB, and [`DISK_FLOOR_PCT`] of its filesystem.
 pub const DISK_FLOOR_GB: u64 = 20;
 pub const DISK_FLOOR_PCT: u64 = 10;
@@ -165,14 +190,14 @@ pub struct Facts {
     pub disk_total_gb: u64,
     /// The canary's verdict.
     pub canary: Option<Verdict>,
-    /// The runner's clock minus the hub's, in seconds.
-    pub skew_s: Option<i64>,
+    /// The runner's clock against the hub's, from its last `pong`.
+    pub skew: Option<Skew>,
 }
 
 impl Facts {
     /// Every answer is in.
     pub fn complete(&self) -> bool {
-        self.probed && self.canary.is_some() && self.skew_s.is_some()
+        self.probed && self.canary.is_some() && self.skew.is_some()
     }
 }
 
@@ -201,10 +226,12 @@ pub fn judge(f: &Facts) -> villa::Result<()> {
         Some(Verdict::Pass) => {}
         Some(v) => failed.push(format!("the canary `true` ended {v}")),
     }
-    match f.skew_s {
+    match f.skew {
         None => failed.push("the runner's clock wasn't read".into()),
-        Some(s) if s.abs() > CLOCK_SKEW_S => failed.push(format!(
-            "the runner's clock is {s} s off the hub's (at most {CLOCK_SKEW_S} s)"
+        // stub: the uncertainty is not read
+        Some(s) if s.ms.unsigned_abs() > CLOCK_SKEW_S as u64 * 1000 => failed.push(format!(
+            "the runner's clock is {:.1} s off the hub's (at most {CLOCK_SKEW_S} s)",
+            s.ms as f64 / 1000.0
         )),
         Some(_) => {}
     }
@@ -324,7 +351,10 @@ mod tests {
             disk_free_gb: 100,
             disk_total_gb: 200,
             canary: Some(Verdict::Pass),
-            skew_s: Some(1),
+            skew: Some(Skew {
+                ms: 1_000,
+                within_ms: 0,
+            }),
         };
         assert_eq!(judge(&ok), Ok(()));
         let fails = |f: Facts, word: &str| {
@@ -377,24 +407,101 @@ mod tests {
         );
         fails(
             Facts {
-                skew_s: Some(-3),
+                skew: Some(Skew {
+                    ms: -3_000,
+                    within_ms: 0,
+                }),
                 ..ok.clone()
             },
             "clock",
         );
         fails(
             Facts {
-                skew_s: None,
+                skew: None,
                 ..ok.clone()
             },
             "clock",
         );
         assert_eq!(
             judge(&Facts {
-                skew_s: Some(-2),
+                skew: Some(Skew {
+                    ms: -2_000,
+                    within_ms: 0,
+                }),
                 ..ok
             }),
             Ok(())
         );
+    }
+
+    fn with_clock(skew: Skew) -> Facts {
+        Facts {
+            probed: true,
+            disk_free_gb: 100,
+            disk_total_gb: 200,
+            canary: Some(Verdict::Pass),
+            skew: Some(skew),
+            ..Facts::default()
+        }
+    }
+
+    // [D] pure: the org hub benched the desktop as "-6 s off" over a slow link with both clocks NTP-synced
+    // (2026-11-28). A 3 s one-way delay each way with equal clocks reads as no skew, ±3 s sure, and passes
+    #[test]
+    fn a_slow_link_with_equal_clocks_passes_the_clock_check() {
+        let s = skew_of(100_000, 103_000, 106_000);
+        assert_eq!(
+            s,
+            Skew {
+                ms: 0,
+                within_ms: 3_000
+            }
+        );
+        assert_eq!(judge(&with_clock(s)), Ok(()));
+        assert_eq!(clock_note(&with_clock(s)), None);
+    }
+
+    // [D] pure: a runner whose clock is really 5 s ahead, over a quick link, fails, its skew in tenths
+    #[test]
+    fn a_clock_five_seconds_ahead_fails_the_check() {
+        let s = skew_of(100_000, 105_100, 100_200);
+        assert_eq!(
+            s,
+            Skew {
+                ms: 5_000,
+                within_ms: 100
+            }
+        );
+        let e = judge(&with_clock(s)).unwrap_err();
+        assert!(
+            e.message()
+                .contains("the runner's clock is 5.0 s off the hub's (±0.1 s; at most 2 s)"),
+            "{e}"
+        );
+        // the uncertainty is taken off before the limit: 4 s off, 2.5 s sure, is within it
+        assert_eq!(
+            judge(&with_clock(Skew {
+                ms: -4_000,
+                within_ms: 2_500
+            })),
+            Ok(())
+        );
+    }
+
+    // [D] pure: a 20 s round trip can't tell a skew from the link's delay: the check says so and never benches
+    #[test]
+    fn a_round_trip_too_long_to_judge_says_so_and_never_benches() {
+        let s = skew_of(100_000, 130_000, 120_000);
+        assert_eq!(
+            s,
+            Skew {
+                ms: 20_000,
+                within_ms: 10_000
+            }
+        );
+        assert_eq!(judge(&with_clock(s)), Ok(()));
+        let note = clock_note(&with_clock(s)).expect("a note");
+        assert!(note.contains("can't judge"), "{note}");
+        assert!(note.contains("20.0 s round trip"), "{note}");
     }
 }

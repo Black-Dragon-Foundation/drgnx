@@ -49,8 +49,11 @@ pub enum LinkEvent {
         r: JobRef,
         upto: u64,
     },
-    /// The runner's clock read AT (seconds since the epoch) when it sent its `ping`: the health check's clock reading.
-    Clock { runner: String, at: u64 },
+    /// The runner's clock against the hub's, read from its `pong` to the hub's `ping`: the health check's clock reading.
+    Clock {
+        runner: String,
+        skew: super::health::Skew,
+    },
     /// The link is lost (no frame for 45 s, an EOF without `bye`, a channel error): never a job's result.
     Lost { runner: String, why: String },
     /// The runner said `bye`.
@@ -151,6 +154,13 @@ impl Session {
     }
 }
 
+/// The hub's time of day in milliseconds since the epoch.
+fn wall_ms() -> u64 {
+    crate::clock::wall()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 /// Writes the queued frames, and a `ping` every [`PING_EVERY`], until the queue or the channel ends.
 async fn write_loop(
     mut tx: Writer,
@@ -168,7 +178,7 @@ async fn write_loop(
                 Some(f) => f,
                 None => break,
             },
-            _ = ping.tick() => Frame::Ping { at: crate::clock::wall_secs() as u64 },
+            _ = ping.tick() => Frame::Ping { at: crate::clock::wall_secs() as u64, ms: wall_ms() },
         };
         let mut w = FrameWriter::new(Vec::new());
         if let Err(e) = w.write(&f) {
@@ -209,13 +219,18 @@ async fn read_loop(
             Ok(Ok(Some(f))) => f,
         };
         match f {
-            Frame::Ping { at } => {
-                crate::soft::done(out.send(Frame::Pong { at }), "out send");
+            Frame::Ping { at, ms } => {
+                let now_ms = wall_ms();
+                crate::soft::done(out.send(Frame::Pong { at, ms, now_ms }), "out send");
+                // stub: the old reading, the runner's ping against its handling
                 if at > 0 {
                     crate::soft::done(
                         events.send(LinkEvent::Clock {
                             runner: runner.clone(),
-                            at,
+                            skew: super::health::Skew {
+                                ms: at as i64 * 1000 - now_ms as i64,
+                                within_ms: 0,
+                            },
                         }),
                         "events send",
                     );
@@ -401,6 +416,57 @@ pub(super) mod tests {
                 "the channels are gone when close returns"
             );
             assert!(s.ended());
+        })
+    }
+
+    // [D] the org hub's "-6 s off" bench (2026-11-28): the clock is read from the runner's `pong` to the hub's own
+    // `ping`, stamped at the pong's receipt. A runner with the hub's clock that answers at once reads as off by at most
+    // half the round trip, and exactly that sure; a `ping` from the runner reads no clock
+    #[test]
+    fn the_clock_is_read_from_the_pong_to_the_hubs_ping() {
+        saman::block_on_current(async move {
+            let (hub_tx, heard) = tokio::io::duplex(1 << 16);
+            let (hub_rx, mut answer) = tokio::io::duplex(1 << 16);
+            let c = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
+            let channels = Channels {
+                control: Channel::new(Box::new(hub_tx), Box::new(hub_rx)),
+                bulk_in: c(),
+                bulk_out: c(),
+            };
+            let (events, mut heard_events) = mpsc::unbounded_channel();
+            let _s = Session::start("r1", channels, Arc::new(NoRoute), events);
+            // the hub's first ping, answered with its own time: this runner's clock is the hub's
+            let mut lines = BufReader::new(Box::new(heard) as Reader);
+            let (at, ms) = loop {
+                match read_frame(&mut lines).await.unwrap().expect("a frame") {
+                    Frame::Ping { at, ms } => break (at, ms),
+                    _ => continue,
+                }
+            };
+            assert!(ms > 0, "the hub's ping carries its clock in ms");
+            let mut w = FrameWriter::new(Vec::new());
+            w.write(&Frame::Ping {
+                at: at + 3600,
+                ms: 0,
+            })
+            .unwrap();
+            w.write(&Frame::Pong { at, ms, now_ms: ms }).unwrap();
+            w.write(&Frame::Bye { why: "done".into() }).unwrap();
+            tokio::io::AsyncWriteExt::write_all(&mut answer, &w.into_inner())
+                .await
+                .unwrap();
+            let mut clocks = vec![];
+            while let Some(ev) = heard_events.recv().await {
+                match ev {
+                    LinkEvent::Clock { skew, .. } => clocks.push(skew),
+                    LinkEvent::Bye { .. } => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(clocks.len(), 1, "one reading, from the pong: {clocks:?}");
+            let s = clocks[0];
+            assert_eq!(s.ms, -(s.within_ms as i64), "{s:?}");
+            assert!(s.within_ms < 60_000, "{s:?}");
         })
     }
 

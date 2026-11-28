@@ -622,13 +622,22 @@ pub enum Frame {
     },
 
     // ---- keep-alive and end
+    /// AT is the sender's clock in seconds; MS the same in milliseconds (0: not sent), which the answer echoes.
     Ping {
         #[serde(default)]
         at: u64,
+        #[serde(default)]
+        ms: u64,
     },
+    /// The answer to a `ping`: its AT and MS echoed, and NOW_MS the answerer's clock (ms) as it answered. The hub reads
+    /// the runner's clock from it NTP-style: the runner's NOW_MS against the midpoint of its own send (MS) and receipt.
     Pong {
         #[serde(default)]
         at: u64,
+        #[serde(default)]
+        ms: u64,
+        #[serde(default)]
+        now_ms: u64,
     },
     /// A clean end; an EOF without it is `link-lost`.
     Bye {
