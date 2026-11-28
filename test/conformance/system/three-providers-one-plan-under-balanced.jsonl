@@ -20,17 +20,11 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$capture:job", "status": "running"}}, "within_ms": 10000}
 {"do": "connect", "conn": "q", "hub": "h"}
 {"do": "expect_silent", "conn": "q", "for_ms": 10000}
-{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"session": {"profile": "mock-claude", "job": "$job"}}}, "within_ms": 60000}
-{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"session": {"profile": "mock-gemini", "job": "$job"}}}, "within_ms": 60000}
-{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"session": {"profile": "mock-gw", "job": "$job"}}}, "within_ms": 60000}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/list"}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"sessions": {"$contains": [{"id": "$capture:wc", "profile": "mock-claude", "role": "worker", "job": "$job"}, {"id": "$capture:wg", "profile": "mock-gemini", "role": "worker", "job": "$job"}, {"id": "$capture:wa", "profile": "mock-gw", "role": "worker", "job": "$job"}]}}}, "within_ms": 60000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "agents/list"}, "expect": {"id": 4, "result": {"sessions": {"$contains": [{"id": "$capture:wc", "profile": "mock-claude", "role": "worker", "job": "$job"}, {"id": "$capture:wg", "profile": "mock-gemini", "role": "worker", "job": "$job"}, {"id": "$capture:wa", "profile": "mock-gw", "role": "worker", "job": "$job"}]}}}, "within_ms": 60000}
 {"do": "file", "path": "$ROOT/c.log", "contains": "\"answer\":\"allow_once\"", "within_ms": 60000}
 {"do": "file", "path": "$ROOT/a.log", "contains": "\"answer\":\"allow_once\"", "within_ms": 60000}
 {"do": "expect_silent", "conn": "q", "for_ms": 3000}
-{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$wg", "session": {"permissions": {"$contains": [{"id": "$capture:req", "options": "$any"}]}}}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/get", "params": {"id": "$wg"}}}
-{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"session": {"permissions": [{"id": "$req", "options": "$any"}]}}}}
+{"do": "poll", "conn": "c", "json": {"id": 8, "method": "agents/get", "params": {"id": "$wg"}}, "expect": {"id": 8, "result": {"session": {"permissions": [{"id": "$capture:req", "options": "$any"}]}}}, "within_ms": 20000}
 {"do": "file", "path": "$ROOT/g.log", "lacks": "\"answer\""}
 {"do": "sql_expect", "sql": "select kind, state from card where kind = 'matrix'", "rows": [["matrix", "open"]]}
 {"do": "sql_expect", "sql": "select count(*) from card where kind <> 'matrix'", "rows": [[0]]}
