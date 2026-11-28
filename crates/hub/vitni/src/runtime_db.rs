@@ -57,11 +57,10 @@
 //!   older `rev`), and `meta`, its notes (topic note, design document, module env). An ended session's row is its
 //!   tombstone, pruned after `agents.ended-days` (the index on `ended_at`, 21).
 //!
-//! No migrations before launch (the user, 2026-11-29): the schema changes in place, and a file of an older schema
-//! is deleted, with its `-wal` and `-shm`, and a new one made, never opened.  A file of a newer schema (left by a
-//! newer binary before an `update --back`) is moved aside as `runtime.db.newer-N-UNIXTIME`, and a new one made.  Both
-//! lose the sessions it held: their sockets do not come back after the restart, which is accepted (installs are
-//! disposable).
+//! No migrations before launch (the user, 2026-11-29): the schema changes in place, and a file of any other schema,
+//! older or newer (left by a newer binary before an `update --back`), is deleted with its `-wal` and `-shm` and a new
+//! one made, never opened and never kept aside.  It loses the sessions it held: their sockets do not come back after
+//! the restart, which is accepted (installs are disposable).
 
 use std::path::Path;
 
@@ -209,44 +208,14 @@ pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
         migrations: MIGRATIONS,
     };
     let fail = |e: urdr::Error| villa::Error::io(format!("cannot open {}: {e}", path.display()));
-    delete_older(hub_dir, &path)?;
-    match urdr::Store::spawn(spec()) {
-        Err(urdr::Error::NewerSchema { found, .. }) => {
-            let at = crate::clock::wall()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let aside = hub_dir.join(format!("runtime.db.newer-{found}-{at}"));
-            crate::fsio::rename(&path, &aside).map_err(|e| {
-                villa::Error::io(format!("cannot move {} aside: {e}", path.display()))
-            })?;
-            for ext in ["-wal", "-shm"] {
-                let from = hub_dir.join(format!("runtime.db{ext}"));
-                let to = hub_dir.join(format!("runtime.db.newer-{found}-{at}{ext}"));
-                match crate::fsio::rename(&from, &to) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(villa::Error::io(format!(
-                            "cannot move {} aside: {e}",
-                            from.display()
-                        )));
-                    }
-                    _ => {}
-                }
-            }
-            tracing::warn!(
-                schema = found,
-                "runtime.db is of a newer schema (a newer Ratatoskr ran here): moved aside as {}",
-                aside.display()
-            );
-            urdr::Store::spawn(spec()).map_err(fail)
-        }
-        other => other.map_err(fail),
-    }
+    reset_on_mismatch(hub_dir, &path)?;
+    urdr::Store::spawn(spec()).map_err(fail)
 }
 
-/// PATH (`runtime.db` in HUB_DIR) of a schema older than [`MIGRATIONS`]' last is deleted, with its `-wal` and `-shm`,
-/// before it is opened: no migrations before launch, the schema changes in place.  A file whose schema is not read is
-/// left for the open to judge.
-fn delete_older(hub_dir: &Path, path: &Path) -> villa::Result<()> {
+/// PATH (`runtime.db` in HUB_DIR) of a schema other than [`MIGRATIONS`]' last, older or newer, is deleted with its
+/// `-wal` and `-shm` before it is opened: no migrations before launch, the schema changes in place, and no copy is
+/// kept.  A file whose schema is not read is left for the open to judge.
+fn reset_on_mismatch(hub_dir: &Path, path: &Path) -> villa::Result<()> {
     if !path.exists() {
         return Ok(());
     }
@@ -255,7 +224,7 @@ fn delete_older(hub_dir: &Path, path: &Path) -> villa::Result<()> {
         .ok()
         .and_then(|c| urdr::meta(&c, "schema").ok().flatten())
         .and_then(|s| s.parse::<u32>().ok());
-    let Some(found) = found.filter(|f| *f < newest) else {
+    let Some(found) = found.filter(|f| *f != newest) else {
         return Ok(());
     };
     for ext in ["", "-wal", "-shm"] {
@@ -273,7 +242,7 @@ fn delete_older(hub_dir: &Path, path: &Path) -> villa::Result<()> {
     tracing::warn!(
         schema = found,
         newest,
-        "runtime.db was of an older schema: deleted, a new one made (no migrations before launch)"
+        "runtime.db was of another schema: deleted, a new one made (no migrations before launch)"
     );
     Ok(())
 }
@@ -283,50 +252,26 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// No migrations before launch: a file of an older schema is deleted and a new one made at the newest, with the
-    /// session row's columns.
+    /// No migrations before launch: a file of another schema, older or newer, is deleted (no copy kept) and a new one
+    /// made at the newest, with the session row's columns.
     #[test]
-    fn an_older_file_is_deleted_and_a_new_one_made() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("runtime.db");
-        {
-            let c = rusqlite_like(&file);
-            c.execute_batch(
-                "create table meta(key text primary key, value text not null);
-                 insert into meta values ('schema', '19');
-                 create table asession(sid text primary key);",
-            )
-            .unwrap();
+    fn a_file_of_another_schema_is_deleted_and_a_new_one_made() {
+        for found in ["19", "99"] {
+            check_reset(found);
         }
-        let (store, _h) = open(dir.path()).unwrap();
-        store.shutdown();
-        let fresh = urdr::open_readonly(&file).unwrap();
-        let newest = MIGRATIONS.last().expect("a migration").0.to_string();
-        assert_eq!(
-            urdr::meta(&fresh, "schema").unwrap().as_deref(),
-            Some(newest.as_str())
-        );
-        fresh
-            .prepare("select life, since, turn, holds, queue, meta, relaunches, rev, ended_at from asession")
-            .unwrap();
-        fresh.prepare("select job, session, at from wake").unwrap();
-        assert!(
-            fresh.prepare("select state from wake").is_err(),
-            "a wake row has no state"
-        );
     }
 
-    #[test]
-    fn a_newer_file_is_moved_aside_and_a_new_one_made() {
+    fn check_reset(found: &str) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("runtime.db");
         {
             let c = rusqlite_like(&file);
-            c.execute_batch(
+            c.execute_batch(&format!(
                 "create table meta(key text primary key, value text not null);
-                 insert into meta values ('schema', '99');
-                 create table future(x);",
-            )
+                 insert into meta values ('schema', '{found}');
+                 create table asession(sid text primary key);
+                 create table gone(x);"
+            ))
             .unwrap();
         }
         let (store, _h) = open(dir.path()).unwrap();
@@ -336,10 +281,24 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(
-            names.iter().any(|n| n.starts_with("runtime.db.newer-99-")),
-            "{names:?}"
+            names
+                .iter()
+                .all(|n| ["runtime.db", "runtime.db-wal", "runtime.db-shm"].contains(&n.as_str())),
+            "schema {found}: no copy is kept: {names:?}"
         );
         let fresh = urdr::open_readonly(&file).unwrap();
+        assert!(
+            fresh.prepare("select x from gone").is_err(),
+            "schema {found}: the old file is gone"
+        );
+        fresh
+            .prepare("select life, since, turn, holds, queue, meta, relaunches, rev, ended_at from asession")
+            .unwrap();
+        fresh.prepare("select job, session, at from wake").unwrap();
+        assert!(
+            fresh.prepare("select state from wake").is_err(),
+            "a wake row has no state"
+        );
         let newest = MIGRATIONS.last().expect("a migration").0.to_string();
         assert_eq!(
             urdr::meta(&fresh, "schema").unwrap().as_deref(),
