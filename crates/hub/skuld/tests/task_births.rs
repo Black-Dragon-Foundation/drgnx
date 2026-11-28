@@ -11,9 +11,12 @@
 //!   elsewhere: it is in [`VARIABLE`] with the reason it never holds `task` or `plan`, and that list only shrinks.
 //!
 //! There is no importer, file-path or test-support exception: the records importer births through `born` and
-//! `plan::write` too.  Out of scope on purpose: `urdr`, the store itself, whose `graph/export` restore copies rows
-//! (any kind) back into a graph and so births nothing; and test code (`tests/`, `tests.rs`, `*_tests.rs`,
-//! `#[cfg(test)]` items and the files their `mod NAME;` names).
+//! `plan::write` too.  One class of write is no birth: a **migration** copies or rewrites rows that exist already, so a
+//! store migration module (`norn/src/migrate*.rs`, [`is_migration`]) may make rows of any kind (the one-writer design,
+//! `docs/specs/drgnx/2026-11-29-one-writer-check-design.md`, "What is a write" 2).  The only creators of task or plan
+//! rows that are not births are these two copies: the store's migrations and `urdr`'s `graph/export` restore (the store
+//! itself, out of scope here).  Test code is out of scope too (`tests/`, `tests.rs`, `*_tests.rs`, `#[cfg(test)]`
+//! items and the files their `mod NAME;` names).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -266,9 +269,20 @@ fn sites(src: &str) -> Vec<Site> {
     out
 }
 
+/// Whether REL (under `crates/hub/`) is a store migration module (`norn/src/migrate*.rs`, its submodules too): a
+/// migration copies or rewrites rows that exist already, a write of its own class, never a birth.
+fn is_migration(rel: &str) -> bool {
+    rel.strip_prefix("norn/src/migrate")
+        .and_then(|r| r.chars().next())
+        .is_some_and(|c| c.is_ascii_digit())
+}
+
 /// Every problem of one file REL (under `crates/hub/`) with SRC.
 fn problems(rel: &str, src: &str) -> Vec<String> {
     let mut out = Vec::new();
+    if is_migration(rel) {
+        return out;
+    }
     for s in sites(src) {
         match &s.kind {
             Kind::Literal(k) if k == "task" || k == "plan" => {
@@ -450,4 +464,10 @@ fn the_check_reads_kinds_and_skips_test_code() {
         production("#[cfg(test)]\nmod births_tests;\nfn a() {}\n").1,
         vec!["births_tests".to_string()]
     );
+    // a migration module copies rows (any kind); a file that only starts with the word is not one
+    let copy = "fn fill() { EntityNew { kind: \"task\".into() } }\n";
+    assert!(problems("norn/src/migrate7.rs", copy).is_empty());
+    assert!(problems("norn/src/migrate7/fill.rs", copy).is_empty());
+    assert_eq!(problems("norn/src/migrated.rs", copy).len(), 1);
+    assert_eq!(problems("stjorn/src/migrate7.rs", copy).len(), 1);
 }
