@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f8b292c93838913410f65829630c9ac71d0ab54b0ca25acbd90055910055f74e # shrinks to evs = [Restart { twice: false }, Fail, Start(Download), PutBack, Restart { twice: true }, Restart { twice: true }, PutBack, Fail, Restart { twice: true }, Done, Start(Download), Delete, PutBack]
