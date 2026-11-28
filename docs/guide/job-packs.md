@@ -41,6 +41,15 @@ is the `classname` the report gave it (nextest's binary id) and `{test}` the tes
 a row with no reported class has an empty `{class}` and the whole name as `{test}`;
 the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). The old `libtest-exact` and `nextest` dialects are refused the same way.
 
+## Defaults, tools and wall time
+
+- `default-pipeline = "quick"` (top level) names the pipeline `jobs check` runs when no stage word is given.
+- `tools = ["sh", "cargo"]` (top level for every stage, and on a stage for its own) lists programs the stage's image must
+  have. The runner looks each up before the command starts; a missing one ends the job with 127 and
+  `toolcheck: the image has no cargo` in its log, not a confusing failure later.
+- `wall-min = 60` is a stage's wall-clock limit in minutes (a stage's `timebox` wins when both are set). It is
+  scheduling-only: it never changes a key.
+
 ## Limits need a reason
 
 `timebox`, `stall` and `silent` each need a `why`: a limit nobody explains becomes a mystery.
@@ -118,6 +127,11 @@ run is limited to some units, and how a result row names its unit).
   daily; `ratatoskr jobs records prune` does it now.
 - `--fresh` ignores the records and still writes them. A stage filtered with `STAGE=ROW` is never skipped and never
   recorded.
+- `key-paths` makes a unit's key narrower than its folder's closure. It maps a unit to the path prefixes it claims
+  (`key-paths = { records = ["test/conformance/records"] }`): a unit's key then covers its own folder, what it claims and
+  every file nobody claims, and not what another unit claims. An edit to a claimed file reruns only its unit; an edit to
+  an unclaimed file reruns every unit. drgnx's `conformance` stage is split this way, one unit per group folder of
+  `test/conformance`, so a scenario edit reruns one group. A stage with no `key-paths` keys as before.
 - The `[gate]` (`stages`, `max-age`) is what `ratatoskr jobs green` asks the records about ([jobs](jobs.md)).
 
 ## Your own overlay

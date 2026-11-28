@@ -120,6 +120,18 @@ fn timing(job: &Job, m: &MachineState) -> Result<(), WaitReason> {
     }
 }
 
+/// Whether a job that starts on M runs on battery under LIMITS only because the runner's `battery_ok` allows it (its
+/// record and `jobs why` flag it), and whether a heavy job runs only because `heavy_until` lifted the light-only rule.
+pub fn on_battery_run(limits: &Limits, m: &MachineState) -> bool {
+    !m.on_ac && !limits.no_jobs_on_battery
+}
+
+/// Whether the machine is in laptop-only mode on M: light-only, with a `heavy_until` still ahead, so a heavy job that
+/// starts does so by that leave (every such run says so).
+pub fn heavy_by_leave(limits: &Limits, m: &MachineState) -> bool {
+    limits.light_only && !limits.light_only_at(m.now)
+}
+
 /// Whether `job` may start on `m` now. The checks, in order: the timing lane ([`timing`]); the count (fixed
 /// slots); a light-only machine refuses a heavy job (`Mode`); power; the gap since the last start; memory
 /// (`budget ≥ mem_min`); CPU (`budget ≥` the expected CPU, with overcommit while the running jobs are mostly idle);
@@ -142,7 +154,7 @@ pub fn admit(
             Ok(())
         };
     }
-    if limits.light_only && job.spec.heavy() {
+    if limits.light_only_at(m.now) && job.spec.heavy() {
         return Err(WaitReason::Mode);
     }
     if limits.no_jobs_on_battery && !m.on_ac {
@@ -222,6 +234,19 @@ pub fn admit(
 ///
 /// With no history (no p95) the cap is `min(mem_max, mem_budget)` and the reserve `mem_min`.
 pub fn size(job: &Job, exp: &Expected, budget: &Budget, waiting_fit: u32) -> Grant {
+    size_capped(job, exp, budget, waiting_fit, None)
+}
+
+/// [`size`] under the machine's per-job ceiling (`Limits::max_job_mib`): the cap and the reserve never exceed it, so a
+/// job whose history (or whose range) asks for more is held to it. A job whose own minimum is above the ceiling keeps
+/// its minimum (the submit refuses such a request; this never starts what cannot fit).
+pub fn size_capped(
+    job: &Job,
+    exp: &Expected,
+    budget: &Budget,
+    waiting_fit: u32,
+    ceiling: Option<u64>,
+) -> Grant {
     let cores = job.spec.cores;
     let share = (budget.cpu / f64::from(waiting_fit.max(1))).floor();
     let grant_cores = if share <= f64::from(cores.min) {
@@ -231,6 +256,7 @@ pub fn size(job: &Job, exp: &Expected, budget: &Budget, waiting_fit: u32) -> Gra
     };
     let mem = job.spec.mem_mib;
     let room = budget.mem_mib.max(0) as u64;
+    let room = ceiling.map_or(room, |c| room.min(c));
     let hi = mem.max.min(room).max(mem.min);
     let (cap, reserve) = match exp.mem_p95_mib {
         Some(p95) => {
@@ -894,6 +920,86 @@ mod tests {
         };
         let g = size(&j, &known(1.0, 900), &b, 1);
         assert_eq!((g.mem_cap_mib, g.reserve_mib), (1536, 1536));
+    }
+
+    /// [D] pure (Task 31): a grant from history above the machine's per-job ceiling is held to it, the reserve with it; a
+    /// ceiling above the grant changes nothing, and a ceiling of 0 MiB is refused.
+    #[test]
+    fn a_grant_over_the_ceiling_is_clamped() {
+        let mut j = job("j", Priority::P3, 0);
+        j.spec.mem_mib = Range {
+            min: 1024,
+            max: 30_000,
+        };
+        let b = Budget {
+            mem_mib: 40_000,
+            cpu: 8.0,
+        };
+        let exp = known(1.0, 20_000);
+        let free = size_capped(&j, &exp, &b, 1, None);
+        assert_eq!((free.mem_cap_mib, free.reserve_mib), (26_000, 22_000));
+        let held = size_capped(&j, &exp, &b, 1, Some(12_288));
+        assert_eq!((held.mem_cap_mib, held.reserve_mib), (12_288, 12_288));
+        let roomy = size_capped(&j, &exp, &b, 1, Some(64_000));
+        assert_eq!(roomy, free);
+        let lim = Limits::for_profile(Profile::Dedicated, 65_536, 8);
+        assert_eq!(lim.max_job_mib, None);
+        assert_eq!(
+            lim.with_max_job_mib(Some(12_288)).unwrap().max_job_mib,
+            Some(12_288)
+        );
+        assert!(lim.with_max_job_mib(Some(0)).is_err());
+    }
+
+    /// [D] pure (Task 33): `battery_ok` lets a job start on battery and the run is flagged; the default still pauses.
+    #[test]
+    fn battery_ok_lets_a_job_run_on_battery_and_flags_it() {
+        let j = job("j", Priority::P3, 0);
+        let mut m = machine(Profile::Workstation);
+        m.on_ac = false;
+        let lim = Limits::for_profile(Profile::Workstation, 32768, 16);
+        let b = budget(&m, &lim);
+        assert_eq!(
+            admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &lim),
+            Err(WaitReason::OnBattery)
+        );
+        assert!(!on_battery_run(&lim, &m));
+        let ok = lim.with_battery_ok(true);
+        assert_eq!(
+            admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &ok),
+            Ok(())
+        );
+        assert!(on_battery_run(&ok, &m));
+        m.on_ac = true;
+        assert!(!on_battery_run(&ok, &m));
+    }
+
+    /// [D] pure (Task 33): `heavy_until` lifts the light-only rule until its time and the rule is back by itself.
+    #[test]
+    fn heavy_until_expires() {
+        let mut j = job("j", Priority::P3, 0);
+        j.spec.mem_mib = Range {
+            min: 4096,
+            max: 8192,
+        };
+        let mut m = machine(Profile::Workstation);
+        let mut lim = Limits::for_profile(Profile::Workstation, 65_536, 16);
+        lim.light_only = true;
+        let until = m.now + 600;
+        let lim = lim.with_heavy_until(Some(until));
+        let b = budget(&m, &lim);
+        assert!(j.spec.heavy());
+        assert_eq!(
+            admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &lim),
+            Ok(())
+        );
+        assert!(heavy_by_leave(&lim, &m));
+        m.now = until;
+        assert_eq!(
+            admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &lim),
+            Err(WaitReason::Mode)
+        );
+        assert!(!heavy_by_leave(&lim, &m));
     }
 
     #[test]

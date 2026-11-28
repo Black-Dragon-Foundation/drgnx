@@ -50,6 +50,16 @@ pub struct Extras {
     pub global_dirs: Vec<String>,
     /// Files that are global whether or not the stage's `inputs` match them.
     pub files: Vec<String>,
+    /// `(unit, path prefixes)`: the files a unit *claims* (the stage's `key-paths`). With any claim, a unit's key covers
+    /// its own folder, the files it claims and every file no unit claims, and none that another unit claims. Empty: the
+    /// closure keys above.
+    pub key_paths: Vec<(String, Vec<String>)>,
+}
+
+/// Whether PATH is PREFIX or below it.
+fn under(path: &str, prefix: &str) -> bool {
+    let p = prefix.trim_end_matches('/');
+    path == p || path.starts_with(&format!("{p}/"))
 }
 
 /// What a stage contributes to every one of its keys.
@@ -109,6 +119,44 @@ pub fn unit_keys(
             .collect();
         feed_files(&mut f, mine);
         return BTreeMap::from([(PROJECT.to_string(), finish(f))]);
+    }
+    // `key-paths`: a unit's key is its folder, what it claims and what nobody claims
+    if !extras.key_paths.is_empty() {
+        let claims = |p: &str, name: &str| {
+            let dir = units
+                .iter()
+                .find(|u| u.name == name)
+                .map(|u| u.dir.as_str());
+            dir.is_some_and(|d| under(p, d))
+                || extras
+                    .key_paths
+                    .iter()
+                    .any(|(u, ps)| u == name && ps.iter().any(|x| under(p, x)))
+        };
+        let nobody = |p: &str| !units.iter().any(|u| claims(p, &u.name));
+        let mut out = BTreeMap::new();
+        for u in units {
+            let mut f = Feed(Sha256::new());
+            head(&mut f);
+            let free = read
+                .iter()
+                .copied()
+                .filter(|(p, _)| is_extra(p) || (wanted(p) && nobody(p)))
+                .collect();
+            feed_files(&mut f, free);
+            for m in closure(units, extras, &u.name) {
+                f.str(&m);
+                let mine = read
+                    .iter()
+                    .copied()
+                    .filter(|(p, _)| wanted(p) && claims(p, &m))
+                    .collect();
+                feed_files(&mut f, mine);
+            }
+            f.str(&u.name);
+            out.insert(u.name.clone(), finish(f));
+        }
+        return out;
     }
     let owned = |p: &str, u: &UnitDef| p.starts_with(&format!("{}/", u.dir));
     let in_global_dir = |p: &str| {
@@ -852,5 +900,116 @@ mod tests {
         assert!(!prunable(100 * day, 113 * day));
         assert!(prunable(100 * day, 115 * day));
         assert_eq!(PRUNE_DAYS, 14);
+    }
+
+    // `key-paths` (Task 40): groups of cases, each in its own folder; `records` claims one source folder.
+    fn groups() -> Vec<UnitDef> {
+        ["records", "system", "basics"]
+            .iter()
+            .map(|n| UnitDef {
+                name: n.to_string(),
+                dir: format!("test/conformance/{n}"),
+                deps: vec![],
+            })
+            .collect()
+    }
+
+    fn group_tree() -> Vec<(String, String)> {
+        [
+            ("Cargo.lock", "l1"),
+            ("test/conformance/records/a.jsonl", "ra"),
+            ("test/conformance/system/a.jsonl", "sa"),
+            ("test/conformance/basics/a.jsonl", "ba"),
+            ("crates/hub/leidangr/src/records.rs", "rec1"),
+            ("crates/hub/ratatoskr/src/hub.rs", "hub1"),
+        ]
+        .iter()
+        .map(|(p, b)| (p.to_string(), b.to_string()))
+        .collect()
+    }
+
+    fn claimed() -> Extras {
+        Extras {
+            key_paths: vec![(
+                "records".into(),
+                strs(&["crates/hub/leidangr/src/records.rs"]),
+            )],
+            ..Extras::default()
+        }
+    }
+
+    fn group_keys(files: &[(String, String)], extras: &Extras) -> BTreeMap<String, String> {
+        unit_keys(&stage(&[], &[]), &groups(), files, extras)
+    }
+
+    // [D] pure: a file only `records` claims reruns `records` alone
+    #[test]
+    fn a_change_claimed_by_one_unit_reruns_only_it() {
+        let base = group_keys(&group_tree(), &claimed());
+        let t = with(&group_tree(), "crates/hub/leidangr/src/records.rs", "rec2");
+        let k = group_keys(&t, &claimed());
+        assert_ne!(k["records"], base["records"]);
+        assert_eq!(k["system"], base["system"]);
+        assert_eq!(k["basics"], base["basics"]);
+    }
+
+    // [D] pure: a file no unit claims reruns every unit
+    #[test]
+    fn an_unclaimed_change_reruns_every_unit() {
+        let base = group_keys(&group_tree(), &claimed());
+        let t = with(&group_tree(), "crates/hub/ratatoskr/src/hub.rs", "hub2");
+        let k = group_keys(&t, &claimed());
+        assert!(base.keys().all(|u| k[u] != base[u]));
+        let t = with(&group_tree(), "Cargo.lock", "l2");
+        let k = group_keys(&t, &claimed());
+        assert!(base.keys().all(|u| k[u] != base[u]));
+    }
+
+    // [D] pure: a case file belongs to its folder's unit and to nobody else's key
+    #[test]
+    fn a_unit_folder_edit_keys_only_that_unit() {
+        let base = group_keys(&group_tree(), &claimed());
+        let t = with(&group_tree(), "test/conformance/system/a.jsonl", "sa2");
+        let k = group_keys(&t, &claimed());
+        assert_ne!(k["system"], base["system"]);
+        assert_eq!(k["records"], base["records"]);
+        assert_eq!(k["basics"], base["basics"]);
+    }
+
+    // [D] pure: no `key-paths`: the closure keys, as before (a file outside every folder moves every key)
+    #[test]
+    fn a_stage_without_key_paths_keys_by_closure() {
+        let none = Extras::default();
+        let base = group_keys(&group_tree(), &none);
+        let t = with(&group_tree(), "crates/hub/leidangr/src/records.rs", "rec2");
+        let k = group_keys(&t, &none);
+        assert!(base.keys().all(|u| k[u] != base[u]), "every key moved");
+        let t = with(&group_tree(), "test/conformance/system/a.jsonl", "sa2");
+        let k = group_keys(&t, &none);
+        assert_ne!(k["system"], base["system"]);
+        assert_eq!(k["records"], base["records"]);
+    }
+
+    // [D] pure: the same tree twice finds a record for every unit: nothing runs
+    #[test]
+    fn the_same_tree_twice_runs_no_unit() {
+        let keys = group_keys(&group_tree(), &claimed());
+        let have: BTreeMap<(String, String), u64> = keys
+            .iter()
+            .map(|(u, k)| ((u.clone(), k.clone()), 10))
+            .collect();
+        let look = |u: &str, k: &str| have.get(&(u.to_string(), k.to_string())).copied();
+        let again = group_keys(&group_tree(), &claimed());
+        let p = plan(&PlanIn {
+            keys: Some(&again),
+            fresh: false,
+            filtered: false,
+            max_age: None,
+            now: 100,
+            has_dialect: true,
+            select_all: false,
+            have: &look,
+        });
+        assert_eq!(p, Plan::Cached);
     }
 }

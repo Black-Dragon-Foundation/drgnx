@@ -320,6 +320,8 @@ mod tests {
             fixed_slots: None,
             start_gap_s: forseti::admit::START_GAP_S,
             io_device_mbps: None,
+            max_job_mib: None,
+            heavy_until: None,
         }
     }
 
