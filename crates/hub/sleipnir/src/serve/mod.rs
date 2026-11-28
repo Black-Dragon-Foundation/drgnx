@@ -1785,8 +1785,10 @@ impl<W: Write> Serve<W> {
         src: &Path,
         tree: Vec<(String, String)>,
     ) -> Option<PoolLent> {
+        // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a private
+        // copy, mounted as it is, needs them in the source
         for d in &meta.spec.derived.outputs {
-            if d.point == forseti::Point::Mount {
+            if d.point == forseti::Point::Mount && meta.spec.writes_tree {
                 note(
                     "an output's mountpoint",
                     fs::create_dir_all(src.join(&d.path)),

@@ -4,6 +4,17 @@ A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a
 `drgnx runner add HOST --trust mine` and list them with `drgnx runner list`. Your own machine runs light jobs too.
 What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
 
+## What a stage writes
+
+A stage sees your tree at `/work` as it was when the check froze it. It may write anywhere in it: a lock file, a
+`junit.xml` at the top, `node_modules` in every package, a second build folder. Each run of a stage writes into a layer
+of its own on the runner's disk, so nothing it writes reaches your tree, another stage or what the next check reuses;
+the layer is removed when the stage ends and counts against the stage's `disk_gib`. The build folders your toolchain's
+preset declares (`target`, `node_modules`, `build`) are kept between runs on that runner and shared by the stages of
+one toolchain, so a test stage finds what its build stage built. A stage whose preset names a report (`junit.xml`) and
+that ends without writing it fails, its log naming the file. A stage that must change your tree says `writes` in the
+project file and gets a private copy whose changes come back.
+
 ## Upgrades
 
 A runner runs the hub's own build of its program (the bundle). After you upgrade the hub, the hub copies its bundle to

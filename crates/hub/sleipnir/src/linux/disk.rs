@@ -54,8 +54,11 @@ pub fn growth(dir: &Path) -> Option<u64> {
 
 /// The running attempt in DIR grew past its own cap (`disk_gib`, [`crate::linux::overlay::DISK_CAP`]): what it wrote in
 /// its tree's layer, its `/tmp` on disk and its log, all under its folder.
-pub fn over_cap(_dir: &Path) -> bool {
-    false
+pub fn over_cap(dir: &Path) -> bool {
+    match (crate::linux::overlay::disk_cap(dir), growth(dir)) {
+        (Some(cap), Some(grew)) => grew > cap,
+        _ => false,
+    }
 }
 
 /// The running attempt under `<root>/jobs/` that grew most.

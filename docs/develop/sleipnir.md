@@ -221,8 +221,20 @@ exactly this set (`RunnerMounts`), nothing else:
 
 | Mount | Inside | Mode |
 |---|---|---|
-| the source: the slot, or a writer's private copy | `/work` | `ro,z` (`rw,Z` for a `writes_tree` copy) |
-| each output the stage's preset declares | `/outputs/NAME` (an env or flag point) or `/work/PATH` (a mount point); none for a stage with no outputs | `rw,Z` |
+| the source: the slot, through the attempt's own layer (`linux::overlay`), or a writer's private copy | `/work` | `O,upperdir=U,workdir=W` (`rw,Z` for a `writes_tree` copy; `ro,z` with no layer) |
+| each output the stage's preset declares | `/work/DIR/PATH` inside the layer, where the tool writes it whatever its point (`overlay::output_inside`); for a private copy `/outputs/NAME` (an env or flag point) or `/work/PATH` (a mount point); none for a stage with no outputs | `rw,Z` |
+
+**A stage's own layer** (`linux::overlay`; hub.md, "Runners: the tree a stage writes"). A container attempt that does
+not write its private copy mounts the slot as the read-only lower layer of podman's overlay volume, with the upper and
+work folders `tree.upper` and `tree.work` in its attempt folder (the units listing gets its own `units.*`). Podman takes
+no `z` with `O`; the layer's mount carries the container's label. What the stage writes (a lock file, a report, a
+second build folder, pnpm's per-package `node_modules`) lands in the upper folder; the slot, the next stage and the cache
+keys never see it. The preset's report (`Derived::report`) is read from the upper folder, or from the output folder it
+is under, before job-exec removes the layer; a report the preset names and the stage did not write makes a pass red, the
+log saying which. The layer counts in the attempt folder's growth, so the disk watch stops a job past its `disk_gib`
+(`disk-cap`, `disk::over_cap`) whatever the free space. Removal opens folders left at mode 0 and removes the kernel's
+`work/work` (a sub-uid's, mode 0, in a rootless overlay) with `podman unshare rm -r`. Checked on podman 6.2.0,
+rootless, SELinux enforcing.
 | each cache the suite declares | its own absolute path, never under `/work`, `/outputs`, `/tmp` or `/run/drgnx` | `rw,Z` |
 | `drgnx-key` | `/run/drgnx/key` | `ro,Z` |
 

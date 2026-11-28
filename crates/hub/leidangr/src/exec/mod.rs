@@ -664,6 +664,8 @@ const FACTS: &str = "facts.json";
 
 /// The job folder's list of the protected files its sandbox made empty in its tree (`sandbox::note_missing`).
 const STUBS: &str = "stubs";
+/// The name of a container stage's own layer over its tree in its job folder (`sleipnir::linux::overlay`).
+const LAYER: &str = "tree";
 
 /// The job folder's tree as its key read it at submit ([`Snap`]).
 const SNAP: &str = "snap.json";
@@ -2207,7 +2209,25 @@ impl Inner {
                     .map(|n| (n.clone(), n.clone()))
                     .collect(),
             }),
-            runner: None,
+            // a stage writes its tree in its own layer, as on a runner: the worktree stays as it was, so its key holds
+            // (`finish` removes the layer); any other container job writes its session's worktree
+            runner: match &job.artifact {
+                Some(_) => Some(container::RunnerMounts {
+                    writes_tree: false,
+                    overlay: Some(
+                        sleipnir::linux::overlay::make(dir, LAYER)
+                            .map_err(|e| setup(format!("the stage's layer: {e}")))?,
+                    ),
+                    outputs: vec![],
+                    caches: vec![],
+                    git_ro: None,
+                    jobserver: None,
+                    uses: vec![],
+                    out: None,
+                    env: vec![],
+                }),
+                None => None,
+            },
         };
         let p = podman.clone();
         let shell = self.hooks.shell_env.clone();
@@ -2823,6 +2843,12 @@ impl Inner {
         }
         let dir = self.dir(id);
         crate::sandbox::remove_made(&dir.join(STUBS));
+        // a container stage's layer goes with it: what it wrote in its tree is never kept
+        let layer = sleipnir::linux::overlay::at(&dir, LAYER);
+        crate::soft::done(
+            crate::clock::blocking(move || sleipnir::linux::overlay::remove(&layer)).await,
+            "crate::clock::blocking",
+        );
         // the job's slice goes with it (what is left in it, and the limit set on it)
         #[cfg(target_os = "linux")]
         if self.hooks.systemd && meta.machine.as_deref().is_none_or(|m| m == "local") {

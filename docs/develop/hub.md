@@ -5728,9 +5728,13 @@ use's `build` spec, and the consumer needs it). Two submits of one key make one 
   --project P`, kept in `kv` as `local-feature/<project>`); otherwise the build waits naming that, or goes to a runner.
   The build job carries its consumer's tree and project. Its dnf cache and image ID are in `<state>/hub/artifacts/<key>/`.
 - **An artifact stays where it was made** (none moves between machines): a stage that uses one made on a runner never
-  runs here, and one made here never leaves. Here, a stage whose toolchain is an image artifact runs in that image
-  (`ContainerJob::artifact`: by ID, only with the key's label; a pulled one by its digest), with the worktree as its only
-  mount.
+  runs here, and one made here never leaves. A stage bound so goes to that runner whatever its class (a light stage
+  too: `Queue::bound_to`, `send` Heavy taken as All), and ends at once as infra when that runner is gone (`nowhere`).
+  Here, a stage whose toolchain is an image artifact runs in that image (`ContainerJob::artifact`: by ID, only with the
+  key's label; a pulled one by its digest), with the worktree as its only mount, under its own layer ("Runners: the tree
+  a stage writes").
+- **A restart** brings back an artifact build the queue made though it has no job folder (`exec::restorable`: no end,
+  and a folder or a `derived.build`); without it the build's row and its stages' rows stayed queued for ever.
 - **Images** (`runners::images`): the registry is asked for this tree's tag only, once per tag (`TagDigests`); a digest
   means a pull by digest, none means the runner builds. The older image under another tag is never offered.
 - **Allow-lists** (`runners::allow`, `jobs/allow`): per project and class (`image`, `tool`, `host`, `fetch`), in
@@ -5742,6 +5746,29 @@ use's `build` spec, and the consumer needs it). Two submits of one key make one 
 - **The pack** (`jobpack::discover`): an author's run reads `.drgnx/jobs.toml` from the frozen tree, a gate from the
   base commit; then the overlay. A job from the overlay (`Placement::pack_overlay`) is held off every runner that is not
   `mine`: "its overlay stays on your own runners". `jobpack::key_inputs` assembles an entry's key inputs.
+
+## Runners: the tree a stage writes (`sleipnir::linux::overlay`)
+
+A stage's tree is the frozen tree, shared read-only by the stages of one slot key, and real projects write all over it:
+cargo makes `Cargo.lock`, pytest and gotestsum write `junit.xml` at the top, pnpm links `node_modules` into every
+workspace package, a lint runs `cmake -B build-lint`. So every container stage attempt gets a private writable layer
+over its tree: podman's overlay volume, `-v SLOT:/work:O,upperdir=U,workdir=W`, the slot as the lower layer and U, W in
+the attempt's folder on the runner's disk (`tree.upper`, `tree.work`; here, in the job's folder). A local container
+stage gets the same over the worktree, so a run never changes the tree whose key it ran on.
+
+- **Writes stay in the attempt.** They never reach the frozen tree, another stage or the cache keys: a job's identity
+  is still the tree's hash and the command. The layer is removed when the attempt is judged (job-exec on a runner,
+  `exec::finish` here); `writes_tree` (a private copy written in place, its changes returned) is unchanged.
+- **Declared outputs** (the preset's `[outputs.*]`: `target`, `node_modules`, `build`) ride in `Derived::outputs`
+  (`check::plan_stage`, from the stage's preset; `outputs-pool = false` sets `unpooled`). A runner lends each one a
+  folder of its output pool and mounts it inside the layer at its path under the stage's folder
+  (`/work/DIR/target`, `overlay::output_inside`), where the tool writes it by default whatever its point; `{out:NAME}`
+  names the same place. So the build stage's `build/` is the next stage's.
+- **The report** (the preset's `[results] report`, `Derived::report`) is read where the stage wrote it: the upper
+  folder, or the output folder it is under. A report the preset names that the stage did not write makes its pass red,
+  the log naming the file.
+- **Disk.** The layer is under the attempt folder, so the disk watch counts it; past the job's `disk_gib` the job stops
+  as `infra: disk` whatever the free space.
 
 ## Runners: checks (`runners::check`, `checks`, `frozen`; `exec::check`; `jobs_cli`)
 

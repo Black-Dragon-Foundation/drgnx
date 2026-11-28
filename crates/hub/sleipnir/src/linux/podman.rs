@@ -814,7 +814,14 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             // job's own; an overlay keeps the slot as its read-only lower layer and the attempt's writes in its upper
             a.push(match (&m.overlay, m.writes_tree) {
                 (_, true) => format!("{source}:{WORK}:rw,Z").into(),
-                (_, false) => format!("{source}:{WORK}:ro,z").into(),
+                // podman takes no `z` with `O`: the layer's mount carries the container's own label
+                (Some(o), false) => format!(
+                    "{source}:{WORK}:O,upperdir={},workdir={}",
+                    mount_source(&o.upper)?,
+                    mount_source(&o.work)?
+                )
+                .into(),
+                (None, false) => format!("{source}:{WORK}:ro,z").into(),
             });
             // the stage's declared outputs, each at its fixed path; how the tool finds one is the stage's own `env`
             // and argv (from its preset), never the builder's

@@ -135,10 +135,19 @@ fn output_mounts(
 /// tool writes it ([`crate::linux::overlay::output_inside`]); the others (an artifact build's folder) as they are.
 fn in_layer(
     outputs: Vec<OutputMount>,
-    _decls: &[forseti::OutputDecl],
-    _cwd: &Path,
+    decls: &[forseti::OutputDecl],
+    cwd: &Path,
 ) -> Vec<OutputMount> {
     outputs
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut m)| {
+            if let Some(d) = decls.get(i) {
+                m.inside = crate::linux::overlay::output_inside(cwd, d);
+            }
+            m
+        })
+        .collect()
 }
 
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.
@@ -180,7 +189,15 @@ pub(super) fn prepare(
             .derived
             .outputs
             .iter()
-            .map(|o| (o.name.clone(), forseti::outputs::inside_of(o)))
+            .map(|o| {
+                // where `in_layer` mounts it for a stage that writes its tree in its own layer
+                let inside = if spec.writes_tree {
+                    forseti::outputs::inside_of(o)
+                } else {
+                    crate::linux::overlay::output_inside(&spec.cwd, o)
+                };
+                (o.name.clone(), inside)
+            })
             .collect(),
         jobs: forseti::jobs_for(
             grant.cores,

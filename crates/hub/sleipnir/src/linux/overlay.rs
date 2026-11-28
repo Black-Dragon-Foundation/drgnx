@@ -32,49 +32,153 @@ pub struct ReportFile {
     pub host: PathBuf,
 }
 
-/// A new layer NAME under the attempt folder DIR (`DIR/NAME.upper`, `DIR/NAME.work`), empty.
-pub fn make(_dir: &Path, _name: &str) -> villa::Result<Overlay> {
-    Ok(Overlay {
-        upper: PathBuf::new(),
-        work: PathBuf::new(),
-    })
+/// How long removing a layer folder inside podman's user namespace may take.
+const UNSHARE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Layer NAME's folders under the attempt folder DIR, made or not.
+pub fn at(dir: &Path, name: &str) -> Overlay {
+    Overlay {
+        upper: dir.join(format!("{name}.upper")),
+        work: dir.join(format!("{name}.work")),
+    }
 }
 
-/// The layer O removed, whatever the kernel left in its work folder (a folder of mode 0); a failure is said, never
-/// fatal: the runner's cleanup removes the attempt folder later.
-pub fn remove(_o: &Overlay) {}
+/// A new layer NAME under the attempt folder DIR (`DIR/NAME.upper`, `DIR/NAME.work`), empty: what an earlier try of
+/// the same attempt left there goes first.
+pub fn make(dir: &Path, name: &str) -> villa::Result<Overlay> {
+    let o = at(dir, name);
+    remove(&o);
+    for d in [&o.upper, &o.work] {
+        std::fs::create_dir_all(d)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
+    }
+    Ok(o)
+}
+
+/// The layer O removed, whatever the stage or the kernel left in it: folders this user owns at mode 0 are opened
+/// first, and the kernel's work folder of a rootless overlay (`work/work`, a sub-uid's, mode 0) is removed inside
+/// podman's user namespace (`podman unshare rm -r`). A failure is said, never fatal: the runner's cleanup removes the
+/// attempt folder later.
+pub fn remove(o: &Overlay) {
+    for d in [&o.upper, &o.work] {
+        if std::fs::symlink_metadata(d).is_err() {
+            continue;
+        }
+        open_up(d);
+        if std::fs::remove_dir_all(d).is_ok() {
+            continue;
+        }
+        let args = [
+            std::ffi::OsStr::new("unshare"),
+            "rm".as_ref(),
+            "-r".as_ref(),
+            "--".as_ref(),
+            d.as_os_str(),
+        ];
+        match crate::tool::limited(Path::new("podman"), &args, &[], UNSHARE_LIMIT) {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => crate::eline!(
+                "sleipnir: the layer {}: {}",
+                d.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Err(e) => crate::eline!("sleipnir: the layer {}: {e}", d.display()),
+        }
+    }
+}
+
+/// Every folder under DIR (DIR too) made readable, writable and searchable by its owner, never following a link, so a
+/// folder left at mode 0 can be removed; one this user can't change is left as it is.
+fn open_up(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(m) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !m.is_dir() {
+        return;
+    }
+    let mode = m.permissions().mode();
+    if mode & 0o700 != 0o700
+        && std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700)).is_err()
+    {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        open_up(&e.path());
+    }
+}
 
 /// Where declared output D of a stage run in SUBDIR is mounted inside a stage with its own layer: at its path under the
 /// stage's folder, where the tool writes it by default (`/work/SUBDIR/target`), whatever its point; the pool's folder
 /// is mounted there, inside the layer, so the tool's writes there are the pooled folder's.
-pub fn output_inside(_subdir: &Path, d: &OutputDecl) -> String {
-    forseti::outputs::inside_of(d)
+pub fn output_inside(subdir: &Path, d: &OutputDecl) -> String {
+    let mut at = PathBuf::from(super::podman::WORK);
+    for p in [subdir, Path::new(&d.path)] {
+        for c in p.components() {
+            if let std::path::Component::Normal(n) = c {
+                at.push(n);
+            }
+        }
+    }
+    at.display().to_string()
 }
 
 /// Where the report REL of a stage run in SUBDIR (relative to the tree's top) is on the host: under the output it
 /// names by its path (DECLS, mounted at MOUNTS by [`output_inside`]), else in the stage's layer UPPER.
 pub fn report_file(
     rel: &str,
-    _subdir: &Path,
-    _decls: &[OutputDecl],
-    _mounts: &[OutputMount],
-    _upper: &Path,
+    subdir: &Path,
+    decls: &[OutputDecl],
+    mounts: &[OutputMount],
+    upper: &Path,
 ) -> ReportFile {
+    let path = Path::new(rel);
+    let under_output = decls.iter().find_map(|d| {
+        let rest = path.strip_prefix(d.path.trim_start_matches("./")).ok()?;
+        let inside = output_inside(subdir, d);
+        let m = mounts.iter().find(|m| m.inside == inside)?;
+        Some(m.host.join(rest))
+    });
     ReportFile {
         rel: rel.into(),
-        host: PathBuf::new(),
+        host: under_output.unwrap_or_else(|| upper.join(subdir).join(path)),
     }
 }
 
 /// The text the parser reads: the report's (REPORT), or none (the log, LOG, is read then); and, for a report the
-/// stage did not write, the line that says so.
-pub fn report_text(_report: Option<&ReportFile>, _log: &Path) -> (Option<Vec<u8>>, Option<String>) {
-    (None, None)
+/// stage did not write, the line that says so. The report is read never following a link: the stage made the file.
+pub fn report_text(report: Option<&ReportFile>, _log: &Path) -> (Option<Vec<u8>>, Option<String>) {
+    let Some(r) = report else {
+        return (None, None);
+    };
+    match crate::fsio::read(&r.host) {
+        Ok(bytes) => (Some(bytes), None),
+        Err(e) => (
+            None,
+            Some(format!(
+                "the stage's report {} (its preset's `report`) was not written or can't be read: {e}",
+                r.rel
+            )),
+        ),
+    }
 }
 
 /// Writes the attempt folder DIR's disk cap: GIB GiB (0: none, and no file).
-pub fn set_disk_cap(_dir: &Path, _gib: u32) -> villa::Result<()> {
-    Ok(())
+pub fn set_disk_cap(dir: &Path, gib: u32) -> villa::Result<()> {
+    let f = dir.join(DISK_CAP);
+    if gib == 0 {
+        return match std::fs::remove_file(&f) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(villa::Error::io(format!("{}: {e}", f.display())))
+            }
+            _ => Ok(()),
+        };
+    }
+    crate::fsio::write(&f, (u64::from(gib) << 30).to_string())
+        .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))
 }
 
 /// The attempt folder DIR's disk cap in bytes, if it has one.

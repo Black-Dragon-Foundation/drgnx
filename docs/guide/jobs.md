@@ -33,8 +33,11 @@ snapshot, whatever you edit meanwhile.
   you at 13:46 UTC)`. An author's pass of the last day on the same tree is **reused**. `--fresh` runs everything again;
   timing runs are never joined or reused.
 - `--wait` (the default) follows the stages and writes `summary.txt` (`STAGE rc=N`, `rc=no-result` for a stage that
-  never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). It exits 0 when every stage
-  passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
+  never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). A stage's log is there as soon
+  as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
+  exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
+- A stage that uses an artifact a runner made runs on that runner, whatever its class: artifacts never move between
+  machines. If that runner is gone, the stage ends at once saying so, instead of waiting.
 - Waits are announced: `--wait` says why a stage waits when the wait starts, when its reason changes to another kind, and
   every five minutes while it lasts; a job that waits ten minutes is also said so, once. The hub keeps each job's waits
   (14 days) and `jobs why J` lists them: `waited 12 min for: …`.

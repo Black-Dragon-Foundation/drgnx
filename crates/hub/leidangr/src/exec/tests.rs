@@ -1032,6 +1032,16 @@ fn a_local_toolchain_image_is_made_by_the_shared_builder_and_its_stage_runs_in_i
         assert!(made.contains(&format!("pull -q {reference}")), "{made}");
         assert_eq!(log.first().map(String::as_str), Some("run"));
         assert_eq!(&log[log.len() - 3..], [reference.as_str(), "make", "test"]);
+        // the stage writes its tree in its own layer, never the worktree, and the layer goes with the job
+        let jd = d.path().join("exec").join(&id);
+        let layer = format!(
+            "{}:/work:O,upperdir={},workdir={}",
+            d.path().display(),
+            jd.join("tree.upper").display(),
+            jd.join("tree.work").display()
+        );
+        assert!(log.contains(&layer), "{log:?}");
+        assert!(!jd.join("tree.upper").exists() && !jd.join("tree.work").exists());
     })
 }
 

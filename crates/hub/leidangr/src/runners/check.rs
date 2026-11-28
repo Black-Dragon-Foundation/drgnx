@@ -718,7 +718,19 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
             flags: &flags,
         })
     };
+    // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
+    // where the stage wrote it) go to the runner with the job
+    let preset = match &e.preset {
+        Some(_) => Some(vordr::preset::resolve(&found.pack, &e, canon.clone())?.preset),
+        None => None,
+    };
     let mut derived = Derived {
+        outputs: preset
+            .as_ref()
+            .map(|p| p.outputs.clone())
+            .unwrap_or_default(),
+        unpooled: !e.outputs_pool,
+        report: preset.and_then(|p| p.results.report),
         toolchain: tc.as_ref().map(|t| t.identity.clone()),
         caches: caches_of(&canon),
         expand: true,
