@@ -491,9 +491,9 @@ impl Tool<SearchCtx> for Symbols {
     }
 
     fn description(&self) -> &'static str {
-        "Find where names are defined in this project: functions, types, macros, variables, methods. Faster and \
-         exacter than search for a known name. Each answer gives the place, kind, signature and first doc line. Pass \
-         your worktree when you work in one."
+        "Find where names are defined in this project: functions, types, macros, variables, methods, and markdown \
+         headings (kind heading, by their text). Faster and exacter than search for a known name. Each answer gives \
+         the place, kind, signature and first doc line. Pass your worktree when you work in one."
     }
 
     fn input_schema(&self) -> Value {
@@ -584,7 +584,8 @@ impl Tool<SearchCtx> for OutlineTool {
 
     fn description(&self) -> &'static str {
         "The definitions in one file, in order, with their line ranges and nesting (methods under their class or \
-         impl). Cheaper than reading the file. Pass your worktree when you work in one."
+         impl; a markdown file's headings, by level). Cheaper than reading the file. Pass your worktree when you work \
+         in one."
     }
 
     fn input_schema(&self) -> Value {

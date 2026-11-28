@@ -19,6 +19,13 @@ for each one missing. Build them once with `ratatoskr packs install` (it needs g
 takes a few minutes), then restart the hub (`ratatoskr stop`, then `ratatoskr ensure`). The index parses its files
 again by itself; nothing needs an edit.
 
+## Markdown headings are definitions
+
+A markdown file's headings need no grammar: `outline` of a `.md` file lists them, nested by level, each from its line
+to the next heading of the same or a higher level. Both forms count: `#` to `######`, and a line underlined with `===`
+or `---` (a `---` after a blank line is a rule, and a `#` line inside a fenced block is code). `symbols` finds them as
+kind `heading` by their text, so `symbols name="Task 23" match=prefix scope=docs` gives a plan's task and its lines.
+
 ## The download and its total
 
 `ratatoskr search download qwen3-embedding-0.6b-q8_0` lists every file it would fetch, each with its bytes, the total
