@@ -204,6 +204,9 @@ pub enum TurnMark {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     pub life: Life,
+    /// When the session entered `life`'s state (a change of state's data alone keeps it): what the snapshot's `since`
+    /// says, the same after a restart that keeps the state.
+    pub since: Stamp,
     pub turn: TurnMark,
     pub holds: Holds,
     /// The waiting prompts, behind an unsent turn's ([`TurnCore::kept`]).
@@ -219,6 +222,7 @@ impl Row {
     pub fn new() -> Row {
         Row {
             life: Life::Starting { epoch: 1 },
+            since: 0,
             turn: TurnMark::Idle,
             holds: Holds::new(),
             queue: Queue::default(),

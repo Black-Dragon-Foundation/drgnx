@@ -592,6 +592,39 @@ fn a_restart_goes_on_from_each_state() {
     );
 }
 
+/// The norn review's C12: `since` (when the session entered its state) is the row's, set by the transition that
+/// changes the state, kept by one that does not, and the same after a restart that keeps the state.
+#[test]
+fn the_state_and_its_since_survive_a_restart() {
+    let p = Policy::default();
+    let (mut r, mut core) = live();
+    assert_eq!(r.since, NOW, "entering Live");
+    transition(
+        &mut r,
+        &mut core,
+        Event::UserSend(user("hello")),
+        NOW + 5,
+        &p,
+    );
+    assert_eq!(r.life, Life::Live { epoch: 1 });
+    assert_eq!(r.since, NOW, "a turn keeps the state and its since");
+    transition(&mut r, &mut core, Event::Exited(crash()), NOW + 10, &p);
+    assert!(matches!(r.life, Life::Exited { .. }), "{:?}", r.life);
+    assert_eq!(r.since, NOW + 10, "entering Exited");
+    let (back, _) = restart(&r, NOW + 99);
+    assert_eq!(
+        (&back.life, back.since),
+        (&r.life, r.since),
+        "a restart keeps it"
+    );
+    let mut closed = row(Life::Closed {
+        why: CloseWhy::IdleOnJob,
+    });
+    closed.since = NOW - 7;
+    let (back, _) = restart(&closed, NOW);
+    assert_eq!((&back.life, back.since), (&closed.life, closed.since));
+}
+
 /// The turn core is rebuilt from the row's queue and holds: a held queue starts nothing.
 #[test]
 fn the_core_comes_back_from_the_row() {

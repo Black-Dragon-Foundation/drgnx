@@ -4424,6 +4424,7 @@ impl Session {
             caused: st.causes.list.clone(),
             proto: self.proto.clone(),
             v2_fallback: self.v2_fallback.clone(),
+            since: None,
         }
     }
 

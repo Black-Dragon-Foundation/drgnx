@@ -2,7 +2,8 @@
 //!
 //! A session's life through the hub, on the mock agent: a closed session resumed twice at once is one agent (F1); an
 //! agent that crashes waits for the user, its life in the row (F3), and a send resumes it; a kill leaves a tombstone
-//! and no live entry (F2); the Always grants read back from their records (F4).
+//! and no live entry (F2); the snapshot's `since` is the row's (the norn review's C12); the Always grants read back from
+//! their records (F4).
 
 use super::attach_tests::Fx;
 use super::*;
@@ -122,6 +123,24 @@ fn a_kill_leaves_a_tombstone_and_no_live_session() {
             ),
             "{row:?}"
         );
+    })
+}
+
+/// The norn review's C12: a session's snapshot says when it entered its state as its row keeps it (`since`), so a hub
+/// restart that keeps the state shows the same `since` (the pure restart row is `life_tests`'s).
+#[test]
+fn a_sessions_snapshot_says_since_from_its_row() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        let s = fx.front.core.agents.find(&sid).unwrap();
+        s.close_now().await;
+        let row = store::read(&fx.runtime, &sid).await.unwrap();
+        let Some(row) = row else {
+            panic!("the session has a row")
+        };
+        assert!(matches!(row.life, life::Life::Closed { .. }), "{row:?}");
+        assert_eq!(s.snapshot().since, Some(row.since as f64 / 1000.0));
     })
 }
 

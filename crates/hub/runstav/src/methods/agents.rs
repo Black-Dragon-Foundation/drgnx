@@ -230,6 +230,10 @@ pub struct Snapshot {
     /// was started again as v1).  Absent: no fallback (the agent answered 1, or v2 was not asked).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v2_fallback: Option<String>,
+    /// When it entered its current state (seconds since the epoch), as its row keeps it: the same after a hub restart
+    /// that keeps the state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<f64>,
 }
 
 /// What woke the agent: the background item whose end came before a turn nobody asked for.
