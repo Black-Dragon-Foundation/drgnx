@@ -68,7 +68,7 @@ impl Watch {
         if self.listed.as_ref() == Some(&now) {
             return;
         }
-        match Ok::<(), villa::Error>(()) {
+        match worker.write_list().await {
             Ok(()) => self.listed = Some(now),
             Err(e) => tracing::warn!("records: the mirrors list not written: {}", e.message()),
         }
