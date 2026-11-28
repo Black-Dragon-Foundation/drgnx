@@ -2047,6 +2047,15 @@ What the core keeps:
 
 - A turn starts only when none runs, with the queue's next prompt, and only when the queue is not held, no kill is
   under way and the hub is not ending.
+- The holds are one set, each a source's: a source that stops the turn running (a Stop at once, a pause after the
+  tool call, a wheel being taken) is `Pausing` until that turn ends, however it ends (an answer, a cancel, a swap, an
+  exit, a restart), and then `Held`; one that asks with no turn running is `Held` at once. `DropPending` (the budget's
+  raise) drops a source's `Pausing` only: the turn runs on past its tool call. A `Held` is lifted by its owner only
+  (`Lift`, refused to anyone else): the budget's by its raise (`budget/raise`), the wheel's by the give, every other
+  (a Stop, an error, `agents/pause`, the supervisor's, a manager's, a revert's, a move's) by the user's delivery or
+  new prompt, and a job's result lifts the user's too. A delivery between a Stop and its turn's end lifts nothing: the
+  end holds the queue, and the delivery's prompt waits behind it. `paused()` is any `Held`, or a `Pausing` whose
+  cancel is under way.
 - A prompt sent while the process is being ended for good (`agents/kill`, `agents/stop` with no turn running, a
   Stop's deadline) is refused as exited, and the session is not free then: the sender keeps it (a peer's message goes
   back to `queued`, a wake stays pending). A prompt sent while the hub ends waits on disk for the next start.

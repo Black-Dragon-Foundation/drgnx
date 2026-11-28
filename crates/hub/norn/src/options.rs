@@ -201,6 +201,7 @@ pub mod deny {
     /// The runtime settings a repository's file never sets (`hattr::trust`, the `Deny` ones: an agent's
     /// `settings_change` may not set what a repository may not), by name, sorted.
     pub const NAMES: &[&str] = &[
+        "agents.after-exit",
         "agents.allow-unsandboxed",
         "agents.browser-deny-hosts",
         "agents.browser-local-ports",
@@ -222,6 +223,7 @@ pub mod deny {
         "agents.openrouter",
         "agents.plugins",
         "agents.profiles",
+        "agents.relaunch-limit",
         "agents.repeat-limit",
         "agents.routes",
         "agents.session-memory",

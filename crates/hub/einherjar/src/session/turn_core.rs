@@ -13,7 +13,7 @@
 
 use super::super::queue::{Origin, Queue, Queued};
 use super::super::wheel::Taken;
-use super::life::{ErrorKind, Hold, Holds, TurnMark, WheelHold};
+use super::life::{ErrorKind, Hold, Holds, Source, TurnMark, WheelHold, held_after_turn};
 use runstav::methods::agents::SessionStatus;
 
 // who holds a running turn: in `stofn`, so the budget, the supervisor and the manager (`stjorn`) name it too
@@ -48,12 +48,19 @@ pub enum TurnEvent {
     Reattach { told: Option<String> },
     /// The user's Stop (or the refused waits').
     Stop,
-    /// The pause, which cancels once the running tool call completes (`Hub::cancel_after_tool`); with no turn running
-    /// it holds the queue.  SOURCE is who asked: each source's hold is its own.
+    /// The pause, which cancels once the running tool call completes (`Hub::cancel_after_tool`): SOURCE is `Pausing`
+    /// the turn, and `Held` once it ends; with no turn running, `Held` at once.  Each source's hold is its own.
     PauseAfterTool { source: HoldSource },
-    /// SOURCE's hold on the turn running lifts (a budget raise lifts the budget's only): a turn that no other source
-    /// holds goes on past its next tool call.
-    ClearHold { source: HoldSource },
+    /// SOURCE no longer pauses the turn running (a budget raise drops the budget's only): a turn that no other source
+    /// pauses goes on past its next tool call.  A `Held` stays (see `Lift`).
+    DropPending { source: HoldSource },
+    /// BY lifts SOURCE's `Held`, FIRST going ahead of the queue (the raise's continue); refused unless BY is the
+    /// source's owner ([`Source::owner`]).  The next turn starts only when nothing holds the queue then.
+    Lift {
+        source: Source,
+        by: Source,
+        first: Option<Queued>,
+    },
     /// The agent's process is to end.
     Kill { why: KillWhy },
     /// The matrix asks the user about permission request REQUEST, which the agent sent during TURN, through matrix
@@ -122,6 +129,8 @@ pub enum TurnEffect {
     NoSuchItem,
     /// Refused: no such permission request waits (answered or cancelled already).
     NoSuchRequest,
+    /// Refused: a `Lift` by someone who does not own the hold.
+    NotOwner,
     /// Turn TURN starts with ITEM: its prompt is to go to the agent ([`TurnEvent::Sending`] says whether it still
     /// does).
     StartTurn { turn: u64, item: Queued },
@@ -172,9 +181,10 @@ pub struct TurnCore {
     status: SessionStatus,
     /// Prompts waiting for the turn to end (or held).
     queue: Queue,
-    /// What holds the queue: no turn starts while any is set, and each is lifted by its own source (a Stop's and an
-    /// error's by a delivery or a new prompt, a pause's by its source's `ClearHold` too, the wheel's by the give).  A
-    /// pause or a wheel being taken while a turn runs cancels that turn once its tool call completes.
+    /// What holds the queue: no turn starts while any is set.  A source pausing the turn running (`Pausing`, a wheel
+    /// being taken) cancels it once its tool call completes and holds the queue (`Held`) when it ends, whatever came
+    /// between; each `Held` is lifted by its owner only (the user's by a delivery or a new prompt, the budget's by its
+    /// raise, the wheel's by the give).
     holds: Holds,
     /// The turn running, counting from 1.
     turn: u64,
@@ -316,8 +326,7 @@ impl TurnCore {
                     self.abandoned.push(self.turn);
                     self.status = SessionStatus::Idle;
                 }
-                // the turn's pauses go with it
-                self.holds.retain(|h| !matches!(h, Hold::Pause { .. }));
+                // the turn is over: what paused it holds the queue now
                 fx.extend(self.turn_stopped());
                 fx.extend([E::Persist, E::Announce]);
                 fx
@@ -339,25 +348,43 @@ impl TurnCore {
             }
             TurnEvent::Stop if self.detached => {
                 // no turn runs while detached: the Stop holds what waits
-                self.holds.insert(Hold::UserStop);
+                self.holds.insert(Hold::Held {
+                    source: Source::Stop,
+                });
                 vec![E::Persist, E::Announce]
             }
             TurnEvent::PauseAfterTool { source } => {
                 if self.status == SessionStatus::Exited && !self.detached {
                     return vec![E::Exited];
                 }
-                // a turn running is cancelled after its tool call; with none (or detached), the queue is held
-                self.holds.insert(Hold::Pause {
-                    source: source.into(),
+                // a turn running is cancelled after its tool call, and the queue held when it ends; with none (or
+                // detached), the queue is held now
+                let source = source.into();
+                self.holds.insert(if self.status == SessionStatus::Busy {
+                    Hold::Pausing { source }
+                } else {
+                    Hold::Held { source }
                 });
                 vec![E::Persist, E::Announce]
             }
-            TurnEvent::ClearHold { source } => {
-                let hold = Hold::Pause {
+            TurnEvent::DropPending { source } => {
+                let hold = Hold::Pausing {
                     source: source.into(),
                 };
                 if !self.holds.remove(&hold) {
                     return Vec::new();
+                }
+                vec![E::Persist, E::Announce]
+            }
+            TurnEvent::Lift { source, by, first } => {
+                if by != source.owner() {
+                    return vec![E::NotOwner];
+                }
+                if !self.holds.remove(&Hold::Held { source }) {
+                    return Vec::new();
+                }
+                if let Some(item) = first {
+                    self.queue.push_front(item);
                 }
                 let mut fx = vec![E::Persist];
                 fx.extend(self.start_next());
@@ -373,7 +400,9 @@ impl TurnCore {
                     // deadline), and its prompt waits at the front of the held queue
                     self.queue.push_front(item);
                     self.status = SessionStatus::Idle;
-                    self.stop_holds();
+                    self.holds.insert(Hold::Pausing {
+                        source: Source::Stop,
+                    });
                     let mut fx = vec![E::PutBack { turn: self.turn }];
                     fx.extend(self.turn_stopped());
                     fx.extend([E::Persist, E::Announce]);
@@ -383,7 +412,10 @@ impl TurnCore {
                     // stopped already: the turn ends once, at the agent's answer or the first deadline
                     return Vec::new();
                 }
-                self.stop_holds();
+                // the Stop pauses the turn now; its end holds the queue, whatever the user does meanwhile
+                self.holds.insert(Hold::Pausing {
+                    source: Source::Stop,
+                });
                 self.stopped = true;
                 let mut fx = self.cancel();
                 fx.extend([E::Persist, E::Announce]);
@@ -542,7 +574,9 @@ impl TurnCore {
                     }
                     QueueEdit::SteerIn(text) => self.queue.push(text, Origin::Hub, true),
                     QueueEdit::Resume(item) => {
-                        self.holds.clear();
+                        // the user's give: the wheel's hold and the user's go (a budget's stays for its raise)
+                        self.holds.retain(|h| !matches!(h, Hold::Wheel { .. }));
+                        self.lift_held();
                         self.queue.push_front(item);
                         let mut fx = vec![E::Persist];
                         fx.extend(self.start_next());
@@ -582,7 +616,9 @@ impl TurnCore {
     pub fn resume(&mut self, queue: Queue, paused: bool, told: Option<String>) {
         self.queue = queue;
         if paused {
-            self.holds.insert(Hold::UserStop);
+            self.holds.insert(Hold::Held {
+                source: Source::User,
+            });
         }
         if let Some(text) = told {
             self.queue.push_front(Queued {
@@ -634,11 +670,9 @@ impl TurnCore {
 
     /// The turn's end.  ERROR: its end holds the queue (an error, or a cancel the hub did not ask for).
     fn finish(&mut self, error: Option<ErrorKind>, jobs: bool) -> Vec<TurnEffect> {
-        // a pause asked for during the turn (a budget limit) holds the queue though no tool call ended it; the hub's
-        // end holds nothing
-        if self.ending {
-            self.holds.retain(|h| !matches!(h, Hold::Pause { .. }));
-        } else if let Some(kind) = error {
+        // a pause asked for during the turn (a budget limit) holds the queue though no tool call ended it (see
+        // `turn_stopped`)
+        if let Some(kind) = error {
             self.holds.insert(Hold::Error { kind });
         }
         // the turn is over: nobody answers what it still asked
@@ -742,13 +776,16 @@ impl TurnCore {
         q
     }
 
-    /// The queue is held: by any hold once no turn runs; while one runs, by a Stop's or an error's (a pause or a take
-    /// waits for the tool call).
+    /// The queue is held: by any hold once no turn runs; while one runs, by a `Held` or an error, or by a source
+    /// pausing it once its cancel is under way (a Stop at once, a pause from its tool call's end; a take waits for the
+    /// turn's end).
     pub fn paused(&self) -> bool {
         if self.status == SessionStatus::Busy {
-            self.holds
-                .iter()
-                .any(|h| matches!(h, Hold::UserStop | Hold::Error { .. }))
+            self.holds.iter().any(|h| match h {
+                Hold::Held { .. } | Hold::Error { .. } => true,
+                Hold::Pausing { .. } => self.cancelling,
+                Hold::Wheel { .. } => false,
+            })
         } else {
             !self.holds.is_empty()
         }
@@ -834,15 +871,14 @@ impl TurnCore {
         }
     }
 
-    /// A Stop's holds: the user's, in place of the pauses of the turn it stops.
-    fn stop_holds(&mut self) {
-        self.holds.retain(|h| !matches!(h, Hold::Pause { .. }));
-        self.holds.insert(Hold::UserStop);
-    }
-
-    /// What a delivery or a new prompt lifts: every hold but the wheel's.
+    /// What a delivery or a new prompt lifts, as the user: every `Held` the user owns, and an error's hold.  A source
+    /// still pausing the turn running, the wheel's and the budget's stay.
     fn lift_held(&mut self) {
-        self.holds.retain(|h| matches!(h, Hold::Wheel { .. }));
+        self.holds.retain(|h| match h {
+            Hold::Held { source } => source.owner() != Source::User,
+            Hold::Error { .. } => false,
+            Hold::Pausing { .. } | Hold::Wheel { .. } => true,
+        });
     }
 
     /// A pause or a take waits for the turn running to stop after its tool call.
@@ -850,7 +886,7 @@ impl TurnCore {
         self.holds.iter().any(|h| {
             matches!(
                 h,
-                Hold::Pause { .. }
+                Hold::Pausing { .. }
                     | Hold::Wheel {
                         wheel: WheelHold::Taking
                     }
@@ -858,17 +894,12 @@ impl TurnCore {
         })
     }
 
-    /// No turn runs now: a wheel being taken is held ([`TurnEffect::WheelHeld`], once).
+    /// No turn runs now: each source pausing it holds the queue, and a wheel being taken is held
+    /// ([`TurnEffect::WheelHeld`], once).
     fn turn_stopped(&mut self) -> Vec<TurnEffect> {
-        let taking = Hold::Wheel {
-            wheel: WheelHold::Taking,
-        };
-        if self.status == SessionStatus::Busy || !self.holds.remove(&taking) {
+        if self.status == SessionStatus::Busy || !held_after_turn(&mut self.holds) {
             return Vec::new();
         }
-        self.holds.insert(Hold::Wheel {
-            wheel: WheelHold::Held { base: None },
-        });
         vec![TurnEffect::WheelHeld]
     }
 }

@@ -278,8 +278,8 @@ impl Agents for Front {
     fn kill<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<bool, Error>> {
         Box::pin(self.core.agents.kill(id))
     }
-    fn resume_paused(&self, id: &str) -> Result<bool, Error> {
-        self.core.agents.resume_paused(id)
+    fn lift_budget(&self, id: &str, resume: bool) -> Result<bool, Error> {
+        self.core.agents.lift_budget(id, resume)
     }
     fn observations(&self) -> Vec<stjorn::supervisor::Obs> {
         self.core.agents.observations()
@@ -287,8 +287,8 @@ impl Agents for Front {
     fn mark_stalled(&self, id: &str) {
         self.core.agents.mark_stalled(id);
     }
-    fn clear_hold(&self, id: &str, source: HoldSource) -> Result<(), Error> {
-        self.core.agents.clear_hold(id, source)
+    fn drop_pending(&self, id: &str, source: HoldSource) -> Result<(), Error> {
+        self.core.agents.drop_pending(id, source)
     }
     fn cancel_after_tool(&self, id: &str, source: HoldSource) -> Result<(), Error> {
         self.core.agents.cancel_after_tool(id, source)

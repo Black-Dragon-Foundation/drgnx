@@ -13,6 +13,7 @@
     "`cases`: [name, denied] rows (the empty name is no name)."
   ],
   "names": [
+    "agents.after-exit",
     "agents.allow-unsandboxed",
     "agents.browser-deny-hosts",
     "agents.browser-local-ports",
@@ -34,6 +35,7 @@
     "agents.openrouter",
     "agents.plugins",
     "agents.profiles",
+    "agents.relaunch-limit",
     "agents.repeat-limit",
     "agents.routes",
     "agents.session-memory",

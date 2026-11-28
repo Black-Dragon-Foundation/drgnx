@@ -9,10 +9,13 @@
 //! uses the workspace's proptest without a new dependency.
 
 use einherjar::session::life::{
-    AfterExit, AgentExit, Effect, EndReason, Event, LaunchFail, Life, Policy, RELAUNCH_WINDOW,
-    ResumeCause, Row, Stamp, SwapKind, WaitsOn, core_of, process, restart, transition, waiting_on,
+    AfterExit, AgentExit, Effect, EndReason, Event, Hold, Holds, LaunchFail, Life, Policy,
+    RELAUNCH_WINDOW, ResumeCause, Row, Source, Stamp, SwapKind, WaitsOn, core_of, process, restart,
+    transition, waiting_on,
 };
-use einherjar::session::turn_core::{HoldSource, KillWhy, TurnCore, TurnEffect, TurnEvent};
+use einherjar::session::turn_core::{
+    HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent,
+};
 use fylgja::queue::{Origin, Queued};
 use proptest::prelude::*;
 use runstav::methods::agents::SessionStatus;
@@ -24,7 +27,15 @@ enum Op {
     Stop,
     Kill,
     Pause(u8),
-    ClearHold(u8),
+    /// A source no longer pauses the turn running.
+    DropPending(u8),
+    /// BY lifts SOURCE's hold on the queue.
+    Lift {
+        source: u8,
+        by: u8,
+    },
+    /// The user delivers the held queue.
+    Deliver,
     Sending,
     Written,
     ToolCompleted,
@@ -63,7 +74,9 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::Stop),
         1 => Just(Op::Kill),
         1 => (0u8..3).prop_map(Op::Pause),
-        1 => (0u8..3).prop_map(Op::ClearHold),
+        1 => (0u8..3).prop_map(Op::DropPending),
+        1 => (0u8..4, 0u8..4).prop_map(|(source, by)| Op::Lift { source, by }),
+        1 => Just(Op::Deliver),
         3 => Just(Op::Sending),
         2 => Just(Op::Written),
         1 => Just(Op::ToolCompleted),
@@ -103,8 +116,57 @@ fn policy() -> impl Strategy<Value = Policy> {
         })
 }
 
+/// What the holds rule is about: pauses, stops, tool calls, turn ends, deliveries, drops, lifts and restarts (no wake
+/// and nothing told: a job's result lifts the user's holds by the hub's own rule).
+fn hold_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => Just(Op::Send),
+        2 => Just(Op::Stop),
+        3 => (0u8..3).prop_map(Op::Pause),
+        2 => (0u8..3).prop_map(Op::DropPending),
+        3 => (0u8..4, 0u8..4).prop_map(|(source, by)| Op::Lift { source, by }),
+        2 => Just(Op::Deliver),
+        3 => Just(Op::Sending),
+        2 => Just(Op::Written),
+        2 => Just(Op::ToolCompleted),
+        3 => any::<bool>().prop_map(|cancelled| Op::Answer { cancelled, jobs: false }),
+        3 => Just(Op::LaunchOk),
+        1 => Just(Op::Restart),
+    ]
+}
+
 fn source(n: u8) -> HoldSource {
     [HoldSource::Budget, HoldSource::Supervisor, HoldSource::User][usize::from(n % 3)]
+}
+
+/// A hold's source, and who lifts (the budget, the user, the wheel, the supervisor: only the first two own any).
+fn held_source(n: u8) -> Source {
+    [
+        Source::Budget,
+        Source::Supervisor,
+        Source::User,
+        Source::Stop,
+    ][usize::from(n % 4)]
+}
+
+fn lifter(n: u8) -> Source {
+    [
+        Source::Budget,
+        Source::User,
+        Source::Wheel,
+        Source::Supervisor,
+    ][usize::from(n % 4)]
+}
+
+/// The sources holding the queue in HOLDS.
+fn held(holds: &Holds) -> Vec<Source> {
+    holds
+        .iter()
+        .filter_map(|h| match h {
+            Hold::Held { source } => Some(*source),
+            _ => None,
+        })
+        .collect()
 }
 
 fn item(text: &str, origin: Origin, key: Option<String>) -> Queued {
@@ -135,6 +197,8 @@ struct Model {
     session_end: u32,
     relaunches: Vec<Stamp>,
     after_end: Vec<Effect>,
+    /// Every effect since the last [`Model::take_fx`].
+    fx: Vec<Effect>,
 }
 
 impl Model {
@@ -156,7 +220,12 @@ impl Model {
             session_end: 0,
             relaunches: Vec::new(),
             after_end: Vec::new(),
+            fx: Vec::new(),
         }
+    }
+
+    fn take_fx(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.fx)
     }
 
     fn ended(&self) -> bool {
@@ -170,6 +239,7 @@ impl Model {
     }
 
     fn effects(&mut self, fx: Vec<Effect>, was_ended: bool) -> Result<(), String> {
+        self.fx.extend(fx.iter().cloned());
         for e in fx {
             if was_ended && !matches!(e, Effect::Refused(_)) {
                 self.after_end.push(e.clone());
@@ -260,7 +330,15 @@ impl Model {
             Op::Pause(n) => {
                 self.apply(Event::Turn(TurnEvent::PauseAfterTool { source: source(n) }))
             }
-            Op::ClearHold(n) => self.apply(Event::Turn(TurnEvent::ClearHold { source: source(n) })),
+            Op::DropPending(n) => {
+                self.apply(Event::Turn(TurnEvent::DropPending { source: source(n) }))
+            }
+            Op::Lift { source, by } => self.apply(Event::Turn(TurnEvent::Lift {
+                source: held_source(source),
+                by: lifter(by),
+                first: None,
+            })),
+            Op::Deliver => self.apply(Event::Turn(TurnEvent::QueueEdited(QueueEdit::Deliver))),
             Op::Sending => self.apply(Event::Turn(TurnEvent::Sending { turn })),
             Op::Written => self.apply(Event::Turn(TurnEvent::Written { turn })),
             Op::ToolCompleted => self.apply(Event::Turn(TurnEvent::ToolCompleted)),
@@ -520,8 +598,68 @@ fn processless_after_restart(policy: Policy, ops: &[Op]) -> Result<(), String> {
     Ok(())
 }
 
+/// The holds rule (the design review of 2026-11-28) after each of OPS: no turn starts while a source holds the queue; a
+/// lift by one who does not own the hold is refused and changes nothing; a source's hold ends only by its owner's lift
+/// (the user's by a delivery or a new prompt too) or by the session's end.
+fn holds_keep_their_owners(policy: Policy, ops: &[Op]) -> Result<(), String> {
+    let mut m = Model::new(policy);
+    for op in ops {
+        let before = m.row.holds.clone();
+        m.take_fx();
+        m.step(op.clone())?;
+        let fx = m.take_fx();
+        let after = &m.row.holds;
+        let started = fx
+            .iter()
+            .any(|e| matches!(e, Effect::Turn(TurnEffect::StartTurn { .. })));
+        if started && !held(after).is_empty() {
+            return Err(format!(
+                "{op:?} started a turn while {after:?} hold the queue"
+            ));
+        }
+        if let Op::Lift { source, by } = op
+            && lifter(*by) != held_source(*source).owner()
+        {
+            let refused = fx
+                .iter()
+                .any(|e| matches!(e, Effect::Turn(TurnEffect::NotOwner) | Effect::Refused(_)));
+            if !refused || &before != after {
+                return Err(format!(
+                    "{op:?} by a non-owner: {fx:?}, holds {before:?} then {after:?}"
+                ));
+            }
+        }
+        if m.ended() {
+            continue;
+        }
+        for gone in held(&before)
+            .into_iter()
+            .filter(|s| !held(after).contains(s))
+        {
+            let by_owner = match op {
+                Op::Lift { source, by } => {
+                    held_source(*source) == gone && lifter(*by) == gone.owner()
+                }
+                Op::Send | Op::Deliver => gone.owner() == Source::User,
+                _ => false,
+            };
+            if !by_owner {
+                return Err(format!(
+                    "{op:?} ended {gone:?}'s hold: {before:?} then {after:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+    #[test]
+    fn holds_end_only_by_their_owners(policy in policy(), ops in proptest::collection::vec(hold_op(), 0..48)) {
+        holds_keep_their_owners(policy, &ops).map_err(TestCaseError::fail)?;
+    }
 
     #[test]
     fn a_sessions_life_keeps_its_invariants(policy in policy(), ops in proptest::collection::vec(op(), 0..48)) {

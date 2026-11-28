@@ -35,6 +35,23 @@ fn busy() -> TurnCore {
     core
 }
 
+fn lift(source: Source, by: Source) -> TurnEvent {
+    TurnEvent::Lift {
+        source,
+        by,
+        first: None,
+    }
+}
+
+fn end(core: &mut TurnCore, cancelled: bool) -> Vec<TurnEffect> {
+    let turn = core.turn();
+    core.step(TurnEvent::PromptDone {
+        turn,
+        cancelled,
+        jobs: false,
+    })
+}
+
 /// F8: the budget's pause holds the queue at the turn's end, and the budget's raise lifts it; another source's stays.
 #[test]
 fn a_budget_raise_lifts_the_budgets_hold_only() {
@@ -43,22 +60,20 @@ fn a_budget_raise_lifts_the_budgets_hold_only() {
         source: HoldSource::Budget,
     });
     core.step(send("two"));
-    let turn = core.turn();
-    core.step(TurnEvent::PromptDone {
-        turn,
-        cancelled: false,
-        jobs: false,
-    });
+    end(&mut core, false);
     assert!(
-        core.holds().contains(&Hold::Pause {
+        core.holds().contains(&Hold::Held {
             source: Source::Budget
         }),
         "the budget holds the queue: {:?}",
         core.holds()
     );
-    let fx = core.step(TurnEvent::ClearHold {
+    // dropping the pending pause after the turn ended lifts nothing (the old ClearHold did)
+    let fx = core.step(TurnEvent::DropPending {
         source: HoldSource::Budget,
     });
+    assert!(fx.is_empty() && core.paused(), "{fx:?}");
+    let fx = core.step(lift(Source::Budget, Source::Budget));
     assert!(started(&fx), "the raise lets the queue go on: {fx:?}");
     // the supervisor's pause is not lifted by the budget's raise
     let mut core = busy();
@@ -66,18 +81,11 @@ fn a_budget_raise_lifts_the_budgets_hold_only() {
         source: HoldSource::Supervisor,
     });
     core.step(send("two"));
-    let turn = core.turn();
-    core.step(TurnEvent::PromptDone {
-        turn,
-        cancelled: false,
-        jobs: false,
-    });
-    let fx = core.step(TurnEvent::ClearHold {
-        source: HoldSource::Budget,
-    });
+    end(&mut core, false);
+    let fx = core.step(lift(Source::Budget, Source::Budget));
     assert!(!started(&fx), "{fx:?}");
     assert!(
-        core.holds().contains(&Hold::Pause {
+        core.holds().contains(&Hold::Held {
             source: Source::Supervisor
         }),
         "{:?}",
@@ -85,13 +93,93 @@ fn a_budget_raise_lifts_the_budgets_hold_only() {
     );
 }
 
-/// F8: a Stop holds the queue as the user's Stop, typed; a delivery lifts it.
+/// F8: a Stop pauses the turn as the user's Stop, typed, and holds the queue at its end; a delivery lifts it.
 #[test]
 fn a_stop_holds_the_queue_as_the_users() {
     let mut core = busy();
+    core.step(send("two"));
     core.step(TurnEvent::Stop);
-    assert!(core.holds().contains(&Hold::UserStop), "{:?}", core.holds());
+    assert!(
+        core.holds().contains(&Hold::Pausing {
+            source: Source::Stop
+        }),
+        "{:?}",
+        core.holds()
+    );
     assert_eq!(core.mark(), TurnMark::Cancelling);
+    assert!(core.paused(), "the Stop's cancel is under way");
+    assert!(!started(&end(&mut core, true)));
+    assert!(
+        core.holds().contains(&Hold::Held {
+            source: Source::Stop
+        }),
+        "{:?}",
+        core.holds()
+    );
+    let fx = core.step(TurnEvent::QueueEdited(super::QueueEdit::Deliver));
+    assert!(started(&fx), "{fx:?}");
+}
+
+/// The design review of 2026-11-28: a source pausing a turn is `Pausing` until the turn ends, then `Held`; a delivery
+/// between a Stop and its turn's end queues behind the hold and lifts nothing; a budget's `Held` waits for the raise.
+#[test]
+fn a_delivery_before_the_stopped_turn_ends_lifts_nothing() {
+    let mut core = busy();
+    core.step(send("two"));
+    core.step(TurnEvent::PauseAfterTool {
+        source: HoldSource::Budget,
+    });
+    core.step(TurnEvent::Stop);
+    let fx = core.step(TurnEvent::QueueEdited(super::QueueEdit::Deliver));
+    assert!(!started(&fx), "{fx:?}");
+    assert!(!started(&end(&mut core, true)), "the end holds the queue");
+    assert_eq!(
+        core.holds(),
+        [
+            Hold::Held {
+                source: Source::Budget
+            },
+            Hold::Held {
+                source: Source::Stop
+            },
+        ]
+        .into_iter()
+        .collect(),
+    );
+    // the user's delivery lifts the Stop's hold, not the budget's; only the budget lifts its own
+    assert!(!started(
+        &core.step(TurnEvent::QueueEdited(super::QueueEdit::Deliver))
+    ));
+    assert_eq!(
+        core.step(lift(Source::Budget, Source::User)),
+        [TurnEffect::NotOwner]
+    );
+    assert!(started(&core.step(lift(Source::Budget, Source::Budget))));
+}
+
+/// The pause's cancel is under way from its tool call's end: the queue is held from then (`paused`), and dropping the
+/// pause before the tool call lets the turn run on.
+#[test]
+fn a_pause_holds_from_its_tool_calls_end() {
+    let mut core = busy();
+    core.step(TurnEvent::PauseAfterTool {
+        source: HoldSource::User,
+    });
+    assert!(!core.paused(), "the turn runs until its tool call ends");
+    let fx = core.step(TurnEvent::ToolCompleted);
+    assert!(
+        fx.contains(&TurnEffect::CancelTurn) && core.paused(),
+        "{fx:?}"
+    );
+    let mut core = busy();
+    core.step(TurnEvent::PauseAfterTool {
+        source: HoldSource::Budget,
+    });
+    core.step(TurnEvent::DropPending {
+        source: HoldSource::Budget,
+    });
+    assert!(core.step(TurnEvent::ToolCompleted).is_empty());
+    assert!(core.holds().is_empty(), "{:?}", core.holds());
 }
 
 /// F9: a wheel taken while a turn is about to send is held when that turn stops, by a Stop, a detach or an exit.

@@ -371,6 +371,8 @@ pub async fn relaunch(
             ));
         }
     };
+    // a restart cut its sent turn off: the transcript says so before the queue goes on
+    let interrupted = cell.row().turn == life::TurnMark::Interrupted;
     // a worker a manager started gets back what the manager delegated, before its first tool call
     if parent.is_some() {
         crate::manager::restore_delegation(front, &sid).await;
@@ -554,6 +556,12 @@ pub async fn relaunch(
         // a tool call that still runs in it ran in a process that is gone (an exit marks its own: this is a restart's);
         // each is a revision of the file at the next flush
         st.orphan_running("hub-restarted");
+        if interrupted {
+            let mut rest = Map::new();
+            rest.insert("stop".into(), json!("Interrupted"));
+            rest.insert("why".into(), json!("hub-restarted"));
+            st.push(EntryType::Stop, rest);
+        }
         drop(st);
         s.flush_transcript();
     }

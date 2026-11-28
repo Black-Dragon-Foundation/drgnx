@@ -80,14 +80,14 @@ impl AgentSession for Held {
     fn refuse_wait(&self) -> u32 {
         self.0.refuse_wait()
     }
-    fn resume_paused(&self) -> bool {
-        self.0.resume_paused()
+    fn lift_budget(&self, resume: bool) -> bool {
+        self.0.lift_budget(resume)
     }
     fn mark_stalled(&self) {
         self.0.mark_stalled();
     }
-    fn clear_hold(&self, source: HoldSource) {
-        self.0.clear_hold(source);
+    fn drop_pending(&self, source: HoldSource) {
+        self.0.drop_pending(source);
     }
     fn hooks_unread(&self, step: &str, why: &str) -> String {
         self.0.hooks_unread(step, why)

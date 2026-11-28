@@ -6,8 +6,8 @@
 
 use super::life::{
     AfterExit, AgentExit, CloseWhy, Effect, EndReason, Event, Hold, LaunchFail, Life, Policy,
-    ResumeCause, Row, Stamp, SwapKind, Timer, TurnMark, UserWait, WaitsOn, WheelHold, core_of,
-    restart, transition, waiting_on,
+    ResumeCause, Row, Source, Stamp, SwapKind, Timer, TurnMark, UserWait, WaitsOn, WheelHold,
+    core_of, restart, transition, waiting_on,
 };
 use super::turn_core::{TurnCore, TurnEffect, TurnEvent};
 use crate::queue::{Origin, Queued};
@@ -459,12 +459,17 @@ fn a_prompt_to_a_closed_session_queues_and_resumes() {
 #[test]
 fn a_restart_goes_on_from_each_state() {
     let mut holds = std::collections::BTreeSet::new();
-    holds.insert(Hold::UserStop);
+    holds.insert(Hold::Held {
+        source: Source::User,
+    });
     holds.insert(Hold::Wheel {
         wheel: WheelHold::Taking,
     });
-    holds.insert(Hold::Pause {
-        source: super::life::Source::Budget,
+    holds.insert(Hold::Pausing {
+        source: Source::Budget,
+    });
+    holds.insert(Hold::Pausing {
+        source: Source::Stop,
     });
     type Case = (Row, fn(&Life) -> bool);
     let cases: Vec<Case> = vec![
@@ -570,28 +575,37 @@ fn a_restart_goes_on_from_each_state() {
     sent.turn = TurnMark::Sent;
     sent.queue.push("next".into(), Origin::User, false);
     let (after, _) = restart(&sent, NOW);
-    assert_eq!(after.turn, TurnMark::Idle);
+    assert_eq!(
+        after.turn,
+        TurnMark::Interrupted,
+        "the relaunch writes the Interrupted entry"
+    );
+    assert_eq!(restart(&after, NOW).0.turn, TurnMark::Interrupted, "once");
     assert!(
         after.holds.is_empty(),
         "an interrupted turn holds nothing: {:?}",
         after.holds
     );
-    // the holds on a running turn drop with it; the user's stay; a wheel being taken is held
+    // the held stay; of the sources pausing the turn the restart cut off, the user's Stop holds the queue now and the
+    // budget's drops with the turn; a wheel being taken is held
     let mut held = row(Life::Live { epoch: 1 });
     held.holds = holds;
     let (after, _) = restart(&held, NOW);
-    assert!(after.holds.contains(&Hold::UserStop), "{:?}", after.holds);
-    assert!(
-        after.holds.contains(&Hold::Wheel {
-            wheel: WheelHold::Held { base: None }
-        }),
-        "{:?}",
-        after.holds
-    );
-    assert!(
-        !after.holds.iter().any(|h| matches!(h, Hold::Pause { .. })),
-        "{:?}",
-        after.holds
+    assert_eq!(
+        after.holds,
+        [
+            Hold::Held {
+                source: Source::User
+            },
+            Hold::Held {
+                source: Source::Stop
+            },
+            Hold::Wheel {
+                wheel: WheelHold::Held { base: None }
+            },
+        ]
+        .into_iter()
+        .collect(),
     );
 }
 
@@ -633,7 +647,9 @@ fn the_state_and_its_since_survive_a_restart() {
 fn the_core_comes_back_from_the_row() {
     let mut r = row(Life::Live { epoch: 1 });
     r.queue.push("waiting".into(), Origin::User, false);
-    r.holds.insert(Hold::UserStop);
+    r.holds.insert(Hold::Held {
+        source: Source::Stop,
+    });
     let mut core = core_of(&r);
     assert_eq!(core.queue().len(), 1, "the queue from the row");
     assert!(core.start_next().is_empty(), "held: nothing starts");

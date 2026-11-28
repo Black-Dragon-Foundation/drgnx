@@ -1393,28 +1393,24 @@ impl Session {
         Ok(())
     }
 
-    /// SOURCE's hold on the turn running lifts ([`TurnEvent::ClearHold`]).
-    pub fn clear_hold(self: &Arc<Self>, source: HoldSource) {
-        self.turn_event(TurnEvent::ClearHold { source });
+    /// SOURCE no longer pauses the turn running ([`TurnEvent::DropPending`]); a hold it has on the queue stays.
+    pub fn drop_pending(self: &Arc<Self>, source: HoldSource) {
+        self.turn_event(TurnEvent::DropPending { source });
     }
 
-    /// A budget's pause lifts ([`super::Agents::resume_paused`]): "Continue." goes first, labelled "resumed by you"
-    /// ([`wheel::give_text`] of no change), and the next turn starts.  Not paused, held by the user or exited: false.
-    pub fn resume_paused(self: &Arc<Self>) -> bool {
+    /// The budget's raise lifts the budget's hold on the queue ([`TurnEvent::Lift`] as its owner): with RESUME,
+    /// "Continue." goes first, labelled "resumed by you" ([`wheel::give_text`] of no change); the next turn starts
+    /// unless another source holds the queue.  Whether the budget held it.
+    pub fn lift_budget(self: &Arc<Self>, resume: bool) -> bool {
         if self.status() == SessionStatus::Exited {
             return false;
         }
-        let stepped = {
-            let mut st = self.locked();
-            if !st.core.paused() || st.core.wheel().is_some() {
-                return false;
-            }
-            st.turn_step(TurnEvent::QueueEdited(QueueEdit::Resume(wheel::give_text(
-                "",
-            ))))
-        };
-        self.perform(stepped);
-        true
+        let fx = self.turn_event(TurnEvent::Lift {
+            source: life::Source::Budget,
+            by: life::Source::Budget,
+            first: resume.then(|| wheel::give_text("")),
+        });
+        fx.contains(&TurnEffect::Persist)
     }
 
     /// The user takes the wheel ([`super::wheel`]): the turn running stops after its tool call, no turn starts until

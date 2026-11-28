@@ -284,17 +284,18 @@ impl Hub {
         self.find_process(id)?.pause_after_tool(source)
     }
 
-    /// SOURCE's hold on a turn running lifts, and no other source's: a budget raise lets a turn the budget paused go on
-    /// past its next tool call, while a supervisor's pause on it still stops it there.
-    pub fn clear_hold(&self, id: &str, source: HoldSource) -> Result<(), Error> {
-        self.find_process(id)?.clear_hold(source);
+    /// SOURCE no longer pauses a turn running, and no other source's pause goes: a budget raise lets a turn the budget
+    /// paused go on past its next tool call, while a supervisor's pause on it still stops it there.  A hold on the
+    /// queue stays (its owner lifts it: [`Hub::lift_budget`]).
+    pub fn drop_pending(&self, id: &str, source: HoldSource) -> Result<(), Error> {
+        self.find_process(id)?.drop_pending(source);
         Ok(())
     }
 
-    /// Session ID, paused by a reached budget, goes on with the continue ("resumed by you"): false when it is not
-    /// paused, the user holds its wheel, or it has exited.
-    pub fn resume_paused(&self, id: &str) -> Result<bool, Error> {
-        Ok(self.find_process(id)?.resume_paused())
+    /// The budget's raise lifts its hold on session ID's queue, with RESUME the continue first ("resumed by you"):
+    /// false when the budget did not hold it, or it has exited.
+    pub fn lift_budget(&self, id: &str, resume: bool) -> Result<bool, Error> {
+        Ok(self.find_process(id)?.lift_budget(resume))
     }
 
     /// What the supervisor reads of every session the hub holds.

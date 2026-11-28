@@ -1919,7 +1919,7 @@ fn a_tool_call_ends_the_turn(sources: &[HoldSource], cleared: &[HoldSource]) -> 
         c.step(TurnEvent::PauseAfterTool { source: *source });
     }
     for source in cleared {
-        c.step(TurnEvent::ClearHold { source: *source });
+        c.step(TurnEvent::DropPending { source: *source });
     }
     c.step(TurnEvent::ToolCompleted);
     c.paused()

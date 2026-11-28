@@ -141,16 +141,18 @@ pub enum EndReason {
     Unreadable { why: String },
 }
 
-/// A hold on the queue: no turn starts while any is set.  Each is lifted by its own source only.
+/// A hold on the queue: no turn starts while any is set.  A source's stop of the turn running is `Pausing` until that
+/// turn ends, then `Held`; only the source's owner lifts its `Held` ([`Source::owner`]).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "hold", rename_all = "kebab-case")]
 pub enum Hold {
-    /// The user's Stop.
-    UserStop,
-    /// A turn that ended in an error, of KIND.
+    /// SOURCE stops the turn running after its tool call (a Stop: at once); the turn's end makes it `Held`.  Dropped
+    /// by the source ([`TurnEvent::DropPending`]): the turn runs on.
+    Pausing { source: Source },
+    /// The queue is held for SOURCE since the turn it stopped ended (or no turn ran when it asked).
+    Held { source: Source },
+    /// A turn that ended in an error, of KIND (the user's: a delivery or a new prompt lifts it).
     Error { kind: ErrorKind },
-    /// A pause after the tool call (`agents/pause`), and its other sources.
-    Pause { source: Source },
     /// The user's wheel.
     Wheel { wheel: WheelHold },
 }
@@ -165,7 +167,7 @@ pub enum ErrorKind {
     Cancelled,
 }
 
-/// Who asked a pause (stofn's [`HoldSource`], ordered for the set).
+/// Who asked a pause (stofn's [`HoldSource`], ordered for the set), or the user's Stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
@@ -176,6 +178,20 @@ pub enum Source {
     Wheel,
     User,
     Move,
+    /// `agents/stop` of a turn running.
+    Stop,
+}
+
+impl Source {
+    /// Who lifts this source's `Held` ([`TurnEvent::Lift`]): the budget's raise its own, the wheel's give its own, the
+    /// user (a delivery, a new prompt) every other source's.
+    pub fn owner(self) -> Source {
+        match self {
+            Source::Budget => Source::Budget,
+            Source::Wheel => Source::Wheel,
+            _ => Source::User,
+        }
+    }
 }
 
 impl From<HoldSource> for Source {
@@ -205,6 +221,31 @@ pub enum WheelHold {
 /// The holds on a session's queue.
 pub type Holds = BTreeSet<Hold>;
 
+/// A turn's end in HOLDS, however it ended (an answer, a cancel, a Stop before its send, a swap, an exit, a restart):
+/// each source pausing it holds the queue now, and a wheel being taken is held.  Whether a wheel was.
+pub fn held_after_turn(holds: &mut Holds) -> bool {
+    let pausing: Vec<Source> = holds
+        .iter()
+        .filter_map(|h| match h {
+            Hold::Pausing { source } => Some(*source),
+            _ => None,
+        })
+        .collect();
+    for source in pausing {
+        holds.remove(&Hold::Pausing { source });
+        holds.insert(Hold::Held { source });
+    }
+    let wheel = holds.remove(&Hold::Wheel {
+        wheel: WheelHold::Taking,
+    });
+    if wheel {
+        holds.insert(Hold::Wheel {
+            wheel: WheelHold::Held { base: None },
+        });
+    }
+    wheel
+}
+
 /// Where its process's turn is, as the row keeps it for a restart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -217,6 +258,9 @@ pub enum TurnMark {
     Sent,
     /// The agent was told to cancel it.
     Cancelling,
+    /// A restart cut a sent turn off: the relaunch writes its `Interrupted` entry (stop `Interrupted`, why
+    /// `hub-restarted`) to the transcript before the queue goes on.
+    Interrupted,
 }
 
 /// What `asession` keeps of a session's life (its identity columns are the launch's, [`super::Row`]).
@@ -840,7 +884,9 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
                 row.queue.push_front(item);
             }
             if hold {
-                row.holds.insert(Hold::UserStop);
+                row.holds.insert(Hold::Held {
+                    source: Source::User,
+                });
             }
             Vec::new()
         }
@@ -853,23 +899,27 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
 /// - A process that ran is gone: `Starting`, `Live` and `Waiting` resume (a new epoch); a resume waiting on its retry
 ///   is retried now under a new epoch, its tries kept, and a launch under way is launched again under its own (none
 ///   of it ran); a swap that never got its new conversation is `Closed`; `Closed`, `Exited` and `Ended` stay.
-/// - A turn whose prompt never reached the agent is at the queue's front already; one that reached it is over (its
-///   running tool calls are orphaned as the transcript is read back), and the queue goes on after it.
-/// - The holds on a running turn (the pauses) drop with it; the user's stay; a wheel being taken is held.
+/// - A turn whose prompt never reached the agent is at the queue's front already; one that reached it is over: the
+///   row marks it [`TurnMark::Interrupted`], the relaunch writes its `Interrupted` entry and orphans its running tool
+///   calls as the transcript is read back, and the queue goes on after it.
+/// - The holds held already stay.  Of the sources pausing the turn the restart cut off, the user's (a Stop,
+///   `agents/pause`) hold the queue now and the others (a budget, the supervisor, a manager, a revert, a move) drop
+///   with the turn; a wheel being taken is held.
 pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
     let mut r = row.clone();
     r.rev += 1;
     let before = std::mem::discriminant(&r.life);
+    // a sent turn's end is written at the relaunch (an `Interrupted` entry), once: a second restart keeps the mark
+    let cut = matches!(
+        r.turn,
+        TurnMark::Sent | TurnMark::Cancelling | TurnMark::Interrupted
+    );
     r.turn = TurnMark::Idle;
-    let taking = Hold::Wheel {
-        wheel: WheelHold::Taking,
-    };
-    if r.holds.remove(&taking) {
-        r.holds.insert(Hold::Wheel {
-            wheel: WheelHold::Held { base: None },
-        });
-    }
-    r.holds.retain(|h| !matches!(h, Hold::Pause { .. }));
+    r.holds.retain(|h| match h {
+        Hold::Pausing { source } => matches!(source, Source::Stop | Source::User),
+        _ => true,
+    });
+    held_after_turn(&mut r.holds);
     let mut fx = Vec::new();
     match r.life.clone() {
         Life::Starting { .. } | Life::Live { .. } | Life::Waiting { .. } => {
@@ -898,6 +948,9 @@ pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
             };
         }
         Life::Closed { .. } | Life::Exited { .. } | Life::Ended { .. } => {}
+    }
+    if cut && matches!(r.life, Life::Resuming { .. }) {
+        r.turn = TurnMark::Interrupted;
     }
     if std::mem::discriminant(&r.life) != before {
         r.since = now;

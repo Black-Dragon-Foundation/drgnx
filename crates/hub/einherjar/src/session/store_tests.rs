@@ -4,7 +4,7 @@
 //! default), a late write never takes it back, a delivered wake is in the queue or in `wake`, never both (F7), and
 //! the ended sessions' tombstones are pruned.
 
-use super::life::{AgentExit, EndReason, Hold, Life, Row, TurnMark, WheelHold};
+use super::life::{AgentExit, EndReason, Hold, Life, Row, Source, TurnMark, WheelHold};
 use super::store;
 use crate::queue::{Origin, Queued};
 
@@ -38,7 +38,9 @@ fn exited_row() -> Row {
         at: 7,
     };
     r.turn = TurnMark::Idle;
-    r.holds.insert(Hold::UserStop);
+    r.holds.insert(Hold::Held {
+        source: Source::Stop,
+    });
     r.holds.insert(Hold::Wheel {
         wheel: WheelHold::Held {
             base: Some("tree".into()),
