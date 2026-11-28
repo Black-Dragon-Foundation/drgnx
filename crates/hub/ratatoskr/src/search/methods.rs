@@ -16,7 +16,7 @@
 
 use super::engine_pool::EnginePool;
 use super::manage::{PauseWhy, RootState};
-use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, project_id};
+use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, Wait, project_id};
 use super::saved::Saved;
 use super::worker::WorkerEmbedder;
 use super::{DocEmbedder, Search, download, power, prefer, saved, scope};
@@ -2435,15 +2435,16 @@ fn wire_why(st: RootState) -> Option<w::PauseReason> {
 
 fn tier2_name(t: &Tier2) -> &'static str {
     match t {
-        Tier2::Stopped => "stopped",
         Tier2::Idle => "idle",
         Tier2::Running => "running",
-        Tier2::Typing => "typing",
-        Tier2::Battery => "battery",
-        Tier2::Load => "load",
-        Tier2::DiskFloor => "disk-floor",
-        Tier2::Paused => "paused",
-        Tier2::Failed(_) => "failed",
+        Tier2::Waiting(Wait::User) => "paused",
+        Tier2::Waiting(Wait::Typing) => "typing",
+        Tier2::Waiting(Wait::Battery) => "battery",
+        Tier2::Waiting(Wait::Load) => "load",
+        Tier2::Waiting(Wait::DiskFloor) => "disk-floor",
+        Tier2::Waiting(Wait::NoSource(_)) => "no-source",
+        Tier2::Waiting(Wait::Held { .. }) => "held",
+        Tier2::Failed { .. } => "failed",
     }
 }
 

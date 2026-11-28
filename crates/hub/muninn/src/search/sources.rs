@@ -231,6 +231,12 @@ impl SourceChain {
         self.why.as_deref()
     }
 
+    /// The keys the fills since the last call found a source refusing alone (to record as skipped, by whoever holds
+    /// the store), and why.
+    pub fn take_skipped(&mut self) -> Vec<(KeyKind, [u8; 32], hrafn::state::SkipReason)> {
+        Vec::new()
+    }
+
     /// The most keys a request to the chain's embedders carries.
     pub fn batch(&self) -> usize {
         self.sources

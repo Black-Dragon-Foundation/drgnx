@@ -13,7 +13,7 @@ use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::clock;
 use ratatoskr::search::caches::Caches;
 use ratatoskr::search::manage::{self, PauseWhy, RootState};
-use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, store_path};
+use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, Wait, store_path};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use std::path::{Path, PathBuf};
@@ -234,7 +234,7 @@ fn pause_finishes_the_batch_then_holds() {
         p.pause().await.unwrap();
         assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
         hold.add_permits(1000);
-        until(&p, "held", |t| *t == Tier2::Paused).await;
+        until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
         assert_eq!(e.calls(), 1, "no request after the pause");
         assert_eq!(e.texts().len(), 8, "the batch in flight finished");
         assert_eq!(missing(&p, &id).await, before - 8, "and was written");
@@ -278,7 +278,7 @@ fn pause_survives_a_hub_restart() {
             "kept across the restart"
         );
         p.start_tier2();
-        until(&p, "held", |t| *t == Tier2::Paused).await;
+        until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
         ratatoskr::fsio::write(
             root.join("core/new.el"),
             ";;; new.el\n(defun new-run () 1)\n",
@@ -286,7 +286,10 @@ fn pause_survives_a_hub_restart() {
         .unwrap();
         let r = p.refresh_now().await.unwrap();
         assert!(r.files_changed > 0);
-        until(&p, "held after the change", |t| *t == Tier2::Paused).await;
+        until(&p, "held after the change", |t| {
+            *t == Tier2::Waiting(Wait::User)
+        })
+        .await;
         assert_eq!(
             p.state(),
             RootState::Paused(PauseWhy::User),
@@ -323,7 +326,7 @@ fn resume_redoes_nothing() {
         until_calls(&e, 2).await;
         p.pause().await.unwrap();
         permits.add_permits(1000);
-        until(&p, "held", |t| *t == Tier2::Paused).await;
+        until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
         let done = e.texts().len();
         let left = missing(&p, &id).await;
         assert!(done > 0 && left > 0, "{done} done, {left} left");
@@ -368,7 +371,7 @@ fn stop_keeps_the_done_part_and_the_watcher() {
         until_calls(&e, 2).await;
         p.stop().await.unwrap();
         assert_eq!(p.state(), RootState::Stopped);
-        until(&p, "stopped", |t| *t == Tier2::Stopped).await;
+        until(&p, "stopped", |t| *t == Tier2::Waiting(Wait::User)).await;
         hold.add_permits(1000);
         tokio::task::yield_now().await;
         assert_eq!(e.texts().len(), 8, "the request in flight was cancelled");
@@ -587,7 +590,7 @@ fn an_auto_pause_never_clears_a_user_pause() {
         )
         .await;
         p.start_tier2();
-        until(&p, "on battery", |t| *t == Tier2::Battery).await;
+        until(&p, "on battery", |t| *t == Tier2::Waiting(Wait::Battery)).await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::Battery));
         p.pause().await.unwrap();
         assert_eq!(
@@ -598,7 +601,7 @@ fn an_auto_pause_never_clears_a_user_pause() {
         // the battery's reason clears: AC, and the setting that lets local sources run on battery (it wakes tier 2)
         power(sys.path(), true);
         p.set_battery_engine(true);
-        until(&p, "held by the user", |t| *t == Tier2::Paused).await;
+        until(&p, "held by the user", |t| *t == Tier2::Waiting(Wait::User)).await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
         assert!(
             local.texts().is_empty(),
@@ -653,7 +656,7 @@ fn load_pauses_until_the_machine_is_quiet() {
         )
         .await;
         p.start_tier2();
-        until(&p, "held by the load", |t| *t == Tier2::Load).await;
+        until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::Load));
         assert!(local.texts().is_empty(), "a busy machine embedded");
         machine(sys.path(), 7.9, 4, 500 * GB, 1000 * GB);
@@ -689,7 +692,7 @@ fn index_now_goes_through_the_load() {
         )
         .await;
         p.start_tier2();
-        until(&p, "held by the load", |t| *t == Tier2::Load).await;
+        until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
         p.index_now();
         until(&p, "done", |t| *t == Tier2::Idle).await;
         assert!(!local.texts().is_empty());
@@ -723,7 +726,10 @@ fn the_disk_floor_pauses_even_index_now() {
         // asked to go now before tier 2 starts: its first gates already see the override, and the floor still holds
         p.index_now();
         p.start_tier2();
-        until(&p, "held by the disk floor", |t| *t == Tier2::DiskFloor).await;
+        until(&p, "held by the disk floor", |t| {
+            *t == Tier2::Waiting(Wait::DiskFloor)
+        })
+        .await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::DiskFloor));
         assert!(
             local.texts().is_empty(),
@@ -763,7 +769,7 @@ fn status_names_why_it_waits() {
         )
         .await;
         p.start_tier2();
-        until(&p, "settled", |t| *t != Tier2::Stopped).await;
+        until(&p, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
         assert_eq!(
             p.state(),
             RootState::Paused(PauseWhy::NoEmbedder),
@@ -817,7 +823,7 @@ fn no_embedder_waits_then_resumes_when_one_answers() {
         )
         .await;
         p.start_tier2();
-        until(&p, "settled", |t| *t != Tier2::Stopped).await;
+        until(&p, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
         assert!(missing(&p, &id).await > 0);
         e.set_up(true);

@@ -228,27 +228,71 @@ impl From<villa::Error> for ProjectError {
     }
 }
 
-/// What tier 2 is doing.
+/// What tier 2 is doing: one value derived from the user's state, the gates, the engine and the sources
+/// ([`Inner::tier2_state`]). Every wait names what it waits for, and a failure its typed reason and when it is tried
+/// again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tier2 {
-    /// Not started.
-    Stopped,
     /// Nothing missing.
     Idle,
     /// Sending requests.
     Running,
-    /// Waiting while typing holds.
+    /// Waiting, and for what.
+    Waiting(Wait),
+    /// The last pass failed; tried again at RETRY_AT (the hub's clock), or at the next change.
+    Failed {
+        reason: Fault,
+        retry_at: Option<tokio::time::Instant>,
+    },
+}
+
+/// What tier 2 waits for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// The user paused or stopped it (`search/pause`, `search/stop`) until `search/resume`.
+    User,
+    /// Typing holds the backlog ([`TYPING_HOLD`]).
     Typing,
-    /// Waiting on battery.
+    /// On battery, with only local sources to fill.
     Battery,
-    /// Waiting while the machine is busy ([`super::host::busy`]).
+    /// The machine is busy ([`super::host::busy`]).
     Load,
-    /// Waiting for space on the state directory's disk ([`super::host::below_floor`]).
+    /// The state directory's disk is near its floor ([`super::host::below_floor`]).
     DiskFloor,
-    /// Paused by the user (`search/pause`) until `search/resume`.
-    Paused,
-    /// An embedder failed; tier 2 waits for the next change.
-    Failed(String),
+    /// No source answers its probe (none set up, or none that answers now); the engine's reason when it has one.
+    NoSource(Option<String>),
+    /// Another program holds the device the engine needs.
+    Held { device: String, by: String },
+}
+
+/// Why tier 2's pass failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The code store failed.
+    Store(String),
+    /// A vector cache failed.
+    Cache(String),
+    /// Every source of a chain with work is down: the last one's reason.
+    Down(String),
+}
+
+impl Fault {
+    /// What the failure says, in words.
+    pub fn detail(&self) -> &str {
+        match self {
+            Fault::Store(s) | Fault::Cache(s) | Fault::Down(s) => s,
+        }
+    }
+}
+
+impl Tier2 {
+    /// A failure for REASON, tried again when it is due.
+    pub fn failed(reason: Fault) -> Tier2 {
+        Tier2::Failed {
+            reason,
+            retry_at: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -430,7 +474,7 @@ impl Project {
         store.trees_reopened().await?;
         let user = UserState::parse(store.meta_get(META_STATE).await?.as_deref());
         let (status, _) = watch::channel(Status {
-            tier2: Tier2::Stopped,
+            tier2: Tier2::Waiting(Wait::User),
             embedded: 0,
         });
         Ok(Project {
@@ -759,6 +803,11 @@ impl Project {
         }
     }
 
+    /// Tier 2's sources are SOURCES from now on, and WAIT why the engine is not among them (none: it is, or the chain
+    /// names none): one transition, the project and tier 2 kept (a change of embedders or of the engine reopened the
+    /// project and cut tier 2 off mid-batch).
+    pub fn set_sources(&self, _sources: Vec<Arc<dyn Source>>, _wait: Option<String>) {}
+
     /// Why the local engine waits (the `embed` chain names it and it is no source now), or None; `state` says it
     /// when no other source can fill vectors.
     pub fn set_engine_wait(&self, why: Option<String>) {
@@ -819,7 +868,7 @@ impl Project {
             h.abort();
             crate::soft::done(h.await, "project");
         }
-        self.inner.publish(Tier2::Stopped);
+        self.inner.publish(Tier2::Waiting(Wait::User));
         Ok(())
     }
 
@@ -831,14 +880,14 @@ impl Project {
             UserState::On => {}
         }
         match self.inner.status.borrow().tier2 {
-            Tier2::Battery => RootState::Paused(PauseWhy::Battery),
-            Tier2::Load => RootState::Paused(PauseWhy::Load),
-            Tier2::DiskFloor => RootState::Paused(PauseWhy::DiskFloor),
-            Tier2::Failed(_) => RootState::Paused(PauseWhy::NoEmbedder),
-            Tier2::Running | Tier2::Typing | Tier2::Paused => RootState::Running,
+            Tier2::Waiting(Wait::Battery) => RootState::Paused(PauseWhy::Battery),
+            Tier2::Waiting(Wait::Load) => RootState::Paused(PauseWhy::Load),
+            Tier2::Waiting(Wait::DiskFloor) => RootState::Paused(PauseWhy::DiskFloor),
+            Tier2::Failed { .. } => RootState::Paused(PauseWhy::NoEmbedder),
+            Tier2::Running | Tier2::Waiting(Wait::Typing) => RootState::Running,
             // no source at all, or none answered its probe (no chain formed: a built-in model not downloaded, a
             // server not there)
-            Tier2::Idle | Tier2::Stopped
+            Tier2::Idle | Tier2::Waiting(Wait::User | Wait::NoSource(_) | Wait::Held { .. })
                 if self.inner.sources().is_empty()
                     || saman::lock(&self.inner.chains).is_empty() =>
             {
@@ -847,7 +896,9 @@ impl Project {
                     None => RootState::Paused(PauseWhy::NoEmbedder),
                 }
             }
-            Tier2::Idle | Tier2::Stopped => RootState::Idle,
+            Tier2::Idle | Tier2::Waiting(Wait::User | Wait::NoSource(_) | Wait::Held { .. }) => {
+                RootState::Idle
+            }
         }
     }
 
@@ -1857,7 +1908,7 @@ impl Inner {
         loop {
             // the user's pause first: no automatic reason lifts it, only `resume`
             if self.user() != UserState::On {
-                self.publish(Tier2::Paused);
+                self.publish(Tier2::Waiting(Wait::User));
                 self.wake.notified().await;
                 continue;
             }
@@ -1867,13 +1918,13 @@ impl Inner {
             };
             // typing holds the backlog only: an edit's dirty set goes on (Hrafn Task 36)
             if typing && !self.has_fresh() {
-                self.publish(Tier2::Typing);
+                self.publish(Tier2::Waiting(Wait::Typing));
                 self.wake.notified().await;
                 continue;
             }
             // the disk floor holds every source, even for `index now`: tier 2 writes vectors
             if super::host::below_floor(&self.power_root, &self.state_dir) {
-                self.publish(Tier2::DiskFloor);
+                self.publish(Tier2::Waiting(Wait::DiskFloor));
                 tokio::select! {
                     () = self.wake.notified() => {}
                     () = clock::sleep(POWER_POLL) => {}
@@ -1888,9 +1939,9 @@ impl Inner {
                 .load(std::sync::atomic::Ordering::Relaxed)
                 && power::on_battery(&self.power_root)
             {
-                Some(Tier2::Battery)
+                Some(Tier2::Waiting(Wait::Battery))
             } else if super::host::busy(&self.power_root) {
-                Some(Tier2::Load)
+                Some(Tier2::Waiting(Wait::Load))
             } else {
                 None
             };
@@ -1966,7 +2017,7 @@ impl Inner {
             let cache = match self.cache_held(&id).await {
                 Ok(c) => c,
                 Err(err) => {
-                    self.publish(Tier2::Failed(err.to_string()));
+                    self.publish(Tier2::failed(Fault::Cache(err.to_string())));
                     continue;
                 }
             };
@@ -2014,7 +2065,7 @@ impl Inner {
                         Err(err) => {
                             // the store failed: the set is the backlog's, which reports it again
                             saman::lock(&self.fresh).clear();
-                            self.publish(Tier2::Failed(err.to_string()));
+                            self.publish(Tier2::failed(Fault::Store(err.to_string())));
                         }
                     }
                     continue;
@@ -2048,7 +2099,7 @@ impl Inner {
                     Ok(out) if out.held => {
                         // only the battery or the load keeps a local source from the work: wait for it to clear,
                         // `index now` or a change
-                        self.publish(hold.unwrap_or(Tier2::Battery));
+                        self.publish(hold.unwrap_or(Tier2::Waiting(Wait::Battery)));
                         tokio::select! {
                             () = self.wake.notified() => {}
                             () = clock::sleep(POWER_POLL) => {}
@@ -2064,7 +2115,7 @@ impl Inner {
                                 sent = true;
                             }
                             Ok(b) if b.held => {
-                                self.publish(hold.unwrap_or(Tier2::Battery));
+                                self.publish(hold.unwrap_or(Tier2::Waiting(Wait::Battery)));
                                 tokio::select! {
                                     () = self.wake.notified() => {}
                                     () = clock::sleep(POWER_POLL) => {}
@@ -2073,13 +2124,13 @@ impl Inner {
                             }
                             Ok(b) => {
                                 if let Some(why) = out.down.or(b.waiting) {
-                                    self.publish(Tier2::Failed(why));
+                                    self.publish(Tier2::failed(Fault::Down(why)));
                                 }
                             }
-                            Err(err) => self.publish(Tier2::Failed(err.to_string())),
+                            Err(err) => self.publish(Tier2::failed(Fault::Store(err.to_string()))),
                         }
                     }
-                    Err(err) => self.publish(Tier2::Failed(err.to_string())),
+                    Err(err) => self.publish(Tier2::failed(Fault::Store(err.to_string()))),
                 }
                 break;
             }
@@ -2089,7 +2140,7 @@ impl Inner {
                     g.overriding = false;
                 }
                 // (unreferenced vectors are the caches' to collect: their hourly sweep)
-                if !matches!(self.status.borrow().tier2, Tier2::Failed(_)) {
+                if !matches!(self.status.borrow().tier2, Tier2::Failed { .. }) {
                     self.publish(Tier2::Idle);
                 }
                 let now = clock::now();

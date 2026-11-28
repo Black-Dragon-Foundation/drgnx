@@ -56,7 +56,8 @@
 //!   does, logs `{"list": true}` and ends: no server starts. An embeddings request is logged `{"arrive": INPUTS}` when it
 //!   comes. `--serial` answers them one at a time in the order they came, as one busy GPU does; with `--hold-dir DIR`,
 //!   the Nth request whose inputs all start with `slow` waits, in its turn, until `DIR/go-N` exists (a long batch the
-//!   test ends when it chooses).
+//!   test ends when it chooses). `--start-hold FILE` logs the start, then prints the listening line only once FILE
+//!   exists (a model that loads slowly: a start the test can cut).
 //!
 //! `llm` and `embed` end when `--parent` is gone.
 
@@ -1145,6 +1146,17 @@ fn llama_server(args: &[String]) {
         ..Order::default()
     });
     log_line(&log, &json!({"start": args}));
+    // `--start-hold FILE`: the start takes until FILE is there (a model that loads slowly), so a start can be cut
+    // (at most a minute: a mock its test left behind ends by itself)
+    if let Some(f) = value(&["--start-hold"]) {
+        let begun = std::time::Instant::now();
+        while !std::path::Path::new(&f).exists() {
+            if begun.elapsed() > Duration::from_secs(60) {
+                die("--start-hold: FILE never came");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
     let listener = TcpListener::bind(("127.0.0.1", port))
         .unwrap_or_else(|e| die(&format!("cannot listen: {e}")));
     let bound = listener.local_addr().map(|a| a.port()).unwrap_or(0);

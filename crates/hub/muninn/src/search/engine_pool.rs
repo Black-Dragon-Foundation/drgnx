@@ -39,6 +39,21 @@ struct Member {
     dead: AtomicBool,
 }
 
+/// How long a member that failed is left out before it is given batches again.
+pub const DOWN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A member's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberState {
+    /// It is given batches.
+    Live,
+    /// It failed (the reason), and is left out until UNTIL (the hub's clock).
+    Down {
+        reason: String,
+        until: tokio::time::Instant,
+    },
+}
+
 /// What the pool tells whoever keeps the rates.
 pub type OnRate = Box<dyn Fn(&str, f64) + Send + Sync>;
 
@@ -114,6 +129,14 @@ impl EnginePool {
         self.members
             .iter()
             .map(|m| (m.id.clone(), *saman::lock(&m.rate)))
+            .collect()
+    }
+
+    /// The members' ids and states now.
+    pub fn members(&self) -> Vec<(String, MemberState)> {
+        self.members
+            .iter()
+            .map(|m| (m.id.clone(), MemberState::Live))
             .collect()
     }
 

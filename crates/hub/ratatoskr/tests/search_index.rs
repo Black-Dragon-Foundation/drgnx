@@ -14,7 +14,9 @@
 use ratatoskr::clock;
 use ratatoskr::proc::{Command, Io};
 use ratatoskr::search::DocEmbedder;
-use ratatoskr::search::project::{Project, ProjectError, ProjectSpec, Status, Tier2, project_id};
+use ratatoskr::search::project::{
+    Project, ProjectError, ProjectSpec, Status, Tier2, Wait, project_id,
+};
 use ratatoskr::search::worker::{WorkerEmbedder, WorkerSpec};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -652,14 +654,14 @@ fn typing_holds_tier2_between_requests() {
         p.note_typing();
         p.start_tier2();
         permits.add_permits(1);
-        let held = status_until(&p, "typing", |s| s.tier2 == Tier2::Typing).await;
+        let held = status_until(&p, "typing", |s| s.tier2 == Tier2::Waiting(Wait::Typing)).await;
         assert_eq!(held.embedded, 0);
         for _ in 0..11 {
             clock::advance(Duration::from_millis(250)).await;
             let now = p.status().borrow().clone();
             assert_eq!(
                 (now.tier2, now.embedded),
-                (Tier2::Typing, 0),
+                (Tier2::Waiting(Wait::Typing), 0),
                 "held for 3 s from the last keystroke"
             );
         }
@@ -671,7 +673,10 @@ fn typing_holds_tier2_between_requests() {
 
         p.note_typing();
         permits.add_permits(1);
-        let again = status_until(&p, "typing again", |s| s.tier2 == Tier2::Typing).await;
+        let again = status_until(&p, "typing again", |s| {
+            s.tier2 == Tier2::Waiting(Wait::Typing)
+        })
+        .await;
         assert_eq!(again.embedded, 4, "held between requests, never inside one");
         assert_eq!(
             p.lag(Some(&model_id())).await.unwrap().chunks_behind as u64,
@@ -701,7 +706,7 @@ fn battery_holds_tier2_and_tier1_goes_on() {
             .unwrap();
         assert_eq!(p.refresh_now().await.unwrap().files_changed, 3);
         p.start_tier2();
-        let held = status_until(&p, "battery", |s| s.tier2 == Tier2::Battery).await;
+        let held = status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
         assert_eq!(held.embedded, 0);
         assert_eq!(embedder.facts().spawns, 0, "no worker on battery");
 
@@ -711,7 +716,7 @@ fn battery_holds_tier2_and_tier1_goes_on() {
         )
         .unwrap();
         assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
-        assert_eq!(p.status().borrow().tier2, Tier2::Battery);
+        assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::Battery));
         assert_eq!(embedder.facts().spawns, 0);
     })
 }
@@ -729,7 +734,7 @@ fn index_now_overrides_battery() {
             .unwrap();
         p.refresh_now().await.unwrap();
         p.start_tier2();
-        status_until(&p, "battery", |s| s.tier2 == Tier2::Battery).await;
+        status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
         p.index_now();
         let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
         assert_eq!(done.embedded, 3);
@@ -890,6 +895,28 @@ fn view_for_names_the_tree() {
         let v = p.view_for(&trees[0], false).await.unwrap();
         assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
         assert_eq!(tree_rows(&p, &key).await.len(), 1);
+    })
+}
+
+/// Pattern D. F7: a tree with no watch is checked at every query when no check runs, never from a reading of the last
+/// seconds: an edit right after the last check is in the next answer (a check was skipped for 5 s after the last).
+#[test]
+fn f7_an_unwatched_tree_is_checked_at_every_query() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_f, p, trees) = with_trees(1).await;
+        let key = seeded(&p, &trees[0]).await;
+        edit(&trees[0], "core/f1.el", "first-edit");
+        p.view_for(&trees[0], false).await.unwrap();
+        p.settle_trees().await;
+        let first = tree_rows(&p, &key).await;
+        edit(&trees[0], "core/f1.el", "second-edit");
+        p.view_for(&trees[0], false).await.unwrap();
+        p.settle_trees().await;
+        assert_ne!(
+            tree_rows(&p, &key).await,
+            first,
+            "the second edit was checked"
+        );
     })
 }
 

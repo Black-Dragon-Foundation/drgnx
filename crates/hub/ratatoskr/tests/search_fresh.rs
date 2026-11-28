@@ -13,7 +13,7 @@
 use hrafn::{KeyKind, QuantRow, Query, Scope, WatchEvent};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::clock;
-use ratatoskr::search::project::{Project, ProjectSpec, Status, Tier2};
+use ratatoskr::search::project::{Fault, Project, ProjectSpec, Status, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use std::path::{Path, PathBuf};
@@ -90,6 +90,8 @@ struct Meaning {
     ident: Identity,
     calls: AtomicUsize,
     texts: Mutex<Vec<String>>,
+    /// While set, every call fails (a server that does not answer).
+    down: std::sync::atomic::AtomicBool,
 }
 
 impl Meaning {
@@ -104,6 +106,7 @@ impl Meaning {
             ident,
             calls: AtomicUsize::new(0),
             texts: Mutex::new(Vec::new()),
+            down: false.into(),
         })
     }
 
@@ -142,6 +145,9 @@ impl Source for Meaning {
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.down.load(Ordering::SeqCst) {
+                return Err(EmbedError("meaning does not answer".into()));
+            }
             if !self.delay.is_zero() {
                 clock::sleep(self.delay).await;
             }
@@ -218,19 +224,7 @@ async fn fixture(sources: Vec<Arc<dyn Source>>, power_root: &Path, permits: usiz
     }
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-q", "-m", "three files"]);
-    let p = Project::open(ProjectSpec {
-        root: root.clone(),
-        state: state.path().to_path_buf(),
-        home: home.path().to_path_buf(),
-        config_dir: home.path().join(".config/drgnx"),
-        config: hrafn::Config::default(),
-        embedders: Vec::new(),
-        power_root: power_root.to_path_buf(),
-        base: None,
-        test_permits: Some(Arc::new(tokio::sync::Semaphore::new(permits))),
-    })
-    .await
-    .unwrap();
+    let p = open_at(home.path(), state.path(), power_root, permits).await;
     p.refresh_now().await.unwrap();
     p.add_sources(sources);
     Fx {
@@ -239,6 +233,72 @@ async fn fixture(sources: Vec<Arc<dyn Source>>, power_root: &Path, permits: usiz
         root,
         p,
     }
+}
+
+/// The project of HOME/src/p with its state in STATE.
+async fn open_at(home: &Path, state: &Path, power_root: &Path, permits: usize) -> Project {
+    Project::open(ProjectSpec {
+        root: home.join("src/p"),
+        state: state.to_path_buf(),
+        home: home.to_path_buf(),
+        config_dir: home.join(".config/drgnx"),
+        config: hrafn::Config::default(),
+        embedders: Vec::new(),
+        power_root: power_root.to_path_buf(),
+        base: None,
+        test_permits: Some(Arc::new(tokio::sync::Semaphore::new(permits))),
+    })
+    .await
+    .unwrap()
+}
+
+/// FX's project ended as a killed hub ends it (nothing of it runs on) and opened again over the same state, with
+/// SOURCES; BETWEEN runs while it is closed.
+async fn reopen(
+    fx: Fx,
+    sources: Vec<Arc<dyn Source>>,
+    power_root: &Path,
+    permits: usize,
+    between: impl FnOnce(&Path),
+) -> Fx {
+    let Fx {
+        _home: home,
+        _state: state,
+        root,
+        p,
+    } = fx;
+    drop(p);
+    between(&root);
+    let p = open_at(home.path(), state.path(), power_root, permits).await;
+    p.add_sources(sources);
+    Fx {
+        _home: home,
+        _state: state,
+        root,
+        p,
+    }
+}
+
+/// The paths of the project's dirty set.
+async fn dirty(p: &Project) -> Vec<String> {
+    hrafn::state::dirty(p.store())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.path)
+        .collect()
+}
+
+/// Until F holds, the clock moved 10 ms at a time (a failure bound of real time).
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let got = real_bound(BOUND, async {
+        while !f() {
+            clock::advance(Duration::from_millis(10)).await;
+            stund::real::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(got.is_some(), "never: {what}");
 }
 
 /// REL with TEXT appended.
@@ -558,7 +618,10 @@ fn on_battery_a_fresh_edit_still_embeds_and_the_backlog_waits() {
         let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         let fx = fixture(vec![m.clone()], bat.path(), 1000).await;
         fx.p.start_tier2();
-        status_until(&fx.p, "waits on battery", |s| s.tier2 == Tier2::Battery).await;
+        status_until(&fx.p, "waits on battery", |s| {
+            s.tier2 == Tier2::Waiting(Wait::Battery)
+        })
+        .await;
         assert!(m.texts().is_empty(), "the backlog waits: {:?}", m.texts());
         append(&fx.root, "core/alpha.el", SUITCASE);
         fx.p.refresh_now().await.unwrap();
@@ -629,5 +692,170 @@ fn an_edit_one_cache_has_stays_fresh_for_the_other() {
                 && left.iter().any(|t| t.contains("gamma-run")),
             "the backlog still waits: {left:?}"
         );
+    })
+}
+
+// ---- Hrafn batch 5: one owner per state ----
+
+/// Pattern B. F1a: a save is in the store's dirty set as soon as the project hears of it, before it settles, so a hub
+/// killed before the pass loses nothing: the next one serves it (a save lived in memory until its pass took it).
+#[test]
+fn f1a_a_save_survives_a_kill_before_its_pass() {
+    on_hub_runtime(async {
+        let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+        let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
+        let tx = watched(&fx.p);
+        append(&fx.root, "core/alpha.el", SUITCASE);
+        tx.send(saved("core/alpha.el")).unwrap();
+        clock::advance(Duration::from_millis(30)).await;
+        assert!(fx.p.tick().await.unwrap().is_none(), "not settled yet");
+        assert_eq!(
+            dirty(&fx.p).await,
+            ["core/alpha.el"],
+            "in the store at once"
+        );
+        let fx = reopen(fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
+        assert_eq!(dirty(&fx.p).await, ["core/alpha.el"], "and after the kill");
+        clock::advance(ratatoskr::search::project::SAVE_DEBOUNCE).await;
+        let r = fx.p.tick().await.unwrap().expect("the save's pass");
+        assert_eq!(r.files_changed, 1);
+        assert!(dirty(&fx.p).await.is_empty());
+    })
+}
+
+/// Pattern B. F1b: an edit made while the hub was down is found when the project opens (the catch-up marks it dirty,
+/// once), and its pass follows without any watcher event (it stayed unseen until the next save).
+#[test]
+fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
+    on_hub_runtime(async {
+        let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+        let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
+        let fx = reopen(fx, vec![m.clone()], Path::new("/nonexistent"), 0, |root| {
+            append(root, "core/beta.el", SUITCASE);
+        })
+        .await;
+        assert_eq!(dirty(&fx.p).await, ["core/beta.el"]);
+        clock::advance(ratatoskr::search::project::SAVE_DEBOUNCE).await;
+        let r = fx.p.tick().await.unwrap().expect("the catch-up's pass");
+        assert_eq!(r.files_changed, 1);
+        assert!(dirty(&fx.p).await.is_empty());
+        let fx = reopen(fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
+        assert!(dirty(&fx.p).await.is_empty(), "a second open finds nothing");
+    })
+}
+
+/// Pattern B. F1c: a fresh edit whose pass filled nothing (the source did not answer) stays fresh: once the source is
+/// back it is embedded on battery, where only fresh edits go (the set was cleared on "nothing filled", and the edit
+/// waited with the backlog).
+#[test]
+fn f1c_an_edit_stays_fresh_when_its_pass_fills_nothing() {
+    on_hub_runtime(async {
+        let bat = power(false);
+        let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+        m.down.store(true, Ordering::SeqCst);
+        let fx = fixture(vec![m.clone()], bat.path(), 1000).await;
+        fx.p.start_tier2();
+        append(&fx.root, "core/alpha.el", SUITCASE);
+        fx.p.refresh_now().await.unwrap();
+        until("the fresh pass tried the source", || {
+            m.calls.load(Ordering::SeqCst) > 0
+        })
+        .await;
+        m.down.store(false, Ordering::SeqCst);
+        clock::advance(ratatoskr::embed::BACKOFF[0]).await;
+        until("the edit was embedded once the source was back", || {
+            m.texts().iter().any(|t| t.contains("pack-the-suitcase"))
+        })
+        .await;
+        let left = lacking(&fx.p).await;
+        assert!(
+            left.iter().any(|t| t.contains("beta-run")),
+            "the backlog still waits: {left:?}"
+        );
+    })
+}
+
+/// Pattern B. F4: new sources are a transition of the project, never a reopen: tier 2 goes on, with the new source.
+#[test]
+fn f4_new_sources_keep_the_project_and_tier2() {
+    on_hub_runtime(async {
+        let a = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+        let fx = fixture(vec![a.clone()], Path::new("/nonexistent"), 1000).await;
+        fx.p.start_tier2();
+        status_until(&fx.p, "idle after the first fill", |s| {
+            s.tier2 == Tier2::Idle
+        })
+        .await;
+        let b = Meaning::of(SourceKind::LocalEngine, Duration::ZERO, ident_of("other"));
+        fx.p.set_sources(vec![b.clone()], None);
+        until("the new source fills its own cache", || {
+            b.texts().iter().any(|t| t.contains("gamma-run"))
+        })
+        .await;
+    })
+}
+
+/// Pattern B. F5: a pass that failed says why, typed, and when it is tried again; at that time tier 2 tries again by
+/// itself (a failure waited for the next change, with a reason in words only).
+#[test]
+fn f5_a_failed_pass_is_typed_and_tried_again() {
+    on_hub_runtime(async {
+        let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+        m.down.store(true, Ordering::SeqCst);
+        let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+        fx.p.start_tier2();
+        let s = status_until(&fx.p, "failed, with a retry", |s| {
+            matches!(
+                &s.tier2,
+                Tier2::Failed {
+                    reason: Fault::Down(_),
+                    retry_at: Some(_)
+                }
+            )
+        })
+        .await;
+        let Tier2::Failed {
+            reason,
+            retry_at: Some(at),
+        } = s.tier2
+        else {
+            unreachable!()
+        };
+        assert!(reason.detail().contains("does not answer"), "{reason:?}");
+        m.down.store(false, Ordering::SeqCst);
+        clock::advance(at.saturating_duration_since(clock::now())).await;
+        status_until(&fx.p, "idle after the retry", |s| s.tier2 == Tier2::Idle).await;
+        assert!(lacking(&fx.p).await.is_empty());
+    })
+}
+
+/// Pattern B. F5: `index now` is the user's, kept in the store: it holds over a restart (on battery, the backlog fills
+/// after the hub came back), and ends once nothing is missing.
+#[test]
+fn f5_index_now_survives_a_restart() {
+    on_hub_runtime(async {
+        let bat = power(false);
+        let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+        let fx = fixture(vec![m.clone()], bat.path(), 1000).await;
+        fx.p.index_now();
+        let fx = reopen(fx, vec![m.clone()], bat.path(), 1000, |_| {}).await;
+        fx.p.start_tier2();
+        until("the backlog filled on battery", || {
+            m.texts().iter().any(|t| t.contains("gamma-run"))
+        })
+        .await;
+        status_until(&fx.p, "idle once nothing is missing", |s| {
+            s.tier2 == Tier2::Idle
+        })
+        .await;
+        let fx = reopen(fx, vec![m.clone()], bat.path(), 1000, |root| {
+            append(root, "core/beta.el", ";;; more\n(defun beta-more () 2)\n");
+        })
+        .await;
+        fx.p.start_tier2();
+        status_until(&fx.p, "the battery holds the backlog again", |s| {
+            s.tier2 == Tier2::Waiting(Wait::Battery)
+        })
+        .await;
     })
 }

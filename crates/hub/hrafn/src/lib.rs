@@ -26,6 +26,7 @@ pub mod rank;
 pub mod refs;
 pub mod rules;
 pub mod schema;
+pub mod state;
 pub mod store;
 pub mod structural;
 pub mod symbols;

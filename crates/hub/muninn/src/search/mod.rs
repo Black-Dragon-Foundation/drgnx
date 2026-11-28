@@ -378,6 +378,41 @@ pub async fn store_engine_consent(db: &urdr::Handle, consent: &Consent) {
     }
 }
 
+/// A model's install (the built-in model's files, or the engine's GGUF and assets): one `kv` row of `runtime.db` per
+/// model, written by the download alone. Whether a model may be used is the row's, never whether its files are there.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum Install {
+    /// A download runs, since STARTED (seconds since the epoch).
+    Installing { started: u64 },
+    /// Downloaded and verified: SHA is the sum of what was verified (the model's revision, or the GGUF's sum).
+    Installed { sha: String },
+    /// It ended without the model.
+    Failed { reason: InstallFailure },
+}
+
+/// Why an install failed.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum InstallFailure {
+    /// The hub ended while it ran.
+    Interrupted,
+    /// The download failed, and how.
+    Download { detail: String },
+}
+
+/// MODEL's install row; none: never asked for.
+pub async fn install_state(_db: &urdr::Handle, _model: &str) -> Option<Install> {
+    None
+}
+
+/// MODEL's install row is STATE.
+pub async fn set_install(_db: &urdr::Handle, _model: &str, _state: &Install) {}
+
+/// At the hub's start: MODEL's install that was running when the hub ended has failed (`Interrupted`); a download asked
+/// again resumes its parts.
+pub async fn install_at_start(_db: &urdr::Handle, _model: &str) {}
+
 /// A row of the model table, or `test-tiny` in a test-hooks build.
 pub fn model(id: &str) -> Option<&'static ModelSpec> {
     #[cfg(any(test, feature = "test-hooks"))]
@@ -481,6 +516,38 @@ mod tests {
             }
             let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
             assert_eq!(stored_consent(&db).await, Some(consent));
+        })
+    }
+
+    /// F7: an install is a row, and its restart story is the row's: one running when the hub ended has failed, typed;
+    /// one installed stays so.
+    #[test]
+    fn an_install_is_a_row_and_a_killed_one_has_failed() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+                assert_eq!(install_state(&db, "m").await, None);
+                set_install(&db, "m", &Install::Installing { started: 7 }).await;
+                set_install(&db, "n", &Install::Installed { sha: "ab".into() }).await;
+                assert_eq!(
+                    install_state(&db, "m").await,
+                    Some(Install::Installing { started: 7 })
+                );
+            }
+            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            install_at_start(&db, "m").await;
+            install_at_start(&db, "n").await;
+            assert_eq!(
+                install_state(&db, "m").await,
+                Some(Install::Failed {
+                    reason: InstallFailure::Interrupted
+                })
+            );
+            assert_eq!(
+                install_state(&db, "n").await,
+                Some(Install::Installed { sha: "ab".into() })
+            );
         })
     }
 }

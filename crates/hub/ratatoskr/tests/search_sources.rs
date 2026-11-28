@@ -53,6 +53,10 @@ struct Fake {
     lookups: Mutex<Vec<(KeyKind, usize)>>,
     /// What a lookup answers from.
     remote: Option<Arc<VectorCache>>,
+    /// A text it fails every request on (a text that breaks the server), while it answers the others.
+    poison: Option<String>,
+    /// Its failure on the poison text is the engine's "over the model's tokens".
+    too_long: bool,
 }
 
 impl Fake {
@@ -70,6 +74,8 @@ impl Fake {
             embeds: Mutex::new(Vec::new()),
             lookups: Mutex::new(Vec::new()),
             remote: None,
+            poison: None,
+            too_long: false,
         }
     }
 
@@ -141,9 +147,21 @@ impl Source for Fake {
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         saman::lock(&self.embeds).push(items.iter().map(|(_, _, t)| t.clone()).collect());
         let up = self.up.load(Ordering::SeqCst);
+        let poisoned = items
+            .iter()
+            .any(|(_, _, t)| self.poison.as_ref() == Some(t));
         Box::pin(async move {
             if !up {
                 return Err(EmbedError(format!("{} is down", self.id)));
+            }
+            if poisoned && self.too_long {
+                return Err(EmbedError(format!(
+                    "{}: a text of 9000 tokens",
+                    ratatoskr::search::engine::TOO_LONG
+                )));
+            }
+            if poisoned {
+                return Err(EmbedError(format!("{} broke on a text", self.id)));
             }
             Ok(vec![vec![0.5; DIMS]; items.len()])
         })
@@ -325,6 +343,78 @@ fn failure_falls_through_same_batch() {
             "the same batch, the same order"
         );
         assert!(has_all(&cache, 0..3).await);
+    })
+}
+
+/// Pattern D. F6: one text a source breaks on is not the source going down. The batch is cut in halves until the one
+/// key is found: every other key is filled by the same source, the source stays up, and the key comes back as skipped
+/// (Poison) for whoever holds the store to record. Before, the source went down and the whole batch fell to the next.
+#[test]
+fn f6_one_bad_text_is_bisected_out_and_the_source_stays_up() {
+    saman::block_on_current(async move {
+        let state = tempfile::tempdir().unwrap();
+        let id = ident("bisect");
+        let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+        let mut e = Fake::new("e", SourceKind::Embed, Some(id.clone()));
+        e.poison = Some("text5".into());
+        let e = Arc::new(e);
+        let mut c = chain(&id, &[&e]);
+        let out = c.fill(&cache, &items(0..8), t0()).await;
+        assert_eq!(
+            out,
+            FillOutcome::Filled {
+                n: 7,
+                from: "e".into()
+            }
+        );
+        let keys: Vec<[u8; 32]> = (0..8u8).filter(|i| *i != 5).map(|i| [i; 32]).collect();
+        assert!(
+            cache
+                .has(KeyKind::Chunk, &keys)
+                .await
+                .unwrap()
+                .iter()
+                .all(|h| *h)
+        );
+        assert!(
+            c.status().iter().all(|s| s.state != "down"),
+            "{:?}",
+            c.status()
+        );
+        assert_eq!(
+            c.take_skipped(),
+            [(KeyKind::Chunk, [5; 32], hrafn::state::SkipReason::Poison)]
+        );
+        assert!(c.take_skipped().is_empty(), "taken once");
+    })
+}
+
+/// Pattern D. F4/F6: a text over the model's tokens is the text's failure, not the engine's: it is found as any bad text
+/// is, skipped as TooLong (the error says so: it is never tried again), and the engine is never marked down for it.
+#[test]
+fn f6_a_text_over_the_tokens_is_skipped_not_a_source_down() {
+    saman::block_on_current(async move {
+        let state = tempfile::tempdir().unwrap();
+        let id = ident("too-long");
+        let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+        let mut e = Fake::new("engine", SourceKind::LocalEngine, Some(id.clone()));
+        e.poison = Some("text2".into());
+        e.too_long = true;
+        let e = Arc::new(e);
+        let mut c = chain(&id, &[&e]);
+        let out = c.fill(&cache, &items(0..4), t0()).await;
+        assert_eq!(
+            out,
+            FillOutcome::Filled {
+                n: 3,
+                from: "engine".into()
+            }
+        );
+        assert!(c.status().iter().all(|s| s.state != "down"));
+        assert_eq!(
+            c.take_skipped(),
+            [(KeyKind::Chunk, [2; 32], hrafn::state::SkipReason::TooLong)]
+        );
     })
 }
 

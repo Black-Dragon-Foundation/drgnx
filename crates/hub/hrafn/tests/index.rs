@@ -26,6 +26,7 @@ fn el(path: &str, blob: &str) -> Listed {
         generated: false,
         embed: true,
         size: 1,
+        digest: None,
     }
 }
 

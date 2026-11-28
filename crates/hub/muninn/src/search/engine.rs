@@ -84,6 +84,55 @@ const ENV_PREFIXES: &[&str] = &[
     "VK_", "MESA_", "GGML_", "RADV_", "__NV_", "__GLX_", "CUDA_", "HIP_", "HSA_", "ROCR_", "ROCM_",
 ];
 
+/// How long a refused engine waits before it is started again (its settings changing ends the wait at once).
+pub const REFUSED_RETRY: Duration = Duration::from_secs(600);
+/// The words an error over a text past the model's tokens starts with: the text is skipped, the engine is not down
+/// ([`too_long`]).
+pub const TOO_LONG: &str = "a text over the model's tokens";
+
+/// Whether E says a text is over the model's tokens (a key to skip, not an engine to mark down).
+pub fn too_long(e: &EmbedError) -> bool {
+    e.0.starts_with(TOO_LONG)
+}
+
+/// The engine's state, one value its owner task writes ([`LocalEngine::state`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum EngineState {
+    /// No process; the next request starts one.
+    Absent,
+    /// A process was spawned (its pid, once known) and its port and model are awaited.
+    Starting { pid: Option<i32> },
+    /// The process answers; its self-check runs.
+    SelfChecking { pid: i32 },
+    /// It embeds. HELD: why it waits (another program on its device), looked at when a document request needs it.
+    Ready {
+        pid: i32,
+        port: u16,
+        ctx: u32,
+        held: Option<String>,
+    },
+    /// Its process is being ended.
+    Draining,
+    /// It may not run, and why, until RETRY_AT (the hub's clock) or its settings change.
+    Refused {
+        reason: Refusal,
+        retry_at: tokio::time::Instant,
+    },
+}
+
+/// Why the engine is refused.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusal {
+    /// Its self-check's vector is off (the cosine to the reference, under [`SELFCHECK_MIN`]).
+    Cosine(f32),
+    /// It did not start or did not answer its self-check.
+    NoAnswer(String),
+    /// Its executable or model is not there.
+    NotInstalled(String),
+    /// Its device has not the video memory its context needs, or the user's limit is under it.
+    Device(String),
+}
+
 /// The text and the reference vector of the engine's self-check (`hrafn-embed/data/*.selfcheck.json`).
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct SelfCheck {
@@ -439,6 +488,11 @@ impl LocalEngine {
         );
         drop(waiting);
         turn
+    }
+
+    /// The engine's state now.
+    pub fn state(&self) -> EngineState {
+        EngineState::Absent
     }
 
     /// The running process's pid; none while none runs.
