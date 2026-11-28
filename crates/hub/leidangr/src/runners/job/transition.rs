@@ -414,6 +414,18 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         ) if now >= *grace_until => Ok(lost(runner)),
         (_, Event::Clock) => same(),
 
+        // a runner's health canary is worth no reattach: the runner's next check makes a new one
+        (
+            Phase::Offered { .. }
+            | Phase::Running {
+                site: Site::Runner(_),
+                ..
+            },
+            Event::HubRestarted { .. },
+        ) if job.kind == Kind::Canary => Ok(end(
+            Verdict::Infra("hub restarted".into()),
+            How::HubRestarted,
+        )),
         (
             Phase::Offered { runner, attempt }
             | Phase::Running {

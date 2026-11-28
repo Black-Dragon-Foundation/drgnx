@@ -84,7 +84,6 @@ pub fn build(id: &str, key: &str) -> (Job, ArtifactRow) {
         use_: "image".into(),
         size: 0,
         builder: id.into(),
-        evicted_on: Default::default(),
         pins: Default::default(),
         last_used: 100,
     };

@@ -73,8 +73,11 @@ pub fn put(
     delivery: Delivery,
     at: u64,
 ) -> Result<i64> {
-    let _stub = (c, store, kind, payload, delivery.word(), at);
-    Ok(0)
+    c.execute(
+        "insert into outbox(store, kind, payload, delivery, at) values (?1, ?2, ?3, ?4, ?5)",
+        (store, kind, payload, delivery.word(), at as i64),
+    )?;
+    Ok(c.last_insert_rowid())
 }
 
 fn read(c: &Connection, sql: &str, store: &str) -> Result<Vec<Effect>> {
@@ -93,27 +96,48 @@ fn read(c: &Connection, sql: &str, store: &str) -> Result<Vec<Effect>> {
 
 /// STORE's effects without an ack, oldest first.
 pub fn pending(c: &Connection, store: &str) -> Result<Vec<Effect>> {
-    let _stub = (c, store, read);
-    Ok(vec![])
+    read(
+        c,
+        "select effect_id, kind, payload, delivery, at from outbox \
+         where store = ?1 and state = 'pending' order by effect_id",
+        store,
+    )
 }
 
 /// Effect ID was carried out: acknowledged (the row stays, for [`prune`]). Acknowledging twice changes nothing.
 pub fn ack(c: &Connection, id: i64) -> Result<()> {
-    let _stub = (c, id);
+    c.execute(
+        "update outbox set state = 'acked' where effect_id = ?1 and state = 'pending'",
+        [id],
+    )?;
     Ok(())
 }
 
 /// STORE has started: every at-least-once effect without an ack is handed out again, every at-most-once one is
 /// marked `lost` and returned as such. A second call finds the lost ones already marked and returns none of them.
 pub fn on_start(c: &Connection, store: &str) -> Result<Start> {
-    let _stub = (c, store, Delivery::of("at_most_once"));
-    Ok(Start::default())
+    let mut start = Start::default();
+    for e in pending(c, store)? {
+        match e.delivery {
+            Delivery::AtLeastOnce => start.again.push(e),
+            Delivery::AtMostOnce => {
+                c.execute(
+                    "update outbox set state = 'lost' where effect_id = ?1",
+                    [e.id],
+                )?;
+                start.lost.push(Lost { effect: e });
+            }
+        }
+    }
+    Ok(start)
 }
 
 /// Drops STORE's acknowledged and lost effects older than BEFORE; how many went.
 pub fn prune(c: &Connection, store: &str, before: u64) -> Result<usize> {
-    let _stub = (c, store, before);
-    Ok(0)
+    Ok(c.execute(
+        "delete from outbox where store = ?1 and state != 'pending' and at < ?2",
+        (store, before as i64),
+    )?)
 }
 
 #[cfg(test)]

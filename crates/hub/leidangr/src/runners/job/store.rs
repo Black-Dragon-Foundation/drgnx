@@ -28,7 +28,6 @@ pub struct ArtifactRow {
     pub use_: String,
     pub size: u64,
     pub builder: String,
-    pub evicted_on: BTreeSet<String>,
     /// Why it may not go: each pin's reason (a task's open evidence, the user's pin).
     pub pins: BTreeSet<String>,
     pub last_used: u64,
@@ -50,9 +49,6 @@ pub enum Artifact {
     Building(String),
     Present(String),
 }
-
-/// The `kv` key prefix of a runner's [`Health`].
-const HEALTH_KV: &str = "runner-health/";
 
 /// One transaction's rows: the jobs it wrote, and the `synchronous` level its commit ran at (1 NORMAL, 2 FULL; read
 /// in the tests only, else 0).
@@ -105,33 +101,102 @@ pub struct JobEvent {
 /// The store: a connection to `runtime.db` that only it writes the `job`, `job_artifact` and `job_event` tables
 /// through.
 pub struct Store {
-    c: urdr::Connection,
+    pub(super) c: urdr::Connection,
+    /// The commits not yet published ([`Store::take_changes`]).
+    pub(super) changes: Vec<super::publish::Change>,
+    /// What the open found in the outbox, until [`Store::started`] takes it.
+    pub(super) found: Option<urdr::outbox::Start>,
     /// The transactions since the last [`Store::take_writes`] (the tests read what one transaction held).
     #[cfg(test)]
     writes: Vec<Write>,
 }
 
-fn db(e: impl std::fmt::Display) -> villa::Error {
+pub(super) fn db(e: impl std::fmt::Display) -> villa::Error {
     villa::Error::io(format!("runtime.db: {e}"))
 }
 
-fn encode<T: Serialize>(v: &T) -> villa::Result<String> {
+pub(super) fn encode<T: Serialize>(v: &T) -> villa::Result<String> {
     serde_json::to_string(v).map_err(db)
 }
 
-fn decode<T: for<'de> Deserialize<'de>>(s: &str) -> villa::Result<T> {
+pub(super) fn decode<T: for<'de> Deserialize<'de>>(s: &str) -> villa::Result<T> {
     serde_json::from_str(s).map_err(db)
 }
 
-/// Writes job J, and a history row when its phase differs from WAS in kind: another phase, or another reason in it (a
-/// reason whose numbers move, a free MiB or a last-heard time, is the same step: [`super::render::kind`]).
-fn put(tx: &urdr::Connection, j: &Job, was: Option<&Phase>, at: u64) -> villa::Result<()> {
+/// The tables that hold rows of one job (by `job`), which go with it.
+const JOB_TABLES: [&str; 7] = [
+    "job_event",
+    "job_input",
+    "job_units",
+    "attempt",
+    "job_listing",
+    "job_tests",
+    "job_unit_pass",
+];
+
+/// Writes the effects FX as outbox rows (data-flow design §8.1), in the transaction TX that causes them.
+pub(super) fn effect_rows(
+    tx: &urdr::Connection,
+    fx: &[(String, Effect)],
+    at: u64,
+) -> villa::Result<()> {
+    for (job, e) in fx {
+        super::publish::effect_row(tx, job, e, at)?;
+    }
+    Ok(())
+}
+
+/// When the clock next changes something in a job in phase P: a ready job's deadline passes (the clock acts when `now >
+/// deadline`), a detached job's grace ends, a stop on a runner has waited its time (`STOP_WAIT_S`). One stopping here
+/// is never due: it ends at its process's exit.
+pub(super) fn due_of(p: &Phase, stop_wait_s: u64) -> Option<i64> {
+    match p {
+        Phase::Ready {
+            deadline: Some(d), ..
+        } => Some(*d as i64 + 1),
+        Phase::Detached { grace_until, .. } => Some(*grace_until as i64),
+        Phase::Stopping {
+            site: super::phase::Site::Runner(_),
+            since,
+            ..
+        } => Some((*since + stop_wait_s) as i64),
+        _ => None,
+    }
+}
+
+/// What a write of a job does with its `due_at`.
+pub(super) enum Due {
+    /// The phase is unchanged: leave it.
+    Keep,
+    Set(Option<i64>),
+}
+
+/// Writes job J (its version one more), and a history row when its phase differs from WAS in kind: another phase, or
+/// another reason in it (a reason whose numbers move, a free MiB or a last-heard time, is the same step:
+/// [`super::render::kind`]).
+fn put(
+    tx: &urdr::Connection,
+    j: &Job,
+    was: Option<&Phase>,
+    at: u64,
+    due: Due,
+) -> villa::Result<()> {
     use super::render::{kind, phase};
     let ended = j.phase.ended().map(|e| e.at as i64);
-    tx.execute(
-        "insert or replace into job(id, phase, ended_at, body) values (?1, ?2, ?3, ?4)",
-        (&j.id, j.phase.word(), ended, encode(j)?),
-    )
+    match due {
+        Due::Set(d) => tx.execute(
+            "insert into job(id, phase, ended_at, due_at, rev, body) values (?1, ?2, ?3, ?4, 1, ?5) \
+             on conflict(id) do update set phase = excluded.phase, ended_at = excluded.ended_at, \
+             due_at = excluded.due_at, rev = job.rev + 1, body = excluded.body",
+            (&j.id, j.phase.word(), ended, d, encode(j)?),
+        ),
+        Due::Keep => tx.execute(
+            "insert into job(id, phase, ended_at, due_at, rev, body) values (?1, ?2, ?3, null, 1, ?4) \
+             on conflict(id) do update set phase = excluded.phase, ended_at = excluded.ended_at, \
+             rev = job.rev + 1, body = excluded.body",
+            (&j.id, j.phase.word(), ended, encode(j)?),
+        ),
+    }
     .map_err(db)?;
     let step = |p: &Phase| (p.word(), kind(&phase(p)));
     if was.map(step) != Some(step(&j.phase)) {
@@ -158,8 +223,16 @@ impl Store {
             migrations: vitni::runtime_db::MIGRATIONS,
         })
         .map_err(db)?;
+        c.execute(
+            "insert or ignore into job_meta(key, value) values ('instance', lower(hex(randomblob(16))))",
+            [],
+        )
+        .map_err(db)?;
+        let found = urdr::outbox::on_start(&c, super::publish::STORE).map_err(db)?;
         Ok(Store {
             c,
+            changes: vec![],
+            found: Some(found),
             #[cfg(test)]
             writes: vec![],
         })
@@ -319,7 +392,7 @@ impl Store {
             Phase::Held(Held::Needs(left))
         };
         let tx = self.c.unchecked_transaction().map_err(db)?;
-        for t in ["job_event", "job_input", "job_units", "attempt"] {
+        for t in JOB_TABLES {
             tx.execute(&format!("delete from {t} where job = ?1"), [&job.id])
                 .map_err(db)?;
         }
@@ -344,9 +417,13 @@ impl Store {
             )
             .map_err(db)?;
         }
-        put(&tx, &job, None, ctx.now)?;
+        let due = due_of(&job.phase, ctx.stop_wait_s);
+        put(&tx, &job, None, ctx.now, Due::Set(due))?;
+        effect_rows(&tx, &fx, ctx.now)?;
+        let version = super::publish::bump(&tx)?;
         let sync = sync_of(&tx);
         tx.commit().map_err(db)?;
+        self.published(version, std::slice::from_ref(&job.id));
         self.wrote(Write {
             put: vec![job],
             sync,
@@ -391,9 +468,12 @@ impl Store {
         let tx = self.c.unchecked_transaction().map_err(db)?;
         tx.execute("delete from job_event where job = ?1", [&job.id])
             .map_err(db)?;
-        put(&tx, &job, None, at)?;
+        put(&tx, &job, None, at, Due::Set(None))?;
+        effect_rows(&tx, &fx, at)?;
+        let version = super::publish::bump(&tx)?;
         let sync = sync_of(&tx);
         tx.commit().map_err(db)?;
+        self.published(version, std::slice::from_ref(&job.id));
         self.wrote(Write {
             put: vec![job],
             sync,
@@ -437,7 +517,11 @@ impl Store {
                 "job {id}: an edit may not change its phase"
             )));
         }
-        put(&self.c, &j, Some(&was_phase), 0)?;
+        let tx = self.c.unchecked_transaction().map_err(db)?;
+        put(&tx, &j, Some(&was_phase), 0, Due::Keep)?;
+        let version = super::publish::bump(&tx)?;
+        tx.commit().map_err(db)?;
+        self.published(version, std::slice::from_ref(&j.id));
         self.wrote(Write {
             put: vec![j.clone()],
             sync: sync_of(&self.c),
@@ -500,9 +584,36 @@ impl Store {
         ev: Event,
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
+        Ok(self.apply_cmd(id, ev, ctx, None, None, None)?.effects)
+    }
+
+    /// [`Store::apply`] as a command (`cmd`: a duplicate returns its first outcome; `expect`: the job's version the asker
+    /// read, a job that moved is a conflict). EVIDENCE: the units the job ran, whose passes are written in the
+    /// transaction that ends it.
+    pub(super) fn apply_cmd(
+        &mut self,
+        id: &str,
+        ev: Event,
+        ctx: &Ctx,
+        cmd: Option<&super::publish::Cmd>,
+        expect: Option<u64>,
+        evidence: Option<&super::passes::Evidence>,
+    ) -> villa::Result<super::publish::Outcome> {
+        if let Some(c) = cmd
+            && let Some(first) = self.outcome_of(c)
+        {
+            return Ok(first);
+        }
         let job = self
             .get(id)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id}")))?;
+        if let Some(seen) = expect
+            && self.rev(id) != Some(seen)
+        {
+            return Err(villa::Error::conflict(format!(
+                "job {id} changed since you read it"
+            )));
+        }
         if let Event::Placed { site, .. } = &ev
             && let Some(hosts) = self.hosts_of(&job)
             && !hosts.contains(site.name())
@@ -540,8 +651,35 @@ impl Store {
                 j.placed_why = None;
             }
             let was = std::mem::replace(&mut j.phase, phase);
-            put(&tx, &j, Some(&was), ctx.now)?;
-            out.extend(fx.into_iter().map(|e| (j.id.clone(), e)));
+            let due = due_of(&j.phase, ctx.stop_wait_s);
+            put(&tx, &j, Some(&was), ctx.now, Due::Set(due))?;
+            // a build that passed leaves the artifact on the machine it ran on
+            if let (
+                Some(key),
+                Some(End {
+                    verdict,
+                    how: How::Ran(site),
+                    ..
+                }),
+            ) = (&j.builds, j.phase.ended())
+                && transition::passed(verdict)
+            {
+                super::presence::hold(&tx, site.name(), key, j.spec.role)?;
+            }
+            // the units it ran, passed at their keys: the job's pass index, written with its end
+            if let (Some(evidence), Some(stage), Some(end)) = (evidence, &j.stage, j.phase.ended())
+                && j.id == id
+                && matches!(end.verdict, forseti::Verdict::Pass | forseti::Verdict::Red)
+            {
+                super::passes::record(&tx, &stage.digest, &j.id, end.at, evidence)?;
+            }
+            // a placing is followed by its launch or its offer: at most once
+            if let Event::Placed { site, attempt, .. } = &ev {
+                super::publish::start_row(&tx, &j.id, *attempt, site, ctx.now)?;
+            }
+            let fx: Vec<(String, Effect)> = fx.into_iter().map(|e| (j.id.clone(), e)).collect();
+            effect_rows(&tx, &fx, ctx.now)?;
+            out.extend(fx);
             if let Some(End { verdict, .. }) = ended {
                 for c in self.waiting_for(&j.id)? {
                     let ev = Event::NeedEnded {
@@ -553,13 +691,34 @@ impl Store {
             }
             written.push(j);
         }
+        // the checks whose last stage ended here end in the same transaction
+        let ended: Vec<String> = written
+            .iter()
+            .filter(|j| j.phase.ended().is_some())
+            .map(|j| j.id.clone())
+            .collect();
+        super::check::end_checks(&tx, &ended)?;
+        let ids: Vec<String> = written.iter().map(|j| j.id.clone()).collect();
+        let version = if written.is_empty() {
+            super::publish::version_of(&tx)
+        } else {
+            super::publish::bump(&tx)?
+        };
+        let outcome = super::publish::Outcome {
+            effects: out,
+            version,
+        };
+        if let Some(c) = cmd {
+            super::publish::keep_outcome(&tx, c, &outcome)?;
+        }
         let sync = sync_of(&tx);
         tx.commit().map_err(db)?;
         drop(durable);
         if !written.is_empty() {
+            self.published(version, &ids);
             self.wrote(Write { put: written, sync });
         }
-        Ok(out)
+        Ok(outcome)
     }
 
     /// The hub started again: every live job's [`Event::HubRestarted`] (each in its own transaction), ALIVE saying
@@ -582,7 +741,7 @@ impl Store {
     /// Drops the jobs that ended before CUTOFF, with their history (`jobs.ended-days`).
     pub fn prune(&mut self, cutoff: u64) -> villa::Result<usize> {
         let tx = self.c.unchecked_transaction().map_err(db)?;
-        for t in ["job_event", "job_input", "job_units", "attempt"] {
+        for t in JOB_TABLES {
             tx.execute(
                 &format!(
                     "delete from {t} where job in (select id from job where phase = 'ended' and ended_at < ?1)"
@@ -641,34 +800,24 @@ impl Store {
     /// Where artifact KEY built in ROLE is: present where its builder passed (unless evicted there), building while its
     /// builder lives, else absent (never built, failed, or its builder pruned).
     pub fn artifact(&self, key: &str, role: Role) -> Artifact {
+        if let Some(m) = self.holders(key, role).into_iter().next() {
+            return Artifact::Present(m);
+        }
         let Some(row) = self.artifact_row(key, role) else {
             return Artifact::Absent;
         };
-        let Some(b) = self.get(&row.builder) else {
-            return Artifact::Absent;
-        };
-        match &b.phase {
-            Phase::Ended(End {
-                verdict,
-                how: How::Ran(site),
-                ..
-            }) if transition::passed(verdict) && !row.evicted_on.contains(site.name()) => {
-                Artifact::Present(site.name().to_string())
-            }
-            Phase::Ended(_) => Artifact::Absent,
-            _ => Artifact::Building(b.id.clone()),
+        match self.get(&row.builder) {
+            Some(b) if b.phase.ended().is_none() => Artifact::Building(b.id),
+            _ => Artifact::Absent,
         }
     }
 
-    /// The machine a build of KEY that serves a consumer of ROLE is present on ([`serving`]: the best role first), with
-    /// that build's row.
-    pub fn present(&self, key: &str, role: Role) -> Option<(String, ArtifactRow)> {
+    /// The machine a build of KEY that serves a consumer of ROLE is present on ([`serving`]: the best role first), and the
+    /// role it was built in.
+    pub fn present(&self, key: &str, role: Role) -> Option<(String, Role)> {
         serving(role)
             .iter()
-            .find_map(|r| match self.artifact(key, *r) {
-                Artifact::Present(m) => Some((m, self.artifact_row(key, *r)?)),
-                _ => None,
-            })
+            .find_map(|r| Some((self.holders(key, *r).into_iter().next()?, *r)))
     }
 
     /// The machines that hold every artifact JOB uses that the store has a row of for its role (no artifact moves
@@ -683,14 +832,18 @@ impl Store {
         let mut all: Option<BTreeSet<String>> = None;
         let role = spec.role;
         for k in spec.artifacts.iter().map(|a| a.key.0.clone()) {
-            if !serving(role)
+            // known: a runner holds it, or a build of it was claimed
+            let known = serving(role)
                 .iter()
-                .any(|r| self.artifact_row(&k, *r).is_some())
-            {
+                .any(|r| self.artifact_row(&k, *r).is_some() || !self.holders(&k, *r).is_empty());
+            if !known {
                 continue;
             }
-            let here: BTreeSet<String> =
-                self.present(&k, role).map(|(m, _)| m).into_iter().collect();
+            let here: BTreeSet<String> = serving(role)
+                .iter()
+                .map(|r| self.holders(&k, *r))
+                .find(|h| !h.is_empty())
+                .unwrap_or_default();
             all = Some(match all {
                 None => here,
                 Some(a) => a.intersection(&here).cloned().collect(),
@@ -699,12 +852,12 @@ impl Store {
         all
     }
 
-    /// Runner NAME's health (`kv` row `runner-health/NAME`): unproven when no row says otherwise.
+    /// Runner NAME's health (its `runner_health` row): unproven when no row says otherwise.
     pub fn health(&self, name: &str) -> Health {
         self.c
             .query_row(
-                "select value from kv where key = ?1",
-                [format!("{HEALTH_KV}{name}")],
+                "select body from runner_health where name = ?1",
+                [name],
                 |r| r.get::<_, String>(0),
             )
             .ok()
@@ -714,30 +867,23 @@ impl Store {
 
     /// Runner NAME's health is H now (none: the runner is gone, and its row with it).
     pub fn set_health(&mut self, name: &str, h: Option<&Health>) -> villa::Result<()> {
-        let key = format!("{HEALTH_KV}{name}");
         match h {
             Some(h) => self.c.execute(
-                "insert into kv(key, value) values (?1, ?2) on conflict(key) do update set value = excluded.value",
-                (&key, encode(h)?),
+                "insert into runner_health(name, body) values (?1, ?2) \
+                 on conflict(name) do update set body = excluded.body",
+                (name, encode(h)?),
             ),
-            None => self.c.execute("delete from kv where key = ?1", [&key]),
+            None => self
+                .c
+                .execute("delete from runner_health where name = ?1", [name]),
         }
         .map_err(db)?;
-        Ok(())
-    }
-
-    /// Artifact KEY was evicted on MACHINE (whichever role built it there).
-    pub fn evicted(&mut self, key: &str, machine: &str) -> villa::Result<()> {
-        for mut row in self.artifact_rows().into_iter().filter(|r| r.key == key) {
-            row.evicted_on.insert(machine.to_string());
-            self.put_artifact(&row)?;
-        }
         Ok(())
     }
 }
 
 /// The attempt PHASE is about, if any.
-fn attempt_of(p: &Phase) -> Option<u32> {
+pub(super) fn attempt_of(p: &Phase) -> Option<u32> {
     match p {
         Phase::Offered { attempt, .. }
         | Phase::Running { attempt, .. }

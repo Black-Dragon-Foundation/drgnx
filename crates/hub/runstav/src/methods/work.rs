@@ -48,7 +48,7 @@ pub struct MachineReport {
     pub machine: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub slots: Vec<Slot>,
-    /// Seconds the report stands; after that the machine is gone from the list until it reports again.
+    /// Seconds the report stands as a lease; when it ends the machine is gone from the list until it reports again.
     pub ttl: f64,
 }
 
@@ -61,6 +61,9 @@ pub struct Machine {
     pub slots: Vec<Slot>,
     /// The hub's own machine: always listed, never expires.
     pub local: bool,
+    /// The end of the machine's lease, seconds since the epoch; none for `local` and the runners, which hold none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_until: Option<f64>,
 }
 
 /// `machines/list`'s answer, and the data of `machines-changed`.

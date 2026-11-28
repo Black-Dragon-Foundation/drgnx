@@ -1102,9 +1102,10 @@ fn artifact_gap(st: &St, job: &Job, on: &str) -> u64 {
     job.spec
         .artifacts
         .iter()
-        .filter_map(|a| st.store.present(&a.key.0, job.spec.role))
-        .filter(|(runner, _)| runner != on)
-        .map(|(_, row)| row.size)
+        .filter_map(|a| {
+            let (runner, built) = st.store.present(&a.key.0, job.spec.role)?;
+            (runner != on).then(|| st.store.artifact_row(&a.key.0, built).map_or(0, |r| r.size))
+        })
         .sum()
 }
 

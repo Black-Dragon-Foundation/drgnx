@@ -4,33 +4,96 @@
 //! `job_artifact` row keeps the builder and the pins only. A hub whose store was reset learns presence from the hellos,
 //! without rebuilding anything.
 
-use super::store::Store;
+use super::store::{Store, db};
 use forseti::Role;
+use std::collections::BTreeSet;
+
+/// MACHINE holds artifact KEY built in ROLE (in the caller's transaction TX).
+pub(super) fn hold(
+    tx: &urdr::Connection,
+    machine: &str,
+    key: &str,
+    role: Role,
+) -> villa::Result<()> {
+    tx.execute(
+        "insert or ignore into job_presence(machine, key, role) values (?1, ?2, ?3)",
+        (machine, key, role.name()),
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
+fn role_of(word: &str) -> Role {
+    if word == Role::Gate.name() {
+        Role::Gate
+    } else {
+        Role::Author
+    }
+}
 
 impl Store {
     /// Runner MACHINE's inventory at its hello: HELD is what it holds now, and nothing else (what it no longer holds
     /// leaves the hub's view with this call).
     pub fn hello_inventory(&mut self, machine: &str, held: &[(String, Role)]) -> villa::Result<()> {
-        let _stub = (machine, held);
-        Ok(())
+        let tx = self.c.unchecked_transaction().map_err(db)?;
+        tx.execute("delete from job_presence where machine = ?1", [machine])
+            .map_err(db)?;
+        for (key, role) in held {
+            hold(&tx, machine, key, *role)?;
+        }
+        tx.commit().map_err(db)
     }
 
     /// Runner MACHINE committed artifact KEY built in ROLE: it holds it from now.
     pub fn committed(&mut self, machine: &str, key: &str, role: Role) -> villa::Result<()> {
-        let _stub = (machine, key, role);
-        Ok(())
+        hold(&self.c, machine, key, role)
     }
 
     /// Runner MACHINE evicted artifact KEY (whichever role it holds it in): it holds it no more.
     pub fn evict_on(&mut self, machine: &str, key: &str) -> villa::Result<()> {
-        let _stub = (machine, key);
+        self.c
+            .execute(
+                "delete from job_presence where machine = ?1 and key = ?2",
+                [machine, key],
+            )
+            .map_err(db)?;
         Ok(())
     }
 
     /// What runner MACHINE holds, by key and role.
     pub fn inventory(&self, machine: &str) -> Vec<(String, Role)> {
-        let _stub = machine;
-        vec![]
+        let read = || -> villa::Result<Vec<(String, Role)>> {
+            let mut st = self
+                .c
+                .prepare("select key, role from job_presence where machine = ?1 order by key, role")
+                .map_err(db)?;
+            let rows = st
+                .query_map([machine], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(db)?;
+            rows.map(|r| {
+                let (k, role) = r.map_err(db)?;
+                Ok((k, role_of(&role)))
+            })
+            .collect()
+        };
+        read().unwrap_or_default()
+    }
+
+    /// The machines that hold artifact KEY built in ROLE.
+    pub fn holders(&self, key: &str, role: Role) -> BTreeSet<String> {
+        let read = || -> villa::Result<BTreeSet<String>> {
+            let mut st = self
+                .c
+                .prepare("select machine from job_presence where key = ?1 and role = ?2")
+                .map_err(db)?;
+            let rows = st
+                .query_map([key, role.name()], |r| r.get::<_, String>(0))
+                .map_err(db)?;
+            rows.map(|r| r.map_err(db)).collect()
+        };
+        read().unwrap_or_default()
     }
 }
 

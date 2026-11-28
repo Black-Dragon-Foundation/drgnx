@@ -2780,7 +2780,6 @@ impl Queue {
                 use_: String::new(),
                 size: 0,
                 builder: j.id.clone(),
-                evicted_on: BTreeSet::new(),
                 pins: BTreeSet::new(),
                 last_used: now,
             };

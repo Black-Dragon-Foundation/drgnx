@@ -41,10 +41,14 @@
 //!   (what the filesystem gave back around an eviction) ([`crate::runners::disk`]).
 //! - the artifact index (14): `artifacts`, dropped in 22: the artifacts are the job store's (`job_artifact`).
 //!
-//! - the pass records (17): `pass_records` (one row per stage, key, unit, project and role: the machine and commit that
-//!   passed, whether the tree was dirty, the tests it ran, and when it was written and last used)
-//!   ([`crate::runners::records`]); and `pass_units` (the units a unit-keyed stage listed on its last run, per project,
-//!   role and stage, with the tree's key: what `jobs green` keys the gate's stages from).
+//! - the passes (17): `job_unit_pass` (one row per stage identity, unit and key: the job that passed it, when, and its
+//!   tests) and `job_listing` (the units a job's stage listed): views of the job store, written by `Store::apply_ended`
+//!   in the transaction that ends the job.
+//! - the rest of the job store (23): `job_presence` (what each runner holds), `job_tests`, `job_meta` (the instance and
+//!   the version), `job_cmd` (the outcome of each `(actor, req)`), `job_check` (the checks), `runner_health`,
+//!   `runner_allow` and `local_feature`; and the general outbox (24).
+//!
+//! The schema is changed in place, with no migration: a store of another schema is deleted and made again.
 //!
 //! - the wait history (18): `rq_wait`, dropped in 22: a job's waits are read off its phase history (`job_event`).
 //! - the resource graph's events (19): `graph_event` (every edge added or removed: time, `add` or `del`, the two
@@ -173,12 +177,12 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
     ),
     (
         17,
-        "create table pass_records(stage text not null, key text not null, unit text not null, \
-         project text not null, role text not null, machine text not null, \"commit\" text not null, \
-         dirty integer not null, tag text, tests integer not null, at integer not null, \
-         last_hit integer not null, primary key (stage, key, unit, project, role)); \
-         create table pass_units(project text not null, role text not null, stage text not null, \
-         tree_key text not null, units text not null, primary key (project, role, stage));",
+        "create table job_unit_pass(stage text not null, unit text not null, key text not null, \
+         job text not null, at integer not null, tests integer not null, primary key (stage, unit, key)); \
+         create index job_unit_pass_job on job_unit_pass(job); \
+         create table job_listing(job text primary key, stage text not null, tree text not null, \
+         body text not null); \
+         create index job_listing_at on job_listing(stage, tree);",
     ),
     (
         18,
@@ -195,8 +199,10 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
     ),
     (
         20,
-        "create table job(id text primary key, phase text not null, ended_at integer, body text not null); \
+        "create table job(id text primary key, phase text not null, ended_at integer, due_at integer, \
+         rev integer not null default 0, body text not null); \
          create index job_phase on job(phase, ended_at); \
+         create index job_due on job(due_at); \
          create table job_artifact(key text primary key, builder text not null, body text not null); \
          create table job_event(id integer primary key, job text not null, at integer not null, \
          phase text not null); \
@@ -217,8 +223,22 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
     ),
     (
         23,
-        "create table job_units(job text primary key, body text not null);",
+        "create table job_units(job text primary key, body text not null); \
+         create table job_presence(machine text not null, key text not null, role text not null, \
+         primary key (machine, key, role)); \
+         create table job_tests(job text primary key, ran integer not null, failed integer not null); \
+         create table job_meta(key text primary key, value text not null); \
+         create table job_cmd(actor text not null, req text not null, body text not null, \
+         primary key (actor, req)); \
+         create table job_check(id text primary key, seq integer not null, rec text not null, \
+         ended text); \
+         create table runner_health(name text primary key, body text not null); \
+         create table runner_allow(project text not null, class text not null, body text not null, \
+         primary key (project, class)); \
+         create table local_feature(project text primary key, body text not null);",
     ),
+    // the general outbox (data-flow design §8.1): the effects the job store's changes cause
+    (24, urdr::outbox::SCHEMA),
 ];
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
@@ -336,7 +356,7 @@ mod tests {
         let c = urdr::open_readonly(&dir.path().join("runtime.db")).unwrap();
         let want: &[(&str, &[&str])] = &[
             // the job store (20, 21): a job's only truth, its history, its inputs and its attempts
-            ("job", &["id", "phase", "ended_at", "body"]),
+            ("job", &["id", "phase", "ended_at", "due_at", "rev", "body"]),
             ("job_artifact", &["key", "role", "builder", "body"]),
             ("job_event", &["id", "job", "at", "phase"]),
             ("job_input", &["job", "body"]),
@@ -398,18 +418,28 @@ mod tests {
                     "dynamic_reclaim",
                 ],
             ),
-            // the pass records (17, Task 29)
+            // the passes: a view of the job store, written with the end of the job (17)
             (
-                "pass_records",
-                &[
-                    "stage", "key", "unit", "project", "role", "machine", "commit", "dirty", "tag",
-                    "tests", "at", "last_hit",
-                ],
+                "job_unit_pass",
+                &["stage", "unit", "key", "job", "at", "tests"],
             ),
-            // the unit list a stage's last run kept, for `jobs green`
+            // the unit list a job's stage listed, for `jobs green`
+            ("job_listing", &["job", "stage", "tree", "body"]),
+            // what a runner holds, as its hello and frames say (23)
+            ("job_presence", &["machine", "key", "role"]),
+            ("job_check", &["id", "seq", "rec", "ended"]),
+            // the effects a change causes (24)
             (
-                "pass_units",
-                &["project", "role", "stage", "tree_key", "units"],
+                "outbox",
+                &[
+                    "effect_id",
+                    "store",
+                    "kind",
+                    "payload",
+                    "delivery",
+                    "state",
+                    "at",
+                ],
             ),
             // the wait history (18, Task 33) is the job store's `job_event` since 22; the resource graph's events
             // (19, Task 39)

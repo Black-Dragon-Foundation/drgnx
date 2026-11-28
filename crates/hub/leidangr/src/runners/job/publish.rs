@@ -9,7 +9,8 @@
 //! - **The instance.** `instance_id` is kept in the database (`meta`), made when the file is made: a copy or a restore
 //!   that keeps it is detected by the bus's cursors, not here.
 
-use super::store::Store;
+use super::phase::Site;
+use super::store::{Store, db, decode, encode};
 use super::transition::{Ctx, Effect, Event};
 use serde::{Deserialize, Serialize};
 
@@ -40,26 +41,142 @@ pub struct Change {
     pub entities: Vec<String>,
 }
 
+/// The store's version after one more commit (in the commit's own transaction TX).
+pub(super) fn bump(tx: &urdr::Connection) -> villa::Result<u64> {
+    tx.execute(
+        "insert into job_meta(key, value) values ('version', '1') \
+         on conflict(key) do update set value = cast(value as integer) + 1",
+        [],
+    )
+    .map_err(db)?;
+    Ok(version_of(tx))
+}
+
+/// The store's version as TX sees it.
+pub(super) fn version_of(tx: &urdr::Connection) -> u64 {
+    tx.query_row(
+        "select cast(value as integer) from job_meta where key = 'version'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map_or(0, |v| v.max(0) as u64)
+}
+
+/// What an effect is called in the outbox.
+fn kind_of(e: &Effect) -> &'static str {
+    match e {
+        Effect::Cancel { .. } => "cancel",
+        Effect::Kill => "kill",
+        Effect::Ended(_) => "ended",
+        Effect::Forget { .. } => "forget",
+    }
+}
+
+/// Writes effect E of job JOB in the outbox, in the transaction that causes it: delivered at least once (every one is
+/// idempotent: cancel an attempt, kill a unit, tell an end, forget a map's keys).
+pub(super) fn effect_row(
+    tx: &urdr::Connection,
+    job: &str,
+    e: &Effect,
+    at: u64,
+) -> villa::Result<()> {
+    urdr::outbox::put(
+        tx,
+        STORE,
+        kind_of(e),
+        &encode(&(job, e))?,
+        urdr::outbox::Delivery::AtLeastOnce,
+        at,
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
+/// Writes the start of attempt ATTEMPT of job JOB on SITE (its launch here, its offer to a runner): at most once. One
+/// found without an ack after a restart is lost, never run twice.
+pub(super) fn start_row(
+    tx: &urdr::Connection,
+    job: &str,
+    attempt: u32,
+    site: &Site,
+    at: u64,
+) -> villa::Result<()> {
+    urdr::outbox::put(
+        tx,
+        STORE,
+        "start",
+        &encode(&(job, attempt, site.name()))?,
+        urdr::outbox::Delivery::AtMostOnce,
+        at,
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
+/// Keeps the outcome OUT of command CMD, for a duplicate.
+pub(super) fn keep_outcome(tx: &urdr::Connection, cmd: &Cmd, out: &Outcome) -> villa::Result<()> {
+    tx.execute(
+        "insert or ignore into job_cmd(actor, req, body) values (?1, ?2, ?3)",
+        (cmd.actor, cmd.req, encode(out)?),
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
 impl Store {
+    /// The first outcome of command CMD, when it was made before.
+    pub(super) fn outcome_of(&self, cmd: &Cmd) -> Option<Outcome> {
+        let body: String = self
+            .c
+            .query_row(
+                "select body from job_cmd where actor = ?1 and req = ?2",
+                [cmd.actor, cmd.req],
+                |r| r.get(0),
+            )
+            .ok()?;
+        decode(&body).ok()
+    }
+
+    /// A commit of VERSION wrote the jobs IDS: the one change it publishes.
+    pub(super) fn published(&mut self, version: u64, ids: &[String]) {
+        let change = Change {
+            store: STORE,
+            instance_id: self.instance_id(),
+            version,
+            entities: ids.to_vec(),
+        };
+        self.changes.push(change);
+    }
+
     /// This store's instance: made with the file, never changes.
     pub fn instance_id(&self) -> String {
-        String::new()
+        self.c
+            .query_row(
+                "select value from job_meta where key = 'instance'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default()
     }
 
     /// The store's version: one more for every commit, durable.
     pub fn version(&self) -> u64 {
-        0
+        version_of(&self.c)
     }
 
     /// Job ID's own version: one more for every change to it.
     pub fn rev(&self, id: &str) -> Option<u64> {
-        let _stub = id;
-        None
+        self.c
+            .query_row("select rev from job where id = ?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .ok()
+            .map(|v| v.max(0) as u64)
     }
 
     /// The changes committed since the last call, in order; each is published once, after its commit.
     pub fn take_changes(&mut self) -> Vec<Change> {
-        vec![]
+        std::mem::take(&mut self.changes)
     }
 
     /// EV happens to job ID, as the command CMD. A duplicate of `(actor, req)` returns the first outcome. With EXPECT (the
@@ -73,28 +190,49 @@ impl Store {
         ev: Event,
         ctx: &Ctx,
     ) -> villa::Result<Outcome> {
-        let _stub = (cmd, id, expect, ev, ctx);
-        Ok(Outcome {
-            effects: vec![],
-            version: 0,
-        })
+        self.apply_cmd(id, ev, ctx, Some(cmd), expect, None)
     }
 
     /// The effect E of job JOB was carried out: acknowledged. A second call changes nothing.
     pub fn settle(&mut self, job: &str, e: &Effect) -> villa::Result<()> {
-        let _stub = (job, e);
+        self.settle_row(kind_of(e), &encode(&(job, e))?)
+    }
+
+    /// The start of attempt ATTEMPT of job JOB on SITE was carried out (launched, or offered): acknowledged.
+    pub fn settle_start(&mut self, job: &str, attempt: u32, site: &Site) -> villa::Result<()> {
+        self.settle_row("start", &encode(&(job, attempt, site.name()))?)
+    }
+
+    /// The effect of KIND with PAYLOAD that has no ack, acknowledged.
+    pub(super) fn settle_row(&mut self, kind: &str, payload: &str) -> villa::Result<()> {
+        let ids: Vec<i64> = {
+            let mut st = self
+                .c
+                .prepare(
+                    "select effect_id from outbox where store = ?1 and kind = ?2 and payload = ?3 \
+                     and state = 'pending'",
+                )
+                .map_err(db)?;
+            st.query_map((STORE, kind, payload), |r| r.get(0))
+                .map_err(db)?
+                .collect::<Result<_, _>>()
+                .map_err(db)?
+        };
+        for id in ids {
+            urdr::outbox::ack(&self.c, id).map_err(db)?;
+        }
         Ok(())
     }
 
     /// The effects written and not yet acknowledged, oldest first.
     pub fn pending_effects(&self) -> Vec<urdr::outbox::Effect> {
-        vec![]
+        urdr::outbox::pending(&self.c, STORE).unwrap_or_default()
     }
 
     /// What the last open found in the outbox: the at-least-once effects to hand out again and the at-most-once ones that
     /// are lost. Taken once.
     pub fn started(&mut self) -> urdr::outbox::Start {
-        urdr::outbox::Start::default()
+        self.found.take().unwrap_or_default()
     }
 }
 

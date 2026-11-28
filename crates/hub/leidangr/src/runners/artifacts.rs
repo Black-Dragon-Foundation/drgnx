@@ -60,11 +60,12 @@ pub fn want(
     now: u64,
 ) -> Want {
     let key = &u.key;
-    if let Some((runner, mut row)) = store.present(&key.0, role) {
-        let built = row.role;
-        row.last_used = now;
-        if let Err(e) = store.put_artifact(&row) {
-            warn(&e);
+    if let Some((runner, built)) = store.present(&key.0, role) {
+        if let Some(mut row) = store.artifact_row(&key.0, built) {
+            row.last_used = now;
+            if let Err(e) = store.put_artifact(&row) {
+                warn(&e);
+            }
         }
         return Want::Present {
             runner,
@@ -97,7 +98,6 @@ pub fn want(
         use_: u.use_.clone(),
         size: 0,
         builder: job.0.clone(),
-        evicted_on: BTreeSet::new(),
         pins,
         last_used: now,
     };

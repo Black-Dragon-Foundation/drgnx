@@ -10,12 +10,144 @@
 //! jobs; it ends when they have. A restart reads the open checks back from the store and ends each whose stages all
 //! ended meanwhile.
 
-use super::super::check::{wire_verdict, worst};
-use super::super::checks::{CheckRec, JobEnd};
-use super::store::Store;
+use super::super::checks::{CheckRec, JobEnd, all_ended, finish};
+use super::phase::Job;
+use super::store::{Store, attempt_of, db, decode, encode};
 use super::transition::Ctx;
 use runstav::methods::runners::CheckEnded;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+#[cfg(test)]
+use super::super::check::{wire_verdict, worst};
+
+/// What a check row keeps of it: the check, and the ends of the stages a reused pass answered.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Held {
+    rec: CheckRec,
+    reused: BTreeMap<String, JobEnd>,
+}
+
+/// The kind of the outbox effect that tells a check's end; its payload is the check's id.
+const TOLD: &str = "check-ended";
+
+/// How job ID ended as read in C (the transaction that ends it, or the store's own connection): its end, the machine its
+/// last attempt ran on and when that attempt started (its phase history), and its test rows. None while it goes on.
+fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
+    let body: String = c
+        .query_row("select body from job where id = ?1", [id], |r| r.get(0))
+        .ok()?;
+    let job: Job = decode(&body).ok()?;
+    let end = job.phase.ended()?;
+    let events: Vec<(u64, super::phase::Phase)> = {
+        let mut st = c
+            .prepare("select at, phase from job_event where job = ?1 order by id")
+            .ok()?;
+        st.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .ok()?
+            .filter_map(|r| r.ok())
+            .filter_map(|(at, p)| Some((at.max(0) as u64, decode(&p).ok()?)))
+            .collect()
+    };
+    let last = events.iter().rev().find_map(|(_, p)| attempt_of(p));
+    let started = events
+        .iter()
+        .find(|(_, p)| last.is_some() && attempt_of(p) == last)
+        .map_or(end.at, |(at, _)| *at);
+    let machine = match &end.how {
+        super::phase::How::Ran(site) => site.name().to_string(),
+        _ => events
+            .iter()
+            .rev()
+            .find_map(|(_, p)| p.site())
+            .map(|s| s.name().to_string())
+            .unwrap_or_default(),
+    };
+    let tests = c
+        .query_row(
+            "select ran, failed from job_tests where job = ?1",
+            [id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .ok()
+        .map(|(a, b)| (a.max(0) as u32, b.max(0) as u32));
+    Some(JobEnd {
+        verdict: end.verdict.clone(),
+        tests,
+        machine,
+        started,
+        ended: end.at,
+        log: None,
+    })
+}
+
+/// The state of check H as C reads it: its end when every stage ended, else the stages still going on.
+fn state_in(c: &urdr::Connection, h: &Held) -> CheckState {
+    match all_ended(&h.rec, &h.reused, &|j| job_end_in(c, j)) {
+        Some(ends) => CheckState::Ended(finish(&h.rec, &ends)),
+        None => CheckState::Open {
+            waiting: h
+                .rec
+                .stages
+                .iter()
+                .filter(|s| !h.reused.contains_key(&s.job) && job_end_in(c, &s.job).is_none())
+                .map(|s| s.job.clone())
+                .collect(),
+        },
+    }
+}
+
+fn held_rows(
+    c: &urdr::Connection,
+    open_only: bool,
+) -> villa::Result<Vec<(Held, Option<CheckEnded>)>> {
+    let sql = if open_only {
+        "select rec, ended from job_check where ended is null order by seq"
+    } else {
+        "select rec, ended from job_check order by seq"
+    };
+    let mut st = c.prepare(sql).map_err(db)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
+        .map_err(db)?;
+    rows.map(|r| {
+        let (rec, ended) = r.map_err(db)?;
+        Ok((decode(&rec)?, ended.map(|e| decode(&e)).transpose()?))
+    })
+    .collect()
+}
+
+/// The jobs ENDED ended in transaction TX: every open check one of them is a stage of, whose stages have all ended now,
+/// ends in the same transaction, with the effect that tells it (the outbox's `check-ended`).
+pub(super) fn end_checks(tx: &urdr::Connection, ended: &[String]) -> villa::Result<()> {
+    if ended.is_empty() {
+        return Ok(());
+    }
+    for (h, _) in held_rows(tx, true)? {
+        if !h.rec.stages.iter().any(|s| ended.contains(&s.job)) {
+            continue;
+        }
+        if let CheckState::Ended(done) = state_in(tx, &h) {
+            tx.execute(
+                "update job_check set ended = ?2 where id = ?1",
+                (&h.rec.check, encode(&done)?),
+            )
+            .map_err(db)?;
+            urdr::outbox::put(
+                tx,
+                super::publish::STORE,
+                TOLD,
+                &encode(&h.rec.check)?,
+                urdr::outbox::Delivery::AtLeastOnce,
+                done.stages.iter().map(|s| s.ended).max().unwrap_or(0),
+            )
+            .map_err(db)?;
+        }
+    }
+    Ok(())
+}
 
 /// A check's one state.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,15 +161,19 @@ pub enum CheckState {
 impl Store {
     /// Job JOB's test rows: RAN of them ran, FAILED did not pass. Kept beside the job, for its stage's row.
     pub fn put_tests(&mut self, job: &str, ran: u32, failed: u32) -> villa::Result<()> {
-        let _stub = (job, ran, failed);
+        self.c
+            .execute(
+                "insert or replace into job_tests(job, ran, failed) values (?1, ?2, ?3)",
+                (job, ran, failed),
+            )
+            .map_err(db)?;
         Ok(())
     }
 
     /// How job ID ended, as a check's stage row says it (none while it goes on): its end, the machine its last attempt
     /// ran on and when that attempt started (its phase history), and its test rows.
     pub fn job_end(&self, id: &str) -> Option<JobEnd> {
-        let _stub = id;
-        None
+        job_end_in(&self.c, id)
     }
 
     /// A check REC is under way. REUSED: the stages a pass answered (no job ran them), by job id. It ends at once when no
@@ -48,30 +184,104 @@ impl Store {
         reused: &BTreeMap<String, JobEnd>,
         ctx: &Ctx,
     ) -> villa::Result<CheckState> {
-        let _stub = (rec, reused, ctx, wire_verdict, worst);
-        Ok(CheckState::Open { waiting: vec![] })
+        let exists: bool = self
+            .c
+            .query_row(
+                "select count(*) from job_check where id = ?1",
+                [&rec.check],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(db)?
+            > 0;
+        if exists {
+            return Err(villa::Error::invalid(format!(
+                "check {} is in the store already",
+                rec.check
+            )));
+        }
+        let held = Held {
+            rec: rec.clone(),
+            reused: reused.clone(),
+        };
+        let tx = self.c.unchecked_transaction().map_err(db)?;
+        tx.execute(
+            "insert into job_check(id, seq, rec, ended) \
+             values (?1, (select coalesce(max(seq), 0) + 1 from job_check), ?2, null)",
+            (&rec.check, encode(&held)?),
+        )
+        .map_err(db)?;
+        let state = state_in(&tx, &held);
+        if let CheckState::Ended(done) = &state {
+            tx.execute(
+                "update job_check set ended = ?2 where id = ?1",
+                (&rec.check, encode(done)?),
+            )
+            .map_err(db)?;
+            urdr::outbox::put(
+                &tx,
+                super::publish::STORE,
+                TOLD,
+                &encode(&rec.check)?,
+                urdr::outbox::Delivery::AtLeastOnce,
+                ctx.now,
+            )
+            .map_err(db)?;
+        }
+        tx.commit().map_err(db)?;
+        Ok(state)
     }
 
     /// Check ID, with its state.
     pub fn check(&self, id: &str) -> Option<(CheckRec, CheckState)> {
-        let _stub = id;
-        None
+        let (rec, ended): (String, Option<String>) = self
+            .c
+            .query_row(
+                "select rec, ended from job_check where id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()?;
+        let held: Held = decode(&rec).ok()?;
+        let state = match ended {
+            Some(e) => CheckState::Ended(decode(&e).ok()?),
+            None => state_in(&self.c, &held),
+        };
+        Some((held.rec, state))
     }
 
     /// The checks the store holds that have not ended, by id.
     pub fn open_checks(&self) -> Vec<(CheckRec, CheckState)> {
-        vec![]
+        held_rows(&self.c, true)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(h, _)| {
+                let state = state_in(&self.c, &h);
+                (h.rec, state)
+            })
+            .collect()
     }
 
     /// The checks that ended and were not told yet, oldest first.
     pub fn untold(&self) -> Vec<CheckEnded> {
-        vec![]
+        let mut out = vec![];
+        for e in self
+            .pending_effects()
+            .into_iter()
+            .filter(|e| e.kind == TOLD)
+        {
+            let Ok(id) = decode::<String>(&e.payload) else {
+                continue;
+            };
+            if let Some((_, CheckState::Ended(done))) = self.check(&id) {
+                out.push(done);
+            }
+        }
+        out
     }
 
     /// Check ID's end was told: acknowledged. A second call changes nothing.
     pub fn told(&mut self, id: &str) -> villa::Result<()> {
-        let _stub = id;
-        Ok(())
+        self.settle_row(TOLD, &encode(&id)?)
     }
 }
 

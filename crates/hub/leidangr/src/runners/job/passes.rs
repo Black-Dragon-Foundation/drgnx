@@ -6,13 +6,12 @@
 //! The index is write-through: `job_unit_pass(stage, unit, key, job, at, tests)` is written by [`Store::apply_ended`]
 //! beside the job's own row, and goes with the job at its prune.
 
-use super::store::Store;
-use super::transition::{Ctx, Effect};
+use super::store::{Store, db, decode, encode};
+use super::transition::{Ctx, Effect, Event};
 use forseti::Verdict;
-use forseti::passkey::UnitDef;
+use forseti::passkey::{self, UnitDef};
 use forseti::stage::StageId;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 /// Where a stage's job sits in the pass index: its stage's identity ([`StageId::digest`]) and the tree it ran at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +36,25 @@ pub struct Evidence {
     pub units: Vec<UnitResult>,
 }
 
+/// The passes of EV's units that passed, written for job JOB of stage STAGE, ended at AT (in the transaction that ends it).
+pub(super) fn record(
+    tx: &urdr::Connection,
+    stage: &str,
+    job: &str,
+    at: u64,
+    ev: &Evidence,
+) -> villa::Result<()> {
+    for u in ev.units.iter().filter(|u| u.passed) {
+        tx.execute(
+            "insert or replace into job_unit_pass(stage, unit, key, job, at, tests) \
+             values (?1, ?2, ?3, ?4, ?5, ?6)",
+            (stage, &u.unit, &u.key, job, at as i64, u.tests),
+        )
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Job ID's verdict VERDICT, with the units it ran: the job's end and, in the same transaction, a pass for each unit
     /// of EV that passed (only when the job ends passed or red: a timeout, a kill or an infra end leaves rows half
@@ -48,32 +66,82 @@ impl Store {
         ev: &Evidence,
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
-        let _stub = (id, verdict, ev, ctx);
-        Ok(vec![])
+        Ok(self
+            .apply_cmd(id, Event::Verdict(verdict), ctx, None, None, Some(ev))?
+            .effects)
     }
 
     /// The job and the time of the pass of UNIT at KEY in STAGE, when there is one.
     pub fn pass(&self, stage: &str, unit: &str, key: &str) -> Option<(String, u64)> {
-        let _stub = (stage, unit, key);
-        None
+        self.c
+            .query_row(
+                "select job, at from job_unit_pass where stage = ?1 and unit = ?2 and key = ?3",
+                [stage, unit, key],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .ok()
+            .map(|(j, at)| (j, at.max(0) as u64))
     }
 
     /// Keeps the unit list job JOB's stage listed (`NAME DIR DEP…`), beside its row.
     pub fn put_listing(&mut self, job: &str, units: &[UnitDef]) -> villa::Result<()> {
-        let _stub = (job, units);
+        let stage = self.get(job).and_then(|j| j.stage).unwrap_or(StageRef {
+            digest: String::new(),
+            tree: String::new(),
+        });
+        self.c
+            .execute(
+                "insert or replace into job_listing(job, stage, tree, body) values (?1, ?2, ?3, ?4)",
+                (job, &stage.digest, &stage.tree, encode(&units)?),
+            )
+            .map_err(db)?;
         Ok(())
     }
 
     /// The unit list job JOB listed.
     pub fn listing(&self, job: &str) -> Option<Vec<UnitDef>> {
-        let _stub = job;
-        None
+        let body: String = self
+            .c
+            .query_row("select body from job_listing where job = ?1", [job], |r| {
+                r.get(0)
+            })
+            .ok()?;
+        decode(&body).ok()
     }
 
     /// The unit list of the latest job of STAGE at TREE that listed one.
     pub fn unit_list(&self, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
-        let _stub = (stage, tree);
-        None
+        let body: String = self
+            .c
+            .query_row(
+                "select body from job_listing where stage = ?1 and tree = ?2 order by rowid desc limit 1",
+                [stage, tree],
+                |r| r.get(0),
+            )
+            .ok()?;
+        decode(&body).ok()
+    }
+
+    /// The keys of stage ID's units at TREE (its files FILES): what a job of it is judged by (`gate`: the keys `jobs
+    /// green` asks, any other the keys of every unit). None: the stage lists units and no job of it at this tree has
+    /// listed them.
+    fn keys_at(
+        &self,
+        id: &StageId,
+        tree: &str,
+        files: &[(String, String)],
+        gate: bool,
+    ) -> Option<std::collections::BTreeMap<String, String>> {
+        let units = if id.needs_listing() {
+            self.unit_list(&id.digest(), tree)?
+        } else {
+            vec![]
+        };
+        Some(if gate {
+            id.gate_keys(&units, files)
+        } else {
+            id.unit_keys(&units, files)
+        })
     }
 
     /// The units of stage ID at TREE (its files FILES) that have no pass at their key within MAX_AGE seconds of NOW: what
@@ -87,15 +155,17 @@ impl Store {
         now: u64,
         max_age: Option<u64>,
     ) -> Option<Vec<String>> {
-        let _stub = (
-            id,
-            tree,
-            files,
-            now,
-            max_age,
-            BTreeMap::<String, String>::new(),
-        );
-        None
+        let keys = self.keys_at(id, tree, files, true)?;
+        let stage = id.digest();
+        Some(
+            keys.into_iter()
+                .filter(|(unit, key)| {
+                    self.pass(&stage, unit, key)
+                        .is_none_or(|(_, at)| !passkey::fresh_enough(at, now, max_age))
+                })
+                .map(|(unit, _)| unit)
+                .collect(),
+        )
     }
 
     /// The job and time of the pass that answers stage ID at TREE whole, when every unit of it has a pass at its key.
@@ -105,8 +175,16 @@ impl Store {
         tree: &str,
         files: &[(String, String)],
     ) -> Option<(String, u64)> {
-        let _stub = (id, tree, files);
-        None
+        let keys = self.keys_at(id, tree, files, false)?;
+        let stage = id.digest();
+        let mut latest: Option<(String, u64)> = None;
+        for (unit, key) in &keys {
+            let p = self.pass(&stage, unit, key)?;
+            if latest.as_ref().is_none_or(|l| p.1 > l.1) {
+                latest = Some(p);
+            }
+        }
+        latest
     }
 }
 
@@ -407,7 +485,8 @@ mod tests {
             let id = stage(Role::Gate);
             let trees = [files("a1", "b1"), files("a2", "b2")];
             // the model: (tree, unit) -> the time of its pass; and the trees with a listing
-            let mut model: BTreeMap<(usize, &str), u64> = BTreeMap::new();
+            let mut model: std::collections::BTreeMap<(usize, &str), u64> =
+                std::collections::BTreeMap::new();
             let mut listed = [false; 2];
             let mut n = 0u32;
             let mut now = 1_000u64;

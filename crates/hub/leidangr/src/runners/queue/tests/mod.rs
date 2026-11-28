@@ -2115,7 +2115,6 @@ fn present(key: &str, kind: &str, runner: &str, size: u64) -> (jb::ArtifactRow, 
         use_: "ro".into(),
         size,
         builder: format!("b{}", &key[..8]),
-        evicted_on: BTreeSet::new(),
         pins: BTreeSet::new(),
         last_used: 2,
     };

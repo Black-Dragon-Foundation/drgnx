@@ -39,7 +39,7 @@ pub struct Registry {
 #[derive(Debug)]
 struct Reported {
     slots: Vec<Slot>,
-    expires: f64,
+    lease: Lease,
 }
 
 /// A reporting machine's lease: the one state a report has. A report grants [`Lease::Held`] until a time; the sweep
@@ -54,31 +54,29 @@ pub enum Lease {
 impl Registry {
     /// Machine M's lease: none for a machine that never reported (and for `local` and the runners, which hold none).
     pub fn lease(&self, m: &str) -> Option<Lease> {
-        let _stub = m;
-        None
+        self.remote.get(m).map(|r| r.lease)
     }
 
-    /// R stands from NOW for its ttl; a second report for the machine replaces the first.
+    /// R stands from NOW for its ttl: a new lease; a second report for the machine replaces the first.
     pub fn report(&mut self, r: MachineReport, now: f64) {
         self.remote.insert(
             r.machine,
             Reported {
                 slots: r.slots,
-                expires: now + r.ttl,
+                lease: Lease::Held { until: now + r.ttl },
             },
         );
     }
 
-    /// Drop the reports that stood until NOW or earlier; their machines' names, sorted. `local` never expires.
+    /// Move the leases that ended by NOW (held until NOW or earlier) to [`Lease::Expired`], once; their machines' names,
+    /// sorted. `local` holds no lease.
     pub fn expire(&mut self, now: f64) -> Vec<String> {
-        let gone: Vec<String> = self
-            .remote
-            .iter()
-            .filter(|(_, r)| r.expires <= now)
-            .map(|(m, _)| m.clone())
-            .collect();
-        for m in &gone {
-            self.remote.remove(m);
+        let mut gone = vec![];
+        for (m, r) in &mut self.remote {
+            if matches!(r.lease, Lease::Held { until } if until <= now) {
+                r.lease = Lease::Expired { at: now };
+                gone.push(m.clone());
+            }
         }
         gone
     }
@@ -106,20 +104,26 @@ impl Registry {
             machine: LOCAL.to_string(),
             slots: self.local.clone(),
             local: true,
+            lease_until: None,
         }];
         v.extend(self.runners.iter().map(|m| Machine {
             machine: m.clone(),
             slots: Vec::new(),
             local: false,
+            lease_until: None,
         }));
         v.extend(
             self.remote
                 .iter()
                 .filter(|(m, _)| !self.runners.contains(m))
-                .map(|(m, r)| Machine {
-                    machine: m.clone(),
-                    slots: r.slots.clone(),
-                    local: false,
+                .filter_map(|(m, r)| match r.lease {
+                    Lease::Held { until } => Some(Machine {
+                        machine: m.clone(),
+                        slots: r.slots.clone(),
+                        local: false,
+                        lease_until: Some(until),
+                    }),
+                    Lease::Expired { .. } => None,
                 }),
         );
         v

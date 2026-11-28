@@ -263,7 +263,7 @@ fn a_job_runs_only_where_all_its_artifacts_are() {
     assert_eq!(s.hosts_of(&one), Some(["r1".to_string()].into()));
     assert_eq!(s.hosts_of(&both), Some(Default::default()));
     // an eviction takes the machine away
-    s.evicted("aaa", "r1").unwrap();
+    s.evict_on("r1", "aaa").unwrap();
     assert_eq!(s.hosts_of(&one), Some(Default::default()));
 }
 

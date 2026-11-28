@@ -38,7 +38,7 @@ impl LiveJob {
 }
 
 /// How a job ended, as its check's row needs it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobEnd {
     pub verdict: forseti::Verdict,
     pub tests: Option<(u32, u32)>,
@@ -49,14 +49,14 @@ pub struct JobEnd {
 }
 
 /// One stage of a check under way.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StageRec {
     pub stage: String,
     pub job: String,
 }
 
 /// A check under way.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CheckRec {
     pub check: String,
     pub project: String,
@@ -225,7 +225,7 @@ impl Checks {
 }
 
 /// Every stage's end of REC (a reused one, else its job's as END_OF reads it), or none while one goes on.
-fn all_ended(
+pub(crate) fn all_ended(
     rec: &CheckRec,
     reused: &BTreeMap<String, JobEnd>,
     end_of: &dyn Fn(&str) -> Option<JobEnd>,
@@ -242,7 +242,7 @@ fn all_ended(
         .collect()
 }
 
-fn finish(rec: &CheckRec, ends: &BTreeMap<String, JobEnd>) -> CheckEnded {
+pub(crate) fn finish(rec: &CheckRec, ends: &BTreeMap<String, JobEnd>) -> CheckEnded {
     let stages: Vec<StageEnded> = rec
         .stages
         .iter()

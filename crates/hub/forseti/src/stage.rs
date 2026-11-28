@@ -53,23 +53,73 @@ pub struct StageId {
 impl StageId {
     /// The identity as 64 hex digits: what two jobs of one stage at one tree join on, with the tree.
     pub fn digest(&self) -> String {
-        String::new()
+        let mut f = Feed(Sha256::new());
+        f.str("stage-id-v1");
+        f.str(&self.platform());
+        f.str(&self.stage);
+        f.str(&self.selector);
+        f.str(&self.entry_hash);
+        f.0.update((self.key.lists as u8).to_le_bytes());
+        for list in [&self.key.inputs, &self.key.key_ignore] {
+            f.0.update((list.len() as u64).to_le_bytes());
+            for s in list {
+                f.str(s);
+            }
+        }
+        let x = &self.key.extras;
+        for s in x.files.iter().chain(&x.whole_tree).chain(&x.global_dirs) {
+            f.str(s);
+        }
+        for (a, b) in &x.deps {
+            f.str(a);
+            f.str(b);
+        }
+        for (u, ps) in &x.key_paths {
+            f.str(u);
+            for p in ps {
+                f.str(p);
+            }
+        }
+        hex(f)
     }
 
     /// What a job of this identity joins and is reused by at the tree TREE_KEY.
     pub fn join_key(&self, tree_key: &str) -> String {
-        let _stub = tree_key;
-        String::new()
+        let mut f = Feed(Sha256::new());
+        f.str("stage-join-v1");
+        f.str(&self.digest());
+        f.str(tree_key);
+        hex(f)
     }
 
-    /// The platform text every unit key of the stage carries.
+    /// The platform text every unit key of the stage carries: who (project, role), what it runs on (toolchain, stamp,
+    /// artifacts) and where (architecture).
     pub fn platform(&self) -> String {
-        String::new()
+        format!(
+            "{}|{}|{}|{}|{}|{}",
+            self.project,
+            self.role.name(),
+            self.toolchain,
+            self.artifacts.join(","),
+            self.env_stamp,
+            self.arch
+        )
     }
 
     /// The architecture a job of this stage is placed on.
     pub fn arch(&self) -> &str {
-        ""
+        &self.arch
+    }
+
+    fn stage_key<'a>(&'a self, platform: &'a str) -> StageKey<'a> {
+        StageKey {
+            stage: &self.stage,
+            options: &self.selector,
+            platform,
+            entry_hash: &self.entry_hash,
+            inputs: &self.key.inputs,
+            key_ignore: &self.key.key_ignore,
+        }
     }
 
     /// The key of every unit of UNITS at the tree FILES (`(path, git blob id)`). The unit `.` is the whole tree.
@@ -78,20 +128,14 @@ impl StageId {
         units: &[UnitDef],
         files: &[(String, String)],
     ) -> BTreeMap<String, String> {
-        let _stub = (files, Sha256::new(), Feed(Sha256::new()));
-        let _: Option<StageKey> = None;
-        let mut out: BTreeMap<String, String> = units
-            .iter()
-            .map(|u| (u.name.clone(), String::new()))
-            .collect();
-        out.insert(passkey::PROJECT.to_string(), String::new());
-        out
+        let platform = self.platform();
+        passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
     }
 
     /// Whether the keys of this stage need its unit list: it lists units, and none of them is keyed by claims (a stage
     /// with `key-paths` is asked for its one whole-tree key).
     pub fn needs_listing(&self) -> bool {
-        false
+        self.key.lists && self.key.extras.key_paths.is_empty()
     }
 
     /// The keys `jobs green` asks for: a stage with `key-paths` its one whole-tree key (the unit `.`), any other the
@@ -101,8 +145,14 @@ impl StageId {
         units: &[UnitDef],
         files: &[(String, String)],
     ) -> BTreeMap<String, String> {
-        let _stub = (units, files);
-        BTreeMap::new()
+        if self.key.extras.key_paths.is_empty() {
+            let platform = self.platform();
+            passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
+        } else {
+            self.unit_key(passkey::PROJECT, &[], files)
+                .map(|k| BTreeMap::from([(passkey::PROJECT.to_string(), k)]))
+                .unwrap_or_default()
+        }
     }
 
     /// The key of UNIT among UNITS at FILES: the one function; the whole tree is `unit_key(".", …)`.
@@ -112,9 +162,18 @@ impl StageId {
         units: &[UnitDef],
         files: &[(String, String)],
     ) -> Option<String> {
-        let _stub = (unit, units, files);
-        None
+        let platform = self.platform();
+        let key = self.stage_key(&platform);
+        if unit == passkey::PROJECT {
+            // the whole tree: every file the stage reads, whatever the units are
+            return passkey::unit_keys(&key, &[], files, &self.key.extras).remove(passkey::PROJECT);
+        }
+        passkey::unit_keys(&key, units, files, &self.key.extras).remove(unit)
     }
+}
+
+fn hex(f: Feed) -> String {
+    f.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

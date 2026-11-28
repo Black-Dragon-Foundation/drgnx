@@ -2946,6 +2946,14 @@
             "additionalProperties": false,
             "description": "A machine as the hub lists it.",
             "properties": {
+              "lease_until": {
+                "description": "The end of the machine's lease, seconds since the epoch; none for `local` and the runners, which hold none.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "local": {
                 "description": "The hub's own machine: always listed, never expires.",
                 "type": "boolean"
@@ -31685,6 +31693,14 @@
             "additionalProperties": false,
             "description": "A machine as the hub lists it.",
             "properties": {
+              "lease_until": {
+                "description": "The end of the machine's lease, seconds since the epoch; none for `local` and the runners, which hold none.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "local": {
                 "description": "The hub's own machine: always listed, never expires.",
                 "type": "boolean"
@@ -31855,7 +31871,7 @@
             "type": "array"
           },
           "ttl": {
-            "description": "Seconds the report stands; after that the machine is gone from the list until it reports again.",
+            "description": "Seconds the report stands as a lease; when it ends the machine is gone from the list until it reports again.",
             "format": "double",
             "type": "number"
           }
@@ -31899,6 +31915,14 @@
         "additionalProperties": false,
         "description": "A machine as the hub lists it.",
         "properties": {
+          "lease_until": {
+            "description": "The end of the machine's lease, seconds since the epoch; none for `local` and the runners, which hold none.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "local": {
             "description": "The hub's own machine: always listed, never expires.",
             "type": "boolean"
