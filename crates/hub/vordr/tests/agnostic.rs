@@ -6,11 +6,12 @@
 use std::path::{Path, PathBuf};
 
 /// The product trees (relative to `crates/hub/`).
-const TREES: [&str; 5] = [
+const TREES: [&str; 6] = [
     "sleipnir/src",
     "forseti/src",
     "vordr/src",
     "leidangr/src/runners",
+    "leidangr/src/exec",
     "ratatoskr/src/runners",
 ];
 
@@ -31,7 +32,19 @@ const DENY: [&str; 10] = [
 /// The overlay: the files that may name a tool, each with the reason and its owner (path under `crates/hub/`). The
 /// runner's own formats are generic (`exit`, `regex`, `tap`, `junit`, the `args` template, the `lines` unit listing);
 /// a tool's output, selection and unit listing are turned into them by its preset.
-const PLUGINS: [(&str, &str); 6] = [
+const PLUGINS: [(&str, &str); 9] = [
+    (
+        "leidangr/src/exec/kind.rs",
+        "the names of a local job's kind, one of them a tool's (owner: Task 26, which retires local jobs for the runners)",
+    ),
+    (
+        "leidangr/src/exec/summary.rs",
+        "reads a local job's log for failing names by its kind (owner: Task 26, with the kinds)",
+    ),
+    (
+        "leidangr/src/exec/toolchain.rs",
+        "this machine's tool versions and the tool variables a session's sandbox keeps (owner: Task 26, with the kinds)",
+    ),
     (
         "forseti/src/dialect.rs",
         "refuses the removed tool-named dialects, naming the `args` template (owner: runners B4)",

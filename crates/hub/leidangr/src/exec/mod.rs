@@ -17,11 +17,16 @@
 pub mod container;
 pub mod ends;
 pub mod keys;
+pub mod kind;
 pub mod net;
 pub mod packages;
 pub mod progress;
 pub mod summary;
+pub mod toolchain;
 pub mod unit;
+
+pub use toolchain::env_stamp;
+use toolchain::tool_env;
 
 use crate::agents::launch::{self, NetCell};
 use crate::agents::lock::{Enforced, LaunchPlan};
@@ -33,7 +38,7 @@ use crate::runners::queue::{
 use crate::runners::sync;
 use crate::sandbox::SessionShape;
 use gleipnir::{Refusal, Rule};
-use runstav::methods::exec::{ExecDone, ExecKind, ExecRow, ExecStatus, ExecSummary, StartParams};
+use runstav::methods::exec::{ExecDone, ExecRow, ExecStatus, ExecSummary, StartParams};
 use runstav::wire::{Error, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -75,28 +80,6 @@ pub enum CheckKind {
     Domr,
     Other,
     Container,
-}
-
-impl CheckKind {
-    fn name(self) -> &'static str {
-        match self {
-            CheckKind::Cargo => "cargo",
-            CheckKind::Ert => "ert",
-            CheckKind::Domr => "domr",
-            CheckKind::Other => "other",
-            CheckKind::Container => "container",
-        }
-    }
-
-    fn from_name(s: &str) -> CheckKind {
-        match s {
-            "cargo" => CheckKind::Cargo,
-            "ert" => CheckKind::Ert,
-            "container" => CheckKind::Container,
-            "domr" => CheckKind::Domr,
-            _ => CheckKind::Other,
-        }
-    }
 }
 
 /// A job to start.
@@ -680,30 +663,6 @@ pub fn moved_line(files: &[String]) -> String {
         "its tree moved while it ran ({}): no facts kept; a file a run writes belongs in .gitignore",
         some_paths(files)
     )
-}
-
-/// The Emacs build and the Rust toolchain on this machine (`emacs`, `rustc`, `cargo` `--version`'s first lines, `none`
-/// for one that is missing), read once: as `core/drgnx-affected.el`'s stamp.
-pub fn env_stamp() -> &'static str {
-    static STAMP: OnceLock<String> = OnceLock::new();
-    STAMP.get_or_init(|| {
-        let tool = |p: &str| {
-            crate::proc::Command::new(p)
-                .arg("--version")
-                .stdin(std::process::Stdio::null())
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .and_then(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .next()
-                        .map(|l| l.trim().to_string())
-                })
-                .unwrap_or_else(|| "none".into())
-        };
-        [tool("emacs"), tool("rustc"), tool("cargo")].join("\n")
-    })
 }
 
 /// SPEC's facts at submit: its tree's key (the hardened capture of `sleipnir::sync::capture`: the commit's tree, plus
@@ -1372,13 +1331,7 @@ impl Inner {
         let remote = q
             .as_ref()
             .is_some_and(|q| q.machine.as_deref().is_some_and(|n| n != queue::LOCAL));
-        let kind = match m.kind.as_str() {
-            "cargo" => ExecKind::Cargo,
-            "ert" => ExecKind::Ert,
-            "domr" => ExecKind::Domr,
-            "container" => ExecKind::Container,
-            _ => ExecKind::Other,
-        };
+        let kind = kind::exec_kind(&m.kind);
         Some(ExecRow {
             id: m.id,
             session: m.session,
@@ -3150,19 +3103,6 @@ fn tail_bytes(path: &Path, max: u64) -> Vec<u8> {
         return Vec::new();
     }
     buf
-}
-
-/// The environment a session's job gets inside its sandbox: the tool paths, nothing else of the hub's.
-fn tool_env(shell: &crate::shell_env::ShellEnv) -> Vec<(String, String)> {
-    ["PATH", "LANG", "TERM", "CARGO_HOME", "RUSTUP_HOME"]
-        .iter()
-        .filter_map(|k| {
-            shell
-                .var_os(k)
-                .and_then(|v| v.into_string().ok())
-                .map(|v| (k.to_string(), v))
-        })
-        .collect()
 }
 
 /// A method's error: CODE and MESSAGE (the handlers in `ratatoskr::exec` answer with it too).
