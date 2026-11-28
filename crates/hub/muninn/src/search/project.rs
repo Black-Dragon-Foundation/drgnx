@@ -296,8 +296,6 @@ pub enum Wait {
     DiskFloor,
     /// No source answers its probe (none set up, or none that answers now); the engine's reason when it has one.
     NoSource(Option<String>),
-    /// Another program holds the device the engine needs.
-    Held { device: String, by: String },
 }
 
 /// Why tier 2's pass failed.
@@ -950,9 +948,6 @@ impl Project {
             // no source at all, or none answered its probe (a built-in model not downloaded, a server not there)
             Tier2::Waiting(Wait::NoSource(Some(why))) => RootState::Paused(PauseWhy::Engine(why)),
             Tier2::Waiting(Wait::NoSource(None)) => RootState::Paused(PauseWhy::NoEmbedder),
-            Tier2::Waiting(Wait::Held { device, by }) => {
-                RootState::Paused(PauseWhy::Engine(format!("{by} uses {device}")))
-            }
             Tier2::Failed { reason, .. } => {
                 RootState::Paused(PauseWhy::Failed(reason.detail().to_owned()))
             }

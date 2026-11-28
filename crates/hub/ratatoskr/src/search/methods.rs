@@ -2531,7 +2531,6 @@ fn tier2_name(t: &Tier2) -> &'static str {
         Tier2::Waiting(Wait::Load) => "load",
         Tier2::Waiting(Wait::DiskFloor) => "disk-floor",
         Tier2::Waiting(Wait::NoSource(_)) => "no-source",
-        Tier2::Waiting(Wait::Held { .. }) => "held",
         Tier2::Failed { .. } => "failed",
     }
 }

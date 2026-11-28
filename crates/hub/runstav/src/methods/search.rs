@@ -151,11 +151,13 @@ pub struct StatusAnswer {
     /// Where each fingerprint's vectors come from here: its chain of sources as the last pass of tier 2 left it.
     pub sources: Vec<ChainStatus>,
     pub worker: WorkerStatus,
-    /// `stopped`, `idle`, `running`, `typing`, `battery`, `load`, `disk-floor`, `paused` or `failed`.
+    /// Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,
+    /// `disk-floor`, `no-source` or `failed` (tried again when due).
     pub tier2: String,
     /// The root's state as the user sees it: `idle`, `running`, `paused` or `stopped` (Hrafn redesign §11A).
     pub state: String,
-    /// Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor` or `no-embedder`, and its words.
+    /// Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` or `failed`, and
+    /// its words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<PauseReason>,
     /// Vectors tier 2 wrote since the hub opened the project.
@@ -182,7 +184,8 @@ pub struct SourceEntry {
     pub id: String,
     /// `cache`, `lookup`, `embed`, `engine` or `builtin`.
     pub kind: String,
-    /// `answering`, `down`, `held` (battery) or `no text` (a remote not allowed text).
+    /// `answering`, `down`, `held` (battery, or another program uses the engine's device: `why` says which) or
+    /// `no text` (a remote not allowed text).
     pub state: String,
     /// Why it is down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -201,7 +204,7 @@ pub struct TreeInfo {
     /// The git door: `cli`, or `gix` for a tree an agent's sandbox touched.
     pub door: String,
     pub differing_files: u32,
-    /// Whether the project's watcher serves it (else a query checks it, at most every 5 s).
+    /// Whether the project's watcher serves it (else every query checks it; queries at once share one check).
     pub watched: bool,
 }
 
@@ -236,7 +239,8 @@ pub struct ModelCount {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PauseReason {
-    /// `user`, `battery`, `load`, `disk-floor` or `no-embedder`.
+    /// `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the
+    /// last pass's failure, tried again when due).
     pub name: String,
     pub text: String,
 }
