@@ -44,7 +44,12 @@ async fn facts(db: &CoordDb, id: &str) -> villa::Result<Facts> {
             };
             let p = entity::by_id(c, &lane.plan)?;
             let plan = p.as_ref().and_then(|p| p.title.clone()).unwrap_or_else(|| lane.plan.clone());
-            let path = p.and_then(|p| p.data["path"].as_str().map(str::to_owned));
+            let path = p.and_then(|p| {
+                p.data["records"]["file"]
+                    .as_str()
+                    .or(p.data["path"].as_str())
+                    .map(str::to_owned)
+            });
             let (task, number) = match &lane.current {
                 Some(t) => {
                     let e = entity::by_id(c, t)?;
@@ -73,6 +78,11 @@ async fn facts(db: &CoordDb, id: &str) -> villa::Result<Facts> {
         })
         .await
         .map_err(internal)?;
+    // the task as its plan names it: `NUMBER TITLE`
+    let task = match (task, &number) {
+        (Some(t), Some(n)) => Some(format!("{n} {t}")),
+        (t, _) => t,
+    };
     let wave = match (path, number) {
         (Some(p), Some(n)) => crate::clock::blocking(move || wave_of(&p, &n))
             .await
@@ -92,9 +102,50 @@ async fn facts(db: &CoordDb, id: &str) -> villa::Result<Facts> {
 
 /// The brief's text.
 fn render(f: &Facts) -> String {
-    // stub (red first): an empty brief
-    let _read = (&f.lane, &f.plan, &f.wave, &f.task, &f.run, &f.notes);
-    String::new()
+    let l = &f.lane;
+    let mut out = format!("lane {} of {}", l.name, f.plan);
+    if let Some(w) = &f.wave {
+        out.push_str(&format!(", {w}"));
+    }
+    out.push_str(&format!(" ({}", l.state.word()));
+    if let Some(a) = &l.agent {
+        out.push_str(&format!(", {a}"));
+    }
+    out.push_str(")\n");
+    out.push_str(&format!(
+        "branch {} in {}, from {}, at {}",
+        l.branch,
+        l.worktree,
+        l.base,
+        l.head.as_deref().unwrap_or("an unknown head")
+    ));
+    match l.uncommitted {
+        Some(n) => out.push_str(&format!(", {n} uncommitted\n")),
+        None => out.push('\n'),
+    }
+    match &f.run {
+        Some((id, verdict)) => out.push_str(&format!("last run {id}: {verdict}\n")),
+        None => out.push_str("no run yet\n"),
+    }
+    if let Some(t) = &f.task {
+        out.push_str(&format!("task {t}\n"));
+    }
+    if let Some(s) = &l.next_step {
+        out.push_str(&format!("next: {s}\n"));
+    }
+    if !l.waits_for.is_empty() {
+        out.push_str(&format!("waits for {}\n", l.waits_for.join(", ")));
+    }
+    if !l.owns.is_empty() {
+        out.push_str(&format!("owns {}\n", l.owns.join(", ")));
+    }
+    if !f.notes.is_empty() {
+        out.push_str("notes:\n");
+        for n in &f.notes {
+            out.push_str(&format!("- {n}\n"));
+        }
+    }
+    out
 }
 
 /// Lane LANE's resume brief.

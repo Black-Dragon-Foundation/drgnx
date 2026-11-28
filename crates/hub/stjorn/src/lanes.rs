@@ -115,10 +115,8 @@ pub async fn refresh_all(db: &CoordDb) -> villa::Result<usize> {
         .read(|c| Ok(lanes::list(c, None)?))
         .await
         .map_err(internal)?;
-    // stub (red first): nothing is read yet
     let seen: Vec<(String, Option<String>, Option<u32>)> = crate::clock::blocking(move || {
         all.into_iter()
-            .take(0)
             .map(|l| {
                 let wt = Path::new(&l.worktree);
                 let n = wt.exists().then(|| uncommitted(wt).len() as u32);
