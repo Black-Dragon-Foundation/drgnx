@@ -2,7 +2,8 @@
 //! of user, unattributed and agent edits, record changes, crashes at every step of a render and an apply, restarts,
 //! resolves, forgets and adoptions.  After every move: no edit's bytes are lost (a held edit's bytes are the file's and
 //! stored), every held state has its reason and its exits, a restart twice is a restart once, forget works from every
-//! state, and with the user's answers given everything is clean or detached.
+//! state, with the user's answers given everything is clean or detached, and the open confirm cards are exactly the
+//! confirm holds' cards.
 //! test-pattern: D (a temp org folder and work.db per seed; a seeded generator, no wall clock).
 
 use super::*;
@@ -91,6 +92,19 @@ async fn check(f: &Fix, p: &Path, bytes: Option<&str>, seed: u64, at: usize) {
         !matches!(s, State::Applying { .. } | State::Rendering { .. }),
         "a move ends at rest: {ctx}"
     );
+    // the confirm card is the hold's view: no card without its hold, no hold without its card
+    let cards = super::tests::confirm_cards(&f.db, p).await;
+    let want: Vec<i64> = super::tests::held_card(&s).into_iter().collect();
+    assert_eq!(cards, want, "the open confirm cards are the hold's: {ctx}");
+    if matches!(
+        &s,
+        State::Held {
+            why: HoldReason::NeedsConfirm { .. },
+            ..
+        }
+    ) {
+        assert!(!want.is_empty(), "a confirm hold has its card: {ctx}");
+    }
 }
 
 /// Pattern D. Every seed's sequence keeps the lifecycle's promises.

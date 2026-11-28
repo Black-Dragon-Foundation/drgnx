@@ -804,3 +804,132 @@ fn every_state_has_its_exits() {
             .any(|e| e.from == "detached" && e.event != "adopt")
     );
 }
+
+/// The open `mirror-confirm` cards of the mirror at P.
+pub(super) async fn confirm_cards(db: &CoordDb, p: &Path) -> Vec<i64> {
+    let p = shown(p);
+    db.read(move |c| {
+        let mut st = c.prepare(
+            "select id from card where kind = 'mirror-confirm' and state = 'open' \
+             and json_extract(data, '$.path') = ?1 order by id",
+        )?;
+        let ids = st
+            .query_map([&p], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
+    })
+    .await
+    .unwrap()
+}
+
+/// The card a held mirror waits on (none: no confirm hold).
+pub(super) fn held_card(s: &State) -> Option<i64> {
+    match s {
+        State::Held {
+            why: HoldReason::NeedsConfirm { card, .. },
+            ..
+        } => *card,
+        _ => None,
+    }
+}
+
+/// Pattern D. RF5: a mirror whose file became git-ignored is detached by its next render, never rewritten; its
+/// pieces lose the mirror mark in the same move.
+#[test]
+fn a_mirror_whose_file_became_ignored_is_detached_not_rewritten() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let before = text(&p);
+        crate::fsio::write(f.root.join(".gitignore"), format!("{REL}\n")).unwrap();
+        set_status(&f, &p, "2", "blocked").await;
+        let s = records_changed(&f.db, &p).await.unwrap();
+        assert!(
+            matches!(
+                s,
+                State::Detached {
+                    why: DetachWhy::Ignored
+                }
+            ),
+            "{s:?}"
+        );
+        assert_eq!(text(&p), before, "never rewritten");
+        let id = task_id(&f, &p, "1").await;
+        let mark = one(
+            &f,
+            "select coalesce(json_extract(data, '$.records.mirror'), 'none') from entity where id = ?1",
+            vec![id],
+        )
+        .await;
+        assert_eq!(mark, "none");
+    })
+}
+
+/// Pattern D. A confirm hold's card is the hold's view: made when the hold is entered, withdrawn when it is left (a
+/// newer edit makes the next hold's card; forget ends the last).
+#[test]
+fn a_confirm_card_lives_and_ends_with_its_hold() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** done — merged",
+        );
+        let s = file_seen(&f.db, &p, Author::Unattributed).await.unwrap();
+        let first = held_card(&s).expect("a confirm hold has its card");
+        assert_eq!(confirm_cards(&f.db, &p).await, vec![first]);
+        edit(&p, "**Status:** done — merged", "**Status:** done — landed");
+        let s = file_seen(&f.db, &p, Author::Unattributed).await.unwrap();
+        let second = held_card(&s).expect("the newer hold has its card");
+        assert_ne!(second, first);
+        assert_eq!(
+            confirm_cards(&f.db, &p).await,
+            vec![second],
+            "the first hold's card is withdrawn"
+        );
+        forget(&f.db, &p, DetachWhy::Forgot).await.unwrap();
+        assert!(confirm_cards(&f.db, &p).await.is_empty(), "forget ends it");
+    })
+}
+
+/// Pattern D. Answering the confirm card is `records resolve`: `mine` applies the held bytes and settles the card.
+#[test]
+fn answering_the_confirm_card_resolves_the_hold() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** done — merged",
+        );
+        let s = file_seen(&f.db, &p, Author::Unattributed).await.unwrap();
+        let card = held_card(&s).expect("a confirm hold has its card");
+        let w = crate::coord::Writer {
+            db: f.db.clone(),
+            signals: Default::default(),
+        };
+        let user = crate::dispatch::Caller {
+            class: runstav::registry::Class::User,
+            sid: None,
+            job: None,
+            conn_id: 1,
+        };
+        let r = crate::graph::settle(&w, &user, card, "mine".into(), 0.0)
+            .await
+            .unwrap();
+        assert_eq!(r, json!({"settled": true}));
+        assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
+        assert_eq!(status(&f, &p, "1").await, "done");
+        assert!(confirm_cards(&f.db, &p).await.is_empty());
+        let settled = one(
+            &f,
+            "select state || ':' || coalesce(choice, '') from card where id = ?1",
+            vec![card.to_string()],
+        )
+        .await;
+        assert_eq!(settled, "settled:mine");
+    })
+}
