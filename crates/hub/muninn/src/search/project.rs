@@ -596,9 +596,11 @@ impl Project {
             .meta_get(hrafn::index::META_BUILT_FROM)
             .await?
             .is_some();
+        // a grammar built (or a pack changed) since the last pass: the files parse again, though none changed
+        let stale = due.is_none() && built && hrafn::index::langs_stale(&self.inner.store).await?;
         match due {
             Some(Due::All | Due::Files(_)) => Ok(Some(self.refresh_now().await?)),
-            None if !built => Ok(Some(self.refresh_now().await?)),
+            None if !built || stale => Ok(Some(self.refresh_now().await?)),
             None => Ok(None),
         }
     }
@@ -619,7 +621,7 @@ impl Project {
             .await
             .map_err(io::Error::other)??;
         let d = hrafn::fresh::diff(&self.inner.store, &listed, DIFF_LIMIT).await?;
-        if d.is_empty() {
+        if d.is_empty() && !hrafn::index::langs_stale(&self.inner.store).await? {
             return Ok(None);
         }
         Ok(Some(self.refresh_now().await?))

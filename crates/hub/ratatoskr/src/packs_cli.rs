@@ -564,12 +564,75 @@ fn install(env: &runstav::paths::Env, packs: &[String]) -> i32 {
 /// (`:version`, `:packages nil`, `:grammars`, `:removed-packs`): a lock with anything else is refused and left as it
 /// is, never rewritten without it.
 fn merged_lock(
-    _old: &[u8],
-    _grammars: &Path,
-    _rows: &[(String, String)],
-    _named: &[String],
+    old: &[u8],
+    grammars: &Path,
+    rows: &[(String, String)],
+    named: &[String],
 ) -> villa::Result<String> {
-    Ok(String::new())
+    use huginn::value::{Datum, Node};
+    let forms = huginn::read::read_all(old, huginn::read::Limits::default())
+        .map_err(|e| villa::Error::invalid(format!("the lock does not read: {e}")))?;
+    let items: &[Node] = match forms.as_slice() {
+        [] => &[],
+        [n] => match &n.datum {
+            Datum::List(v) => v,
+            Datum::Sym(s) if s == "nil" => &[],
+            _ => return Err(villa::Error::invalid("the lock holds no plist")),
+        },
+        _ => return Err(villa::Error::invalid("the lock is more than one form")),
+    };
+    for pair in items.chunks(2) {
+        let Datum::Sym(key) = &pair[0].datum else {
+            return Err(villa::Error::invalid("the lock is not a plist"));
+        };
+        let nil = pair.get(1).is_some_and(|v| match &v.datum {
+            Datum::Sym(s) => s == "nil",
+            Datum::List(l) => l.is_empty(),
+            _ => false,
+        });
+        match key.as_str() {
+            ":version" | ":grammars" | ":removed-packs" => {}
+            ":packages" if nil => {}
+            other => {
+                return Err(villa::Error::invalid(format!(
+                    "the lock holds {other}, which `packs install` does not write: it is left as it is"
+                )));
+            }
+        }
+    }
+    let mut by_name: std::collections::BTreeMap<String, String> =
+        skald::registry::from_lock(old, grammars)
+            .map_err(|e| villa::Error::invalid(format!("the lock: {e}")))?
+            .into_iter()
+            .filter_map(|e| {
+                let commit = e.lib.parent()?.file_name()?.to_str()?.to_owned();
+                let row = format!(
+                    "({} :commit {} :lib-sha256 {})",
+                    e.name,
+                    lisp_string(&commit),
+                    lisp_string(&e.sha256)
+                );
+                Some((e.name, row))
+            })
+            .collect();
+    for (name, row) in rows {
+        by_name.insert(name.clone(), row.clone());
+    }
+    let rows: Vec<String> = by_name.into_values().collect();
+    let mut text = format!(
+        "(:version 1 :packages nil :grammars ({})",
+        rows.join("\n  ")
+    );
+    let removed: Vec<String> = skald::registry::removed_from_lock(old)
+        .into_iter()
+        .filter(|p| !named.contains(p))
+        .map(|p| lisp_string(&p))
+        .collect();
+    if !removed.is_empty() {
+        text.push_str(&format!(" :removed-packs ({})", removed.join(" ")));
+    }
+    text.push_str(")\n");
+    Ok(text)
 }
 
 #[cfg(test)]
