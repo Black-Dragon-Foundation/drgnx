@@ -413,7 +413,7 @@ pub fn update(
                     "{id} is the user's task: without the user's permission an agent sets only in-review"
                 )));
             }
-            propose = s == "done" && only_user_closes(tx.sql())?;
+            propose = s == "done" && only_user_closes(tx.sql(), e.project)?;
         }
     }
     let title = f.title.as_deref().map(clean_title).transpose()?;
@@ -820,7 +820,7 @@ pub fn complete(
         "done"
     } else if user_made(tx, &e)? {
         if grants::may_edit_user_task(tx.sql(), caller, e.n, now)? {
-            if only_user_closes(tx.sql())? {
+            if only_user_closes(tx.sql(), e.project)? {
                 let note = match note {
                     Some(t) => add_note(tx, &e, "progress", t)?,
                     None => None,

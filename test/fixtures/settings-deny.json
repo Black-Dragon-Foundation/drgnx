@@ -65,7 +65,8 @@
     "search.memory-limit",
     "search.model-mirror",
     "search.no-gpu",
-    "search.vram-limit"
+    "search.vram-limit",
+    "work.only-user-closes"
   ],
   "prefixes": [
     ":"

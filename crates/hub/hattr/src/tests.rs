@@ -233,15 +233,17 @@ layers = ["vscode"]
     assert_eq!(or.zdr, Some(true));
     assert_eq!(v.ai_roles[0].chain.len(), 2);
     // what is not a runtime setting has no place to go: RUNTIME is the whole list
-    assert_eq!(RUNTIME_NAMES.len(), 67);
+    assert_eq!(RUNTIME_NAMES.len(), 69);
     assert!(RUNTIME_NAMES.iter().all(|n| {
         [
             "agents.",
             "ai.",
             "recordings.",
+            "records.",
             "runners.",
             "sandbox.",
             "search.",
+            "work.",
         ]
         .iter()
         .any(|area| n.starts_with(area))
@@ -595,6 +597,26 @@ fn a_bad_profile_has_a_path() {
     );
     assert_eq!(p.ai.as_deref(), Some("claude-openrouter"));
     assert_eq!(l.values.profile_names().len(), 8);
+}
+
+#[test]
+fn a_repositorys_file_is_refused_a_deny_listed_key_at_set_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+    let s = Settings::new();
+    s.open(dir.path().to_path_buf(), db);
+    let folder = tempfile::tempdir().unwrap();
+    let e = s
+        .set_level(
+            "work.only-user-closes",
+            serde_json::json!(true),
+            "project",
+            Some(folder.path()),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("may not be set in a repository's file"), "{e}");
 }
 
 #[test]

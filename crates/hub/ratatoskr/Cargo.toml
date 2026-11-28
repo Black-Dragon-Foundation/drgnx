@@ -97,7 +97,7 @@ heimdall = { path = "../heimdall", version = "0.1.0" }  # the CDP broker's routi
 fastwebsockets.workspace = true  # the CDP broker's websocket (browser::broker)
 hyper.workspace = true           # the CDP broker's HTTP/1.1 upgrade (already in the tree through bifrost)
 hyper-util.workspace = true
-huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # settings.el and runtime-defaults.el, as data
+huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # the job packs' plans, as data (`packs_cli`)
 skald = { path = "../skald", version = "0.1.0" }  # `packs check`: the language pack format
 serde_path_to_error.workspace = true  # where in a setting's value a mistake is
 tokio = { workspace = true, features = ["io-std"] }  # mcp-bridge's stdio (a feature, no new crate)

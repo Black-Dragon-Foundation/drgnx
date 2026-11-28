@@ -231,7 +231,7 @@ pub struct ToolHub {
     pub signals: Arc<Signals>,
     /// The editors the settings tools ask (unified-settings Task 32).
     pub editors: Arc<crate::settings::agents::Editors>,
-    /// What the hub read of `settings.el`, for a `settings_get` with no editor.
+    /// What the hub read of the settings files, for a `settings_get` with no editor.
     pub settings: Arc<crate::settings::Settings>,
     /// The front the job tools call (set once the front is in its `Arc`: [`ToolHub::bind`]).
     pub front: std::sync::OnceLock<std::sync::Weak<Front>>,
@@ -280,6 +280,23 @@ impl Hub for ToolHub {
                     .await
                     .map_err(|e| e.message().to_owned()),
                 None => Err("drgnx refused the tool call: the hub is starting".into()),
+            }
+        })
+    }
+
+    /// The hub's own decoder for a runtime setting's value: an agent's `settings_change` is refused here, with the
+    /// decoder's words and the place in the value, when it would not decode. A name that is not a runtime setting is
+    /// the editor's to judge.
+    fn check_value(&self, name: &str, value: &Value) -> Result<(), String> {
+        if !crate::settings::RUNTIME.iter().any(|s| s.name == name) {
+            return Ok(());
+        }
+        let mut values = crate::settings::RuntimeValues::default();
+        crate::settings::overrides::from_json(name, value, &mut values).map_err(|r| {
+            if r.path.is_empty() {
+                r.message
+            } else {
+                format!("{}: {}", r.path, r.message)
             }
         })
     }

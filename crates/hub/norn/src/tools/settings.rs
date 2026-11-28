@@ -4,8 +4,8 @@
 //! - `settings_get {scope, names?}`: an `options` or `read` grant for the scope ([`options::may_read`]); the editor
 //!   answers (`settings/explain`, [`Hub::explain`]); with no editor, the runtime settings the hub read itself
 //!   ([`Hub::known_settings`]: `settings.el`, the shipped defaults, the editor's overrides) with `complete: false`.
-//! - `settings_change {scope, name, value, reason}`: the value read as data by `huginn` (never evaluated), a secret
-//!   refused, the deny-list ([`options::deny`]), then the store's own rule ([`options::may_write`]). Under a grant: a
+//! - `settings_change {scope, name, value, reason}`: the value one JSON value (data, never evaluated; the hub's decoder
+//!   for the setting checks its shape, [`Hub::check_value`]), a secret refused, the deny-list ([`options::deny`]), then the store's own rule ([`options::may_write`]). Under a grant: a
 //!   **proposed** tx of the agent's and `settings/proposed` to the editor ([`propose`]), whose `settings/confirm`
 //!   accepts or undoes it; no editor: `{pending: TX}`. Without one: an `access` card (Allow once · Allow this setting
 //!   for this session · Deny, [`CARD_CHOICES`]); the hub settles it ([`card_request`]). The editor writes the file;
@@ -13,7 +13,6 @@
 
 use std::time::Duration;
 
-use huginn::read::{Limits, read_all};
 use mimir::{BoxFuture, Tool};
 use runstav::methods::settings::{Proposed, SettingScope};
 use runstav::secrets::looks_like_secret;
@@ -73,7 +72,7 @@ pub enum EditorAnswer {
 pub struct Change {
     pub scope: SettingScope,
     pub name: String,
-    /// Printed Lisp, read as data.
+    /// A JSON value, read as data.
     pub value: String,
     pub reason: String,
     /// The session's folder (its job's task folder, or the checkout it started in).
@@ -105,23 +104,17 @@ fn secret(text: &str) -> Option<&'static str> {
         .or_else(|| looks_like_secret(&text.replace("\\\"", "\"").replace("\\\\", "\\")))
 }
 
-/// C's name, value and reason as an agent may send them: the value one datum of Lisp data (`huginn`: no reader macro,
-/// nothing evaluated), no secret in the value or the reason, and the name not on the deny-list. Each refusal starts
-/// with the argument's path.
+/// C's name, value and reason as an agent may send them: the value one JSON value (data, never evaluated; the hub's
+/// own decoder for the setting checks its shape, [`Hub::check_value`]), no secret in the value or the reason, and the
+/// name not on the deny-list. Each refusal starts with the argument's path.
 pub(crate) fn check_change(name: &str, value: &str, reason: &str) -> Result<(), String> {
     check_name("name", name)?;
     if value.len() > MAX_VALUE {
         return Err(format!("value: at most {MAX_VALUE} bytes"));
     }
-    // the size is checked above; the reader's own limits (depth) hold too
-    let nodes = read_all(value.as_bytes(), Limits::default())
-        .map_err(|r| format!("value: not Lisp data ({r})"))?;
-    if nodes.len() != 1 {
-        return Err(format!(
-            "value: one Lisp value (80, \"text\", (a b)), not {}",
-            nodes.len()
-        ));
-    }
+    // the size is checked above; serde_json's own depth limit holds too, and trailing text is an error
+    serde_json::from_str::<Value>(value)
+        .map_err(|e| format!("value: one JSON value (80, \"text\", [\"a\", \"b\"]), not {e}"))?;
     if let Some(rule) = secret(value) {
         return Err(format!(
             "value: looks like a secret ({rule}): no secret goes through an agent's settings"
@@ -372,11 +365,11 @@ async fn card(coord: &Coord, caller: &Caller, change: &Change, now: f64) -> Resu
 
 #[derive(Deserialize, JsonSchema)]
 struct ChangeArgs {
-    /// global (settings.el), private (your workspace file) or shared (the repository's .drgnx/settings.el)
+    /// global (settings.toml), private (workspace file) or shared (the repository's .drgnx/settings.toml)
     scope: String,
-    /// The variable
+    /// The key
     name: String,
-    /// Its new value as Lisp data: 80, "text", (a b); never evaluated
+    /// Its new value as JSON: 80, "text", ["a"]; never evaluated
     value: String,
     /// Why (the user sees it)
     reason: String,
@@ -405,6 +398,13 @@ async fn settings_change(coord: &Coord, who: &Identity, a: ChangeArgs) -> Result
     let value = a.value.trim().to_owned();
     // the tool's own checks first (the deny-list among them); the store's rule below holds whatever they say
     check_change(&a.name, &value, &a.reason)?;
+    // the setting's own decoder: a value that would not decode is refused here, not at the file
+    if let Ok(json) = serde_json::from_str::<Value>(&value) {
+        coord
+            .hub()
+            .check_value(&a.name, &json)
+            .map_err(|e| format!("value: {e}"))?;
+    }
     let caller = caller_of(coord, who, true).await?;
     let change = Change {
         scope,
@@ -844,7 +844,7 @@ mod tests {
                 "ai.providers",
             ] {
                 let out = w
-                    .call(&me, "settings_change", change("global", name, "nil"))
+                    .call(&me, "settings_change", change("global", name, "null"))
                     .await;
                 assert!(out.err, "{name}");
                 assert_eq!(out.text, format!("name: {name} {DENY_LISTED}"), "{name}");
@@ -1191,7 +1191,11 @@ mod tests {
                 error: Some("not a number".into()),
             });
             let out = w
-                .call(&me, "settings_change", change("global", "fill-column", "x"))
+                .call(
+                    &me,
+                    "settings_change",
+                    change("global", "fill-column", "\"x\""),
+                )
                 .await;
             assert_eq!(out.structured["error"], "not a number");
             assert!(out.structured["refused"].is_i64());
@@ -1247,8 +1251,10 @@ mod tests {
         assert!(check_change(&at(MAX_NAME), "1", "r").is_ok());
         let e = check_change(&at(MAX_NAME + 1), "1", "r").unwrap_err();
         assert!(e.starts_with("name:"), "{e}");
-        assert!(check_change("x", &at(MAX_VALUE), "r").is_ok());
-        let e = check_change("x", &at(MAX_VALUE + 1), "r").unwrap_err();
+        // a JSON string of exactly N bytes: the quotes count
+        let text = |n: usize| format!("\"{}\"", "a".repeat(n - 2));
+        assert!(check_change("x", &text(MAX_VALUE), "r").is_ok());
+        let e = check_change("x", &text(MAX_VALUE + 1), "r").unwrap_err();
         assert!(e.starts_with("value: at most"), "{e}");
         assert!(check_change("a\tb", "1", "r").is_err());
     }
@@ -1393,11 +1399,12 @@ mod tests {
             .await;
             let me = w.agent("s1");
             for (value, want) in [
-                ("#.(shell-command \"touch x\")", "value: not Lisp data"),
-                ("`(a ,b)", "value: not Lisp data"),
-                ("(a", "value: not Lisp data"),
-                ("", "value: one Lisp value"),
-                ("1 2", "value: one Lisp value"),
+                ("#.(shell-command \"touch x\")", "value: one JSON value"),
+                ("(a b)", "value: one JSON value"),
+                ("[\"a\"", "value: one JSON value"),
+                ("", "value: one JSON value"),
+                ("1 2", "value: one JSON value"),
+                ("nil", "value: one JSON value"),
             ] {
                 let out = w
                     .call(
@@ -1428,12 +1435,12 @@ mod tests {
             untouched(&w);
             // data is data, whatever it looks like: a list that would be code is still only a value
             for value in [
-                "(a . 1)",
-                "(shell-command \"touch x\")",
+                "[1, \"a\"]",
+                "[\"shell-command\", \"touch x\"]",
                 "\"text\"",
-                "?a",
-                "[1 2]",
-                "'x",
+                "{\"a\": 1}",
+                "null",
+                "true",
             ] {
                 let out = w
                     .call(

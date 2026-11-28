@@ -229,6 +229,7 @@ pub async fn serve(
     w: &Writer,
     tools: &Coord,
     dirs: Option<&StoreDirs>,
+    hub: &Arc<hattr::Settings>,
     caller: &Caller,
     params: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
@@ -249,7 +250,7 @@ pub async fn serve(
         Params::GraphBackup(_) => backup_now(tools, dirs).await,
         Params::GraphCompact(p) => compact_of(w, tools, caller, p).await,
         Params::GraphScrub(_) => scrub_of(w).await,
-        Params::GraphSettings(p) => settings(w, caller, p).await,
+        Params::GraphSettings(p) => settings(hub, caller, p).await,
         Params::GraphPrivacy(p) => privacy(w, tools, dirs, p).await,
         Params::SettingsRecord(p) => settings_record(w, tools, caller, p).await,
         // here rather than in crate::coord: a settings card's allowed change is proposed through the tools
@@ -1887,40 +1888,28 @@ pub async fn run_backup(g: &GraphStore, hub: Option<&Path>) -> api::BackupAnswer
 
 // ---------------------------------------------------------------------------------------------------- settings
 
-/// Whether setting KEY is on.
-fn setting_on(c: &Connection, key: &str) -> Result<bool, urdr::SqliteError> {
-    let v: Option<String> =
-        opt(c.query_row("select value from kv where key = ?1", [key], |r| r.get(0)))?;
-    Ok(v.is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "on" | "t"
-        )
-    }))
-}
-
-/// Setting KEY to ON in TX: a user-class tx only (the store's `setting:` key guard refuses any other).
-pub fn put_setting(tx: &mut WTx<'_>, key: &str, on: bool) -> Result<(), CoordError> {
-    urdr::graph::guard::check_key(tx.guard(), tx.meta(), key)?;
-    tx.sql().execute(
-        "insert or replace into kv (key, value) values (?1, ?2)",
-        (key, if on { "true" } else { "false" }),
-    )?;
-    Ok(())
-}
-
-/// `graph/settings`: the settings after a `set`, or as they are.
-async fn settings(w: &Writer, caller: &Caller, p: api::SettingsParams) -> Result<Value, Error> {
-    if let Some(on) = p.set.and_then(|set| set.only_user_closes) {
-        w.write(caller, "graph/settings", move |tx| {
-            put_setting(tx, tracker::ONLY_USER_CLOSES, on)
-        })
-        .await
-        .map_err(coord::fail)?;
+/// `graph/settings`: `work.only-user-closes` after a `set`, or as it is. The registry lets only the user's connection
+/// in; a `set` writes the hub's settings file (the user level, or the named project's project-local file).
+async fn settings(
+    hub: &Arc<hattr::Settings>,
+    caller: &Caller,
+    p: api::SettingsParams,
+) -> Result<Value, Error> {
+    if let Some(set) = p.set
+        && let Some(on) = set.only_user_closes
+    {
+        if caller.class != runstav::registry::Class::User {
+            return Err(not_allowed("set", grants::SETTINGS_ARE_THE_USERS));
+        }
+        let folder = set.project.map(PathBuf::from);
+        let hub = hub.clone();
+        crate::clock::blocking(move || hub.set_only_user_closes(on, folder.as_deref()))
+            .await
+            .map_err(|e| internal(e.to_string()))?
+            .map_err(|e| invalid("set", e.to_string()))?;
     }
-    let on = read(w, |c| Ok(setting_on(c, tracker::ONLY_USER_CLOSES)?)).await?;
     Ok(json!(api::Settings {
-        only_user_closes: on
+        only_user_closes: hub.only_user_closes_for(None)
     }))
 }
 
@@ -3085,38 +3074,66 @@ mod tests {
     #[test]
     fn settings_are_user_only() {
         saman::block_on_current(async move {
-            let (_dir, w, _, _) = fixture().await;
-            let set = |on| api::SettingsParams {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("config");
+            std::fs::create_dir_all(&config).unwrap();
+            let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
+            let hub = Arc::new(hattr::Settings::new());
+            hub.open(config, runtime);
+            let set = |on, project: Option<&str>| api::SettingsParams {
                 get: None,
                 set: Some(api::SettingsSet {
                     only_user_closes: Some(on),
+                    project: project.map(String::from),
                 }),
             };
             assert_eq!(
-                settings(&w, &user(), set(true)).await.unwrap(),
+                settings(&hub, &user(), set(true, None)).await.unwrap(),
                 json!({"only_user_closes": true})
             );
-            // any other class is refused by the store itself
-            for meta in [
-                TxMeta::new("agent:s1", TxClass::Agent, "test"),
-                TxMeta::new("hub", TxClass::System, "test"),
-            ] {
-                let r =
-                    w.db.write(meta, |tx| put_setting(tx, tracker::ONLY_USER_CLOSES, false))
-                        .await;
-                assert_eq!(
-                    r,
-                    Err(CoordError::Refused(grants::SETTINGS_ARE_THE_USERS.into()))
-                );
+            // any other class is refused at the method
+            for class in [Class::Agent, Class::Service] {
+                let caller = Caller { class, ..user() };
+                let e = settings(&hub, &caller, set(false, None)).await.unwrap_err();
+                assert_eq!(e.message, grants::SETTINGS_ARE_THE_USERS);
             }
             let get = api::SettingsParams {
                 get: Some(runstav::methods::Empty::default()),
                 set: None,
             };
             assert_eq!(
-                settings(&w, &user(), get).await.unwrap(),
+                settings(&hub, &user(), get).await.unwrap(),
                 json!({"only_user_closes": true})
             );
+        })
+    }
+
+    #[test]
+    fn a_projects_own_value_beats_the_users_for_its_tasks_only() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("config");
+            std::fs::create_dir_all(&config).unwrap();
+            let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
+            let hub = Arc::new(hattr::Settings::new());
+            hub.open(config, runtime);
+            let (mine, theirs) = (dir.path().join("mine"), dir.path().join("theirs"));
+            std::fs::create_dir_all(&mine).unwrap();
+            std::fs::create_dir_all(&theirs).unwrap();
+            let set = |on, project: Option<&Path>| api::SettingsParams {
+                get: None,
+                set: Some(api::SettingsSet {
+                    only_user_closes: Some(on),
+                    project: project.map(|p| p.to_string_lossy().into_owned()),
+                }),
+            };
+            settings(&hub, &user(), set(true, None)).await.unwrap();
+            settings(&hub, &user(), set(false, Some(&mine)))
+                .await
+                .unwrap();
+            assert!(!hub.only_user_closes_for(Some(&mine)));
+            assert!(hub.only_user_closes_for(Some(&theirs)));
+            assert!(hub.only_user_closes_for(None));
         })
     }
 

@@ -253,6 +253,7 @@ pub mod deny {
         "search.model-mirror",
         "search.no-gpu",
         "search.vram-limit",
+        "work.only-user-closes",
     ];
 
     /// Name prefixes of the same set; `:` is a keyword, never a variable.

@@ -162,6 +162,16 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
     ("runners.jobs-overlay", D, "what a runner's jobs overlay"),
     ("recordings.root", D, "a folder outside the project"),
     (
+        "records.adopt",
+        A,
+        "a team's choice about its own record files",
+    ),
+    (
+        "work.only-user-closes",
+        D,
+        "decides who may close the user's tasks",
+    ),
+    (
         "sandbox.proxy-pinned-addresses",
         D,
         "what the sandbox's proxies reach",

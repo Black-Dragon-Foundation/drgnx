@@ -36,8 +36,6 @@ pub const TEXT_MAX: usize = 8000;
 pub const TITLE_MAX: usize = 200;
 /// The longest label, in characters (one line).
 pub const LABEL_MAX: usize = 64;
-/// The store setting of "only I close my tasks" (call 17): `1`, `true`, `on` or `t` turns it on.
-pub const ONLY_USER_CLOSES: &str = "setting:only-user-closes";
 /// The statuses an `Update` may set: `claimed` comes from `Claim`, and `ready` is computed, never stored.
 pub const STATUSES: &[&str] = &[
     "open",
@@ -583,19 +581,47 @@ pub(crate) fn creator(tx: &Tx<'_>, e: &Ent) -> Result<Option<String>, WriteError
     ))?)
 }
 
-/// Whether "only I close my tasks" is on.
-pub(crate) fn only_user_closes(conn: &Connection) -> Result<bool, urdr::SqliteError> {
-    let v: Option<String> = opt(conn.query_row(
-        "select value from kv where key = ?1",
-        [ONLY_USER_CLOSES],
-        |r| r.get(0),
-    ))?;
-    Ok(v.is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "on" | "t"
-        )
-    }))
+/// Whether only the user closes the tasks of the project whose folder is given (none: the user's own value): the hub's
+/// `work.only-user-closes` setting, asked through [`set_only_user_closes_source`].
+type OnlyUserCloses = std::sync::Arc<dyn Fn(Option<&std::path::Path>) -> bool + Send + Sync>;
+
+static ONLY_USER_CLOSES: std::sync::Mutex<Option<OnlyUserCloses>> = std::sync::Mutex::new(None);
+
+/// Where the answer to "does only the user close tasks?" comes from: the hub's settings, by the project's folder.
+/// Until the hub sets it (and in a process that never does) the answer is no.
+pub fn set_only_user_closes_source(
+    f: impl Fn(Option<&std::path::Path>) -> bool + Send + Sync + 'static,
+) {
+    *saman::lock(&ONLY_USER_CLOSES) = Some(std::sync::Arc::new(f));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own answer, for the thread it runs on.
+    pub(crate) static TEST_ONLY_USER_CLOSES: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether "only I close my tasks" is on for PROJECT (an entity `n`; none: the user's own value).
+pub(crate) fn only_user_closes(
+    conn: &Connection,
+    project: Option<i64>,
+) -> Result<bool, urdr::SqliteError> {
+    #[cfg(test)]
+    if let Some(on) = TEST_ONLY_USER_CLOSES.with(std::cell::Cell::get) {
+        return Ok(on);
+    }
+    let folder = match project {
+        Some(n) => entity::by_n(conn, n)?.and_then(|p| {
+            p.data
+                .get("path")
+                .and_then(Value::as_str)
+                .map(std::path::PathBuf::from)
+        }),
+        None => None,
+    };
+    let source = saman::lock(&ONLY_USER_CLOSES).clone();
+    Ok(source.is_some_and(|f| f(folder.as_deref())))
 }
 
 /// Whether E's lease is held and not run out at NOW.

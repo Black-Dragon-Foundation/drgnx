@@ -1,0 +1,143 @@
+# Settings
+
+drgnx reads its settings from TOML files. Every setting has a key of the form `<area>.<rest>`
+(`search.battery-gpu`, `runners.jobs-overlay`, `recordings.root`), a shipped default, and a value that comes from the
+first level that sets it.
+
+## The levels
+
+Highest first, so a higher level wins over a lower one:
+
+| Level | Where | Whose |
+|---|---|---|
+| override | the editor's open session (`config/settings`) | the user, for this session |
+| project-local | `<config>/projects/<id>/settings.toml` | the user's own file for one project, never committed |
+| project | `<repository>/.drgnx/settings.toml` | the team: committed with the repository |
+| machine | `<config>/machine.toml` | this machine |
+| user | `<config>/settings.toml` | the user, everywhere |
+| default | shipped with drgnx | drgnx |
+
+`<config>` is drgnx's config folder (`$XDG_CONFIG_HOME/drgnx`). A project's `<id>` is the first 16 hex digits of the
+sha256 of the main checkout's real path, so every worktree of one repository shares one project-local file. The file
+carries a comment, `# root = "…"`, that says which folder it is for.
+
+### Project and project-local
+
+Both hold settings for one project. The project file is the team's: whoever clones the repository gets it, so it may
+only hold what a repository is allowed to decide (the next section). The project-local file is yours: it is never in the
+repository, and it is not restricted, so anything you could put in your user file you can put there for one project.
+
+## What a repository may not set
+
+A repository is not you. Its `.drgnx/settings.toml` may not change what an agent or a job runs, the sandbox, the
+providers and their keys, the grants, a runner or a machine resource, and it may not name a path outside the project.
+The hub skips such a key with one notice and tells you which. Set it in your own project-local file instead.
+
+| Key | A repository may set it? | Why |
+|---|---|---|
+| `agents.profiles` | no | what an agent runs: a command and its environment |
+| `agents.default` | no | picks which profile an agent runs |
+| `agents.mcp` | no | what an agent runs: the servers it gets |
+| `agents.routes` | no | picks which profile does a job's role |
+| `agents.openrouter` | no | decides where an agent's requests, and your key, go |
+| `agents.allow-unsandboxed` | no | turns the sandbox off |
+| `agents.start-env-names` | no | lets an agent start with chosen environment variables |
+| `agents.trace-opens` | no | what the sandbox traces |
+| `agents.history` | no | reads and indexes the other CLIs' past sessions, which are yours |
+| `agents.history-days` | yes | how far back history reaches |
+| `agents.history-providers` | no | chooses whose sessions are read |
+| `ai.providers` | no | where requests, and your keys, go |
+| `ai.roles` | no | which provider answers a role |
+| `agents.matrix` | no | the grants matrix: what an agent may do unasked |
+| `agents.away-after`, `agents.wait-refusals`, `agents.close-idle-after`, `agents.checkpoint-cap`, `agents.silent-after` | yes | pacing of the project's own agents |
+| `agents.net-hosts` | no | the hosts a granted network reaches |
+| `agents.container-images` | no | the images a job runs in |
+| `agents.repeat-limit`, `agents.no-progress-tokens` | no | a spend guard: a repository may not raise it |
+| `agents.manager-context` | yes | when a manager hands over |
+| `agents.model-prices` | no | the prices the budgets count with |
+| `agents.browser-program` | no | a program outside the project by nature |
+| `agents.browser-local-ports` | no | the local ports an agent's browser may reach |
+| `agents.browser-deny-hosts` | no | the hosts an agent's browser may not reach |
+| `agents.browser-max-message` | yes | a size limit on what the browser returns |
+| `agents.browser-idle`, `agents.browser-once-window` | yes | pacing of the browser |
+| `agents.session-memory`, `agents.browser-memory-high`, `agents.job-memory`, `agents.job-cpus` | no | a resource limit of the machine |
+| `agents.plugins` | no | what an agent runs: the plugins in its hooks |
+| `agents.hook-rules` | no | what an agent runs: hook rules |
+| `agents.hook-rules-off` | no | switches off your hook rules |
+| `runners.send` | no | sends jobs to other machines |
+| `runners.heavy` | no | decides which jobs leave the machine |
+| `runners.image` | no | the image a runner uses |
+| `runners.weight` | no | how a job is weighed for a runner |
+| `runners.project-visibility` | no | what a runner sees of a project |
+| `runners.shared-overlay` | no | what a runner shares |
+| `runners.job-keys` | no | the keys a job may name |
+| `runners.mac-tools`, `runners.mac-toolchains` | no | what runs on a Mac runner |
+| `runners.origin-key` | no | the key a runner trusts |
+| `runners.jobs-overlay` | no | what a runner's jobs overlay |
+| `recordings.root` | no | a folder outside the project |
+| `records.adopt` | yes | a team's choice about its own record files |
+| `work.only-user-closes` | no | decides who may close your tasks |
+| `sandbox.proxy-pinned-addresses` | no | what the sandbox's proxies reach |
+| `search.model-mirror` | no | where models are downloaded from |
+| `search.builtin` | yes | whether the built-in model embeds the project |
+| `search.rules` | yes | the project's own include, ignore and no-embed lists |
+| `search.off` | yes | search off for the project |
+| `search.base` | inside the project | the checkout the search base is built from: a path inside the project only |
+| `search.cache-cap` | no | a resource limit of the machine |
+| `search.battery-engine`, `search.gpus`, `search.battery-gpu`, `search.no-gpu` | no | a machine's power or GPU choice |
+| `search.gpus-noticed` | no | what you answered |
+| `search.cpu-limit`, `search.memory-limit`, `search.vram-limit`, `search.gpu-busy` | no | a resource limit of the machine |
+| `search.ignore-rules` | no | whether dot paths and secret-looking names are left out of the index |
+
+An editor override of one of the "no" keys is not applied at once either: the hub holds it and asks you first.
+
+## Reading and setting from a terminal
+
+```
+ratatoskr settings get KEY [--project DIR] [--json]
+ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]
+```
+
+`VALUE` is JSON (`30`, `true`, `["a", "b"]`, `"text"`); text that is not JSON is taken as a string. The hub checks it
+with the setting's own decoder and refuses a value that does not fit, naming where in the value the mistake is. At the
+`project` level a key from the table above that a repository may not set is refused, with its reason.
+
+### Why do I have this value?
+
+`ratatoskr settings get KEY` answers it. It prints the value in effect, where it comes from (the level and the file),
+and then every level that sets the key, the winner first, ending with the shipped default:
+
+```
+$ ratatoskr settings get agents.history-days --project .
+agents.history-days = 30
+from project <repo>/.drgnx/settings.toml:4
+  project       30  (<repo>/.drgnx/settings.toml)
+  user          60  (<config>/settings.toml)
+  default       90  (shipped default)
+```
+
+Without `--project` only your levels (user, machine, default) count. A key a repository may not set is never listed at
+`project`: the hub skips it.
+
+## Two settings worth knowing
+
+- **`work.only-user-closes`** (default `false`): when it is on, an agent's `done` on a task is only a proposal; you
+  close it. Set it for every project at the `user` level, or for one project in its project-local file (a project's
+  own value wins):
+
+  ```
+  ratatoskr graph settings only-user-closes on
+  ratatoskr graph settings only-user-closes off --project ~/work/app
+  ```
+
+- **`records.adopt`** (default `true`): whether a folder's record files (plans, specs, notes) are adopted. It is turned
+  off for a folder by `records/forget-root`, which writes it to that folder's project-local file; it comes back on with
+  `adopt: true` on the next import. A team may also set it in the repository.
+
+## Moving from `settings.el`
+
+An earlier install kept its settings in `settings.el`. At its first start the hub converts that file to `settings.toml`
+(keys renamed `drgnx-<area>-<rest>` to `<area>.<rest>`, comments kept) and moves the old file to `settings.el.migrated`.
+If a `settings.toml` is already there with other content the hub changes nothing and says so in its log: merge the two
+by hand and move `settings.el` aside. The old per-store rows (`records.adopt` of a forgotten folder, "only I close my
+tasks") move into their settings files the same way and are then deleted from the work database.

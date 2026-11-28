@@ -79,7 +79,7 @@ pub struct Front {
     pub mcp: Sessions,
     /// The gateway ([`crate::gateway`]).
     pub gate: Gate,
-    /// What the hub read of `settings.el` and the shipped defaults ([`crate::settings`]).
+    /// What the hub read of the settings files and the shipped defaults ([`crate::settings`]).
     pub settings: Arc<crate::settings::Settings>,
     /// The subscribers: the editors the agents' settings tools ask ([`crate::settings::agents`]).
     pub editors: Arc<crate::settings::agents::Editors>,
@@ -192,6 +192,12 @@ impl Front {
         let follows = crate::editor::follow::Follows::new(editors.clone());
         let records = crate::records::Views::default();
         records.set_reanchor(Arc::new(reanchor));
+        records.bind_settings(settings.clone());
+        // norn asks the hub's settings, by the task's project folder, whether only the user closes tasks
+        let for_tasks = settings.clone();
+        norn::tracker::set_only_user_closes_source(move |folder| {
+            for_tasks.only_user_closes_for(folder)
+        });
         Front {
             cap,
             pid: std::process::id(),
@@ -398,7 +404,7 @@ impl Front {
         }
     }
 
-    /// `settings.el` read again when its stamp changed (at start, and when a session starts); the problems the last
+    /// The settings files read again when a stamp changed (at start, and when a session starts); the problems the last
     /// read did not have go to the subscribers as notices.
     pub async fn refresh_settings(&self) {
         let before = self.settings.current();
@@ -431,7 +437,7 @@ impl Front {
         .collect()
     }
 
-    /// The provider table in effect (`settings.el` and the global overrides) is the gateway's.
+    /// The provider table in effect (the settings files and the global overrides) is the gateway's.
     pub fn apply_settings(&self) {
         if let Err(e) = self.gate.apply(&self.settings.current().loaded.providers) {
             tracing::warn!("the settings' provider table does not apply: {}", e.message);
@@ -478,6 +484,57 @@ impl Front {
                     project: p.project,
                 })
                 .collect(),
+        })
+    }
+
+    /// `settings/get`: a setting's value in effect, its source, and every level that sets it.
+    pub(crate) async fn settings_get(
+        &self,
+        p: runstav::methods::settings::GetParams,
+    ) -> Result<runstav::methods::settings::Got, Error> {
+        let settings = self.settings.clone();
+        let key = p.key.into_inner();
+        let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
+        let k = key.clone();
+        let e = crate::clock::blocking(move || settings.explain(&k, folder.as_deref()))
+            .await
+            .map_err(settings_internal)?
+            .map_err(settings_refused)?;
+        Ok(runstav::methods::settings::Got {
+            key,
+            value: e.value,
+            from: e.from,
+            layers: e
+                .layers
+                .into_iter()
+                .map(|l| runstav::methods::settings::Layer {
+                    level: l.level.to_owned(),
+                    value: l.value,
+                    file: l.file.map(|f| f.display().to_string()),
+                })
+                .collect(),
+        })
+    }
+
+    /// `settings/set`: a value into one level's file, then the hub reads its files again.
+    pub(crate) async fn settings_set(
+        &self,
+        p: runstav::methods::settings::SetParams,
+    ) -> Result<runstav::methods::settings::SetDone, Error> {
+        let settings = self.settings.clone();
+        let key = p.key.into_inner();
+        let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
+        let (k, v, level) = (key.clone(), p.value.0, p.level.clone());
+        let file =
+            crate::clock::blocking(move || settings.set_level(&k, v, &level, folder.as_deref()))
+                .await
+                .map_err(settings_internal)?
+                .map_err(settings_refused)?;
+        self.refresh_settings().await;
+        Ok(runstav::methods::settings::SetDone {
+            key,
+            level: p.level,
+            file: file.display().to_string(),
         })
     }
 
@@ -711,6 +768,8 @@ impl Front {
             Params::ConfigSettingsConfirm(p) => {
                 arm!(self.config_settings_confirm(p).await.map(|r| json!(r)))
             }
+            Params::SettingsGet(p) => arm!(self.settings_get(p).await.map(|r| json!(r))),
+            Params::SettingsSet(p) => arm!(self.settings_set(p).await.map(|r| json!(r))),
             Params::ConfigChanged(_) => arm!({
                 self.refresh_settings().await;
                 Ok(json!(true))
@@ -1165,9 +1224,16 @@ impl Front {
             | Params::TasksFind(_)
             | Params::TasksWrite(_)) => {
                 arm!(
-                    crate::graph::serve(&self.writer, &self.tools, self.dirs.get(), &caller, p)
-                        .await
-                        .unwrap_or_else(|_| unserved(method))
+                    crate::graph::serve(
+                        &self.writer,
+                        &self.tools,
+                        self.dirs.get(),
+                        &self.settings,
+                        &caller,
+                        p,
+                    )
+                    .await
+                    .unwrap_or_else(|_| unserved(method))
                 )
             }
             // the coordination writes
@@ -1227,6 +1293,21 @@ impl Front {
 fn unserved(method: &Method) -> Result<Value, Error> {
     tracing::error!(method = method.name, "a method reached no handler");
     Err(internal(format!("{} reached no handler", method.name)))
+}
+
+/// A `settings/get` or `settings/set` the settings refused (an unknown key, a value that does not decode, a key a
+/// repository may not set): the caller's, with the settings' own words.
+fn settings_refused(e: villa::Error) -> Error {
+    Error {
+        code: ErrorCode::InvalidParams,
+        message: e.message().to_owned(),
+        path: None,
+    }
+}
+
+/// The blocking call itself failed.
+fn settings_internal(e: impl std::fmt::Display) -> Error {
+    internal(e.to_string())
 }
 
 /// The refusal of a `view/*` method for VIEW that is not a terminal's: the hub builds no other rows.

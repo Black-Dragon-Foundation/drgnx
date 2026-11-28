@@ -193,6 +193,8 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "runners.origin-key" => values.runners_origin_key = de(v)?,
         "runners.jobs-overlay" => values.runners_jobs_overlay = de(v)?,
         "recordings.root" => values.recordings_root = de(v)?,
+        "records.adopt" => values.records_adopt = de(v)?,
+        "work.only-user-closes" => values.work_only_user_closes = de(v)?,
         "sandbox.proxy-pinned-addresses" => {
             let Alist(pairs) = de::<Alist<std::net::IpAddr>>(v)?;
             values.sandbox_proxy_pins = pairs;
@@ -360,6 +362,8 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "runners.origin-key" => json!(values.runners_origin_key),
         "runners.jobs-overlay" => json!(values.runners_jobs_overlay),
         "recordings.root" => json!(values.recordings_root),
+        "records.adopt" => json!(values.records_adopt),
+        "work.only-user-closes" => json!(values.work_only_user_closes),
         "sandbox.proxy-pinned-addresses" => object(
             values
                 .sandbox_proxy_pins

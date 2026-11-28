@@ -95,6 +95,12 @@ pub trait Hub: Send + Sync {
         Box::pin(async { EditorAnswer::NoEditor })
     }
 
+    /// Whether VALUE is a value the setting NAME decodes (a name that is not one of the hub's own settings is the
+    /// editor's to judge). The default: yes. The refusal is the decoder's text.
+    fn check_value(&self, _name: &str, _value: &serde_json::Value) -> Result<(), String> {
+        Ok(())
+    }
+
     /// `settings/explain` to the editor and its rows (`settings/explained`), waited for at most
     /// [`settings::EXPLAIN_WAIT`]; `None`: no editor, or no answer in time.
     fn explain(

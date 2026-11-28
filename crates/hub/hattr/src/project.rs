@@ -49,7 +49,18 @@ pub fn project_id(root: &Path) -> io::Result<(PathBuf, String)> {
         main
     };
     let real = std::fs::canonicalize(main)?;
-    let sum = Sha256::digest(real.as_os_str().as_bytes());
-    let id: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let id = id_of(&real);
     Ok((real, id))
+}
+
+/// The id of the folder PATH as it is written: the first 16 hex characters of the sha256 of its bytes.
+pub fn id_of(path: &Path) -> String {
+    let sum = Sha256::digest(path.as_os_str().as_bytes());
+    sum.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// [`project_id`], except that a folder that is gone (or cannot be read) is its own project, by the id of its path as
+/// given: a record of a deleted folder still finds its settings. Blocking: runs git.
+pub fn project_id_or_path(root: &Path) -> (PathBuf, String) {
+    project_id(root).unwrap_or_else(|_| (root.to_path_buf(), id_of(root)))
 }
