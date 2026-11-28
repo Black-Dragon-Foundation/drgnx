@@ -35,6 +35,7 @@ pub mod pair;
 pub mod past;
 pub mod plans;
 pub mod plugins;
+pub mod queue;
 pub mod records;
 pub mod runners;
 pub mod say;
@@ -277,6 +278,8 @@ params! {
     RecordsAdopt(records::AdoptParams),
     RecordsViews(Empty),
     RecordsClaim(records::ClaimParams),
+    QueueList(Empty),
+    QueueWrite(queue::QueueWrite),
     OutsideBind(outside::BindParams),
     OutsideUnbind(outside::UnbindParams),
     OutsideBindings(Empty),
@@ -510,6 +513,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(forecast::methods());
     v.extend(say::methods());
     v.extend(records::methods());
+    v.extend(queue::methods());
     v.extend(comments::methods());
     v.extend(past::methods());
     v.extend(work::methods());

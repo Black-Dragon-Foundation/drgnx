@@ -51,6 +51,7 @@ pub mod hook_points;
 pub mod host;
 pub mod manager;
 pub mod matrix_gate;
+pub mod merges;
 pub mod orch;
 pub mod outside;
 pub mod pins;

@@ -14,6 +14,8 @@
 //! - `records adopt PATH... [--root ORG] [--dry-run]` adopts plans, specs and decision records as views of their records
 //!   (`records/adopt`; exit 1 when a file was refused, each problem named), `records views` lists them, `records claim
 //!   PATH... [--agent ID]` claims the views a shell command is about to change (`records/claim`, the org hook's).
+//! - `queue list` shows the merge queue, `queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]...`,
+//!   `queue order MERGE POSITION` and `queue refuse MERGE REASON` change it (`queue/list`, `queue/write`).
 //!
 //! A status is any word of the tracker's status set: this side checks only its shape, and the hub names the set when it
 //! refuses one, so a new status needs no change here.
@@ -46,7 +48,11 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr records resolve ID --keep file|graph [--json]\n\
     \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--json]\n\
     \x20      ratatoskr records views [--json]\n\
-    \x20      ratatoskr records claim PATH... [--agent ID] [--json]";
+    \x20      ratatoskr records claim PATH... [--agent ID] [--json]\n\
+    \x20      ratatoskr queue list [--json]\n\
+    \x20      ratatoskr queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]... [--json]\n\
+    \x20      ratatoskr queue order MERGE POSITION [--json]\n\
+    \x20      ratatoskr queue refuse MERGE REASON [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DoorCommand {
@@ -128,6 +134,26 @@ pub enum Sub {
         paths: Vec<String>,
         agent: Option<String>,
     },
+    /// The merge queue (`queue/list`).
+    QueueList,
+    /// A merge at the queue's end (`queue/write add`).
+    QueueAdd {
+        branch: String,
+        head: String,
+        target: String,
+        tasks: Vec<String>,
+        waits_for: Vec<String>,
+    },
+    /// A merge moved to POSITION (`queue/write order`).
+    QueueOrder {
+        id: String,
+        position: u64,
+    },
+    /// A merge taken out of the queue (`queue/write refuse`).
+    QueueRefuse {
+        id: String,
+        reason: String,
+    },
 }
 
 /// P as an absolute path (from the folder the command runs in), with `.` and `..` left to the hub.
@@ -197,6 +223,9 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             }
             Long("agent") if group == "records" => {
                 agent = Some(p.value().map_err(e)?.string().map_err(e)?)
+            }
+            Long(name @ ("task" | "waits-for")) if group == "queue" => {
+                opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
             Long(name) if group == "task" && TASK_OPTS.contains(&name) => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
@@ -286,6 +315,22 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
                 .map(|p| absolute(p))
                 .collect::<villa::Result<_>>()?,
             agent: agent.take(),
+        },
+        ("queue", ["list"]) => Sub::QueueList,
+        ("queue", ["add", branch, head, target]) => Sub::QueueAdd {
+            branch: (*branch).into(),
+            head: (*head).into(),
+            target: (*target).into(),
+            tasks: take_all(&mut opts, "task"),
+            waits_for: take_all(&mut opts, "waits-for"),
+        },
+        ("queue", ["order", id, position]) => Sub::QueueOrder {
+            id: (*id).into(),
+            position: whole(position, "a position")?,
+        },
+        ("queue", ["refuse", id, reason]) => Sub::QueueRefuse {
+            id: (*id).into(),
+            reason: (*reason).into(),
         },
         ("records", ["resolve", id]) => match keep.take().as_deref() {
             Some(k @ ("file" | "graph")) => Sub::RecordsResolve {
@@ -625,6 +670,76 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             let a = hub("records/claim", p)?;
             Ok((format!("claimed {} views\n", a["views"]), a, true))
         }
+        Sub::QueueList => {
+            let a = hub("queue/list", json!({}))?;
+            let mut out = String::new();
+            for m in a["merges"].as_array().into_iter().flatten() {
+                let word = |k: &str| m[k].as_str().unwrap_or("");
+                let list = |k: &str| {
+                    m[k].as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                };
+                out.push_str(&format!(
+                    "{}  {}  {}  {} → {}  {}",
+                    m["position"],
+                    word("state"),
+                    word("id"),
+                    word("branch"),
+                    word("target"),
+                    word("head")
+                ));
+                for (k, label) in [("tasks", "tasks"), ("waits_for", "waits for")] {
+                    let l = list(k);
+                    if !l.is_empty() {
+                        out.push_str(&format!("  {label} {l}"));
+                    }
+                }
+                if let Some(r) = m["reason"].as_str() {
+                    out.push_str(&format!("  ({r})"));
+                }
+                out.push('\n');
+            }
+            if out.is_empty() {
+                out.push_str("the merge queue is empty\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::QueueAdd {
+            branch,
+            head,
+            target,
+            tasks,
+            waits_for,
+        } => {
+            let a = hub(
+                "queue/write",
+                json!({"op": "add", "branch": branch, "head": head, "target": target,
+                       "tasks": tasks, "waits_for": waits_for}),
+            )?;
+            let t = format!(
+                "queued {} ({branch} into {target})\n",
+                a["id"].as_str().unwrap_or("?")
+            );
+            Ok((t, a, true))
+        }
+        Sub::QueueOrder { id, position } => {
+            let a = hub(
+                "queue/write",
+                json!({"op": "order", "id": id, "position": position}),
+            )?;
+            Ok((format!("{id}: position {position}\n"), a, true))
+        }
+        Sub::QueueRefuse { id, reason } => {
+            let a = hub(
+                "queue/write",
+                json!({"op": "refuse", "id": id, "reason": reason}),
+            )?;
+            Ok((format!("{id}: refused ({reason})\n"), a, true))
+        }
     }
 }
 
@@ -767,6 +882,58 @@ mod tests {
             execute(sub, &mut hub)
         };
         (r, seen)
+    }
+
+    #[test]
+    fn queue_commands_call_the_hubs_methods() {
+        let c = p(
+            "queue",
+            &[
+                "add",
+                "task/a",
+                "abc",
+                "rel/0.1.0",
+                "--task",
+                "task:x",
+                "--waits-for",
+                "merge:1",
+            ],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"id": "merge:2"}))]);
+        assert_eq!(
+            seen,
+            [(
+                "queue/write".into(),
+                json!({"op": "add", "branch": "task/a", "head": "abc", "target": "rel/0.1.0",
+                       "tasks": ["task:x"], "waits_for": ["merge:1"]})
+            )]
+        );
+        assert!(r.unwrap().0.contains("queued merge:2"));
+        let c = p("queue", &["list"]).unwrap();
+        let row = json!({"id": "merge:2", "branch": "task/a", "head": "abc", "target": "rel/0.1.0",
+                         "state": "queued", "position": 1, "tasks": ["task:x"], "waits_for": []});
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"merges": [row]}))]);
+        assert_eq!(seen, [("queue/list".into(), json!({}))]);
+        let text = r.unwrap().0;
+        assert!(
+            text.contains("1  queued  merge:2  task/a → rel/0.1.0  abc  tasks task:x"),
+            "{text}"
+        );
+        let c = p("queue", &["order", "merge:2", "1"]).unwrap();
+        let (_, seen) = run_fake(&c.sub, vec![Ok(json!({"id": "merge:2"}))]);
+        assert_eq!(
+            seen[0].1,
+            json!({"op": "order", "id": "merge:2", "position": 1})
+        );
+        let c = p("queue", &["refuse", "merge:2", "conflicts"]).unwrap();
+        let (_, seen) = run_fake(&c.sub, vec![Ok(json!({"id": "merge:2"}))]);
+        assert_eq!(
+            seen[0].1,
+            json!({"op": "refuse", "id": "merge:2", "reason": "conflicts"})
+        );
+        assert!(p("queue", &["order", "merge:2", "first"]).is_err());
+        assert!(p("records", &["views", "--task", "x"]).is_err());
     }
 
     #[test]

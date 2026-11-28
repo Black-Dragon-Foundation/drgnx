@@ -242,6 +242,8 @@
   "plugins/disable": ["user"],
   "plugins/list": ["user"],
   "presence/set": ["user"],
+  "queue/list": ["user"],
+  "queue/write": ["user"],
   "records/adopt": ["user"],
   "records/claim": ["user"],
   "records/conflict": ["user"],

@@ -134,58 +134,230 @@ fn live(tx: &Tx<'_>, id: &str) -> Result<Ent, WriteError> {
         .ok_or_else(|| refused(format!("no merge {id}")))
 }
 
-/// A merge added to the queue's end (a merge of the same branch into the same target already open is refused).
-pub fn add(tx: &mut Tx<'_>, _caller: &Caller, m: NewMerge) -> Result<String, WriteError> {
-    let _unused = (tx.at(), m);
-    Ok(String::new())
-}
-
-/// The queue: every merge, open ones first, each part in position order.
-pub fn list(conn: &Connection) -> Result<Vec<Merge>, urdr::SqliteError> {
-    let _unused = conn;
-    Ok(Vec::new())
-}
-
-/// The branch of merge ID moved to HEAD: a `gating` or `ready` merge goes back to `queued`.
-pub fn set_head(tx: &mut Tx<'_>, id: &str, head: &str) -> Result<(), WriteError> {
-    let _unused = (live(tx, id)?, head);
+/// A word of at most 200 bytes with no control character (a branch, a sha, an id).
+fn word(what: &str, v: &str) -> Result<(), WriteError> {
+    if v.is_empty() || v.len() > 200 || v.chars().any(char::is_control) {
+        return Err(refused(format!(
+            "a merge's {what} is a name of 1 to 200 bytes, not {v:?}"
+        )));
+    }
     Ok(())
+}
+
+/// The open merges' ids in position order.
+fn open_ids(conn: &Connection) -> Result<Vec<String>, urdr::SqliteError> {
+    Ok(list(conn)?
+        .into_iter()
+        .filter(|m| m.state.open())
+        .map(|m| m.id)
+        .collect())
+}
+
+fn patch(tx: &mut Tx<'_>, e: &Ent, status: Option<&str>, data: Value) -> Result<(), WriteError> {
+    entity::update(
+        tx,
+        e.n,
+        None,
+        Changes {
+            status: status.map(|s| Some(s.to_owned())),
+            data_patch: Some(data),
+            ..Changes::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// The open merges numbered 1.. in the order IDS gives.
+fn renumber(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), WriteError> {
+    for (i, id) in ids.iter().enumerate() {
+        let e = live(tx, id)?;
+        let p = i as u64 + 1;
+        if e.data["position"].as_u64() != Some(p) {
+            patch(tx, &e, None, json!({"position": p}))?;
+        }
+    }
+    Ok(())
+}
+
+/// A merge added to the queue's end (a merge of the same branch into the same target already open is refused; a
+/// landed or refused one is queued again).  Its id.
+pub fn add(tx: &mut Tx<'_>, _caller: &Caller, m: NewMerge) -> Result<String, WriteError> {
+    word("branch", &m.branch)?;
+    word("head", &m.head)?;
+    word("target", &m.target)?;
+    for t in m.tasks.iter().chain(&m.waits_for) {
+        word("task or wait", t)?;
+    }
+    let id = merge_id(&m.branch, &m.target);
+    let open = open_ids(tx.sql())?;
+    let data = json!({
+        "branch": m.branch, "head": m.head, "target": m.target, "tasks": m.tasks,
+        "waits_for": m.waits_for, "position": open.len() + 1,
+        "gate_run": null, "sha": null, "at": null, "reason": null,
+    });
+    match entity::by_id(tx.sql(), &id)? {
+        Some(e) if e.retired_tx.is_none() && of(&e).state.open() => {
+            return Err(refused(format!(
+                "{} into {} is in the queue already ({id})",
+                m.branch, m.target
+            )));
+        }
+        Some(e) => {
+            if e.retired_tx.is_some() {
+                entity::unretire(tx, e.n)?;
+            }
+            patch(tx, &e, Some("queued"), data)?;
+        }
+        None => {
+            entity::create(
+                tx,
+                EntityNew {
+                    id: id.clone(),
+                    kind: "merge".into(),
+                    project: None,
+                    title: Some(format!("{} into {}", m.branch, m.target)),
+                    status: Some("queued".into()),
+                    body: None,
+                    priority: None,
+                    assignee: None,
+                    data,
+                    origin: Origin::Recorded,
+                    source: None,
+                },
+            )?;
+        }
+    }
+    Ok(id)
+}
+
+/// The queue: every merge, open ones first in position order, then the landed and refused ones, latest first.
+pub fn list(conn: &Connection) -> Result<Vec<Merge>, urdr::SqliteError> {
+    let mut st = conn.prepare(
+        "select id from entity where kind = 'merge' and retired_tx is null order by updated_tx desc",
+    )?;
+    let ids: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut all = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(e) = entity::by_id(conn, &id)? {
+            all.push(of(&e));
+        }
+    }
+    let (mut open, closed): (Vec<Merge>, Vec<Merge>) =
+        all.into_iter().partition(|m| m.state.open());
+    open.sort_by_key(|m| m.position);
+    open.extend(closed);
+    Ok(open)
+}
+
+/// The branch of merge ID moved to HEAD: a `gating` or `ready` merge goes back to `queued` (its gate ran on another
+/// tree).  The same head changes nothing; a closed merge is left as it is.
+pub fn set_head(tx: &mut Tx<'_>, id: &str, head: &str) -> Result<(), WriteError> {
+    word("head", head)?;
+    let e = live(tx, id)?;
+    let m = of(&e);
+    if m.head == head || !m.state.open() {
+        return Ok(());
+    }
+    patch(
+        tx,
+        &e,
+        Some("queued"),
+        json!({"head": head, "gate_run": null}),
+    )
 }
 
 /// Merge ID is gating: its gate runs on the current head.
 pub fn gating(tx: &mut Tx<'_>, id: &str) -> Result<(), WriteError> {
-    let _unused = live(tx, id)?;
-    Ok(())
+    let e = live(tx, id)?;
+    if !of(&e).state.open() {
+        return Err(refused(format!("{id} is not in the queue")));
+    }
+    patch(tx, &e, Some("gating"), json!({}))
 }
 
 /// Merge ID is ready, cleared by RUN: refused unless RUN is a green run on the merge's current head.
 pub fn ready(tx: &mut Tx<'_>, id: &str, run: &str) -> Result<(), WriteError> {
-    let _unused = (live(tx, id)?, run);
-    Ok(())
+    let e = live(tx, id)?;
+    let m = of(&e);
+    if !m.state.open() {
+        return Err(refused(format!("{id} is not in the queue")));
+    }
+    let r = entity::by_id(tx.sql(), run)?.filter(|r| r.kind == "run" && r.retired_tx.is_none());
+    let green = r.as_ref().is_some_and(|r| {
+        r.data["verdict"].as_str() == Some("pass")
+            && r.data["commit"].as_str() == Some(m.head.as_str())
+    });
+    if !green {
+        return Err(refused(format!(
+            "{id} is ready only with a green run on its head {}; {run} is not one",
+            m.head
+        )));
+    }
+    patch(tx, &e, Some("ready"), json!({"gate_run": run}))
 }
 
-/// Merge ID moves to POSITION (the others make room).
+/// Merge ID moves to POSITION (1 is next; the others make room).
 pub fn order(tx: &mut Tx<'_>, id: &str, position: u32) -> Result<(), WriteError> {
-    let _unused = (live(tx, id)?, position);
-    Ok(())
+    let e = live(tx, id)?;
+    if !of(&e).state.open() {
+        return Err(refused(format!("{id} is not in the queue")));
+    }
+    let mut ids = open_ids(tx.sql())?;
+    ids.retain(|i| i != id);
+    let at = (position.max(1) as usize - 1).min(ids.len());
+    ids.insert(at, id.to_owned());
+    renumber(tx, &ids)
 }
 
-/// Merge ID is refused for REASON (it leaves the queue).
+/// Merge ID is refused for REASON: it leaves the queue, and the others close up.
 pub fn refuse(tx: &mut Tx<'_>, id: &str, reason: &str) -> Result<(), WriteError> {
-    let _unused = (live(tx, id)?, reason);
-    Ok(())
+    let e = live(tx, id)?;
+    if !of(&e).state.open() {
+        return Err(refused(format!("{id} is not in the queue")));
+    }
+    patch(tx, &e, Some("refused"), json!({"reason": reason}))?;
+    renumber(tx, &open_ids(tx.sql())?)
 }
 
-/// Merge ID landed in its target at SHA (the ref watcher's): the waits on the tasks it carries clear.
+/// Merge ID landed in its target at SHA (the ref watcher's): it leaves the queue, and each wait for a task it carries
+/// to land that is now clear tells the manager and the waiting task's assignee
+/// ([`crate::tracker::notices::wait_cleared`]).  A task's status never changes by it.
 pub fn land(tx: &mut Tx<'_>, id: &str, sha: &str, at: u64) -> Result<(), WriteError> {
-    let _unused = (live(tx, id)?, sha, at, json!(null), Changes::default());
+    let e = live(tx, id)?;
+    let m = of(&e);
+    if !m.state.open() {
+        return Ok(());
+    }
+    patch(tx, &e, Some("landed"), json!({"sha": sha, "at": at}))?;
+    renumber(tx, &open_ids(tx.sql())?)?;
+    let hub = Caller {
+        class: urdr::graph::Class::System,
+        actor: "hub".into(),
+        ..Caller::user()
+    };
+    let cleared = crate::tracker::notices::Cleared::Landed {
+        target: m.target.clone(),
+        sha: sha.to_owned(),
+    };
+    for task in &m.tasks {
+        let Some(b) = entity::by_id(tx.sql(), task)? else {
+            continue;
+        };
+        let deps: Vec<i64> = {
+            let mut st = tx.sql().prepare(
+                "select dst from link where src = ?1 and kind = 'blocks' and tx_to = ?2 \
+                 and json_extract(data, '$.wait') = 'landed' order by dst",
+            )?;
+            st.query_map((b.n, urdr::graph::schema::SENTINEL), |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for d in deps {
+            if crate::tracker::is_ready(tx.sql(), d, tx.at())? {
+                crate::tracker::notices::wait_cleared(tx, &hub, b.n, d, &cleared)?;
+            }
+        }
+    }
     Ok(())
-}
-
-/// Whether TASK (an id) is carried by a merge that landed.
-pub fn landed_for(conn: &Connection, task: &str) -> Result<bool, urdr::SqliteError> {
-    let _unused = (conn, task, EntityNew::clone, Origin::Recorded);
-    Ok(false)
 }
 
 #[cfg(test)]

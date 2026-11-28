@@ -457,7 +457,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "graph" => crate::graph_cli::parse(p.raw_args().map_err(e)?).map(Command::Graph),
         "outside" => crate::outside_cli::parse(p.raw_args().map_err(e)?).map(Command::Outside),
         "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
-        group @ ("card" | "message" | "task" | "plan" | "records") => {
+        group @ ("card" | "message" | "task" | "plan" | "records" | "queue") => {
             crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door)
         }
         "browser" => crate::browser::parse(p.raw_args().map_err(e)?).map(Command::Browser),
