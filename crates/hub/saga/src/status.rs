@@ -23,19 +23,19 @@ pub const STATUSES: [&str; 11] = [
 ];
 
 /// A plan task's `**Status:** <state> — <reason>` line: the first non-blank line under its heading.
-struct Line {
+pub(crate) struct Line {
     /// The line with its terminator.
-    start: usize,
+    pub(crate) start: usize,
     end: usize,
     /// The state as written, and the reason after the dash (empty when none).
-    word: String,
-    reason: String,
+    pub(crate) word: String,
+    pub(crate) reason: String,
 }
 
 const LABEL: &str = "**Status:**";
 
 /// The status line of the task piece RAW (its heading, then its body), when it has one.
-fn status_line(raw: &str) -> Option<Line> {
+pub(crate) fn status_line(raw: &str) -> Option<Line> {
     let mut at = 0;
     for (i, l) in raw.split_inclusive('\n').enumerate() {
         let end = at + l.len();
@@ -67,14 +67,15 @@ pub fn unknown_status_words(text: &str) -> Vec<(String, String)> {
         .iter()
         .filter_map(|t| {
             let l = status_line(&format!("{}{}", t.heading, t.body))?;
-            let known = STATUSES.contains(&l.word.to_lowercase().as_str());
-            (!known).then(|| (t.number.clone(), l.word))
+            adopt_status(&l.word)
+                .is_err()
+                .then(|| (t.number.clone(), l.word))
         })
         .collect()
 }
 
 /// RAW with its status line set to WORD and REASON, or removed (`None`).  A new line goes right under the heading.
-fn with_line(raw: &str, to: Option<(&str, &str)>) -> String {
+pub(crate) fn with_line(raw: &str, to: Option<(&str, &str)>) -> String {
     let text = to.map(|(w, r)| {
         if r.is_empty() {
             format!("{LABEL} {w}\n")
@@ -136,19 +137,32 @@ impl std::fmt::Display for UnknownStatus {
 /// WORD (a plan task's status line, a spec's status) as one of [`STATUSES`] when adopting a file: a status as it is,
 /// a synonym as its status (`review` is `in-review`, [`normalize`]'s words); any other word is an error, never `open`.
 pub fn adopt_status(word: &str) -> Result<&'static str, UnknownStatus> {
-    Err(UnknownStatus {
-        word: word.to_owned(),
-    })
+    let t = word.trim().to_lowercase();
+    STATUSES
+        .iter()
+        .find(|s| **s == t)
+        .copied()
+        .or_else(|| synonym(word))
+        .ok_or_else(|| UnknownStatus {
+            word: word.to_owned(),
+        })
 }
 
 /// RAW (a file's status word or phrase) as one of [`STATUSES`].  Unknown words are `open`.
 pub fn normalize(raw: &str) -> String {
+    synonym(raw).unwrap_or("open").to_string()
+}
+
+/// The status RAW (a file's word or phrase) means, when it is one [`normalize`] knows.
+fn synonym(raw: &str) -> Option<&'static str> {
     let t = raw
         .trim()
         .trim_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase();
     let has = |ws: &[&str]| ws.iter().any(|w| t.starts_with(w));
-    let s = if has(&[
+    let s = if t == "open" || t == "todo" {
+        "open"
+    } else if has(&[
         "done", "closed", "complete", "fixed", "merged", "resolved", "shipped", "landed",
     ]) {
         "done"
@@ -183,9 +197,9 @@ pub fn normalize(raw: &str) -> String {
     ]) {
         "running"
     } else {
-        "open"
+        return None;
     };
-    s.to_string()
+    Some(s)
 }
 
 /// RAW (the first word of a DEFERRED row's status cell or entry bullet) as one of [`STATUSES`]: `open` is open;
@@ -246,12 +260,12 @@ pub fn status_of(kind: &str, role: &str, body: &str) -> Option<String> {
             .status
             .map(|w| crate::import::spec_status(&w)),
         ("task", "task") => {
-            // the status line wins over the ticks; a word that is no status stays text and the ticks decide
-            if let Some(l) = status_line(body) {
-                let w = l.word.to_lowercase();
-                if STATUSES.contains(&w.as_str()) {
-                    return Some(w);
-                }
+            // the status line wins over the ticks (`review` is `in-review`); a word that is no status stays text and
+            // the ticks decide
+            if let Some(l) = status_line(body)
+                && let Ok(s) = adopt_status(&l.word)
+            {
+                return Some(s.to_owned());
             }
             let steps: Vec<bool> = body.lines().filter_map(is_step_line).collect();
             Some(if !steps.is_empty() && steps.iter().all(|d| *d) {

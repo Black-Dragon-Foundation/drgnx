@@ -138,8 +138,21 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   <reason>`, the first non-blank line under its heading; the line wins over the ticks, and with no line the ticks
   decide (all steps ticked is `done`). A sync writes the graph's status into the line when a tick cannot say it
   (anything but `open`, and `done` for a task with no steps), keeping the reason; `open` and `done` with steps go back
-  to the ticks and the line goes. A text nobody changed is rewritten to itself (`render(parse(t)) == t`). A word that is
-  no status stays in the file as text, the ticks decide, and `records/import` lists it in `warnings` (file, task, word).
+  to the ticks and the line goes. A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
+  word is read with `saga::status::adopt_status`: a status as itself, a synonym as its status (`review` is
+  `in-review`, `wip` is `running`, `merged` is `done`: `normalize`'s words); any other word is an error, never `open`.
+  For the walker a word that is no status stays in the file as text, the ticks decide, and `records/import` lists it
+  in `warnings` (file, task, word); adoption refuses the file (below).
+- **Records as fields (`saga::record`).** `parse_plan(text, path)` reads a plan into its facts: per task the number,
+  title, status and reason, `depends` (the `**Depends:**` line's task numbers), `files` (the `**Files:**` paragraph's
+  code spans), `estimate_days` (`**Estimate:** N days`) and steps, the body kept as text (heading, body and the
+  sections after it); per wave (a level-1 or 2 `Wave …` heading) its name, its estimate (`(… N days)`) and its tasks;
+  the paths each lane owns (a table with an `Owns` column); the plan's own status (done when every task is closed,
+  `in-review` when every open one is in review, `running` when any moved, else `open`). `render_plan` gives the
+  same bytes back while the fields are unchanged, and writes a changed status and reason into the task's status line
+  (a reason always needs the line). `parse_spec` and `render_spec` do the same for a spec or decision (`approved`,
+  `accepted`, `adopted`, `final` are `done`; `proposed`, `draft` `open`; `superseded`, `rejected` `dropped`). Every
+  word they cannot map is a `ParseProblem` (`FILE:LINE: task N: "wibble" is no status …`), and the file is refused.
   Set it with `ratatoskr plan status PLAN TASK STATUS [--reason TEXT]`, or `plan_write` with `status` and `reason`.
   `ratatoskr task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task.
 - **Keeping in step: `Views::sync(path)`.** One function for both directions, under a lock per file. It first writes
