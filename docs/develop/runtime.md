@@ -1634,7 +1634,11 @@ that its row draws as `+N lines` and a hover.
   `symbol` (its life), `author`, `since`/`until`, `ref` and `exact` (`git log -L :name:file`, at most 50). Each hit names
   its task, plan and session when work.db's graph has a `commit:<sha>` record (`history::graph::links`, read only).
   `search/commit` resolves a sha or a unique prefix of four or more. Both read the refs first (`Project::history_sync`).
-  `History::changed_since` is the staleness checks' question.
+  `History::changed_since` is the staleness checks' question. Every list in time order (by path, a symbol's life, the
+  plain listing, `changed_since`) breaks a tie of one second by the commits' order: `store::depths` gives each commit its
+  depth among the commits of its second (one more than its deepest parent there), so a commit comes before its parents
+  newest first and after them oldest first, and only then by sha. Git dates to the second, so a script's or a rebase's
+  commits often share one.
 - **Packs** (MP-30): `search/export` with `history` adds every commit's `(sha, kind, key)` rows and their vectors;
   `search/import` keeps a row whose sha an open project's history has, and drops the others with the vectors only they
   use, even with `keep_all`.

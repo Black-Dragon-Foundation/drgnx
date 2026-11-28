@@ -39,7 +39,8 @@ Hrafn also indexes a project's commits: their messages, the lines they changed, 
 changed or removed. Agents ask with the `commits` tool, or with `search` and `scope: history`:
 
 - a question (`query`): "why is TEI off" finds the commit that turned it off, with the hunk that did it;
-- `path`: the commits that touched a file, newest first, through its renames;
+- `path`: the commits that touched a file, newest first, through its renames (commits made in the same second keep the
+  order they were made in);
 - `symbol`: a definition's life, oldest first (`added`, `changed`, `removed`); with `exact: true`, git's own line
   history of it (`git log -L`), at most 50 commits;
 - `author`, `since` and `until` (seconds), and `ref` (a branch or tag) narrow any of them.
