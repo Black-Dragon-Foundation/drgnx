@@ -361,7 +361,9 @@ impl History {
             })
             .await?;
         }
-        let (dropped, removed) = self.write(move |c| store::drop_gone(c, now)).await?;
+        let (dropped, removed) = self
+            .write(move |c| store::drop_gone(c, now - GRACE_SECS))
+            .await?;
         report.dropped = dropped;
         report.removed_keys = removed.into_iter().map(|k| (store::KIND, k)).collect();
         Ok(report)
@@ -595,8 +597,7 @@ fn rows_of(repo: &Path, shas: &[String], filter: &Filter) -> villa::Result<Vec<s
                     if text.trim().is_empty() {
                         continue;
                     }
-                    let key = (treat == Treat::Embed)
-                        .then(|| hrafn::chunk_key(&format!("{}{text}", f.path)));
+                    let key = (treat == Treat::Embed).then(|| hrafn::chunk_key(&text));
                     hunks.push((f.path.clone(), h.line_start, h.line_end, text, key));
                 }
             }

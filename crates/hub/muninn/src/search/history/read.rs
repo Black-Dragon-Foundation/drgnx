@@ -96,7 +96,10 @@ pub(super) fn rev_list(repo: &Path, new: &[String], old: &[String]) -> villa::Re
     }
     let mut args: Vec<&str> = vec!["rev-list", "--ignore-missing"];
     args.extend(new.iter().map(String::as_str));
-    let _tips_ignored = old;
+    if !old.is_empty() {
+        args.push("--not");
+        args.extend(old.iter().map(String::as_str));
+    }
     let out = git(repo, &args).map_err(fail)?;
     Ok(text(&out)
         .lines()
@@ -309,10 +312,10 @@ pub(super) fn commits(repo: &Path, shas: &[String]) -> villa::Result<Vec<RawComm
     let mut args: Vec<&str> = vec![
         "log",
         "--no-walk=unsorted",
-        "--first-parent",
+        "--cc",
         "-p",
         "--root",
-        "--no-renames",
+        "--find-renames",
         limit.as_str(),
         "--no-color",
         "--src-prefix=a/",
