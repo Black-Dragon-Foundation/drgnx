@@ -8,8 +8,13 @@
 
 use crate::support;
 
+use ratatoskr::agents_kit::events::{
+    self, Changed, agent_id, bash_report, claim_end, edit_tool, guard, named_mirrors, stamp_path,
+    stop, stop_asked, user_messages,
+};
 use ratatoskr::agents_kit::hook::{
-    Context, Exempt, Served, decide, judge, message, served, worktrees_of,
+    Context, Exempt, Served, decide, decide_monitor, judge, judge_run, message, served,
+    worktrees_of,
 };
 use ratatoskr::agents_kit::log::{self, Entry};
 use serde_json::{Value, json};
@@ -57,6 +62,17 @@ fn org(worktrees: &[&str]) -> Context {
         served,
         exempt: Exempt::new(&globs).unwrap(),
         kind: "claude".into(),
+        ..Context::default()
+    }
+}
+
+/// `org`, on a machine that builds nowhere itself and runs its checks through a script that forwards them.
+fn org_without_builds() -> Context {
+    Context {
+        local_builds_denied: true,
+        check_command: "tooling/check.sh WT tag=T STAGES".into(),
+        remote: vec!["ssh".into(), "check.sh".into(), "slot.sh".into()],
+        ..org(&["runners-a3b"])
     }
 }
 
@@ -112,34 +128,62 @@ fn the_org_hooks_cases_judge_as_before() {
         ),
         ("deny-headings", "grep -n '^## ' drgnx/AGENTS.md".into()),
         ("deny-regex", "grep -n 'Test.*runs' drgnx/AGENTS.md".into()),
-        // literals: allowed
+        // literals over code: Hrafn's (find_usages for a name, search for a string); a count or a file list stays grep's
         (
-            "allow-literal",
+            "deny-name",
             format!("cd {W} && git grep -n '\"runners.image\"'"),
         ),
         (
-            "allow-literal",
+            "deny-name",
             format!("cd {W} && grep -rn '\"--light\"' crates"),
         ),
         (
-            "allow-literal",
+            "deny-name",
             format!("cd {W} && git grep -n 'not built (' -- crates/hub/ratatoskr/src"),
         ),
         (
-            "allow-literal",
+            "deny-name",
             format!("cd {W} && grep -rn 'create_dir_all' crates/hub/leidangr/src"),
         ),
         (
-            "allow-literal",
+            "deny-name",
             format!("cd {W} && grep -rn 'set_project_local_for_root\\|only_user_closes_for' crates"),
         ),
         (
-            "allow-literal",
+            "deny-name",
             format!("cd {W} && grep -rn -F 'fn dial' crates"),
         ),
         (
-            "allow-literal",
+            "deny-name",
             "grep -n run_pass_with drgnx/crates/x.rs".into(),
+        ),
+        (
+            "deny-name",
+            format!("cd {W} && git grep -F -e 'ctx:' -e 'ubatch:' -- crates/hub"),
+        ),
+        (
+            "deny-name",
+            format!("cd {W} && grep -n -F 'the hub' crates/hub/x.rs"),
+        ),
+        (
+            "allow-literal",
+            format!("cd {W} && git grep -l -F 'ProjectWatch' -- crates/hub/ratatoskr"),
+        ),
+        (
+            "allow-literal",
+            format!("cd {W} && grep -c -F '1700000000 +0000' test/conformance/search/history-commits.txt"),
+        ),
+        (
+            "allow-literal",
+            format!("cd {W} && grep -rl create_dir_all crates"),
+        ),
+        (
+            "allow-literal",
+            "grep -n -F 'Tests' drgnx/../docs/plans/drgnx/x.md".into(),
+        ),
+        (
+            "allow-literal",
+            "grep -n -F 'exact names' drgnx/AGENTS.md".into(),
         ),
         (
             "deny-regex",
@@ -198,6 +242,14 @@ fn the_org_hooks_cases_judge_as_before() {
         ("allow", "git -C drgnx log --oneline | grep runners".into()),
         ("allow", "cat STATUS.md | wc -l".into()),
         ("allow", "echo hi | grep -E 'h.*'".into()),
+        (
+            "allow",
+            format!("cd {W} && cat /tmp/claude-1000/x/tasks/b.output 2>/dev/null | head"),
+        ),
+        (
+            "deny-pipe",
+            format!("cd {W} && cat crates/x.rs 2>/dev/null | grep -n -F dial"),
+        ),
         ("allow", format!("cd {W} && git log -S 'fn dial' --oneline")),
         // sed/awk/perl, heredocs
         ("deny-read", "sed -n 1,40p drgnx/AGENTS.md".into()),
@@ -649,4 +701,619 @@ fn the_hook_command_guards_a_repositorys_worktree() {
         why.contains("mcp__drgnx-code__symbols name=\"alpha\"") && why.contains("worktree=\""),
         "{why}"
     );
+}
+
+/// Hrafn answers a name or a string over code: the refusal names `find_usages` and `symbols` (a name), or `search` (a
+/// string), with the worktree; a count or a file list and the docs, kb and plans stay grep's.
+#[test]
+fn a_name_over_code_is_refused_with_find_usages_and_a_string_with_search() {
+    let cx = org(&["runners-a3b"]);
+    let ask = |cmd: &str| message(&judge(cmd, Path::new(ORG), &cx), &cx);
+    let name = ask(&format!("cd {W} && grep -rn 'create_dir_all' crates"));
+    assert!(
+        name.contains(&format!(
+            "mcp__drgnx-code__find_usages name=\"create_dir_all\" worktree=\"{W}\""
+        )) && name.contains("mcp__drgnx-code__symbols name=\"create_dir_all\" match=exact")
+            && name.contains("grep -c, -l"),
+        "{name}"
+    );
+    let several = ask(&format!("cd {W} && grep -rn 'alpha\\|beta' crates"));
+    assert!(
+        several.contains("find_usages name=\"alpha\"")
+            && several.contains("one call per name: alpha, beta"),
+        "{several}"
+    );
+    let text = ask(&format!("cd {W} && grep -rn -F 'not built (' crates"));
+    assert!(
+        text.contains(&format!(
+            "mcp__drgnx-code__search worktree=\"{W}\" query=\"not built (\""
+        )),
+        "{text}"
+    );
+    for listing in [
+        format!("cd {W} && grep -c create_dir_all crates"),
+        format!("cd {W} && grep -rl create_dir_all crates"),
+        format!("cd {W} && grep -rL create_dir_all crates"),
+        format!("cd {W} && grep -n create_dir_all kb/x.md"),
+    ] {
+        assert_eq!(rule(&listing, &cx), "allow-literal", "{listing}");
+    }
+    assert_eq!(rule("grep -rn 'plain words' kb", &cx), "allow-literal");
+}
+
+/// `agents.hook-search = "relaxed"`: the search refusals are allowed and logged under `relaxed-RULE`; the edit refusals,
+/// the wait rule and the build rule stay.
+#[test]
+fn the_relax_setting_lets_the_search_refusals_through_and_names_them() {
+    let strict = org(&["runners-a3b"]);
+    let relaxed = Context {
+        search_relaxed: true,
+        ..org(&["runners-a3b"])
+    };
+    for cmd in [
+        "grep -n 'fn alpha' drgnx/crates/x.rs".to_string(),
+        "grep -rn 'create_dir_all' drgnx/crates".to_string(),
+        "grep -rn 'spawn.*timeout' drgnx/crates".to_string(),
+        "cat drgnx/AGENTS.md | grep -n Tests".to_string(),
+        "sed -n 1,40p drgnx/AGENTS.md".to_string(),
+        "grep -n '^## ' drgnx/AGENTS.md".to_string(),
+    ] {
+        let was = judge(&cmd, Path::new(ORG), &strict);
+        assert!(was.denies(), "{cmd}");
+        let now = judge(&cmd, Path::new(ORG), &relaxed);
+        assert_eq!(now.rule, format!("relaxed-{}", was.rule), "{cmd}");
+        assert!(!now.denies(), "{cmd}");
+        assert_eq!(now.fired, [format!("relaxed-{}", was.rule)], "{cmd}");
+        let input = json!({"tool_input": {"command": cmd}, "cwd": ORG});
+        assert_eq!(decide(&input, &relaxed).1, None, "{cmd}");
+    }
+    for cmd in [
+        "sed -i s/a/b/ tooling/x.sh",
+        "cat > tooling/x.sh <<EOF\necho\nEOF",
+        "until [ -f summary ]; do sleep 20; done",
+    ] {
+        assert!(judge(cmd, Path::new(ORG), &relaxed).denies(), "{cmd}");
+    }
+    let v = judge(
+        "grep -n 'fn a' drgnx/x.rs; sed -i s/a/b/ tooling/x.sh",
+        Path::new(ORG),
+        &relaxed,
+    );
+    assert_eq!(v.rule, "deny-edit");
+    assert_eq!(v.fired, ["deny-edit", "relaxed-deny-def"]);
+}
+
+/// The wait rule: polling is refused (in the foreground and the background), the one run as ONE command, a bare wait
+/// and the Monitor are not.
+#[test]
+fn the_wait_rule_refuses_polling_and_lets_the_one_run_through() {
+    let cx = org_without_builds();
+    let judged = |cmd: &str, bg: bool| judge_run(cmd, Path::new(ORG), bg, &cx).rule;
+    for (cmd, bg) in [
+        ("until [ -f summary ]; do sleep 20; done", true),
+        ("while pgrep -f nextest; do echo x; done", false),
+        ("for i in 1 2 3; do ls; sleep 5; done", false),
+        ("timeout 60 tail --pid=123 -f x.log", false),
+        ("tail --pid=$(pgrep -f check) -f /dev/null", false),
+        ("tail --pid=\"$(pgrep -f check)\" -f /dev/null", false),
+        ("tooling/check.sh WT tag=T nextest > out 2>&1 &", false),
+        ("nohup tooling/check.sh WT nextest", true),
+        ("sleep 60 && tail -5 run.log", false),
+        ("sleep 30; grep x run.log", false),
+        ("watch -n 5 ls", false),
+    ] {
+        assert_eq!(judged(cmd, bg), "deny-wait", "{cmd}");
+    }
+    for (cmd, bg) in [
+        (
+            "tooling/check.sh WT tag=T nextest > .claude/tmp/T.out 2>&1; echo RC=$? >> .claude/tmp/T.out; tail -20 .claude/tmp/T.out",
+            true,
+        ),
+        ("tail --pid=123 -f /dev/null; tail -20 LOG", true),
+        ("sleep 60", false),
+        ("sleep 5 && ls", true),
+        ("ssh desktop 'sleep 3 && ls'", false),
+        ("git commit -m 'no sleep 5 loops here'", false),
+    ] {
+        assert_eq!(judged(cmd, bg), "allow", "{cmd}");
+    }
+    // through the agent's JSON: the background flag is the agent's own
+    let looping = json!({"tool_input": {"command": "until [ -f x ]; do sleep 5; done", "run_in_background": true}, "cwd": ORG});
+    let (v, out) = decide(&looping, &cx);
+    assert_eq!(v.rule, "deny-wait");
+    let out: Value = serde_json::from_str(&out.expect("a deny")).unwrap();
+    let why = out["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        why.starts_with("Blocked: a loop that sleeps")
+            && why.contains("run_in_background")
+            && why.contains("tooling/check.sh WT tag=T STAGES"),
+        "the refusal names the project's check command: {why}"
+    );
+    let chained =
+        json!({"tool_input": {"command": "sleep 5 && ls", "run_in_background": true}, "cwd": ORG});
+    assert_eq!(decide(&chained, &cx).1, None);
+    // the Monitor tool is judged by the same rule
+    let (v, out) = decide_monitor(
+        &json!({"tool_input": {"command": "until grep -q done x.log; do sleep 5; done"}}),
+        &cx,
+    );
+    assert_eq!((v.rule.as_str(), out.is_some()), ("deny-wait", true));
+    let (v, out) = decide_monitor(
+        &json!({"tool_input": {"command": "tail --pid=123 -n +1 -f run.log | grep --line-buffered -E 'FAIL|panicked'"}}),
+        &cx,
+    );
+    assert_eq!((v.rule.as_str(), out), ("allow", None));
+}
+
+/// The build rule: a build, test or compiler run is refused where `agents.local-builds` is `deny`, unless the command
+/// forwards its work (`ssh`, a remote command) or is `cargo fmt`; where builds are allowed nothing is refused.
+#[test]
+fn the_build_rule_refuses_local_builds_only_where_the_setting_denies_them() {
+    let denied = org_without_builds();
+    let allowed = org(&[]);
+    for cmd in [
+        "cargo build -p x",
+        "cargo +nightly test",
+        "cd crates && cargo clippy --all-targets",
+        "cargo fmt && cargo build",
+        "RUSTFLAGS=-Dwarnings cargo check",
+        "sudo cargo build",
+        "rustc main.rs",
+        "cargo-nextest nextest run",
+        "npm install",
+        "pnpm run build",
+        "npx vitest run",
+        "go test ./...",
+        "make all",
+        "cmake --build .",
+        "gcc -o a a.c",
+        "podman build .",
+        "podman run --rm x",
+        "echo hi && cargo build",
+        "(cargo test)",
+    ] {
+        assert_eq!(rule(cmd, &denied), "deny-build", "{cmd}");
+        assert_eq!(rule(cmd, &allowed), "allow", "builds allowed: {cmd}");
+    }
+    for cmd in [
+        "cargo fmt -p ratatoskr",
+        "cargo --version",
+        "rustc --version",
+        "git commit -m 'cargo build later'",
+        "echo cargo build",
+        "ssh desktop cargo build",
+        "tooling/check.sh WT tag=T nextest",
+        "tooling/slot.sh cargo build",
+        "ls",
+        "podman ps",
+        "npm --version",
+    ] {
+        assert_eq!(rule(cmd, &denied), "allow", "{cmd}");
+    }
+    let m = message(&judge("cargo build", Path::new(ORG), &denied), &denied);
+    assert!(
+        m.starts_with("Blocked: cargo on this machine")
+            && m.contains("tooling/check.sh WT tag=T STAGES")
+            && m.contains("agents.local-builds"),
+        "{m}"
+    );
+    let plain = Context {
+        local_builds_denied: true,
+        ..org(&[])
+    };
+    let m = message(&judge("cargo build", Path::new(ORG), &plain), &plain);
+    assert!(m.contains("the project's check command"), "{m}");
+}
+
+/// One parse, every rule: a command that a definition lookup, a build and a sleep chain all refuse is answered with the
+/// highest rank, and the verdict (and the log) names every rule that fired.
+#[test]
+fn every_rule_judges_one_parse_and_the_highest_rank_wins() {
+    let cx = org_without_builds();
+    let cmd = format!("cd {W} && grep -n 'fn alpha' crates/x.rs; cargo build; sleep 5 && ls");
+    let v = judge(&cmd, Path::new(ORG), &cx);
+    assert_eq!(v.rule, "deny-def");
+    assert_eq!(v.fired, ["deny-def", "deny-wait", "deny-build"]);
+    let v = judge("cargo build; sleep 5 && ls", Path::new(ORG), &cx);
+    assert_eq!(v.rule, "deny-wait");
+    assert_eq!(v.fired, ["deny-wait", "deny-build"]);
+    let v = judge("ls", Path::new(ORG), &cx);
+    assert_eq!((v.rule.as_str(), v.fired.len()), ("allow", 0));
+    // the log line keeps them
+    let d = tempfile::tempdir().unwrap();
+    let path = log::path(d.path());
+    let e = Entry {
+        ts_ms: 1,
+        event: "pre-bash".into(),
+        rule: "deny-def".into(),
+        fired: vec!["deny-def".into(), "deny-wait".into()],
+        kind: "claude".into(),
+        ..Entry::default()
+    };
+    log::append(&path, &e).unwrap();
+    let text = ratatoskr::fsio::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("\"event\":\"pre-bash\"")
+            && text.contains("\"fired\":[\"deny-def\",\"deny-wait\"]"),
+        "{text}"
+    );
+    let all = log::stats(&text, None);
+    assert_eq!(
+        (all.judged, all.refused, all.by_rule.get("deny-def")),
+        (1, 1, Some(&1))
+    );
+}
+
+/// An Edit or Write of a mirror of the hub's records is refused with the tool to use; the same file by another path,
+/// another file, a notebook and a list with no mirror are judged as they should be.
+#[test]
+fn an_edit_of_a_mirror_is_refused_with_the_tool_to_use() {
+    let cx = org(&[]);
+    let mirrors = vec![PathBuf::from(format!("{ORG}/docs/plans/p.md"))];
+    let edit = |tool: &str, file: &str| json!({"tool_name": tool, "tool_input": {"file_path": file}, "cwd": ORG});
+    let (v, out) = guard(
+        &edit("Edit", &format!("{ORG}/docs/plans/p.md")),
+        &cx,
+        &mirrors,
+    );
+    assert_eq!(v.rule, "deny-mirror");
+    assert_eq!(v.fired, ["deny-mirror"]);
+    let out: Value = serde_json::from_str(&out.expect("a deny")).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+    let why = out["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        why.contains("task_write") && why.contains("records/write") && why.contains("plans/write"),
+        "{why}"
+    );
+    for file in [
+        format!("{ORG}/docs/plans/../plans/p.md"),
+        "docs/plans/p.md".to_string(),
+    ] {
+        let (v, _) = guard(&edit("Write", &file), &cx, &mirrors);
+        assert_eq!(v.rule, "deny-mirror", "{file}");
+    }
+    let (v, out) = guard(&edit("Edit", "docs/plans/other.md"), &cx, &mirrors);
+    assert_eq!((v.rule.as_str(), out), ("allow", None));
+    let note = json!({"tool_name": "NotebookEdit", "tool_input": {"notebook_path": format!("{ORG}/docs/plans/p.md")}, "cwd": ORG});
+    assert_eq!(guard(&note, &cx, &mirrors).0.rule, "deny-mirror");
+    assert_eq!(
+        guard(&edit("Edit", &format!("{ORG}/docs/plans/p.md")), &cx, &[]).1,
+        None
+    );
+    assert_eq!(
+        guard(
+            &json!({"tool_name": "Edit", "tool_input": {}}),
+            &cx,
+            &mirrors
+        )
+        .1,
+        None
+    );
+}
+
+/// The mirrors a shell command names are claimed; how a claim ended is typed; the agent's id is its kind and session.
+#[test]
+fn a_shell_command_names_the_mirrors_it_claims_and_a_claim_ends_typed() {
+    let mirrors = [
+        PathBuf::from(format!("{ORG}/docs/plans/drgnx/p.md")),
+        PathBuf::from(format!("{ORG}/docs/specs/q.md")),
+    ];
+    let named = |cmd: &str| named_mirrors(cmd, Path::new(ORG), &mirrors);
+    assert_eq!(
+        named("sed -i s/review/done/ docs/plans/drgnx/p.md"),
+        [mirrors[0].clone()],
+        "by its path from the project"
+    );
+    assert_eq!(
+        named(&format!("echo x >> {ORG}/docs/specs/q.md")),
+        [mirrors[1].clone()],
+        "by its full path"
+    );
+    assert_eq!(named("cat p.md"), [mirrors[0].clone()], "by its file name");
+    assert!(named("git status").is_empty());
+    assert_eq!(claim_end(2, 2), "claim-released");
+    assert_eq!(claim_end(1, 1), "claim-released");
+    assert_eq!(
+        claim_end(2, 1),
+        "claim-expired",
+        "a claim the hub ended before its release (a restart)"
+    );
+    assert_eq!(
+        agent_id("claude", &json!({"session_id": "s1"})),
+        Some("claude:s1".to_string())
+    );
+    assert_eq!(agent_id("claude", &json!({"session_id": ""})), None);
+    assert_eq!(agent_id("claude", &json!({})), None);
+}
+
+/// What a shell command changed is reported with its tool; a tracked source file changed outside a formatter, a generator
+/// and the check command carries the rule note.
+#[test]
+fn a_shell_commands_changes_are_reported_with_their_tool_and_a_note_for_source() {
+    let cx = Context {
+        check_command: "tooling/check.sh WT".into(),
+        remote: vec!["ssh".into()],
+        ..Context::default()
+    };
+    let generators = vec!["UPDATE_METHODS_JSON=1".to_string(), "xtask gen".to_string()];
+    let ch = |p: &str, tracked: bool| Changed {
+        path: p.into(),
+        tracked,
+    };
+    let src = [ch("/r/src/a.rs", true)];
+    let report = |cmd: &str, changed: &[Changed]| bash_report(cmd, changed, &generators, &cx);
+    let r = report("sed -i s/a/b/ src/a.rs", &src).unwrap();
+    assert_eq!(
+        (r.tool, r.paths),
+        ("script", vec![PathBuf::from("/r/src/a.rs")])
+    );
+    assert!(r.note.is_some_and(|n| n.contains("Edit tool")));
+    let r = report("python3 gen.py", &src).unwrap();
+    assert_eq!((r.tool, r.note.is_some()), ("script", true));
+    for (cmd, tool) in [
+        ("cargo fmt -p x", "formatter"),
+        ("cargo +nightly fmt --all", "formatter"),
+        (
+            "UPDATE_METHODS_JSON=1 cargo test -p runstav registry",
+            "generator",
+        ),
+        ("cargo xtask gen", "generator"),
+        ("tooling/check.sh WT nextest", "shell"),
+    ] {
+        let r = report(cmd, &src).unwrap();
+        assert_eq!((r.tool, r.note), (tool, None), "{cmd}");
+    }
+    let r = report("echo more >> notes.txt", &[ch("/r/notes.txt", true)]).unwrap();
+    assert_eq!((r.tool, r.note), ("shell", None), "not a source file");
+    let r = report("echo x > src/new.rs", &[ch("/r/src/new.rs", false)]).unwrap();
+    assert_eq!(r.note, None, "an untracked file");
+    assert_eq!(report("git status", &[]), None, "nothing changed");
+    assert_eq!(edit_tool("Edit"), Some("edit"));
+    assert_eq!(edit_tool("MultiEdit"), Some("edit"));
+    assert_eq!(edit_tool("Write"), Some("write"));
+    assert_eq!(edit_tool("Bash"), None);
+}
+
+/// The files a shell command changed are those newer than the session's last tool call (the stamp), read from the git
+/// work tree around the command's folder; no stamp, or no repository, is no change.
+#[test]
+fn the_files_a_shell_command_changed_are_those_newer_than_the_sessions_last_call() {
+    let d = tempfile::tempdir().unwrap();
+    let repo = std::fs::canonicalize(d.path()).unwrap().join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    let git = |args: &[&str]| {
+        let st = ratatoskr::proc::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    ratatoskr::fsio::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "one"]);
+    ratatoskr::fsio::write(repo.join("src/a.rs"), "fn a() {  }\n").unwrap();
+    ratatoskr::fsio::write(repo.join("new.txt"), "n\n").unwrap();
+    let changed_at = std::fs::metadata(repo.join("src/a.rs"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let stamp = d.path().join("stamp");
+    ratatoskr::fsio::write(&stamp, "").unwrap();
+    let stamp_at = |t: std::time::SystemTime| {
+        eitri::open_existing(&stamp)
+            .map_err(std::io::Error::from)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    };
+    let minute = std::time::Duration::from_secs(60);
+    stamp_at(changed_at - minute);
+    let mut got = events::changed_since(&repo, &stamp);
+    got.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(
+        got,
+        [
+            Changed {
+                path: repo.join("new.txt"),
+                tracked: false
+            },
+            Changed {
+                path: repo.join("src/a.rs"),
+                tracked: true
+            },
+        ]
+    );
+    stamp_at(changed_at + minute);
+    assert_eq!(
+        events::changed_since(&repo, &stamp),
+        [],
+        "newer than the stamp: none"
+    );
+    assert_eq!(
+        events::changed_since(&repo, &d.path().join("none")),
+        [],
+        "a session's first call has no stamp"
+    );
+    stamp_at(changed_at - minute);
+    assert_eq!(
+        events::changed_since(d.path(), &stamp),
+        [],
+        "no repository, no change"
+    );
+    // the stamps are the hook's own, one per session and kind
+    assert_eq!(
+        stamp_path(Path::new("/s"), "edit", "a/b..c"),
+        PathBuf::from("/s/hub/agents-hook/edit/abc")
+    );
+    assert_eq!(
+        stamp_path(Path::new("/s"), "stop", ""),
+        PathBuf::from("/s/hub/agents-hook/stop/none")
+    );
+}
+
+/// The Stop hook asks the main session once after the user's words, is quiet for its own stop, and asks only the agents
+/// the setting names.
+#[test]
+fn the_stop_asks_once_after_the_users_words_and_only_the_agents_the_setting_names() {
+    let transcript = [
+        r#"{"type":"user","message":{"role":"user","content":"one worktree per plan"}}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"x"}]}}"#,
+    ]
+    .join("\n");
+    assert_eq!(user_messages(&transcript), 1, "a tool result is no message");
+    let input = json!({"session_id": "s1", "stop_hook_active": false});
+    let (n, out) = stop(&input, &transcript, 0).expect("the user spoke");
+    assert_eq!(n, 1);
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["decision"], "block");
+    let reason = out["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("record_decision") && reason.contains("needs-user"),
+        "{reason}"
+    );
+    assert_eq!(
+        stop(&input, &transcript, 1),
+        None,
+        "the same words ask once"
+    );
+    let more = format!(
+        "{transcript}\n{}",
+        r#"{"type":"user","message":{"role":"user","content":"and no pool worktrees"}}"#
+    );
+    assert_eq!(user_messages(&more), 2);
+    assert_eq!(
+        stop(&json!({"stop_hook_active": true}), &more, 1),
+        None,
+        "the hook's own stop is quiet"
+    );
+    assert_eq!(
+        stop(&input, &more, 1).map(|s| s.0),
+        Some(2),
+        "new words ask again"
+    );
+    let listed = vec!["main".to_string(), "builder".to_string()];
+    assert!(stop_asked(&json!({}), &listed), "the main session");
+    assert!(stop_asked(&json!({"agent_type": "builder"}), &listed));
+    assert!(!stop_asked(&json!({"agent_type": "scout"}), &listed));
+    assert!(!stop_asked(&json!({}), &[]), "off by default");
+}
+
+/// The settings the hooks read ship their defaults (`settings/defaults.toml`): search enforced, builds allowed, no
+/// check command, only `ssh` forwards, the generators of this repository's own files, no stop questions.
+#[test]
+fn the_hooks_settings_ship_their_defaults() {
+    let v = &hattr::defaults().values;
+    assert_eq!(v.agents_hook_search, "enforce");
+    assert_eq!(v.agents_local_builds, "allow");
+    assert_eq!(v.agents_check_command, "");
+    assert_eq!(v.agents_remote_commands, ["ssh"]);
+    assert!(
+        v.agents_hook_generators
+            .iter()
+            .any(|g| g == "UPDATE_METHODS_JSON=1"),
+        "{:?}",
+        v.agents_hook_generators
+    );
+    assert!(v.agents_hook_stop_decisions.is_empty());
+}
+
+/// One hook call through the built binary: INPUT on its stdin, its exit code and what it printed.
+fn hook_call(root: &support::Root, proj: &Path, event: &str, input: &Value) -> (i32, String) {
+    let input_file = root.dir.path().join("t/hook-input.json");
+    ratatoskr::fsio::write(&input_file, input.to_string()).unwrap();
+    let child = ratatoskr::proc::Command::new(support::BIN)
+        .args(["agents", "hook", event, "--project"])
+        .arg(proj)
+        .env_clear()
+        .envs(root.vars())
+        .spawn(
+            ratatoskr::proc::Io::file(std::fs::File::open(&input_file).unwrap()),
+            ratatoskr::proc::Io::Pipe,
+            ratatoskr::proc::Io::Null,
+        )
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+/// The other events through the built binary and a real hub (the real-path row): the wait rule on `pre-bash` and
+/// `pre-monitor`, an edit report and a session end that call the hub's methods, and the log with each call's event and
+/// every rule that fired.
+#[test]
+fn the_other_events_run_through_the_binary_and_a_real_hub() {
+    let root = support::Root::new();
+    let proj = root.dir.path().join("h/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let mut hub = support::Hub::start(&root, 1);
+    hub.wait_ready(&root.socket());
+    let looping = "until [ -f x ]; do sleep 5; done";
+    let bash = json!({"tool_name": "Bash", "tool_input": {"command": looping}, "cwd": proj, "session_id": "s-ev"});
+    let (code, out) = hook_call(&root, &proj, "pre-bash", &bash);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    assert!(
+        v["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .starts_with("Blocked: a loop that sleeps"),
+        "{out}"
+    );
+    let monitor = json!({"tool_name": "Monitor", "tool_input": {"command": "until grep -q done x.log; do sleep 5; done"}, "cwd": proj, "session_id": "s-ev"});
+    let (code, out) = hook_call(&root, &proj, "pre-monitor", &monitor);
+    assert_eq!(code, 0);
+    assert!(out.contains("\"permissionDecision\":\"deny\""), "{out}");
+    let fine = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": proj, "session_id": "s-ev"});
+    assert_eq!(
+        hook_call(&root, &proj, "pre-bash", &fine),
+        (0, String::new())
+    );
+    let file = proj.join("x.rs");
+    let edit = json!({"tool_name": "Edit", "tool_input": {"file_path": file}, "cwd": proj, "session_id": "s-ev"});
+    assert_eq!(
+        hook_call(&root, &proj, "pre-edit", &edit),
+        (0, String::new())
+    );
+    assert_eq!(
+        hook_call(&root, &proj, "post-edit", &edit),
+        (0, String::new())
+    );
+    let end = json!({"session_id": "s-ev"});
+    assert_eq!(
+        hook_call(&root, &proj, "session-end", &end),
+        (0, String::new())
+    );
+    let stop = json!({"session_id": "s-ev", "transcript_path": "/none", "stop_hook_active": false});
+    assert_eq!(
+        hook_call(&root, &proj, "stop", &stop),
+        (0, String::new()),
+        "no agent is asked until the setting names one"
+    );
+    let state = root.dir.path().join("s/drgnx");
+    let logged = ratatoskr::fsio::read_to_string(log::path(&state)).unwrap();
+    for want in [
+        "\"event\":\"pre-bash\"",
+        "\"event\":\"pre-monitor\"",
+        "\"event\":\"pre-edit\"",
+        "\"event\":\"post-edit\"",
+        "\"event\":\"session-end\"",
+        "\"event\":\"stop\"",
+        "deny-wait",
+        "report-edit",
+        "claims-ended",
+    ] {
+        assert!(logged.contains(want), "{want} in {logged}");
+    }
+    assert!(!logged.contains("allow-error"), "{logged}");
 }

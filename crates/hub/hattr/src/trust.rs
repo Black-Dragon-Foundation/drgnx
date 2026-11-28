@@ -150,6 +150,36 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         A,
         "a project's own logs and scratch files",
     ),
+    (
+        "agents.hook-search",
+        D,
+        "switches the shell hook's search rules off",
+    ),
+    (
+        "agents.local-builds",
+        D,
+        "decides whether an agent may build on this machine",
+    ),
+    (
+        "agents.check-command",
+        D,
+        "a command the hook's refusals tell an agent to run",
+    ),
+    (
+        "agents.remote-commands",
+        D,
+        "names the commands the hook lets a build through",
+    ),
+    (
+        "agents.hook-generators",
+        D,
+        "names the commands whose file changes the hook reports as a generator's",
+    ),
+    (
+        "agents.hook-stop-decisions",
+        D,
+        "chooses which agents are asked for decisions at their stop",
+    ),
     ("runners.send", D, "sends jobs to other machines"),
     ("runners.heavy", D, "decides which jobs leave the machine"),
     ("runners.image", D, "the image a runner uses"),

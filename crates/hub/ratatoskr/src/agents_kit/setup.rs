@@ -90,8 +90,27 @@ pub struct Change {
     pub text: Option<String>,
 }
 
-/// What a hook's command runs: the mark of drgnx's own hook entry, whatever binary it names.
-const HOOK_MARK: &str = " agents hook pre-bash";
+/// What a hook's command runs: the mark of drgnx's own hook entry, whatever binary it names or event it answers.
+const HOOK_MARK: &str = " agents hook ";
+
+/// The hook entries Claude Code gets: the agent's event, the tools it applies to (none: no matcher) and the hook event
+/// that answers it (`ratatoskr agents hook EVENT`).
+const CLAUDE_HOOKS: &[(&str, Option<&str>, &str)] = &[
+    ("PreToolUse", Some("Bash"), "pre-bash"),
+    ("PreToolUse", Some("Monitor"), "pre-monitor"),
+    (
+        "PreToolUse",
+        Some("Edit|Write|MultiEdit|NotebookEdit"),
+        "pre-edit",
+    ),
+    ("PostToolUse", Some("Bash"), "post-bash"),
+    ("PostToolUse", Some("Edit|Write|MultiEdit"), "post-edit"),
+    ("Stop", None, "stop"),
+    ("SessionEnd", None, "session-end"),
+];
+
+/// The hook events opencode's plugin answers: the ones its tool hooks reach (a shell command and a file edit).
+const OPENCODE_HOOKS: &[&str] = &["pre-bash", "post-bash", "pre-edit", "post-edit"];
 
 /// A word for a shell command: as it is when it is plain, else in single quotes.
 fn sh(word: &str) -> String {
@@ -115,8 +134,8 @@ struct Wanted {
     servers_key: &'static str,
     /// Text files written whole: path and text (skills, the opencode plugin).
     files: Vec<(PathBuf, String)>,
-    /// Claude's settings file and the hook command, if the kind has a hook in settings.
-    hook: Option<(PathBuf, String)>,
+    /// Claude's settings file and the hook entries `(agent event, matcher, command)`, if the kind has hooks in settings.
+    hook: Option<(PathBuf, Vec<(&'static str, Option<&'static str>, String)>)>,
     /// The instructions file and the block, if any.
     block: Option<(PathBuf, String)>,
 }
@@ -138,9 +157,10 @@ impl Setup {
         a
     }
 
-    fn hook_command(&self) -> String {
+    /// The command of the hook that answers EVENT.
+    fn hook_command(&self, event: &str) -> String {
         let mut c = format!(
-            "{} agents hook pre-bash --kind {}",
+            "{} agents hook {event} --kind {}",
             sh(&self.bin.display().to_string()),
             self.kind.name()
         );
@@ -200,7 +220,15 @@ impl Setup {
                             )
                         })
                         .collect(),
-                    hook: Some((dot.join("settings.json"), self.hook_command())),
+                    hook: Some((
+                        dot.join("settings.json"),
+                        CLAUDE_HOOKS
+                            .iter()
+                            .map(|(agent_event, matcher, event)| {
+                                (*agent_event, *matcher, self.hook_command(event))
+                            })
+                            .collect(),
+                    )),
                     block: Some((block_file, block(CLAUDE_BLOCK, &skills_block()))),
                 }
             }
@@ -223,7 +251,12 @@ impl Setup {
                     servers_key: "mcp",
                     files: vec![(
                         dir.join("plugin").join("drgnx-hook.js"),
-                        opencode_plugin(&self.hook_command()),
+                        opencode_plugin(
+                            &OPENCODE_HOOKS
+                                .iter()
+                                .map(|e| (*e, self.hook_command(e)))
+                                .collect::<Vec<_>>(),
+                        ),
                     )],
                     hook: None,
                     block: Some((block_file, block(AGENTS_BLOCK, &bodies_block()))),
@@ -320,36 +353,64 @@ tools answers better, and names the call to make instead.\n"
     s
 }
 
-/// opencode's plugin: before a `bash` call, the hook judges the command; a refusal throws its reason.
-fn opencode_plugin(command: &str) -> String {
-    let cmd = Value::String(command.to_owned()).to_string();
-    format!(
-        r#"// drgnx's search-and-edit hook for opencode: `ratatoskr agents setup` writes this file; --remove takes it out.
-import {{ spawnSync }} from "node:child_process";
-
-const HOOK = {cmd};
-
-export const DrgnxHook = async ({{ directory }}) => ({{
-  "tool.execute.before": async (input, output) => {{
-    if (input.tool !== "bash" || !output.args?.command) return;
-    const r = spawnSync("/bin/sh", ["-c", HOOK], {{
-      input: JSON.stringify({{ tool_input: {{ command: output.args.command }}, cwd: directory, session_id: input.sessionID }}),
-      encoding: "utf8",
-      timeout: 6000,
-    }});
-    if (r.status !== 0 || !r.stdout || !r.stdout.trim()) return;
-    let reason;
-    try {{
-      reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
-    }} catch {{
-      return;
-    }}
-    if (reason) throw new Error(reason);
-  }},
-}});
-"#
-    )
+/// opencode's plugin: the hooks of its events (a shell command and a file edit, before and after). A refusal before a
+/// call throws its reason; the calls after only report. The commands are HOOKS: the event and what runs for it.
+fn opencode_plugin(hooks: &[(&str, String)]) -> String {
+    let map: Map<String, Value> = hooks
+        .iter()
+        .map(|(event, command)| ((*event).to_owned(), Value::String(command.clone())))
+        .collect();
+    PLUGIN.replace("HOOKS_JSON", &Value::Object(map).to_string())
 }
+
+const PLUGIN: &str = r#"// drgnx's agent hooks for opencode: `ratatoskr agents setup` writes this file; --remove takes it out.
+import { spawnSync } from "node:child_process";
+
+const HOOKS = HOOKS_JSON;
+const EDITS = new Set(["edit", "write", "patch", "multiedit"]);
+const calls = new Map();
+
+// the hook's answer to one event: the reason of a refusal, if it gave one
+function run(event, payload) {
+  const r = spawnSync("/bin/sh", ["-c", HOOKS[event]], {
+    input: JSON.stringify(payload),
+    encoding: "utf8",
+    timeout: 6000,
+  });
+  if (r.status !== 0 || !r.stdout || !r.stdout.trim()) return undefined;
+  try {
+    return JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
+  } catch {
+    return undefined;
+  }
+}
+
+export const DrgnxHook = async ({ directory }) => ({
+  "tool.execute.before": async (input, output) => {
+    const base = { cwd: directory, session_id: input.sessionID };
+    let call;
+    let before;
+    if (input.tool === "bash" && output.args?.command) {
+      call = { tool_name: "Bash", tool_input: { command: output.args.command } };
+      before = "pre-bash";
+    } else if (EDITS.has(input.tool) && output.args?.filePath) {
+      call = { tool_name: input.tool === "write" ? "Write" : "Edit", tool_input: { file_path: output.args.filePath } };
+      before = "pre-edit";
+    } else {
+      return;
+    }
+    calls.set(input.callID, call);
+    const reason = run(before, { ...base, ...call });
+    if (reason) throw new Error(reason);
+  },
+  "tool.execute.after": async (input) => {
+    const call = calls.get(input.callID);
+    if (!call) return;
+    calls.delete(input.callID);
+    run(call.tool_name === "Bash" ? "post-bash" : "post-edit", { cwd: directory, session_id: input.sessionID, ...call });
+  },
+});
+"#;
 
 // ---------------------------------------------------------------- reading what is there
 
@@ -407,7 +468,15 @@ fn drop_empty(m: &mut Map<String, Value>, key: &str) {
     }
 }
 
-/// The hook entries of Claude's PreToolUse list without drgnx's own.
+/// Whether the hook entry E of Claude's settings holds drgnx's own hook.
+fn has_our_hook(e: &Value) -> bool {
+    e["hooks"].as_array().is_some_and(|h| {
+        h.iter()
+            .any(|h| h["command"].as_str().is_some_and(|c| c.contains(HOOK_MARK)))
+    })
+}
+
+/// The hook entries of one of Claude's event lists without drgnx's own.
 fn without_our_hook(list: &mut Vec<Value>) {
     for e in list.iter_mut() {
         if let Some(hooks) = e.get_mut("hooks").and_then(Value::as_array_mut) {
@@ -509,39 +578,50 @@ pub fn plan(s: &Setup) -> villa::Result<Vec<Change>> {
         ));
     }
 
-    if let (Some((p, command)), Some((old, mut st))) = (&w.hook, hook) {
-        let wanted = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": command}]});
+    if let (Some((p, entries)), Some((old, mut st))) = (&w.hook, hook) {
         let hooks = object(&mut st, "hooks");
-        let list = hooks
-            .entry("PreToolUse".to_owned())
-            .or_insert_with(|| json!([]));
-        if !list.is_array() {
-            *list = json!([]);
+        let mut what = Vec::new();
+        let mut events: Vec<&str> = Vec::new();
+        for (agent_event, _, _) in entries {
+            if !events.contains(agent_event) {
+                events.push(*agent_event);
+            }
         }
-        let list = list.as_array_mut().expect("a list");
-        let ours: Vec<&Value> = list
-            .iter()
-            .filter(|e| {
-                e["hooks"].as_array().is_some_and(|h| {
-                    h.iter()
-                        .any(|h| h["command"].as_str().is_some_and(|c| c.contains(HOOK_MARK)))
+        for agent_event in events {
+            let wanted: Vec<Value> = entries
+                .iter()
+                .filter(|(e, _, _)| *e == agent_event)
+                .map(|(_, matcher, command)| {
+                    let mut entry = Map::new();
+                    if let Some(m) = matcher {
+                        entry.insert("matcher".into(), json!(m));
+                    }
+                    entry.insert(
+                        "hooks".into(),
+                        json!([{"type": "command", "command": command}]),
+                    );
+                    Value::Object(entry)
                 })
-            })
-            .collect();
-        if ours != [&wanted] {
-            let what = if ours.is_empty() {
-                "add the shell hook (ratatoskr agents hook pre-bash)"
-            } else {
-                "update the shell hook (ratatoskr agents hook pre-bash)"
-            };
-            without_our_hook(list);
-            list.push(wanted);
-            out.extend(change(
-                p,
-                old.as_deref(),
-                Some(json_text(&st)),
-                vec![what.into()],
-            ));
+                .collect();
+            let list = hooks
+                .entry(agent_event.to_owned())
+                .or_insert_with(|| json!([]));
+            if !list.is_array() {
+                *list = json!([]);
+            }
+            let list = list.as_array_mut().expect("a list");
+            let ours: Vec<Value> = list.iter().filter(|e| has_our_hook(e)).cloned().collect();
+            if ours != wanted {
+                what.push(format!(
+                    "{} the shell hooks of {agent_event} (ratatoskr agents hook)",
+                    if ours.is_empty() { "add" } else { "update" },
+                ));
+                without_our_hook(list);
+                list.extend(wanted);
+            }
+        }
+        if !what.is_empty() {
+            out.extend(change(p, old.as_deref(), Some(json_text(&st)), what));
         }
     }
 
@@ -622,12 +702,17 @@ pub fn plan_remove(s: &Setup) -> villa::Result<Vec<Change>> {
     if let (Some((p, _)), Some((Some(old), mut st))) = (&w.hook, hook) {
         let mut changed = false;
         if let Some(hooks) = st.get_mut("hooks").and_then(Value::as_object_mut) {
-            if let Some(list) = hooks.get_mut("PreToolUse").and_then(Value::as_array_mut) {
-                let before = list.clone();
-                without_our_hook(list);
-                changed = *list != before;
+            let events: Vec<String> = hooks.keys().cloned().collect();
+            for event in events {
+                if let Some(list) = hooks.get_mut(&event).and_then(Value::as_array_mut) {
+                    let before = list.clone();
+                    without_our_hook(list);
+                    changed = changed || *list != before;
+                    if *list != before {
+                        drop_empty(hooks, &event);
+                    }
+                }
             }
-            drop_empty(hooks, "PreToolUse");
         }
         drop_empty(&mut st, "hooks");
         if changed {

@@ -424,6 +424,36 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         S,
         "The paths the search-and-edit hook never refuses, as globs.",
     ),
+    setting(
+        "agents.hook-search",
+        S,
+        "Whether the shell hook refuses searches a drgnx tool answers better: enforce or relaxed.",
+    ),
+    setting(
+        "agents.local-builds",
+        S,
+        "Whether this machine lets an agent run a build, test or compiler in the shell: allow or deny.",
+    ),
+    setting(
+        "agents.check-command",
+        S,
+        "The project's check command, as the hook's refusals name it (empty: none).",
+    ),
+    setting(
+        "agents.remote-commands",
+        S,
+        "The commands that run their work on another machine (the hook lets a build through them).",
+    ),
+    setting(
+        "agents.hook-generators",
+        S,
+        "The command texts that regenerate files, so the hook reports their changes as a generator's.",
+    ),
+    setting(
+        "agents.hook-stop-decisions",
+        S,
+        "The agent types whose stop asks for the user's decisions (`main` is the main session).",
+    ),
 ];
 
 /// `search.rules`: the table `{include = [GLOB…], ignore = [GLOB…], no-embed = [GLOB…]}` as a layer; any other key is
@@ -594,6 +624,20 @@ pub struct RuntimeValues {
     /// The paths `ratatoskr agents hook pre-bash` allows whatever a command does with them (`agents.hook-exempt`):
     /// globs over absolute paths (docs/guide/agents.md, "The hook").
     pub agents_hook_exempt: Vec<String>,
+    /// `agents.hook-search`: `enforce` (the search verdicts refuse) or `relaxed` (they allow and are logged; the edit
+    /// verdicts still refuse).
+    pub agents_hook_search: String,
+    /// `agents.local-builds`: `allow` or `deny` (this machine lets no agent run a build, test or compiler itself).
+    pub agents_local_builds: String,
+    /// `agents.check-command`: the project's check command as the hook's refusals name it; empty: none.
+    pub agents_check_command: String,
+    /// `agents.remote-commands`: the commands that run their work on another machine, by file name.
+    pub agents_remote_commands: Vec<String>,
+    /// `agents.hook-generators`: the command texts that regenerate files.
+    pub agents_hook_generators: Vec<String>,
+    /// `agents.hook-stop-decisions`: the agent types whose stop asks for the user's decisions; `main` is the main
+    /// session.
+    pub agents_hook_stop_decisions: Vec<String>,
 }
 
 /// A hook rule list as the settings hold it, checked by `norn::hooks::parse_rules` (a rule's keys may be written with

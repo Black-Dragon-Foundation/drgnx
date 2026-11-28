@@ -1,5 +1,6 @@
-//! The hook's log, `<state>/hub/agents-hook.jsonl`: one JSON line per judged command (its rule, the agent's kind and
-//! type, its session, the folder and the command's first 400 characters), and its counts for `agents hook stats`.
+//! The hook's log, `<state>/hub/agents-hook.jsonl`: one JSON line per judged call (its event, its rule and every rule
+//! that fired, the agent's kind and type, its session, the folder and the command's first 400 characters), and its
+//! counts for `agents hook stats`.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -17,7 +18,13 @@ pub fn path(state: &Path) -> PathBuf {
 pub struct Entry {
     /// When, in milliseconds since the epoch.
     pub ts_ms: i64,
+    /// The hook's event (`pre-bash`, `post-edit`, …).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub event: String,
     pub rule: String,
+    /// Every rule that fired on the command, the winner first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fired: Vec<String>,
     /// The agent CLI (`claude`, `opencode`).
     pub kind: String,
     /// The agent's type, for a subagent (`builder`); none for the main session.
