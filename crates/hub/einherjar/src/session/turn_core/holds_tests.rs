@@ -20,6 +20,82 @@ fn send(text: &str) -> TurnEvent {
     }
 }
 
+fn send_from(text: &str, origin: Origin) -> TurnEvent {
+    TurnEvent::Send {
+        item: Queued {
+            text: text.into(),
+            origin,
+            steer: false,
+            key: None,
+        },
+        steer_mode: false,
+        if_free: false,
+    }
+}
+
+/// The coordinator's decision (2026-11-29): only the user's own prompt lifts the user's holds.  A peer's prompt and a
+/// job's result to a session the user stopped, now idle, stay queued; the user's delivery then starts them.
+#[test]
+fn a_peer_prompt_to_a_user_stopped_idle_session_stays_queued() {
+    let mut core = busy();
+    core.step(TurnEvent::Stop);
+    let turn = core.turn();
+    core.step(TurnEvent::PromptDone {
+        turn,
+        cancelled: true,
+        jobs: false,
+    });
+    let peer = core.step(send_from("from w1", Origin::Peer("w1".into())));
+    assert!(!started(&peer), "{peer:?}");
+    let job = core.step(send_from("[job x1 done]", Origin::Hub));
+    assert!(!started(&job), "{job:?}");
+    assert_eq!(core.queue().len(), 2);
+    assert!(
+        core.holds().contains(&Hold::Held {
+            source: Source::Stop
+        }),
+        "{:?}",
+        core.holds()
+    );
+    let fx = core.step(TurnEvent::QueueEdited(super::QueueEdit::Deliver));
+    assert!(started(&fx), "{fx:?}");
+}
+
+/// A job's result that lands while the stopped turn ends lifts nothing at that end.
+#[test]
+fn a_jobs_result_queued_during_a_stopped_turn_lifts_nothing() {
+    let mut core = busy();
+    core.step(TurnEvent::Stop);
+    core.step(send_from("[job x1 done]", Origin::Hub));
+    let turn = core.turn();
+    let fx = core.step(TurnEvent::PromptDone {
+        turn,
+        cancelled: true,
+        jobs: false,
+    });
+    assert!(!started(&fx), "{fx:?}");
+    assert!(core.paused());
+}
+
+/// A budget raise without resume lifts the budget's hold with no continue: the next turn starts only if something
+/// is queued.
+#[test]
+fn a_raise_without_resume_starts_only_what_is_queued() {
+    let mut core = busy();
+    core.step(TurnEvent::PauseAfterTool {
+        source: HoldSource::Budget,
+    });
+    let turn = core.turn();
+    core.step(TurnEvent::PromptDone {
+        turn,
+        cancelled: false,
+        jobs: false,
+    });
+    let fx = core.step(lift(Source::Budget, Source::Budget));
+    assert!(!started(&fx) && !core.paused(), "{fx:?}");
+    assert!(core.queue().is_empty());
+}
+
 fn started(fx: &[TurnEffect]) -> bool {
     fx.iter().any(|e| matches!(e, TurnEffect::StartTurn { .. }))
 }

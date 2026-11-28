@@ -277,9 +277,11 @@ impl TurnCore {
                     return vec![E::NotFree];
                 }
                 let idle = self.idle();
+                // only the user's own prompt lifts the user's holds; a peer's or a job's result queues behind them
+                let users = item.origin == Origin::User;
                 self.queue
                     .push_keyed(item.text, item.origin, !idle && steer_mode, item.key);
-                if idle {
+                if idle && users {
                     self.lift_held();
                 }
                 let mut fx = vec![E::Persist];
@@ -690,10 +692,7 @@ impl TurnCore {
             });
             fx.extend(self.turn_stopped());
         }
-        // a job's result is for the model even after a Stop or the refused waits
-        if self.queue.has_hub() {
-            self.lift_held();
-        }
+        // a job's result queued meanwhile lifts nothing: it waits behind the holds like a peer's prompt
         if self.ending {
             return fx;
         }
@@ -871,7 +870,7 @@ impl TurnCore {
         }
     }
 
-    /// What a delivery or a new prompt lifts, as the user: every `Held` the user owns, and an error's hold.  A source
+    /// What the user's delivery, own new prompt or give lifts: every `Held` the user owns, and an error's hold.  A source
     /// still pausing the turn running, the wheel's and the budget's stay.
     fn lift_held(&mut self) {
         self.holds.retain(|h| match h {

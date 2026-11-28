@@ -1983,7 +1983,8 @@ and name. The session is recorded in `runtime.db` (`asession`, migration 5) and 
 ### Prompts, queue and steer (Task 8b)
 
 `Hub::prompt(sid, text, Origin::{User, Peer(name), Hub})` (`Hub::send` is the user's). Idle, the prompt goes behind
-whatever a Stop held back and the queue is delivered; during a turn it is queued, and nothing but Stop cancels:
+whatever a Stop held back; the user's own prompt then delivers the queue, a peer's or the hub's waits behind the hold
+([A session's turn](#a-sessions-turn)); during a turn it is queued, and nothing but Stop cancels:
 `:mode interrupt` is `queue`, and `:mode steer` puts the prompt ahead of the ordinary queued ones (a steer into the
 running turn needs an adapter request `hermod` does not send yet). A peer's prompt is quoted under a header naming the
 peer; its entry carries `origin: "peer:NAME"`. `agents/do`: `deliver-queue` releases the hold and sends the next
@@ -2053,7 +2054,9 @@ What the core keeps:
   raise) drops a source's `Pausing` only: the turn runs on past its tool call. A `Held` is lifted by its owner only
   (`Lift`, refused to anyone else): the budget's by its raise (`budget/raise`), the wheel's by the give, every other
   (a Stop, an error, `agents/pause`, the supervisor's, a manager's, a revert's, a move's) by the user's delivery or
-  new prompt, and a job's result lifts the user's too. A delivery between a Stop and its turn's end lifts nothing: the
+  own new prompt. A peer's prompt and a job's result lift nothing: they queue behind the holds. A raise without
+  resume lifts the budget's hold with no "Continue." (a turn starts only for what is queued). A delivery between a
+  Stop and its turn's end lifts nothing: the
   end holds the queue, and the delivery's prompt waits behind it. `paused()` is any `Held`, or a `Pausing` whose
   cancel is under way.
 - A prompt sent while the process is being ended for good (`agents/kill`, `agents/stop` with no turn running, a

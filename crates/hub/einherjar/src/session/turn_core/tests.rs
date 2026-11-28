@@ -356,8 +356,8 @@ impl Shell {
         key: Option<&str>,
     ) -> bool {
         self.sent.push(text.into());
-        // a prompt sent while no turn runs releases what a Stop or a pause held
-        if self.running.is_none() && self.unsent.is_none() {
+        // the user's prompt sent while no turn runs releases what a Stop or a pause held (a peer's queues behind it)
+        if self.running.is_none() && self.unsent.is_none() && origin == Origin::User {
             self.held = false;
         }
         let fx = self.feed(TurnEvent::Send {
