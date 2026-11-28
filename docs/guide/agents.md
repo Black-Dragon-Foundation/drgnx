@@ -2,7 +2,46 @@
 
 An agent CLI (Claude Code, opencode, Zed's agent) finds code faster with drgnx's search (Hrafn) than with grep, sed and
 `cat | grep`: one `symbols` call answers what took several greps, and `outline` lists a file's sections in one turn.
-This page covers the hook that points an agent from those shell commands to the search tools.
+`ratatoskr agents setup` gives an agent CLI the search tools, the rules for using them and a hook that enforces them.
+
+## Set up your agent
+
+```sh
+ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]
+```
+
+- With no `--project` or `--user`, setup writes to the folder you run it in. `--user` writes to your own files, which
+  cover every folder.
+- Setup shows every file it will change and what it changes, then asks. `--yes` skips the question; without a
+  terminal, setup needs it.
+- A second run changes nothing. `--check` only says whether the kit is current, and exits 1 when it is not (for
+  example after the binary moved). `--remove` takes drgnx's entries out again.
+- Only drgnx's own entries are touched: the `drgnx-*` MCP servers, the hook whose command runs `ratatoskr agents hook`,
+  the `drgnx-*` skills and the block between `<!-- drgnx:begin … -->` and `<!-- drgnx:end -->`. Your own servers,
+  hooks, skills and text stay as they are. A file that held only drgnx's entries is removed.
+- If a file does not read (JSON with comments, say), setup stops before it writes anything and names the file. Add
+  the entries by hand, or remove the comments.
+
+What each CLI gets:
+
+| | MCP servers | Hook | Rules | Instructions block |
+|---|---|---|---|---|
+| Claude Code, project | `.mcp.json` | `.claude/settings.json` | `.claude/skills/drgnx-*/SKILL.md` | `CLAUDE.md` |
+| Claude Code, `--user` | `~/.claude.json` | `~/.claude/settings.json` | `~/.claude/skills/` | `~/.claude/CLAUDE.md` |
+| opencode, project | `opencode.json` | `.opencode/plugin/drgnx-hook.js` | `.opencode/drgnx/*.md`, named in `instructions` | `AGENTS.md` |
+| opencode, `--user` | `~/.config/opencode/opencode.json` | its `plugin/drgnx-hook.js` | its `drgnx/*.md` | its `AGENTS.md` |
+| Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | in the block | `AGENTS.md` |
+| Zed, `--user` | `~/.config/zed/settings.json` | none | none (Zed keeps your rules in its Rules Library) | none |
+
+- **Servers.** `drgnx-search` serves the project's folder (with `--user`, the folder the agent starts in). Each
+  repository inside the project that the hub serves gets a `drgnx-code` server, named `drgnx-code-NAME` when there are
+  several. `drgnx-work` is the hub's work tools (`ratatoskr mcp-bridge --outside`).
+- **The rules** are four texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait` and
+  `drgnx-knowledge`.
+- opencode and Zed both read `AGENTS.md`. When a project sets up both, the block holds the last one's text.
+
+`ratatoskr doctor` says, for each CLI set up in your user files or in the folder you run it in, whether its kit is
+current, and names `ratatoskr agents setup` when none is.
 
 ## The hook
 
