@@ -1,0 +1,683 @@
+use super::*;
+
+/// How many finished checks the queue keeps to answer `jobs/check-state` after the end.
+const CHECKS_KEPT: usize = 256;
+
+/// Who may hold a pin of the user's (`jobs pin`).
+const USER_PIN: &str = "user";
+
+/// The checks and `jobs` views of the queue (docs/develop/hub.md, "Runners: checks").
+impl Queue {
+    /// Calls CB with every check that ends, once, when its last stage's row is final.
+    pub fn on_check_ended(&self, cb: CheckEndedCb) {
+        saman::lock(&self.check_cb).push(cb);
+    }
+
+    /// The checks that ended since the last call, told to their callbacks and returned. A stage's log is the job's own.
+    pub fn take_check_ends(&self) -> Vec<runstav::methods::runners::CheckEnded> {
+        let mut ends = {
+            let mut st = self.lock();
+            let ends = std::mem::take(&mut st.check_ends);
+            for e in &ends {
+                st.finished_checks.insert(e.check.clone(), e.clone());
+            }
+            while st.finished_checks.len() > CHECKS_KEPT {
+                let Some(k) = st.finished_checks.keys().next().cloned() else {
+                    break;
+                };
+                st.finished_checks.remove(&k);
+            }
+            ends
+        };
+        for e in &mut ends {
+            for s in &mut e.stages {
+                if s.log.is_none() {
+                    let log = self.exec_root.join(&s.job).join("log");
+                    if log.exists() {
+                        s.log = Some(log.display().to_string());
+                    }
+                }
+            }
+        }
+        if !ends.is_empty() {
+            let cbs = saman::lock(&self.check_cb);
+            for e in &ends {
+                for cb in cbs.iter() {
+                    cb(e);
+                }
+            }
+        }
+        ends
+    }
+
+    /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
+    pub fn find_live(&self, identity: &str, role: forseti::Role) -> Option<super::checks::LiveJob> {
+        self.lock().checks.join(identity, role)
+    }
+
+    /// The author's pass of IDENTITY to reuse, judged under WANT.
+    pub fn reusable(
+        &self,
+        identity: &str,
+        want: &forseti::cachekey::Want,
+        now: u64,
+    ) -> Option<forseti::cachekey::Cached> {
+        self.lock().checks.reuse(identity, want, now)
+    }
+
+    /// A check under way. ENDS are the stages that already ended (a reused pass): a check with none left ends at once.
+    pub fn open_check(
+        &self,
+        rec: super::checks::CheckRec,
+        mut ends: BTreeMap<String, super::checks::JobEnd>,
+    ) {
+        let mut st = self.lock();
+        // a stage's job that ended before the check was opened (a fast one) is told as it ended
+        let now = crate::clock::wall_secs() as u64;
+        for s in &rec.stages {
+            if ends.contains_key(&s.job) {
+                continue;
+            }
+            if let Some(e) = st.store.get(&s.job).and_then(|j| j.phase.ended().cloned()) {
+                ends.insert(
+                    s.job.clone(),
+                    super::checks::JobEnd {
+                        verdict: e.verdict,
+                        tests: None,
+                        machine: String::new(),
+                        started: now,
+                        ended: now,
+                        log: None,
+                    },
+                );
+            }
+        }
+        if let Some(done) = st.checks.open_with(rec, ends) {
+            st.check_ends.push(done);
+        }
+    }
+
+    /// `jobs/check-state`: where CHECK stands.
+    pub fn check_state(&self, check: &str) -> Option<runstav::methods::runners::CheckState> {
+        use runstav::methods::runners::{CheckState, StageState, Verdict};
+        let st = self.lock();
+        let state_of = |v: Verdict, why: Option<&forseti::Verdict>| match (v, why) {
+            (Verdict::Pass, _) => "pass".to_string(),
+            (Verdict::Fail, _) => "fail".to_string(),
+            (Verdict::Stopped, _) => "stopped".to_string(),
+            (Verdict::Infra, Some(w)) => format!("infra: {w}"),
+            (Verdict::Infra, None) => "infra".to_string(),
+        };
+        let from_ended = |e: &runstav::methods::runners::CheckEnded| CheckState {
+            check: e.check.clone(),
+            done: true,
+            stages: e
+                .stages
+                .iter()
+                .map(|s| StageState {
+                    stage: s.stage.clone(),
+                    job: s.job.clone(),
+                    state: state_of(s.verdict, None),
+                    rc: Some(super::check::rc_text(s.verdict, None)),
+                    log: s.log.clone(),
+                })
+                .collect(),
+            ended: Some(e.clone()),
+        };
+        if let Some(e) = st.finished_checks.get(check) {
+            return Some(from_ended(e));
+        }
+        if let Some(e) = st.check_ends.iter().find(|e| e.check == check) {
+            return Some(from_ended(e));
+        }
+        let (rec, ends) = st.checks.open_checks().find(|(r, _)| r.check == check)?;
+        let stages = rec
+            .stages
+            .iter()
+            .map(|s| {
+                if let Some(end) = ends.get(&s.job) {
+                    let row = super::checks::stage_row(s, end);
+                    return StageState {
+                        stage: s.stage.clone(),
+                        job: s.job.clone(),
+                        state: state_of(row.verdict, Some(&end.verdict)),
+                        rc: Some(super::check::rc_text(row.verdict, None)),
+                        // an ended stage's log is readable while the check goes on (`--out` copies it at once)
+                        log: row.log,
+                    };
+                }
+                let state = match st.job(&s.job) {
+                    Some(j) if j.phase.queued() => format!("queued: {}", waits(&j.phase)),
+                    Some(j) => format!(
+                        "running on {}",
+                        j.phase
+                            .site()
+                            .map(|s| s.name().to_string())
+                            .unwrap_or_default()
+                    ),
+                    // it ended and its end is on its way to the check
+                    None => "ending".to_string(),
+                };
+                StageState {
+                    stage: s.stage.clone(),
+                    job: s.job.clone(),
+                    state,
+                    rc: None,
+                    log: None,
+                }
+            })
+            .collect();
+        Some(CheckState {
+            check: check.to_string(),
+            done: false,
+            stages,
+            ended: None,
+        })
+    }
+
+    /// Jobs waiting at least ten minutes that were not said yet, once each.
+    pub fn wait_notices(&self, now: u64) -> Vec<super::checks::Notice> {
+        let mut st = self.lock();
+        let live = st.store.live();
+        let waiting: Vec<(String, u64, String)> = live
+            .iter()
+            .filter(|j| j.phase.queued())
+            .map(|j| (j.id.clone(), j.submitted, waits(&j.phase)))
+            .collect();
+        let mut out = st.checks.waited(&waiting, now);
+        out.append(&mut st.stops);
+        // the announcements: a wait's start, a change of its kind and every five minutes while it lasts; and the rows
+        // of the wait history (`rq_wait`)
+        let mut rows = vec![];
+        for (id, _, text) in &waiting {
+            let seen = st.waitlog.observe(id, text, now);
+            rows.extend(seen.rows);
+            if let Some(line) = seen.say {
+                out.push(super::checks::Notice {
+                    job: id.clone(),
+                    text: line,
+                });
+            }
+        }
+        for gone in st.waitlog.open_jobs() {
+            if !waiting.iter().any(|w| w.0 == gone) {
+                rows.extend(st.waitlog.end(&gone, now));
+            }
+        }
+        let live: Vec<String> = live.into_iter().map(|j| j.id).collect();
+        st.waitlog.retain(&live);
+        drop(st);
+        if !rows.is_empty() {
+            self.persist(Box::new(move |c| super::waits::save(c, &rows)));
+        }
+        out
+    }
+
+    /// What the queue knows now, as the resource graph's facts ([`super::graph`]): who runs where and reserves what,
+    /// who waits on whom, the images the jobs use and the disk items each machine holds.
+    fn graph_facts(st: &St) -> super::graph::Facts {
+        use super::graph::{Facts, Kind, Running, WaitOn, Waiting};
+        let mut by_machine: BTreeMap<String, Vec<(String, u64, Option<u64>)>> = BTreeMap::new();
+        for (id, r) in &st.local_running {
+            let until =
+                (r.expected.minutes > 0.0).then(|| r.started + (r.expected.minutes * 60.0) as u64);
+            by_machine.entry(LOCAL.to_string()).or_default().push((
+                id.clone(),
+                r.reserve_mib,
+                until,
+            ));
+        }
+        for (id, o) in &st.on {
+            let until = (o.expected_s > 0.0).then(|| o.since + o.expected_s as u64);
+            by_machine.entry(o.machine.clone()).or_default().push((
+                id.clone(),
+                o.reserve_mib,
+                until,
+            ));
+        }
+        let mut f = Facts::default();
+        let live = st.store.live();
+        let stage_of = |id: &str| {
+            live.iter()
+                .find(|j| j.id == id)
+                .map(|j| j.spec.name.clone())
+        };
+        for (machine, jobs) in &mut by_machine {
+            jobs.sort();
+            for (i, (id, mib, until)) in jobs.iter().enumerate() {
+                f.running.push(Running {
+                    job: id.clone(),
+                    stage: stage_of(id),
+                    runner: machine.clone(),
+                    slot: i as u32 + 1,
+                    reserve_mib: *mib,
+                    until: *until,
+                });
+            }
+        }
+        let biggest = by_machine
+            .values()
+            .flatten()
+            .max_by_key(|(id, mib, _)| (*mib, id.clone()))
+            .map(|(id, _, _)| id.clone());
+        for j in live.iter().filter(|j| j.phase.queued()) {
+            let text = waits(&j.phase);
+            let on = match &j.phase {
+                Phase::Held(Held::Needs(ids)) if !ids.is_empty() => WaitOn::Job(ids[0].clone()),
+                Phase::Held(Held::StatePath { path, holder }) => WaitOn::Lease {
+                    dir: path.display().to_string(),
+                    holder: holder.clone(),
+                },
+                _ if text.contains("of memory") => match &biggest {
+                    Some(h) => WaitOn::Memory { holder: h.clone() },
+                    None => WaitOn::Resource(text.clone()),
+                },
+                _ => WaitOn::Resource(text.clone()),
+            };
+            f.waiting.push(Waiting {
+                job: j.id.clone(),
+                stage: Some(j.spec.name.clone()),
+                on,
+                reason: text,
+            });
+        }
+        for j in &live {
+            if let Some(img) = &j.place.image {
+                f.uses.push((j.id.clone(), Kind::Image, img.clone()));
+            }
+            // what a job that started uses: its caches and artifacts, and the output folders it holds
+            if !j.phase.queued() {
+                let spec = &j.spec;
+                for c in &spec.derived.caches {
+                    f.uses.push((j.id.clone(), Kind::Cache, c.name.clone()));
+                }
+                for a in &spec.artifacts {
+                    f.uses.push((j.id.clone(), Kind::Artifact, a.name.clone()));
+                }
+                for o in j.place.pack.iter().flat_map(|p| p.outputs.iter()) {
+                    f.uses.push((j.id.clone(), Kind::Lease, o.clone()));
+                }
+            }
+        }
+        f.stored = st.graph_stored.clone();
+        f.evicting = st.disk.open_orders();
+        f
+    }
+
+    /// Looks at the graph now: every edge that appeared or went since the last look is one event, kept in memory and
+    /// written to `graph_event` (migration 19); the events older than 14 days are dropped daily.
+    pub fn graph_tick(&self, now: u64) {
+        // the disk items are read every minute, the rest on every look
+        let due = now.saturating_sub(self.lock().graph_disk_at) >= 60;
+        let disks = due.then(|| self.disk_view(None, now));
+        let mut st = self.lock();
+        if let Some(disks) = disks {
+            st.graph_stored = disks
+                .iter()
+                .flat_map(|d| {
+                    d.items
+                        .iter()
+                        .map(move |(item, _)| (item.id.clone(), d.machine.clone()))
+                })
+                .collect();
+            st.graph_disk_at = now;
+        }
+        let facts = Self::graph_facts(&st);
+        let new = super::graph::build(&facts);
+        let events = super::graph::diff(&st.graph, &new, now);
+        st.graph = new;
+        if events.is_empty() {
+            return;
+        }
+        st.graph_events.extend(events.iter().cloned());
+        let prune = now.saturating_sub(st.graph_pruned) >= 24 * 3600;
+        if prune {
+            st.graph_pruned = now;
+            let cut = now.saturating_sub(super::graph::KEEP_S);
+            st.graph_events.retain(|e| e.at >= cut);
+        }
+        drop(st);
+        self.persist(Box::new(move |c| {
+            super::graph::save(c, &events)?;
+            if prune {
+                super::graph::prune(c, now)?;
+            }
+            Ok(())
+        }));
+    }
+
+    /// This machine's switches ([`LocalRunner`]): the ones given are set (`heavy_for_min` 0 and `max_job_mib` 0 clear
+    /// theirs), then all three are returned as they stand at NOW. Nothing given only reads.
+    pub fn switches(
+        &self,
+        battery_ok: Option<bool>,
+        heavy_for_min: Option<u32>,
+        max_job_mib: Option<u64>,
+        now: u64,
+    ) -> (bool, Option<u64>, Option<u64>) {
+        if let Some(b) = battery_ok {
+            self.local.set_battery_ok(b);
+        }
+        if let Some(m) = heavy_for_min {
+            self.local
+                .set_heavy_until((m > 0).then(|| now + u64::from(m) * 60));
+        }
+        if let Some(m) = max_job_mib {
+            self.local.set_max_job_mib((m > 0).then_some(m));
+        }
+        let (b, until, ceiling) = self.local.switches();
+        (b, until.filter(|u| *u > now), ceiling)
+    }
+
+    /// The graph now, or as it was at AT (replayed from the kept events).
+    pub fn graph_at(&self, at: Option<u64>) -> super::graph::Graph {
+        let st = self.lock();
+        match at {
+            None => st.graph.clone(),
+            Some(t) => super::graph::at(&st.graph_events, t),
+        }
+    }
+
+    /// The progress guard stopped job ID (WHY: `stuck (stall)`) and kept its report at REPORT: one hub notice says so
+    /// (the shell's `__DRGNX_NOTIFY__` of slot-guard stops), taken with the wait notices ([`Queue::wait_notices`]).
+    pub fn guard_stop(&self, id: &str, why: &str, report: &std::path::Path) {
+        self.lock().stops.push(super::checks::Notice {
+            job: id.to_string(),
+            text: format!(
+                "job {id} was stopped: {why}; the report is at {}",
+                report.display()
+            ),
+        });
+    }
+
+    /// The progress guard's reading of local job ID (none: it is no longer under the guard): `jobs --once` shows it
+    /// under the local machine.
+    pub fn set_guard_line(&self, id: &str, line: Option<String>) {
+        let mut st = self.lock();
+        match line {
+            Some(l) => st.guards.insert(id.to_string(), l),
+            None => st.guards.remove(id),
+        };
+    }
+
+    /// The wait history lines of job ID, for `jobs why`, and a note when it started on battery.
+    pub fn wait_lines(&self, id: &str, now: u64) -> Vec<String> {
+        let mut lines = self.lock().waitlog.lines(id, now);
+        if self.local.ran_on_battery(id) {
+            lines.push("ran on battery (battery_ok is set)".to_string());
+        }
+        lines
+    }
+
+    /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
+    pub fn why(&self, id: &str) -> Vec<runstav::methods::runners::WhyStep> {
+        let st = self.lock();
+        let view = |j: &str| -> Option<super::checks::JobView> {
+            let q = st.job(j)?;
+            let needs: Vec<String> = match &q.phase {
+                Phase::Held(Held::Needs(ids)) => ids.clone(),
+                _ => vec![],
+            };
+            let machine = q.phase.site().map(|s| s.name().to_string());
+            let text = match (&machine, needs.first()) {
+                (None, Some(n)) => format!("waits for job {n}"),
+                (None, None) => waits(&q.phase),
+                (Some(m), _) => format!("runs on {m}"),
+            };
+            let joined = q
+                .place
+                .pack
+                .as_ref()
+                .and_then(|p| st.checks.join(&p.identity, p.role))
+                .filter(|l| l.id != q.id);
+            let text = match joined {
+                Some(l) => format!("{text} ({})", l.joined_line()),
+                None => text,
+            };
+            // the waits it had before and has now (the history `rq_wait` keeps)
+            let waits = st.waitlog.lines(j, crate::clock::wall_secs() as u64);
+            let text = if waits.is_empty() {
+                text
+            } else {
+                format!("{text} [{}]", waits.join("; "))
+            };
+            let eta_s = machine
+                .as_deref()
+                .map(|m| st.expected_on(&q.spec, m).minutes)
+                .filter(|m| *m > 0.0)
+                .map(|m| (m * 60.0) as u64);
+            Some(super::checks::JobView { text, needs, eta_s })
+        };
+        super::checks::why(id, &view)
+    }
+
+    /// `jobs/status`'s machine block: each machine's memory, reservations, pressure, island and disk.
+    pub fn machine_block(&self, now: u64) -> Vec<runstav::methods::runners::MachineLine> {
+        use runstav::methods::runners::MachineLine;
+        let disks = self.disk_view(None, now);
+        let disk_of = |name: &str| -> Vec<(String, u64)> {
+            disks
+                .iter()
+                .filter(|d| d.machine == name)
+                .flat_map(|d| {
+                    d.classes
+                        .iter()
+                        .map(|c| (c.kind.name().to_string(), c.bytes))
+                })
+                .collect()
+        };
+        // the filesystem's allocation, and the alarm when an io-heavy job would wait on it (Task 28)
+        let notes_of = |name: &str| -> Vec<String> {
+            let mut notes: Vec<String> = disks
+                .iter()
+                .filter(|d| d.machine == name)
+                .filter_map(|d| d.btrfs_unallocated)
+                .flat_map(|b| {
+                    let gib = b as f64 / (1u64 << 30) as f64;
+                    let mut v = vec![format!("btrfs: {gib:.1} GiB unallocated")];
+                    if b < 4 << 30 {
+                        v.push(
+                            "ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance"
+                                .to_string(),
+                        );
+                    }
+                    v
+                })
+                .collect();
+            // the output pool: each output folder with its size and idle time
+            for d in disks.iter().filter(|d| d.machine == name) {
+                notes.extend(super::disk::pool_lines(d, now));
+            }
+            notes
+        };
+        let st = self.lock();
+        let mut lines = vec![];
+        let running: Vec<RunningJob> = st.local_running.values().cloned().collect();
+        let reserved: u64 = running.iter().map(|r| r.reserve_mib).sum();
+        let mut local = MachineLine {
+            name: LOCAL.to_string(),
+            free_mib: 0,
+            reserved_mib: reserved,
+            running: running.len() as u32,
+            psi: None,
+            island: None,
+            disk: disk_of(LOCAL),
+            notes: notes_of(LOCAL),
+        };
+        if let Some((m, _)) = self.local.state(&running, st.last_local_start, now) {
+            local.free_mib = m.mem_available_mib;
+            local.psi = Some((m.psi.mem_some10, m.psi.cpu_some10, m.psi.io_full10));
+            local.island = m
+                .island
+                .as_ref()
+                .and_then(|i| i.busy.as_ref().map(|j| j.0.clone()));
+        }
+        if let Some(level) = self.local.ladder_state(&running, st.last_local_start, now) {
+            local
+                .notes
+                .push(super::local::ladder_text(level, running.len()));
+        }
+        if let Some(line) = self.local.degraded() {
+            local.notes.push(line);
+        }
+        local.notes.extend(st.guards.values().cloned());
+        lines.push(local);
+        for (name, r) in &st.runners {
+            let on: Vec<&OnMachine> = st.on.values().filter(|o| &o.machine == name).collect();
+            lines.push(MachineLine {
+                name: name.clone(),
+                free_mib: r.ready.as_ref().map_or(0, |rd| rd.available_mib),
+                reserved_mib: on.iter().map(|o| o.reserve_mib).sum(),
+                running: on.len() as u32,
+                psi: None,
+                island: None,
+                disk: disk_of(name),
+                notes: notes_of(name),
+            });
+        }
+        lines
+    }
+
+    /// `jobs/status`'s waiters: each queued job's place, oldest first, and what the head needs.
+    pub fn waiter_lines(&self) -> Vec<runstav::methods::runners::WaiterLine> {
+        let st = self.lock();
+        let queued: Vec<QJob> = st
+            .store
+            .live()
+            .into_iter()
+            .filter(|j| j.phase.queued())
+            .collect();
+        let waiting: Vec<(String, u64)> =
+            queued.iter().map(|j| (j.id.clone(), j.submitted)).collect();
+        let head_need = super::waits::places(&waiting)
+            .into_iter()
+            .find(|(_, p, _)| *p == 1)
+            .and_then(|(id, _, _)| {
+                queued
+                    .iter()
+                    .find(|j| j.id == id)
+                    .map(|j| j.spec.mem_mib.min)
+            });
+        super::waits::places(&waiting)
+            .into_iter()
+            .map(
+                |(job, place, total)| runstav::methods::runners::WaiterLine {
+                    job,
+                    place: place as u32,
+                    total: total as u32,
+                    head_need_mib: head_need,
+                },
+            )
+            .collect()
+    }
+
+    /// `jobs/history`: the runs of the job named NAME on each machine: how many, how long, the p95 of its memory.
+    pub fn history_by_name(&self, name: &str) -> Vec<runstav::methods::runners::HistoryLine> {
+        let st = self.lock();
+        let mut by_machine: BTreeMap<String, Vec<&HistRow>> = BTreeMap::new();
+        for (key, machines) in &st.history {
+            let mut parts = key.split('\u{1f}');
+            let named = parts.nth(2) == Some(name) && key.contains("suite");
+            if !named {
+                continue;
+            }
+            for (m, rows) in machines {
+                by_machine.entry(m.clone()).or_default().extend(rows.iter());
+            }
+        }
+        by_machine
+            .into_iter()
+            .map(|(machine, rows)| {
+                let runs = rows.len() as u32;
+                let minutes =
+                    rows.iter().map(|r| r.wall_s).sum::<f64>() / f64::from(runs.max(1)) / 60.0;
+                let mut peaks: Vec<u64> = rows.iter().map(|r| r.mem_peak_mib).collect();
+                peaks.sort_unstable();
+                let p95 = (!peaks.is_empty()).then(|| {
+                    peaks[((peaks.len() as f64 * 0.95).ceil() as usize).clamp(1, peaks.len()) - 1]
+                });
+                runstav::methods::runners::HistoryLine {
+                    machine,
+                    runs,
+                    minutes,
+                    mem_p95_mib: p95,
+                }
+            })
+            .collect()
+    }
+
+    /// `jobs/artifacts`: the artifacts the queue knows, of KIND when given.
+    pub fn artifact_lines(
+        &self,
+        kind: Option<&str>,
+    ) -> Vec<runstav::methods::runners::ArtifactLine> {
+        let st = self.lock();
+        st.artifacts
+            .rows()
+            .filter(|r| kind.is_none_or(|k| r.kind == k))
+            .map(|r| runstav::methods::runners::ArtifactLine {
+                key: r.key.0.clone(),
+                kind: r.kind.clone(),
+                name: r.use_.clone(),
+                bytes: r.size,
+                holder: r.runner.clone().unwrap_or_default(),
+                last_use: r.last_used,
+                pinned: !r.pins.is_empty(),
+            })
+            .collect()
+    }
+
+    /// `jobs pin add|rm ID`: the user's pin on the artifacts whose key starts with ID (at least 6 digits), kept through the
+    /// disk guard. False: no artifact has that key (the caller tries the disk's items).
+    pub fn pin_artifact(&self, id: &str, on: bool) -> villa::Result<bool> {
+        if id.len() < 6 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(false);
+        }
+        let mut st = self.lock();
+        let keys: BTreeSet<forseti::ArtifactKey> = st
+            .artifacts
+            .rows()
+            .filter(|r| r.key.0.starts_with(id))
+            .map(|r| r.key.clone())
+            .collect();
+        if keys.len() > 1 {
+            return Err(villa::Error::invalid(format!(
+                "{id} starts {} artifact keys: give more digits",
+                keys.len()
+            )));
+        }
+        let Some(key) = keys.into_iter().next() else {
+            return Ok(false);
+        };
+        if on {
+            st.artifacts.pin(&key, USER_PIN);
+        } else {
+            st.artifacts.unpin(&key, USER_PIN);
+        }
+        self.flush_artifacts(&mut st);
+        Ok(true)
+    }
+
+    /// The user's pins now: artifact keys.
+    pub fn pins(&self) -> Vec<String> {
+        let st = self.lock();
+        st.artifacts
+            .rows()
+            .filter(|r| r.pins.contains(USER_PIN))
+            .map(|r| r.key.0.clone())
+            .collect()
+    }
+
+    /// `jobs retire`: the queue lets go of what the retired worktrees held (a task's pins on its evidence, named by the
+    /// worktree's path); how many pins went.
+    pub fn retire(&self, paths: &[String]) -> u32 {
+        let mut st = self.lock();
+        let n = st.artifacts.unpin_where(|why| {
+            paths
+                .iter()
+                .any(|p| why == p || why.starts_with(&format!("{p}/")))
+        });
+        self.flush_artifacts(&mut st);
+        n
+    }
+}

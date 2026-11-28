@@ -1,0 +1,468 @@
+use super::*;
+
+impl Queue {
+    /// Carries out what the store's transitions caused (FX): an end goes to the artifact index and the checks, the
+    /// maps of its attempts go, and the job layer hears it (OUT), unless its caller tells it itself (TOLD) or it ran
+    /// here (the job layer's own); a cancel goes to the attempt's runner; a forgotten attempt leaves every map keyed
+    /// by it. A unit here is stopped by the job layer, which asked for the stop.
+    pub(super) fn carry(
+        &self,
+        st: &mut St,
+        fx: Vec<(String, jb::Effect)>,
+        told: Option<&str>,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
+        for (id, e) in fx {
+            match e {
+                jb::Effect::Ended(v) => {
+                    st.on_end(&id, &v);
+                    st.attempts.forget(&id);
+                    Self::put_attempts(st, &id);
+                    st.unit_runs.remove(&id);
+                    st.on.remove(&id);
+                    self.drop_rows(st, &id);
+                    if told == Some(id.as_str()) || st.local_running.contains_key(&id) {
+                        continue;
+                    }
+                    let Some(j) = st.store.get(&id) else { continue };
+                    let result = j
+                        .phase
+                        .ended()
+                        .map_or_else(|| json!({"verdict": v}), |e| Self::end_result(st, e));
+                    out.push(Outcome::Done {
+                        id,
+                        attempt: j.attempt,
+                        result,
+                        shared: None,
+                        machine: None,
+                        back: None,
+                    });
+                }
+                jb::Effect::Cancel { .. } => {
+                    let effects = st.attempts.step(now, AEvent::Cancel { job: id.clone() });
+                    self.apply(st, effects, now, out);
+                    Self::put_attempts(st, &id);
+                }
+                jb::Effect::Kill => {}
+                jb::Effect::Forget { attempt } => self.forget(st, &id, attempt),
+            }
+        }
+    }
+
+    /// Attempt ATTEMPT of job ID left its job (requeued, or the job ended): what the queue kept for it goes. The
+    /// attempt protocol keeps a requeued attempt, whose late result is kept as that attempt's.
+    fn forget(&self, st: &mut St, id: &str, attempt: u32) {
+        let key = (id.to_string(), attempt);
+        st.syncs.remove(&key);
+        st.keyed.remove(&key);
+        st.on.remove(id);
+        self.redactors().remove(&key);
+    }
+
+    /// The result the job layer is told of END, an end the store gave (a runner's verdict is told with its own
+    /// result): its verdict, and for a consumer of an artifact whose build failed, that artifact named.
+    fn end_result(st: &St, end: &End) -> Value {
+        if let How::Need { job, .. } = &end.how
+            && let Some(key) = st.store.get(job).and_then(|b| b.builds)
+        {
+            let kind = st
+                .store
+                .artifact_row(&key)
+                .map(|r| r.kind)
+                .unwrap_or_default();
+            let text = artifacts::failure_text(
+                &kind,
+                &forseti::artifact::ArtifactKey(key),
+                &JobId(job.clone()),
+            );
+            return json!({ "verdict": forseti::Verdict::Infra(text) });
+        }
+        json!({ "verdict": end.verdict })
+    }
+
+    /// The hub started again at NOW (its restart story, read from the store): the attempt protocol gets back the
+    /// attempts the store kept, every one still open detached until its runner's `hello`; every live job takes the
+    /// store's restart (ALIVE says which jobs here still run, adopted by their units: the rest end). What ended goes to
+    /// the job layer. A second call changes nothing.
+    pub fn restart(&self, alive: &dyn Fn(&str) -> bool, now: u64) -> Vec<Outcome> {
+        let mut st = self.lock();
+        let mut out = vec![];
+        if st.attempts.attempts().next().is_none() {
+            for (job, n, a) in st.store.attempt_rows() {
+                let Some(j) = st.job(&job) else { continue };
+                let current = j.attempt == n;
+                // a requeued attempt whose rows the next one reruns still stops when its runner lists it
+                if a.state == attempts::AttemptState::Requeued
+                    && selects_rows(&j.spec, j.place.suite.as_ref())
+                {
+                    st.cancel_late.insert((job.clone(), n));
+                }
+                let stopping = matches!(j.phase, Phase::Stopping { .. });
+                st.attempts
+                    .restore(&job, n, a, current, j.spec.restartable, stopping);
+            }
+            let effects = st.attempts.step(now, AEvent::HubRestarted);
+            self.apply(&mut st, effects, now, &mut out);
+        }
+        match st.store.restart(alive, &St::ctx(now)) {
+            Ok(fx) => self.carry(&mut st, fx, None, now, &mut out),
+            Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
+        }
+        let jobs: BTreeSet<String> = st
+            .attempts
+            .attempts()
+            .map(|((j, _), _)| j.clone())
+            .collect();
+        for j in jobs {
+            Self::put_attempts(&mut st, &j);
+        }
+        drop(st);
+        self.wake.notify_one();
+        out
+    }
+
+    /// A job that runs here since before a hub restart (its unit adopted): it counts against this machine's room until
+    /// it ends. One the store doesn't hold as running here (it never knew it) enters as running here.
+    pub fn adopt(&self, id: &str, own: Priority, now: u64) {
+        let mut st = self.lock();
+        st.local_running
+            .insert(id.to_string(), running(id, own, now, 512, 1));
+        if st.job(id).is_some_and(|j| j.phase.here()) {
+            return;
+        }
+        let s = Submit {
+            id: id.into(),
+            session: None,
+            own,
+            spec: blank_spec(id),
+            place: Placement::default(),
+            pending: Value::Null,
+            inputs: None,
+        };
+        let ctx = St::ctx(now);
+        let entered = st.store.submit(new_job(&s, now), &ctx).and_then(|_| {
+            st.store.apply(
+                id,
+                jb::Event::Placed {
+                    site: Site::Local,
+                    attempt: 1,
+                },
+                &ctx,
+            )
+        });
+        if let Err(e) = entered {
+            tracing::warn!("runners: job {id}: not adopted: {}", e.message());
+        }
+    }
+
+    /// Job ID ran here to RESULT at NOW (`{"verdict", "wall_s"}`): a pass or a red is this machine's history, as a
+    /// runner's is (call it before [`Queue::release`]).
+    pub fn ran_here(&self, id: &str, result: &Value, now: u64) {
+        let mut st = self.lock();
+        let Some(spec) = st.job(id).filter(|j| j.phase.here()).map(|j| j.spec) else {
+            return;
+        };
+        if let Some(v) = verdict_of(result) {
+            let fx = st.apply(id, jb::Event::Verdict(v), now);
+            let mut out = vec![];
+            self.carry(&mut st, fx, Some(id), now, &mut out);
+            st.outbox.extend(out);
+        }
+        self.record_run(&mut st, &spec, LOCAL, result, now);
+    }
+
+    /// Job ID ended here, or never started: it frees its room. One that left without a verdict ([`Queue::ran_here`]:
+    /// stopped, timed out, never started) ends cancelled for the jobs that need it; one still queued is stopped.
+    pub fn release(&self, id: &str) {
+        let now = crate::clock::wall_secs() as u64;
+        let mut st = self.lock();
+        let ran_here = st.local_running.remove(id).is_some();
+        let fx = match st.job(id).map(|j| j.phase) {
+            Some(p) if p.here() => {
+                st.apply(id, jb::Event::Verdict(forseti::Verdict::Cancelled), now)
+            }
+            Some(p) if p.queued() => st.apply(
+                id,
+                jb::Event::Stop(jb::Stop {
+                    by: "the hub".into(),
+                    at: now,
+                }),
+                now,
+            ),
+            _ => vec![],
+        };
+        let mut out = vec![];
+        self.carry(&mut st, fx, Some(id), now, &mut out);
+        st.outbox.extend(out);
+        drop(st);
+        if ran_here {
+            self.local.release(id);
+        }
+    }
+
+    /// The user's (BY's) stop of job ID at NOW, wherever it is: its phase after (ended cancelled when it was queued,
+    /// stopping where an attempt runs: its runner is told, and a unit here is the job layer's to stop). A job the store
+    /// doesn't hold, or that has ended, is refused, saying so. What ended goes to the job layer at the next tick.
+    pub fn stop(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
+        let mut st = self.lock();
+        let j = st
+            .store
+            .get(id)
+            .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
+        if j.phase.ended().is_some() {
+            return Err(villa::Error::invalid(format!(
+                "job {id} has ended: {}",
+                jb::render::phase(&j.phase)
+            )));
+        }
+        let stop = jb::Stop {
+            by: by.to_string(),
+            at: now,
+        };
+        let fx = st.store.apply(id, jb::Event::Stop(stop), &St::ctx(now))?;
+        let mut out = vec![];
+        self.carry(&mut st, fx, Some(id), now, &mut out);
+        st.outbox.extend(out);
+        let phase = st
+            .store
+            .get(id)
+            .map(|j| j.phase)
+            .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
+        drop(st);
+        self.wake_tick();
+        Ok(phase)
+    }
+
+    /// The cloud machine of RUNNER is gone (the sweeper ended it, or the cap did): its open attempts requeue at once,
+    /// or end lost when they can't be restarted.
+    pub fn cloud_gone(&self, runner: &str, now: u64) -> Vec<Outcome> {
+        let mut st = self.lock();
+        let effects = st.attempts.step(
+            now,
+            AEvent::CloudGone {
+                runner: runner.into(),
+            },
+        );
+        let mut out = vec![];
+        self.apply(&mut st, effects, now, &mut out);
+        out
+    }
+
+    /// Job ID is bumped to priority 1 (the user's `exec/bump`); false when the queue doesn't hold it.
+    pub fn bump(&self, id: &str) -> bool {
+        let mut st = self.lock();
+        if st.job(id).is_none() {
+            return false;
+        }
+        st.store.edit(id, |j| j.own = Priority::P1).is_ok()
+    }
+
+    /// What job ID starts from (its `Pending`).
+    pub fn pending(&self, id: &str) -> Option<Value> {
+        self.lock()
+            .job(id)
+            .map(|j| j.pending)
+            .filter(|v| !v.is_null())
+    }
+
+    /// Job ID as the job store holds it, ended or not.
+    pub fn job(&self, id: &str) -> Option<QJob> {
+        self.lock().store.get(id)
+    }
+
+    /// Job ID's row as the job store has it, while it is live: where its attempt is (none while it waits), the
+    /// attempt's number on a runner, and why it waits, rendered from its phase.
+    pub fn row(&self, id: &str) -> Option<Row> {
+        let j = self.lock().job(id)?;
+        let site = j.phase.site();
+        Some(Row {
+            machine: site.as_ref().map(|s| s.name().to_string()),
+            attempt: matches!(site, Some(Site::Runner(_))).then_some(j.attempt),
+            waiting: match &j.phase {
+                Phase::Ready { why, .. } => Some(jb::render::why(why)),
+                p @ Phase::Held(_) => Some(jb::render::phase(p)),
+                _ => None,
+            },
+            priority: j.own.number(),
+            placed_why: j.placed_why.clone(),
+        })
+    }
+
+    /// Why TO can't take job Q at all (unknown, or one of the placement filters that waiting doesn't change: trust,
+    /// the OS, features, the send and accept modes, the matrix cell), in words; none when it can, now or once it is
+    /// ready again.
+    pub(super) fn refusal_on(st: &St, q: &QJob, to: &Machine) -> Option<String> {
+        let name = match to {
+            Machine::Auto => return Some("name a machine".into()),
+            Machine::Local => LOCAL,
+            Machine::Runner(n) => n.as_str(),
+        };
+        if *to != Machine::Local && !st.runners.contains_key(name) {
+            return Some(format!("no runner {name} (`drgnx runner list` shows them)"));
+        }
+        if *to != Machine::Local && q.place.local_only {
+            return Some("it runs on this machine only".into());
+        }
+        let mut moved = q.clone();
+        moved.place.machine = to.clone();
+        let job = Self::forseti_job(&moved);
+        let (cands, off, _) = Self::candidates(st, &job, &moved, false);
+        let Some(c) = cands.iter().find(|c| c.name == name) else {
+            return Some(
+                off.iter()
+                    .find(|r| r.machine == name)
+                    .map(|r| format!("{}: {}", r.machine, wait_text(&r.reason)))
+                    .unwrap_or_else(|| format!("{name} can't take it")),
+            );
+        };
+        match forseti::place::filter(
+            &job,
+            c,
+            moved.place.send.forseti(),
+            moved.place.machines_cell,
+        ) {
+            Ok(())
+            | Err(
+                WaitReason::Benched
+                | WaitReason::NeedsLogin
+                | WaitReason::NeedsKeys
+                | WaitReason::AwaitingConfirm
+                | WaitReason::DesktopUnreachable { .. }
+                | WaitReason::DrainWaits,
+            ) => None,
+            Err(r) => Some(format!("{name}: {}", wait_text(&r))),
+        }
+    }
+
+    /// The user moves job ID to TO: one that waits is pinned there and the tick woken ([`Moved::Requeued`]); one that
+    /// runs is left running ([`Moved::Running`], where); one already there is left alone. A machine that can't take it
+    /// is refused with why ([`Queue::refusal_on`]).
+    pub fn move_job(&self, id: &str, to: Machine) -> villa::Result<Moved> {
+        let mut st = self.lock();
+        let q = st
+            .job(id)
+            .ok_or_else(|| villa::Error::invalid(format!("no job {id} in the queue")))?;
+        let site = (!q.phase.queued()).then(|| q.phase.site()).flatten();
+        let here = site.as_ref().map(|s| match s {
+            Site::Local => Machine::Local,
+            Site::Runner(r) => Machine::Runner(r.clone()),
+        });
+        if here.as_ref() == Some(&to) || (here.is_none() && q.place.machine == to) {
+            return Ok(Moved::Same);
+        }
+        if let Some(why) = Self::refusal_on(&st, &q, &to) {
+            return Err(villa::Error::refused(why));
+        }
+        if let Some(s) = site {
+            return Ok(Moved::Running(s.name().to_string()));
+        }
+        st.store.edit(id, |j| {
+            j.place.machine = to;
+            j.place.by_user = true;
+        })?;
+        drop(st);
+        self.wake_tick();
+        Ok(Moved::Requeued)
+    }
+
+    /// Why TO can't take job ID ([`Queue::refusal_on`]); a job the queue doesn't hold, saying so.
+    pub fn refusal(&self, id: &str, to: &Machine) -> Option<String> {
+        let st = self.lock();
+        match st.job(id) {
+            Some(q) => Self::refusal_on(&st, &q, to),
+            None => Some(format!("no job {id} in the queue")),
+        }
+    }
+
+    /// The user's Restart of job ID, which runs on a runner, on TO: its attempt there is cancelled and the job goes
+    /// back to the queue pinned to TO (`Effect::Requeue`); what ended comes back as outcomes. A job that runs here is
+    /// the job layer's to stop and start again.
+    pub fn restart_on(&self, id: &str, to: Machine, now: u64) -> villa::Result<Vec<Outcome>> {
+        let mut st = self.lock();
+        let q = st
+            .job(id)
+            .ok_or_else(|| villa::Error::invalid(format!("no job {id} in the queue")))?;
+        if q.phase.runner().is_none() || matches!(q.phase, Phase::Stopping { .. }) {
+            return Err(villa::Error::invalid(format!(
+                "job {id} doesn't run on a runner"
+            )));
+        }
+        if let Some(why) = Self::refusal_on(&st, &q, &to) {
+            return Err(villa::Error::refused(why));
+        }
+        st.store.edit(id, |j| {
+            j.place.machine = to;
+            j.place.by_user = true;
+        })?;
+        let effects = st.attempts.step(
+            now,
+            AEvent::Move {
+                job: id.into(),
+                reason: attempts::MOVED,
+            },
+        );
+        let mut out = vec![];
+        self.apply(&mut st, effects, now, &mut out);
+        drop(st);
+        self.wake_tick();
+        Ok(out)
+    }
+
+    /// The user moves session SESSION: its next jobs go to TO (those started without a machine of their own), kept in
+    /// `runtime.db` with the session's row. A machine the queue doesn't know is refused.
+    pub fn prefer(&self, session: &str, to: Machine) -> villa::Result<()> {
+        let mut st = self.lock();
+        if let Machine::Runner(n) = &to
+            && !st.runners.contains_key(n)
+        {
+            return Err(villa::Error::invalid(format!(
+                "no runner {n} (`drgnx runner list` shows them)"
+            )));
+        }
+        let word = match &to {
+            Machine::Auto => return Err(villa::Error::invalid("name a machine")),
+            Machine::Local => LOCAL.to_owned(),
+            Machine::Runner(n) => n.clone(),
+        };
+        st.prefs.insert(session.to_owned(), to);
+        drop(st);
+        // kept with the session's recorded row, so a hub restart brings it back (`kept`); a session with no row is
+        // not restored after a restart, and neither is its preference
+        let sid = session.to_owned();
+        self.persist(Box::new(move |c| {
+            c.execute(
+                "update asession set machine = ?2 where sid = ?1",
+                (sid, word),
+            )?;
+            Ok(())
+        }));
+        Ok(())
+    }
+
+    pub(super) fn forseti_job(j: &QJob) -> Job {
+        let mut spec = j.spec.clone();
+        spec.local_only |= j.place.local_only || j.place.machine == Machine::Local;
+        if let Machine::Runner(n) = &j.place.machine {
+            spec.on = Some(n.clone());
+        }
+        if j.place.heavy {
+            spec.weight = Weight::Heavy;
+        }
+        spec.keys = j.place.keys.clone();
+        spec.writes = j.place.writes.clone();
+        // a job that declares what it writes or makes runs in a private copy, whose changes and outputs come back
+        spec.writes_tree = !spec.writes.is_empty() || !spec.outputs.is_empty();
+        Job {
+            id: JobId(j.id.clone()),
+            spec,
+            own: j.own,
+            submitted: j.submitted,
+            state: JobState::Queued,
+            attempt: j.attempt,
+            evicted_once: false,
+            disturbed: false,
+            blocked_caller: false,
+        }
+    }
+}
