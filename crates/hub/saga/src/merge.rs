@@ -49,34 +49,7 @@ pub struct Merged {
     pub conflicts: Vec<String>,
 }
 
-/// Fields only the user may set: a file edit that changes one is not applied, it is a conflict the user resolves.
-pub const USER_ONLY_FIELDS: [&str; 1] = ["matrix"];
-
-/// The lines of TEXT that set a field only the user may set ([`USER_ONLY_FIELDS`]), in order.
-fn user_only_lines(text: &str) -> Vec<&str> {
-    text.lines()
-        .filter(|l| {
-            let t = l
-                .trim_start()
-                .trim_start_matches(['-', '*', '+', '#', ':', ' '])
-                .to_lowercase();
-            USER_ONLY_FIELDS.iter().any(|f| {
-                t.strip_prefix(f)
-                    .is_some_and(|r| r.trim_start().starts_with([':', '=']))
-            })
-        })
-        .collect()
-}
-
-/// TEXT sets a field only the user may set.
-pub fn touches_user_only(text: &str) -> bool {
-    !user_only_lines(text).is_empty()
-}
-
-/// A and B set the fields only the user may set to the same values (both may set none).
-pub fn same_user_only(a: &str, b: &str) -> bool {
-    user_only_lines(a) == user_only_lines(b)
-}
+use crate::user_only::same_user_only;
 
 /// A piece's digest as the base keeps it.
 pub fn digest_piece(text: &str) -> String {
@@ -112,10 +85,7 @@ pub fn merge(file: &[GraphOp], base: &HashMap<String, Base>, live: &[Live]) -> M
                 }
                 if f.body == l.body {
                     // both sides reached the same text
-                } else if stale
-                    || graph_changed
-                    || user_only_lines(&f.body) != user_only_lines(&l.body)
-                {
+                } else if stale || graph_changed || !same_user_only(&f.body, &l.body) {
                     // a field only the user sets is not changed by a file edit: the user resolves it
                     conflict(&mut m, &f.id, &f.body);
                 } else {

@@ -1922,21 +1922,6 @@ async fn settings(
     }))
 }
 
-/// The backups and set-aside copies a revoke found still holding excised text, per work.db, until they are deleted
-/// or gone: the excise blanks the values, so nothing could find them again once the user said no. Each answer of
-/// `graph/privacy` re-offers them.
-static HELD_COPIES: Mutex<BTreeMap<PathBuf, BTreeSet<PathBuf>>> =
-    std::sync::Mutex::new(BTreeMap::new());
-
-/// Remember FOUND for DB, forget REMOVED and any copy that no longer exists; those still held.
-fn held_copies(db: &Path, found: &[PathBuf], removed: &[PathBuf]) -> Vec<PathBuf> {
-    let mut all = saman::lock(&HELD_COPIES);
-    let set = all.entry(db.to_path_buf()).or_default();
-    set.extend(found.iter().cloned());
-    set.retain(|p| !removed.contains(p) && p.is_file());
-    set.iter().cloned().collect()
-}
-
 /// `graph/privacy {reload}`: the opt-ins read again, in force at once (so no door lets back in what goes), then
 /// applied (`norn::privacy`, Task 9b): its notice is an `event` row, and a delivery may be due. With `delete_copies`
 /// (the user's revoke command, after asking), those of the named copies that are backups or set-aside copies are
@@ -1976,7 +1961,14 @@ async fn privacy(
             .map_err(|e| internal(e.to_string()))?
     };
     let paths = |v: &[PathBuf]| v.iter().map(|p| show(p)).collect::<Vec<_>>();
-    let holding = held_copies(g.writer.path(), &r.backups_holding, &removed);
+    // the copies held are the store's (`held_copy`, [`copies`]): the excise blanked the values, so only those rows
+    // can offer them again once the user said no, after a restart too
+    copies::forget(&w.db, &removed)
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+    let holding = copies::held(&w.db)
+        .await
+        .map_err(|e| internal(e.to_string()))?;
     Ok(json!(api::PrivacyAnswer {
         added: paths(&r.added),
         removed: paths(&r.removed),

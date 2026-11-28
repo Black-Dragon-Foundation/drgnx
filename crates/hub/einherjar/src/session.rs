@@ -6005,11 +6005,11 @@ impl Session {
             PairWrite::Edit { path, old, new } => (path, WriteKind::Edit { old, new }),
             PairWrite::Whole { path, content } => (path, WriteKind::Whole { content }),
         };
-        // an adopted view is written from its records only (work tracking §5.0)
+        // a mirror is written from its records only (work tracking §5.0)
         if let Some(front) = self.front() {
             let full = resolve(&self.cwd).join(&path);
             if let Ok(Some(why)) =
-                stjorn::records::adopt::view_refusal(front.tools().db(), &full).await
+                stjorn::records::adopt::mirror_refusal(front.tools().db(), &full).await
             {
                 return Err(why);
             }
@@ -6204,11 +6204,11 @@ impl Session {
             .to_string();
         let real = self.fence().check(path, true).map_err(|m| (-32602, m))?;
         if let Some(front) = self.front() {
-            // an adopted view is written from its records only (work tracking §5.0)
-            match stjorn::records::adopt::view_refusal(front.tools().db(), &real).await {
+            // a mirror is written from its records only (work tracking §5.0)
+            match stjorn::records::adopt::mirror_refusal(front.tools().db(), &real).await {
                 Ok(Some(why)) => return Err((-32000, why)),
                 Ok(None) => {}
-                Err(e) => tracing::info!(sid = self.id, "the view check failed: {e}"),
+                Err(e) => tracing::info!(sid = self.id, "the mirror check failed: {e}"),
             }
             let old = tokio::fs::read_to_string(&real).await.unwrap_or_default();
             let diff = similar::TextDiff::from_lines(old.as_str(), content.as_str())

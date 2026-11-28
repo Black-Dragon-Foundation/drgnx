@@ -1,11 +1,13 @@
-//! The mirrors worker (`docs/develop/records.md`, "Who edits a mirror"): one task per hub takes every mirror event in
-//! order (the OS watch, the follower's record changes, claims, adoption, the user's answers, the start-up pass), so no
-//! two moves of one mirror ever run at once and no gate or timer map is kept.  Every move is broadcast as one
-//! `mirror-state`.  The file changes come from the OS watch on the mirrors' folders ([`Watch`]), never from a poll.
+//! The mirrors worker (`docs/develop/records.md`, "Who edits a mirror"): the hub's one sender of mirror events (the OS
+//! watch, the follower's record changes, claims, adoption, the user's answers, the start-up pass).  Every move holds
+//! the mirrors' queue ([`super::mirror`]), so no two moves ever run at once and they run in the order they came: no
+//! gate or timer map is kept.  Every move is broadcast as one `mirror-state`, and the hooks' mirrors list is written
+//! through whenever the set of mirrors changes.  The file changes come from the OS watch on the mirrors' folders
+//! (`ratatoskr::records::watch`), never from a poll.
 
-use super::mirror::{Event, State};
+use super::mirror::{self, DetachWhy, Event, State};
 use norn::store::CoordDb;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,54 +22,107 @@ pub struct Worker {
     emit: Emit,
 }
 
+/// The broadcast body of PATH's STATE: its path, state word and hold reason.
+pub fn state_body(path: &Path, state: &State) -> Value {
+    json!({
+        "path": path.to_string_lossy(),
+        "state": state.word(),
+        "reason": state.reason(),
+    })
+}
+
 impl Worker {
     /// The worker over DB, its mirrors list under HUB (the hub's state folder), telling EMIT of each move.
     pub fn start(db: CoordDb, hub: PathBuf, emit: Emit) -> Worker {
         Worker { db, hub, emit }
     }
 
+    pub fn db(&self) -> &CoordDb {
+        &self.db
+    }
+
     /// EVENT for the mirror at PATH, after every event sent before it: the mirror's state after it.
     pub async fn send(&self, path: &Path, event: Event) -> villa::Result<State> {
-        let _unbuilt = (&self.db, &self.hub, &self.emit, path, event);
-        Ok(State::Detached {
-            why: super::mirror::DetachWhy::Forgot,
-        })
+        let db = &self.db;
+        let changes_set = matches!(event, Event::Adopt | Event::Forget(_));
+        let s = match event {
+            Event::Adopt => adopt(db, path).await?,
+            Event::FileSeen { author } => mirror::file_seen(db, path, author).await?,
+            Event::RecordsChanged => mirror::records_changed(db, path).await?,
+            Event::Resolve(r) => mirror::resolve(db, path, r).await?,
+            Event::Forget(why) => mirror::forget(db, path, why).await?,
+            Event::Restart => mirror::restart_one(db, path).await?,
+            Event::Written { .. } => {
+                return Err(villa::Error::invalid(
+                    "`written` is the render's own move, never sent",
+                ));
+            }
+        };
+        (self.emit)("mirror-state", state_body(path, &s));
+        if changes_set {
+            self.write_list().await?;
+        }
+        Ok(s)
+    }
+
+    /// Every mirror finished from its row (the hub's start), each one told; then the list written.
+    pub async fn restart(&self) -> villa::Result<Vec<(PathBuf, State)>> {
+        let all = mirror::restart(&self.db).await?;
+        for (p, s) in &all {
+            (self.emit)("mirror-state", state_body(p, s));
+        }
+        self.write_list().await?;
+        Ok(all)
+    }
+
+    /// The hooks' list (`mirrors.json`): every mirror that is not detached.
+    pub async fn write_list(&self) -> villa::Result<()> {
+        let live = mirror::live(&self.db).await?;
+        let file = list_file(&self.hub);
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| villa::Error::internal(format!("{}: {e}", dir.display())))?;
+        }
+        let body = json!({
+            "mirrors": live.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
+        });
+        crate::fsio::write(&file, format!("{body}\n"))
+            .map_err(|e| villa::Error::internal(format!("{}: {e}", file.display())))
     }
 }
 
-/// The OS watch on the folders of the mirrors: the files that changed, as the OS says (an overflow is every mirror).
-pub struct Watch {
-    files: Vec<PathBuf>,
+/// The file at PATH adopted (again): under the root its row names, else the folder above its `docs/`.
+async fn adopt(db: &CoordDb, path: &Path) -> villa::Result<State> {
+    let root = match mirror::root_of(db, path).await? {
+        Some(r) => r,
+        None => path
+            .ancestors()
+            .find(|a| a.file_name().is_some_and(|n| n == "docs"))
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .ok_or_else(|| {
+                villa::Error::invalid(format!(
+                    "{} is under no `docs/` folder: adopt it with `records adopt`",
+                    path.display()
+                ))
+            })?,
+    };
+    let ledger = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".ledger.md"));
+    let r = super::adopt::adopt(db, &root, &[path.to_path_buf()], false, ledger).await?;
+    if let Some(p) = r.problems.first() {
+        return Err(villa::Error::invalid(p.to_string()));
+    }
+    mirror::state(db, path)
+        .await?
+        .ok_or_else(|| villa::Error::internal(format!("{} was not adopted", path.display())))
 }
 
-/// What the watch saw.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Seen {
-    /// These files changed.
-    Changed(Vec<PathBuf>),
-    /// The OS lost events: every mirror is looked at.
-    Rescan,
-}
-
-impl Watch {
-    /// A watch on the folders that hold FILES (not recursive).
-    pub fn start(files: &[PathBuf]) -> villa::Result<Watch> {
-        Ok(Watch {
-            files: files.to_vec(),
-        })
-    }
-
-    /// The watch now covers the folders of FILES (the mirror set changed).
-    pub fn set(&mut self, files: &[PathBuf]) -> villa::Result<()> {
-        self.files = files.to_vec();
-        Ok(())
-    }
-
-    /// The next change; none when the watch ended.
-    pub async fn next(&mut self) -> Option<Seen> {
-        let _unbuilt = &self.files;
-        None
-    }
+/// A detach reason by its word (`forgot`, `ignored`, `too-big`).
+pub fn detach_why(word: &str) -> Option<DetachWhy> {
+    serde_json::from_value(json!(word)).ok()
 }
 
 /// The mirrors list the hooks read (`<hub state>/records/mirrors.json`), written through by the move that adds or ends

@@ -145,6 +145,7 @@ secrecy.workspace = true  # the gateway's provider keys held in memory (already 
 # the plugins' digests and keys (plugins::hub_io; already in the tree through rustls)
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
 quick-xml = "0.42"  # the heat view's XML reports (view::heat)
+notify.workspace = true  # the mirrors' OS watch on their folders (records::watch; already in the tree through hrafn)
 
 [dev-dependencies]
 tree-sitter.workspace = true  # tests/hrafn_parse.rs parses with Hrafn's grammars

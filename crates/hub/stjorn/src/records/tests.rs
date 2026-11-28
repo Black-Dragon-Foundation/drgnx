@@ -919,7 +919,7 @@ fn a_file_changed_inside_one_tick_is_read_again() {
             .unwrap()
             .set_modified(before)
             .unwrap();
-        f.views.sync_all(&f.db).await.unwrap();
+        f.mirrors.sync_all(&f.db).await.unwrap();
         let title: String =
             f.db.read(|c| {
                 Ok(c.query_row(
@@ -1018,7 +1018,7 @@ fn a_ledger_that_goes_keeps_what_was_recorded() {
         f.sync(&f.root.join("docs/plans/drgnx/pair.md")).await;
         assert_eq!(ledger_of(&f, "1").await, "none");
         f.import(None, false).await;
-        f.views.sync_all(&f.db).await.unwrap();
+        f.mirrors.sync_all(&f.db).await.unwrap();
         let got = implements_of(&f).await;
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].2, "recorded", "{got:?}");
@@ -1082,7 +1082,7 @@ fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
         let heard = |_e: ViewEvent| {};
         let got = import_core(
             &f.db,
-            &f.views,
+            &f.mirrors,
             &f.hub,
             &proj,
             None,
@@ -1099,7 +1099,7 @@ fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
         // a project outside it is read
         let ok = import_core(
             &f.db,
-            &f.views,
+            &f.mirrors,
             &f.hub,
             &f.root,
             None,
@@ -1139,7 +1139,7 @@ fn a_spec_a_plan_names_inside_org_is_never_read() {
         let heard = |_e: ViewEvent| {};
         import_core(
             &f.db,
-            &f.views,
+            &f.mirrors,
             &f.hub,
             &f.root,
             None,
@@ -1204,7 +1204,7 @@ fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
         let heard = |_e: ViewEvent| {};
         import_core(
             &f.db,
-            &f.views,
+            &f.mirrors,
             &f.hub,
             &f.root,
             None,
@@ -1366,7 +1366,7 @@ fn the_board_in_the_users_org_is_read_and_nothing_else_of_it() {
         let heard = |_e: ViewEvent| {};
         let full = import_core(
             &f.db,
-            &f.views,
+            &f.mirrors,
             &f.hub,
             &org,
             None,
@@ -1381,7 +1381,7 @@ fn the_board_in_the_users_org_is_read_and_nothing_else_of_it() {
         assert_eq!(full.unwrap_err().message, PERSONAL_NOTES_REFUSAL);
         let got = import_core(
             &f.db,
-            &f.views,
+            &f.mirrors,
             &f.hub,
             &org,
             Some(RecordKind::Board),
@@ -1516,7 +1516,7 @@ fn a_ledger_in_a_linked_worktree_gives_its_plan_the_branch_and_whether_it_is_mer
         let heard = |_e: ViewEvent| {};
         import_core(
             &f.db,
-            &f.views,
+            &f.mirrors,
             &f.hub,
             &wt,
             Some(RecordKind::Plans),
@@ -1531,7 +1531,7 @@ fn a_ledger_in_a_linked_worktree_gives_its_plan_the_branch_and_whether_it_is_mer
         .unwrap();
         import_core(
             &f.db,
-            &f.views,
+            &f.mirrors,
             &f.hub,
             &wt,
             Some(RecordKind::Ledgers),
@@ -1578,11 +1578,15 @@ fn a_ledger_in_a_linked_worktree_gives_its_plan_the_branch_and_whether_it_is_mer
     })
 }
 
+/// One regime: an imported file is the truth, read one way.  A change of its records the file does not hold is never
+/// written into it, and the next read puts the file's text back into the records.
 #[test]
-fn a_graph_status_change_rewrites_the_view() {
+fn an_imported_file_is_never_written_and_its_text_wins() {
     saman::block_on_current(async move {
         let f = fix();
         let p = imported(&f).await;
+        let before = crate::fsio::read_to_string(&p).unwrap();
+        let was = row_status(&f, "M2-1%").await;
         set_row(
             &f,
             "M2-1%",
@@ -1592,11 +1596,9 @@ fn a_graph_status_change_rewrites_the_view() {
             },
         )
         .await;
-        assert!(matches!(f.sync(&p).await, Flush::Written(_)));
-        let t = crate::fsio::read_to_string(&p).unwrap();
-        assert!(t.contains("bold** text | open |"), "{t}");
-        // the other rows are as they were, and the file imports back to the same graph
-        assert!(t.contains("| fixed in M2 |"));
+        f.sync(&p).await;
+        assert_eq!(crate::fsio::read_to_string(&p).unwrap(), before);
+        assert_eq!(row_status(&f, "M2-1%").await, was, "the file's word again");
         let again = f.import(Some(RecordKind::Deferred), false).await;
         assert!(again.files.iter().all(|x| x.ops == 0), "{again:?}");
     })
@@ -1624,204 +1626,25 @@ async fn row_body(f: &Fix, like: &'static str) -> String {
     .unwrap()
 }
 
-async fn conflicts(f: &Fix, p: &Path) -> Vec<String> {
-    status_core(&f.db, &f.views, Some(p))
-        .await
-        .unwrap()
-        .views
-        .into_iter()
-        .flat_map(|v| v.conflicts)
-        .collect()
-}
-
-async fn row_id(f: &Fix, like: &'static str) -> String {
-    f.db.read(move |c| {
-        Ok(c.query_row(
-            "select id from entity where kind = 'todo' and title like ?1 and retired_tx is null",
-            [like],
-            |r| r.get::<_, String>(0),
-        )?)
-    })
-    .await
-    .unwrap()
-}
-
-fn closed() -> Changes {
-    Changes {
-        status: Some(Some("open".into())),
-        ..Default::default()
-    }
-}
-
+/// A hand edit of an imported file reaches its records at the next read, and the file is left as the user wrote it.
 #[test]
-fn a_hand_edit_survives_a_regeneration() {
+fn a_hand_edit_of_an_imported_file_reaches_its_records() {
     saman::block_on_current(async move {
         let f = fix();
         let p = imported(&f).await;
-        // someone edits a row in the file while the graph reopens another
-        edit(
+        let mine = edit(
             &p,
             "Retry budget is hard-coded",
             "Retry budget is a setting",
         );
-        set_row(&f, "M2-1%", closed()).await;
-        assert!(matches!(f.sync(&p).await, Flush::Written(_)));
-        let t = crate::fsio::read_to_string(&p).unwrap();
-        assert!(
-            t.contains("Retry budget is a setting"),
-            "the hand edit stays: {t}"
-        );
-        assert!(
-            t.contains("bold** text | open |"),
-            "the graph's change lands: {t}"
-        );
+        assert!(f.sync(&p).await > 0);
         assert!(
             row_body(&f, "M1-2%").await.contains("is a setting"),
             "the graph took the edit"
         );
-        assert!(conflicts(&f, &p).await.is_empty());
-        // and nothing more to do
-        assert_eq!(f.sync(&p).await, Flush::Unchanged);
-    })
-}
-
-#[test]
-fn two_writers_on_different_pieces_lose_nothing() {
-    saman::block_on_current(async move {
-        let f = fix();
-        let p = imported(&f).await;
-        // a file writer adds a row while the graph closes another
-        edit(
-            &p,
-            "| M2-1 |",
-            "| M1-3 | sync | A row added by hand | open |\n| M2-1 |",
-        );
-        set_row(&f, "M2-1%", closed()).await;
-        f.sync(&p).await;
-        let t = crate::fsio::read_to_string(&p).unwrap();
-        assert!(
-            t.contains("| M1-3 | sync | A row added by hand | open |"),
-            "{t}"
-        );
-        assert!(t.contains("bold** text | open |"), "{t}");
-        assert_eq!(
-            row_status(&f, "M1-3%").await,
-            "open",
-            "the new row is a record"
-        );
-        // the file changes again between the merge's read and its write: the merge starts over and keeps it
-        set_row(&f, "M1-1%", closed()).await;
-        let late = p.clone();
-        lock(&f.views.state).before_write = Some(Arc::new(move |_| {
-            let t = crate::fsio::read_to_string(&late).unwrap();
-            if !t.contains("written meanwhile") {
-                crate::fsio::write(
-                    &late,
-                    t.replace("Closing note", "Closing note written meanwhile"),
-                )
-                .unwrap();
-            }
-        }));
-        assert!(matches!(f.sync(&p).await, Flush::Written(_)));
-        let t = crate::fsio::read_to_string(&p).unwrap();
-        assert!(
-            t.contains("written meanwhile"),
-            "the late edit is kept: {t}"
-        );
-        assert!(
-            t.contains("shown as `a\\|b` | open |"),
-            "the graph's change too: {t}"
-        );
-    })
-}
-
-#[test]
-fn the_same_piece_on_both_sides_keeps_the_file_and_flags_it() {
-    saman::block_on_current(async move {
-        let f = fix();
-        let p = imported(&f).await;
-        // (a one-line row: the graph's status reaches its text)
-        set_row(&f, "M1-1%", closed()).await;
-        let mine = edit(&p, "A failed `measure`", "A failed measure, edited by hand");
-        let (_, _, flagged) = f.views.sync_flagged(&f.db, &p).await.unwrap();
-        assert_eq!(flagged.len(), 1, "the new conflict is told once");
-        assert_eq!(
-            crate::fsio::read_to_string(&p).unwrap(),
-            mine,
-            "the file's text is kept"
-        );
-        let id = row_id(&f, "M1-1%").await;
-        assert_eq!(conflicts(&f, &p).await, std::slice::from_ref(&id));
-        assert!(
-            row_body(&f, "M1-1%").await.contains("A failed `measure`"),
-            "the graph keeps its own"
-        );
-        let c = conflict_of(&f.db, &id).await.unwrap();
-        assert!(
-            c.file.contains("edited by hand") && c.graph.contains("| open |"),
-            "{c:?}"
-        );
-        // a second sync changes nothing, loses nothing and tells nothing again
-        assert!(f.views.sync_flagged(&f.db, &p).await.unwrap().2.is_empty());
         assert_eq!(crate::fsio::read_to_string(&p).unwrap(), mine);
-        // keep the graph's: written back into the file, flag cleared
-        resolve_core(&f.db, &f.views, &id, Keep::Graph)
-            .await
-            .unwrap();
-        let t = crate::fsio::read_to_string(&p).unwrap();
-        assert!(
-            t.contains("A failed `measure`") && t.contains("`a\\|b` | open |"),
-            "{t}"
-        );
-        assert!(conflicts(&f, &p).await.is_empty());
-        // again, and keep the file's this time
-        set_row(
-            &f,
-            "M1-1%",
-            Changes {
-                status: Some(Some("done".into())),
-                ..Default::default()
-            },
-        )
-        .await;
-        edit(&p, "A failed `measure`", "A failed thing, the file wins");
-        f.sync(&p).await;
-        assert_eq!(conflicts(&f, &p).await, std::slice::from_ref(&id));
-        resolve_core(&f.db, &f.views, &id, Keep::File)
-            .await
-            .unwrap();
-        assert!(row_body(&f, "M1-1%").await.contains("the file wins"));
-        assert!(
-            crate::fsio::read_to_string(&p)
-                .unwrap()
-                .contains("the file wins")
-        );
-        assert!(conflicts(&f, &p).await.is_empty());
-    })
-}
-
-#[test]
-fn a_stale_editor_save_is_flagged_not_applied() {
-    saman::block_on_current(async move {
-        let f = fix();
-        let p = imported(&f).await;
-        let old = crate::fsio::read_to_string(&p).unwrap();
-        set_row(&f, "M2-1%", closed()).await;
-        assert!(matches!(f.sync(&p).await, Flush::Written(_)));
-        // an editor that loaded the file before that write saves it
-        crate::fsio::write(&p, &old).unwrap();
-        f.sync(&p).await;
-        assert_eq!(
-            row_status(&f, "M2-1%").await,
-            "open",
-            "the graph's change is not undone"
-        );
-        assert_eq!(conflicts(&f, &p).await, [row_id(&f, "M2-1%").await]);
-        assert_eq!(
-            crate::fsio::read_to_string(&p).unwrap(),
-            old,
-            "the file is kept"
-        );
+        // and nothing more to do
+        assert_eq!(f.sync(&p).await, 0);
     })
 }
 
@@ -1884,9 +1707,8 @@ fn adoption_alone_writes_no_byte() {
         // the notice went out once, listing the files, with the backup
         let notices: Vec<&RecordsNotice> = heard
             .iter()
-            .filter_map(|e| match e {
-                ViewEvent::Notice(n) => Some(n),
-                _ => None,
+            .map(|e| match e {
+                ViewEvent::Notice(n) => n,
             })
             .collect();
         assert_eq!(notices.len(), 1);
@@ -1897,33 +1719,17 @@ fn adoption_alone_writes_no_byte() {
     })
 }
 
+/// A new hub holds no state of an imported file: its read starts from the file and the records alone, and finds
+/// nothing to do.
 #[test]
-fn no_rewrite_before_the_notice() {
+fn a_new_hub_reads_an_imported_file_from_the_file_alone() {
     saman::block_on_current(async move {
         let f = fix();
         let p = imported(&f).await;
-        kv_put(&f.db, vec![(adopted_key(&p), None)]).await.unwrap();
         let before = crate::fsio::read_to_string(&p).unwrap();
-        set_row(&f, "M2-1%", closed()).await;
-        assert_eq!(f.sync(&p).await, Flush::Waiting);
+        let fresh = Mirrors::default();
+        assert_eq!(fresh.sync(&f.db, &p).await.unwrap(), 0);
         assert_eq!(crate::fsio::read_to_string(&p).unwrap(), before);
-    })
-}
-
-#[test]
-fn a_hub_restart_reads_its_own_writes_as_its_own() {
-    saman::block_on_current(async move {
-        let f = fix();
-        let p = imported(&f).await;
-        set_row(&f, "M2-1%", closed()).await;
-        assert!(matches!(f.sync(&p).await, Flush::Written(_)));
-        let written = crate::fsio::read_to_string(&p).unwrap();
-        // a new hub: the bases come from the store
-        let fresh = Views::default();
-        assert_eq!(fresh.sync(&f.db, &p).await.unwrap().0, Flush::Unchanged);
-        assert_eq!(crate::fsio::read_to_string(&p).unwrap(), written);
-        assert!(conflicts(&f, &p).await.is_empty());
-        assert!(!fresh.changed(&p));
     })
 }
 
@@ -2020,7 +1826,7 @@ fn a_bad_records_toml_fails_the_import_and_writes_nothing() {
             let heard = |_e: ViewEvent| {};
             let e = import_core(
                 &f.db,
-                &f.views,
+                &f.mirrors,
                 &f.hub,
                 &f.root,
                 None,
@@ -2046,7 +1852,7 @@ async fn import_path(f: &Fix, one: &Path) -> Result<ImportReport, Error> {
     let heard = |_e: ViewEvent| {};
     import_core(
         &f.db,
-        &f.views,
+        &f.mirrors,
         &f.hub,
         &f.root,
         None,
@@ -2131,7 +1937,7 @@ fn an_ignored_path_is_refused() {
 // ---- the importer's limits: big files and git-ignored files ----
 
 async fn skipped_of(f: &Fix) -> Vec<(String, SkipWhy)> {
-    status_core(&f.db, &f.views, None)
+    status_core(&f.db, &f.mirrors, None)
         .await
         .unwrap()
         .skipped
@@ -2230,14 +2036,18 @@ fn an_adopted_file_that_grows_past_the_limit_is_forgotten_not_rewritten() {
             .unwrap();
         f.db.write(meta(), move |tx| {
             let e = entity::by_id(tx.sql(), &id)?.expect("the task");
-            entity::update(tx, e.n, None, closed())?;
+            let reopened = Changes {
+                status: Some(Some("open".into())),
+                ..Default::default()
+            };
+            entity::update(tx, e.n, None, reopened)?;
             Ok(())
         })
         .await
         .unwrap();
         let big = big_plan();
         put(&f, rel, &big);
-        f.views.sync_all(&f.db).await.unwrap();
+        f.mirrors.sync_all(&f.db).await.unwrap();
         assert_eq!(
             crate::fsio::read_to_string(&p).unwrap(),
             big,
@@ -2289,7 +2099,7 @@ fn an_adopted_file_that_became_git_ignored_is_not_rewritten() {
         .unwrap();
         assert_eq!(crate::fsio::read_to_string(&p).unwrap(), PLAN);
         put(&f, ".gitignore", "docs/plans/x/ign.md\n");
-        f.views.sync_all(&f.db).await.unwrap();
+        f.mirrors.sync_all(&f.db).await.unwrap();
         assert_eq!(
             crate::fsio::read_to_string(&p).unwrap(),
             PLAN,
@@ -2337,19 +2147,19 @@ fn forget_root_retires_and_leaves_every_file_alone() {
         let live = f.count(LIVE_RECS).await;
         assert!(live > 0);
         let before = snapshot(&f.root);
-        let g = forget_root_core(&f.db, &f.views, &f.root).await.unwrap();
+        let g = forget_root_core(&f.db, &f.mirrors, &f.root).await.unwrap();
         assert_eq!(g.pieces, live as u64, "{g:?}");
         assert_eq!(g.files, 4, "{g:?}");
         assert_eq!(f.count(LIVE_RECS).await, 0);
         assert!(
-            status_core(&f.db, &f.views, None)
+            status_core(&f.db, &f.mirrors, None)
                 .await
                 .unwrap()
                 .views
                 .is_empty()
         );
         // nothing that follows touches a file either
-        f.views.sync_all(&f.db).await.unwrap();
+        f.mirrors.sync_all(&f.db).await.unwrap();
         assert_eq!(snapshot(&f.root), before);
     })
 }
@@ -2362,7 +2172,7 @@ fn a_parent_root_import_skips_a_forgotten_folder_below_it() {
         f.import(None, false).await;
         let kept = live_under(&f, "DEFERRED.md").await;
         assert!(kept > 0 && live_under(&f, "docs/plans/drgnx/p.md").await > 0);
-        forget_root_core(&f.db, &f.views, &f.root.join("docs"))
+        forget_root_core(&f.db, &f.mirrors, &f.root.join("docs"))
             .await
             .unwrap();
         assert_eq!(live_under(&f, "docs/plans/drgnx/p.md").await, 0);
@@ -2385,7 +2195,7 @@ async fn import_result(f: &Fix) -> Result<ImportReport, Error> {
     let heard = |_e: ViewEvent| {};
     import_core(
         &f.db,
-        &f.views,
+        &f.mirrors,
         &f.hub,
         &f.root,
         None,
@@ -2404,7 +2214,7 @@ fn an_import_of_a_forgotten_root_adopts_nothing_while_adopt_is_off() {
     saman::block_on_current(async move {
         let f = fix();
         f.import(None, false).await;
-        forget_root_core(&f.db, &f.views, &f.root).await.unwrap();
+        forget_root_core(&f.db, &f.mirrors, &f.root).await.unwrap();
         let e = import_result(&f).await.unwrap_err();
         assert_eq!(e.code, ErrorCode::NotAllowed, "{}", e.message);
         assert!(e.message.contains("records.adopt"), "{}", e.message);
@@ -2414,7 +2224,7 @@ fn an_import_of_a_forgotten_root_adopts_nothing_while_adopt_is_off() {
         let heard = |_e: ViewEvent| {};
         let e = import_core(
             &f.db,
-            &f.views,
+            &f.mirrors,
             &f.hub,
             &sub,
             None,
@@ -2440,7 +2250,7 @@ fn forget_root_writes_the_project_local_file_and_leaves_the_repository() {
         let f = fix();
         f.import(None, false).await;
         let before = snapshot(&f.root);
-        forget_root_core(&f.db, &f.views, &f.root).await.unwrap();
+        forget_root_core(&f.db, &f.mirrors, &f.root).await.unwrap();
         assert_eq!(snapshot(&f.root), before, "the repository is unchanged");
         assert_eq!(
             f.settings.project_local_value(&f.root, "records.adopt"),
@@ -2481,9 +2291,9 @@ fn adopt_on_again_imports_the_root_afresh() {
         let f = fix();
         f.import(None, false).await;
         let live = f.count(LIVE_RECS).await;
-        forget_root_core(&f.db, &f.views, &f.root).await.unwrap();
+        forget_root_core(&f.db, &f.mirrors, &f.root).await.unwrap();
         let before = snapshot(&f.root);
-        set_adopt(&f.views, &f.root, true).await.unwrap();
+        set_adopt(&f.mirrors, &f.root, true).await.unwrap();
         let (r, heard) = f.import_heard(None, false).await;
         assert!(r.backup.is_some(), "a fresh adoption backs up first: {r:?}");
         assert!(

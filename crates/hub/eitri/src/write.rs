@@ -371,9 +371,48 @@ pub fn rename_file(from: &Path, to: &Path) -> Result<(), FsError> {
 /// missing (an old kernel, a file system without it), `Unsupported` names it; there is no fallback. Both parents are
 /// synced.
 pub fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
-    let _unbuilt = (a, b);
-    Ok(())
+    let (Some(a_parent), Some(a_name), Some(b_parent), Some(b_name)) =
+        (a.parent(), a.file_name(), b.parent(), b.file_name())
+    else {
+        return Err(invalid("a path names nothing to exchange"));
+    };
+    let a_dir = open_path(a_parent, Kind::Dir)?;
+    let b_dir = open_path(b_parent, Kind::Dir)?;
+    let (a_fd, b_fd) = (a_dir.fd.as_fd(), b_dir.fd.as_fd());
+    for (fd, name, path) in [(a_fd, a_name, a), (b_fd, b_name, b)] {
+        let st = statat(fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        match FileType::from_raw_mode(st.st_mode) {
+            FileType::RegularFile => {}
+            FileType::Symlink => {
+                return Err(FsError::Link {
+                    path: path.to_path_buf(),
+                });
+            }
+            _ => return Err(FsError::NotRegular),
+        }
+    }
+    match rustix::fs::renameat_with(
+        a_fd,
+        a_name,
+        b_fd,
+        b_name,
+        rustix::fs::RenameFlags::EXCHANGE,
+    ) {
+        Ok(()) => {}
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
+            return Err(FsError::Unsupported(EXCHANGE_CALL));
+        }
+        Err(e) => return Err(e.into()),
+    }
+    sync_dir(b_fd)?;
+    sync_dir(a_fd)
 }
+
+/// The call [`exchange`] makes, as an `Unsupported` error names it.
+#[cfg(target_os = "linux")]
+const EXCHANGE_CALL: &str = "renameat2(RENAME_EXCHANGE)";
+#[cfg(target_os = "macos")]
+const EXCHANGE_CALL: &str = "renameatx_np(RENAME_SWAP)";
 
 /// Replaces the file at `dest` with `bytes` through the temporary file `tmp` the caller names (its name is part of a
 /// protocol: an editor's own save ignores `<file>.drgnx-tmp`, a test holds a pipe there to make the disk slow): `tmp` is

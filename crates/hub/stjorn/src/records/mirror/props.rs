@@ -31,7 +31,7 @@ fn variant(p: &Path, k: usize) -> String {
     let text = crate::fsio::read_to_string(p).unwrap_or_else(|_| SMALL.to_owned());
     let words = ["review", "waiting", "open", "wibble", "done"];
     let out = match text.find("**Status:** ") {
-        Some(at) if k % 2 == 0 => {
+        Some(at) if k.is_multiple_of(2) => {
             let rest = &text[at + 12..];
             let end = rest.find(' ').unwrap_or(rest.len());
             format!(

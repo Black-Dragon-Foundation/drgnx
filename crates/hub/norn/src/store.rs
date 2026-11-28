@@ -21,8 +21,8 @@ use urdr::graph::{OpenOutcome, Writer, WriterHandle, WriterOpts};
 use urdr::graph::{TxMeta, WriteError};
 use urdr::{Handle, Mode, Store, StoreSpec};
 
-/// The schema the store writes (schema 17).
-pub const SCHEMA: u32 = crate::migrate17::SCHEMA;
+/// The schema the store writes (schema 18).
+pub const SCHEMA: u32 = crate::migrate18::SCHEMA;
 
 /// What a read closure sees: the connection (read-only).
 pub type Tx = urdr::Connection;
@@ -342,9 +342,16 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    /// A fresh in-memory database as the opening rule leaves it (schema 17) for a writer's unit tests (`tx_of`
+    /// A fresh in-memory database as the opening rule leaves it (schema 18) for a writer's unit tests (`tx_of`
     /// makes the transaction).  The name is from schema 7.
     pub(crate) fn db7() -> urdr::Connection {
+        let mut c = db17();
+        assert!(crate::migrate18::upgrade(&mut c).unwrap());
+        c
+    }
+
+    /// A fresh in-memory database at schema 17, before the record mirrors' rows.
+    pub(crate) fn db17() -> urdr::Connection {
         let mut c = db16();
         assert!(crate::migrate17::upgrade(&mut c).unwrap());
         c

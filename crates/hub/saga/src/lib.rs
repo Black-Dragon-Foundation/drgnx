@@ -18,4 +18,5 @@ pub mod spec;
 pub mod status;
 pub mod table;
 pub mod templates;
+pub mod user_only;
 pub mod view;

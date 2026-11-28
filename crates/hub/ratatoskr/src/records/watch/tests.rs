@@ -1,0 +1,72 @@
+//! The mirrors' OS watch: a hand edit of a mirror reaches its records from the OS's word alone, with no poll.
+//! test-pattern: D (a temp org folder and work.db, the real OS watch on its folder).
+
+use super::*;
+use std::sync::Mutex;
+use stjorn::records::fixture::fix;
+
+const PLAN: &str = "# W\n\n### Task 1: a\n\n- [ ] x\n";
+
+async fn title(db: &norn::store::CoordDb) -> String {
+    db.read(|c| {
+        Ok(c.query_row(
+            "select title from entity where kind = 'task' and retired_tx is null",
+            [],
+            |r| r.get::<_, String>(0),
+        )?)
+    })
+    .await
+    .unwrap()
+}
+
+/// M1: a hand edit of a mirror is seen through the OS watch on its folder and applied: no poll, no timer.
+#[test]
+fn a_mirror_edit_is_seen_without_a_poll() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = f.root.join("docs/plans/x/w.md");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        crate::fsio::write(&p, PLAN).unwrap();
+        let r =
+            stjorn::records::adopt::adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
+                .await
+                .unwrap();
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let h = heard.clone();
+        let worker = Worker::start(
+            f.db.clone(),
+            f.hub.clone(),
+            Arc::new(move |name: &str, body| saman::lock(&h).push((name.to_owned(), body))),
+        );
+        let mut watch = Watch::start().unwrap();
+        watch.set(std::slice::from_ref(&p));
+        crate::fsio::write(&p, PLAN.replace("Task 1: a", "Task 1: renamed")).unwrap();
+        // each word of the OS is taken as it comes, until the edit's
+        while !title(&f.db).await.contains("renamed") {
+            let seen = watch.next().await.expect("the watch is open");
+            on_seen(&worker, &mut watch, seen).await;
+        }
+        assert!(
+            saman::lock(&heard)
+                .iter()
+                .any(|(n, b)| n == "mirror-state" && b["path"] == p.to_string_lossy().as_ref()),
+            "the move was broadcast"
+        );
+    })
+}
+
+/// A rescan names every mirror; a file event names only the mirrors among its paths (a swap file is none).
+#[test]
+fn a_rescan_names_every_mirror_and_an_event_only_its_own() {
+    let (a, b) = (PathBuf::from("/o/docs/a.md"), PathBuf::from("/o/docs/b.md"));
+    let live = [a.clone(), b.clone()];
+    assert_eq!(hits(Seen::Rescan, &live), live);
+    assert_eq!(
+        hits(
+            Seen::Files(vec![PathBuf::from("/o/docs/.a.md.mirror-swap"), b.clone()]),
+            &live
+        ),
+        [b]
+    );
+}

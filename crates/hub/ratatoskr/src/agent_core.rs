@@ -53,7 +53,7 @@ pub struct Core {
     pub supervisor: crate::supervisor::Supervisor,
     pub briefs: crate::brief::Briefs,
     pub manager: crate::manager::Managers,
-    pub records: crate::records::Views,
+    pub records: crate::records::Mirrors,
     /// The other CLIs' past sessions ([`crate::agents::past`]).
     pub past: std::sync::Arc<crate::agents::past::History>,
     pub machines: crate::work::machines::Machines,

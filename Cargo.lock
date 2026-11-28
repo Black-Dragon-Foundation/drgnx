@@ -6139,6 +6139,7 @@ dependencies = [
  "minni",
  "muninn",
  "norn",
+ "notify",
  "proptest",
  "pulldown-cmark",
  "quick-xml 0.42.0",

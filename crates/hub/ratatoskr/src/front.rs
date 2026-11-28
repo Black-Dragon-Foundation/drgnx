@@ -190,7 +190,7 @@ impl Front {
         let presence = Arc::<crate::work::presence::Live>::default();
         let pair = crate::pair::door::Door::new(editors.clone(), presence.clone());
         let follows = crate::editor::follow::Follows::new(editors.clone());
-        let records = crate::records::Views::default();
+        let records = crate::records::Mirrors::default();
         records.set_reanchor(Arc::new(reanchor));
         records.bind_settings(settings.clone());
         // norn asks the hub's settings, by the task's project folder, whether only the user closes tasks

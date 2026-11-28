@@ -857,6 +857,18 @@ sets `schema = 17`, so the steps after it start from it; the w5 lifecycle (`norn
 with the rewrite of the old rows into each kind's state. A file of schema 17 is `Ready { 17 }` and one above it is
 read-only. Test: `migrate17::tests::sixteen_moves_to_seventeen_once`.
 
+## Schema 18: record mirrors are rows
+
+`norn::migrate18` moves a schema-17 file to 18 in one `BEGIN IMMEDIATE` transaction (a crash leaves 17). It makes
+`mirror` (one row per file the hub writes from its records: `path`, `head`, `kind`, `root`, the state's word in
+`state` and its fields in `data`), `mirror_edit` (an edit's bytes, stored before anything is applied), `mirror_claim`
+(an agent's open claim on a file) and `held_copy` (the personal-notes copies held for the user's answer). Every adopted
+file (a `records-adopted:` key and pieces marked `records.view`) becomes a `clean` row, its render's digest, history
+and piece stamps taken from its `records-rendered:` key; the pieces' mark becomes `data.records.mirror`; the three-way
+merge's `data.records.conflict` flags go; the kv keys `records-adopted:`, `records-rendered:`, `records-base:` and
+`records-view:` go. Nothing else holds a mirror's state (`docs/develop/records.md`). A file of schema 18 is
+`Ready { 18 }` and one above it is read-only. Test: `migrate18::tests::an_adopted_file_becomes_a_clean_mirror_row_once`.
+
 ## Parsed entities (Task 15a)
 
 The tracker scan reads plans, specs, ledgers and git; what it finds reaches the graph through two front methods

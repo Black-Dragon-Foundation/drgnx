@@ -1,5 +1,5 @@
-//! Adoption: a file becomes the records once and is a view from then on.  The helpers here serve the render and the
-//! watcher tests too.
+//! Adoption: a file becomes the records once and is a mirror from then on.  The helpers here serve the render and
+//! the mirror tests too.
 //! test-pattern: D (a temp org folder and work.db; the records as the hub reads them).
 
 use super::*;
@@ -90,16 +90,6 @@ pub(crate) async fn set_field(f: &Fix, path: &Path, number: &str, ch: Changes) {
     .unwrap();
 }
 
-/// The view at PATH, as [`views`] lists it.
-pub(crate) async fn view_of(f: &Fix, path: &Path) -> ViewEntry {
-    views(&f.db)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|v| v.path == path)
-        .unwrap_or_else(|| panic!("{} is no view", path.display()))
-}
-
 /// The notes about the entity ID: (kind, body).
 pub(crate) async fn notes_about(f: &Fix, id: &str) -> Vec<(String, String)> {
     let id = id.to_owned();
@@ -146,7 +136,7 @@ fn adopting_the_runners_fixture_counts_thirty_in_review() {
         assert_eq!(count("in-review").await, "30");
         assert_eq!(count("done").await, "5");
         assert_eq!(count("open").await, "7");
-        assert!(is_view(&f.db, &p).await.unwrap());
+        assert!(is_mirror(&f.db, &p).await.unwrap());
     })
 }
 
@@ -172,7 +162,7 @@ fn a_file_with_an_unknown_word_is_not_adopted_and_the_cli_names_it() {
             "{shown}"
         );
         assert_eq!(head_id(&f, &p).await, "", "nothing adopted");
-        assert!(!is_view(&f.db, &p).await.unwrap());
+        assert!(!is_mirror(&f.db, &p).await.unwrap());
     })
 }
 
@@ -194,7 +184,7 @@ fn an_adopted_file_is_not_imported_again_by_the_walker() {
 }
 
 /// Pattern D. A plan's ledger adopts like the plan: its head and sections become notes, each `about` the plan beside it
-/// (`<x>.md`), and the view rendered from them is the file, byte for byte.
+/// (`<x>.md`), and the mirror rendered from them is the file, byte for byte.
 #[test]
 fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
     saman::block_on_current(async move {
@@ -202,7 +192,7 @@ fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
         let plan = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let text = include_str!("../../../../saga/tests/fixtures/ledger-a.md");
         let ledger = adopted(&f, "docs/plans/drgnx/w.ledger.md", text).await;
-        assert!(is_view(&f.db, &ledger).await.unwrap());
+        assert!(is_mirror(&f.db, &ledger).await.unwrap());
         let notes = notes_about(&f, &head_id(&f, &plan).await).await;
         let sections: Vec<&str> = notes
             .iter()
@@ -219,9 +209,9 @@ fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
             sections.iter().any(|b| b.contains("Done at `def5678`")),
             "{notes:?}"
         );
-        // rendered from the records, the file stays what it was
-        crate::fsio::write(&ledger, "stale\n").unwrap();
-        crate::records::render::render_view(&f.db, &view_of(&f, &ledger).await)
+        // rendered from the records, the file stays what it was (deleted, it is rendered again)
+        std::fs::remove_file(&ledger).unwrap();
+        crate::records::mirror::file_seen(&f.db, &ledger, crate::records::mirror::Author::User)
             .await
             .unwrap();
         assert_eq!(crate::fsio::read_to_string(&ledger).unwrap(), text);
@@ -248,32 +238,34 @@ fn a_ledger_is_refused_by_name_unless_asked() {
             "{shown}"
         );
         assert_eq!(head_id(&f, &p).await, "", "nothing adopted");
-        assert!(!is_view(&f.db, &p).await.unwrap());
+        assert!(!is_mirror(&f.db, &p).await.unwrap());
         let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, true)
             .await
             .unwrap();
         assert!(r.problems.is_empty(), "{r:?}");
-        assert!(is_view(&f.db, &p).await.unwrap());
+        assert!(is_mirror(&f.db, &p).await.unwrap());
     })
 }
 
-/// Pattern D. An agent's write to an adopted view is refused with the tools that change its records; any other file
-/// (a plan not adopted, a source file) is the agent's to write.
+/// Pattern D. An agent's write to a mirror is refused with the tools that change its records; any other file (a plan
+/// not adopted, a source file) is the agent's to write.
 #[test]
-fn an_agent_write_to_a_view_is_refused_with_the_tools() {
+fn an_agent_write_to_a_mirror_is_refused_with_the_tools() {
     saman::block_on_current(async move {
         let f = fix();
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
-        let why = view_refusal(&f.db, &p).await.unwrap();
-        let why = why.expect("a view is refused");
+        let why = mirror_refusal(&f.db, &p).await.unwrap();
+        let why = why.expect("a mirror is refused");
         assert!(
-            why.contains("task_write") && why.contains("records_write") && why.contains("view"),
+            why.contains("task_write") && why.contains("records_write") && why.contains("mirror"),
             "{why}"
         );
         let other = put(&f, "docs/plans/drgnx/free.md", SMALL);
-        assert_eq!(view_refusal(&f.db, &other).await.unwrap(), None);
+        assert_eq!(mirror_refusal(&f.db, &other).await.unwrap(), None);
         assert_eq!(
-            view_refusal(&f.db, &f.root.join("src/a.rs")).await.unwrap(),
+            mirror_refusal(&f.db, &f.root.join("src/a.rs"))
+                .await
+                .unwrap(),
             None
         );
     })
@@ -313,7 +305,7 @@ fn two_plans_with_equal_tasks_keep_their_own_records() {
         assert_eq!(status(&f, &b, "1").await, "in-review");
         let data = one(&f, "select data from entity where id = ?1", vec![ib]).await;
         let d: Value = serde_json::from_str(&data).unwrap();
-        assert_eq!(d["records"]["view"], true);
+        assert_eq!(d["records"]["mirror"], true);
     })
 }
 

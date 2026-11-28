@@ -41,7 +41,7 @@ pub trait Host: Send + Sync + 'static {
     fn supervisor(&self) -> &crate::supervisor::Supervisor;
     fn briefs(&self) -> &crate::brief::Briefs;
     fn manager(&self) -> &crate::manager::Managers;
-    fn records(&self) -> &crate::records::Views;
+    fn records(&self) -> &crate::records::Mirrors;
     fn plugins(&self) -> &crate::plugins::Plugins;
     fn predict(&self) -> &Arc<crate::runner::predict::Live>;
     fn huddles(&self) -> &Arc<crate::runner::huddle::Huddles>;
@@ -122,7 +122,7 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn manager(&self) -> &crate::manager::Managers {
         (**self).manager()
     }
-    fn records(&self) -> &crate::records::Views {
+    fn records(&self) -> &crate::records::Mirrors {
         (**self).records()
     }
     fn plugins(&self) -> &crate::plugins::Plugins {

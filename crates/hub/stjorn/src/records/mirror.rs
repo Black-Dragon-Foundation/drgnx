@@ -1,17 +1,47 @@
 //! A mirror's lifecycle (`docs/develop/records.md`, "Records and their mirrors"): a record file the hub writes from the
-//! records is a mirror, one row in `mirror`, one state type ([`State`]), one writer ([`transition`]).  The user's bytes
-//! are stored (`mirror_edit`) before anything is applied, a render is committed as [`State::Rendering`] before the file
-//! is written, and a held mirror's file is never written.  Who wrote a change is a claim row (`mirror_claim`), opened
-//! before an agent's command and ended by its release, the agent's session end or a hub restart: never a time window.
+//! records is a mirror, one row in `mirror`, one state type ([`State`]), one writer ([`put`], checked against
+//! [`EXITS`]).  The user's bytes are stored (`mirror_edit`) before anything is applied, a render is committed as
+//! [`State::Rendering`] before the file is written, and a held mirror's file is never written.  Who wrote a change is a
+//! claim row (`mirror_claim`), opened before an agent's command and ended by its release, the agent's session end or a
+//! hub restart: never a time window.
+//!
+//! - **Conflicts are by text.** Every render keeps each piece's stamp (the digest of its text in the file).  A piece
+//!   of an edit is edited when its text's digest is not its stamp, and in conflict when the record's text moved off
+//!   the stamp too; a version bump with the same text (a ledger mark, a lease) is no change.
+//! - **One transaction per apply.** The parse, the comparison, the graph's acts, the task notices, the edit row and
+//!   the next state are one write: no record change lands between what the apply read and what it wrote.
+//! - **No lost save.** A render writes a temporary file and swaps it in ([`eitri::exchange`]); bytes it displaced that
+//!   the hub did not write are an edit, stored and applied, and the render comes after it.
+//! - **Restart from the row.** [`restart`] finishes every mirror from its row alone (the file only compared with the
+//!   digests the row names); twice is once.
+//!
+//! Every public move takes the mirrors' queue first, so the moves run one after the other in the order they came
+//! ([`super::worker::Worker`] is the hub's one sender).
 
-use norn::store::CoordDb;
+use super::adopt::user_meta;
+use super::structure::{self, villa_of};
+use super::{Piece, RecordKind, data_of, kind_of, pieces_in};
+use crate::coord::fail;
+use norn::lifecycle::task as life;
+use norn::scope::Caller;
+use norn::store::{CoordDb, CoordError, WTx};
 use saga::record::ParseProblem;
+use saga::view;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use urdr::graph::entity::{self, Changes};
+use urdr::graph::{Class, TxMeta};
 
 /// A text's digest (`saga::view::digest`).
 pub type Digest = String;
+
+/// How many render digests a mirror keeps (bytes equal to one of them are a checkout, held).
+pub const RENDERS_KEEP: usize = 32;
+
+/// The row kind of a decision's mirror (written from the decision entity, read-only).
+pub const DECISION: &str = "decision";
 
 /// Who wrote a change of a mirror's file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,7 +59,7 @@ pub enum Author {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conflicted {
     pub piece: String,
-    /// The digest of the record's body now.
+    /// The digest of the record's text now.
     pub record: Digest,
 }
 
@@ -98,16 +128,26 @@ pub enum DetachWhy {
     TooBig,
 }
 
+/// What the hub believes the file holds: its digest (none: no file), each piece's stamp in it, and the digests of the
+/// last renders, newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Base {
+    pub on_disk: Option<Digest>,
+    pub stamps: BTreeMap<String, Digest>,
+    pub renders: Vec<Digest>,
+}
+
 /// A mirror's state: the `mirror` row's word and fields.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum State {
-    /// The render is committed; the file is written next.  EXPECT is what the hub believes the file holds.
+    /// The render TARGET (with its pieces' STAMPS) is committed; the file is written next.  BASE is what the hub
+    /// believes the file holds until then.
     Rendering {
         target: Digest,
         stamps: BTreeMap<String, Digest>,
-        expect: Option<Digest>,
         cause: Cause,
+        base: Base,
     },
     /// The file is the last render.
     Clean {
@@ -115,10 +155,21 @@ pub enum State {
         stamps: BTreeMap<String, Digest>,
         renders: Vec<Digest>,
     },
-    /// The bytes of edit EDIT are stored; their apply is next.
-    Applying { edit: i64, author: Author },
+    /// The bytes of edit EDIT are stored; their apply is next, judged against BASE.  DISK is what the file holds when
+    /// it is not the edit (a save a render displaced); FORCE is the user's `mine`.
+    Applying {
+        edit: i64,
+        author: Author,
+        base: Base,
+        disk: Option<Base>,
+        force: bool,
+    },
     /// The bytes of edit EDIT wait for the user; the file is not written.
-    Held { why: HoldReason, edit: i64 },
+    Held {
+        why: HoldReason,
+        edit: i64,
+        base: Base,
+    },
     /// No longer a mirror.
     Detached { why: DetachWhy },
 }
@@ -146,6 +197,22 @@ impl State {
                 HoldReason::NeedsConfirm { .. } => "needs-confirm",
                 HoldReason::ReadOnly => "read-only",
                 HoldReason::Blocked { .. } => "blocked",
+            }),
+            _ => None,
+        }
+    }
+
+    /// A clean mirror's base: its render.
+    fn clean_base(&self) -> Option<Base> {
+        match self {
+            State::Clean {
+                rendered,
+                stamps,
+                renders,
+            } => Some(Base {
+                on_disk: Some(rendered.clone()),
+                stamps: stamps.clone(),
+                renders: renders.clone(),
             }),
             _ => None,
         }
@@ -198,94 +265,316 @@ pub struct Exit {
     pub to: &'static [&'static str],
 }
 
-/// Every exit of every state.
-pub const EXITS: &[Exit] = &[];
+const AT_REST: &[&str] = &["rendering", "clean", "applying", "held"];
+
+/// Every exit of every state (`none`: no row yet).  A move not in it is refused by [`put`].
+pub const EXITS: &[Exit] = &[
+    Exit {
+        from: "none",
+        event: "adopt",
+        to: &["rendering", "clean"],
+    },
+    Exit {
+        from: "detached",
+        event: "adopt",
+        to: &["rendering", "clean"],
+    },
+    Exit {
+        from: "rendering",
+        event: "written",
+        to: &["clean", "applying"],
+    },
+    Exit {
+        from: "rendering",
+        event: "file-seen",
+        to: &["applying"],
+    },
+    Exit {
+        from: "rendering",
+        event: "restart",
+        to: AT_REST,
+    },
+    Exit {
+        from: "rendering",
+        event: "forget",
+        to: &["detached"],
+    },
+    Exit {
+        from: "clean",
+        event: "records-changed",
+        to: &["rendering", "clean"],
+    },
+    Exit {
+        from: "clean",
+        event: "file-seen",
+        to: &["applying", "rendering"],
+    },
+    Exit {
+        from: "clean",
+        event: "restart",
+        to: &["rendering", "clean"],
+    },
+    Exit {
+        from: "clean",
+        event: "forget",
+        to: &["detached"],
+    },
+    Exit {
+        from: "applying",
+        event: "file-seen",
+        to: &["rendering", "clean", "held"],
+    },
+    Exit {
+        from: "applying",
+        event: "forget",
+        to: &["detached"],
+    },
+    Exit {
+        from: "held",
+        event: "file-seen",
+        to: &["applying"],
+    },
+    Exit {
+        from: "held",
+        event: "resolve",
+        to: &["applying", "rendering", "clean"],
+    },
+    Exit {
+        from: "held",
+        event: "forget",
+        to: &["detached"],
+    },
+];
+
+/// The states EVENT may lead to from FROM (empty: no exit).
+pub fn exits(from: &str, event: &str) -> &'static [&'static str] {
+    EXITS
+        .iter()
+        .find(|e| e.from == from && e.event == event)
+        .map_or(&[], |e| e.to)
+}
 
 /// An edit's bytes as stored.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
     pub id: i64,
     pub author: String,
     pub text: String,
     /// `pending`, `held` or `discarded`.
     pub kind: String,
+    /// When the bytes were stored (seconds since the epoch).
+    pub at: f64,
 }
+
+/// A mirror row.
+#[derive(Clone, Debug)]
+struct Row {
+    path: PathBuf,
+    head: String,
+    kind: String,
+    root: Option<String>,
+    state: State,
+}
+
+impl Row {
+    fn record_kind(&self) -> Option<RecordKind> {
+        kind_of(&self.kind)
+    }
+}
+
+fn coord(e: CoordError) -> villa::Error {
+    villa_of(fail(e))
+}
+
+fn hub_meta() -> TxMeta {
+    TxMeta::new("hub", Class::System, "records:mirror")
+}
+
+fn shown(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn now() -> f64 {
+    crate::clock::wall_secs()
+}
+
+/// The bytes at PATH now (none: no file, or not text).
+fn disk(path: &Path) -> Option<String> {
+    crate::fsio::read_to_string(path).ok()
+}
+
+fn json_err(e: serde_json::Error) -> CoordError {
+    CoordError::Sql(format!("a mirror row: {e}"))
+}
+
+/// The state as the row stores it, and back: the row's `data` is the whole state.
+#[doc(hidden)]
+pub fn to_row(s: &State) -> Result<String, serde_json::Error> {
+    serde_json::to_string(s)
+}
+
+/// [`to_row`]'s inverse.
+#[doc(hidden)]
+pub fn of_row(data: &str) -> Result<State, serde_json::Error> {
+    serde_json::from_str(data)
+}
+
+fn row_of(conn: &urdr::Connection, path: &Path) -> Result<Option<Row>, CoordError> {
+    let p = shown(path);
+    let got = conn.query_row(
+        "select head, kind, root, data from mirror where path = ?1",
+        [&p],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        },
+    );
+    match got {
+        Ok((head, kind, root, data)) => Ok(Some(Row {
+            path: path.to_path_buf(),
+            head,
+            kind,
+            root,
+            state: of_row(&data).map_err(json_err)?,
+        })),
+        Err(urdr::SqliteError::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The one writer of a mirror's state: PATH moved by EVENT to TO, refused when [`EXITS`] has no such move.  A move
+/// to `detached` clears the pieces' `records.mirror` mark, and a move from none or `detached` sets it, in this tx.
+fn put(tx: &mut WTx<'_>, path: &Path, event: &'static str, to: &State) -> Result<(), CoordError> {
+    let word = match tx.sql().query_row(
+        "select state from mirror where path = ?1",
+        [shown(path)],
+        |r| r.get::<_, String>(0),
+    ) {
+        Ok(w) => w,
+        Err(urdr::SqliteError::QueryReturnedNoRows) => "none".to_owned(),
+        Err(e) => return Err(e.into()),
+    };
+    let from = word.as_str();
+    if !exits(from, event).contains(&to.word()) {
+        return Err(CoordError::Refused(format!(
+            "the mirror {} is {from}: `{event}` does not lead to {}",
+            path.display(),
+            to.word()
+        )));
+    }
+    let data = to_row(to).map_err(json_err)?;
+    tx.sql().execute(
+        "update mirror set state = ?2, data = ?3, at = ?4 where path = ?1",
+        (shown(path), to.word(), data, now()),
+    )?;
+    if matches!(to, State::Detached { .. }) || matches!(from, "none" | "detached") {
+        let mark = if matches!(to, State::Detached { .. }) {
+            Value::Null
+        } else {
+            json!(true)
+        };
+        for p in pieces_in(tx.sql(), path)? {
+            if p.data["records"]["mirror"] != mark {
+                entity::update(
+                    tx,
+                    p.n,
+                    None,
+                    Changes {
+                        data_patch: Some(json!({"records": {"mirror": mark}})),
+                        ..Default::default()
+                    },
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---- reads ----
 
 /// The mirror at PATH (none: not a mirror).
 pub async fn state(db: &CoordDb, path: &Path) -> villa::Result<Option<State>> {
-    let _unbuilt = (db, path);
-    Ok(None)
+    let p = path.to_path_buf();
+    Ok(db
+        .read(move |c| row_of(c, &p))
+        .await
+        .map_err(coord)?
+        .map(|r| r.state))
 }
 
 /// Every mirror row, by path.
 pub async fn all(db: &CoordDb) -> villa::Result<Vec<(PathBuf, State)>> {
-    let _unbuilt = db;
-    Ok(Vec::new())
+    let rows: Vec<(String, String)> = db
+        .read(|c| {
+            let mut st = c.prepare("select path, data from mirror order by path")?;
+            Ok(st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .map_err(coord)?;
+    rows.into_iter()
+        .map(|(p, d)| {
+            of_row(&d)
+                .map(|s| (PathBuf::from(p), s))
+                .map_err(|e| villa::Error::internal(format!("a mirror row: {e}")))
+        })
+        .collect()
+}
+
+/// The paths of the mirrors that are not detached.
+pub async fn live(db: &CoordDb) -> villa::Result<Vec<PathBuf>> {
+    Ok(all(db)
+        .await?
+        .into_iter()
+        .filter(|(_, s)| !matches!(s, State::Detached { .. }))
+        .map(|(p, _)| p)
+        .collect())
+}
+
+/// The head entity of the mirror at PATH (none: no mirror, or detached).
+pub async fn head(db: &CoordDb, path: &Path) -> villa::Result<Option<String>> {
+    let p = path.to_path_buf();
+    Ok(db
+        .read(move |c| row_of(c, &p))
+        .await
+        .map_err(coord)?
+        .filter(|r| !matches!(r.state, State::Detached { .. }))
+        .map(|r| r.head))
 }
 
 /// The stored edits of the mirror at PATH, oldest first.
 pub async fn edits(db: &CoordDb, path: &Path) -> villa::Result<Vec<Edit>> {
-    let _unbuilt = (db, path);
-    Ok(Vec::new())
-}
-
-fn unbuilt() -> State {
-    State::Detached {
-        why: DetachWhy::Forgot,
-    }
-}
-
-/// The file at PATH changed (or may have), written by AUTHOR: its bytes stored, then applied, held or rendered.
-pub async fn file_seen(db: &CoordDb, path: &Path, author: Author) -> villa::Result<State> {
-    let _unbuilt = (db, path, author);
-    Ok(unbuilt())
-}
-
-/// The records of the mirror at PATH changed: rendered when the mirror is clean.
-pub async fn records_changed(db: &CoordDb, path: &Path) -> villa::Result<State> {
-    let _unbuilt = (db, path);
-    Ok(unbuilt())
-}
-
-/// The user's answer to the held mirror at PATH.
-pub async fn resolve(db: &CoordDb, path: &Path, r: Resolution) -> villa::Result<State> {
-    let _unbuilt = (db, path, r);
-    Ok(unbuilt())
-}
-
-/// The mirror at PATH ended.
-pub async fn forget(db: &CoordDb, path: &Path, why: DetachWhy) -> villa::Result<State> {
-    let _unbuilt = (db, path, why);
-    Ok(State::Clean {
-        rendered: String::new(),
-        stamps: BTreeMap::new(),
-        renders: Vec::new(),
+    let p = shown(path);
+    db.read(move |c| {
+        let mut st = c.prepare(
+            "select id, author, text, kind, at from mirror_edit where path = ?1 order by id",
+        )?;
+        Ok(st
+            .query_map([&p], |r| {
+                Ok(Edit {
+                    id: r.get(0)?,
+                    author: r.get(1)?,
+                    text: r.get(2)?,
+                    kind: r.get(3)?,
+                    at: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?)
     })
+    .await
+    .map_err(coord)
 }
 
-/// The hub's start: every open claim ended, every mirror brought on from its row.
-pub async fn restart(db: &CoordDb) -> villa::Result<Vec<(PathBuf, State)>> {
-    let _unbuilt = db;
-    Ok(Vec::new())
-}
+// ---- the queue and the test seam ----
 
-/// AGENT's claim on PATHS (the mirrors among them), before its command runs: how many it opened.
-pub async fn claim_open(db: &CoordDb, agent: &str, paths: &[PathBuf]) -> villa::Result<u64> {
-    let _unbuilt = (db, agent, paths);
-    Ok(0)
-}
-
-/// AGENT's command on PATHS ended: its claims end, and a change it made is seen as its.
-pub async fn claim_release(db: &CoordDb, agent: &str, paths: &[PathBuf]) -> villa::Result<u64> {
-    let _unbuilt = (db, agent, paths);
-    Ok(0)
-}
-
-/// Who a change of PATH seen now is from: the agent of an open claim, else nobody.
-pub async fn author_of(db: &CoordDb, path: &Path) -> villa::Result<Author> {
-    let _unbuilt = (db, path);
-    Ok(Author::User)
-}
+/// The mirrors' queue: every public move holds it, so moves run one at a time, in the order they came (tokio's mutex
+/// is fair).
+static QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The steps of a render and an apply a test can stop at.
 #[cfg(any(test, feature = "test-support"))]
@@ -298,6 +587,15 @@ pub enum Step {
     /// The swap done, before `Written` commits.
     Swapped,
     /// The edit's bytes stored, before the apply.
+    EditStored,
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    RenderingCommitted,
+    BeforeSwap,
+    Swapped,
     EditStored,
 }
 
@@ -326,6 +624,1148 @@ where
 {
     let f: HookFn = std::sync::Arc::new(move || Box::pin(f()));
     saman::lock(&HOOKS).push((path.to_path_buf(), step, f));
+}
+
+/// STEP of the work on PATH reached: a test's hook runs (a crash is an error here).
+#[cfg(any(test, feature = "test-support"))]
+async fn reached(path: &Path, step: Step) -> villa::Result<()> {
+    let hook = {
+        let mut hooks = saman::lock(&HOOKS);
+        let at = hooks.iter().position(|(p, s, _)| p == path && *s == step);
+        at.map(|i| hooks.remove(i).2)
+    };
+    match hook {
+        Some(f) if f().await == Hook::Crash => Err(villa::Error::internal(format!(
+            "a crash at {step:?} of {}",
+            path.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+async fn reached(_: &Path, _: Step) -> villa::Result<()> {
+    Ok(())
+}
+
+// ---- render ----
+
+/// The graph's statuses written into the text of the pieces of PATH (a status-only change reaches the file).
+fn sync_bodies_in(tx: &mut WTx<'_>, path: &Path) -> Result<(), CoordError> {
+    for p in pieces_in(tx.sql(), path)? {
+        if let Some(b) = effective(&p)
+            && b != p.body
+        {
+            entity::update(
+                tx,
+                p.n,
+                None,
+                Changes {
+                    body: Some(Some(b)),
+                    ..Default::default()
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A piece's text as a render shows it now: its body with the graph's status written in.
+fn effective(p: &Piece) -> Option<String> {
+    p.status
+        .as_deref()
+        .and_then(|s| saga::status::with_status(&p.kind, &p.role, &p.body, s))
+}
+
+fn effective_text(p: &Piece) -> String {
+    effective(p).unwrap_or_else(|| p.body.clone())
+}
+
+/// The text the records of ROW render to, and its pieces' stamps.
+fn render_in(
+    tx: &mut WTx<'_>,
+    row: &Row,
+) -> Result<(String, BTreeMap<String, Digest>), CoordError> {
+    if row.kind == DECISION {
+        let e = entity::by_id(tx.sql(), &row.head)?
+            .ok_or_else(|| CoordError::Refused(format!("no decision {}", row.head)))?;
+        let n = row.head.strip_prefix("decision:").unwrap_or(&row.head);
+        let title = e.title.clone().unwrap_or_else(|| format!("Decision {n}"));
+        return Ok((super::render::decision_text(&e, &title), BTreeMap::new()));
+    }
+    sync_bodies_in(tx, &row.path)?;
+    let ps = pieces_in(tx.sql(), &row.path)?;
+    let stamps = ps
+        .iter()
+        .map(|p| (p.id.clone(), view::digest(&p.body)))
+        .collect();
+    let text = view::render(&view::ViewModel {
+        parts: ps.into_iter().map(|p| p.body).collect(),
+        ..Default::default()
+    });
+    Ok((text, stamps))
+}
+
+/// RENDERS with D first (once), at most [`RENDERS_KEEP`].
+fn pushed(renders: &[Digest], d: &Digest) -> Vec<Digest> {
+    let mut out = vec![d.clone()];
+    out.extend(renders.iter().filter(|r| *r != d).cloned());
+    out.truncate(RENDERS_KEEP);
+    out
+}
+
+/// The render of ROW committed (EVENT, for CAUSE, the file believed to hold BASE): the text to write, or none when
+/// the file already holds it (then the mirror is clean).
+fn begin_render(
+    tx: &mut WTx<'_>,
+    row: &Row,
+    event: &'static str,
+    cause: Cause,
+    base: Base,
+) -> Result<Option<String>, CoordError> {
+    let (text, stamps) = render_in(tx, row)?;
+    let target = view::digest(&text);
+    if base.on_disk.as_ref() == Some(&target) {
+        let to = State::Clean {
+            rendered: target.clone(),
+            renders: pushed(&base.renders, &target),
+            stamps,
+        };
+        if to != row.state {
+            put(tx, &row.path, event, &to)?;
+        }
+        return Ok(None);
+    }
+    put(
+        tx,
+        &row.path,
+        event,
+        &State::Rendering {
+            target,
+            stamps,
+            cause,
+            base,
+        },
+    )?;
+    Ok(Some(text))
+}
+
+/// The temporary file a render of PATH writes and swaps in (one per mirror, so a restart finds it).
+fn swap_of(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(".{name}.mirror-swap"))
+}
+
+/// The swap file of PATH removed, when it is there.
+fn remove_swap(path: &Path) -> villa::Result<()> {
+    let swap = swap_of(path);
+    let (Some(dir), Some(name)) = (swap.parent(), swap.file_name()) else {
+        return Ok(());
+    };
+    if disk_bytes(&swap).is_none() {
+        return Ok(());
+    }
+    let d = eitri::open_path(dir, eitri::Kind::Dir)?;
+    use std::os::fd::AsFd;
+    eitri::remove_beneath(d.fd.as_fd(), Path::new(name))?;
+    Ok(())
+}
+
+fn disk_bytes(path: &Path) -> Option<Vec<u8>> {
+    crate::fsio::read(path).ok()
+}
+
+fn io(path: &Path, e: impl std::fmt::Display) -> villa::Error {
+    villa::Error::internal(format!("{}: {e}", path.display()))
+}
+
+/// TEXT, committed as the render of PATH, written: a temp file swapped with the file, the bytes it displaced kept as
+/// an edit when the hub did not write them, then `Written`.
+async fn write_render(db: &CoordDb, path: &Path, text: String) -> villa::Result<()> {
+    reached(path, Step::RenderingCommitted).await?;
+    let swap = swap_of(path);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    }
+    crate::fsio::write(&swap, &text).map_err(|e| io(&swap, e))?;
+    reached(path, Step::BeforeSwap).await?;
+    let exchanged = if disk_bytes(path).is_some() {
+        eitri::exchange(&swap, path)?;
+        true
+    } else {
+        crate::fsio::rename(&swap, path).map_err(|e| io(path, e))?;
+        false
+    };
+    reached(path, Step::Swapped).await?;
+    let displaced = if exchanged { disk(&swap) } else { None };
+    remove_swap(path)?;
+    written(db, path, displaced).await
+}
+
+/// The render of PATH is on disk; DISPLACED is what the swap took out of the file.
+async fn written(db: &CoordDb, path: &Path, displaced: Option<String>) -> villa::Result<()> {
+    let p = path.to_path_buf();
+    let raced = db
+        .write(hub_meta(), move |tx| {
+            let Some(row) = row_of(tx.sql(), &p)? else {
+                return Ok(false);
+            };
+            let State::Rendering {
+                target,
+                stamps,
+                base,
+                ..
+            } = row.state.clone()
+            else {
+                return Ok(false);
+            };
+            let renders = pushed(&base.renders, &target);
+            let theirs = displaced.filter(|t| {
+                let d = view::digest(t);
+                d != target && base.on_disk.as_ref() != Some(&d)
+            });
+            let Some(t) = theirs else {
+                put(
+                    tx,
+                    &p,
+                    "written",
+                    &State::Clean {
+                        rendered: target,
+                        stamps,
+                        renders,
+                    },
+                )?;
+                return Ok(false);
+            };
+            // a save the render displaced: the user's bytes, judged against what they were saved over
+            let author = author_in(tx.sql(), &p)?;
+            let edit = store_edit(tx, &p, &author, &t, "pending")?;
+            put(
+                tx,
+                &p,
+                "written",
+                &State::Applying {
+                    edit,
+                    author,
+                    base: Base {
+                        renders: renders.clone(),
+                        ..base
+                    },
+                    disk: Some(Base {
+                        on_disk: Some(target),
+                        stamps,
+                        renders,
+                    }),
+                    force: false,
+                },
+            )?;
+            Ok(true)
+        })
+        .await
+        .map_err(coord)?;
+    if raced {
+        Box::pin(apply(db, path)).await?;
+    }
+    Ok(())
+}
+
+/// The render of PATH (EVENT, CAUSE, from BASE) committed, then written when the file needs it.
+async fn render(
+    db: &CoordDb,
+    path: &Path,
+    event: &'static str,
+    cause: Cause,
+    base: Base,
+    meta: TxMeta,
+) -> villa::Result<()> {
+    let p = path.to_path_buf();
+    let text = db
+        .write(meta, move |tx| match row_of(tx.sql(), &p)? {
+            Some(row) => begin_render(tx, &row, event, cause, base),
+            None => Ok(None),
+        })
+        .await
+        .map_err(coord)?;
+    match text {
+        Some(t) => write_render(db, path, t).await,
+        None => Ok(()),
+    }
+}
+
+// ---- edits and the apply ----
+
+fn store_edit(
+    tx: &mut WTx<'_>,
+    path: &Path,
+    author: &Author,
+    text: &str,
+    kind: &str,
+) -> Result<i64, CoordError> {
+    let who = serde_json::to_string(author).map_err(json_err)?;
+    tx.sql().execute(
+        "insert into mirror_edit (path, author, text, digest, kind, at) values (?1, ?2, ?3, ?4, ?5, ?6)",
+        (shown(path), who, text, view::digest(text), kind, now()),
+    )?;
+    Ok(tx.sql().last_insert_rowid())
+}
+
+fn set_edit_kind(tx: &mut WTx<'_>, edit: i64, kind: &str) -> Result<(), CoordError> {
+    tx.sql().execute(
+        "update mirror_edit set kind = ?2 where id = ?1",
+        (edit, kind),
+    )?;
+    Ok(())
+}
+
+fn edit_text(conn: &urdr::Connection, edit: i64) -> Result<Option<(String, Digest)>, CoordError> {
+    match conn.query_row(
+        "select text, digest from mirror_edit where id = ?1",
+        [edit],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ) {
+        Ok(t) => Ok(Some(t)),
+        Err(urdr::SqliteError::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The status line's reason of a task's text (`**Status:** blocked — REASON`).
+fn status_reason(body: &str) -> String {
+    body.lines()
+        .find_map(|l| l.trim_start().strip_prefix("**Status:**"))
+        .and_then(|rest| {
+            rest.split_once('—')
+                .or_else(|| rest.split_once(" - "))
+                .map(|(_, r)| r.trim().to_owned())
+        })
+        .unwrap_or_default()
+}
+
+/// What an apply came to.
+enum Outcome {
+    Hold(HoldReason),
+    /// Applied; the file is believed to hold BASE.
+    Applied(Base),
+}
+
+/// What one apply decides, inside its transaction.
+fn decide(
+    tx: &mut WTx<'_>,
+    row: &Row,
+    text: &str,
+    edit: i64,
+    author: &Author,
+    base: &Base,
+    force: bool,
+) -> Result<Outcome, CoordError> {
+    let path = &row.path;
+    let Some(kind) = row.record_kind().filter(|_| row.kind != DECISION) else {
+        return Ok(Outcome::Hold(HoldReason::ReadOnly));
+    };
+    if let (Author::Agent { agent, claim }, false) = (author, force) {
+        return Ok(Outcome::Hold(HoldReason::AgentWrote {
+            agent: agent.clone(),
+            claim: *claim,
+        }));
+    }
+    let digest = view::digest(text);
+    if !force && base.renders.contains(&digest) && base.on_disk.as_ref() != Some(&digest) {
+        return Ok(Outcome::Hold(HoldReason::LooksLikeCheckout {
+            render: digest,
+        }));
+    }
+    let live = pieces_in(tx.sql(), path)?;
+    let mut problems = super::adopt::problems(kind, path, text);
+    if kind == RecordKind::Plans
+        && let Ok(p) = saga::record::parse_plan(text, &shown(path))
+    {
+        for t in live.iter().filter(|t| t.kind == "task") {
+            let Some(n) = t.data["number"].as_str() else {
+                continue;
+            };
+            if !p.tasks.iter().any(|x| x.number == n) {
+                problems.push(ParseProblem {
+                    file: shown(path),
+                    task: Some(n.to_owned()),
+                    line: 1,
+                    message: format!(
+                        "the heading of task {n} is gone: a task is never deleted from its mirror; set its status to dropped"
+                    ),
+                });
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Ok(Outcome::Hold(HoldReason::Parse {
+            problems: problems.iter().map(Problem::from).collect(),
+        }));
+    }
+    let villa_coord = |e: villa::Error| CoordError::Refused(e.message().to_owned());
+    let ops = structure::ops_of(kind, path, text, &live).map_err(villa_coord)?;
+    let by_id: HashMap<&str, &Piece> = live.iter().map(|p| (p.id.as_str(), p)).collect();
+    // each piece: the user's text when they edited it, else the record's; a conflict when both moved
+    let mut conflicts = Vec::new();
+    let mut edited_ids = Vec::new();
+    let mut applied = String::new();
+    for op in &ops {
+        let Some(rec) = by_id.get(op.id.as_str()) else {
+            edited_ids.push(op.id.clone());
+            applied.push_str(&op.body);
+            continue;
+        };
+        let now_text = effective_text(rec);
+        let edited = match base.stamps.get(&op.id) {
+            Some(stamp) => view::digest(&op.body) != *stamp,
+            None => op.body != now_text,
+        };
+        if !edited {
+            applied.push_str(&now_text);
+            continue;
+        }
+        if let Some(stamp) = base.stamps.get(&op.id)
+            && view::digest(&now_text) != *stamp
+            && op.body != now_text
+        {
+            conflicts.push(Conflicted {
+                piece: op.id.clone(),
+                record: view::digest(&now_text),
+            });
+        }
+        edited_ids.push(op.id.clone());
+        applied.push_str(&op.body);
+    }
+    // a piece the file left out that the records changed since is a conflict too
+    for p in &live {
+        if ops.iter().any(|o| o.id == p.id) {
+            continue;
+        }
+        if let Some(stamp) = base.stamps.get(&p.id)
+            && view::digest(&effective_text(p)) != *stamp
+        {
+            conflicts.push(Conflicted {
+                piece: p.id.clone(),
+                record: view::digest(&effective_text(p)),
+            });
+        }
+    }
+    if !force && !conflicts.is_empty() {
+        return Ok(Outcome::Hold(HoldReason::PieceConflict {
+            pieces: conflicts,
+        }));
+    }
+    let ops = structure::ops_of(kind, path, &applied, &live).map_err(villa_coord)?;
+    // what the edit changes of each task's status, and of the fields only the user may set
+    let mut fields: Vec<String> = Vec::new();
+    let mut blocked: Vec<(String, String, String)> = Vec::new();
+    let mut ops = ops;
+    for op in ops.iter_mut() {
+        if !edited_ids.contains(&op.id) {
+            continue;
+        }
+        let rec = by_id.get(op.id.as_str());
+        let old = rec.and_then(|r| r.status.clone()).unwrap_or_default();
+        let new = op.status.clone().unwrap_or_default();
+        if new != old
+            && norn::tracker::CLOSED.contains(&new.as_str())
+            && !fields.iter().any(|f| f == "status")
+        {
+            fields.push("status".into());
+        }
+        let was = rec.map(|r| effective_text(r)).unwrap_or_default();
+        if !saga::user_only::same_user_only(&was, &op.body) {
+            for f in saga::user_only::USER_ONLY_FIELDS {
+                if !fields.iter().any(|x| x == f) {
+                    fields.push(f.to_owned());
+                }
+            }
+        }
+        if new == "blocked" && old != "blocked" && op.task.is_some() {
+            let number = op
+                .task
+                .as_ref()
+                .map(|t| t.number.clone())
+                .unwrap_or_default();
+            blocked.push((op.id.clone(), number, status_reason(&op.body)));
+            // the lifecycle writes the status; the text's word stays the record's until it does
+            op.status = rec.and_then(|r| r.status.clone());
+        }
+    }
+    if !force && *author != Author::User && !fields.is_empty() {
+        let card = norn::write::cards::card_create(
+            tx,
+            norn::write::cards::NewCard {
+                kind: Some("mirror-confirm".into()),
+                title: Some(format!(
+                    "Confirm the edit of {}: it sets {}",
+                    path.display(),
+                    fields.join(", ")
+                )),
+                data: Some(json!({"path": shown(path), "edit": edit, "fields": fields})),
+                ..Default::default()
+            },
+            now(),
+        )?;
+        return Ok(Outcome::Hold(HoldReason::NeedsConfirm {
+            fields,
+            card: Some(card),
+        }));
+    }
+    // a blocked status line is the lifecycle's: a wait, a question, or a refusal (held, nothing applied)
+    let mut events = Vec::new();
+    for (id, number, reason) in &blocked {
+        let n = by_id.get(id.as_str()).map_or(0, |p| p.n);
+        match life::blocked_on(tx.sql(), n, reason) {
+            Ok(ev) => events.push((id.clone(), number.clone(), ev)),
+            Err(r) => {
+                return Ok(Outcome::Hold(HoldReason::Blocked {
+                    task: number.clone(),
+                    refused: r.to_string(),
+                }));
+            }
+        }
+    }
+    let data: Vec<Value> = ops
+        .iter()
+        .map(|o| {
+            let mut d = data_of(o, path, kind);
+            d["records"]["mirror"] = json!(true);
+            d
+        })
+        .collect();
+    let before: HashMap<i64, String> = live
+        .iter()
+        .filter(|p| p.kind == "task")
+        .map(|p| (p.n, p.status.clone().unwrap_or_default()))
+        .collect();
+    let acts = structure::diff(tx.sql(), &ops, &data)?;
+    structure::apply_acts(acts, &ops, &data, Some(&mut *tx))?;
+    structure::link_structure(tx, &ops)?;
+    for (_, number, ev) in events {
+        let id = ops
+            .iter()
+            .find(|o| o.task.as_ref().is_some_and(|t| t.number == number))
+            .map(|o| o.id.clone())
+            .unwrap_or_default();
+        if let Err(r) = life::transition(tx, &id, ev, &Caller::user()) {
+            return Err(CoordError::Refused(format!("{BLOCKED}{number}\u{1f}{r}")));
+        }
+    }
+    let user = Caller::user();
+    for p in pieces_in(tx.sql(), path)? {
+        if let Some(old) = before.get(&p.n) {
+            let new = p.status.clone().unwrap_or_default();
+            if *old != new {
+                norn::tracker::notices::on_status_changed(tx, &user, p.n, old, &new)?;
+            }
+        }
+    }
+    let stamps = structure::ops_of(kind, path, text, &pieces_in(tx.sql(), path)?)
+        .map_err(villa_coord)?
+        .into_iter()
+        .map(|o| (o.id, view::digest(&o.body)))
+        .collect();
+    Ok(Outcome::Applied(Base {
+        on_disk: Some(digest),
+        stamps,
+        renders: base.renders.clone(),
+    }))
+}
+
+/// The mark a refused lifecycle move carries out of the apply's transaction (which it rolls back).
+const BLOCKED: &str = "mirror-blocked\u{1f}";
+
+/// The applying mirror at PATH: its stored edit applied, held, or (a lifecycle refusal) held after a rollback.
+async fn apply(db: &CoordDb, path: &Path) -> villa::Result<()> {
+    let p = path.to_path_buf();
+    let r = db
+        .write(user_meta("records:mirror"), move |tx| apply_in(tx, &p))
+        .await;
+    let text = match r {
+        Ok(t) => t,
+        Err(CoordError::Refused(m)) if m.starts_with(BLOCKED) => {
+            let rest = &m[BLOCKED.len()..];
+            let (task, refused) = rest.split_once('\u{1f}').unwrap_or((rest, ""));
+            let why = HoldReason::Blocked {
+                task: task.to_owned(),
+                refused: refused.to_owned(),
+            };
+            let p = path.to_path_buf();
+            db.write(hub_meta(), move |tx| hold_in(tx, &p, why))
+                .await
+                .map_err(coord)?;
+            None
+        }
+        Err(e) => return Err(coord(e)),
+    };
+    match text {
+        Some(t) => write_render(db, path, t).await,
+        None => Ok(()),
+    }
+}
+
+/// The applying mirror at PATH held for WHY.
+fn hold_in(tx: &mut WTx<'_>, path: &Path, why: HoldReason) -> Result<(), CoordError> {
+    let Some(row) = row_of(tx.sql(), path)? else {
+        return Ok(());
+    };
+    let State::Applying { edit, base, .. } = row.state else {
+        return Ok(());
+    };
+    set_edit_kind(tx, edit, "held")?;
+    put(tx, path, "file-seen", &State::Held { why, edit, base })
+}
+
+/// [`apply`]'s transaction: the text to write next, when the apply ends in a render.
+fn apply_in(tx: &mut WTx<'_>, path: &Path) -> Result<Option<String>, CoordError> {
+    let Some(row) = row_of(tx.sql(), path)? else {
+        return Ok(None);
+    };
+    let State::Applying {
+        edit,
+        author,
+        base,
+        disk,
+        force,
+    } = row.state.clone()
+    else {
+        return Ok(None);
+    };
+    let Some((text, _)) = edit_text(tx.sql(), edit)? else {
+        // the edit is gone (it cannot be, but nothing is lost): the file is rendered from the records
+        return begin_render(tx, &row, "file-seen", Cause::Applied, disk.unwrap_or(base));
+    };
+    match decide(tx, &row, &text, edit, &author, &base, force)? {
+        Outcome::Hold(why) => {
+            set_edit_kind(tx, edit, "held")?;
+            put(tx, path, "file-seen", &State::Held { why, edit, base })?;
+            Ok(None)
+        }
+        Outcome::Applied(on_disk) => {
+            // applied: the records hold the text now, and their history the edit
+            tx.sql()
+                .execute("delete from mirror_edit where id = ?1", [edit])?;
+            let now_base = disk.unwrap_or(on_disk);
+            let row = row_of(tx.sql(), path)?.unwrap_or(row);
+            begin_render(tx, &row, "file-seen", Cause::Applied, now_base)
+        }
+    }
+}
+
+/// TEXT seen in the file at PATH by AUTHOR, judged against BASE: stored, then applied.
+async fn take_edit(
+    db: &CoordDb,
+    path: &Path,
+    author: Author,
+    text: String,
+    base: Base,
+) -> villa::Result<()> {
+    let p = path.to_path_buf();
+    db.write(hub_meta(), move |tx| {
+        if let Some(State::Held { edit, .. }) = row_of(tx.sql(), &p)?.map(|r| r.state) {
+            // the held bytes stay stored; the new ones take their place
+            set_edit_kind(tx, edit, "discarded")?;
+        }
+        let edit = store_edit(tx, &p, &author, &text, "pending")?;
+        put(
+            tx,
+            &p,
+            "file-seen",
+            &State::Applying {
+                edit,
+                author,
+                base,
+                disk: None,
+                force: false,
+            },
+        )
+    })
+    .await
+    .map_err(coord)?;
+    reached(path, Step::EditStored).await?;
+    apply(db, path).await
+}
+
+async fn row(db: &CoordDb, path: &Path) -> villa::Result<Option<Row>> {
+    let p = path.to_path_buf();
+    db.read(move |c| row_of(c, &p)).await.map_err(coord)
+}
+
+async fn now_state(db: &CoordDb, path: &Path) -> villa::Result<State> {
+    row(db, path)
+        .await?
+        .map(|r| r.state)
+        .ok_or_else(|| villa::Error::invalid(format!("{} is no mirror", path.display())))
+}
+
+// ---- the moves ----
+
+/// The file at PATH changed (or may have), written by AUTHOR: its bytes stored, then applied, held or rendered.
+pub async fn file_seen(db: &CoordDb, path: &Path, author: Author) -> villa::Result<State> {
+    let _queue = QUEUE.lock().await;
+    file_seen_in(db, path, author).await?;
+    now_state(db, path).await
+}
+
+async fn file_seen_in(db: &CoordDb, path: &Path, author: Author) -> villa::Result<()> {
+    let Some(r) = row(db, path).await? else {
+        return Err(villa::Error::invalid(format!(
+            "{} is no mirror",
+            path.display()
+        )));
+    };
+    if matches!(r.state, State::Rendering { .. } | State::Applying { .. }) {
+        // what a crash left is finished first
+        Box::pin(settle(db, path)).await?;
+        return Box::pin(file_seen_in(db, path, author)).await;
+    }
+    let text = disk(path);
+    match (&r.state, text) {
+        (State::Clean { .. }, None) => {
+            let base = r.state.clean_base().unwrap_or_default();
+            render(
+                db,
+                path,
+                "file-seen",
+                Cause::Deleted,
+                Base {
+                    on_disk: None,
+                    ..base
+                },
+                hub_meta(),
+            )
+            .await
+        }
+        (State::Clean { rendered, .. }, Some(t)) => {
+            if view::digest(&t) == *rendered {
+                return Ok(());
+            }
+            let base = r.state.clean_base().unwrap_or_default();
+            take_edit(db, path, author, t, base).await
+        }
+        (State::Held { edit, base, .. }, Some(t)) => {
+            let held = {
+                let e = *edit;
+                db.read(move |c| edit_text(c, e))
+                    .await
+                    .map_err(coord)?
+                    .map(|(_, d)| d)
+            };
+            if held.as_deref() == Some(view::digest(&t).as_str()) {
+                return Ok(());
+            }
+            take_edit(db, path, author, t, base.clone()).await
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The records of the mirror at PATH changed: rendered when the mirror is clean (a change of the file not seen yet is
+/// taken first, so a render never writes over it).
+pub async fn records_changed(db: &CoordDb, path: &Path) -> villa::Result<State> {
+    let _queue = QUEUE.lock().await;
+    records_changed_in(db, path).await?;
+    now_state(db, path).await
+}
+
+async fn records_changed_in(db: &CoordDb, path: &Path) -> villa::Result<()> {
+    let Some(r) = row(db, path).await? else {
+        return Ok(());
+    };
+    match &r.state {
+        State::Rendering { .. } | State::Applying { .. } => Box::pin(settle(db, path)).await,
+        State::Clean { rendered, .. } => {
+            if disk(path).map(|t| view::digest(&t)).as_ref() != Some(rendered) {
+                let who = author_at(db, path).await?;
+                return file_seen_in(db, path, who).await;
+            }
+            let base = r.state.clean_base().unwrap_or_default();
+            render(
+                db,
+                path,
+                "records-changed",
+                Cause::RecordsChanged,
+                base,
+                hub_meta(),
+            )
+            .await
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The user's answer to the held mirror at PATH.
+pub async fn resolve(db: &CoordDb, path: &Path, r: Resolution) -> villa::Result<State> {
+    let _queue = QUEUE.lock().await;
+    let Some(row) = row(db, path).await? else {
+        return Err(villa::Error::invalid(format!(
+            "{} is no mirror",
+            path.display()
+        )));
+    };
+    let State::Held { edit, base, .. } = row.state.clone() else {
+        return Ok(row.state);
+    };
+    match r {
+        Resolution::Mine => {
+            if row.kind == DECISION {
+                return Err(villa::Error::refused(format!(
+                    "{} is a decision's mirror: a decision changes through its tools (record_decision)",
+                    path.display()
+                )));
+            }
+            let p = path.to_path_buf();
+            db.write(user_meta("records:mirror"), move |tx| {
+                set_edit_kind(tx, edit, "pending")?;
+                put(
+                    tx,
+                    &p,
+                    "resolve",
+                    &State::Applying {
+                        edit,
+                        author: Author::User,
+                        base,
+                        disk: None,
+                        force: true,
+                    },
+                )
+            })
+            .await
+            .map_err(coord)?;
+            apply(db, path).await?;
+        }
+        Resolution::Record | Resolution::Discard => {
+            let p = path.to_path_buf();
+            let text = db
+                .write(user_meta("records:mirror"), move |tx| {
+                    set_edit_kind(tx, edit, "discarded")?;
+                    let held = edit_text(tx.sql(), edit)?.map(|(_, d)| d);
+                    let row = row_of(tx.sql(), &p)?.ok_or_else(|| {
+                        CoordError::Refused(format!("{} is no mirror", p.display()))
+                    })?;
+                    begin_render(
+                        tx,
+                        &row,
+                        "resolve",
+                        Cause::Resolved,
+                        Base {
+                            on_disk: held,
+                            ..base
+                        },
+                    )
+                })
+                .await
+                .map_err(coord)?;
+            if let Some(t) = text {
+                write_render(db, path, t).await?;
+            }
+        }
+    }
+    now_state(db, path).await
+}
+
+/// The mirror at PATH ended (from any state); its file and its stored edits stay as they are.
+pub async fn forget(db: &CoordDb, path: &Path, why: DetachWhy) -> villa::Result<State> {
+    let _queue = QUEUE.lock().await;
+    let p = path.to_path_buf();
+    db.write(hub_meta(), move |tx| {
+        if row_of(tx.sql(), &p)?.is_some_and(|r| !matches!(r.state, State::Detached { .. })) {
+            put(tx, &p, "forget", &State::Detached { why })?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(coord)?;
+    now_state(db, path).await
+}
+
+/// The file at PATH (under ROOT, showing the records whose head is HEAD, of row kind KIND) becomes a mirror, or one
+/// again: rendered from its records, the file believed to hold what it holds now.
+pub async fn attach(
+    db: &CoordDb,
+    path: &Path,
+    head: &str,
+    kind: &str,
+    root: Option<&Path>,
+) -> villa::Result<State> {
+    let _queue = QUEUE.lock().await;
+    attach_in(db, path, head, kind, root).await?;
+    now_state(db, path).await
+}
+
+async fn attach_in(
+    db: &CoordDb,
+    path: &Path,
+    head: &str,
+    kind: &str,
+    root: Option<&Path>,
+) -> villa::Result<()> {
+    let now_disk = disk(path).map(|t| view::digest(&t));
+    let (p, head, kind, root) = (
+        path.to_path_buf(),
+        head.to_owned(),
+        kind.to_owned(),
+        root.map(|r| r.to_string_lossy().into_owned()),
+    );
+    let text = db
+        .write(user_meta("records:mirror"), move |tx| {
+            let was = row_of(tx.sql(), &p)?;
+            if was
+                .as_ref()
+                .is_some_and(|r| !matches!(r.state, State::Detached { .. }))
+            {
+                return Ok(None);
+            }
+            tx.sql().execute(
+                "insert into mirror (path, head, kind, root, state, data, at) values (?1, ?2, ?3, ?4, 'none', '{}', ?5) \
+                 on conflict (path) do update set head = ?2, kind = ?3, root = coalesce(?4, root)",
+                (shown(&p), &head, &kind, &root, now()),
+            )?;
+            // a fresh row is `none` until its first move; a detached one stays detached until it
+            let row = Row {
+                path: p.clone(),
+                head,
+                kind,
+                root,
+                state: State::Detached {
+                    why: DetachWhy::Forgot,
+                },
+            };
+            begin_render(
+                tx,
+                &row,
+                "adopt",
+                Cause::Adopted,
+                Base {
+                    on_disk: now_disk,
+                    stamps: BTreeMap::new(),
+                    renders: Vec::new(),
+                },
+            )
+        })
+        .await
+        .map_err(coord)?;
+    match text {
+        Some(t) => write_render(db, path, t).await,
+        None => Ok(()),
+    }
+}
+
+/// The root a mirror at PATH was adopted under (none: not known).
+pub async fn root_of(db: &CoordDb, path: &Path) -> villa::Result<Option<PathBuf>> {
+    Ok(row(db, path).await?.and_then(|r| r.root).map(PathBuf::from))
+}
+
+/// One mirror finished from its row, as at the hub's start: a render or an apply a crash cut short is completed, a
+/// file changed while the hub was down is taken as an edit.
+async fn settle(db: &CoordDb, path: &Path) -> villa::Result<()> {
+    let Some(r) = row(db, path).await? else {
+        return Ok(());
+    };
+    let now = disk(path);
+    let d = now.as_deref().map(view::digest);
+    match r.state.clone() {
+        State::Rendering { target, base, .. } => {
+            // the swap file: the render's own bytes (cut before the swap) or the ones it displaced
+            let swapped = disk(&swap_of(path));
+            remove_swap(path)?;
+            let displaced = swapped.filter(|t| view::digest(t) != target);
+            if d.as_ref() == Some(&target) {
+                return written(db, path, displaced).await;
+            }
+            if d == base.on_disk {
+                return render(db, path, "restart", Cause::Restart, base, hub_meta()).await;
+            }
+            match now {
+                Some(t) => {
+                    let p = path.to_path_buf();
+                    let who = Author::Unattributed;
+                    db.write(hub_meta(), move |tx| {
+                        let edit = store_edit(tx, &p, &who, &t, "pending")?;
+                        put(
+                            tx,
+                            &p,
+                            "file-seen",
+                            &State::Applying {
+                                edit,
+                                author: who,
+                                base,
+                                disk: None,
+                                force: false,
+                            },
+                        )
+                    })
+                    .await
+                    .map_err(coord)?;
+                    apply(db, path).await
+                }
+                None => {
+                    render(
+                        db,
+                        path,
+                        "restart",
+                        Cause::Restart,
+                        Base {
+                            on_disk: None,
+                            ..base
+                        },
+                        hub_meta(),
+                    )
+                    .await
+                }
+            }
+        }
+        State::Applying { .. } => apply(db, path).await,
+        State::Clean { rendered, .. } => {
+            if d.as_ref() == Some(&rendered) {
+                records_changed_in(db, path).await
+            } else {
+                file_seen_in(db, path, Author::Unattributed).await
+            }
+        }
+        State::Held { edit, .. } => {
+            let held = db
+                .read(move |c| edit_text(c, edit))
+                .await
+                .map_err(coord)?
+                .map(|(_, d)| d);
+            match d {
+                Some(d) if Some(&d) != held.as_ref() => {
+                    file_seen_in(db, path, Author::Unattributed).await
+                }
+                _ => Ok(()),
+            }
+        }
+        State::Detached { .. } => Ok(()),
+    }
+}
+
+/// The hub's start: every open claim ended, every mirror brought on from its row.
+pub async fn restart(db: &CoordDb) -> villa::Result<Vec<(PathBuf, State)>> {
+    let _queue = QUEUE.lock().await;
+    db.write(hub_meta(), |tx| {
+        tx.sql().execute("delete from mirror_claim", [])?;
+        Ok(())
+    })
+    .await
+    .map_err(coord)?;
+    for (p, _) in all(db).await? {
+        settle(db, &p).await?;
+    }
+    all(db).await
+}
+
+/// The mirror at PATH as at the hub's start (the worker's `Restart`).
+pub async fn restart_one(db: &CoordDb, path: &Path) -> villa::Result<State> {
+    let _queue = QUEUE.lock().await;
+    settle(db, path).await?;
+    now_state(db, path).await
+}
+
+// ---- claims ----
+
+/// AGENT's claim on PATHS (the mirrors among them), before its command runs: how many it opened.
+pub async fn claim_open(db: &CoordDb, agent: &str, paths: &[PathBuf]) -> villa::Result<u64> {
+    let _queue = QUEUE.lock().await;
+    let got: Vec<(PathBuf, Option<Digest>)> = paths
+        .iter()
+        .map(|p| (p.clone(), disk(p).map(|t| view::digest(&t))))
+        .collect();
+    let agent = agent.to_owned();
+    db.write(hub_meta(), move |tx| {
+        let mut n = 0;
+        for (p, d) in &got {
+            if row_of(tx.sql(), p)?.is_some_and(|r| !matches!(r.state, State::Detached { .. })) {
+                tx.sql().execute(
+                    "insert into mirror_claim (agent, path, digest, at) values (?1, ?2, ?3, ?4)",
+                    (&agent, shown(p), d, now()),
+                )?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    })
+    .await
+    .map_err(coord)
+}
+
+/// AGENT's command on PATHS ended: its claims end, and a change it made that the hub has not seen yet is seen as its.
+pub async fn claim_release(db: &CoordDb, agent: &str, paths: &[PathBuf]) -> villa::Result<u64> {
+    let _queue = QUEUE.lock().await;
+    let (a, ps) = (agent.to_owned(), paths.to_vec());
+    let ended: Vec<(PathBuf, i64, Option<Digest>)> = db
+        .write(hub_meta(), move |tx| {
+            let mut out = Vec::new();
+            for p in &ps {
+                let rows: Vec<(i64, Option<String>)> = {
+                    let mut st = tx.sql().prepare(
+                        "select id, digest from mirror_claim where agent = ?1 and path = ?2 order by id",
+                    )?;
+                    st.query_map((&a, shown(p)), |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<Result<_, _>>()?
+                };
+                for (id, d) in rows {
+                    tx.sql()
+                        .execute("delete from mirror_claim where id = ?1", [id])?;
+                    out.push((p.clone(), id, d));
+                }
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(coord)?;
+    let n = ended.len() as u64;
+    for (p, claim, before) in ended {
+        if disk(&p).map(|t| view::digest(&t)) != before {
+            file_seen_in(
+                db,
+                &p,
+                Author::Agent {
+                    agent: agent.to_owned(),
+                    claim,
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(n)
+}
+
+/// Every claim of AGENT ended (its session ended): how many.
+pub async fn claims_end(db: &CoordDb, agent: &str) -> villa::Result<u64> {
+    let _queue = QUEUE.lock().await;
+    let a = agent.to_owned();
+    db.write(hub_meta(), move |tx| {
+        Ok(tx
+            .sql()
+            .execute("delete from mirror_claim where agent = ?1", [&a])? as u64)
+    })
+    .await
+    .map_err(coord)
+}
+
+fn author_in(conn: &urdr::Connection, path: &Path) -> Result<Author, CoordError> {
+    match conn.query_row(
+        "select id, agent from mirror_claim where path = ?1 order by id desc limit 1",
+        [shown(path)],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+    ) {
+        Ok((claim, agent)) => Ok(Author::Agent { agent, claim }),
+        Err(urdr::SqliteError::QueryReturnedNoRows) => Ok(Author::Unattributed),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn author_at(db: &CoordDb, path: &Path) -> villa::Result<Author> {
+    let p = path.to_path_buf();
+    db.read(move |c| author_in(c, &p)).await.map_err(coord)
+}
+
+/// Who a change of PATH seen now is from: the agent of an open claim, else nobody.
+pub async fn author_of(db: &CoordDb, path: &Path) -> villa::Result<Author> {
+    author_at(db, path).await
 }
 
 #[cfg(test)]

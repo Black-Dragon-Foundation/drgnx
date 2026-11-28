@@ -615,6 +615,109 @@ fn forget_ends_a_held_mirror_and_keeps_its_bytes() {
     })
 }
 
+/// Pattern D. A deleted mirror is rendered again from its records, which stay.
+#[test]
+fn a_deleted_mirror_is_rendered_again() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let before = text(&p);
+        std::fs::remove_file(&p).unwrap();
+        let s = file_seen(&f.db, &p, Author::Unattributed).await.unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        assert_eq!(text(&p), before);
+        assert_eq!(status(&f, &p, "1").await, "in-review");
+    })
+}
+
+/// Pattern D. An edit made while the hub was down is applied when it starts.
+#[test]
+fn an_edit_made_while_the_hub_was_down_is_applied_at_start() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** waiting — on B2",
+        );
+        restart(&f.db).await.unwrap();
+        assert_eq!(status(&f, &p, "1").await, "waiting");
+        assert!(is_clean(&now(&f, &p).await));
+    })
+}
+
+/// Pattern D. A task heading removed from a mirror deletes no task: the edit is held with its problem.
+#[test]
+fn removing_a_task_heading_is_held_and_deletes_no_task() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        edit(&p, "### Task 2: b\n\n**Depends:** Task 1\n\n- [ ] y\n", "");
+        let s = file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert!(
+            matches!(&s, State::Held { why: HoldReason::Parse { problems }, .. }
+                if problems.iter().any(|x| x.task.as_deref() == Some("2"))),
+            "{s:?}"
+        );
+        assert_ne!(task_id(&f, &p, "2").await, "", "task 2 is still a record");
+    })
+}
+
+/// Pattern D. A piece the user edited whose record changed since the render too is held, both texts kept.
+#[test]
+fn a_record_and_a_file_change_of_one_piece_are_held() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        set_status(&f, &p, "1", "waiting").await;
+        let mine = edit(&p, "- [ ] x", "- [ ] x, mine");
+        let s = file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert!(
+            matches!(&s, State::Held { why: HoldReason::PieceConflict { pieces }, .. } if pieces.len() == 1),
+            "{s:?}"
+        );
+        assert_eq!(text(&p), mine);
+        assert_eq!(status(&f, &p, "1").await, "waiting");
+        resolve(&f.db, &p, Resolution::Mine).await.unwrap();
+        assert!(body(&f, &p, "1").await.contains("x, mine"));
+    })
+}
+
+/// Pattern D. The user closes a blocker in the mirror: the waiting task's assignee hears "now ready", once.
+#[test]
+fn a_users_edit_that_closes_a_blocker_sends_now_ready() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        set_field(
+            &f,
+            &p,
+            "2",
+            Changes {
+                assignee: Some(Some("agent:c".into())),
+                ..Default::default()
+            },
+        )
+        .await;
+        records_changed(&f.db, &p).await.unwrap();
+        edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** done — merged",
+        );
+        let s = file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        let told = one(
+            &f,
+            "select cast(count(*) as text) from message where recipient = ?1 and text like '%now ready%'",
+            vec!["agent:c".into()],
+        )
+        .await;
+        assert_eq!(told, "1");
+    })
+}
+
 /// Pattern D. The exit table names every state's ways out, and every non-terminal state has one the user can take.
 #[test]
 fn every_state_has_its_exits() {

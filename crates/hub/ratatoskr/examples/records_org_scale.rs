@@ -8,7 +8,7 @@
 
 use norn::deny::DenyList;
 use norn::store::CoordDb;
-use ratatoskr::records::{Ears, ViewEvent, Views, import_core, status_core};
+use ratatoskr::records::{Ears, Mirrors, ViewEvent, import_core, status_core};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -154,7 +154,7 @@ fn peak_rss_kib() -> f64 {
 async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let fail = |e: runstav::wire::Error| villa::Error::internal(e.message);
     let db = CoordDb::spawn(state.join("work.db"));
-    let views = Views::default();
+    let mirrors = Mirrors::default();
     let deny = DenyList::load(&state.join("home"), &state.join("config"));
     let hub = state.join("hub");
     let quiet = |_e: ViewEvent| {};
@@ -163,7 +163,7 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
         deny: &deny,
     };
     let t = stund::Instant::now();
-    let cold = import_core(&db, &views, &hub, root, None, None, false, ears)
+    let cold = import_core(&db, &mirrors, &hub, root, None, None, false, ears)
         .await
         .map_err(fail)?;
     let cold_ms = ms(t);
@@ -174,15 +174,15 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
         )));
     }
     let t = stund::Instant::now();
-    import_core(&db, &views, &hub, root, None, None, false, ears)
+    import_core(&db, &mirrors, &hub, root, None, None, false, ears)
         .await
         .map_err(fail)?;
     let again_ms = ms(t);
     let t = stund::Instant::now();
-    views.sync_all(&db).await.map_err(fail)?;
+    mirrors.sync_all(&db).await.map_err(fail)?;
     let sync_ms = ms(t);
     let t = stund::Instant::now();
-    status_core(&db, &views, None).await.map_err(fail)?;
+    status_core(&db, &mirrors, None).await.map_err(fail)?;
     let status_ms = ms(t);
     Ok([cold_ms, again_ms, sync_ms, status_ms])
 }

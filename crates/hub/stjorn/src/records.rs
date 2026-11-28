@@ -1,9 +1,9 @@
-//! Records (`docs/develop/records.md`): a project's record files adopted into the graph (the files and the store
-//! backed up first, then `saga`'s graph operations with `Origin::Imported`, then the notice), and kept in step with it
-//! both ways by [`Views::sync`]: a three-way merge per piece against what the hub last wrote or read, under a lock
-//! per file, re-reading the file just before the rename.  After each sync the paragraph comments on the file's records
-//! find their paragraphs again (`work::comments::reanchor`).  A hand edit is applied; a piece both sides changed keeps
-//! the file's text and is flagged until it is resolved.  The hub never commits the files.
+//! Records (`docs/develop/records.md`): a project's record files read into the graph (the files and the store backed
+//! up first, then `saga`'s graph operations with `Origin::Imported`, then the notice).  One regime per file: an
+//! imported file is the truth and is read one way, never written by the hub ([`Mirrors::sync`]); an adopted file is a
+//! mirror of its records, written from them and its hand edits applied through its row ([`mirror`]).  After each sync
+//! the paragraph comments on the file's records find their paragraphs again (`work::comments::reanchor`).  The hub
+//! never commits the files.
 
 pub mod adopt;
 pub mod disk;
@@ -15,7 +15,6 @@ pub mod read;
 pub mod render;
 pub mod runs;
 pub mod structure;
-pub mod watch;
 pub mod worker;
 pub mod write;
 
@@ -28,71 +27,30 @@ use norn::deny::{DenyList, RootVerdict, Verdict};
 use norn::store::CoordDb;
 use runstav::methods::records::{
     ByPath, Conflict, ForgetRootParams, Forgotten, ImportParams, ImportReport, ImportedFile, Keep,
-    RecordKind, RecordsConflict, RecordsNotice, ResolveParams, Resolved, SkipWhy, Skipped,
-    ViewStatus, ViewWritten, Views as ViewsAnswer,
+    RecordKind, RecordsNotice, ResolveParams, Resolved, SkipWhy, Skipped, ViewStatus,
+    Views as ViewsAnswer,
 };
 use runstav::wire::{Error, ErrorCode};
 use saga::import::{self, AnyDoc, GraphOp};
-use saga::merge::{self, Base};
 use saga::{status, view};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 use structure::{apply_acts, diff, link_structure};
 use urdr::graph::entity::{self, Changes, EntityNew, Origin};
 use urdr::graph::link;
 use urdr::graph::{Class, TxMeta};
 
-/// The quiet time after the last change of a file's records (or of the file) before the two are merged.
+/// The quiet time after the last write of the front's methods before the follower's pass.
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
-
-/// How many times a merge starts over when the file changed while it ran, before the file is left `busy` until the
-/// next change.
-const TRIES: usize = 3;
-
-/// How many of a piece's last texts the base remembers (a stale editor save brings back one of them).
-const BASE_KEEP: usize = 8;
 
 /// A record file bigger than this is skipped and listed (by its size; it is never read).
 pub const MAX_RECORD_BYTES: u64 = 2 * 1024 * 1024;
 
-/// What a sync of one file did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Flush {
-    /// The file was written; its hash.
-    Written(String),
-    /// The file already had the merged text.
-    Unchanged,
-    /// The file is not rewritten before its project's notice went out.
-    Waiting,
-    /// The file kept changing while the merge ran: tried again at the next change.
-    Busy,
-}
-
-/// The graph's pieces of a file, by id: what the hub last wrote or read of each.
-type Bases = HashMap<String, Base>;
-
-/// A hook the tests run between a merge's read of the file and its write.
-#[cfg(test)]
-type BeforeWrite = Arc<dyn Fn(&Path) + Send + Sync>;
-
-#[derive(Default)]
-struct State {
-    /// Path -> (hash of the text the hub last wrote or read, when).
-    written: HashMap<PathBuf, (String, f64)>,
-    /// Path -> the base of every piece.
-    bases: HashMap<PathBuf, Bases>,
-    /// Path -> its lock: one merge of a file at a time.
-    gates: HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>,
-    timers: HashMap<PathBuf, crate::clock::Spawned<()>>,
-    #[cfg(test)]
-    before_write: Option<BeforeWrite>,
-}
-
 /// What a file's paragraph comments do after it synced: find their paragraphs again (`work::comments::reanchor`, above
-/// this crate; the hub sets it once with [`Views::set_reanchor`]).
+/// this crate; the hub sets it once with [`Mirrors::set_reanchor`]).
 pub type Reanchor = Arc<
     dyn for<'a> Fn(
             &'a CoordDb,
@@ -107,10 +65,11 @@ pub type Reanchor = Arc<
         + Sync,
 >;
 
-/// The files kept in step and what the hub knows of each.  Cheap to clone.
+/// The records' bindings: what an imported file's read runs after it, and the settings `records.adopt` lives in.  It
+/// holds no file's state: an imported file is read from disk each time, a mirror's state is its row
+/// ([`mirror`]).  Cheap to clone.
 #[derive(Default, Clone)]
-pub struct Views {
-    state: Arc<Mutex<State>>,
+pub struct Mirrors {
     reanchor: Arc<std::sync::OnceLock<Reanchor>>,
     /// The hub's settings, for `records.adopt` (the hub binds them once; unbound, every folder is adopted).
     settings: Arc<std::sync::OnceLock<Arc<hattr::Settings>>>,
@@ -130,10 +89,6 @@ fn err(msg: impl ToString) -> Error {
 
 fn meta() -> TxMeta {
     TxMeta::new("hub", Class::System, "records")
-}
-
-fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
-    saman::lock(m)
 }
 
 fn kind_name(k: RecordKind) -> String {
@@ -676,32 +631,36 @@ impl Piece {
 
 /// The live pieces of the file at PATH from the graph, in order.
 async fn pieces(db: &CoordDb, path: &Path) -> Result<Vec<Piece>, Error> {
+    let path = path.to_path_buf();
+    db.read(move |c| Ok(pieces_in(c, &path)?))
+        .await
+        .map_err(fail)
+}
+
+/// [`pieces`] on CONN (a read, or a write transaction's connection).
+fn pieces_in(conn: &urdr::Connection, path: &Path) -> Result<Vec<Piece>, urdr::SqliteError> {
     let key = import::source_key(path);
-    db.read(move |c| {
-        let mut st = c.prepare(
-            "select n, id, kind, status, coalesce(body, ''), data, ver from entity \
-             where source = ?1 and retired_tx is null order by json_extract(data, '$.records.seq'), n",
-        )?;
-        let rows = st
-            .query_map([&key], |r| {
-                let data: String = r.get(5)?;
-                let data: Value = serde_json::from_str(&data).unwrap_or_default();
-                Ok(Piece {
-                    n: r.get(0)?,
-                    id: r.get(1)?,
-                    kind: r.get(2)?,
-                    role: data["records"]["role"].as_str().unwrap_or("").to_owned(),
-                    status: r.get(3)?,
-                    body: r.get(4)?,
-                    ver: r.get(6)?,
-                    data,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    })
-    .await
-    .map_err(fail)
+    let mut st = conn.prepare(
+        "select n, id, kind, status, coalesce(body, ''), data, ver from entity \
+         where source = ?1 and retired_tx is null order by json_extract(data, '$.records.seq'), n",
+    )?;
+    let rows = st
+        .query_map([&key], |r| {
+            let data: String = r.get(5)?;
+            let data: Value = serde_json::from_str(&data).unwrap_or_default();
+            Ok(Piece {
+                n: r.get(0)?,
+                id: r.get(1)?,
+                kind: r.get(2)?,
+                role: data["records"]["role"].as_str().unwrap_or("").to_owned(),
+                status: r.get(3)?,
+                body: r.get(4)?,
+                ver: r.get(6)?,
+                data,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 /// The kind of the file at PATH, from its pieces (none when the graph has none).
@@ -710,62 +669,21 @@ fn kind_in(ps: &[Piece]) -> Option<RecordKind> {
         .find_map(|p| p.data["records"]["kind"].as_str().and_then(kind_of))
 }
 
-/// Graph statuses written into the text of their pieces (a graph-only change reaches the file): true when a body
-/// changed.
-async fn sync_bodies(db: &CoordDb, path: &Path) -> Result<bool, Error> {
-    let mut ups = Vec::new();
-    for p in pieces(db, path).await? {
-        if let Some(want) = &p.status
-            && let Some(b) = status::with_status(&p.kind, &p.role, &p.body, want)
-            && b != p.body
-        {
-            ups.push((p.n, b));
-        }
-    }
-    if ups.is_empty() {
-        return Ok(false);
-    }
-    db.write(meta(), move |tx| {
-        for (n, b) in ups {
-            entity::update(
-                tx,
-                n,
-                None,
-                Changes {
-                    body: Some(Some(b)),
-                    ..Default::default()
-                },
-            )?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(fail)?;
-    Ok(true)
-}
-
 pub use stofn::fsio::write_atomic;
 
-/// What the records tell the editors.
+/// What the records tell the editors (a mirror's moves are `mirror-state`, the worker's).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
-    Written(ViewWritten),
     Notice(RecordsNotice),
-    Conflict(RecordsConflict),
 }
 
 impl ViewEvent {
     /// The event's name and body, as broadcast.
     pub fn parts(&self) -> (&'static str, Value) {
         match self {
-            ViewEvent::Written(w) => ("view-written", serde_json::to_value(w).unwrap_or_default()),
             ViewEvent::Notice(n) => (
                 "records-notice",
                 serde_json::to_value(n).unwrap_or_default(),
-            ),
-            ViewEvent::Conflict(c) => (
-                "records-conflict",
-                serde_json::to_value(c).unwrap_or_default(),
             ),
         }
     }
@@ -806,10 +724,6 @@ async fn kv_set(db: &CoordDb, key: String, value: Option<String>) -> Result<(), 
     kv_put(db, vec![(key, value)]).await
 }
 
-pub fn adopted_key(path: &Path) -> String {
-    format!("records-adopted:{}", path.to_string_lossy())
-}
-
 /// The files the last full import of ROOT skipped (`[Skipped]` as JSON).
 fn skipped_key(root: &Path) -> String {
     format!("records-skipped:{}", root.to_string_lossy())
@@ -817,8 +731,8 @@ fn skipped_key(root: &Path) -> String {
 
 /// Whether ROOT may be adopted: `records.adopt` is on for its project, and neither it nor a folder above it was
 /// forgotten (the project-local files of the settings say so).
-async fn adopt_on(views: &Views, root: &Path) -> Result<bool, Error> {
-    let Some(settings) = views.settings.get().cloned() else {
+async fn adopt_on(mirrors: &Mirrors, root: &Path) -> Result<bool, Error> {
+    let Some(settings) = mirrors.settings.get().cloned() else {
         return Ok(true);
     };
     let root = lexical(root);
@@ -828,8 +742,8 @@ async fn adopt_on(views: &Views, root: &Path) -> Result<bool, Error> {
 }
 
 /// The folders below ROOT that were forgotten (`records.adopt` off): an import of ROOT leaves them alone.
-async fn forgotten_below(views: &Views, root: &Path) -> Result<Vec<PathBuf>, Error> {
-    let Some(settings) = views.settings.get().cloned() else {
+async fn forgotten_below(mirrors: &Mirrors, root: &Path) -> Result<Vec<PathBuf>, Error> {
+    let Some(settings) = mirrors.settings.get().cloned() else {
         return Ok(Vec::new());
     };
     let root = lexical(root);
@@ -844,16 +758,20 @@ async fn forgotten_below(views: &Views, root: &Path) -> Result<Vec<PathBuf>, Err
     .map_err(|e| err(format!("records.adopt: {e}")))
 }
 
-/// The records of the file at PATH retired, with the links and rulings it made, and its marks dropped (so it is adopted
-/// afresh if it comes back).  How many of its pieces were live.
+/// The records of the file at PATH retired, with the links and rulings it made (so it is read afresh if it comes back);
+/// a mirror ends first (its row detached, the file left as it is).  How many of its pieces were live.
 async fn forget_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
+    if mirror::head(db, path)
+        .await
+        .map_err(structure::wire_of)?
+        .is_some()
+    {
+        mirror::forget(db, path, mirror::DetachWhy::Forgot)
+            .await
+            .map_err(structure::wire_of)?;
+    }
     let p = path.to_string_lossy().into_owned();
     let source = import::source_key(path);
-    let marks = [
-        adopted_key(path),
-        format!("records-base:{p}"),
-        format!("records-view:{p}"),
-    ];
     db.write(meta(), move |tx| {
         let live: Vec<i64> = {
             let mut q = tx
@@ -876,51 +794,65 @@ async fn forget_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
         for n in rulings {
             entity::retire(tx, n)?;
         }
-        for k in &marks {
-            tx.sql().execute("delete from kv where key = ?1", [k])?;
-        }
         Ok(live.len() as u64)
     })
     .await
     .map_err(fail)
 }
 
-/// The records of ROOT that went: a file the import adopted before, under ROOT, that is not there now (deleted), or is a
-/// plan, spec or ledger no longer found (a spec no plan names any more) has its entities retired, and is adopted again
+/// Every file the graph holds live records of, sorted.
+async fn record_files(db: &CoordDb) -> Result<Vec<PathBuf>, Error> {
+    db.read(|c| {
+        let mut q = c.prepare(
+            "select distinct json_extract(data, '$.records.file') from entity \
+             where source like 'records:%' and retired_tx is null order by 1",
+        )?;
+        let files = q
+            .query_map([], |r| r.get::<_, Option<String>>(0))?
+            .filter_map(|r| r.transpose())
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(files.into_iter().map(PathBuf::from).collect())
+    })
+    .await
+    .map_err(fail)
+}
+
+/// The records of ROOT that went: a file the graph holds records of, under ROOT, that is not there now (deleted), or is
+/// a plan, spec or ledger no longer found (a spec no plan names any more) has its entities retired, and is read again
 /// if it comes back (`a-rescan-forgets-what-left`).  A file the import now skips (SKIPS: too big, git-ignored) goes
-/// too, its text untouched.  The board and the other named files are never forgotten here otherwise.
+/// too, its text untouched; a mirror among them is detached for that reason first.  A deleted mirror is not forgotten
+/// (its move renders it again).  The board and the other named files are never forgotten here otherwise.
 async fn forget_gone(
     db: &CoordDb,
     root: &Path,
     found: &[Found],
     skips: &[Skipped],
 ) -> Result<(), Error> {
-    let keys: Vec<String> = db
-        .read(|c| {
-            let mut q = c.prepare("select key from kv where key like 'records-adopted:%'")?;
-            Ok(q.query_map([], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?)
-        })
-        .await
-        .map_err(fail)?;
-    for key in keys {
-        let Some(p) = key.strip_prefix("records-adopted:") else {
-            continue;
-        };
-        let path = PathBuf::from(p);
+    for path in record_files(db).await? {
         if !path.starts_with(root) || found.iter().any(|f| f.path == path) {
             continue;
         }
-        // a view's records are the source: a deleted view is written again (the watcher), never forgotten
-        if adopt::is_view(db, &path)
+        let p = path.to_string_lossy();
+        let skip = skips.iter().find(|s| s.path == p);
+        if mirror::head(db, &path)
             .await
             .map_err(structure::wire_of)?
+            .is_some()
         {
-            continue;
+            let Some(s) = skip else {
+                continue;
+            };
+            let why = match s.why {
+                SkipWhy::TooBig => mirror::DetachWhy::TooBig,
+                SkipWhy::GitIgnored => mirror::DetachWhy::Ignored,
+            };
+            mirror::forget(db, &path, why)
+                .await
+                .map_err(structure::wire_of)?;
         }
         let kind = kind_in(&pieces(db, &path).await?);
         let leaves = !path.exists()
-            || skips.iter().any(|s| s.path == p)
+            || skip.is_some()
             || matches!(
                 kind,
                 Some(RecordKind::Specs | RecordKind::Plans | RecordKind::Ledgers)
@@ -940,25 +872,25 @@ async fn forget_gone(
     Ok(())
 }
 
-/// The notice listing the file at PATH went out: the hub may rewrite it.
-async fn noticed(db: &CoordDb, path: &Path) -> Result<bool, Error> {
-    let key = adopted_key(path);
-    db.read(move |c| Ok(kv_get(c, &key).is_some()))
+/// The folder whose git rules a file at PATH answers to: a mirror's root (its row), else the repository holding it.
+async fn root_for(db: &CoordDb, path: &Path) -> Result<Option<PathBuf>, Error> {
+    if let Some(r) = mirror::root_of(db, path)
         .await
-        .map_err(fail)
+        .map_err(structure::wire_of)?
+    {
+        return Ok(Some(r));
+    }
+    Ok(path
+        .ancestors()
+        .skip(1)
+        .find(|a| a.join(".git").exists())
+        .map(Path::to_path_buf))
 }
 
-/// Whether the file at PATH, adopted under a root (the mark holds it), is git-ignored there now.  A mark without a
-/// root (a file adopted through a write) or a root whose rules cannot be read says no.
+/// Whether the file at PATH is git-ignored now, under the folder [`root_for`] names.  A file under no such folder, or a
+/// root whose rules cannot be read, says no.
 async fn ignored_now(db: &CoordDb, path: &Path) -> Result<bool, Error> {
-    let key = adopted_key(path);
-    let root = db
-        .read(move |c| Ok(kv_get(c, &key)))
-        .await
-        .map_err(fail)?
-        .map(PathBuf::from)
-        .filter(|r| r.is_absolute());
-    let Some(root) = root else {
+    let Some(root) = root_for(db, path).await? else {
         return Ok(false);
     };
     let Ok(rel) = path.strip_prefix(&root) else {
@@ -967,85 +899,10 @@ async fn ignored_now(db: &CoordDb, path: &Path) -> Result<bool, Error> {
     Ok(GitIgnore::load(&root).is_ok_and(|g| g.ignored(rel, false)))
 }
 
-fn base_json(b: &Bases) -> String {
-    let m: serde_json::Map<String, Value> = b
-        .iter()
-        .map(|(id, b)| (id.clone(), json!([b.ver, b.hashes])))
-        .collect();
-    Value::Object(m).to_string()
-}
+/// One imported file read at a time: two reads of one file never land out of order.
+static READ_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn base_of_json(s: &str) -> Bases {
-    let v: Value = serde_json::from_str(s).unwrap_or_default();
-    v.as_object()
-        .map(|m| {
-            m.iter()
-                .map(|(id, b)| {
-                    (
-                        id.clone(),
-                        Base {
-                            ver: b[0].as_i64().unwrap_or(0),
-                            hashes: b[1]
-                                .as_array()
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(|h| h.as_str().map(str::to_owned))
-                                        .collect()
-                                })
-                                .unwrap_or_default(),
-                        },
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// OLD with each piece of IDS now at its text in TEXTS (newest first, the last [`BASE_KEEP`] kept), at the versions
-/// in VERS; the pieces in HOLD (conflicted) keep their old base, and pieces not in IDS are dropped.
-fn next_base(
-    old: &Bases,
-    ids: &[String],
-    texts: &[String],
-    vers: &HashMap<String, i64>,
-    hold: &HashSet<String>,
-) -> Bases {
-    let mut out = Bases::new();
-    for (id, text) in ids.iter().zip(texts) {
-        let prev = old.get(id);
-        if hold.contains(id) {
-            if let Some(b) = prev {
-                out.insert(id.clone(), b.clone());
-            }
-            continue;
-        }
-        let h = merge::digest_piece(text);
-        let mut hashes = vec![h.clone()];
-        hashes.extend(
-            prev.map(|b| b.hashes.clone())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|x| *x != h),
-        );
-        hashes.truncate(BASE_KEEP);
-        out.insert(
-            id.clone(),
-            Base {
-                ver: vers.get(id).copied().unwrap_or(0),
-                hashes,
-            },
-        );
-    }
-    // a conflicted piece the file deleted keeps its base too
-    for id in hold {
-        if let (false, Some(b)) = (out.contains_key(id), old.get(id)) {
-            out.insert(id.clone(), b.clone());
-        }
-    }
-    out
-}
-
-impl Views {
+impl Mirrors {
     /// After each sync, the file's paragraph comments find their paragraphs again through R (set once).
     pub fn set_reanchor(&self, r: Reanchor) {
         crate::soft::done(self.reanchor.set(r).map_err(|_| "set twice"), "records");
@@ -1056,102 +913,13 @@ impl Views {
         crate::soft::done(self.settings.set(s).map_err(|_| "set twice"), "records");
     }
 
-    /// The file at PATH differs from what the hub last wrote or read there (false when it knows nothing of it yet).
-    pub fn changed(&self, path: &Path) -> bool {
-        let last = lock(&self.state).written.get(path).map(|w| w.0.clone());
-        match (last, crate::fsio::read_to_string(path)) {
-            (Some(h), Ok(t)) => view::digest(&t) != h,
-            (Some(_), Err(_)) => true,
-            (None, _) => false,
-        }
-    }
-
-    fn gate(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
-        lock(&self.state)
-            .gates
-            .entry(path.to_path_buf())
-            .or_default()
-            .clone()
-    }
-
-    /// The bases of the file at PATH: kept in memory, from the store after a restart (`kv`, `records-base:PATH`).
-    async fn bases(&self, db: &CoordDb, path: &Path) -> Result<Bases, Error> {
-        if let Some(b) = lock(&self.state).bases.get(path) {
-            return Ok(b.clone());
-        }
-        let key = format!("records-base:{}", path.to_string_lossy());
-        let (b, w) = db
-            .read(move |c| {
-                Ok((
-                    kv_get(c, &key),
-                    kv_get(c, &key.replacen("records-base:", "records-view:", 1)),
-                ))
-            })
-            .await
-            .map_err(fail)?;
-        let b = b.map(|s| base_of_json(&s)).unwrap_or_default();
-        let mut st = lock(&self.state);
-        st.bases.insert(path.to_path_buf(), b.clone());
-        if let Some(w) = w {
-            st.written.entry(path.to_path_buf()).or_insert((w, 0.0));
-        }
-        Ok(b)
-    }
-
-    /// BASE (and HASH, the file's text now) kept for PATH, in memory and, when either changed, in the store.
-    async fn keep(
-        &self,
-        db: &CoordDb,
-        path: &Path,
-        base: Bases,
-        hash: String,
-    ) -> Result<(), Error> {
-        let (old_b, old_w) = {
-            let st = lock(&self.state);
-            (
-                st.bases.get(path).cloned(),
-                st.written.get(path).map(|w| w.0.clone()),
-            )
-        };
-        let p = path.to_string_lossy();
-        let mut pairs = Vec::new();
-        if old_b.as_ref() != Some(&base) {
-            pairs.push((format!("records-base:{p}"), Some(base_json(&base))));
-        }
-        if old_w.as_deref() != Some(hash.as_str()) {
-            pairs.push((format!("records-view:{p}"), Some(hash.clone())));
-        }
-        {
-            let mut st = lock(&self.state);
-            st.bases.insert(path.to_path_buf(), base);
-            st.written.insert(path.to_path_buf(), (hash, now()));
-        }
-        kv_put(db, pairs).await
-    }
-
-    #[cfg(test)]
-    fn hook(&self) -> Option<BeforeWrite> {
-        lock(&self.state).before_write.clone()
-    }
-
-    /// The file at PATH and its records merged, both ways (`docs/develop/records.md`, "Keeping files and records in
-    /// step"): the file is read, parsed and merged piece by piece with the graph against the base; the graph takes
-    /// the file's changes and the file the graph's, a piece both changed keeps the file's text and is flagged; the
-    /// file is re-read just before the rename and the merge starts over when it changed ([`TRIES`] times, then
-    /// `busy`).  Also how many graph changes it made, and the records it newly flagged.
-    pub async fn sync(&self, db: &CoordDb, path: &Path) -> Result<(Flush, u64), Error> {
-        let (f, acts, _) = self.sync_flagged(db, path).await?;
-        Ok((f, acts))
-    }
-
-    /// [`Views::sync`], with the ids it newly flagged.  A plan and its ledger (`<plan>.ledger.md`) are two files that
-    /// say one thing: whichever synced, the plan's tasks' `ledger` data is read from the ledger again.
-    async fn sync_flagged(
-        &self,
-        db: &CoordDb,
-        path: &Path,
-    ) -> Result<(Flush, u64, Vec<String>), Error> {
-        let r = self.sync_inner(db, path).await?;
+    /// The imported file at PATH read into its records, one way (`docs/develop/records.md`, "Imported files"): the
+    /// file is the truth, its text parsed and the graph made to hold it; the hub never writes it.  A mirror is not
+    /// read here (its moves are [`mirror`]'s), nor a file past [`MAX_RECORD_BYTES`] or git-ignored now (the next full
+    /// import forgets it).  A plan and its ledger (`<plan>.ledger.md`) are two files that say one thing: whichever was
+    /// read, the plan's tasks' `ledger` data is read from the ledger again.  How many graph changes it made.
+    pub async fn sync(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
+        let acts = self.read_one(db, path).await?;
         // the branches a ledger's branch counts as merged into (`work.integration-branches`; unbound: main or master)
         let branches = self.settings.get().map_or_else(
             || vec!["main".to_owned(), "master".to_owned()],
@@ -1166,167 +934,40 @@ impl Views {
         {
             tracing::warn!(path = %path.display(), "comments not re-anchored: {e}");
         }
-        Ok(r)
+        Ok(acts)
     }
 
-    async fn sync_inner(
-        &self,
-        db: &CoordDb,
-        path: &Path,
-    ) -> Result<(Flush, u64, Vec<String>), Error> {
-        let gate = self.gate(path);
-        let _held = gate.lock().await;
-        // a file that grew past the limit is never read or rewritten; the next full import forgets it
-        // and so is one that became git-ignored since it was adopted
+    /// [`Mirrors::sync`]'s read of the file into its records, one read at a time.
+    async fn read_one(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
+        let _q = READ_QUEUE.lock().await;
         if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
             || ignored_now(db, path).await?
-        {
-            return Ok((Flush::Unchanged, 0, Vec::new()));
-        }
-        // an adopted file is a view of its records: no merge, the watcher's rules (the file is the user's edit or the
-        // hub's render), then the render
-        if adopt::is_view(db, path).await.map_err(structure::wire_of)? {
-            let digest = |p: &Path| {
-                crate::fsio::read_to_string(p)
-                    .ok()
-                    .map(|t| view::digest(&t))
-            };
-            let was = digest(path);
-            watch::on_view_changed(db, path)
+            || mirror::head(db, path)
                 .await
-                .map_err(structure::wire_of)?;
-            return Ok(match digest(path) {
-                Some(h) if Some(&h) != was.as_ref() => (Flush::Written(h), 0, Vec::new()),
-                _ => (Flush::Unchanged, 0, Vec::new()),
-            });
+                .map_err(structure::wire_of)?
+                .is_some()
+        {
+            return Ok(0);
         }
-        sync_bodies(db, path).await?;
         let Some(kind) = kind_in(&pieces(db, path).await?) else {
-            return Ok((Flush::Unchanged, 0, Vec::new()));
+            return Ok(0);
         };
-        let may_write = noticed(db, path).await?;
-        let mut base = self.bases(db, path).await?;
-        let mut acts = 0;
-        let mut flagged: Vec<String> = Vec::new();
-        for _ in 0..TRIES {
-            // a missing file retires nothing: its records stay until the project forgets them
-            let Ok(raw) = crate::fsio::read_to_string(path) else {
-                return Ok((Flush::Unchanged, acts, flagged));
-            };
-            let live = pieces(db, path).await?;
-            let ops = structure::ops_of(kind, path, &raw, &live).map_err(structure::wire_of)?;
-            let lv: Vec<merge::Live> = live
-                .iter()
-                .map(|p| merge::Live {
-                    id: p.id.clone(),
-                    ver: p.ver,
-                    body: p.body.clone(),
-                    seq: p.seq().unwrap_or(0) as u32,
-                })
-                .collect();
-            let m = merge::merge(&ops, &base, &lv);
-            for id in &m.conflicts {
-                let was = live
-                    .iter()
-                    .find(|p| p.id == *id)
-                    .is_some_and(|p| !p.data["records"]["conflict"].is_null());
-                if !was && !flagged.contains(id) {
-                    flagged.push(id.clone());
-                }
-            }
-            acts += structure::apply_merged(db, path, kind, &ops, &m, &live).await?;
-            let vers: HashMap<String, i64> = pieces(db, path)
-                .await?
-                .into_iter()
-                .map(|p| (p.id, p.ver))
-                .collect();
-            let hold: HashSet<String> = m.conflicts.iter().cloned().collect();
-            let (ids, bodies): (Vec<String>, Vec<String>) =
-                ops.iter().map(|o| (o.id.clone(), o.body.clone())).unzip();
-            // what the file holds now, which the graph has taken
-            let on_disk = next_base(&base, &ids, &bodies, &vers, &hold);
-            if m.text == raw {
-                self.keep(db, path, on_disk, view::digest(&raw)).await?;
-                return Ok((Flush::Unchanged, acts, flagged));
-            }
-            if !may_write {
-                self.keep(db, path, on_disk, view::digest(&raw)).await?;
-                return Ok((Flush::Waiting, acts, flagged));
-            }
-            #[cfg(test)]
-            if let Some(h) = self.hook() {
-                h(path);
-            }
-            if crate::fsio::read_to_string(path).ok().as_deref() != Some(raw.as_str()) {
-                base = on_disk;
-                continue;
-            }
-            write_atomic(path, &m.text).map_err(|e| err(format!("{}: {e}", path.display())))?;
-            let hash = view::digest(&m.text);
-            let written = next_base(&base, &m.order, &m.parts, &vers, &hold);
-            self.keep(db, path, written, hash.clone()).await?;
-            return Ok((Flush::Written(hash), acts, flagged));
-        }
-        let h = crate::fsio::read_to_string(path)
-            .map(|t| view::digest(&t))
-            .unwrap_or_default();
-        self.keep(db, path, base, h).await?;
-        Ok((Flush::Busy, acts, flagged))
+        // a missing file retires nothing: its records stay until the project forgets them
+        let Ok(raw) = crate::fsio::read_to_string(path) else {
+            return Ok(0);
+        };
+        let a = structure::apply_text_as(db, path, kind, &raw, meta())
+            .await
+            .map_err(structure::wire_of)?;
+        Ok((a.created.len() + a.updated.len() + a.retired.len()) as u64)
     }
 
-    /// What a sync of PATH came to, as the events to send: the write, and the records it newly flagged.
-    fn events_of(path: &Path, kind: RecordKind, f: &Flush, flagged: Vec<String>) -> Vec<ViewEvent> {
-        let mut out = Vec::new();
-        if let Flush::Written(hash) = f {
-            out.push(ViewEvent::Written(ViewWritten {
-                path: path.to_string_lossy().into_owned(),
-                kind,
-                hash: hash.clone(),
-            }));
+    /// Every imported file the graph knows, read now.
+    pub async fn sync_all(&self, db: &CoordDb) -> Result<(), Error> {
+        for path in record_files(db).await? {
+            self.sync(db, &path).await?;
         }
-        if !flagged.is_empty() {
-            out.push(ViewEvent::Conflict(RecordsConflict {
-                path: path.to_string_lossy().into_owned(),
-                ids: flagged,
-            }));
-        }
-        out
-    }
-
-    /// Every file the graph knows, synced now.
-    pub async fn sync_all(&self, db: &CoordDb) -> Result<Vec<ViewEvent>, Error> {
-        let mut events = Vec::new();
-        for v in status_core(db, self, None).await?.views {
-            let path = PathBuf::from(&v.path);
-            let (f, _, flagged) = self.sync_flagged(db, &path).await?;
-            events.extend(Self::events_of(&path, v.kind, &f, flagged));
-        }
-        Ok(events)
-    }
-
-    /// The file at PATH (or its records) changed: merge the two after [`DEBOUNCE`] of quiet.  EMIT hears each write.
-    pub fn on_change(
-        &self,
-        db: CoordDb,
-        path: PathBuf,
-        emit: Arc<dyn Fn(ViewEvent) + Send + Sync>,
-    ) {
-        let me = self.clone();
-        let p = path.clone();
-        let h = crate::clock::spawn("records:debounce", async move {
-            crate::clock::sleep(DEBOUNCE).await;
-            let kind = kind_in(&pieces(&db, &p).await.unwrap_or_default());
-            if let Ok((f, _, flagged)) = me.sync_flagged(&db, &p).await
-                && let Some(k) = kind
-            {
-                for e in Self::events_of(&p, k, &f, flagged) {
-                    emit(e);
-                }
-            }
-        });
-        if let Some(old) = lock(&self.state).timers.insert(path, h) {
-            old.abort();
-        }
+        Ok(())
     }
 }
 
@@ -2395,196 +2036,83 @@ async fn ledger_commits(
     .map_err(fail)
 }
 
-/// The conflicted record ID: its file, its file text and the graph's version.
+/// The held mirror a record ID is a piece of: its file, the held bytes and the graph's text of the record.
 async fn conflict_of(db: &CoordDb, id: &str) -> Result<Conflict, Error> {
     let id = id.to_owned();
     let e = db
         .read(move |c| Ok(entity::by_id(c, &id)?))
         .await
         .map_err(fail)?
-        .filter(|e| e.retired_tx.is_none() || !e.data["records"]["conflict"].is_null())
+        .filter(|e| e.retired_tx.is_none())
         .ok_or_else(|| err("no such record"))?;
-    let c = &e.data["records"]["conflict"];
-    if c.is_null() {
-        return Err(err(format!("{} is not in conflict", e.id)));
-    }
+    let path = e.data["records"]["file"].as_str().unwrap_or("").to_owned();
+    let held = match mirror::state(db, Path::new(&path))
+        .await
+        .map_err(structure::wire_of)?
+    {
+        Some(mirror::State::Held { edit, .. }) => edit,
+        _ => return Err(err(format!("{} is not in a held mirror", e.id))),
+    };
+    let bytes = mirror::edits(db, Path::new(&path))
+        .await
+        .map_err(structure::wire_of)?
+        .into_iter()
+        .find(|x| x.id == held)
+        .ok_or_else(|| err(format!("{path}: the held edit is gone")))?;
     Ok(Conflict {
         id: e.id.clone(),
-        path: e.data["records"]["file"].as_str().unwrap_or("").to_owned(),
-        file: c["file"].as_str().unwrap_or("").to_owned(),
+        path,
+        file: bytes.text,
         graph: e.body.clone().unwrap_or_default(),
-        at: c["at"].as_f64().unwrap_or(0.0),
+        at: bytes.at,
     })
 }
 
-/// Resolve the conflicted record ID: KEEP the file's text (it becomes the record's) or the graph's version (written
-/// back into the file).  Then the file is synced.
+/// Resolve the held mirror record ID is in: KEEP the file's bytes (applied as the user's: `mine`) or the graph's
+/// records (the file rendered again from them, the bytes kept as a discarded edit).  The mirror's state after it.
 pub async fn resolve_core(
     db: &CoordDb,
-    views: &Views,
     id: &str,
     keep: Keep,
-) -> Result<(Resolved, Vec<ViewEvent>), Error> {
+) -> Result<(Resolved, mirror::State), Error> {
     let c = conflict_of(db, id).await?;
-    let path = PathBuf::from(&c.path);
-    {
-        let gate = views.gate(&path);
-        let _held = gate.lock().await;
-        let mut base = views.bases(db, &path).await?;
-        let deleted = c.file.is_empty();
-        let (rid, file_text) = (c.id.clone(), c.file.clone());
-        db.write(meta(), move |tx| {
-            let Some(e) = entity::by_id(tx.sql(), &rid)? else {
-                return Ok(());
-            };
-            let clear = json!({"records": {"conflict": null}});
-            match (keep, deleted) {
-                (Keep::File, true) => {
-                    entity::update(
-                        tx,
-                        e.n,
-                        None,
-                        Changes {
-                            data_patch: Some(clear),
-                            ..Default::default()
-                        },
-                    )?;
-                    entity::retire(tx, e.n)?;
-                }
-                (Keep::File, false) => {
-                    let st = status::status_of(
-                        &e.kind,
-                        e.data["records"]["role"].as_str().unwrap_or(""),
-                        &file_text,
-                    );
-                    entity::update(
-                        tx,
-                        e.n,
-                        None,
-                        Changes {
-                            body: Some(Some(file_text)),
-                            status: st.map(Some),
-                            data_patch: Some(clear),
-                            ..Default::default()
-                        },
-                    )?;
-                }
-                (Keep::Graph, _) => {
-                    entity::update(
-                        tx,
-                        e.n,
-                        None,
-                        Changes {
-                            data_patch: Some(clear),
-                            ..Default::default()
-                        },
-                    )?;
-                }
-            }
-            Ok(())
-        })
+    let r = match keep {
+        Keep::File => mirror::Resolution::Mine,
+        Keep::Graph => mirror::Resolution::Record,
+    };
+    let s = mirror::resolve(db, Path::new(&c.path), r)
         .await
-        .map_err(fail)?;
-        // the base now says the file's text was seen: the file is unchanged since, so the side kept wins
-        if deleted {
-            base.remove(&c.id);
-        } else {
-            let b = base.entry(c.id.clone()).or_default();
-            let h = merge::digest_piece(&c.file);
-            b.hashes.retain(|x| *x != h);
-            b.hashes.insert(0, h);
-            b.hashes.truncate(BASE_KEEP);
-        }
-        let w = lock(&views.state)
-            .written
-            .get(&path)
-            .map(|w| w.0.clone())
-            .unwrap_or_default();
-        views.keep(db, &path, base, w).await?;
-    }
-    let (f, _, flagged) = views.sync_flagged(db, &path).await?;
-    let kind = kind_in(&pieces(db, &path).await?);
-    let events = kind
-        .map(|k| Views::events_of(&path, k, &f, flagged))
-        .unwrap_or_default();
+        .map_err(structure::wire_of)?;
     Ok((
         Resolved {
             id: c.id,
             keep,
             path: c.path,
         },
-        events,
+        s,
     ))
 }
 
-/// The follower: after every write of the front's methods, [`DEBOUNCE`] of quiet, then every file is synced (a graph
-/// change reaches its file, a hand edit its records), the editors hear of each write, and the decisions are rendered
-/// as their views ([`render::render_decisions`]).
-pub async fn follow(front: Arc<dyn Host>) {
-    let signals = front.writer().signals.clone();
-    // the views against their last renders first: an edit made while the hub was down is applied now
-    if let Err(e) = watch::reconcile_all(&front.writer().db).await {
-        tracing::warn!("records: views not reconciled at start: {}", e.message());
-    }
-    loop {
-        signals.records.notified().await;
-        loop {
-            tokio::select! {
-                () = signals.records.notified() => {}
-                () = crate::clock::sleep(DEBOUNCE) => break,
-            }
-        }
-        pass(&*front).await;
-    }
-}
-
-/// The follower's pass after a quiet [`DEBOUNCE`]: every file synced (a record's change, a status among them, reaches
-/// its view), the editors told of each write, and the decisions rendered as their views.
+/// The follower's pass, a quiet [`DEBOUNCE`] after the front's writes (the mirrors' task, `ratatoskr::records::watch`,
+/// waits for it and runs it in order with the OS's events): every mirror told its records may have changed (a clean one is
+/// rendered when they did; each move broadcast as `mirror-state`), and the decisions rendered as their mirrors.
 pub async fn pass(front: &dyn Host) {
-    match front.records().sync_all(&front.writer().db).await {
-        Ok(events) => {
-            for e in events {
-                let (name, body) = e.parts();
-                front.broadcast(name, body);
-            }
-        }
-        Err(e) => tracing::warn!("records: {}", e.message),
-    }
-    // the decisions' views (work tracking §5.8): a recorded or changed decision is a doc Hrafn indexes
-    if let Err(e) = render::render_decisions(&front.writer().db).await {
+    let db = &front.writer().db;
+    // the decisions' mirrors (work tracking §5.8): a recorded or changed decision is a doc Hrafn indexes
+    if let Err(e) = render::render_decisions(db).await {
         tracing::warn!("records: decisions not rendered: {}", e.message());
     }
-}
-
-/// How often the view watcher looks at the adopted views' files.
-const VIEW_POLL: Duration = Duration::from_secs(2);
-
-/// The view watcher, the caller of [`Views::on_change`] for adopted views: every [`VIEW_POLL`] each view file's size
-/// and mtime, and a file that changed (or went) is synced after [`DEBOUNCE`] (the watcher's rules, `watch.rs`).  A poll
-/// of a few dozen stats, so it needs no project watcher on the org folder (which would index it).
-pub async fn watch_views(front: Arc<dyn Host>) {
-    let mut seen: HashMap<PathBuf, Option<(u64, std::time::SystemTime)>> = HashMap::new();
-    loop {
-        crate::clock::sleep(VIEW_POLL).await;
-        let db = front.writer().db.clone();
-        let Ok(views) = adopt::views(&db).await else {
-            continue;
-        };
-        for v in views {
-            let now = std::fs::metadata(&v.path)
-                .ok()
-                .and_then(|m| Some((m.len(), m.modified().ok()?)));
-            // a view seen for the first time is looked at too: it may have been edited since its adoption
-            let changed = seen.get(&v.path) != Some(&now);
-            seen.insert(v.path.clone(), now);
-            if changed {
-                let f = front.clone();
-                let emit: Arc<dyn Fn(ViewEvent) + Send + Sync> = Arc::new(move |e: ViewEvent| {
-                    let (name, body) = e.parts();
-                    f.broadcast(name, body);
-                });
-                front.records().on_change(db.clone(), v.path, emit);
-            }
+    let live = match mirror::live(db).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("records: mirrors not read: {}", e.message());
+            return;
+        }
+    };
+    for path in live {
+        match mirror::records_changed(db, &path).await {
+            Ok(s) => front.broadcast("mirror-state", worker::state_body(&path, &s)),
+            Err(e) => tracing::warn!(path = %path.display(), "records: {}", e.message()),
         }
     }
 }
@@ -2601,9 +2129,9 @@ async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
     .map_err(fail)
 }
 
-/// The adoption of ROOT's record files: on the first one the files and the graph store are backed up and the notice
-/// goes out (EMIT) before anything is rewritten; files the graph does not have yet are imported (their text as the
-/// records), the others merged ([`Views::sync`]).  A dry run reads and counts.
+/// The import of ROOT's record files: when a file is new to the graph the files and the graph store are backed up and
+/// the notice goes out (EMIT); files the graph does not have yet are imported (their text as the records), the others
+/// read again one way ([`Mirrors::sync`]); a mirror is left to its moves.  A dry run reads and counts.
 /// What an import tells and asks: who hears its events, and the deny-list that keeps the user's notes out.
 #[derive(Clone, Copy)]
 pub struct Ears<'a> {
@@ -2618,7 +2146,7 @@ pub const PERSONAL_NOTES_REFUSAL: &str =
 #[allow(clippy::too_many_arguments)] // the plan's signature: ROOT, the kind filter, the one file, the flags
 pub async fn import_core(
     db: &CoordDb,
-    views: &Views,
+    mirrors: &Mirrors,
     hub: &Path,
     root: &Path,
     only: Option<RecordKind>,
@@ -2635,7 +2163,7 @@ pub async fn import_core(
         return Err(err(PERSONAL_NOTES_REFUSAL));
     }
     // "not for this project": a root (or a folder of one) whose `records.adopt` is off adopts nothing
-    if !adopt_on(views, root).await? {
+    if !adopt_on(mirrors, root).await? {
         return Err(refuse(format!(
             "records.adopt is off for {} (records/forget-root); import with adopt: true to adopt it again",
             root.display()
@@ -2647,7 +2175,7 @@ pub async fn import_core(
     let git = GitIgnore::load(root).map_err(err)?;
     let (mut found, mut skips) = discover(root, only, &ign, &git);
     // a folder below the root that was forgotten stays forgotten: nothing under it is adopted or listed as skipped
-    let forgotten = forgotten_below(views, root).await?;
+    let forgotten = forgotten_below(mirrors, root).await?;
     found.retain(|f| !forgotten.iter().any(|g| f.path.starts_with(g)));
     skips.retain(|s| !forgotten.iter().any(|g| Path::new(&s.path).starts_with(g)));
     if let Some(one) = one {
@@ -2684,13 +2212,14 @@ pub async fn import_core(
             || v == Verdict::OptedIn
             || (board_only && f.kind == RecordKind::Board && v == Verdict::Board)
     });
+    // a file the graph holds no records of yet is new: the import backs up and tells of it
     let mut fresh = Vec::new();
     for f in &found {
-        if !noticed(db, &f.path).await? {
+        if pieces(db, &f.path).await?.is_empty() {
             fresh.push(f);
         }
     }
-    // the first adoption of a file backs up (every call, a backup of everything: opening Work imports each time)
+    // the first import of a file backs up (every call, a backup of everything: opening Work imports each time)
     let backup_dir = if dry || fresh.is_empty() {
         None
     } else {
@@ -2700,16 +2229,17 @@ pub async fn import_core(
         }
         Some(dir)
     };
-    // an adopted file is a view of its records: the walker reads it no more (the watcher takes the user's edits)
+    // a mirror is written from its records: the walker reads it no more (the OS watch takes its edits)
     let mut adopted = HashSet::new();
     for f in &found {
-        if adopt::is_view(db, &f.path)
+        if adopt::is_mirror(db, &f.path)
             .await
             .map_err(structure::wire_of)?
         {
             adopted.insert(f.path.clone());
         }
     }
+    let is_fresh = |p: &Path| fresh.iter().any(|f| f.path == p);
     let mut files = Vec::new();
     for f in &found {
         let has = !pieces(db, &f.path).await?.is_empty();
@@ -2722,8 +2252,7 @@ pub async fn import_core(
                 ops: 0,
             });
         } else if dry || !has {
-            let back = !noticed(db, &f.path).await?;
-            files.push(import_one(db, f, dry, back, meta()).await?);
+            files.push(import_one(db, f, dry, is_fresh(&f.path), meta()).await?);
         } else {
             files.push(ImportedFile {
                 path: f.path.to_string_lossy().into_owned(),
@@ -2754,30 +2283,14 @@ pub async fn import_core(
                 .as_ref()
                 .map(|d| d.to_string_lossy().into_owned()),
         }));
-        kv_put(
-            db,
-            fresh
-                .iter()
-                .map(|f| {
-                    (
-                        adopted_key(&f.path),
-                        Some(root.to_string_lossy().into_owned()),
-                    )
-                })
-                .collect(),
-        )
-        .await?;
     }
     for (f, row) in found.iter().zip(files.iter_mut()) {
         if adopted.contains(&f.path) {
             continue;
         }
-        let (fl, acts, flagged) = views.sync_flagged(db, &f.path).await?;
+        let acts = mirrors.sync(db, &f.path).await?;
         row.entities += acts;
         row.ops += acts;
-        for e in Views::events_of(&f.path, f.kind, &fl, flagged) {
-            emit(e);
-        }
     }
     if only.is_none() && one.is_none() {
         let list = (!skips.is_empty()).then(|| json!(skips).to_string());
@@ -2809,10 +2322,11 @@ fn status_warnings(found: &[Found]) -> Vec<String> {
     out
 }
 
-/// The files the graph knows, and where each stands.
+/// The files the graph knows, and where each stands: an imported file by its bytes now, a mirror from its row (the
+/// digest it was rendered at, whether the file differs from it, and its head when it is held).
 pub async fn status_core(
     db: &CoordDb,
-    views: &Views,
+    _mirrors: &Mirrors,
     only: Option<&Path>,
 ) -> Result<ViewsAnswer, Error> {
     let rows: Vec<(String, String)> = db
@@ -2827,7 +2341,7 @@ pub async fn status_core(
         })
         .await
         .map_err(fail)?;
-    let mut by_file: Vec<(PathBuf, RecordKind, String, Vec<String>)> = Vec::new();
+    let mut by_file: Vec<(PathBuf, RecordKind, String)> = Vec::new();
     for (id, data) in rows {
         let d: Value = serde_json::from_str(&data).unwrap_or_default();
         let (Some(file), Some(kind)) = (
@@ -2837,37 +2351,33 @@ pub async fn status_core(
             continue;
         };
         let path = PathBuf::from(file);
-        if only.is_some_and(|o| o != path) {
+        if only.is_some_and(|o| o != path) || by_file.iter().any(|v| v.0 == path) {
             continue;
         }
-        let conflicted = !d["records"]["conflict"].is_null();
-        match by_file.iter_mut().find(|v| v.0 == path) {
-            Some(v) => {
-                if conflicted {
-                    v.3.push(id);
-                }
-            }
-            None => {
-                let c = if conflicted {
-                    vec![id.clone()]
-                } else {
-                    Vec::new()
-                };
-                by_file.push((path, kind, id, c));
-            }
-        }
+        by_file.push((path, kind, id));
     }
     let mut out = Vec::new();
-    for (path, kind, entity, conflicts) in by_file {
-        views.bases(db, &path).await?;
-        let last = lock(&views.state).written.get(&path).cloned();
+    for (path, kind, entity) in by_file {
+        let now = crate::fsio::read_to_string(&path)
+            .ok()
+            .map(|t| view::digest(&t));
+        let (hash, changed, conflicts) =
+            match mirror::state(db, &path).await.map_err(structure::wire_of)? {
+                Some(mirror::State::Clean { rendered, .. }) => {
+                    let changed = now.as_ref() != Some(&rendered);
+                    (Some(rendered), changed, Vec::new())
+                }
+                Some(mirror::State::Held { .. }) => (now, true, vec![entity.clone()]),
+                Some(mirror::State::Detached { .. }) | None => (now, false, Vec::new()),
+                Some(_) => (now, true, Vec::new()),
+            };
         out.push(ViewStatus {
             path: path.to_string_lossy().into_owned(),
             kind,
             entity,
-            written: last.as_ref().map(|l| l.1).filter(|t| *t > 0.0),
-            changed: last.is_some() && views.changed(&path),
-            hash: last.map(|l| l.0),
+            written: None,
+            changed,
+            hash,
             conflicts,
         });
     }
@@ -2975,6 +2485,10 @@ pub async fn adopt_files(
     )
     .await
     .map_err(structure::wire_of)?;
+    if !dry && !r.adopted.is_empty() {
+        // new mirrors: the mirrors' task watches their folders from its next pass
+        f.writer().signals.records.notify_one();
+    }
     problems.extend(r.problems.into_iter().map(|x| AdoptProblem {
         file: x.file,
         task: x.task,
@@ -2996,73 +2510,49 @@ pub async fn adopt_files(
     })
 }
 
-/// `records/views`: every adopted view.
+/// `records/views`: every mirror that is not detached, from its row (the digest of its last render when it is clean).
 pub async fn adopted_views(
     f: &dyn Host,
     _: &Caller,
     _: runstav::methods::Empty,
 ) -> Result<runstav::methods::records::AdoptedViews, Error> {
     use runstav::methods::records::{AdoptedView, AdoptedViews};
-    let vs = adopt::views(&f.writer().db)
-        .await
-        .map_err(structure::wire_of)?;
-    Ok(AdoptedViews {
-        views: vs
-            .into_iter()
-            .map(|v| AdoptedView {
-                path: v.path.to_string_lossy().into_owned(),
-                entity: v.entity,
-                last_render: v.last_render,
-            })
-            .collect(),
-    })
+    let db = &f.writer().db;
+    let mut views = Vec::new();
+    for (path, state) in mirror::all(db).await.map_err(structure::wire_of)? {
+        let Some(entity) = mirror::head(db, &path).await.map_err(structure::wire_of)? else {
+            continue;
+        };
+        let last_render = match state {
+            mirror::State::Clean { rendered, .. } => Some(rendered),
+            _ => None,
+        };
+        views.push(AdoptedView {
+            path: path.to_string_lossy().into_owned(),
+            entity,
+            last_render,
+        });
+    }
+    Ok(AdoptedViews { views })
 }
 
-/// `records/claim`: the view files among PATHS claimed for [`watch::CLAIM_SECS`] (an edit event with `claim: true`,
-/// as `report_edit` with `claim` writes one): the watcher does not apply the change it sees then.
+/// `records/claim`: AGENT's claim on the mirrors among PATHS, opened before its command runs (a `mirror_claim` row,
+/// [`mirror::claim_open`]): a change seen while it is open is the agent's, and held.  It ends on the release, the
+/// agent's session end or a hub restart, never by time.
 pub async fn claim(
     f: &dyn Host,
     _: &Caller,
     p: runstav::methods::records::ClaimParams,
 ) -> Result<runstav::methods::records::Claimed, Error> {
-    let db = &f.writer().db;
-    let mut rel = Vec::new();
-    for a in &p.paths {
-        let path = lexical(Path::new(a.as_str()));
-        if adopt::is_view(db, &path)
-            .await
-            .map_err(structure::wire_of)?
-        {
-            rel.push(
-                path.strip_prefix("/")
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        }
-    }
-    let views = rel.len() as u64;
-    if !rel.is_empty() {
-        let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
-        db.write(meta(), move |tx| {
-            norn::write::event::event(
-                tx,
-                norn::write::event::Event {
-                    at: crate::clock::wall_secs(),
-                    agent: Some(agent),
-                    job: None,
-                    task: None,
-                    kind: norn::write::event::EventKind::Edit,
-                    summary: "claim".into(),
-                    data: Some(json!({"root": "/", "paths": rel, "claim": true})),
-                    turn: false,
-                },
-            )?;
-            Ok(())
-        })
+    let paths: Vec<PathBuf> = p
+        .paths
+        .iter()
+        .map(|a| lexical(Path::new(a.as_str())))
+        .collect();
+    let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
+    let views = mirror::claim_open(&f.writer().db, &agent, &paths)
         .await
-        .map_err(fail)?;
-    }
+        .map_err(structure::wire_of)?;
     Ok(runstav::methods::records::Claimed { views })
 }
 
@@ -3152,11 +2642,8 @@ pub async fn edited(
 }
 
 pub async fn status(f: &dyn Host, _: &Caller, p: ByPath) -> Result<ViewsAnswer, Error> {
-    // an edit is read when somebody looks
-    for e in f.records().sync_all(&f.writer().db).await? {
-        let (name, body) = e.parts();
-        f.broadcast(name, body);
-    }
+    // an imported file's edit is read when somebody looks
+    f.records().sync_all(&f.writer().db).await?;
     status_core(
         &f.writer().db,
         f.records(),
@@ -3165,58 +2652,25 @@ pub async fn status(f: &dyn Host, _: &Caller, p: ByPath) -> Result<ViewsAnswer, 
     .await
 }
 
-/// "Not for this project": every record of a file under ROOT retired (with the links and rulings it made, and its
-/// marks), and ROOT's `records.adopt` turned off; the files are never touched.
+/// "Not for this project": every record of a file under ROOT retired (with the links and rulings it made), every
+/// mirror there detached, and ROOT's `records.adopt` turned off; the files are never touched.
 pub async fn forget_root_core(
     db: &CoordDb,
-    views: &Views,
+    mirrors: &Mirrors,
     root: &Path,
 ) -> Result<Forgotten, Error> {
     let root = lexical(root);
-    // the files the graph holds records of under ROOT, and the ones adopted there
-    let under = root.clone();
-    let files: Vec<PathBuf> = db
-        .read(move |c| {
-            let mut out: Vec<String> = {
-                let mut q = c.prepare(
-                    "select distinct json_extract(data, '$.records.file') from entity \
-                     where source like 'records:%' and retired_tx is null",
-                )?;
-                q.query_map([], |r| r.get::<_, Option<String>>(0))?
-                    .filter_map(|r| r.transpose())
-                    .collect::<Result<_, _>>()?
-            };
-            let mut q = c.prepare("select key from kv where key like 'records-adopted:%'")?;
-            for k in q.query_map([], |r| r.get::<_, String>(0))? {
-                if let Some(p) = k?.strip_prefix("records-adopted:") {
-                    out.push(p.to_owned());
-                }
-            }
-            out.sort();
-            out.dedup();
-            Ok(out
-                .into_iter()
-                .map(PathBuf::from)
-                .filter(|p| p.starts_with(&under))
-                .collect())
-        })
-        .await
-        .map_err(fail)?;
+    // the files the graph holds records of under ROOT, and the mirrors there
+    let mut files: Vec<PathBuf> = record_files(db).await?;
+    files.extend(mirror::live(db).await.map_err(structure::wire_of)?);
+    files.retain(|p| p.starts_with(&root));
+    files.sort();
+    files.dedup();
     let mut pieces = 0;
     for f in &files {
         pieces += forget_file(db, f).await?;
     }
-    {
-        let mut st = lock(&views.state);
-        for f in &files {
-            st.bases.remove(f);
-            st.written.remove(f);
-            if let Some(t) = st.timers.remove(f) {
-                t.abort();
-            }
-        }
-    }
-    set_adopt(views, &root, false).await?;
+    set_adopt(mirrors, &root, false).await?;
     kv_set(db, skipped_key(&root), None).await?;
     Ok(Forgotten {
         pieces,
@@ -3226,8 +2680,8 @@ pub async fn forget_root_core(
 
 /// ROOT's `records.adopt` (the project-local file of its project): off after `records/forget-root`, on again by
 /// `records/import {adopt: true}`.
-pub async fn set_adopt(views: &Views, root: &Path, on: bool) -> Result<(), Error> {
-    let Some(settings) = views.settings.get().cloned() else {
+pub async fn set_adopt(mirrors: &Mirrors, root: &Path, on: bool) -> Result<(), Error> {
+    let Some(settings) = mirrors.settings.get().cloned() else {
         return Err(refuse("the hub's settings are not bound to the records"));
     };
     let root = lexical(root);
@@ -3256,11 +2710,8 @@ pub async fn conflict(
 }
 
 pub async fn resolve(f: &dyn Host, _: &Caller, p: ResolveParams) -> Result<Resolved, Error> {
-    let (r, events) = resolve_core(&f.writer().db, f.records(), p.id.as_str(), p.keep).await?;
-    for e in events {
-        let (name, body) = e.parts();
-        f.broadcast(name, body);
-    }
+    let (r, s) = resolve_core(&f.writer().db, p.id.as_str(), p.keep).await?;
+    f.broadcast("mirror-state", worker::state_body(Path::new(&r.path), &s));
     Ok(r)
 }
 
@@ -3356,22 +2807,19 @@ async fn tool_call(
         Gate::Never(why) => return Err(refuse(why)),
     }
     // a field only the user sets stays the user's: an agent may keep the graph's version, not the file's
-    if keep_file && merge::touches_user_only(&c.file) {
+    if keep_file && saga::user_only::touches_user_only(&c.file) {
         return Err(refuse(
             "the file's text changes a field only the user may set; the user resolves it",
         ));
     }
     let keep = if keep_file { Keep::File } else { Keep::Graph };
-    let (r, events) = resolve_core(db, f.records(), &id, keep).await?;
-    for e in events {
-        let (name, body) = e.parts();
-        f.broadcast(name, body);
-    }
+    let (r, s) = resolve_core(db, &id, keep).await?;
+    f.broadcast("mirror-state", worker::state_body(Path::new(&r.path), &s));
     Ok(json!(r).to_string())
 }
 
-/// The records' fixture: an org folder of saga's fixture files, a work db and the views (for stjorn's tests and
-/// ratatoskr's, which build a hub front).
+/// The records' fixture: an org folder of saga's fixture files, a work db and the records' bindings (for stjorn's
+/// tests and ratatoskr's, which build a hub front).
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture {
     use super::*;
@@ -3404,9 +2852,9 @@ pub mod fixture {
         pub root: PathBuf,
         pub hub: PathBuf,
         pub db: CoordDb,
-        pub views: Views,
+        pub mirrors: Mirrors,
         pub deny: DenyList,
-        /// The settings the views read `records.adopt` from, over `<dir>/config`.
+        /// The settings the records read `records.adopt` from, over `<dir>/config`.
         pub settings: Arc<hattr::Settings>,
         pub _store: urdr::Store,
     }
@@ -3425,13 +2873,13 @@ pub mod fixture {
         let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
         let settings = Arc::new(hattr::Settings::new());
         settings.open(config.clone(), runtime);
-        let views = Views::default();
-        views.bind_settings(settings.clone());
+        let mirrors = Mirrors::default();
+        mirrors.bind_settings(settings.clone());
         Fix {
             hub: dir.path().join("hub"),
             root,
             db,
-            views,
+            mirrors,
             deny: DenyList::load(&dir.path().join("home"), &config),
             settings,
             _store,
@@ -3448,12 +2896,12 @@ pub mod fixture {
             only: Option<RecordKind>,
             dry: bool,
         ) -> (ImportReport, Vec<ViewEvent>) {
-            let heard = Arc::new(Mutex::new(Vec::new()));
+            let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
             let h = heard.clone();
             let emit = move |e: ViewEvent| saman::lock(&h).push(e);
             let r = import_core(
                 &self.db,
-                &self.views,
+                &self.mirrors,
                 &self.hub,
                 &self.root,
                 only,
@@ -3469,8 +2917,9 @@ pub mod fixture {
             let heard = saman::lock(&heard).clone();
             (r, heard)
         }
-        pub async fn sync(&self, p: &Path) -> Flush {
-            self.views.sync(&self.db, p).await.unwrap().0
+        /// The imported file at P read again; how many graph changes it made.
+        pub async fn sync(&self, p: &Path) -> u64 {
+            self.mirrors.sync(&self.db, p).await.unwrap()
         }
         pub async fn count(&self, sql: &'static str) -> i64 {
             self.db
