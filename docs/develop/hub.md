@@ -1629,6 +1629,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/telemetry/range` | user | `{from: natnum, ids?: [string], level: string, runner: Id, step_ms?: natnum, to: natnum}` | `{markers?: [TelemetryMarker], series?: [TelemetrySeries]}` | no |
 | `runners/telemetry/subscribe` | user | `{every_ms?: natnum, ids?: [string], level: string, runner: Id}` | `{every_ms: natnum, level: string, runner: Id, watch: natnum}` | no |
 | `runners/unbench` | user | `{name: Id}` | `Runner` | yes |
+| `runners/upgrade` | user | `{name: Id}` | `Runner` | yes |
 | `runners/uses` | user, agent | `{item: string}` | `{holders?: [string]}` | no |
 | `runners/why` | user, agent | `{at?: natnum, job: string}` | `{lines?: [string]}` | no |
 | `say/end` | user | `{id: Id}` | `boolean` | yes |
