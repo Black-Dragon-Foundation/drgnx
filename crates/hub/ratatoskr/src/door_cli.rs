@@ -146,6 +146,13 @@ pub enum Sub {
         paths: Vec<String>,
         agent: Option<String>,
     },
+    /// Files an edit changed, reported with the tool that made it (`records/edited`, the org's edit hook).
+    RecordsEdited {
+        paths: Vec<String>,
+        tool: String,
+        agent: Option<String>,
+        note: Option<String>,
+    },
     /// The merge queue (`queue/list`).
     QueueList,
     /// A merge at the queue's end (`queue/write add`).
@@ -725,6 +732,22 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             let a = hub("records/claim", p)?;
             Ok((format!("claimed {} views\n", a["views"]), a, true))
         }
+        Sub::RecordsEdited {
+            paths,
+            tool,
+            agent,
+            note,
+        } => {
+            let mut p = json!({"paths": paths, "tool": tool});
+            if let Some(a) = agent {
+                p["agent"] = json!(a);
+            }
+            if let Some(n) = note {
+                p["note"] = json!(n);
+            }
+            let a = hub("records/edited", p)?;
+            Ok((format!("reported {} files\n", a["touched"]), a, true))
+        }
         Sub::QueueList => {
             let a = hub("queue/list", json!({}))?;
             let mut out = String::new();
@@ -1137,6 +1160,40 @@ mod tests {
         assert_eq!(p("records", &["views"]).unwrap().sub, Sub::RecordsViews);
         assert!(p("records", &["status", "--dry-run"]).is_err());
         assert!(p("records", &["adopt"]).is_err());
+    }
+
+    /// [work tracking §5.7] `records edited` reports the files and the tool (with the agent and a rule note when
+    /// given) through `records/edited`; it needs a tool and a file, and `--tool`/`--note` go with it alone.
+    #[test]
+    fn records_edited_reports_the_tool_and_the_note() {
+        let c = p(
+            "records",
+            &[
+                "edited",
+                "/o/src/a.rs",
+                "--tool",
+                "script",
+                "--agent",
+                "claude:s1",
+                "--note",
+                "edit source with the Edit tool",
+            ],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"touched": 1}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/edited".into(),
+                json!({"paths": ["/o/src/a.rs"], "tool": "script", "agent": "claude:s1",
+                       "note": "edit source with the Edit tool"})
+            )]
+        );
+        assert!(r.unwrap().2);
+        assert!(p("records", &["edited", "/o/a.rs"]).is_err());
+        assert!(p("records", &["edited", "--tool", "edit"]).is_err());
+        assert!(p("records", &["views", "--tool", "edit"]).is_err());
+        assert!(p("records", &["views", "--note", "x"]).is_err());
     }
 
     #[test]

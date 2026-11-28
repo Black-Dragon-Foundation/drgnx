@@ -31,6 +31,7 @@ pub mod runners;
 pub mod spend;
 pub mod steps;
 pub mod tasks;
+pub mod touched;
 pub mod work;
 
 /// A coordination writer's error as the graph writer's.

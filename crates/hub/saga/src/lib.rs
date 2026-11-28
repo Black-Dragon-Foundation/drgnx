@@ -17,4 +17,5 @@ pub mod record;
 pub mod spec;
 pub mod status;
 pub mod table;
+pub mod templates;
 pub mod view;

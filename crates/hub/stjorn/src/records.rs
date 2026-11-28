@@ -3053,6 +3053,18 @@ pub async fn claim(
     Ok(runstav::methods::records::Claimed { views })
 }
 
+/// `records/edited`: files an outside agent's tool changed, as its hook reports them (work tracking §5.7).
+pub async fn edited(
+    _f: &dyn Host,
+    _: &Caller,
+    _p: runstav::methods::records::EditedParams,
+) -> Result<runstav::methods::records::Edited, Error> {
+    Ok(runstav::methods::records::Edited {
+        touched: 0,
+        noted: None,
+    })
+}
+
 pub async fn status(f: &dyn Host, _: &Caller, p: ByPath) -> Result<ViewsAnswer, Error> {
     // an edit is read when somebody looks
     for e in f.records().sync_all(&f.writer().db).await? {

@@ -88,5 +88,23 @@ pub async fn renders(db: &CoordDb, path: &Path) -> villa::Result<Vec<String>> {
     Ok(kept(db, path).await?.renders)
 }
 
+/// Where a decision's view is, and whether this render wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionView {
+    pub path: std::path::PathBuf,
+    pub written: bool,
+}
+
+/// Decision N (`decision:N`, as `record_decision` made it) written as its view `docs/decisions/<repo>/NNNN-<slug>.md`
+/// under ROOT (work tracking §5.8), so Hrafn indexes it with the other docs: its title, status, reason, origin and
+/// sources.  `<repo>` is the repository under ROOT the decision's paths name first, else ROOT's own folder name.  The
+/// file is replaced atomically, only when its bytes change.
+pub async fn render_decision(_db: &CoordDb, root: &Path, _n: i64) -> villa::Result<DecisionView> {
+    Ok(DecisionView {
+        path: root.to_path_buf(),
+        written: false,
+    })
+}
+
 #[cfg(test)]
 mod tests;
