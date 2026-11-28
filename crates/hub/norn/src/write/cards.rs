@@ -705,7 +705,7 @@ mod tests {
     }
 
     /// [Task 19] An agent asks for an acceptance level through a card; only the user's tx settles it (an agent, an
-    /// outside agent and the hub itself are refused, by settle and by a state change alike), and the card holds only
+    /// outside agent and the hub itself are refused; a change through `card_set`: the next test), and the card holds only
     /// the ids and the level, which must be one of the three. An agent asks only in its own name.
     #[test]
     fn an_accept_level_card_is_settled_only_by_the_user() {
@@ -758,15 +758,6 @@ mod tests {
             let mut tx = tx_as(&mut c, actor, class);
             let r = card_settle(&mut tx, id, "allow", 2.0);
             assert!(matches!(r, Err(CoordError::Refused(_))), "{actor}: {r:?}");
-            let set = CardSet {
-                state: Some("settled".into()),
-                ..CardSet::default()
-            };
-            let r = card_set(&mut tx, id, set, 2.0);
-            assert!(
-                matches!(r, Err(CoordError::Refused(_))),
-                "{actor} set: {r:?}"
-            );
             drop(tx);
             assert_eq!(card_row(&c, id).2, "open", "{actor}");
         }
@@ -775,6 +766,57 @@ mod tests {
         tx.commit_for_test().unwrap();
         assert_eq!(card_row(&c, id).2, "settled");
         assert_eq!(card_row(&c, id).3.as_deref(), Some("allow"));
+    }
+
+    /// [Task 19] No tx but the user's changes an acceptance level card: not its state, its data (the level) or its
+    /// title; another kind of card stays as before.
+    #[test]
+    fn only_the_user_changes_an_accept_level_card() {
+        use urdr::graph::Class;
+        let mut c = db7();
+        let mut tx = tx_as(&mut c, "agent:s-1", Class::Agent);
+        let id = accept_level_card(&mut tx, "task:t-1", "agent:s-1", "off", 1.0).unwrap();
+        let other = card_create(&mut tx, card("rate"), 1.0).unwrap();
+        tx.commit_for_test().unwrap();
+        let changes = || {
+            [
+                CardSet {
+                    state: Some("settled".into()),
+                    ..CardSet::default()
+                },
+                CardSet {
+                    data: Some(
+                        json!({"asked_by": "agent:s-1", "level": "full-auto", "task": "task:t-1"}),
+                    ),
+                    ..CardSet::default()
+                },
+                CardSet {
+                    title: Some("t".into()),
+                    ..CardSet::default()
+                },
+            ]
+        };
+        for (actor, class) in [
+            ("agent:s-1", Class::Agent),
+            ("ext:claude:1-abc", Class::Ext),
+            ("hub", Class::System),
+        ] {
+            let mut tx = tx_as(&mut c, actor, class);
+            for set in changes() {
+                let r = card_set(&mut tx, id, set.clone(), 2.0);
+                assert!(
+                    matches!(r, Err(CoordError::Refused(_))),
+                    "{actor} {set:?}: {r:?}"
+                );
+            }
+            card_set(&mut tx, other, changes()[2].clone(), 2.0).unwrap();
+            drop(tx);
+            assert_eq!(card_row(&c, id).2, "open", "{actor}");
+        }
+        let mut tx = tx_as(&mut c, "user", Class::User);
+        card_set(&mut tx, id, changes()[0].clone(), 3.0).unwrap();
+        tx.commit_for_test().unwrap();
+        assert_eq!(card_row(&c, id).2, "settled");
     }
 
     #[test]
