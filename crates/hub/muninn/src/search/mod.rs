@@ -457,16 +457,38 @@ pub enum InstallFailure {
 }
 
 /// MODEL's install row; none: never asked for.
-pub async fn install_state(_db: &urdr::Handle, _model: &str) -> Option<Install> {
-    None
+pub async fn install_state(db: &urdr::Handle, model: &str) -> Option<Install> {
+    let text = crate::gateway::kv_get(db, &install_key(model)).await?;
+    serde_json::from_str(&text).ok()
 }
 
 /// MODEL's install row is STATE.
-pub async fn set_install(_db: &urdr::Handle, _model: &str, _state: &Install) {}
+pub async fn set_install(db: &urdr::Handle, model: &str, state: &Install) {
+    match serde_json::to_string(state) {
+        Ok(text) => crate::gateway::kv_set(db, &install_key(model), &text).await,
+        Err(e) => tracing::warn!("the install of {model} does not encode: {e}"),
+    }
+}
 
 /// At the hub's start: MODEL's install that was running when the hub ended has failed (`Interrupted`); a download asked
 /// again resumes its parts.
-pub async fn install_at_start(_db: &urdr::Handle, _model: &str) {}
+pub async fn install_at_start(db: &urdr::Handle, model: &str) {
+    if let Some(Install::Installing { .. }) = install_state(db, model).await {
+        set_install(
+            db,
+            model,
+            &Install::Failed {
+                reason: InstallFailure::Interrupted,
+            },
+        )
+        .await;
+    }
+}
+
+/// The `kv` key of MODEL's install row.
+fn install_key(model: &str) -> String {
+    format!("search.install.{model}")
+}
 
 /// A row of the model table, or `test-tiny` in a test-hooks build.
 pub fn model(id: &str) -> Option<&'static ModelSpec> {

@@ -1698,7 +1698,11 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
 
 - **The download (`muninn/src/search/`).** `download` fetches exactly a table row's files into `<cache>/models`, from
   `drgnx-search-model-mirror` or the Hugging Face host at `{base}/{repo}/resolve/{revision}/{file}`, and only with a `Consent`
-  whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`). The target of `resolve/` is a
+  whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`). Each model's install is a
+  row there too (`search.install.<model>`: `Installing{started} | Installed{sha} | Failed{Interrupted | Download}`),
+  written by the download alone, at its start and its end; at the hub's start an `Installing` row (the hub ended
+  during it) becomes `Failed{Interrupted}` (`install_at_start`), and a download asked again resumes its parts. The
+  readers still look at the files (`gguf_ready`, the engine's marker): moving them onto the row is left. The target of `resolve/` is a
   signed URL on another host, so redirects are followed by hand: at most 3, to https only (plain http only between loopback
   addresses, for a local mirror and the test host), with no credentials in the URL. Each file is written to `<file>.part`,
   verified and renamed. A failed run keeps its parts, and the next one asks `resolve/` again and resumes with `Range`. Nothing

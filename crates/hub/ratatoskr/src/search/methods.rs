@@ -122,6 +122,25 @@ pub struct Hub {
     engine_wait: Mutex<Option<String>>,
 }
 
+/// MODEL's install row: a download runs from now.
+async fn installing(db: &urdr::Handle, model: &str) {
+    let started = clock::wall_secs().max(0.0) as u64;
+    super::set_install(db, model, &super::Install::Installing { started }).await;
+}
+
+/// MODEL's install row at the download's end: installed at SHA, or failed with FAILED's words.
+async fn installed(db: &urdr::Handle, model: &str, sha: &str, failed: Option<String>) {
+    let row = match failed {
+        None => super::Install::Installed {
+            sha: sha.to_owned(),
+        },
+        Some(detail) => super::Install::Failed {
+            reason: super::InstallFailure::Download { detail },
+        },
+    };
+    super::set_install(db, model, &row).await;
+}
+
 /// The servers' probes in flight, by server.
 type Probes = Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<Option<Option<Identity>>>>>>;
 
@@ -352,6 +371,13 @@ impl Hub {
     /// RUNTIME for the model consent.
     pub fn configure(&self, env: &Env, home: PathBuf, config: PathBuf, runtime: urdr::Handle) {
         crate::soft::done(self.search.set(Search::new(env)), "methods");
+        // the installs' restart story: one that ran when the hub ended has failed (the row's, never the files')
+        let db = runtime.clone();
+        clock::spawn("search:install-rows", async move {
+            for model in [default_model().id, hrafn_embed::default_gguf().id] {
+                super::install_at_start(&db, model).await;
+            }
+        });
         crate::soft::done(
             self.saved.set(Arc::new(Saved::new(
                 paths::state_dir(env).join("hub").join("search"),
@@ -1859,9 +1885,11 @@ impl Hub {
             };
         }
         super::store_consent(&dirs.runtime, &consent).await;
+        installing(&dirs.runtime, spec.id).await;
         let (progress_state, projects) = (self.download.clone(), self.projects.clone());
         let front_weak = self.front.get().cloned();
         let root = super::models_root(&dirs.env);
+        let db = dirs.runtime.clone();
         clock::spawn("search:download", async move {
             let progress = {
                 let state = progress_state.clone();
@@ -1871,10 +1899,12 @@ impl Hub {
                 }
             };
             let result = download(spec, &root, &base, &consent, &progress).await;
+            let failed = result.as_ref().err().map(|e| format!("{e:?}"));
+            installed(&db, spec.id, spec.revision, failed.clone()).await;
             {
                 let mut d = saman::lock(&progress_state);
                 d.running = false;
-                d.failed = result.as_ref().err().map(|e| format!("{e:?}"));
+                d.failed = failed;
             }
             if result.is_ok() {
                 reopen(&projects, front_weak).await;
@@ -1968,6 +1998,8 @@ impl Hub {
             at: clock::wall_secs(),
         };
         super::store_engine_consent(&dirs.runtime, &consent).await;
+        installing(&dirs.runtime, gguf.id).await;
+        let db = dirs.runtime.clone();
         let (state, projects) = (self.download.clone(), self.projects.clone());
         let front_weak = self.front.get().cloned();
         let models = super::models_root(&dirs.env);
@@ -1998,10 +2030,12 @@ impl Hub {
                 .map(|_| ());
                 before += asset.total_bytes();
             }
+            let failed = result.as_ref().err().map(|e| format!("{e:?}"));
+            installed(&db, gguf.id, gguf.sha256, failed.clone()).await;
             {
                 let mut d = saman::lock(&state);
                 d.running = false;
-                d.failed = result.as_ref().err().map(|e| format!("{e:?}"));
+                d.failed = failed;
             }
             if result.is_ok() {
                 reopen(&projects, front_weak).await;
