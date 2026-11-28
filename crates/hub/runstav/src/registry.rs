@@ -778,6 +778,7 @@ mod tests {
                 "graph/proposed",
                 "graph/settings",
                 "plans/write",
+                "queue/write",
                 "reports/get",
             ]
             .contains(&m.name)

@@ -35790,6 +35790,264 @@
       "classes": [
         "user"
       ],
+      "doc": "the merge queue: the open merges in order with their tasks and waits, then the landed and refused ones",
+      "name": "queue/list",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "MergeRow": {
+            "additionalProperties": false,
+            "description": "One merge of the queue.",
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "gate_run": {
+                "description": "The green run that made it ready.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "head": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "position": {
+                "description": "1 is next (the open ones; a closed one keeps its last).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "description": "Refused: why.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sha": {
+                "description": "Landed: the target's head when it was seen there.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`queued`, `gating`, `ready`, `landed` or `refused`.",
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              },
+              "tasks": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "waits_for": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "branch",
+              "head",
+              "target",
+              "state",
+              "position"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "merges": {
+            "default": [],
+            "description": "The open merges in position order, then the landed and refused ones, latest first.",
+            "items": {
+              "$ref": "#/$defs/MergeRow"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Queue",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the merge queue changed: add a merge, order, gating, ready (refused without a green run on the merge's head) or refuse",
+      "name": "queue/write",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A change to the queue.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A merge of BRANCH at HEAD into TARGET at the queue's end.",
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "head": {
+                "type": "string"
+              },
+              "op": {
+                "const": "add",
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              },
+              "tasks": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "waits_for": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "op",
+              "branch",
+              "head",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The merge moves to POSITION (1 is next).",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "order",
+                "type": "string"
+              },
+              "position": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "op",
+              "id",
+              "position"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The merge's gate is running on its head.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "gating",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The merge is ready: RUN is a green run on its head (refused otherwise).",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "ready",
+                "type": "string"
+              },
+              "run": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "id",
+              "run"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The merge leaves the queue for REASON.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "refuse",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "id",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "QueueWrite"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The merge written.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "QueueWritten",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "plans, specs and decision records adopted once: the records become the source and each file their view (a file with a status word that maps to none is refused, every problem named)",
       "name": "records/adopt",
       "params": {
@@ -35805,6 +36063,13 @@
         "properties": {
           "dry_run": {
             "description": "Read and report, write nothing.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "ledgers": {
+            "description": "Adopt `*.ledger.md` files too (refused by name otherwise, until the user turns ledgers on).",
             "type": [
               "boolean",
               "null"
