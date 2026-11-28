@@ -90,12 +90,12 @@ fn why(w: u8) -> Why {
 }
 
 fn snapshot(s: &Store) -> Vec<super::phase::Job> {
-    s.jobs().cloned().collect()
+    s.jobs()
 }
 
 struct Run {
     store: Store,
-    c: urdr::Connection,
+    dir: tempfile::TempDir,
     now: u64,
     ends: BTreeMap<String, super::phase::End>,
     stopped: BTreeSet<String>,
@@ -144,7 +144,7 @@ impl Run {
                     1 => job(id, &["xj0"]),
                     2 => {
                         let (b, row) = build(id, "k0");
-                        self.store.put_artifact(row);
+                        self.store.put_artifact(&row).unwrap();
                         b
                     }
                     3 => consumer(id, &["k0"]),
@@ -161,7 +161,7 @@ impl Run {
             Op::Place(i, s) => {
                 let id = IDS[*i];
                 let site = site(*s);
-                let Some(j) = self.store.get(id).cloned() else {
+                let Some(j) = self.store.get(id) else {
                     return;
                 };
                 let off = self
@@ -213,16 +213,16 @@ impl Run {
             }
             Op::Restart => {
                 let before = snapshot(&self.store);
-                let mut back = reload(&mut self.store, &self.c);
+                let mut back = reload(self.dir.path());
                 assert_eq!(
                     snapshot(&back),
                     before,
                     "invariant 5: a restart reads back what was written"
                 );
-                back.restart(&|_| false, &ctx(self.now));
+                back.restart(&|_| false, &ctx(self.now)).unwrap();
                 let once = snapshot(&back);
-                let mut again = reload(&mut back, &self.c);
-                again.restart(&|_| false, &ctx(self.now));
+                let mut again = reload(self.dir.path());
+                again.restart(&|_| false, &ctx(self.now)).unwrap();
                 assert_eq!(
                     snapshot(&again),
                     once,
@@ -265,7 +265,7 @@ impl Run {
                 let failed = self
                     .store
                     .get(&n.0)
-                    .and_then(|need| need.phase.ended())
+                    .and_then(|need| need.phase.ended().cloned())
                     .is_some_and(|e| !matches!(e.verdict, Verdict::Pass | Verdict::Cached(_)));
                 if failed {
                     assert!(
@@ -308,10 +308,9 @@ proptest! {
     #[test]
     fn the_stores_invariants_hold_over_any_sequence(ops in proptest::collection::vec(op(), 1..40)) {
         let t = tempfile::tempdir().unwrap();
-        let (_f, c) = db(t.path());
         let mut run = Run {
-            store: Store::default(),
-            c,
+            store: store(t.path()),
+            dir: t,
             now: 100,
             ends: BTreeMap::new(),
             stopped: BTreeSet::new(),

@@ -1,6 +1,7 @@
-//! The job store: every job's one truth, the `job` table of `runtime.db`, with its artifacts' rows (`job_artifact`),
-//! and the one writer. [`Store::apply`] runs [`super::transition`] and keeps its result, with what it causes to the jobs
-//! that need it, in one transaction. Nothing is kept in memory: every read is a query on the store's own connection.
+//! The job store: every job's one truth, the `job` table of `runtime.db`, with its artifacts' rows (`job_artifact`) and
+//! each job's phase history (`job_event`), and the one writer. [`Store::apply`] runs [`super::transition`] and keeps its
+//! result, with what it causes to the jobs that need it, in one transaction. Nothing is kept in memory: every read is a
+//! query on the store's own connection.
 
 use super::phase::{End, Held, How, Job, Phase};
 use super::transition::{self, Ctx, Effect, Event};
@@ -29,9 +30,26 @@ pub enum Artifact {
     Present(String),
 }
 
-/// The store: a connection to `runtime.db` that only it writes the `job` and `job_artifact` tables through.
+/// One transaction's rows: the jobs it wrote.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Write {
+    pub put: Vec<Job>,
+}
+
+/// One row of a job's phase history (`job_event`): when its phase (or the reason in it) changed, and to what.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobEvent {
+    pub at: u64,
+    pub phase: Phase,
+}
+
+/// The store: a connection to `runtime.db` that only it writes the `job`, `job_artifact` and `job_event` tables
+/// through.
 pub struct Store {
     c: urdr::Connection,
+    /// The transactions since the last [`Store::take_writes`] (the tests read what one transaction held).
+    #[cfg(test)]
+    writes: Vec<Write>,
 }
 
 fn db(e: impl std::fmt::Display) -> villa::Error {
@@ -46,13 +64,21 @@ fn decode<T: for<'de> Deserialize<'de>>(s: &str) -> villa::Result<T> {
     serde_json::from_str(s).map_err(db)
 }
 
-fn put(tx: &urdr::Connection, j: &Job) -> villa::Result<()> {
+/// Writes job J, and a history row when its phase differs from WAS.
+fn put(tx: &urdr::Connection, j: &Job, was: Option<&Phase>, at: u64) -> villa::Result<()> {
     let ended = j.phase.ended().map(|e| e.at as i64);
     tx.execute(
         "insert or replace into job(id, phase, ended_at, body) values (?1, ?2, ?3, ?4)",
         (&j.id, j.phase.word(), ended, encode(j)?),
     )
     .map_err(db)?;
+    if was != Some(&j.phase) {
+        tx.execute(
+            "insert into job_event(job, at, phase) values (?1, ?2, ?3)",
+            (&j.id, at as i64, encode(&j.phase)?),
+        )
+        .map_err(db)?;
+    }
     Ok(())
 }
 
@@ -68,17 +94,27 @@ impl Store {
             migrations: vitni::runtime_db::MIGRATIONS,
         })
         .map_err(db)?;
-        Ok(Store { c })
+        Ok(Store {
+            c,
+            #[cfg(test)]
+            writes: vec![],
+        })
     }
 
     fn query(&self, sql: &str, arg: Option<&str>) -> villa::Result<Vec<Job>> {
         let mut st = self.c.prepare(sql).map_err(db)?;
-        let rows = match arg {
-            Some(a) => st.query_map([a], |r| r.get::<_, String>(0)),
-            None => st.query_map([], |r| r.get::<_, String>(0)),
+        let bodies: Vec<String> = match arg {
+            Some(a) => st
+                .query_map([a], |r| r.get::<_, String>(0))
+                .map_err(db)?
+                .collect::<Result<_, _>>(),
+            None => st
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(db)?
+                .collect::<Result<_, _>>(),
         }
         .map_err(db)?;
-        rows.map(|r| decode(&r.map_err(db)?)).collect()
+        bodies.iter().map(|b| decode(b)).collect()
     }
 
     /// Job ID.
@@ -103,6 +139,28 @@ impl Store {
         .unwrap_or_default()
     }
 
+    /// Job ID's phase history, oldest first.
+    pub fn events(&self, id: &str) -> Vec<JobEvent> {
+        let read = || -> villa::Result<Vec<JobEvent>> {
+            let mut st = self
+                .c
+                .prepare("select at, phase from job_event where job = ?1 order by id")
+                .map_err(db)?;
+            let rows = st
+                .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .map_err(db)?;
+            rows.map(|r| {
+                let (at, phase) = r.map_err(db)?;
+                Ok(JobEvent {
+                    at: at.max(0) as u64,
+                    phase: decode(&phase)?,
+                })
+            })
+            .collect()
+        };
+        read().unwrap_or_default()
+    }
+
     /// The jobs held for job ID.
     fn waiting_for(&self, id: &str) -> villa::Result<Vec<Job>> {
         Ok(self
@@ -117,12 +175,27 @@ impl Store {
             .collect())
     }
 
+    /// The transactions made since the last call, in order.
+    #[cfg(test)]
+    pub fn take_writes(&mut self) -> Vec<Write> {
+        std::mem::take(&mut self.writes)
+    }
+
+    #[cfg(test)]
+    fn wrote(&mut self, w: Write) {
+        self.writes.push(w);
+    }
+
+    #[cfg(not(test))]
+    fn wrote(&mut self, _w: Write) {}
+
     /// JOB enters: held for the needs not ended, ended at once when one failed, else ready. A need the store doesn't
-    /// hold is refused, naming it; so is an id it holds.
+    /// hold is refused, naming it; so is an id it holds, unless that one has ended (a build's id is its key's: a new
+    /// build of it starts over).
     pub fn submit(&mut self, mut job: Job, ctx: &Ctx) -> villa::Result<Vec<(String, Effect)>> {
-        if self.get(&job.id).is_some() {
+        if self.get(&job.id).is_some_and(|j| j.phase.ended().is_none()) {
             return Err(villa::Error::invalid(format!(
-                "job {} is known already",
+                "job {} is in the queue already",
                 job.id
             )));
         }
@@ -144,6 +217,7 @@ impl Store {
             }
         }
         job.attempt = 0;
+        job.submitted = ctx.now;
         let mut fx = vec![];
         job.phase = if let Some((need, verdict)) = failed {
             let text = format!("needed job {need} ended {verdict}");
@@ -162,8 +236,11 @@ impl Store {
             Phase::Held(Held::Needs(left))
         };
         let tx = self.c.unchecked_transaction().map_err(db)?;
-        put(&tx, &job)?;
+        tx.execute("delete from job_event where job = ?1", [&job.id])
+            .map_err(db)?;
+        put(&tx, &job, None, ctx.now)?;
         tx.commit().map_err(db)?;
+        self.wrote(Write { put: vec![job] });
         Ok(fx)
     }
 
@@ -189,15 +266,19 @@ impl Store {
         }
         let tx = self.c.unchecked_transaction().map_err(db)?;
         let mut out = vec![];
+        let mut written = vec![];
         let mut todo = VecDeque::from([(job, ev)]);
         while let Some((mut j, ev)) = todo.pop_front() {
             let (phase, fx) = transition::transition(&j, &ev, ctx)?;
+            if phase == j.phase && fx.is_empty() {
+                continue;
+            }
             let ended = phase.ended().cloned().filter(|_| j.phase.ended().is_none());
             if let Some(n) = attempt_of(&phase) {
                 j.attempt = n;
             }
-            j.phase = phase;
-            put(&tx, &j)?;
+            let was = std::mem::replace(&mut j.phase, phase);
+            put(&tx, &j, Some(&was), ctx.now)?;
             out.extend(fx.into_iter().map(|e| (j.id.clone(), e)));
             if let Some(End { verdict, .. }) = ended {
                 for c in self.waiting_for(&j.id)? {
@@ -208,8 +289,12 @@ impl Store {
                     todo.push_back((c, ev));
                 }
             }
+            written.push(j);
         }
         tx.commit().map_err(db)?;
+        if !written.is_empty() {
+            self.wrote(Write { put: written });
+        }
         Ok(out)
     }
 
@@ -228,6 +313,24 @@ impl Store {
             out.extend(self.apply(&j.id, ev, ctx)?);
         }
         Ok(out)
+    }
+
+    /// Drops the jobs that ended before CUTOFF, with their history (`jobs.ended-days`).
+    pub fn prune(&mut self, cutoff: u64) -> villa::Result<usize> {
+        let tx = self.c.unchecked_transaction().map_err(db)?;
+        tx.execute(
+            "delete from job_event where job in (select id from job where phase = 'ended' and ended_at < ?1)",
+            [cutoff as i64],
+        )
+        .map_err(db)?;
+        let n = tx
+            .execute(
+                "delete from job where phase = 'ended' and ended_at < ?1",
+                [cutoff as i64],
+            )
+            .map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(n)
     }
 
     /// Adds artifact ROW (its build job enters).
@@ -250,6 +353,19 @@ impl Store {
             })
             .ok()?;
         decode(&body).ok()
+    }
+
+    /// Every artifact's row, by key.
+    pub fn artifact_rows(&self) -> Vec<ArtifactRow> {
+        let read = || -> villa::Result<Vec<ArtifactRow>> {
+            let mut st = self
+                .c
+                .prepare("select body from job_artifact order by key")
+                .map_err(db)?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+            rows.map(|r| decode(&r.map_err(db)?)).collect()
+        };
+        read().unwrap_or_default()
     }
 
     /// Where artifact KEY is: present where its builder passed (unless evicted there), building while its builder
@@ -276,9 +392,8 @@ impl Store {
 
     /// The machines that hold every artifact JOB uses (their intersection); none when it uses none.
     pub fn hosts_of(&self, job: &Job) -> Option<BTreeSet<String>> {
-        let uses = job.uses();
         let mut all: Option<BTreeSet<String>> = None;
-        for k in &uses {
+        for k in &job.uses() {
             let here: BTreeSet<String> = match self.artifact(k) {
                 Artifact::Present(m) => [m].into(),
                 _ => BTreeSet::new(),

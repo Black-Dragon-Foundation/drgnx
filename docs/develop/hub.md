@@ -4579,6 +4579,37 @@ exhaustively, then 2000 drawn orders with a cancel); `tests/fleet_runners.rs` [C
 has the commands; like `fleet_link` it builds only with `--features fleet`, out of the escape lane's `--ignored`): a
 job's log cut mid-stream and reattached equals the runner's file byte for byte.
 
+## Runners: the job store
+
+A job's state lives in one place: the `job` table of `runtime.db` (migration 20), written only by
+`runners::job::Store` (`runners/job/`). Nothing keeps a job's state in memory beside it: every read is a query on the
+store's own connection (no cache; a measurement would have to ask for a write-through one).
+
+- **The state** (`job/phase.rs`): `Phase` is the only state a job has, and its reason is data, never text:
+  `Held(Needs(ids) | StatePath {path, holder})`, `Ready {why, since, deadline}` with `Why = New(requeue) | Behind(p) |
+  Drain(m) | Card(reason) | Machines(each machine's Refusal)`, `Offered {runner, attempt}`, `Running {site, attempt}`,
+  `Detached {runner, attempt, grace_until}`, `Stopping {stop, site, attempt, since}` and `Ended(End {verdict, at,
+  how})`. A `Refusal` is one machine's: its `WaitReason`, its class (`Transient`, `NeedsUser(command)`, `Never`) and
+  when it was last heard from. The words are rendered from these (`job/render.rs`), never stored.
+- **The one rule** (`job/transition.rs`): `transition(job, event, ctx) -> (Phase, Vec<Effect>)` is pure. A wait on
+  machines that only the user can end (every refusal `NeedsUser` or `Never`) ends the job at once as infra, naming
+  every machine with its command; a wait on machines that may still take it ends at its deadline (`since +
+  min(timeout_s, jobs.wait-limit)`, kept from the first wait), naming each with when it was last heard from; a card
+  waits for the user with no deadline. A stop works from every phase that has not ended: one with no attempt ends
+  cancelled, one on a runner is `Stopping` (its cancel sent) until its end or the stop wait. A restart detaches what
+  ran on runners, ends what ran here when its unit is gone, keeps a stop, and changes nothing the second time.
+- **The one writer** (`job/store.rs`): `Store::apply(id, event)` reads the job, runs the transition and writes the job,
+  its `job_event` row (the phase history) and what an end causes to the jobs held for it (a need that ended without
+  passing ends its consumer as infra) in one transaction; an event the phase can't take is refused and nothing is
+  written. `submit` refuses a need the store doesn't hold (never read as met). An ended job stays in the table
+  (`prune` drops those older than `jobs.ended-days`), so a consumer submitted later reads its end.
+- **Artifacts** (`job_artifact`): each key's row names its build job and where it was evicted. Where an artifact is
+  is a view of its builder's phase: present where it passed (unless evicted there), building while it lives, else
+  absent. A job runs only where every artifact it uses is (`Store::hosts_of`, the intersection).
+
+Tests: `runners::job::tests` (one case per finding of the queue's review) and `runners::job::props` (proptest: the
+seven invariants over random event sequences with restarts, twice) [D].
+
 ## Runners: the queue
 
 One queue holds every job but the user's servers (`runners/queue.rs`), for this machine and the runners alike. The

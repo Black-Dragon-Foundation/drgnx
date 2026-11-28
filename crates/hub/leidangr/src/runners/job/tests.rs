@@ -27,7 +27,7 @@ fn running_on(s: &mut Store, id: &str, runner: &str, now: u64) {
 /// A store whose build job of artifact KEY passed on RUNNER.
 fn built_on(s: &mut Store, id: &str, key: &str, runner: &str) {
     let (b, row) = build(id, key);
-    s.put_artifact(row);
+    s.put_artifact(&row).unwrap();
     s.submit(b, &ctx(100)).unwrap();
     running_on(s, id, runner, 101);
     s.apply(id, Event::Verdict(Verdict::Pass), &ctx(102))
@@ -39,14 +39,13 @@ fn built_on(s: &mut Store, id: &str, key: &str, runner: &str) {
 #[test]
 fn a_restart_keeps_a_builds_artifact_and_its_pass_makes_it_present() {
     let t = tempfile::tempdir().unwrap();
-    let (_f, c) = db(t.path());
-    let mut s = Store::default();
+    let mut s = store(t.path());
     let (b, row) = build("xb", "kkk");
-    s.put_artifact(row);
+    s.put_artifact(&row).unwrap();
     s.submit(b, &ctx(100)).unwrap();
     running_on(&mut s, "xb", "r1", 101);
-    let mut s = reload(&mut s, &c);
-    s.restart(&|_| false, &ctx(200));
+    let mut s = reload(t.path());
+    s.restart(&|_| false, &ctx(200)).unwrap();
     assert!(
         matches!(phase(&s, "xb"), Phase::Detached { ref runner, .. } if runner == "r1"),
         "{:?}",
@@ -62,7 +61,8 @@ fn a_restart_keeps_a_builds_artifact_and_its_pass_makes_it_present() {
 // [D] pure (review finding 2): a need that ends red ends its consumer in the same write, as infra naming it
 #[test]
 fn a_need_that_fails_ends_its_consumer_in_the_same_write() {
-    let mut s = Store::default();
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
     s.submit(job("xa", &[]), &ctx(100)).unwrap();
     s.submit(job("xc", &["xa"]), &ctx(100)).unwrap();
     assert_eq!(phase(&s, "xc"), Phase::Held(Held::Needs(vec!["xa".into()])));
@@ -89,7 +89,8 @@ fn a_need_that_fails_ends_its_consumer_in_the_same_write() {
 // [D] pure (review finding 2): a need the store doesn't hold is refused at submit, naming it (never read as met)
 #[test]
 fn a_need_the_store_does_not_hold_is_refused() {
-    let mut s = Store::default();
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
     let err = s.submit(job("xc", &["xgone"]), &ctx(100));
     assert!(
         err.as_ref().is_err_and(|e| e.message().contains("xgone")),
@@ -103,14 +104,13 @@ fn a_need_the_store_does_not_hold_is_refused() {
 #[test]
 fn an_ended_need_is_read_after_a_restart() {
     let t = tempfile::tempdir().unwrap();
-    let (_f, c) = db(t.path());
-    let mut s = Store::default();
+    let mut s = store(t.path());
     s.submit(job("xa", &[]), &ctx(100)).unwrap();
     placed(&mut s, "xa", Site::Local, 101);
     s.apply("xa", Event::Verdict(Verdict::Pass), &ctx(102))
         .unwrap();
-    let mut s = reload(&mut s, &c);
-    s.restart(&|_| false, &ctx(200));
+    let mut s = reload(t.path());
+    s.restart(&|_| false, &ctx(200)).unwrap();
     s.submit(job("xc", &["xa"]), &ctx(201)).unwrap();
     assert!(
         matches!(phase(&s, "xc"), Phase::Ready { .. }),
@@ -123,9 +123,10 @@ fn an_ended_need_is_read_after_a_restart() {
 // job"; its end arrives as cancelled
 #[test]
 fn a_stop_on_a_runner_cancels_it_there() {
-    let mut s = Store::default();
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
     let (b, row) = build("xb", "kkk");
-    s.put_artifact(row);
+    s.put_artifact(&row).unwrap();
     s.submit(b, &ctx(100)).unwrap();
     placed(&mut s, "xb", Site::Runner("r1".into()), 101);
     let stop = Stop {
@@ -164,12 +165,11 @@ fn a_stop_on_a_runner_cancels_it_there() {
 #[test]
 fn a_job_here_whose_unit_is_gone_ends_at_the_restart_once() {
     let t = tempfile::tempdir().unwrap();
-    let (_f, c) = db(t.path());
-    let mut s = Store::default();
+    let mut s = store(t.path());
     s.submit(job("xl", &[]), &ctx(100)).unwrap();
     placed(&mut s, "xl", Site::Local, 101);
-    let mut s = reload(&mut s, &c);
-    s.restart(&|_| false, &ctx(200));
+    let mut s = reload(t.path());
+    s.restart(&|_| false, &ctx(200)).unwrap();
     let once = phase(&s, "xl");
     assert!(
         matches!(
@@ -182,8 +182,8 @@ fn a_job_here_whose_unit_is_gone_ends_at_the_restart_once() {
         ),
         "{once:?}"
     );
-    let mut s = reload(&mut s, &c);
-    s.restart(&|_| false, &ctx(300));
+    let mut s = reload(t.path());
+    s.restart(&|_| false, &ctx(300)).unwrap();
     assert_eq!(phase(&s, "xl"), once);
 }
 
@@ -192,8 +192,7 @@ fn a_job_here_whose_unit_is_gone_ends_at_the_restart_once() {
 #[test]
 fn a_stop_survives_a_restart() {
     let t = tempfile::tempdir().unwrap();
-    let (_f, c) = db(t.path());
-    let mut s = Store::default();
+    let mut s = store(t.path());
     s.submit(job("xr", &[]), &ctx(100)).unwrap();
     running_on(&mut s, "xr", "r1", 101);
     let stop = Stop {
@@ -201,8 +200,8 @@ fn a_stop_survives_a_restart() {
         at: 102,
     };
     s.apply("xr", Event::Stop(stop), &ctx(102)).unwrap();
-    let mut s = reload(&mut s, &c);
-    s.restart(&|_| false, &ctx(110));
+    let mut s = reload(t.path());
+    s.restart(&|_| false, &ctx(110)).unwrap();
     assert!(
         matches!(phase(&s, "xr"), Phase::Stopping { .. }),
         "{:?}",
@@ -221,7 +220,8 @@ fn a_stop_survives_a_restart() {
 // [D] pure (review finding 8): a job runs only where every artifact it uses is: with A on r1 and B on r2, nowhere
 #[test]
 fn a_job_runs_only_where_all_its_artifacts_are() {
-    let mut s = Store::default();
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
     built_on(&mut s, "xba", "aaa", "r1");
     built_on(&mut s, "xbb", "bbb", "r2");
     let one = consumer("xu1", &["aaa"]);
@@ -229,14 +229,15 @@ fn a_job_runs_only_where_all_its_artifacts_are() {
     assert_eq!(s.hosts_of(&one), Some(["r1".to_string()].into()));
     assert_eq!(s.hosts_of(&both), Some(Default::default()));
     // an eviction takes the machine away
-    s.evicted("aaa", "r1");
+    s.evicted("aaa", "r1").unwrap();
     assert_eq!(s.hosts_of(&one), Some(Default::default()));
 }
 
 // [D] pure (review finding 9): an ended job keeps where it ran and when it was submitted: the check's row reads them
 #[test]
 fn an_ended_runner_job_keeps_its_machine() {
-    let mut s = Store::default();
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
     s.submit(job("xr", &[]), &ctx(100)).unwrap();
     running_on(&mut s, "xr", "r1", 101);
     let fx = s

@@ -53,6 +53,10 @@
 //!   when it ended), what `jobs why` shows ([`crate::runners::waits`]).
 //! - the resource graph's events (19): `graph_event` (every edge added or removed: time, `add` or `del`, the two
 //!   nodes, the edge's name and a note), pruned at 14 days ([`crate::runners::graph`]).
+//! - the job store (20): `job` (one row per job: its phase's word, when it ended, and the whole job as JSON, its phase
+//!   with its typed reason in it: the job's only truth), `job_artifact` (each artifact key's row: the job that builds
+//!   it, where it was evicted) and `job_event` (each job's phase history, what `jobs why` shows)
+//!   (`leidangr::runners::job`).
 //!
 //! A file of a newer schema (left by a newer binary before an `update --back`) is moved aside, with its `-wal` and
 //! `-shm`, as `runtime.db.newer-N-UNIXTIME`, and a new one made.  From migration 2 that loses the sessions it held:
@@ -185,6 +189,15 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
          src text not null, dst text not null, edge text not null, note text not null default ''); \
          create index graph_event_at on graph_event(at); \
          create index graph_event_src on graph_event(src, at);",
+    ),
+    (
+        20,
+        "create table job(id text primary key, phase text not null, ended_at integer, body text not null); \
+         create index job_phase on job(phase, ended_at); \
+         create table job_artifact(key text primary key, builder text not null, body text not null); \
+         create table job_event(id integer primary key, job text not null, at integer not null, \
+         phase text not null); \
+         create index job_event_job on job_event(job, id);",
     ),
 ];
 

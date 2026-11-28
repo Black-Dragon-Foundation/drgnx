@@ -5,7 +5,7 @@ use super::store::{ArtifactRow, Store};
 use super::transition::Ctx;
 use crate::runners::queue::{Placement, blank_spec};
 use forseti::{Priority, WaitReason};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `jobs.wait-limit` in the tests: an hour.
 pub const LIMIT_S: u64 = 3600;
@@ -89,17 +89,12 @@ pub fn refusal(machine: &str, reason: WaitReason, class: Class) -> Refusal {
     }
 }
 
-/// `runtime.db` in DIR with every migration, and a connection to it.
-pub fn db(dir: &Path) -> (PathBuf, urdr::Connection) {
-    let (store, _h) = vitni::runtime_db::open(dir).unwrap();
-    store.shutdown();
-    let file = dir.join("runtime.db");
-    let c = urdr::Connection::open(&file).unwrap();
-    (file, c)
+/// The store on a new `runtime.db` in DIR, every migration run.
+pub fn store(dir: &Path) -> Store {
+    Store::open(&dir.join("runtime.db")).unwrap()
 }
 
-/// STORE saved to C and loaded again from it: what a restarted hub reads.
-pub fn reload(store: &mut Store, c: &urdr::Connection) -> Store {
-    store.save(c).unwrap();
-    Store::load(c).unwrap()
+/// The store on DIR's `runtime.db` opened again: what a restarted hub reads.
+pub fn reload(dir: &Path) -> Store {
+    Store::open(&dir.join("runtime.db")).unwrap()
 }
