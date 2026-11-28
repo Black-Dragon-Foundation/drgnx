@@ -218,6 +218,11 @@ name = "search_index"
 [[test]]
 name = "search_engine"
 
+# fresh vectors (Hrafn H3: the dirty set at query time, embed on save, the backlog on battery): the process-wide
+# virtual clock, as search_index
+[[test]]
+name = "search_fresh"
+
 # the build script's output (cargo directives) goes through annall, its errors are villa's, its stamp is stund's
 [build-dependencies]
 annall.workspace = true

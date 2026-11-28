@@ -56,7 +56,9 @@ fn render(files: &[&str], dir: PathBuf) -> String {
             )
             .unwrap();
         }
-        for s in &symbols {
+        // a struct's fields became symbols after the golden was made (their own row is in `map.rs`); the chunks and
+        // their keys, which this guards, did not move
+        for s in symbols.iter().filter(|s| s.kind != "field") {
             writeln!(
                 out,
                 "symbol {} {} {} {} {} {} {:?}",

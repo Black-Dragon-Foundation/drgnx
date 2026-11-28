@@ -2,6 +2,7 @@
 //! devices they list, and the [`Plan`] that follows. One function ([`resolve`]) serves the engine's start, `doctor` and
 //! the download's consent, so they never disagree about the pinned device.
 
+use super::engine::KeepWarm;
 use super::engine_install::{dir_for, installed};
 use super::engine_limits::Limits;
 use super::engine_pick::{
@@ -16,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub struct EngineSettings {
     pub cfg: Config,
     pub limits: Limits,
+    /// `search.engine.keep-warm` (default `always`).
+    pub keep_warm: KeepWarm,
     /// A setting whose value is refused: it is named in `doctor`, and its default holds.
     pub errors: Vec<String>,
 }
@@ -50,12 +53,19 @@ impl EngineSettings {
         };
         s.cfg = cfg;
         s.limits = limits;
+        s.keep_warm = match v.search_engine_keep_warm.as_deref() {
+            Some("on-demand") => KeepWarm::OnDemand,
+            _ => KeepWarm::Always,
+        };
         s
     }
 
     /// What the engine's choice depends on, as a key: a different one builds the pool again.
     pub fn key(&self, on_battery: bool) -> String {
-        format!("{:?}|{:?}|{on_battery}", self.cfg, self.limits)
+        format!(
+            "{:?}|{:?}|{:?}|{on_battery}",
+            self.cfg, self.limits, self.keep_warm
+        )
     }
 }
 
@@ -186,4 +196,22 @@ pub fn consent_text(model: &str, given: u64, items: &[(String, u64)]) -> (u64, S
         total.div_ceil(1 << 20)
     ));
     (total, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `search.engine.keep-warm` reaches the engine's settings: `on-demand` lets the idle timer end it, anything else
+    /// (unset included) keeps it warm, and the pool's key tells the two apart.
+    #[test]
+    fn keep_warm_comes_from_the_setting() {
+        let mut v = Values::default();
+        let warm = EngineSettings::from_values(&v);
+        assert_eq!(warm.keep_warm, KeepWarm::Always);
+        v.search_engine_keep_warm = Some("on-demand".into());
+        let cold = EngineSettings::from_values(&v);
+        assert_eq!(cold.keep_warm, KeepWarm::OnDemand);
+        assert_ne!(warm.key(false), cold.key(false));
+    }
 }

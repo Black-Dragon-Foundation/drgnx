@@ -2,6 +2,8 @@
 
 #[path = "../editor_timing.rs"]
 mod editor_timing;
+#[path = "../fresh_timing.rs"]
+mod fresh_timing;
 #[path = "../pair_timing.rs"]
 mod pair_timing;
 #[path = "../timing.rs"]

@@ -219,6 +219,12 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
     ("search.vram-limit", D, "a resource limit of the machine"),
     ("search.gpu-busy", D, "a resource limit of the machine"),
     (
+        "search.engine.keep-warm",
+        D,
+        "a resource limit of the machine",
+    ),
+    ("search.fresh-ms", D, "a resource limit of the machine"),
+    (
         "search.ignore-rules",
         D,
         "whether dot paths and secret-looking names are left out of the index",

@@ -249,6 +249,74 @@ fn a_worktree_map_is_its_own() {
     })
 }
 
+/// A struct field, a constant and a function called through its path are names too: each has its definition and its
+/// uses (a field read, a struct literal's field and its shorthand; a constant as a value and inside a macro; a call as
+/// `module::name()` and inside `assert!`). A method call is one use, not two.
+#[test]
+fn usages_of_fields_constants_and_path_calls_are_found() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let files = [
+            (
+                "src/spec.rs",
+                "pub struct EngineSpec {\n    pub keep_warm: bool,\n}\n\npub const OUTSIDE_TOOLS: &[&str] = &[\"a\"];\n\npub fn outside_names() -> usize {\n    OUTSIDE_TOOLS.len()\n}\n",
+            ),
+            (
+                "src/start.rs",
+                "fn start(s: &EngineSpec) -> bool {\n    s.keep_warm\n}\n\nfn make(keep_warm: bool) -> EngineSpec {\n    EngineSpec { keep_warm }\n}\n",
+            ),
+            (
+                "src/make.rs",
+                "fn cold() -> EngineSpec {\n    EngineSpec { keep_warm: false }\n}\n\nfn count() -> usize {\n    crate::spec::outside_names() + OUTSIDE_TOOLS.len()\n}\n",
+            ),
+            (
+                "src/check.rs",
+                "fn check() {\n    assert!(spec::outside_names() > 0);\n    let v = vec![OUTSIDE_TOOLS];\n    v.first().unwrap().len();\n    v.first().unwrap().len();\n}\n",
+            ),
+        ];
+        index(&s, &owned(&files)).await;
+        let places = |u: &hrafn::map::Usages| -> Vec<(String, u32, u32)> {
+            u.usages
+                .iter()
+                .map(|x| (x.path.clone(), x.line, x.n))
+                .collect()
+        };
+        let u = usages(&s, View::Base, "keep_warm", Scope::All, 20)
+            .await
+            .unwrap();
+        assert_eq!(u.defined.len(), 1, "{:?}", u.defined);
+        assert_eq!(u.defined[0].path, "src/spec.rs");
+        assert_eq!(u.defined[0].kind, "field");
+        let got = places(&u);
+        assert!(got.contains(&("src/start.rs".into(), 2, 2)), "{got:?}");
+        assert!(got.contains(&("src/make.rs".into(), 2, 1)), "{got:?}");
+        let u = usages(&s, View::Base, "OUTSIDE_TOOLS", Scope::All, 20)
+            .await
+            .unwrap();
+        assert_eq!(u.defined.len(), 1, "{:?}", u.defined);
+        let got = places(&u);
+        for p in ["src/spec.rs", "src/make.rs", "src/check.rs"] {
+            assert!(got.iter().any(|g| g.0 == p), "{p}: {got:?}");
+        }
+        let u = usages(&s, View::Base, "outside_names", Scope::All, 20)
+            .await
+            .unwrap();
+        let got = places(&u);
+        for p in ["src/make.rs", "src/check.rs"] {
+            assert!(got.iter().any(|g| g.0 == p), "{p}: {got:?}");
+        }
+        let u = usages(&s, View::Base, "first", Scope::All, 20)
+            .await
+            .unwrap();
+        assert_eq!(
+            places(&u),
+            [("src/check.rs".to_string(), 4, 2)],
+            "one use per call"
+        );
+    })
+}
+
 #[test]
 fn usages_are_grouped_by_their_definition_and_ranked() {
     saman::block_on_current(async {

@@ -233,6 +233,18 @@ pub async fn refresh(
     read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
     caches: &[&VectorCache],
 ) -> Result<Refresh, StoreError> {
+    Ok(refresh_naming(store, listed, read, caches).await?.0)
+}
+
+/// [`refresh`], and the paths whose rows it wrote (a file read and chunked, or a stored pair reused; not a file gone),
+/// in the listing's order: what an edit changed (Hrafn Task 34's dirty set). A rebuild (a new chunker, parse or
+/// grammar) names none: every file is written, and that is the backlog's, not an edit's.
+pub async fn refresh_naming(
+    store: &CodeStore,
+    listed: &[Listed],
+    read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
+    caches: &[&VectorCache],
+) -> Result<(Refresh, Vec<String>), StoreError> {
     let before: i64 = store
         .handle()
         .read(|c| {
@@ -271,7 +283,7 @@ async fn refresh_files(
     listed: &[Listed],
     read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
     caches: &[&VectorCache],
-) -> Result<Refresh, StoreError> {
+) -> Result<(Refresh, Vec<String>), StoreError> {
     let stamp = crate::chunk::lang_stamp();
     let (known, flags, chunker, parse, langs) = store
         .handle()
@@ -376,6 +388,16 @@ async fn refresh_files(
             }
         }
     }
+    let named: Vec<String> = if rebuild {
+        Vec::new()
+    } else {
+        let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
+        changed
+            .iter()
+            .filter(|l| !gone.contains(l.path.as_str()))
+            .map(|l| l.path.clone())
+            .collect()
+    };
     if !gone.is_empty() {
         out.files_changed += gone.len() as u32;
         store
@@ -411,7 +433,24 @@ async fn refresh_files(
             .keys_missing
             .saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
     }
-    Ok(out)
+    Ok((out, named))
+}
+
+/// Up to `limit` keys CACHE lacks of PATHS' files alone, in PATHS' order (each file's chunks, then its path key and,
+/// with DIRS, its directories'): a query's dirty set (Hrafn Task 34), with nothing of the rest of the store.
+pub async fn missing_of(
+    store: &CodeStore,
+    cache: &VectorCache,
+    limit: u32,
+    dirs: bool,
+    paths: &[String],
+) -> Result<Vec<(KeyKind, [u8; 32], String)>, StoreError> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(window_of(store, cache, limit, dirs, paths, 0, false)
+        .await?
+        .items)
 }
 
 /// Up to `limit` keys CACHE lacks, with the text to embed: [`missing_with`], with directories when
@@ -527,6 +566,19 @@ pub async fn missing_window(
     order: &[String],
     after: i64,
 ) -> Result<Window, StoreError> {
+    window_of(store, cache, limit, dirs, order, after, true).await
+}
+
+/// [`missing_window`]; without WITH_REST, ORDER's paths alone ([`missing_of`]).
+async fn window_of(
+    store: &CodeStore,
+    cache: &VectorCache,
+    limit: u32,
+    dirs: bool,
+    order: &[String],
+    after: i64,
+    with_rest: bool,
+) -> Result<Window, StoreError> {
     let limit = limit as usize;
     let order: Vec<String> = order.to_vec();
     store
@@ -574,8 +626,10 @@ pub async fn missing_window(
                  order by c.id limit ?1",
             )?;
             let first = chunks.len();
+            // without the rest, the scan reads no row (a limit of 0)
+            let scan = if with_rest { (limit + first) as i64 } else { 0 };
             let rest = q
-                .query_map(params![(limit + first) as i64, after], |r| {
+                .query_map(params![scan, after], |r| {
                     Ok((
                         r.get::<_, Vec<u8>>(0)?,
                         r.get::<_, String>(1)?,
@@ -636,7 +690,7 @@ pub async fn missing_window(
                     path_rows(path, &mut out)?;
                 }
             }
-            if out.len() < limit {
+            if with_rest && out.len() < limit {
                 // the path keys of files whose chunks are embedded (a move, a copy, a file without chunks)
                 let mut rest = c.prepare(
                     "select p.path, p.key from path_key p

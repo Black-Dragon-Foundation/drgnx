@@ -8,23 +8,32 @@
 //!   root, every file is checked again on its way into the list.
 //! - **Tier 1.** [`Project::refresh_now`] lists the files and rebuilds the rows of those whose blob changed.
 //!   [`Project::tick`] does it when the settle core says a watcher's events are due (git after `index.lock` and 2 s
-//!   of quiet, a save after 30 s); without watches, [`Project::fresh_for_query`] diffs the blobs at query time.
+//!   of quiet, a save after [`SAVE_DEBOUNCE`], 100 ms); idle tier 2 takes a watched project's events itself, so a save
+//!   is refreshed without a tick from outside. Without watches, [`Project::fresh_for_query`] diffs the blobs at query
+//!   time.
+//! - **The dirty set** (Hrafn H3): the files an edit's pass changed (at most [`FRESH_FILES`]; a first build, a rebuild
+//!   or a branch switch is the backlog's), and a worktree's re-checked saves. A query embeds their missing keys within
+//!   `search.fresh-ms` ([`Project::embed_dirty`]) and names what did not fit; tier 2 embeds them before the backlog,
+//!   on battery and while typing too.
 //! - **The vectors** are in the state's machine-wide caches ([`Caches`], one file per fingerprint): the store holds
 //!   keys only, and every refresh reports its live key set to the cache of each fingerprint the embedders proved.
 //! - **Tier 2** is a chain of sources per fingerprint ([`super::sources`]): requests of at most a source's `max_batch`
 //!   missing keys ([`REQUEST_KEYS`] for the built-in model and servers), open and recently edited files first, then by
 //!   git recency. Each embedder states its model by a probe (a server that is not running is no failure: it is
 //!   asked again at the next change); the ones that state the same fingerprint are one chain, with a backoff per
-//!   source. The built-in model's chain runs only while the main chains have nothing to fill. Between requests tier 2
-//!   waits while typing holds ([`TYPING_HOLD`] from the last [`Project::note_typing`]); on battery the local sources
-//!   (the built-in model) wait until AC, [`Project::index_now`] or `search.battery-engine`, and remote ones go on.
+//!   source. The built-in model's chain runs only while the main chains have nothing to fill. Between requests the
+//!   backlog waits while typing holds ([`TYPING_HOLD`] from the last [`Project::note_typing`]); on battery its local
+//!   sources (the built-in model, the engine) wait until AC, [`Project::index_now`] or `search.battery-engine`, and
+//!   remote ones go on. The dirty set waits for neither.
 //!   Idle, it stays idle until a wake finds a key missing or a down source is due. What it does is published as a
 //!   [`Status`].
 
 use super::caches::Caches;
 use super::history::{Filter, History, HistoryStatus, SyncReport};
 use super::manage::{META_STATE, PauseWhy, RootState, UserState};
-use super::sources::{ChainEntry, DocSource, Slot, Source, SourceChain, run_pass_with};
+use super::sources::{
+    ChainEntry, DocSource, FillOutcome, Item, Slot, Source, SourceChain, run_pass_with,
+};
 use super::{DocEmbedder, power};
 use crate::clock;
 use hrafn::fresh::{Due, Fresh, Settle};
@@ -57,8 +66,17 @@ pub const POWER_POLL: Duration = Duration::from_secs(10);
 pub const PROBE_POLL: Duration = Duration::from_secs(30);
 /// The gitdir's quiet period before a git change is refreshed.
 pub const GIT_QUIET: Duration = Duration::from_secs(2);
-/// A saved file is refreshed once it has been quiet this long.
-pub const SAVE_DEBOUNCE: Duration = Duration::from_secs(30);
+/// A saved file is refreshed once it has been quiet this long (Hrafn Task 35: was 30 s; a burst of saves is still one
+/// refresh, of the last text).
+pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(100);
+/// The most files one tier-1 pass may change and still be an edit (the dirty set, embedded first and on battery);
+/// a pass over more (a branch switch, a big move) is the backlog's.
+pub const FRESH_FILES: usize = 32;
+/// The most keys of the dirty set one fresh step reads.
+pub const FRESH_KEYS: u32 = 256;
+/// `search.fresh-ms`'s default: how long a query may embed the dirty set (Task 33: one key is 22 ms on an RX 7900 XTX
+/// and 58 ms on an RTX 2060, so a few keys fit).
+pub const FRESH_MS: Duration = Duration::from_millis(150);
 /// The most differences the query-time diff names before it refreshes everything.
 pub const DIFF_LIMIT: usize = 2000;
 /// Worktree overlays a project holds rows for (resident trees); the least recently used one goes first.
@@ -69,6 +87,15 @@ pub const CHECK_TTL: Duration = Duration::from_secs(5);
 pub const TREE_IDLE: Duration = Duration::from_secs(14 * 24 * 3600);
 /// How often removed and idle trees are swept.
 pub const TREE_SWEEP: Duration = Duration::from_secs(3600);
+
+/// What a query's fresh step did ([`Project::embed_dirty`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FreshEmbed {
+    /// Keys of the dirty set embedded and written to the cache.
+    pub embedded: usize,
+    /// Keys of the dirty set still without a vector: the time limit ran out first (tier 2 fills them).
+    pub left: usize,
+}
 
 /// Which view answers a query about a root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,6 +315,9 @@ struct Inner {
     open_paths: Mutex<Vec<String>>,
     recent_paths: Mutex<Vec<String>>,
     recency: Mutex<Option<Vec<String>>>,
+    /// The dirty set (Hrafn Tasks 34–36): the files an edit's tier-1 pass changed, newest first, until their keys have
+    /// vectors. A query embeds them within `search.fresh-ms`; tier 2 embeds them first and past the battery rule.
+    fresh: Mutex<Vec<String>>,
     /// Each fingerprint's chain as the last pass left it, for `search/status`.
     chains: Mutex<Vec<(String, Vec<ChainEntry>)>>,
     power_root: PathBuf,
@@ -424,6 +454,7 @@ impl Project {
                 open_paths: Mutex::new(Vec::new()),
                 recent_paths: Mutex::new(Vec::new()),
                 recency: Mutex::new(None),
+                fresh: Mutex::new(Vec::new()),
                 chains: Mutex::new(Vec::new()),
                 power_root: spec.power_root,
                 state_dir: spec.state.clone(),
@@ -531,19 +562,9 @@ impl Project {
 
     /// Tier 1 now: the file list, and the rows of the files whose blob changed.
     pub async fn refresh_now(&self) -> Result<Refresh, ProjectError> {
-        let inner = self.inner.clone();
-        let _one = inner.tier1.lock().await;
-        let job = inner.clone();
-        // the listing runs git and reads every file; the chunking is CPU work: neither on a runtime worker
-        let rt = tokio::runtime::Handle::current();
-        let r = crate::clock::blocking(move || rt.block_on(job.refresh()))
-            .await
-            .map_err(io::Error::other)??;
-        if r.keys_missing > 0 || r.files_changed > 0 {
-            inner.wake.notify_one();
-        }
+        let r = self.inner.refresh_locked().await?;
         // a stop holds until the next change
-        if r.files_changed > 0 && inner.user() == UserState::Stopped {
+        if r.files_changed > 0 && self.inner.user() == UserState::Stopped {
             self.resume().await?;
         }
         Ok(r)
@@ -551,41 +572,7 @@ impl Project {
 
     /// Tier 1 when the watcher's events are due (or the index was never built).
     pub async fn tick(&self) -> Result<Option<Refresh>, ProjectError> {
-        let mut hints: HashMap<String, BTreeSet<String>> = HashMap::new();
-        let (mut gits, mut overflow) = (HashSet::new(), false);
-        let due = {
-            let events: Vec<WatchEvent> = saman::lock(&self.inner.events)
-                .as_ref()
-                .map_or_else(Vec::new, |rx| rx.try_iter().collect());
-            {
-                let mut taps = saman::lock(&self.inner.taps);
-                taps.retain(|t| events.iter().all(|e| t.send(e.clone()).is_ok()));
-            }
-            let now = clock::now() - self.inner.opened;
-            let mut settle = saman::lock(&self.inner.settle);
-            for e in &events {
-                match e {
-                    WatchEvent::File { tree, rel } if tree != hrafn::MAIN_TREE => {
-                        hints.entry(tree.clone()).or_default().insert(rel.clone());
-                    }
-                    WatchEvent::Git { tree } if tree != hrafn::MAIN_TREE => {
-                        gits.insert(tree.clone());
-                    }
-                    WatchEvent::Overflow => overflow = true,
-                    _ => {}
-                }
-            }
-            let mut due = None;
-            for e in events {
-                // only the main checkout's own events arm its tier 1: a save in a worktree wakes nothing here
-                let Some(fed) = e.main_fresh() else { continue };
-                settle.feed(Fresh::At(now));
-                due = due.or(settle.feed(fed));
-            }
-            due.or(settle.feed(Fresh::At(now)))
-        };
-        // the worktrees' events go to their overlays; an overflow lost events of every tree
-        self.inner.hints(hints, gits, overflow).await?;
+        let due = self.inner.take_events().await?;
         let sweep = {
             let mut s = saman::lock(&self.inner.swept);
             let now = clock::now();
@@ -628,6 +615,77 @@ impl Project {
             None if !built || stale => Ok(Some(self.refresh_now().await?)),
             None => Ok(None),
         }
+    }
+
+    /// Before a query's vector list (Hrafn Task 34): the keys CACHE lacks of the files edited since their last index
+    /// (the dirty set), embedded by CACHE's chain within WITHIN; what does not fit is left to tier 2 and counted.
+    ///
+    /// The chain is one of its own over the sources that state CACHE's fingerprint, past the battery rule (a fresh
+    /// edit's few keys go on battery too); a request still in flight at the limit is dropped, and its keys counted left.
+    pub async fn embed_dirty(
+        &self,
+        cache: &VectorCache,
+        within: Duration,
+    ) -> Result<FreshEmbed, ProjectError> {
+        if !self.inner.has_fresh() {
+            return Ok(FreshEmbed::default());
+        }
+        let deadline = clock::now() + within;
+        let items = self.inner.fresh_items(cache).await?;
+        let chunks = |items: &[Item]| {
+            items
+                .iter()
+                .filter(|(k, _, _)| *k == hrafn::KeyKind::Chunk)
+                .count()
+        };
+        let mut out = FreshEmbed {
+            embedded: 0,
+            left: chunks(&items),
+        };
+        if items.is_empty() {
+            return Ok(out);
+        }
+        let mut sources = Vec::new();
+        let mut fp = None;
+        for s in self.inner.sources() {
+            // a probe is within the limit too: a server that does not answer never holds the query
+            let rest = deadline.saturating_duration_since(clock::now());
+            let id = match s.identity() {
+                Some(id) => id,
+                None => match clock::timeout(rest, s.probe()).await {
+                    Ok(Ok(id)) => id,
+                    Ok(Err(_)) | Err(_) => continue,
+                },
+            };
+            if id.fp.hex() == cache.fp_hex() {
+                fp = Some(id.fp);
+                sources.push(s);
+            }
+        }
+        let Some(fp) = fp else { return Ok(out) };
+        let mut chain = SourceChain::new(fp, sources);
+        chain.set_gates(false, true);
+        let batch = chain.batch();
+        for part in items.chunks(batch) {
+            let rest = deadline.saturating_duration_since(clock::now());
+            if rest.is_zero() {
+                break;
+            }
+            match clock::timeout(rest, chain.fill(cache, part, clock::now())).await {
+                Ok(FillOutcome::Filled { n, .. }) => {
+                    // the counts are of chunks: a part's path keys are not
+                    let n = n.min(chunks(part));
+                    out.embedded += n;
+                    out.left = out.left.saturating_sub(n);
+                }
+                Ok(FillOutcome::AllDown | FillOutcome::Nothing) | Err(_) => break,
+            }
+        }
+        if out.left == 0 {
+            // every key is filled: the paths leave the set
+            self.inner.fresh_items(cache).await?;
+        }
+        Ok(out)
     }
 
     /// Before a query, for a project with no watches: the blobs diffed (at most [`DIFF_LIMIT`] named), tier 1 when
@@ -1433,7 +1491,19 @@ impl Inner {
         let s = match job {
             Job::Seed => hrafn::overlay::seed(&cx).await?,
             Job::Check => hrafn::overlay::rediff(&cx).await?,
-            Job::Recheck(paths) => hrafn::overlay::recheck(&cx, paths).await?,
+            Job::Recheck(paths) => {
+                let s = hrafn::overlay::recheck(&cx, paths).await?;
+                // a worktree's saves are an edit too: the dirty set of the agent's worktree view (Task 34)
+                if paths.len() <= FRESH_FILES {
+                    let mut f = saman::lock(&self.fresh);
+                    for p in paths {
+                        f.retain(|o| o != p);
+                        f.insert(0, p.clone());
+                    }
+                    f.truncate(FRESH_FILES);
+                }
+                s
+            }
         };
         let watched = self.live(t, |l| {
             l.last = Some(s);
@@ -1533,7 +1603,116 @@ impl Inner {
         Ok(out)
     }
 
+    /// The watcher's events that came (copied to the taps): the worktrees' go to their overlays (an overflow lost events
+    /// of every tree), the main checkout's feed the settle core. The refresh that is due now, if any.
+    async fn take_events(self: &Arc<Self>) -> Result<Option<Due>, ProjectError> {
+        let mut hints: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let (mut gits, mut overflow) = (HashSet::new(), false);
+        let due = {
+            let events: Vec<WatchEvent> = saman::lock(&self.events)
+                .as_ref()
+                .map_or_else(Vec::new, |rx| rx.try_iter().collect());
+            {
+                let mut taps = saman::lock(&self.taps);
+                taps.retain(|t| events.iter().all(|e| t.send(e.clone()).is_ok()));
+            }
+            let now = clock::now() - self.opened;
+            let mut settle = saman::lock(&self.settle);
+            for e in &events {
+                match e {
+                    WatchEvent::File { tree, rel } if tree != hrafn::MAIN_TREE => {
+                        hints.entry(tree.clone()).or_default().insert(rel.clone());
+                    }
+                    WatchEvent::Git { tree } if tree != hrafn::MAIN_TREE => {
+                        gits.insert(tree.clone());
+                    }
+                    WatchEvent::Overflow => overflow = true,
+                    _ => {}
+                }
+            }
+            let mut due = None;
+            for e in events {
+                // only the main checkout's own events arm its tier 1: a save in a worktree wakes nothing here
+                let Some(fed) = e.main_fresh() else { continue };
+                settle.feed(Fresh::At(now));
+                due = due.or(settle.feed(fed));
+            }
+            due.or(settle.feed(Fresh::At(now)))
+        };
+        self.hints(hints, gits, overflow).await?;
+        Ok(due)
+    }
+
+    /// Tier 1 now, one pass at a time: the listing (git and a read of every file) and the chunking (CPU work) run on
+    /// the blocking pool, not on a runtime worker. A pass that changed files or left keys missing wakes tier 2.
+    async fn refresh_locked(self: &Arc<Self>) -> Result<Refresh, ProjectError> {
+        let _one = self.tier1.lock().await;
+        let job = self.clone();
+        let rt = tokio::runtime::Handle::current();
+        let r = crate::clock::blocking(move || rt.block_on(job.refresh()))
+            .await
+            .map_err(io::Error::other)??;
+        if r.keys_missing > 0 || r.files_changed > 0 {
+            self.wake.notify_one();
+        }
+        Ok(r)
+    }
+
+    /// The dirty set has paths: tier 2 embeds them before the backlog, past the battery and typing holds.
+    fn has_fresh(&self) -> bool {
+        !saman::lock(&self.fresh).is_empty()
+    }
+
+    /// The keys CACHE lacks of the dirty set's files (at most [`FRESH_KEYS`]); with none, the paths read leave the set.
+    async fn fresh_items(&self, cache: &VectorCache) -> Result<Vec<Item>, ProjectError> {
+        let paths = saman::lock(&self.fresh).clone();
+        let items = hrafn::missing_of(
+            &self.store,
+            cache,
+            FRESH_KEYS,
+            hrafn::query::DIR_WEIGHT > 0.0,
+            &paths,
+        )
+        .await?;
+        if items.is_empty() {
+            let mut f = saman::lock(&self.fresh);
+            f.retain(|p| !paths.contains(p));
+        }
+        Ok(items)
+    }
+
+    /// Tier 2's fresh step (Hrafn Task 36): each main chain fills its cache's keys of the dirty set past the battery
+    /// rule (the user's pause and the disk floor still hold, in [`Inner::gates`]). The chunk vectors written.
+    async fn fresh_pass(&self, slots: &mut [Slot]) -> Result<usize, ProjectError> {
+        let mut chunks = 0;
+        for slot in slots.iter_mut().filter(|s| !s.chain.is_builtin()) {
+            let items = self.fresh_items(&slot.cache).await?;
+            if items.is_empty() {
+                continue;
+            }
+            let batch = slot.chain.batch();
+            for part in items.chunks(batch) {
+                match slot.chain.fill_fresh(&slot.cache, part, clock::now()).await {
+                    FillOutcome::Filled { n, .. } => chunks += n,
+                    FillOutcome::AllDown | FillOutcome::Nothing => break,
+                }
+            }
+        }
+        // filled, the next pass reads the set again (a filled path leaves it there); nothing filled (no source could
+        // take the keys), the set is the backlog's: tier 2 does not come back to it
+        if chunks == 0 {
+            let mut f = saman::lock(&self.fresh);
+            f.clear();
+        }
+        Ok(chunks)
+    }
+
     async fn refresh(&self) -> Result<Refresh, ProjectError> {
+        let built = self
+            .store
+            .meta_get(hrafn::index::META_BUILT_FROM)
+            .await?
+            .is_some();
         let listed = self.list()?;
         // the files' git recency is read again for the next batch
         {
@@ -1548,7 +1727,20 @@ impl Inner {
         };
         let caches = self.models().await?;
         let refs: Vec<&VectorCache> = caches.iter().map(|c| c.as_ref()).collect();
-        let r = hrafn::refresh(&self.store, &listed, &read, &refs).await?;
+        let (r, named) = hrafn::refresh_naming(&self.store, &listed, &read, &refs).await?;
+        // an edit's few files are the dirty set and the head of tier 2's order; a first build, a rebuild or a big move
+        // (a branch switch) is the backlog's
+        if built && !named.is_empty() && named.len() <= FRESH_FILES {
+            {
+                let mut f = saman::lock(&self.fresh);
+                for p in &named {
+                    f.retain(|o| o != p);
+                    f.insert(0, p.clone());
+                }
+                f.truncate(FRESH_FILES);
+            }
+            self.note_recent(named.iter());
+        }
         if let Ok(head) = GitCli.head(&self.base) {
             self.store
                 .meta_set(hrafn::index::META_BUILT_FROM, &head)
@@ -1663,7 +1855,8 @@ impl Inner {
                 let g = saman::lock(&self.gate);
                 (g.hold_until.is_some_and(|t| t > clock::now()), g.overriding)
             };
-            if typing {
+            // typing holds the backlog only: an edit's dirty set goes on (Hrafn Task 36)
+            if typing && !self.has_fresh() {
                 self.publish(Tier2::Typing);
                 self.wake.notified().await;
                 continue;
@@ -1800,6 +1993,22 @@ impl Inner {
             loop {
                 let (overriding, hold) = self.gates().await;
                 slots = self.slots(slots, hold.is_some(), overriding).await;
+                // an edit's dirty set first, past the battery and typing holds; then back to the gates
+                if self.has_fresh() {
+                    match self.fresh_pass(&mut slots).await {
+                        Ok(n) if n > 0 => {
+                            self.publish(Tier2::Running);
+                            self.status.send_modify(|s| s.embedded += n as u64);
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            // the store failed: the set is the backlog's, which reports it again
+                            saman::lock(&self.fresh).clear();
+                            self.publish(Tier2::Failed(err.to_string()));
+                        }
+                    }
+                    continue;
+                }
                 {
                     let mut v = saman::lock(&self.chains);
                     *v = slots
@@ -1902,16 +2111,54 @@ impl Inner {
     /// asked again when its backoff is over). A wake is only a hint: `Notify` keeps one sent while tier 2 was not
     /// waiting (a refresh, `index now` read before its wake), so one that finds nothing to do leaves tier 2 where it
     /// is, idle, and ends an `index now`, rather than taking it back to its gates.
-    async fn until_missing(&self, due: Option<Duration>) {
+    ///
+    /// A watched project's saves are its own to settle here (Hrafn Task 35): every [`SAVE_DEBOUNCE`] the watcher's
+    /// events are taken, and a save that has settled is refreshed at once (its keys are the dirty set), with no tick
+    /// from outside.
+    async fn until_missing(self: &Arc<Self>, due: Option<Duration>) {
+        let end = due.map(|d| clock::now() + d);
         loop {
-            match due {
+            let watched = saman::lock(&self.events).is_some();
+            let left = end.map(|e| e.saturating_duration_since(clock::now()));
+            if left.is_some_and(|l| l.is_zero()) {
+                return;
+            }
+            let poll = match (watched, left) {
+                (true, Some(l)) => Some(l.min(SAVE_DEBOUNCE)),
+                (true, None) => Some(SAVE_DEBOUNCE),
+                (false, l) => l,
+            };
+            let woken = match poll {
                 Some(d) => {
                     tokio::select! {
-                        () = self.wake.notified() => {}
-                        () = clock::sleep(d) => return,
+                        () = self.wake.notified() => true,
+                        () = clock::sleep(d) => false,
                     }
                 }
-                None => self.wake.notified().await,
+                None => {
+                    self.wake.notified().await;
+                    true
+                }
+            };
+            if watched {
+                match self.take_events().await {
+                    Ok(Some(_)) => match self.refresh_locked().await {
+                        Ok(_) if self.has_fresh() => return,
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(
+                            "search: tier 1 after a save in {}: {e}",
+                            self.root.display()
+                        ),
+                    },
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!(
+                        "search: the watcher's events of {}: {e}",
+                        self.root.display()
+                    ),
+                }
+            }
+            if !woken {
+                continue;
             }
             for e in self.sources() {
                 // a store error is the pass's to report

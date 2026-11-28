@@ -65,6 +65,11 @@ impl Repo {
     /// `git ARGS` in the repo; whether it succeeded.
     fn git(&self, args: &[&str]) -> bool {
         let at = EPOCH + 60 * self.n.fetch_add(1, Ordering::SeqCst) as u64;
+        self.git_at(at, args)
+    }
+
+    /// `git ARGS` in the repo with its dates at AT (seconds); whether it succeeded.
+    fn git_at(&self, at: u64, args: &[&str]) -> bool {
         let when = format!("{at} +0000");
         let st = ratatoskr::proc::Command::new("git")
             .arg("-C")
@@ -529,6 +534,71 @@ fn history_hits_the_commit_that_changed_a_phrase() {
                 .hunk
                 .as_ref()
                 .is_some_and(|x| x.path == "etc/units.conf")
+        );
+    })
+}
+
+/// Commits made in one second keep their order: newest first means a commit before its parents (by path, and the
+/// plain listing), a symbol's life lists a parent before its child, and `changed_since` lists the ones after the
+/// given commit in that second. Six commits make an order by sha all but sure to differ.
+#[test]
+fn commits_of_one_second_keep_their_order() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let state = tempfile::tempdir().unwrap();
+        let r = Repo::new();
+        let shas: Vec<String> = (0..6)
+            .map(|n| {
+                r.write("a.rs", &format!("pub fn target() -> i32 {{\n    {n}\n}}\n"));
+                assert!(r.git_at(EPOCH, &["add", "-A"]));
+                assert!(r.git_at(EPOCH, &["commit", "-q", "-m", &format!("target {n}")]));
+                r.head()
+            })
+            .collect();
+        let newest: Vec<String> = shas.iter().rev().cloned().collect();
+        let (h, f) = (open_history(&r, state.path()), filter(&r));
+        h.sync(&f, T0, None).await.unwrap();
+        let listed = |q: CommitsQuery| {
+            let h = &h;
+            async move {
+                h.commits(&q, None)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|c| c.sha)
+                    .collect::<Vec<String>>()
+            }
+        };
+        let by_path = CommitsQuery {
+            path: Some("a.rs".into()),
+            k: 10,
+            ..CommitsQuery::default()
+        };
+        assert_eq!(listed(by_path).await, newest, "by path, newest first");
+        let all = CommitsQuery {
+            k: 10,
+            ..CommitsQuery::default()
+        };
+        assert_eq!(listed(all).await, newest, "the plain listing, newest first");
+        let life = CommitsQuery {
+            symbol: Some("target".into()),
+            k: 10,
+            ..CommitsQuery::default()
+        };
+        assert_eq!(listed(life).await, shas, "a symbol's life, oldest first");
+        let after: Vec<String> = newest[..3].to_vec();
+        assert_eq!(
+            h.changed_since(Target::Path("a.rs"), &shas[2])
+                .await
+                .unwrap(),
+            after,
+            "after the third commit, by path"
+        );
+        assert_eq!(
+            h.changed_since(Target::Symbol("target"), &shas[2])
+                .await
+                .unwrap(),
+            after,
+            "after the third commit, by symbol"
         );
     })
 }

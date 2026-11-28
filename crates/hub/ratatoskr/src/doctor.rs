@@ -133,6 +133,7 @@ fn engine_section(env: &Env) -> Value {
         "vram_mib": st.limits.vram_mib, "gpu_busy": st.limits.gpu_busy,
         "cgroup": st.limits.cpu_percent.is_some() || st.limits.memory_mib.is_some(),
     });
+    v["keep_warm"] = json!(st.keep_warm.name());
     v["settings_errors"] = json!(st.errors);
     v
 }

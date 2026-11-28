@@ -30,7 +30,14 @@ fn a_match_gets_the_innermost_definition_and_the_names_around_it() {
     assert_eq!(path.last().map(String::as_str), Some("get"));
     assert!(path.len() >= 2, "the impl around it: {path:?}");
     assert_eq!(name_at(&d, 9).unwrap().0, "new");
-    assert_eq!(name_at(&d, 4).unwrap().0, "P");
+    // a struct's field is a definition of its own (kind `field`), inside the struct
+    let (name, path) = name_at(&d, 4).unwrap();
+    assert_eq!(name, "x");
+    assert!(
+        path.iter().any(|p| p == "P"),
+        "the struct around it: {path:?}"
+    );
+    assert_eq!(name_at(&d, 3).unwrap().0, "P");
 }
 
 #[test]

@@ -47,8 +47,48 @@
     function: (field_expression
         field: (field_identifier) @name)) @reference.call
 
+(call_expression
+    function: (scoped_identifier
+        name: (identifier) @name)) @reference.call
+
+(call_expression
+    function: (generic_function
+        function: (identifier) @name)) @reference.call
+
+(call_expression
+    function: (generic_function
+        function: (scoped_identifier
+            name: (identifier) @name))) @reference.call
+
 (macro_invocation
     macro: (identifier) @name) @reference.call
+
+; a call inside a macro's tokens (`assert!(f(x))`): a name right before a parenthesised token tree
+(token_tree
+    (identifier) @name
+    .
+    (token_tree)) @reference.call
+
+; fields: read, set in a struct literal (also as its shorthand), matched in a pattern
+(field_expression
+    field: (field_identifier) @name) @reference.field
+
+(field_initializer
+    field: (field_identifier) @name) @reference.field
+
+(shorthand_field_initializer
+    (identifier) @name) @reference.field
+
+(field_pattern
+    name: (field_identifier) @name) @reference.field
+
+; constants and statics as values: an upper-case name, alone, through a path, or in a macro's tokens
+((identifier) @name
+    (#match? @name "^[A-Z][A-Z0-9_]+$")) @reference.constant
+
+(scoped_identifier
+    name: (identifier) @name
+    (#match? @name "^[A-Z][A-Z0-9_]+$")) @reference.constant
 
 ; implementations
 

@@ -10,7 +10,7 @@
 
 use hrafn_embed::fingerprint::{FingerprintRecord, Pooling};
 use ratatoskr::clock;
-use ratatoskr::search::engine::{EngineSpec, LocalEngine, SelfCheck};
+use ratatoskr::search::engine::{EngineSpec, KeepWarm, LocalEngine, SelfCheck};
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -107,6 +107,7 @@ impl Rig {
             limits: ratatoskr::search::engine_limits::Limits::default(),
             systemd: None,
             hold: None,
+            keep_warm: KeepWarm::OnDemand,
         }
     }
 
@@ -131,9 +132,17 @@ impl Rig {
             .collect()
     }
 
-    /// Each embeddings request's inputs.
+    /// Each embeddings request's inputs, in the order they were answered.
     fn embeds(&self) -> Vec<Vec<String>> {
         self.lines("embed")
+            .iter()
+            .map(|a| serde_json::from_value(a.clone()).unwrap())
+            .collect()
+    }
+
+    /// Each embeddings request's inputs, in the order they came.
+    fn arrivals(&self) -> Vec<Vec<String>> {
+        self.lines("arrive")
             .iter()
             .map(|a| serde_json::from_value(a.clone()).unwrap())
             .collect()
@@ -175,7 +184,11 @@ fn engine_starts_on_demand_and_exits_idle() {
         assert_eq!(after("--pooling"), "last");
         assert_eq!(after("--host"), "127.0.0.1");
         assert_eq!(after("--port"), "0", "a free port, read from its log line");
-        assert_eq!(after("-c"), "512", "the longest text rounded up to 512");
+        assert_eq!(
+            after("-c"),
+            "8192",
+            "the spec's whole context: no later request starts it again with more"
+        );
         assert_eq!(
             after("-m"),
             r.dir.path().join("model.gguf").display().to_string()
@@ -194,6 +207,321 @@ fn engine_starts_on_demand_and_exits_idle() {
 
         e.embed_docs(&texts(&["again"])).await.unwrap();
         assert_eq!(r.starts().len(), 2, "started again on demand");
+        e.close().await;
+    });
+}
+
+/// Hrafn Task 33's finding: a batch with a longer text than the engine was started for cost a whole start (the process,
+/// the model, the self-check: 543 ms on the RX 7900 XTX), so one edit's tier 2 took 622 ms for a 22 ms embed. The
+/// engine starts at the spec's whole context, and a longer batch is sent to the running process.
+#[test]
+fn a_longer_batch_never_starts_the_engine_again() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.record.max_tokens = 4096;
+        spec.ubatch = 4096;
+        let e = LocalEngine::new(spec);
+        e.embed_docs(&texts(&["a short one"])).await.unwrap();
+        let long = "y".repeat(1500);
+        e.embed_docs(&[long]).await.unwrap();
+        let starts = r.starts();
+        assert_eq!(starts.len(), 1, "one start for both batches: {starts:?}");
+        let args = &starts[0];
+        let c = args
+            .iter()
+            .position(|a| a == "-c")
+            .map(|i| args[i + 1].clone());
+        assert_eq!(
+            c.as_deref(),
+            Some("8192"),
+            "the spec's whole context: {args:?}"
+        );
+        e.close().await;
+    });
+}
+
+/// A request past the spec's context goes in several batches to the one engine: it is never started past the spec.
+#[test]
+fn a_request_past_the_spec_context_is_split_and_never_starts_past_it() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.record.max_tokens = 4096;
+        spec.ubatch = 4096;
+        let e = LocalEngine::new(spec);
+        let long: Vec<String> = (0..4).map(|i| format!("{i}{}", "z".repeat(3000))).collect();
+        assert_eq!(e.embed_docs(&long).await.unwrap().len(), 4);
+        let starts = r.starts();
+        assert_eq!(starts.len(), 1, "one start: {starts:?}");
+        assert_eq!(flag_after(&starts[0], "-c").as_deref(), Some("8192"));
+        let embeds = r.embeds();
+        assert!(
+            embeds.len() >= 3,
+            "split in batches of the ubatch: {embeds:?}"
+        );
+        for b in &embeds {
+            let bytes: usize = b.iter().map(String::len).sum();
+            assert!(bytes <= 8192, "no batch past the spec's context: {bytes}");
+        }
+        e.close().await;
+    });
+}
+
+/// A device without the memory for the whole context keeps the batch's own (rounded up to 512), and a longer batch
+/// starts it again with more, as before.
+#[test]
+fn a_device_short_of_memory_starts_at_the_batch_context() {
+    on_hub_runtime(async {
+        // the whole context needs about 1,332 MiB with no model file; 1,536 needs about 570
+        let r = rig_with_devices("  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 1200 MiB free)\n");
+        let mut spec = r.spec();
+        spec.device = Some("ROCm0".into());
+        spec.record.max_tokens = 4096;
+        spec.ubatch = 4096;
+        let e = LocalEngine::new(spec);
+        e.embed_docs(&texts(&["a short one"])).await.unwrap();
+        e.embed_docs(&["y".repeat(1500)]).await.unwrap();
+        let starts = r.starts();
+        let c: Vec<Option<String>> = starts.iter().map(|a| flag_after(a, "-c")).collect();
+        assert_eq!(
+            c,
+            // 1,500 characters and the special tokens, rounded up to 512
+            vec![Some("512".into()), Some("1536".into())],
+            "the batch's own context, then more: {starts:?}"
+        );
+        e.close().await;
+    });
+}
+
+/// Hrafn batch 3's re-measure: started at `-ub 8192`, the whole context, the first index of 277 chunks took 13.9 s on
+/// the RX 7900 XTX against 7.6 s at the batch's own context. The physical batch is 2,048 tokens; the logical batch and
+/// the context stay whole, and a request or a text past the physical batch is split by llama.cpp (it may split a
+/// sequence when the pooling is the last token's).
+#[test]
+fn the_physical_batch_is_one_request_not_the_whole_context() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.record.max_tokens = 4096;
+        spec.ubatch = 4096;
+        let e = LocalEngine::new(spec);
+        let long = "y".repeat(3000);
+        e.embed_docs(&[long.clone(), "a short one".into()])
+            .await
+            .unwrap();
+        let starts = r.starts();
+        assert_eq!(starts.len(), 1, "{starts:?}");
+        let args = &starts[0];
+        assert_eq!(flag_after(args, "-c").as_deref(), Some("8192"), "{args:?}");
+        assert_eq!(flag_after(args, "-b").as_deref(), Some("8192"), "{args:?}");
+        assert_eq!(
+            flag_after(args, "-ub").as_deref(),
+            Some("2048"),
+            "the physical batch is 2,048 tokens, not the whole context: {args:?}"
+        );
+        assert!(
+            r.embeds().iter().any(|b| b.contains(&long)),
+            "the long text was embedded, uncut: {:?}",
+            r.embeds().iter().map(Vec::len).collect::<Vec<_>>()
+        );
+        e.close().await;
+    });
+}
+
+/// Hrafn batch 3 (a search on the user's hub failed for two minutes while the entity vectors' pass ran): the engine
+/// answers one request at a time, as one busy GPU does, so a question sent behind two background passes waited for
+/// both. Document requests take turns, one in flight, and none is sent while a question is: a question waits for at
+/// most the one request in flight. Forced: the mock answers in the order requests came and holds each `slow` one until
+/// the test lets it go.
+#[test]
+fn a_question_waits_for_at_most_the_one_request_in_flight() {
+    on_hub_runtime(async {
+        let r = Rig::new(&["--serial", "--hold-dir", "{dir}"]);
+        let go =
+            |n: usize| ratatoskr::fsio::write(r.dir.path().join(format!("go-{n}")), "").unwrap();
+        let slow_came = || {
+            r.arrivals()
+                .iter()
+                .filter(|b| b[0].starts_with("slow"))
+                .count()
+        };
+        let mut spec = r.spec();
+        // one text per request
+        spec.ubatch = 16;
+        let e = std::sync::Arc::new(LocalEngine::new(spec));
+        let pass = |name: &'static str, t: [&str; 2]| {
+            let (e, t) = (e.clone(), texts(&t));
+            clock::spawn(name, async move { e.embed_docs(&t).await })
+        };
+        // the entity vectors' pass, its first request in flight
+        let a = pass("test:entity-pass", ["slow a1", "slow a2"]);
+        skuld::wait_until("the first pass's request came", 30, || {
+            (slow_came() >= 1).then_some(())
+        });
+        // an index's pass: its request came behind it, or waits for its turn
+        let b = pass("test:index-pass", ["slow b1", "slow b2"]);
+        skuld::wait_until("the second pass queued", 30, || {
+            (slow_came() >= 2 || e.docs_waiting() >= 1).then_some(())
+        });
+        let question = "where is the timer";
+        let q = {
+            let e = e.clone();
+            clock::spawn("test:question", async move {
+                e.embed_query(question, None).await
+            })
+        };
+        skuld::wait_until("the question came", 30, || {
+            r.arrivals().iter().any(|b| b[0] == question).then_some(())
+        });
+        // the request in flight ends; the next held one never does until the question is answered
+        go(1);
+        skuld::wait_until(
+            "the question is answered after the one request in flight",
+            30,
+            || q.is_finished().then_some(()),
+        );
+        assert_eq!(q.await.unwrap().unwrap().len(), DIMS);
+        let served: Vec<String> = r.embeds().iter().map(|b| b[0].clone()).collect();
+        assert_eq!(served[..2], ["slow a1", question], "{served:?}");
+        for n in 2..=4 {
+            go(n);
+        }
+        assert_eq!(a.await.unwrap().unwrap().len(), 2);
+        assert_eq!(b.await.unwrap().unwrap().len(), 2);
+        e.close().await;
+    });
+}
+
+/// A question behind a long background request (the user's hub: a search timed out three times in a row) answers within
+/// `QUESTION_WAIT` on the hub's clock, an error that says why, so the search goes on with its other lists; the
+/// background request still ends. Forced: the mock holds the document request until the test lets it go.
+#[test]
+fn a_question_behind_a_long_background_request_answers_within_its_wait() {
+    on_hub_runtime(async {
+        let r = Rig::new(&["--serial", "--hold-dir", "{dir}"]);
+        let mut spec = r.spec();
+        spec.ubatch = 16;
+        let e = std::sync::Arc::new(LocalEngine::new(spec));
+        let a = {
+            let (e, t) = (e.clone(), texts(&["slow a1"]));
+            clock::spawn("test:entity-pass", async move { e.embed_docs(&t).await })
+        };
+        skuld::wait_until("the background request came", 30, || {
+            r.arrivals().iter().any(|b| b[0] == "slow a1").then_some(())
+        });
+        let question = "where is the timer";
+        let q = {
+            let e = e.clone();
+            clock::spawn("test:question", async move {
+                e.embed_query(question, None).await
+            })
+        };
+        skuld::wait_until("the question came", 30, || {
+            r.arrivals().iter().any(|b| b[0] == question).then_some(())
+        });
+        clock::advance(ratatoskr::search::engine::QUESTION_WAIT).await;
+        skuld::wait_until("the question answered within its wait", 30, || {
+            q.is_finished().then_some(())
+        });
+        let why = q.await.unwrap().unwrap_err().0;
+        assert!(why.contains("did not answer the question within"), "{why}");
+        ratatoskr::fsio::write(r.dir.path().join("go-1"), "").unwrap();
+        assert_eq!(
+            a.await.unwrap().unwrap().len(),
+            1,
+            "the background request ended"
+        );
+        e.close().await;
+    });
+}
+
+/// A question never waits on a held device (a game, video memory another program took): while indexing waits on it, a
+/// question answers at once with the reason, and the search goes on with its other lists. It never looks at the device
+/// itself (on NVIDIA a look samples for a second): the hold's look runs for the document request only.
+#[test]
+fn a_question_on_a_held_device_answers_at_once_with_the_reason() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    on_hub_runtime(async {
+        let r = rig_with_devices(ROCM_ONE);
+        let looks = Arc::new(AtomicUsize::new(0));
+        let mut spec = r.spec();
+        spec.device = Some("ROCm0".into());
+        let l = looks.clone();
+        spec.hold = Some(Arc::new(move |_device, _own| {
+            l.fetch_add(1, Ordering::SeqCst);
+            Some("game (pid 9) uses the GPU".to_owned())
+        }));
+        let e = Arc::new(LocalEngine::new(spec));
+        let index = {
+            let e = e.clone();
+            clock::spawn("test:index-pass", async move {
+                e.embed_docs(&texts(&["a chunk"])).await
+            })
+        };
+        skuld::wait_until_async("indexing waits on the device", 30, || async { e.holding() }).await;
+        let looked = looks.load(Ordering::SeqCst);
+        let q = {
+            let e = e.clone();
+            clock::spawn("test:question", async move {
+                e.embed_query("where is the timer", None).await
+            })
+        };
+        skuld::wait_until("the question answered at once", 30, || {
+            q.is_finished().then_some(())
+        });
+        let why = q.await.unwrap().unwrap_err().0;
+        assert!(why.contains("game (pid 9)"), "{why}");
+        assert!(r.embeds().is_empty(), "nothing was sent: {:?}", r.embeds());
+        assert_eq!(
+            looks.load(Ordering::SeqCst),
+            looked,
+            "the question did not look itself"
+        );
+        assert!(
+            index.stop().await.is_err(),
+            "the index still waited on the device"
+        );
+        e.close().await;
+    });
+}
+
+/// Hrafn Task 36: `search.engine.keep-warm = always` keeps the engine up past its idle time (a cold start was 543 ms on
+/// the RX 7900 XTX and 1.7 s on an RTX 2060 laptop, a warm question 8 and 12 ms).
+#[test]
+fn keep_warm_always_keeps_the_engine_past_idle() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.keep_warm = KeepWarm::Always;
+        let e = LocalEngine::new(spec);
+        e.embed_docs(&texts(&["a"])).await.unwrap();
+        let pid = e.pid().expect("running");
+        clock::advance(IDLE * 3).await;
+        assert!(alive(pid), "still up after three idle times");
+        assert_eq!(e.pid(), Some(pid));
+        e.embed_docs(&texts(&["b"])).await.unwrap();
+        assert_eq!(r.starts().len(), 1, "no second start");
+        e.close().await;
+    });
+}
+
+/// Hrafn Task 36: `search.engine.keep-warm = on-demand` ends the engine after its idle time, as before.
+#[test]
+fn keep_warm_on_demand_stops_the_engine_when_idle() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.keep_warm = KeepWarm::OnDemand;
+        let e = LocalEngine::new(spec);
+        e.embed_docs(&texts(&["a"])).await.unwrap();
+        let pid = e.pid().expect("running");
+        clock::advance(IDLE).await;
+        skuld::wait_until("the engine exits after its idle time", 30, || {
+            (!alive(pid)).then_some(())
+        });
+        assert_eq!(e.pid(), None);
         e.close().await;
     });
 }

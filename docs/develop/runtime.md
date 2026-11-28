@@ -1634,7 +1634,11 @@ that its row draws as `+N lines` and a hover.
   `symbol` (its life), `author`, `since`/`until`, `ref` and `exact` (`git log -L :name:file`, at most 50). Each hit names
   its task, plan and session when work.db's graph has a `commit:<sha>` record (`history::graph::links`, read only).
   `search/commit` resolves a sha or a unique prefix of four or more. Both read the refs first (`Project::history_sync`).
-  `History::changed_since` is the staleness checks' question.
+  `History::changed_since` is the staleness checks' question. Every list in time order (by path, a symbol's life, the
+  plain listing, `changed_since`) breaks a tie of one second by the commits' order: `store::depths` gives each commit its
+  depth among the commits of its second (one more than its deepest parent there), so a commit comes before its parents
+  newest first and after them oldest first, and only then by sha. Git dates to the second, so a script's or a rebase's
+  commits often share one.
 - **Packs** (MP-30): `search/export` with `history` adds every commit's `(sha, kind, key)` rows and their vectors;
   `search/import` keeps a row whose sha an open project's history has, and drops the others with the vectors only they
   use, even with `keep_all`.
@@ -1753,16 +1757,33 @@ hub's clock) without one, and started again, once, when it dies inside a request
 
 - **The start.** Through `draugr`, in a process group of its own, with an allowlisted environment (`PATH`, `HOME`,
   `XDG_RUNTIME_DIR`, the locale, and the `VK_`, `MESA_`, `RADV_`, `__NV_`, `__GLX_` and `GGML_` variables) and the
-  release's folder as `LD_LIBRARY_PATH`: `llama-server -m GGUF --embedding --pooling last -c CTX -b CTX -ub CTX -ngl 999
+  release's folder as `LD_LIBRARY_PATH`: `llama-server -m GGUF --embedding --pooling last -c CTX -b CTX -ub UB -ngl 999
   --host 127.0.0.1 --port 0 --no-webui`. The port is read from its log line (`… listening on http://127.0.0.1:PORT …`, or
   the older `… port: PORT …`), and the start waits for `/health` to answer 200 (its model loaded), at most 120 s.
 - **Never cut.** A text's tokens are at most its bytes plus two (the end-of-text token that last-token pooling reads,
   and one spare). A text whose bound passes the fingerprint's 8,192 tokens is counted by the engine (`/tokenize`); one
   over the limit is an error to the caller, and no embeddings request goes out. The chunker keeps chunks under it.
 - **Batches.** A request's texts go shortest first (`hrafn_embed::pace::by_length`), in batches of at most `ubatch`
-  tokens (`Pacer::fixed`, the engine's own budget; the built-in engine keeps its stall-measured one). CTX is the longest
-  text rounded up to 512, at most 8,192; a request that needs more starts the engine again with more. Vectors come
+  tokens (`Pacer::fixed`, the engine's own budget; the built-in engine keeps its stall-measured one). CTX is the
+  spec's whole context (8,192) when the device's free memory and `search.vram-limit` allow it, so a longer request goes
+  to the running engine: a start (process, model, self-check) cost 543 ms on an RX 7900 XTX against 22 ms for one
+  text's embed, and made one edit's tier 2 take 622 ms (Hrafn Task 33). The need (`engine_limits::vram_need_mib`) is
+  the weights, 300 MiB of runtime, 7/64 MiB a token of context (the KV cache) and 17/256 MiB a token of the physical
+  batch (the compute buffer), as llama.cpp b12200 reported on an RTX 2060: about 1,970 MiB for the 0.6B model at
+  8,192, so a 6 GB laptop card with 3.5 GB free takes the whole context. Without the memory, CTX is the longest text
+  rounded up to 512 and a request that needs more starts the engine again with more. UB, the physical batch, is
+  `engine::PHYSICAL_BATCH` (2,048 real tokens), at most CTX: at the whole context the first index of 277 chunks took
+  13.9 s on the RX 7900 XTX against 7.6 s. The hub's `ubatch` (a request's budget) is the whole context, and it counts
+  a token per byte, so a request holds fewer real tokens; a longer request or text is split over physical batches by
+  llama.cpp (last-token pooling allows that). That index took 6.2 s so, against 7.2 s at 2,048 a request. Vectors come
   back in the caller's order, normalised.
+- **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
+  tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question is being
+  embedded, so a question waits for at most the one document request in flight. Its own request is answered within
+  `engine::QUESTION_WAIT` (1 s, on the hub's clock) or is an error, and a question on a held device (below) is not
+  sent: the search answers with its keyword, symbol and path lists, and the lag line names the engine. Before this a
+  search on the user's hub timed out three times in a row (the start of the engine is not bounded by it: a start has
+  its own wait, and with `keep-warm = always` it happens once).
 - **The self-check.** After each start the engine embeds the reference text of
   `hrafn-embed/data/qwen3-embedding-0.6b.selfcheck.json` and compares it with the stored F16 reference vector
   (Transformers on the safetensors in float16 on the CPU, last-token pooling, normalised; the text is a typical chunk of
@@ -1792,7 +1813,22 @@ hub's clock) without one, and started again, once, when it dies inside a request
   all over the name index, and at the default 2 MB that index was most of what references cost tier 1 (6.7 s against
   5.4 s on a drgnx checkout, on the desktop).
 - **When tier 1 runs (`hrafn::fresh`).** `Settle` is a pure core over the watcher's events: a change under the gitdir is
-  due once `index.lock` is gone and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 30 s.
+  due once `index.lock` is gone and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 100 ms
+  (`SAVE_DEBOUNCE`; a burst of saves is one refresh, of the last text). Besides the hub's driver tick, idle tier 2
+  takes a watched project's events itself every 100 ms, so a save is refreshed and embedded with no tick from outside.
+- **The dirty set (H3, `project.rs`).** The files an edit's tier-1 pass wrote (`hrafn::refresh_naming`; at most
+  `FRESH_FILES`, 32: a first build, a rebuild or a branch switch is the backlog's), and a worktree's re-checked saves.
+  `search/query` embeds their missing keys (`hrafn::missing_of`, nothing of the rest) before the vector list, within
+  `search.fresh-ms` (150 ms by default, from Task 33's 22–58 ms a key), with a chain of its own past the battery rule; a
+  request still in flight at the limit is dropped, and the lag line adds `N chunks newer than the vectors`. Tier 2
+  embeds the set before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits.
+- **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine stays up from its
+  first request until the hub stops, about 0.7 GB of video memory, and the engine's label says `kept warm`;
+  `on-demand` ends it after five idle minutes. `doctor` prints which.
+- **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store; after that a change is followed: a store
+  write reads the key index again (keys that went are dropped, keys that came are looked up one probe each), a cache
+  commit appends the vectors past the highest `last_used` read (`NEWER_SQL`, by the `last_used` index). A vector the
+  cache collected stays until the next whole read; the re-rank finds no row and skips it.
   One watcher instance per project (`hrafn::HostWatch`, feature `host`) feeds it and serves the main checkout and its
   worktrees: inotify driven directly on Linux and Android (mask without `IN_OPEN` and `IN_MODIFY`), `notify`'s FSEvents
   on macOS. Events are tagged with their tree (`File{tree, rel}`, `Git{tree}`, `Lock{tree, held}`, `Overflow`; the longest

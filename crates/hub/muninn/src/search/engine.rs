@@ -1,10 +1,23 @@
 //! The local engine (MP-8): `llama-server` of a pinned llama.cpp release ([`super::engine_install`]), a process the hub
-//! starts when a request needs it and ends after [`IDLE`] without one, like the built-in model's worker.
+//! starts when a request needs it and ends after [`IDLE`] without one, like the built-in model's worker; with
+//! `search.engine.keep-warm = "always"` ([`KeepWarm::Always`]) it stays up from its first request until the hub stops.
 //!
 //! - It is started through `draugr` in a process group of its own, with an allowlisted environment, as `llama-server -m
-//!   GGUF --embedding --pooling last -c CTX -b CTX -ub CTX -ngl 999 --host 127.0.0.1 --port 0 --no-webui`: a free port
-//!   on the loopback, read from its log line, and the whole model on the GPU. CTX is the longest text of the request
-//!   rounded up to 512 (never past the spec's `ctx`); a request that needs more starts it again with more.
+//!   GGUF --embedding --pooling last -c CTX -b CTX -ub UB -ngl 999 --host 127.0.0.1 --port 0 --no-webui`: a free port
+//!   on the loopback, read from its log line, and the whole model on the GPU. CTX is the spec's `ctx` when the
+//!   device's free memory and `search.vram-limit` allow it, so a longer request later goes to the running process (a
+//!   start costs the process, the model and the self-check: 543 ms on an RX 7900 XTX, against 22 ms for one text's
+//!   embed). Else it is the longest text of the request rounded up to 512, and a request that needs more starts it again
+//!   with more. UB, the physical batch, is [`PHYSICAL_BATCH`] real tokens, at most CTX: a physical batch of the whole
+//!   context made the first index 1.8 times slower (13.9 s against 7.6 s for 277 chunks on the RX 7900 XTX). A request
+//!   longer than UB, or one long text, is split over physical batches by llama.cpp (last-token pooling allows it). The
+//!   hub's requests hold up to the whole context (a token counted per byte): 6.2 s for that index, against 7.2 s at
+//!   2,048 a request (fewer requests, the same physical batch).
+//! - **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
+//!   tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question's is: a
+//!   question waits for at most the one document request in flight, never for a queue of them, and for its answer at
+//!   most [`QUESTION_WAIT`] on the hub's clock; a question on a held device is not sent. Either way it is an error that
+//!   says why, and the search answers with its other lists.
 //! - It never truncates. A text's tokens are bounded by its bytes (a token is at least one byte) plus the special
 //!   tokens; a text whose bound passes the fingerprint's `max_tokens` is counted by the engine (`/tokenize`), and one
 //!   over the limit is an error back to the caller (the chunker splits long chunks): no embeddings request is sent.
@@ -38,6 +51,8 @@ pub const IDLE: Duration = Duration::from_secs(300);
 pub const ENGINE_BATCH: usize = 32;
 /// The context is a multiple of this.
 const CTX_STEP: u32 = 512;
+/// The engine's physical batch (`-ub`), in real tokens (the module's doc).
+pub const PHYSICAL_BATCH: u32 = 2048;
 /// The least cosine of the self-check's vector to its reference.
 pub const SELFCHECK_MIN: f32 = 0.99;
 /// The tokens a text gets beyond its own (the end-of-text token that last-token pooling reads, and one spare).
@@ -46,6 +61,9 @@ const SPECIAL_TOKENS: usize = 2;
 const START_WAIT: Duration = Duration::from_secs(120);
 /// How often a start looks for the port line and the loaded model.
 const START_POLL: Duration = Duration::from_millis(20);
+/// How long a question's request may take, on the hub's clock, before the question is answered with an error (the
+/// module's doc, "Questions first").
+pub const QUESTION_WAIT: Duration = Duration::from_secs(1);
 /// How long one request may take.
 const REQUEST_WAIT: Duration = Duration::from_secs(600);
 /// After a request broke off, how long the process has to be seen gone before the break counts as the engine's answer.
@@ -84,7 +102,8 @@ pub struct EngineSpec {
     pub label: String,
     /// The largest context it is started with.
     pub ctx: u32,
-    /// The tokens of one request (one batch of texts).
+    /// The tokens of one request (one batch of texts), a token counted per byte; the hub's is the whole context (the
+    /// module's doc). Not the engine's physical batch, which is [`PHYSICAL_BATCH`].
     pub ubatch: u32,
     pub idle: Duration,
     /// None: no check (a test's engine).
@@ -98,6 +117,30 @@ pub struct EngineSpec {
     pub systemd: Option<PathBuf>,
     /// The look for another program on the device (a game, a training job); none: not looked for.
     pub hold: Option<HoldFn>,
+    /// Whether it stays up between requests (`search.engine.keep-warm`).
+    pub keep_warm: KeepWarm,
+}
+
+/// `search.engine.keep-warm`: whether the engine stays up between requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeepWarm {
+    /// Up from its first request until the hub stops (a question's vector in milliseconds, not a start's half second;
+    /// it holds its video memory, about 0.7 GB for the 0.6B model). The default: Task 33 measured a start at 543 ms
+    /// (RX 7900 XTX) and 1.7 s (RTX 2060), past a fresh query's whole time limit.
+    #[default]
+    Always,
+    /// Started when a request needs it and ended after [`EngineSpec::idle`] without one.
+    OnDemand,
+}
+
+impl KeepWarm {
+    /// The setting's value: `always` or `on-demand`.
+    pub fn name(self) -> &'static str {
+        match self {
+            KeepWarm::Always => "always",
+            KeepWarm::OnDemand => "on-demand",
+        }
+    }
 }
 
 /// A running engine.
@@ -131,6 +174,28 @@ struct Shared {
     free_seen: Mutex<Option<(tokio::time::Instant, Option<u64>)>>,
     /// The device's free memory just after the engine started (with the engine's own memory taken), when known.
     free_baseline: Mutex<Option<u64>>,
+    /// Held by the one document request in flight (the module's doc, "Questions first").
+    doc_turn: tokio::sync::Mutex<()>,
+    /// The questions being embedded now: no document request is sent while it is above 0.
+    questions: tokio::sync::watch::Sender<usize>,
+    /// The document requests waiting for their turn.
+    docs_waiting: AtomicUsize,
+}
+
+/// A question being embedded: document requests wait until it ends.
+struct Question<'a>(&'a Shared);
+
+impl<'a> Question<'a> {
+    fn new(s: &'a Shared) -> Question<'a> {
+        s.questions.send_modify(|n| *n += 1);
+        Question(s)
+    }
+}
+
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        self.0.questions.send_modify(|n| *n -= 1);
+    }
 }
 
 impl Shared {
@@ -270,6 +335,9 @@ impl LocalEngine {
                 held: Mutex::new(None),
                 free_seen: Mutex::new(None),
                 free_baseline: Mutex::new(None),
+                doc_turn: tokio::sync::Mutex::new(()),
+                questions: tokio::sync::watch::Sender::new(0),
+                docs_waiting: AtomicUsize::new(0),
             }),
             identity,
         }
@@ -339,6 +407,27 @@ impl LocalEngine {
         }
     }
 
+    /// The document requests that wait for their turn.
+    pub fn docs_waiting(&self) -> usize {
+        self.shared.docs_waiting.load(Ordering::SeqCst)
+    }
+
+    /// A document request's turn: the one in flight has ended and no question is being embedded. Held until the request
+    /// is answered.
+    async fn doc_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let s = &self.shared;
+        s.docs_waiting.fetch_add(1, Ordering::SeqCst);
+        let turn = s.doc_turn.lock().await;
+        let mut questions = s.questions.subscribe();
+        // the sender lives in Shared, beside this receiver: the wait ends only by a count of 0
+        crate::soft::done(
+            questions.wait_for(|n| *n == 0).await.map(drop),
+            "questions wait_for",
+        );
+        s.docs_waiting.fetch_sub(1, Ordering::SeqCst);
+        turn
+    }
+
     /// The running process's pid; none while none runs.
     pub fn pid(&self) -> Option<i32> {
         *saman::lock(&self.shared.pid)
@@ -402,21 +491,30 @@ impl LocalEngine {
         Ok(port)
     }
 
-    /// A new process with context CTX, its port read and its model loaded, and its idle timer started.
-    async fn start(&self, ctx: u32) -> Result<Running, EmbedError> {
+    /// A new process with a context of at least NEED, its port read and its model loaded, and its idle timer started.
+    /// It takes the spec's whole context when the device's free memory (and `search.vram-limit`) allow it, so a longer
+    /// batch later is sent to it instead of costing a start; else NEED's.
+    async fn start(&self, need: u32) -> Result<Running, EmbedError> {
         let s = &self.spec;
-        let ctx_arg = ctx.to_string();
-        // the video memory is checked before the start: the device's free memory against what this context needs
+        // the video memory is checked before the start: the device's free memory against what the context needs
         let gpu = s.device.as_deref().filter(|d| *d != "none");
         let before = match gpu {
             Some(d) => self.device_free(d).await,
             None => None,
         };
-        if gpu.is_some() {
-            let need = engine_limits::vram_need_mib(self.gguf_bytes(), ctx);
-            engine_limits::vram_check(need, before, s.limits.vram_mib)
-                .map_err(|e| EmbedError(e.to_string()))?;
-        }
+        let full = s.ctx.max(need);
+        let fits = |ctx: u32| {
+            let mib = engine_limits::vram_need_mib(self.gguf_bytes(), ctx);
+            engine_limits::vram_check(mib, before, s.limits.vram_mib)
+        };
+        let ctx = if gpu.is_none() || fits(full).is_ok() {
+            full
+        } else {
+            fits(need).map_err(|e| EmbedError(e.to_string()))?;
+            need
+        };
+        let ctx_arg = ctx.to_string();
+        let ub_arg = PHYSICAL_BATCH.min(ctx).to_string();
         let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
         let threads = s.limits.threads(ncpu).map(|t| t.to_string());
         let mut args: Vec<OsString> = [
@@ -430,7 +528,7 @@ impl LocalEngine {
             OsStr::new("-b"),
             OsStr::new(&ctx_arg),
             OsStr::new("-ub"),
-            OsStr::new(&ctx_arg),
+            OsStr::new(&ub_arg),
             OsStr::new("--host"),
             OsStr::new("127.0.0.1"),
             OsStr::new("--port"),
@@ -545,7 +643,9 @@ impl LocalEngine {
             s.device.as_deref().unwrap_or("default")
         );
         self.shared.touch();
-        self.idle_timer(pid);
+        if s.keep_warm == KeepWarm::OnDemand {
+            self.idle_timer(pid);
+        }
         Ok(Running { port, ..r })
     }
 
@@ -684,11 +784,29 @@ impl LocalEngine {
     }
 
     /// One batch, its process started first: a process that dies inside it is started again and the batch sent again,
-    /// once.
-    async fn batch(&self, ctx: u32, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+    /// once. With a BOUND (a question's), the request is answered within it on the hub's clock or is an error; a start
+    /// is not bounded by it (a start has its own wait).
+    async fn batch(
+        &self,
+        ctx: u32,
+        texts: &[String],
+        bound: Option<Duration>,
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
         for attempt in 0..2 {
             let port = self.ensure(ctx).await?;
-            match self.post_embeddings(port, texts).await {
+            let answer = match bound {
+                None => self.post_embeddings(port, texts).await,
+                Some(d) => crate::clock::timeout(d, self.post_embeddings(port, texts))
+                    .await
+                    .map_err(|_| {
+                        EmbedError(format!(
+                            "{} did not answer the question within {} ms (busy with another request)",
+                            self.spec.label,
+                            d.as_millis()
+                        ))
+                    })?,
+            };
+            match answer {
                 Ok(v) => return Ok(v),
                 Err(Fail::Answered(e)) => return Err(EmbedError(e)),
                 Err(Fail::Broke(e)) => {
@@ -706,11 +824,18 @@ impl LocalEngine {
         Err(EmbedError("the engine died twice in one request".into()))
     }
 
-    /// Vectors for TEXTS, in their order (the module's doc: never truncated, shortest first, one restart).
+    /// Vectors for TEXTS, in their order (the module's doc: never truncated, shortest first, one restart); each request
+    /// in its turn, after the questions.
     pub async fn embed_docs(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+        self.embed(texts, false).await
+    }
+
+    /// TEXTS' vectors; a QUESTION's request is sent at once, a document request in its turn ([`Self::doc_turn`]).
+    async fn embed(&self, texts: &[String], question: bool) -> Result<Vec<Vec<f32>>, EmbedError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
+        let _question = question.then(|| Question::new(&self.shared));
         let _busy = Busy::new(&self.shared);
         let max = self.spec.record.max_tokens as usize;
         let fits = |n: usize| round_ctx(n, self.spec.ctx);
@@ -739,11 +864,29 @@ impl LocalEngine {
             let lengths: Vec<usize> = order[at..].iter().map(|&i| tokens[i]).collect();
             let ids = &order[at..at + pacer.take(&lengths)];
             let batch: Vec<String> = ids.iter().map(|&i| texts[i].clone()).collect();
-            self.wait_while_held(ctx).await;
+            // a question never waits on a held device, nor longer than QUESTION_WAIT for its answer: the search goes on
+            // with its other lists. It reads the hold the document requests look at, and never looks itself (a look on
+            // NVIDIA is `nvidia-smi pmon`, a second's sample)
+            let (turn, bound) = match question {
+                true => {
+                    if let Some(why) = self.holding() {
+                        return Err(EmbedError(format!(
+                            "{} waits, so the question has no vector: {why}",
+                            self.spec.label
+                        )));
+                    }
+                    (None, Some(QUESTION_WAIT))
+                }
+                false => {
+                    self.wait_while_held(ctx).await;
+                    (Some(self.doc_turn().await), None)
+                }
+            };
             let begun = crate::clock::real_now();
-            for (&i, v) in ids.iter().zip(self.batch(ctx, &batch).await?) {
+            for (&i, v) in ids.iter().zip(self.batch(ctx, &batch, bound).await?) {
                 out[i] = v;
             }
+            drop(turn);
             // the GPU busy cap: the engine rests so that busy over busy plus rest is the user's percent
             if let Some(cap) = self.spec.limits.gpu_busy {
                 crate::clock::sleep(hrafn_embed::pace::rest_after(begun.elapsed(), cap)).await;
@@ -764,7 +907,7 @@ impl LocalEngine {
             Some(i) => format!("Instruct: {i}\nQuery:{q}"),
             None => q.to_owned(),
         };
-        let mut v = self.embed_docs(&[text]).await?;
+        let mut v = self.embed(&[text], true).await?;
         v.pop()
             .ok_or_else(|| EmbedError("the engine answered no vector".into()))
     }

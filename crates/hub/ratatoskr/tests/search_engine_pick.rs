@@ -828,6 +828,12 @@ fn the_video_memory_limit_sizes_checks_and_stops() {
     let small = engine_limits::vram_need_mib(gguf, 512);
     let big = engine_limits::vram_need_mib(gguf, 8192);
     assert!(small < big && small >= 640 + 300, "{small} {big}");
+    // measured (RTX 2060, b12200, the 0.6B GGUF of 604 MiB): 896 MiB of KV at 8,192 and 136 of compute at `-ub 2048`,
+    // so the whole context fits a 6 GB laptop's 3,582 MiB free; the estimate of `-ub` = context said 3,982
+    assert!(
+        (1900..=2200).contains(&big),
+        "the whole context at a 2,048 physical batch: {big}"
+    );
     assert!(engine_limits::vram_check(small, Some(22000), Some(4096)).is_ok());
     let over = engine_limits::vram_check(big, Some(22000), Some(1024))
         .unwrap_err()

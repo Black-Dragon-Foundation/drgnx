@@ -958,6 +958,25 @@ impl Hub {
             },
             None => None,
         };
+        // the dirty set (an edit's chunks) embedded before the vector list, within `search.fresh-ms` (Hrafn Task 34);
+        // what does not fit is named in the lag line
+        let mut newer = 0;
+        if let Some((cache, _)) = &qvec {
+            let within = front
+                .settings
+                .current()
+                .loaded
+                .values
+                .search_fresh_ms
+                .map_or(super::project::FRESH_MS, Duration::from_millis);
+            if !within.is_zero() {
+                newer = p
+                    .embed_dirty(cache, within)
+                    .await
+                    .map_err(project_error)?
+                    .left;
+            }
+        }
         let (pr, at) = (p.clone(), of.root.clone());
         let mut a = hrafn::search(
             p.store(),
@@ -973,6 +992,10 @@ impl Hub {
         }
         let view = wire_view(&of, &a);
         let mut out = wire_answer(&a, view);
+        if newer > 0 {
+            out.lag_line
+                .push_str(&format!("; {newer} chunks newer than the vectors"));
+        }
         // clients print the label, not the 64 hex characters
         if let Some(hex) = &a.model
             && let Some(label) = Fingerprint::parse(hex).and_then(|fp| labels.get(&fp))

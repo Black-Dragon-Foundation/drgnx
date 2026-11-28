@@ -490,6 +490,22 @@ impl SourceChain {
         Self::outcome(batch, &left, from)
     }
 
+    /// Fills a fresh edit's BATCH (Hrafn Task 36) as [`fill`](Self::fill) does, past the battery rule: an edit's few keys
+    /// go on battery too (the local sources are asked as for `index now`); only the backlog waits. The chain's gates are
+    /// as before after it; a caller that may drop the fill midway uses a chain of its own.
+    pub async fn fill_fresh(
+        &mut self,
+        cache: &VectorCache,
+        batch: &[Item],
+        now: Instant,
+    ) -> FillOutcome {
+        let was = self.overriding;
+        self.overriding = true;
+        let out = self.fill(cache, batch, now).await;
+        self.overriding = was;
+        out
+    }
+
     /// One step: while no source can take a batch, no store row is read (AllDown); else the next keys the CACHE lacks
     /// (the chunks of ORDER's paths first) are read, counted in READS, and filled.
     pub async fn step(

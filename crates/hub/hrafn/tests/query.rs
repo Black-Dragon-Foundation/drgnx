@@ -481,6 +481,60 @@ fn what_a_query_keeps_ends_at_the_next_write() {
     })
 }
 
+/// Pattern D (Hrafn Task 37). The vectors are held in memory: a vector written after a query is found by the next one,
+/// added to what the memo holds, not read again with every other vector.
+#[test]
+fn a_new_vector_is_found_by_the_next_query_without_a_rebuild() {
+    saman::block_on_current(async {
+        let (dir, store, texts) = indexed().await;
+        let c = cache(dir.path());
+        let want = hrafn::missing(&store, &c, 100).await.unwrap();
+        let key = |name: &str| {
+            want.iter()
+                .find(|(k, _, t)| *k == KeyKind::Chunk && t.contains(name))
+                .unwrap()
+                .1
+        };
+        c.put(
+            KeyKind::Chunk,
+            4,
+            &[(key("drgnx-hub-call"), vec![1.0, 0.0, 0.0, 0.0])],
+        )
+        .await
+        .unwrap();
+        let (query, same) = (
+            q("completely unrelated words", Scope::All),
+            unchanged(texts),
+        );
+        let ask = || {
+            search(
+                &store,
+                &query,
+                hrafn::View::Base,
+                Some((&c, &[0.0, 1.0, 0.0, 0.0])),
+                &same,
+            )
+        };
+        let first = ask().await.unwrap();
+        assert_eq!(first.hits[0].path, "core/drgnx-hub.el", "{:?}", first.hits);
+        assert_eq!(hrafn::query::sign_loads(&store), 1);
+        c.put(
+            KeyKind::Chunk,
+            4,
+            &[(key("drgnx-ai-embed"), vec![0.0, 1.0, 0.0, 0.0])],
+        )
+        .await
+        .unwrap();
+        let after = ask().await.unwrap();
+        assert_eq!(after.hits[0].path, "core/drgnx-ai.el", "{:?}", after.hits);
+        assert_eq!(
+            hrafn::query::sign_loads(&store),
+            1,
+            "the new vector is added to the memo, not every vector read again"
+        );
+    })
+}
+
 /// Pattern D. The vector scan reads each vector once and looks its chunk up by key: its plan has no scan of `chunk` and
 /// no list built from a subquery (that plan took 37 s on a 16,000-chunk project, 55 ms the other way).
 #[test]
@@ -949,6 +1003,140 @@ fn golden_ranks_vectors_off() {
             format!("{got:#?}"),
             format!("{golden:#?}"),
             "the frozen ranks differ"
+        );
+    })
+}
+
+/// FILES (path, text, class) indexed; the store and the texts.
+async fn indexed_with(
+    files: &[(&'static str, &'static str, Class)],
+) -> (
+    tempfile::TempDir,
+    CodeStore,
+    HashMap<&'static str, &'static str>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
+    let listed: Vec<Listed> = files
+        .iter()
+        .map(|(p, t, class)| Listed {
+            path: (*p).into(),
+            blob: format!("blob-{p}"),
+            class: *class,
+            lang: hrafn::classify(p, t.as_bytes()).0,
+            generated: false,
+            embed: true,
+            size: t.len() as u64,
+        })
+        .collect();
+    let texts: HashMap<&str, &str> = files.iter().map(|(p, t, _)| (*p, *t)).collect();
+    let by_path = texts.clone();
+    refresh(
+        &store,
+        &listed,
+        &move |p: &str| {
+            by_path
+                .get(p)
+                .map(|t| t.as_bytes().to_vec())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        },
+        &[],
+    )
+    .await
+    .unwrap();
+    (dir, store, texts)
+}
+
+/// Pattern D. A query that is one exact identifier or setting key (it holds `-`, `_`, `:`, `/` or `.`) puts the chunks
+/// that hold it literally first, after its definitions: a data form in a test fixture that names it, above the code
+/// that only shares its words; a key in a string, above the code whose words it shares.
+#[test]
+fn an_exact_identifier_or_key_ranks_its_literal_chunks_first() {
+    saman::block_on_current(async {
+        let files = [
+            (
+                "core/browser.el",
+                ";;; browser.el --- the agents' browser\n\n(defun drgnx-browser-memory-watch (high)\n  \"Watch the agents' browser memory; stop it past HIGH.\"\n  (ignore high))\n",
+                Class::Code,
+            ),
+            (
+                "core/agents.el",
+                ";;; agents.el --- agents\n\n(defun drgnx-agents-memory (agents)\n  \"The memory the AGENTS' browser holds, high or low.\"\n  (ignore agents))\n",
+                Class::Code,
+            ),
+            (
+                "test/fixtures/settings/defaults.el",
+                "(drgnx-settings\n (drgnx-agents-session-memory \"4G\")\n (drgnx-agents-browser-memory-high 80)\n (drgnx-agents-history t))\n",
+                Class::Test,
+            ),
+            (
+                "src/fresh.rs",
+                "/// How long a query may embed the edits.\npub fn fresh_limit(v: &Values) -> u64 {\n    v.get(\"search.fresh-ms\").unwrap_or(150)\n}\n",
+                Class::Code,
+            ),
+            (
+                "src/search.rs",
+                "/// The search is fresh: every query sees the edits, in ms.\npub fn search_fresh(ms: u64) -> bool {\n    ms > 0\n}\n",
+                Class::Code,
+            ),
+        ];
+        let (_dir, store, texts) = indexed_with(&files).await;
+        let now = unchanged(texts);
+        for (query, want) in [
+            (
+                "drgnx-agents-browser-memory-high",
+                "test/fixtures/settings/defaults.el",
+            ),
+            ("search.fresh-ms", "src/fresh.rs"),
+        ] {
+            let a = search(
+                &store,
+                &q(query, Scope::Code),
+                hrafn::View::Base,
+                None,
+                &now,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                a.hits.first().map(|h| h.path.as_str()),
+                Some(want),
+                "{query}: {:?}",
+                a.hits
+            );
+            assert!(a.hits[0].routes.contains(&"exact"), "{:?}", a.hits[0]);
+        }
+    })
+}
+
+/// Pattern D. A text file of an extension no grammar knows is indexed as plain text: its words are found.
+#[test]
+fn a_file_with_no_grammar_is_searched_as_text() {
+    saman::block_on_current(async {
+        let files = [(
+            "etc/engine.conf.tmpl",
+            "listen = 127.0.0.1\nwarm-engine-marker = always\n",
+            Class::Code,
+        )];
+        assert_eq!(
+            hrafn::classify(files[0].0, files[0].1.as_bytes()).0,
+            Lang::Text
+        );
+        let (_dir, store, texts) = indexed_with(&files).await;
+        let a = search(
+            &store,
+            &q("warm-engine-marker", Scope::Code),
+            hrafn::View::Base,
+            None,
+            &unchanged(texts),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            a.hits.first().map(|h| h.path.as_str()),
+            Some("etc/engine.conf.tmpl"),
+            "{:?}",
+            a.hits
         );
     })
 }

@@ -33,13 +33,25 @@ kind `heading` by their text, so `symbols name="Task 23" match=prefix scope=docs
 the order given, and one with no definition says `not found`. For `symbols` the match is exact unless `match` says
 otherwise. `match=regex` with `^(a|b|c)$` works too, as one list of hits.
 
+## Exact names, keys and fields
+
+A `search` that is one identifier or setting key as written (it holds `-`, `_`, `:`, `/` or `.`, such as
+`drgnx-agents-browser-memory-high` or `search.fresh-ms`) lists the chunks that hold it literally right after its
+definitions: a key in a string or in a data file is found first even where it is no symbol, code before tests. A word
+on its own (`timer`) ranks as before.
+
+In Rust, `find_usages` counts a call through a path (`tools::names()`), a call inside a macro (`assert!(f())`), a
+constant or static used as a value (an upper-case name), and a struct field (read, set in a literal, matched in a
+pattern); `symbols` lists a struct's named fields as kind `field`. A method call is one use.
+
 ## Asking about the history
 
 Hrafn also indexes a project's commits: their messages, the lines they changed, and which definitions each one added,
 changed or removed. Agents ask with the `commits` tool, or with `search` and `scope: history`:
 
 - a question (`query`): "why is TEI off" finds the commit that turned it off, with the hunk that did it;
-- `path`: the commits that touched a file, newest first, through its renames;
+- `path`: the commits that touched a file, newest first, through its renames (commits made in the same second keep the
+  order they were made in);
 - `symbol`: a definition's life, oldest first (`added`, `changed`, `removed`); with `exact: true`, git's own line
   history of it (`git log -L`), at most 50 commits;
 - `author`, `since` and `until` (seconds), and `ref` (a branch or tag) narrow any of them.
@@ -109,6 +121,21 @@ A machine with no usable GPU waits for your choice (`drgnx-search-no-gpu`): `"pa
 GPU), `"cpu"` (indexing on the CPU within your CPU limit) or `"cpu-idle"` (on the CPU only while the machine is idle).
 On battery, `drgnx-search-battery-gpu` is `"pause"` (the default), `"igpu"` or `"dgpu"`.
 
+## Fresh vectors
+
+An answer is as of now, like grep's. A saved file is indexed about 100 ms after the last save, and its new chunks are
+embedded before anything else, on battery and while you type too. Only the backlog (files never embedded) waits for AC
+and for a pause in typing.
+
+A question asked right after an edit embeds the edited files' missing chunks first, within `drgnx-search-fresh-ms`
+(150 ms by default; 0 turns it off). What doesn't fit is answered from the vectors there are, and the lag line says
+`N chunks newer than the vectors`.
+
+The engine stays up between requests (`drgnx-search-engine-keep-warm`, `"always"` by default), so a question costs
+milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. It holds about 0.7 GB of
+video memory while it's up. `"on-demand"` stops it after five idle minutes. `ratatoskr doctor` and `search status`
+say which one runs.
+
 ## Limits
 
 Each is enforced; hitting one slows indexing and never fails it silently.
@@ -127,6 +154,9 @@ stops. `ratatoskr search status` names the program (`held`, with the reason). Tw
 our own engines that uses at least 10 percent of the GPU (NVIDIA: `nvidia-smi pmon`; AMD and Intel: the DRM client list in
 `/proc`), and free video memory under what the engine needs. A program that only holds a context open and does nothing
 (a compositor) does not hold the GPU.
+
+A search never waits for the GPU: while the engine is held, or busy for more than a second with indexing, the answer
+comes from the keyword, symbol and path lists, and it says why it has no vectors.
 
 The CPU and memory limits are held by a systemd user scope where your user manager runs; without one, `doctor` says the
 limit rests on the engine's thread count alone.
