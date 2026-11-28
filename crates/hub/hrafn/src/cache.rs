@@ -332,6 +332,29 @@ impl VectorCache {
             .await?)
     }
 
+    /// The keys of KIND holder HOLDER holds (its last reports' sum): what a holder that keeps no copy diffs against.
+    pub async fn held(
+        &self,
+        holder: &str,
+        kind: KeyKind,
+    ) -> Result<std::collections::HashSet<[u8; 32]>, StoreError> {
+        let id = holder.to_string();
+        Ok(self
+            .handle
+            .read(move |c| {
+                let mut st = c.prepare("select key from held where holder = ?1 and kind = ?2")?;
+                let rows = st.query_map(params![id, kind.as_i64()], |r| r.get::<_, Vec<u8>>(0))?;
+                let mut out = std::collections::HashSet::new();
+                for k in rows {
+                    if let Ok(k) = <[u8; 32]>::try_from(k?.as_slice()) {
+                        out.insert(k);
+                    }
+                }
+                Ok(out)
+            })
+            .await?)
+    }
+
     /// Holders whose checkout is gone (no folder at their root) and that have not refreshed for IDLE by NOW
     /// (milliseconds) stop protecting their keys. How many.
     pub async fn release_gone(&self, now: i64, idle: Duration) -> Result<u32, StoreError> {

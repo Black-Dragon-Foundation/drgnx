@@ -1484,6 +1484,137 @@ pub struct UsagesOfName {
     pub usages: Vec<Usage>,
 }
 
+/// `search/commits`: a question to a project's history (Hrafn §11B). Every field narrows it; with no `query` the
+/// commits come newest first (a `symbol`'s life oldest first).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitsParams {
+    pub root: AbsPath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// The commits that touched this file (relative to ROOT), through its renames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The life of a definition of this name: the commits that added, changed or removed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    /// Part of the author's name, any case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Author time, seconds since the epoch, inclusive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// Only the commits this branch or tag reaches (none for a name the repository does not have).
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    /// With `symbol`: git's own line history of the definition (`git log -L :symbol:file`, the file `path` or where
+    /// the symbol last was), at most 50 commits, newest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact: Option<bool>,
+    /// The most commits (default 10, at most 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k: Option<u32>,
+}
+
+/// One hunk of a commit: its changed lines (`+`/`-` prefixed) and where they are in the new file.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitHunk {
+    pub path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub text: String,
+}
+
+/// One commit of a `search/commits` answer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitHitWire {
+    pub sha: String,
+    pub subject: String,
+    /// Author time, seconds since the epoch.
+    pub time: i64,
+    pub author: String,
+    pub score: f64,
+    /// The routes that found it: `keyword`, `vector`, `path`, `symbol`.
+    pub routes: Vec<String>,
+    /// The hunk that matched best.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunk: Option<CommitHunk>,
+    /// A symbol's life: `added`, `changed` or `removed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    /// The file's path in that commit, for a `path` or `symbol` question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The work graph's task, plan and session of the commit, when it has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// The history index's state.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryState {
+    pub commits: u64,
+    /// Vectors still to make (the keyword and path routes answer meanwhile).
+    pub missing: u64,
+    /// Why they wait, in the words of the file index's state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitsAnswer {
+    pub commits: Vec<CommitHitWire>,
+    pub history: HistoryState,
+}
+
+/// `search/commit`: one commit of a project's history, by its sha or a prefix of four or more characters that names
+/// one; with `query`, only the hunks that hold one of its words (all when none does).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitParams {
+    pub root: AbsPath,
+    pub sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+/// A file of a commit and how history keeps it (`embed`, `keyword`: rows without vectors, `names`: listed only).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    /// `A`, `M`, `D` or `R`.
+    pub status: String,
+    pub treat: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitAnswer {
+    pub sha: String,
+    pub subject: String,
+    pub body: String,
+    pub author: String,
+    pub time: i64,
+    pub merge: bool,
+    /// A commit of more than 200 files: its hunks are of its first 50 files only.
+    pub cut: bool,
+    pub files: Vec<CommitFile>,
+    pub hunks: Vec<CommitHunk>,
+}
+
 /// `search/files`'s answer: QUERY numbers the query.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1722,6 +1853,9 @@ pub struct ExportParams {
     /// Every key of every tree the repo's index has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_trees: Option<bool>,
+    /// The history's rows and vectors too (off by default: a commit message can name people and machines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1824,6 +1958,16 @@ pub(crate) fn methods() -> Vec<Method> {
             "search/usages", SearchUsages(UsagesParams) -> UsagesAnswer,
             classes: [User], writes: false,
             doc: "where a name is used in a project's view, by name only (no type resolution): the files and first lines, under the definition that uses it, ranked by the using file; its definitions first",
+        ),
+        method!(
+            "search/commits", SearchCommits(CommitsParams) -> CommitsAnswer,
+            classes: [User], writes: false,
+            doc: "a project's history searched: commits ranked over their messages and hunks (keyword, vector, path), or narrowed to a file through its renames, a definition's life, an author or a time; each with its best hunk and, when the work graph has it, its task",
+        ),
+        method!(
+            "search/commit", SearchCommit(CommitParams) -> CommitAnswer,
+            classes: [User], writes: false,
+            doc: "one commit of a project's history: its message, author, files (with how history keeps each) and hunks; a sha it does not have is an error on sha",
         ),
         method!(
             "search/recent", SearchRecent(RootParams) -> RecentAnswer,

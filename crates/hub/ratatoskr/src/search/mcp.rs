@@ -3,7 +3,8 @@
 //! front method with the root fixed: the agent names no root, so it cannot ask about another project, and the paths it
 //! names are relative and stay inside it. `search` is `search/query`; `symbols`, `outline`, `repo_map` and
 //! `find_usages` are `search/symbols`, `search/outline`, `search/map` and `search/usages`, which answer from the index
-//! alone.
+//! alone. `commits` and `commit` (and `search` with `scope: history`) are `search/commits` and `search/commit`, the
+//! project's history (§11B).
 //!
 //! - **Arguments:** `query` (a question or a name), `scope` (`code` by default, `tests`, `docs`, `all`), `k` (1 to 50,
 //!   10 by default).
@@ -30,6 +31,8 @@ pub const MCP_METHODS: &[&str] = &[
     "search/outline",
     "search/map",
     "search/usages",
+    "search/commits",
+    "search/commit",
     "search/list",
     "search/status",
 ];
@@ -89,6 +92,14 @@ impl HubBackend {
             "search/usages" => {
                 let p = serde_json::from_value(params).map_err(|e| e.to_string())?;
                 s.usages(&front, p).await.map(|a| json!(a))
+            }
+            "search/commits" => {
+                let p = serde_json::from_value(params).map_err(|e| e.to_string())?;
+                s.commits(&front, p).await.map(|a| json!(a))
+            }
+            "search/commit" => {
+                let p = serde_json::from_value(params).map_err(|e| e.to_string())?;
+                s.commit(&front, p).await.map(|a| json!(a))
             }
             "search/list" => s.list().await.map(|a| json!(a)),
             "search/status" => {
@@ -153,11 +164,34 @@ pub struct SearchCtx {
 struct Args {
     query: String,
     #[serde(default)]
-    scope: Option<w::Scope>,
+    scope: Option<ToolScope>,
     #[serde(default)]
     k: Option<u32>,
     #[serde(default)]
     worktree: Option<String>,
+}
+
+/// The `search` tool's scopes: the index's, and `history` (the project's commits, `search/commits`).
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ToolScope {
+    Code,
+    Tests,
+    Docs,
+    All,
+    History,
+}
+
+impl ToolScope {
+    fn files(self) -> Option<w::Scope> {
+        match self {
+            ToolScope::Code => Some(w::Scope::Code),
+            ToolScope::Tests => Some(w::Scope::Tests),
+            ToolScope::Docs => Some(w::Scope::Docs),
+            ToolScope::All => Some(w::Scope::All),
+            ToolScope::History => None,
+        }
+    }
 }
 
 /// The `worktree` argument every tool takes, for its schema.
@@ -292,7 +326,8 @@ impl Tool<SearchCtx> for Search {
     fn description(&self) -> &'static str {
         "Search this project's code with a question or a name: keyword, symbol, path and vector results, ranked together. \
          The answer ends with what lags (vectors that are behind); keyword and symbol results are always current. \
-         Pass your worktree when you work in one."
+         `scope: history` asks the project's commits instead (as the `commits` tool). Pass your worktree when you work \
+         in one."
     }
 
     fn input_schema(&self) -> Value {
@@ -300,7 +335,7 @@ impl Tool<SearchCtx> for Search {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "a question, or the name of a function, macro or variable"},
-                "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "which files; code by default (tests rank below it)"},
+                "scope": {"type": "string", "enum": ["code", "tests", "docs", "all", "history"], "description": "which files; code by default (tests rank below it); history: the commits"},
                 "k": {"type": "integer", "minimum": 1, "maximum": 50, "description": "how many results; 10 by default"},
                 "worktree": worktree_schema()
             },
@@ -323,7 +358,15 @@ impl Tool<SearchCtx> for Search {
                 Ok(r) => r,
                 Err(e) => return ToolResult::Err(e),
             };
-            match ctx.backend.query(&root, &a.query, a.scope, a.k).await {
+            if a.scope == Some(ToolScope::History) {
+                let params = json!({"root": root, "query": a.query, "k": a.k});
+                return commits_call(ctx, params).await;
+            }
+            match ctx
+                .backend
+                .query(&root, &a.query, a.scope.and_then(ToolScope::files), a.k)
+                .await
+            {
                 Ok(answer) => ToolResult::Ok {
                     text: render(&answer),
                     structured: serde_json::to_value(&answer).ok(),
@@ -1016,8 +1059,319 @@ impl Tool<SearchCtx> for IndexStatus {
     }
 }
 
-/// The tools of a search socket: `search`, `symbols`, `outline`, `repo_map`, `find_usages`, and the
-/// index's `index_list` and `index_status` (read only: no tool pauses, stops or deletes an index).
+/// A date in a commit line: the author time's day (UTC).
+fn day(secs: i64) -> String {
+    let mut s = vitni::log::rfc3339(u64::try_from(secs).unwrap_or(0));
+    s.truncate(10);
+    s
+}
+
+/// `commits`' text: a line per commit (`sha  date  author  subject  [routes]`), its best hunk's first lines under it,
+/// and the history's state last.
+pub fn render_commits(a: &w::CommitsAnswer) -> String {
+    let mut out = String::new();
+    if a.commits.is_empty() {
+        out.push_str("no commits\n");
+    }
+    for c in &a.commits {
+        let short: String = c.sha.chars().take(12).collect();
+        out.push_str(&format!(
+            "{short}  {}  {}  {}",
+            day(c.time),
+            c.author,
+            c.subject
+        ));
+        if let Some(ch) = &c.change {
+            out.push_str(&format!("  ({ch}"));
+            if let Some(p) = &c.path {
+                out.push_str(&format!(" in {p}"));
+            }
+            out.push(')');
+        }
+        if !c.routes.is_empty() {
+            out.push_str(&format!("  [{}]", c.routes.join(", ")));
+        }
+        out.push('\n');
+        if let Some(t) = &c.task {
+            out.push_str(&format!("    task {t}"));
+            if let Some(p) = &c.plan {
+                out.push_str(&format!(" of {p}"));
+            }
+            out.push('\n');
+        }
+        if let Some(h) = &c.hunk {
+            out.push_str(&format!("    {}:{}-{}\n", h.path, h.line_start, h.line_end));
+            for line in h.text.lines().take(4) {
+                out.push_str("      ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out.push('\n');
+    let h = &a.history;
+    out.push_str(&format!("history: {} commits", h.commits));
+    if h.missing > 0 {
+        out.push_str(&format!(
+            "; {} vectors to make ({}); keyword and path results are current",
+            h.missing,
+            h.waiting.as_deref().unwrap_or("embedding")
+        ));
+    }
+    out.push('\n');
+    out
+}
+
+/// `commit`'s text: the message, the files with their status, then the hunks.
+pub fn render_commit(a: &w::CommitAnswer) -> String {
+    let mut out = format!(
+        "{}  {}  {}{}\n\n{}\n",
+        a.sha,
+        day(a.time),
+        a.author,
+        if a.merge { "  (merge)" } else { "" },
+        a.subject
+    );
+    if !a.body.is_empty() {
+        out.push('\n');
+        out.push_str(&a.body);
+        out.push('\n');
+    }
+    out.push('\n');
+    for f in &a.files {
+        match &f.old_path {
+            Some(o) => out.push_str(&format!("{}  {o} -> {}", f.status, f.path)),
+            None => out.push_str(&format!("{}  {}", f.status, f.path)),
+        }
+        if f.treat != "embed" {
+            out.push_str(&format!("  ({})", f.treat));
+        }
+        out.push('\n');
+    }
+    if a.cut {
+        out.push_str("(a wide commit: the hunks of its first 50 files only)\n");
+    }
+    for h in &a.hunks {
+        out.push_str(&format!("\n{}:{}-{}\n", h.path, h.line_start, h.line_end));
+        out.push_str(&h.text);
+        if !h.text.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// `search/commits` with PARAMS, as a tool's answer.
+async fn commits_call(ctx: &SearchCtx, params: Value) -> ToolResult {
+    match ctx.backend.call("search/commits", params).await {
+        Ok(v) => match serde_json::from_value::<w::CommitsAnswer>(v.clone()) {
+            Ok(answer) => ToolResult::Ok {
+                text: render_commits(&answer),
+                structured: Some(v),
+            },
+            Err(e) => ToolResult::Err(e.to_string()),
+        },
+        Err(e) => ToolResult::Err(e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommitsArgs {
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    symbol: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    since: Option<i64>,
+    #[serde(default)]
+    until: Option<i64>,
+    #[serde(default)]
+    k: Option<u32>,
+    #[serde(default)]
+    worktree: Option<String>,
+}
+
+fn decode_commits(args: &Value) -> Result<CommitsArgs, ArgsError> {
+    let a: CommitsArgs = decode_as(args)?;
+    if a.query
+        .as_ref()
+        .is_some_and(|q| q.trim().is_empty() || q.len() > 2000)
+    {
+        return Err(arg_err("query", "a question of 1 to 2000 characters"));
+    }
+    if a.path.as_ref().is_some_and(|p| !rel_ok(p)) {
+        return Err(arg_err("path", "a relative path inside the project"));
+    }
+    for (key, v) in [("symbol", &a.symbol), ("author", &a.author)] {
+        if v.as_ref()
+            .is_some_and(|s| s.is_empty() || s.chars().count() > 200)
+        {
+            return Err(arg_err(key, "1 to 200 characters"));
+        }
+    }
+    if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
+        return Err(arg_err("k", "1 to 100"));
+    }
+    worktree_ok(&a.worktree)?;
+    Ok(a)
+}
+
+/// `search/commits` for an agent: the project's history.
+struct Commits;
+
+impl Tool<SearchCtx> for Commits {
+    fn name(&self) -> &'static str {
+        "commits"
+    }
+
+    fn description(&self) -> &'static str {
+        "Search this project's history: commits ranked over their messages and changed lines (`query`: why something \
+         changed), or the commits that touched a file through its renames (`path`), a definition's life (`symbol`: \
+         added, changed, removed), by `author` or time (`since`/`until`, seconds). Each with its best hunk and, when \
+         the work graph has it, its task. Pass your worktree when you work in one."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "a question about why or when something changed"},
+                "path": {"type": "string", "description": "a file, relative to the project: the commits that touched it"},
+                "symbol": {"type": "string", "description": "a definition's name: the commits that added, changed or removed it"},
+                "author": {"type": "string", "description": "part of the author's name"},
+                "since": {"type": "integer", "description": "author time, seconds since the epoch"},
+                "until": {"type": "integer"},
+                "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many commits; 10 by default"},
+                "worktree": worktree_schema()
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn check(&self, args: &Value) -> Result<(), ArgsError> {
+        decode_commits(args).map(drop)
+    }
+
+    fn call<'a>(&'a self, ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
+        Box::pin(async move {
+            let a = match decode_commits(&args) {
+                Ok(a) => a,
+                Err(e) => return ToolResult::Err(e.to_string()),
+            };
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
+            let mut params = json!({"root": root});
+            for (key, v) in [
+                ("query", json!(a.query)),
+                ("path", json!(a.path)),
+                ("symbol", json!(a.symbol)),
+                ("author", json!(a.author)),
+                ("since", json!(a.since)),
+                ("until", json!(a.until)),
+                ("k", json!(a.k)),
+            ] {
+                if !v.is_null() {
+                    params[key] = v;
+                }
+            }
+            commits_call(ctx, params).await
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommitArgs {
+    sha: String,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    worktree: Option<String>,
+}
+
+fn decode_commit(args: &Value) -> Result<CommitArgs, ArgsError> {
+    let a: CommitArgs = decode_as(args)?;
+    if a.sha.is_empty() || a.sha.len() > 64 {
+        return Err(arg_err(
+            "sha",
+            "a sha, or a prefix of four or more characters",
+        ));
+    }
+    if a.query.as_ref().is_some_and(|q| q.len() > 2000) {
+        return Err(arg_err("query", "at most 2000 characters"));
+    }
+    worktree_ok(&a.worktree)?;
+    Ok(a)
+}
+
+/// `search/commit` for an agent: one commit of the history.
+struct CommitTool;
+
+impl Tool<SearchCtx> for CommitTool {
+    fn name(&self) -> &'static str {
+        "commit"
+    }
+
+    fn description(&self) -> &'static str {
+        "One commit of this project's history: its message, author, files (with how history keeps each) and changed \
+         lines. With `query`, only the hunks that hold one of its words. Pass your worktree when you work in one."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "sha": {"type": "string", "minLength": 1, "maxLength": 64, "description": "a sha, or a prefix of four or more characters that names one commit"},
+                "query": {"type": "string", "description": "keep only the hunks that hold one of these words"},
+                "worktree": worktree_schema()
+            },
+            "required": ["sha"],
+            "additionalProperties": false
+        })
+    }
+
+    fn check(&self, args: &Value) -> Result<(), ArgsError> {
+        decode_commit(args).map(drop)
+    }
+
+    fn call<'a>(&'a self, ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
+        Box::pin(async move {
+            let a = match decode_commit(&args) {
+                Ok(a) => a,
+                Err(e) => return ToolResult::Err(e.to_string()),
+            };
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
+            let mut params = json!({"root": root, "sha": a.sha});
+            if let Some(q) = a.query {
+                params["query"] = json!(q);
+            }
+            match ctx.backend.call("search/commit", params).await {
+                Ok(v) => match serde_json::from_value::<w::CommitAnswer>(v.clone()) {
+                    Ok(answer) => ToolResult::Ok {
+                        text: render_commit(&answer),
+                        structured: Some(v),
+                    },
+                    Err(e) => ToolResult::Err(e.to_string()),
+                },
+                Err(e) => ToolResult::Err(e),
+            }
+        })
+    }
+}
+
+/// The tools of a search socket: `search`, `symbols`, `outline`, `repo_map`, `find_usages`, the history's `commits`
+/// and `commit`, and the index's `index_list` and `index_status` (read only: no tool pauses, stops or deletes an
+/// index).
 pub fn tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
     let list: Vec<Box<dyn Tool<SearchCtx>>> = vec![
         Box::new(Search),
@@ -1025,6 +1379,8 @@ pub fn tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
         Box::new(OutlineTool),
         Box::new(RepoMap),
         Box::new(FindUsages),
+        Box::new(Commits),
+        Box::new(CommitTool),
         Box::new(IndexList),
         Box::new(IndexStatus),
     ];

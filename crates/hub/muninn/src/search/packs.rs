@@ -10,7 +10,7 @@
 //!   for code the importer does not have. With `keep_all` the whole pack is kept, for a repo opened later.
 
 use super::caches::Caches;
-use hrafn::vector_pack::{PACK_FORMAT, PackHeader, PackReader, read_pack, write_pack};
+use hrafn::vector_pack::{PACK_FORMAT, PackHeader, PackReader, read_pack, write_pack_with_history};
 use hrafn::{CodeStore, ExportScope, KeyKind, QuantRow, StoreError};
 use hrafn_embed::fingerprint::{Fingerprint, FingerprintRecord, Identity};
 use std::path::{Path, PathBuf};
@@ -94,9 +94,22 @@ pub async fn export_with(
     out: &Path,
     created_at: i64,
     repo: (Option<String>, Option<String>),
-    _history: Option<&super::history::History>,
+    history: Option<&super::history::History>,
 ) -> Result<Exported, PackError> {
-    let keys = hrafn::export_keys(store, scope).await?;
+    let mut keys = hrafn::export_keys(store, scope).await?;
+    let history_rows = match history {
+        Some(h) => h
+            .pack_rows()
+            .await
+            .map_err(|e| refused(format!("the history: {e}")))?,
+        None => Vec::new(),
+    };
+    let mut seen: std::collections::HashSet<(KeyKind, [u8; 32])> = keys.iter().copied().collect();
+    for (_, kind, key) in &history_rows {
+        if seen.insert((*kind, *key)) {
+            keys.push((*kind, *key));
+        }
+    }
     let mut best: Option<(Identity, Vec<(KeyKind, QuantRow)>)> = None;
     for id in caches.stored() {
         let cache = caches.get(&id).await?;
@@ -127,9 +140,19 @@ pub async fn export_with(
         commit: repo.1,
     };
     let n = rows.len() as u64;
+    // a history row only for a vector the pack carries
+    let carried: std::collections::HashSet<(KeyKind, [u8; 32])> =
+        rows.iter().map(|(k, r)| (*k, r.key)).collect();
+    let history_rows: Vec<(String, KeyKind, [u8; 32])> = history_rows
+        .into_iter()
+        .filter(|(_, k, key)| carried.contains(&(*k, *key)))
+        .collect();
     let path = out.to_path_buf();
     let sha = joined(
-        crate::clock::blocking(move || write_pack(&path, &header, rows.into_iter())).await,
+        crate::clock::blocking(move || {
+            write_pack_with_history(&path, &header, rows.into_iter(), &history_rows)
+        })
+        .await,
     )??;
     Ok(Exported {
         path: out.to_path_buf(),
@@ -206,6 +229,21 @@ pub async fn import(
     keep_all: bool,
     now_ms: i64,
 ) -> Result<Imported, PackError> {
+    import_with(caches, file, open, &[], known, keep_all, now_ms).await
+}
+
+/// [`import`], with the pack's history rows matched against HISTORIES (this machine's, MP-30): a row whose commit one
+/// of them has is kept, and its history holds the vector; a row of a commit none has is dropped, and a vector only such
+/// rows use stays out, even with KEEP_ALL.
+pub async fn import_with(
+    caches: &Caches,
+    file: &Path,
+    open: &[HeldStore<'_>],
+    histories: &[&super::history::History],
+    known: &[Fingerprint],
+    keep_all: bool,
+    now_ms: i64,
+) -> Result<Imported, PackError> {
     let f = file.to_path_buf();
     let (header, reader) = joined(crate::clock::blocking(move || read_pack(&f)).await)??;
     let reader: Arc<PackReader> = Arc::new(reader);
@@ -236,12 +274,54 @@ pub async fn import(
     };
     let keys_in_pack = by_kind.iter().map(|(_, k)| k.len() as u64).sum();
     let cache = caches.get(&id).await?;
+    let history_err = |e: villa::Error| refused(format!("the history: {e}"));
     if !keep_all {
         hold_all(caches, &cache, open, now_ms).await?;
+        for h in histories {
+            h.hold(&cache, now_ms).await.map_err(history_err)?;
+        }
     }
+    let rows_of_history = {
+        let r = reader.clone();
+        joined(crate::clock::blocking(move || r.history_rows()).await)??
+    };
+    let (mut history_kept, mut history_dropped) = (0u64, 0u64);
+    let mut keep_keys: std::collections::HashSet<(KeyKind, [u8; 32])> = Default::default();
+    let mut drop_keys: std::collections::HashSet<(KeyKind, [u8; 32])> = Default::default();
+    let mut known_sha: std::collections::HashMap<String, bool> = Default::default();
+    for (sha, kind, key) in &rows_of_history {
+        let have = match known_sha.get(sha) {
+            Some(h) => *h,
+            None => {
+                let mut h = false;
+                for hist in histories {
+                    h |= hist.has_commit(sha).await.map_err(history_err)?;
+                }
+                known_sha.insert(sha.clone(), h);
+                h
+            }
+        };
+        if have {
+            history_kept += 1;
+            keep_keys.insert((*kind, *key));
+        } else {
+            history_dropped += 1;
+            drop_keys.insert((*kind, *key));
+        }
+    }
+    drop_keys.retain(|k| !keep_keys.contains(k));
     let (mut kept, mut already_had) = (0u64, 0u64);
     for (kind, keys) in &by_kind {
         for batch in keys.chunks(BATCH) {
+            let batch: Vec<[u8; 32]> = batch
+                .iter()
+                .filter(|k| !drop_keys.contains(&(*kind, **k)))
+                .copied()
+                .collect();
+            let batch = batch.as_slice();
+            if batch.is_empty() {
+                continue;
+            }
             let wanted = if keep_all {
                 vec![true; batch.len()]
             } else {
@@ -278,22 +358,9 @@ pub async fn import(
         kept,
         skipped_unreferenced: keys_in_pack - kept - already_had,
         already_had,
-        history_kept: 0,
-        history_dropped: 0,
+        history_kept,
+        history_dropped,
     })
-}
-
-/// [`import`], with the history rows of the pack matched against HISTORIES. STUB.
-pub async fn import_with(
-    caches: &Caches,
-    file: &Path,
-    open: &[HeldStore<'_>],
-    _histories: &[&super::history::History],
-    known: &[Fingerprint],
-    keep_all: bool,
-    now_ms: i64,
-) -> Result<Imported, PackError> {
-    import(caches, file, open, known, keep_all, now_ms).await
 }
 
 /// Every repo store on this machine reports its live key set to CACHE: the open ones under their checkouts, the others

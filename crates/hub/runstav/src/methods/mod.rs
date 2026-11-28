@@ -389,6 +389,8 @@ params! {
     SearchWhy(search::WhyParams),
     SearchMap(search::MapParams),
     SearchUsages(search::UsagesParams),
+    SearchCommits(search::CommitsParams),
+    SearchCommit(search::CommitParams),
     SearchRecent(search::RootParams),
     SearchSavedList(search::RootParams),
     SearchSavedPut(search::SavedPutParams),

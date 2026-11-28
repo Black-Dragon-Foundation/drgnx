@@ -334,7 +334,8 @@ fn a_cherry_pick_reuses_the_hunk_vector() {
         let r = Repo::new();
         r.file("README.txt", "a project\n", "start");
         r.ok(&["checkout", "-q", "-b", "other"]);
-        let picked = r.file("lib/a.rs", "pub fn cherryword() {}\n", "add cherryword");
+        // the message names no "cherryword": only hunk texts are counted below
+        let picked = r.file("lib/a.rs", "pub fn cherryword() {}\n", "add the function");
         r.ok(&["checkout", "-q", "main"]);
         r.ok(&["cherry-pick", &picked]);
         r.file(

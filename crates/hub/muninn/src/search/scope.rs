@@ -81,8 +81,12 @@ impl Added {
     }
 }
 
-/// `git ARGS` in DIR with the trusted git, read-only: its output, or its first line of complaint.
-fn git<S: AsRef<std::ffi::OsStr>>(dir: &Path, args: &[S]) -> Result<Vec<u8>, ScopeError> {
+/// `git ARGS` in DIR with the trusted git, read-only: its output, or its first line of complaint. (The history reader
+/// uses it too.)
+pub(super) fn git<S: AsRef<std::ffi::OsStr>>(
+    dir: &Path,
+    args: &[S],
+) -> Result<Vec<u8>, ScopeError> {
     let program = git_program().map_err(|e| ScopeError::Git(e.to_string()))?;
     let call = GitCall {
         place: Place::Trusted { read_only: true },
@@ -351,7 +355,7 @@ fn parse_hunks(top: &Path, out: &[u8]) -> HashMap<PathBuf, Vec<(u32, u32)>> {
 }
 
 /// A diff header's file name: as it stands, or git's C-quoted form undone; none for `/dev/null`.
-fn unquote(name: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn unquote(name: &[u8]) -> Option<Vec<u8>> {
     let name = name.strip_suffix(b"\t").unwrap_or(name);
     if name == b"/dev/null" {
         return None;
