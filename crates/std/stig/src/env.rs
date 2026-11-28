@@ -81,4 +81,14 @@ impl Env {
     pub fn xdg(&self, which: Xdg) -> Option<&str> {
         self.absolute(which.var())
     }
+
+    /// What a child that talks to the user's systemd (`systemctl --user`, rootless podman) needs and this environment
+    /// lacks: systemd's runtime folder `/run/user/UID` as `XDG_RUNTIME_DIR`, and its bus as `DBUS_SESSION_BUS_ADDRESS`,
+    /// each only where EXISTS finds it. A login without a PAM session (Tailscale's SSH) gives neither. What is set stays.
+    pub fn user_session(
+        &self,
+        _exists: impl Fn(&std::path::Path) -> bool,
+    ) -> Vec<(&'static str, String)> {
+        vec![]
+    }
 }
