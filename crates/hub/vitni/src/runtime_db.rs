@@ -16,8 +16,7 @@
 //!   git never runs there, across restarts ([`crate::runner::git`]).
 //!
 //! - `wake` (7): a job's end that has to reach the session that started it, on file until the session's row holds its
-//!   prompt (deleted in the transaction that writes that row), so a restart wakes once ([`crate::agents::wake`]); its
-//!   `state` column goes at 21.
+//!   prompt (deleted in the transaction that writes that row), so a restart wakes once ([`crate::agents::wake`]).
 //!
 //! - `delegation` (8): the cells a manager handed a worker (`sid` → JSON), so a restarted worker never runs wider than
 //!   its manager delegated ([`crate::manager`]); a worker whose row is missing gets nothing and a card.
@@ -53,15 +52,16 @@
 //!   when it ended), what `jobs why` shows ([`crate::runners::waits`]).
 //! - the resource graph's events (19): `graph_event` (every edge added or removed: time, `add` or `del`, the two
 //!   nodes, the edge's name and a note), pruned at 14 days ([`crate::runners::graph`]).
-//! - a session's life (21): `asession.life`, `since`, `turn`, `holds`, `queue`, `relaunches`, `rev` and `ended_at`,
-//!   the one store of an agent session's state (`einherjar::session::store`; a write lands only over an older `rev`),
-//!   and `meta`, its notes (topic note, design document, module env). An ended session's row is its tombstone,
-//!   pruned after `agents.ended-days`; and `wake.state` gone (a wake row is on file until its prompt is in the row).
-//!   (20 is the runners'.)
+//! - a session's life (in `asession`, 5): `life`, `since`, `turn`, `holds`, `queue`, `relaunches`, `rev` and
+//!   `ended_at`, the one store of an agent session's state (`einherjar::session::store`; a write lands only over an
+//!   older `rev`), and `meta`, its notes (topic note, design document, module env). An ended session's row is its
+//!   tombstone, pruned after `agents.ended-days` (the index on `ended_at`, 21).
 //!
-//! A file of a newer schema (left by a newer binary before an `update --back`) is moved aside, with its `-wal` and
-//! `-shm`, as `runtime.db.newer-N-UNIXTIME`, and a new one made.  From migration 2 that loses the sessions it held:
-//! their sockets do not come back after the restart, which is accepted (installs are disposable).
+//! No migrations before launch (the user, 2026-11-29): the schema changes in place, and a file of an older schema
+//! is deleted, with its `-wal` and `-shm`, and a new one made, never opened.  A file of a newer schema (left by a
+//! newer binary before an `update --back`) is moved aside as `runtime.db.newer-N-UNIXTIME`, and a new one made.  Both
+//! lose the sessions it held: their sockets do not come back after the restart, which is accepted (installs are
+//! disposable).
 
 use std::path::Path;
 
@@ -92,7 +92,8 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
         5,
         "create table asession(sid text primary key, name text not null, profile text not null, role text, \
          cwd text, task text, job text, acp text, enforced integer not null default 0, parent text, \
-         at real not null);",
+         at real not null, life text, since integer, turn text, holds text, queue text, meta text, \
+         relaunches text, rev integer, ended_at integer);",
     ),
     (
         6,
@@ -101,7 +102,7 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
     ),
     (
         7,
-        "create table wake(job text primary key, session text not null, state text not null, at real not null);",
+        "create table wake(job text primary key, session text not null, at real not null);",
     ),
     (
         8,
@@ -191,16 +192,9 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
          create index graph_event_at on graph_event(at); \
          create index graph_event_src on graph_event(src, at);",
     ),
-    (
-        21,
-        "alter table asession add column life text; alter table asession add column since integer; \
-         alter table asession add column turn text; alter table asession add column holds text; \
-         alter table asession add column queue text; alter table asession add column meta text; \
-         alter table asession add column relaunches text; alter table asession add column rev integer; \
-         alter table asession add column ended_at integer; \
-         create index asession_ended on asession(ended_at); \
-         alter table wake drop column state;",
-    ),
+    // the schema's version: the session row's columns are in `asession` (5) and `wake` has no state (7); a store
+    // below it is deleted, not migrated ([`open`])
+    (21, "create index asession_ended on asession(ended_at);"),
 ];
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
@@ -215,6 +209,7 @@ pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
         migrations: MIGRATIONS,
     };
     let fail = |e: urdr::Error| villa::Error::io(format!("cannot open {}: {e}", path.display()));
+    delete_older(hub_dir, &path)?;
     match urdr::Store::spawn(spec()) {
         Err(urdr::Error::NewerSchema { found, .. }) => {
             let at = crate::clock::wall()
@@ -248,10 +243,78 @@ pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     }
 }
 
+/// PATH (`runtime.db` in HUB_DIR) of a schema older than [`MIGRATIONS`]' last is deleted, with its `-wal` and `-shm`,
+/// before it is opened: no migrations before launch, the schema changes in place.  A file whose schema is not read is
+/// left for the open to judge.
+fn delete_older(hub_dir: &Path, path: &Path) -> villa::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let newest = MIGRATIONS.last().map_or(0, |m| m.0);
+    let found = urdr::open_readonly(path)
+        .ok()
+        .and_then(|c| urdr::meta(&c, "schema").ok().flatten())
+        .and_then(|s| s.parse::<u32>().ok());
+    let Some(found) = found.filter(|f| *f < newest) else {
+        return Ok(());
+    };
+    for ext in ["", "-wal", "-shm"] {
+        let file = hub_dir.join(format!("runtime.db{ext}"));
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(villa::Error::io(format!(
+                    "cannot delete {}: {e}",
+                    file.display()
+                )));
+            }
+            _ => {}
+        }
+    }
+    tracing::warn!(
+        schema = found,
+        newest,
+        "runtime.db was of an older schema: deleted, a new one made (no migrations before launch)"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// No migrations before launch: a file of an older schema is deleted and a new one made at the newest, with the
+    /// session row's columns.
+    #[test]
+    fn an_older_file_is_deleted_and_a_new_one_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("runtime.db");
+        {
+            let c = rusqlite_like(&file);
+            c.execute_batch(
+                "create table meta(key text primary key, value text not null);
+                 insert into meta values ('schema', '19');
+                 create table asession(sid text primary key);",
+            )
+            .unwrap();
+        }
+        let (store, _h) = open(dir.path()).unwrap();
+        store.shutdown();
+        let fresh = urdr::open_readonly(&file).unwrap();
+        let newest = MIGRATIONS.last().expect("a migration").0.to_string();
+        assert_eq!(
+            urdr::meta(&fresh, "schema").unwrap().as_deref(),
+            Some(newest.as_str())
+        );
+        fresh
+            .prepare("select life, since, turn, holds, queue, meta, relaunches, rev, ended_at from asession")
+            .unwrap();
+        fresh.prepare("select job, session, at from wake").unwrap();
+        assert!(
+            fresh.prepare("select state from wake").is_err(),
+            "a wake row has no state"
+        );
+    }
 
     #[test]
     fn a_newer_file_is_moved_aside_and_a_new_one_made() {

@@ -82,8 +82,10 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
      rename), and the socket is bound and made 0600.
   5. `<state>/hub/runtime.db` is opened through urdr (0600, WAL, `synchronous=FULL`; schema 2: the `proc` table the
      orphan reaper fills, and `msession`, the session sockets of
-     [Sessions and their sockets](#sessions-and-their-sockets)). A newer schema (after `update --back`) is moved aside
-     with its `-wal` and `-shm` as `runtime.db.newer-N-UNIXTIME` and a new file is made: the sessions it kept are lost
+     [Sessions and their sockets](#sessions-and-their-sockets)). No migrations before launch: an older schema is
+     deleted with its `-wal` and `-shm`, never opened, and a new file is made. A newer schema (after `update --back`)
+     is moved aside with its `-wal` and `-shm` as `runtime.db.newer-N-UNIXTIME` and a new file is made. Either way the
+     sessions it kept are lost
      (their bridges fail and their editors open them again), which is accepted because installs are disposable.
   6. The process groups `runtime.db` recorded are reaped ([The reaper](#the-reaper): a crashed run's, or the Emacs
      child an older hub ran).

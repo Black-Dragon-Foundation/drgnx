@@ -3,7 +3,7 @@
 //! wake leaves the `wake` table in the transaction that writes the row holding its prompt; a row that does not read back is
 //! `Ended(Unreadable)`, never a default.
 //!
-//! The row's columns (migration 21): `life` (the [`Life`] as JSON; none: a row from before the store, which starts
+//! The row's columns (in `asession`'s own table, `vitni::runtime_db`): `life` (the [`Life`] as JSON; none: a row from before the store, which starts
 //! as a new session's), `since`, `turn`, `holds`, `queue`, `relaunches` (JSON), `rev`, and `ended_at` (an ended
 //! session's `at`, what [`prune_ended`] reads).  `meta` keeps the session's notes (its topic note, design document
 //! and module env), read back at its relaunch.
