@@ -1247,7 +1247,8 @@ checkout (or a folder in it) is the base; a linked worktree is registered under 
 its watcher events and `file-version` records carry, and `tree.key` in the store), joins the project's one watcher,
 and is seeded on first use, on the blocking pool under tier 1's lock. While it seeds the base answers ("worktree
 being indexed"). A `stale` or `unwatched` tree answers at once from its rows and starts a check (a re-diff: HEAD,
-the stat-based status, its overlay paths), at most one per `CHECK_TTL` (5 s). At most `RESIDENT_CAP` (16) trees hold
+the stat-based status, its overlay paths) at every query unless one runs (that one answers for it; a query during it
+asks for one more after it). At most `RESIDENT_CAP` (16) trees hold
 rows; the least recently used goes first (`tree.last_used` is strictly increasing). On `ENOSPC`, or past the budget
 (half of `max_user_watches`), the least recently used other tree gives its watch up and is checked at query time;
 doctor names it. Watcher events of a tree re-check its paths, its git events re-diff it, and an overflow marks every
@@ -2036,8 +2037,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   A server that has not answered a probe has no fingerprint and embeds nothing; the entity chain knows it as
   `unprobed:<provider>`, which no vector is ever stored under. `VectorCache::put(kind, dims, rows)` refuses a
   row whose length is not `dims`, and tier 2 then publishes `Tier2::Failed("<label>: N dims, the fingerprint says D")` and
-  writes nothing of that batch. The hub reuses a probe for 10 s in the calls that only need the fingerprint (a query,
-  `Hub::project`'s signature, which is the joined fingerprints, so a changed probe reopens the project). A query to a
+  writes nothing of that batch. The calls that only need the fingerprint (a query, `Hub::project`'s sources, the joined
+  fingerprints, so a changed probe is `Project::set_sources`) probe at need, one probe of a server in flight at a time:
+  a call that asks while one runs takes its answer, and nothing is kept after it (no time to live). A query to a
   server carries `Instruct: <task>\nQuery:<q>`; documents go plain. `search::prefer(builtin, servers)` works on
   fingerprints and picks the model a query uses: an answering server with at least 95 % of the live chunks covered, else
   the built-in model (unless `drgnx-search-builtin` is nil), else an answering server whatever it covers. The answers

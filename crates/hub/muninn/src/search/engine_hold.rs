@@ -277,15 +277,18 @@ impl Drop for Ours {
     }
 }
 
+/// Looks begun; the last look's number, device, own pids and answer.
+type Said = (u64, Option<(u64, String, Vec<i32>, Option<String>)>);
+
 /// This machine's look at the device: what a [`super::engine::EngineSpec`]'s `hold` runs.
 pub struct Probe {
     last: std::sync::Mutex<Option<(std::time::Instant, Vec<Client>)>>,
-    /// The last answer and when: a look within [`LOOK_EVERY`] of it returns it (`nvidia-smi pmon` samples for a second).
-    said: std::sync::Mutex<Option<(std::time::Instant, Option<String>)>>,
+    /// Looks begun, and the last answer with the number of the look that gave it, its device and its own pids. One
+    /// look runs at a time (`nvidia-smi pmon` samples for a second): a caller that waited for one of its device begun
+    /// after it asked takes its answer; nothing older is ever returned (no time to live).
+    said: std::sync::Mutex<Said>,
+    looking: std::sync::Mutex<()>,
 }
-
-/// The least time between two real looks at the machine.
-const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 impl Default for Probe {
     fn default() -> Self {
@@ -297,21 +300,34 @@ impl Probe {
     pub fn new() -> Probe {
         Probe {
             last: std::sync::Mutex::new(None),
-            said: std::sync::Mutex::new(None),
+            said: std::sync::Mutex::new((0, None)),
+            looking: std::sync::Mutex::new(()),
         }
     }
 
     /// The processes other than OWN that work on DEVICE (a llama.cpp device id: `CUDA0`, `ROCm0`, `Vulkan1`), as a
     /// reason; none when none does or when this machine cannot tell. Blocking.
     pub fn foreign(&self, device: &str, own: &[i32]) -> Option<String> {
-        let mut said = saman::lock(&self.said);
-        if let Some((t, r)) = said.as_ref()
-            && t.elapsed() < LOOK_EVERY
+        let asked = saman::lock(&self.said).0;
+        let _one = saman::lock(&self.looking);
         {
-            return r.clone();
+            let said = saman::lock(&self.said);
+            // a look begun after this call asked ended while it waited: its answer is as new as one of its own
+            if let Some((n, d, o, r)) = &said.1
+                && *n > asked
+                && d == device
+                && o.as_slice() == own
+            {
+                return r.clone();
+            }
         }
+        let n = {
+            let mut said = saman::lock(&self.said);
+            said.0 += 1;
+            said.0
+        };
         let r = self.look(device, own);
-        *said = Some((crate::clock::real_now(), r.clone()));
+        saman::lock(&self.said).1 = Some((n, device.to_owned(), own.to_vec(), r.clone()));
         r
     }
 

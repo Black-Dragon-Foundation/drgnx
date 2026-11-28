@@ -113,8 +113,8 @@ pub struct Hub {
     download: Arc<Mutex<Download>>,
     /// The entity embedder's chain and its driver (`crate::server`'s tick steps it; Task 192).
     pub embed: Arc<crate::embed::Shared>,
-    /// What each server proved at its last probe, and when ([`Hub::probed`]); a server that did not answer is `None`.
-    probes: Mutex<HashMap<String, (tokio::time::Instant, Option<Identity>)>>,
+    /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`None` inside: it did not answer).
+    probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
     serve: tokio::sync::Mutex<Option<crate::embed_serve::Running>>,
     /// Why the local engine is no source now, while the `embed` chain names it ([`Hub::engine`] sets it): a project's
@@ -122,9 +122,20 @@ pub struct Hub {
     engine_wait: Mutex<Option<String>>,
 }
 
-/// How long a call that only needs a server's fingerprint (a query, a project's signature) reuses a probe, so that
-/// none of them costs a request to the server. Tier 2 probes before every batch on its own.
-const PROBE_TTL: Duration = Duration::from_secs(10);
+/// The servers' probes in flight, by server.
+type Probes = Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<Option<Option<Identity>>>>>>;
+
+/// A probe in flight: its entry goes when it ends, answered or dropped.
+struct Flight<'a> {
+    probes: &'a Probes,
+    key: String,
+}
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        saman::lock(self.probes).remove(&self.key);
+    }
+}
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
     Error {
@@ -528,34 +539,45 @@ impl Hub {
         front.gate.embedders(&chain).unwrap_or_default()
     }
 
-    /// What server S proves of its model now, from a probe of the last [`PROBE_TTL`] when there is one (which S then
-    /// takes as its own), else from a new probe. None: it does not answer.
+    /// What server S proves of its model now: a probe of it, read at need. Calls that ask while one is in flight take
+    /// its answer (which S then takes as its own), so concurrent queries cost the server one probe; nothing is kept
+    /// after it answers. None: it does not answer.
     async fn probed(&self, s: &ProviderEmbedder) -> Option<Identity> {
         let key = s.cache_key();
-        let now = crate::clock::now();
-        let cached = {
-            let p = saman::lock(&self.probes);
-            {
-                p.get(&key)
-                    .filter(|(at, _)| now.saturating_duration_since(*at) < PROBE_TTL)
-                    .map(|(_, got)| got.clone())
+        let (mut rx, mine) = {
+            let mut p = saman::lock(&self.probes);
+            match p.get(&key) {
+                Some(tx) => (tx.subscribe(), None),
+                None => {
+                    let tx = Arc::new(tokio::sync::watch::channel(None).0);
+                    p.insert(key.clone(), tx.clone());
+                    (tx.subscribe(), Some(tx))
+                }
             }
         };
-        match cached {
-            Some(got) => {
+        if let Some(tx) = mine {
+            // the entry goes with this call, answered or dropped: a waiter of a dropped probe probes itself
+            let flight = Flight {
+                probes: &self.probes,
+                key,
+            };
+            let got = DocEmbedder::probe(s).await.ok();
+            drop(flight);
+            tx.send_replace(Some(got.clone()));
+            return got;
+        }
+        // the answer taken out of the watch's guard before any await
+        let answered = crate::clock::real(rx.wait_for(Option::is_some))
+            .await
+            .map(|v| v.clone().flatten());
+        match answered {
+            Ok(got) => {
                 if let Some(i) = &got {
                     s.seed(i.clone());
                 }
                 got
             }
-            None => {
-                let got = DocEmbedder::probe(s).await.ok();
-                {
-                    let mut p = saman::lock(&self.probes);
-                    p.insert(key, (now, got.clone()));
-                }
-                got
-            }
+            Err(_) => DocEmbedder::probe(s).await.ok(),
         }
     }
 

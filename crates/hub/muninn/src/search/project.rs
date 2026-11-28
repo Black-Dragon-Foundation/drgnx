@@ -85,8 +85,6 @@ pub const FRESH_MS: Duration = Duration::from_millis(150);
 pub const DIFF_LIMIT: usize = 2000;
 /// Worktree overlays a project holds rows for (resident trees); the least recently used one goes first.
 pub const RESIDENT_CAP: usize = 16;
-/// A stale or unwatched tree is checked at most this often.
-pub const CHECK_TTL: Duration = Duration::from_secs(5);
 /// A tree unused this long loses its rows (it seeds again on its next use).
 pub const TREE_IDLE: Duration = Duration::from_secs(14 * 24 * 3600);
 /// How often removed and idle trees are swept.
@@ -1010,8 +1008,8 @@ impl Project {
 
     /// The view a query about ROOT answers from: the base for the main checkout (or a folder in it); for a linked
     /// worktree its overlay, registered, watched and seeded on first use (H16 overlay design §6). A tree being seeded
-    /// answers from the base; a stale or unwatched one answers at once from its rows and starts a check (at most one
-    /// per [`CHECK_TTL`]). TOUCHED: an agent's sandbox worked in the tree, so its git door is gix, never the CLI.
+    /// answers from the base; a stale or unwatched one answers at once from its rows and starts a check (unless one
+    /// runs, which answers for it). TOUCHED: an agent's sandbox worked in the tree, so its git door is gix, never the CLI.
     pub async fn view_for(&self, root: &Path, touched: bool) -> Result<ViewOf, ProjectError> {
         let (given, main) = (root.to_path_buf(), self.inner.base.clone());
         let found = clock::blocking(move || tree_of(&given, &main))
@@ -1048,14 +1046,10 @@ impl Project {
             hrafn::TreeState::Seeding => inner.start(t, Job::Seed) || inner.live(t, |l| l.busy),
             hrafn::TreeState::Live if inner.live(t, |l| l.watched) => false,
             _ => {
-                let due = inner.live(t, |l| {
-                    let due = !l.busy && l.checked.is_none_or(|c| now - c >= CHECK_TTL);
-                    if due {
-                        l.checked = Some(now);
-                    }
-                    due
-                });
-                (due && inner.start(t, Job::Check)) || inner.live(t, |l| l.busy)
+                // every query checks it, never a reading of the last seconds: while a check runs, one more runs
+                // after it (an edit during the check is in the next)
+                inner.live(t, |l| l.checked = Some(now));
+                inner.start(t, Job::Check) || inner.live(t, |l| l.busy)
             }
         };
         let seeding = state == hrafn::TreeState::Seeding;
