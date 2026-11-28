@@ -1087,7 +1087,11 @@ limit (`amount` in a `Unit`).
     other than `off`, `auto-when-green` or `full-auto`, a task or asker that is not a plain id, an agent asking in
     another's name (an agent's or outside agent's tx must name its own actor) and a user's tx. `card_settle` and
     `card_set` refuse any tx but the user's on such a card (the class is the tx's, from the connection), so neither
-    an agent, an outside agent nor the hub can answer it. The card changes nothing by itself.
+    an agent, an outside agent nor the hub can answer it. `card_create` refuses the `accept-level` kind, so every such
+    card was made by `accept_level_card`. One agent has at most `OPEN_ASKS` (8) open asks; one more is refused until
+    the user answers. `card_withdraw` on such a card is the user's, the hub's (the asker's session ended) or the
+    asker's own; another agent's or outside agent's tx is refused. The hub's tx may name any agent as the asker (it
+    relays the agent it serves). The card changes nothing by itself.
   - Both rows are in `OUTSIDE_NEVER`: an outside agent never accepts and never changes a level.
 
 Tests: `cargo test -p norn matrix` (the Balanced table cell by cell, the browser rows in every preset, the Ask cap
