@@ -1041,20 +1041,31 @@ fn timeline_permission_wait_is_user_wait() {
 #[test]
 fn a_hold_cancels_when_the_tool_call_completes_and_holds_the_queue() {
     let mut st = State::new();
+    // the row of a launched process (its cell's)
+    let mut row = life::Row {
+        life: life::Life::Live { epoch: 1 },
+        ..life::Row::new()
+    };
     st.core.ready(false);
-    st.turn_step(TurnEvent::Send {
-        item: Queued {
-            text: "go".into(),
-            origin: Origin::User,
-            steer: false,
-            key: None,
+    st.turn_step(
+        &mut row,
+        TurnEvent::Send {
+            item: Queued {
+                text: "go".into(),
+                origin: Origin::User,
+                steer: false,
+                key: None,
+            },
+            steer_mode: false,
+            if_free: false,
         },
-        steer_mode: false,
-        if_free: false,
-    });
-    st.turn_step(TurnEvent::PauseAfterTool {
-        source: HoldSource::User,
-    });
+    );
+    st.turn_step(
+        &mut row,
+        TurnEvent::PauseAfterTool {
+            source: HoldSource::User,
+        },
+    );
     st.apply(&upd(
         json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
             "title": "Run", "kind": "execute", "status": "in_progress"}),
@@ -1065,9 +1076,9 @@ fn a_hold_cancels_when_the_tool_call_completes_and_holds_the_queue() {
             "status": "completed"}),
     ));
     assert!(std::mem::take(&mut st.tool_ended));
-    let s = st.turn_step(TurnEvent::ToolCompleted);
+    let s = st.turn_step(&mut row, TurnEvent::ToolCompleted);
     assert!(s.fx.contains(&TurnEffect::CancelTurn) && st.core.paused());
-    let again = st.turn_step(TurnEvent::ToolCompleted);
+    let again = st.turn_step(&mut row, TurnEvent::ToolCompleted);
     assert!(again.fx.is_empty(), "the hold cancels once");
 }
 

@@ -7,11 +7,6 @@ impl State {
     pub(super) fn new() -> State {
         State {
             core: TurnCore::new(),
-            // the state of a launched process (assemble's): a launch sets the row it lands on ([`Session::landed`])
-            row: Arc::new(Mutex::new(life::Row {
-                life: life::Life::Live { epoch: 1 },
-                ..life::Row::new()
-            })),
             policy: life::Policy::default(),
             epoch: 1,
             tool_ended: false,
@@ -295,37 +290,19 @@ impl State {
     /// EV through the turn core.  The requests it answers or cancels leave the snapshot here, under the same lock,
     /// and the step the user waited in ends; the shell replies to them ([`Session::perform`]).  A turn that starts
     /// gets its entry and its first step here too.
-    pub(super) fn turn_step(&mut self, ev: TurnEvent) -> Stepped {
-        self.life_step(life::Event::Turn(ev))
+    pub(super) fn turn_step(&mut self, row: &mut life::Row, ev: TurnEvent) -> Stepped {
+        self.life_step(row, life::Event::Turn(ev))
     }
 
-    /// The session's row as it stands (lock order: `State`, held by the caller, then the row).
-    pub(super) fn row(&self) -> life::Row {
-        lock(&self.row).clone()
-    }
-
-    /// Where the session is now.
-    pub(super) fn life(&self) -> life::Life {
-        lock(&self.row).life.clone()
-    }
-
-    /// This object's process is not the one the row runs now: an older launch's, a newer one has landed.
-    pub(super) fn stale(&self) -> bool {
-        life::process(&lock(&self.row).life).is_some_and(|e| e != self.epoch)
-    }
-
-    /// EV through the session's one writer ([`life::transition`]): the row and the core changed together, the core's
-    /// effects done as [`State::turn_step`]'s, the rest for the shell.  An ended session refuses as an exited one does.
-    /// A [`State::stale`] object's step changes nothing (the shell hands the user's events to the newer one).
-    pub(super) fn life_step(&mut self, ev: life::Event) -> Stepped {
-        // lock order: `State` (held by the caller), then the row
-        let fx = {
-            let mut row = lock(&self.row);
-            if life::process(&row.life).is_some_and(|e| e != self.epoch) {
-                return Stepped::default();
-            }
-            life::transition(&mut row, &mut self.core, ev, now_ms(), &self.policy)
-        };
+    /// EV applied to ROW (the cell's, locked before this `State`: [`Session::locked`]) by the session's one writer
+    /// ([`life::transition`]): the row and the core changed together, the core's effects done as
+    /// [`State::turn_step`]'s, the rest for the shell.  An ended session refuses as an exited one does.  The step of a
+    /// process that is not the one the row runs now (an older launch's) changes nothing.
+    pub(super) fn life_step(&mut self, row: &mut life::Row, ev: life::Event) -> Stepped {
+        if life::process(&row.life).is_some_and(|e| e != self.epoch) {
+            return Stepped::default();
+        }
+        let fx = life::transition(row, &mut self.core, ev, now_ms(), &self.policy);
         let (mut turn, mut rest) = (Vec::new(), Vec::new());
         for e in fx {
             match e {

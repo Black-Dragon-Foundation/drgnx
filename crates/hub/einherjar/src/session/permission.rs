@@ -230,7 +230,7 @@ impl Session {
 
     /// Take grant ID back (`agents/grants/revoke`): the hub asks again for a matching request from now on.
     pub async fn revoke_grant(&self, id: &str) -> Result<runstav::methods::agents::Revoked, Error> {
-        let live = life::process(&lock(&self.state).life()).is_some();
+        let live = life::process(&self.cell.life()).is_some();
         let (g, out) = self
             .grants
             .revoke(id, live)
@@ -338,7 +338,7 @@ impl Session {
             self.record_always(tool, card).await;
         }
         let (card, allow) = {
-            let mut st = lock(&self.state);
+            let mut st = self.locked();
             let at = st
                 .permissions
                 .iter()
@@ -406,7 +406,7 @@ impl Session {
     /// user picked here.
     pub async fn release_card(self: &Arc<Self>, card: i64, chosen: Option<&str>) {
         let waiting: Vec<Pending> = {
-            let mut st = lock(&self.state);
+            let mut st = self.locked();
             let mine: Vec<u64> = st
                 .permissions
                 .iter()

@@ -25,7 +25,7 @@ async fn start(fx: &Fx) -> String {
 
 /// Until session SID's status is STATUS.
 async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
-    let s = fx.front.core.agents.find(sid).unwrap();
+    let s = fx.front.core.agents.find_process(sid).unwrap();
     crate::clock::blocking(move || {
         skuld::wait_until("the session's status", 60, || {
             (s.status() == status).then_some(())
@@ -60,7 +60,7 @@ fn two_resumes_of_a_closed_session_launch_one_agent() {
         let fx = Fx::new();
         let sid = start(&fx).await;
         let agents = &fx.front.core.agents;
-        agents.find(&sid).unwrap().close_now().await;
+        agents.find_process(&sid).unwrap().close_now().await;
         let (a, b) = tokio::join!(
             resume_closed(agents, &fx.front, &sid),
             resume_closed(agents, &fx.front, &sid)
@@ -92,7 +92,10 @@ fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
         };
         assert_eq!(exit.code, Some(3));
         assert!(exit.stderr_tail.contains("mock crashed: boom"), "{exit:?}");
-        assert!(agents.find(&sid).is_ok(), "the session is still the hub's");
+        assert!(
+            agents.find_process(&sid).is_ok(),
+            "the session is still the hub's"
+        );
         assert!(
             agents.send(&sid, "say back".into()).is_ok(),
             "a send resumes it"
@@ -109,7 +112,10 @@ fn a_kill_leaves_a_tombstone_and_no_live_session() {
         let sid = start(&fx).await;
         let agents = &fx.front.core.agents;
         agents.kill(&sid).await.unwrap();
-        assert!(agents.find(&sid).is_err(), "no live session after the kill");
+        assert!(
+            agents.find_process(&sid).is_err(),
+            "no live session after the kill"
+        );
         let row = store::read(&fx.runtime, &sid)
             .await
             .unwrap()
@@ -134,7 +140,7 @@ fn a_sessions_snapshot_says_since_from_its_row() {
     saman::block_on_current(async move {
         let fx = Fx::new();
         let sid = start(&fx).await;
-        let s = fx.front.core.agents.find(&sid).unwrap();
+        let s = fx.front.core.agents.find_process(&sid).unwrap();
         s.close_now().await;
         let row = store::read(&fx.runtime, &sid).await.unwrap();
         let Some(row) = row else {
@@ -173,7 +179,7 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let agents = &fx.front.core.agents;
-    let old = agents.find(sid).unwrap();
+    let old = agents.find_process(sid).unwrap();
     old.close_now().await;
     let (resumed, ()) = tokio::join!(resume_closed(agents, &fx.front, sid), async {
         until_resuming(&old).await;
@@ -222,7 +228,10 @@ fn a_stop_during_a_resume_ends_the_session() {
         })
         .await;
         assert!(resumed.is_err(), "the launch does not install");
-        assert!(fx.front.core.agents.find(&sid).is_err(), "no live session");
+        assert!(
+            fx.front.core.agents.find_process(&sid).is_err(),
+            "no live session"
+        );
         let row = store::read(&fx.runtime, &sid)
             .await
             .unwrap()
@@ -252,7 +261,10 @@ fn a_kill_during_a_resume_leaves_no_process() {
         })
         .await;
         assert!(resumed.is_err(), "the launch does not install");
-        assert!(fx.front.core.agents.find(&sid).is_err(), "no live session");
+        assert!(
+            fx.front.core.agents.find_process(&sid).is_err(),
+            "no live session"
+        );
         // the group is ended at once; its reaping is the kernel's
         let dir = fx.dir.path().to_path_buf();
         let gone = crate::clock::blocking(move || {

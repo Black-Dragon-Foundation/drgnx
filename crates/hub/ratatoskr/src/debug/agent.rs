@@ -171,7 +171,7 @@ pub async fn tool(f: &Front, sid: &str, op: &'static str, args: Value) -> villa:
     let me = f
         .core
         .agents
-        .find(sid)
+        .find_process(sid)
         .map_err(|e| e.message)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let a = action_of(op, &args)

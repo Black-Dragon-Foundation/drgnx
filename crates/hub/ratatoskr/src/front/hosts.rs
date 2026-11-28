@@ -247,7 +247,7 @@ impl einherjar::host::Mcp for crate::sessions::Sessions {
 
 impl Agents for Front {
     fn find(&self, id: &str) -> Result<Arc<dyn AgentSession>, Error> {
-        self.core.agents.find(id).map(held)
+        self.core.agents.find_process(id).map(held)
     }
     fn get(&self, id: &str) -> Result<Transcript, Error> {
         self.core.agents.get(id)

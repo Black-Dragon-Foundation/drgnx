@@ -695,10 +695,9 @@ pub async fn open_with(
         document: p.document.as_ref().map(|d| PathBuf::from(d.as_str())),
     };
     let level = l.level;
-    let (s, done) = assemble(ident, &profile, l, front, hub.step_bus());
-    let first = s
-        .landed(Arc::new(Mutex::new(life::Row::new())), 1, None, false)
-        .unwrap_or_default();
+    let cell = SessionCell::new(&sid, life::Row::new());
+    let (s, done) = assemble(ident, cell, &profile, l, front, hub.step_bus());
+    let first = s.landed(1, None, false).unwrap_or_default();
     hub.insert(s.clone());
     crate::stall::spawn("session:run", s.clone().run(rx, done));
     s.perform(first);
@@ -1096,9 +1095,10 @@ pub(super) async fn launch_steps(
     ))
 }
 
-/// The session for IDENT on a launched agent: idle state, its step writer running.
+/// The session for IDENT on a launched agent, a process of CELL: idle state, its step writer running.
 pub(super) fn assemble(
     i: Ident,
+    cell: Arc<SessionCell>,
     profile: &AgentProfile,
     l: Launched,
     front: &dyn Host,
@@ -1245,7 +1245,7 @@ pub(super) fn assemble(
         grants: super::super::grants::Ledger::default(),
         live: front.exec().live(),
         wait_refusals: AtomicU32::new(0),
-        life_tx: tokio::sync::watch::channel(0).0,
+        cell,
         gated: AtomicU64::new(0),
         state: Mutex::new(State::new()),
         store: front.dirs().get().map(|d| transcript::Store::new(&d.hub)),

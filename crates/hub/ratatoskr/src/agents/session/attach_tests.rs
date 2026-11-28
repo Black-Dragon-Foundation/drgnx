@@ -244,7 +244,7 @@ fn the_queue_is_kept_in_the_sessions_row() {
             .id;
         agents.send(&sid, "silent 30".into()).unwrap();
         agents.send(&sid, "later".into()).unwrap();
-        let s = agents.find(&sid).unwrap();
+        let s = agents.find_process(&sid).unwrap();
         // the turn takes "silent 30" on a task of its own: the row holds "later" alone once it has
         let (db, id) = (fx.runtime.clone(), sid.clone());
         let row = crate::clock::blocking(move || {
@@ -286,7 +286,7 @@ fn a_session_is_busy_until_its_last_step_is_written() {
             .await
             .expect("a session")
             .id;
-        let s = agents.find(&sid).unwrap();
+        let s = agents.find_process(&sid).unwrap();
         s.steps_written().await;
         assert_eq!(
             agents.busy_count(),

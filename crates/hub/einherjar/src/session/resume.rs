@@ -29,7 +29,7 @@ pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
                 tracing::warn!(sid = row.0, "old session files not removed: {e}");
             }
         }
-        if hub.find(&row.0).is_ok() {
+        if hub.find_cell(&row.0).is_ok() {
             continue;
         }
         if row.3 == "manager" && restart_manager_from_graph(hub, front, &row).await {
@@ -125,7 +125,7 @@ pub(super) async fn restart_manager_from_graph(
 /// Manager SID closed and started afresh with FIRST (its digest and open decisions): the rotation past
 /// `agents-manager-context` and the restart of a manager made one.  The hub session, its row, workers and budget stay.
 pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first: String) -> bool {
-    let Ok(old) = hub.find(sid) else {
+    let Ok(old) = hub.find_process(sid) else {
         return false;
     };
     close_for_swap(&old, life::SwapKind::Rotate).await;
@@ -309,21 +309,23 @@ fn launch_row(
     from: Option<&Arc<Session>>,
     kept: Option<life::Row>,
     now: u64,
-) -> Option<(Arc<Mutex<life::Row>>, u64)> {
+    sid: &str,
+) -> Option<(Arc<SessionCell>, u64)> {
     let epoch_of = |r: &life::Row| match r.life {
         life::Life::Starting { epoch } | life::Life::Resuming { epoch, .. } => Some(epoch),
         _ => None,
     };
     if let Some(s) = from {
-        let cell = s.row_cell();
-        let epoch = matches!(lock(&cell).life, life::Life::Resuming { .. })
-            .then(|| epoch_of(&lock(&cell)))
-            .flatten()?;
+        let cell = s.cell().clone();
+        let epoch = match cell.life() {
+            life::Life::Resuming { epoch, .. } => epoch,
+            _ => return None,
+        };
         return Some((cell, epoch));
     }
     let r = launch_kept(kept, now)?;
     let epoch = epoch_of(&r)?;
-    Some((Arc::new(Mutex::new(r)), epoch))
+    Some((SessionCell::new(sid, r), epoch))
 }
 
 /// KEPT through the restart rules at NOW (none kept: a new session's row); none when it is not to launch.
@@ -383,7 +385,7 @@ pub async fn relaunch(
         ),
         None => (Value::Null, None),
     };
-    let Some((cell, epoch)) = launch_row(from.as_ref(), kept_row, now_ms()) else {
+    let Some((cell, epoch)) = launch_row(from.as_ref(), kept_row, now_ms(), &sid) else {
         return Err(invalid(
             "sid",
             format!("session {sid} is not waiting to launch"),
@@ -508,7 +510,7 @@ pub async fn relaunch(
         }
     };
     let level = l.level;
-    let (s, done) = assemble(ident, &profile, l, front, hub.step_bus());
+    let (s, done) = assemble(ident, cell, &profile, l, front, hub.step_bus());
     // a manager's restart or rotation is told FIRST; a fork what its level needs; any other fresh start the notice
     // and the summary handoff
     let (told, hold) = match again_how {
@@ -576,7 +578,7 @@ pub async fn relaunch(
         steer: false,
         key: None,
     });
-    let Some(first) = s.landed(cell, epoch, told, hold) else {
+    let Some(first) = s.landed(epoch, told, hold) else {
         // a stop or a kill reached the session while its agent launched: the session has ended, and the process
         // that came up goes with no session to serve
         tracing::info!(
@@ -651,7 +653,7 @@ pub async fn resume_closed(
     front: &dyn Host,
     sid: &str,
 ) -> Result<Arc<Session>, Error> {
-    let old = hub.find(sid)?;
+    let old = hub.find_process(sid)?;
     // watched before the step, so the install it may wait for is never missed
     let watch = old.watch();
     let fx = old.apply(life::Event::Resume);
@@ -668,40 +670,39 @@ pub async fn resume_closed(
                         e.message
                     )));
                 }
-                return hub.find(sid);
+                return hub.find_process(sid);
             }
-            life::Effect::Join { epoch } => return join(hub, &old, epoch, watch).await,
+            life::Effect::Join { epoch } => return join(old.cell(), epoch, watch).await,
             _ => {}
         }
     }
     Ok(old)
 }
 
-/// The session the launch of EPOCH for OLD's row installs, once it has (WATCH: OLD's changes); an error when the row
+/// The process the launch of EPOCH installs on CELL, once it has (WATCH: the cell's changes); an error when the row
 /// stops waiting on a launch (its end).
 async fn join(
-    hub: &super::super::Hub,
-    old: &Arc<Session>,
+    cell: &Arc<SessionCell>,
     epoch: u64,
     mut watch: tokio::sync::watch::Receiver<u64>,
 ) -> Result<Arc<Session>, Error> {
     loop {
-        if let Ok(s) = hub.find(&old.id)
+        if let Some(s) = cell.process()
             && s.epoch() >= epoch
         {
             return Ok(s);
         }
-        // the row is shared: the launch has landed on it before the hub's table has its object
-        let life = old.row().life;
+        // the launch lands on the row before the cell has its process
+        let life = cell.life();
         let pending = matches!(
             life,
             life::Life::Starting { .. } | life::Life::Resuming { .. }
         ) || life::process(&life).is_some_and(|e| e >= epoch);
         if !pending {
-            return Err(internal(format!("session {} cannot be resumed", old.id)));
+            return Err(internal(format!("session {} cannot be resumed", cell.id)));
         }
         if watch.changed().await.is_err() {
-            return Err(internal(format!("session {} is gone", old.id)));
+            return Err(internal(format!("session {} is gone", cell.id)));
         }
     }
 }

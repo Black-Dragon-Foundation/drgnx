@@ -375,7 +375,7 @@ pub async fn background_cancel(
     _: &Caller,
     p: BackgroundCancelParams,
 ) -> Result<bool, Error> {
-    let s = f.agent_hub().find(p.id.as_str())?;
+    let s = f.agent_hub().find_process(p.id.as_str())?;
     s.background_cancel(f, &p.item.0).await?;
     Ok(true)
 }
@@ -386,21 +386,21 @@ pub fn background_output(
     _: &Caller,
     p: runstav::methods::agents::BackgroundOutputParams,
 ) -> Result<runstav::methods::agents::ToolOutput, Error> {
-    let s = f.agent_hub().find(p.id.as_str())?;
+    let s = f.agent_hub().find_process(p.id.as_str())?;
     s.background_output(&p.item.0)
         .ok_or_else(|| invalid("item", "a background item of this session that has output"))
 }
 
 /// `agents/context-drop`.
 pub async fn context_drop(f: &dyn Host, _: &Caller, p: ContextDropParams) -> Result<bool, Error> {
-    let s = f.agent_hub().find(p.id.as_str())?;
+    let s = f.agent_hub().find_process(p.id.as_str())?;
     forward(&s, "drop", "_drgnx/context/drop", json!({"item": p.item.0})).await?;
     Ok(true)
 }
 
 /// `agents/context-pin`.
 pub async fn context_pin(f: &dyn Host, _: &Caller, p: ContextPinParams) -> Result<bool, Error> {
-    let s = f.agent_hub().find(p.id.as_str())?;
+    let s = f.agent_hub().find_process(p.id.as_str())?;
     forward(
         &s,
         "pin",
@@ -413,7 +413,7 @@ pub async fn context_pin(f: &dyn Host, _: &Caller, p: ContextPinParams) -> Resul
 
 /// `agents/compact-preview`: the agent's answer, checked against its schema.
 pub async fn compact_preview(f: &dyn Host, _: &Caller, p: ById) -> Result<CompactPreview, Error> {
-    let s = f.agent_hub().find(p.id.as_str())?;
+    let s = f.agent_hub().find_process(p.id.as_str())?;
     let v = forward(&s, "compact-preview", "_drgnx/compact/preview", json!({})).await?;
     serde_json::from_value(v).map_err(|e| {
         internal(format!(
@@ -426,7 +426,7 @@ pub async fn compact_preview(f: &dyn Host, _: &Caller, p: ById) -> Result<Compac
 /// profile; the agent is asked by `session/set_config_option`, with the older methods as the fallback.
 pub async fn config(f: &dyn Host, _: &Caller, p: ConfigParams) -> Result<bool, Error> {
     use crate::config;
-    let s = f.agent_hub().find(p.id.as_str())?;
+    let s = f.agent_hub().find_process(p.id.as_str())?;
     config::check(s.locked_as, &p.option.0, &p.value.0).map_err(|why| refuse(why.message()))?;
     match config::apply(&s.conn, &s.acp, &p.option.0, &p.value.0).await {
         Ok(()) => Ok(true),
@@ -441,7 +441,7 @@ pub async fn config(f: &dyn Host, _: &Caller, p: ConfigParams) -> Result<bool, E
 /// `agents/explain`: the facts behind a chip, from the session's state and the adapter's last report.
 pub async fn explain(f: &dyn Host, _: &Caller, p: ExplainParams) -> Result<Explained, Error> {
     use crate::explain::{Inputs, McpServerFacts, explain};
-    let s = f.agent_hub().find(p.id.as_str())?;
+    let s = f.agent_hub().find_process(p.id.as_str())?;
     let profile = super::find_profile(f, &s.profile);
     let snap = s.snapshot();
     let (up, failed) = f.mcp().served(p.id.as_str());

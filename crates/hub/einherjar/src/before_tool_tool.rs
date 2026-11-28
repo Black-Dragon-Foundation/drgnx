@@ -91,7 +91,7 @@ pub async fn run(front: &dyn Host, sid: &str, args: &Value) -> Value {
     let Some(mut call) = call_info(args) else {
         return json!({});
     };
-    let session = front.agent_hub().find(sid).ok();
+    let session = front.agent_hub().find_process(sid).ok();
     let site = match &session {
         Some(s) => match s.hook_site(At::Adapter).await {
             Ok(site) => site,

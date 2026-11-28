@@ -336,7 +336,7 @@ async fn plan_for(f: &Front, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>)
     let caps = f
         .core
         .agents
-        .find(&t.sid)
+        .find_process(&t.sid)
         .ok()
         .and_then(|s| s.capabilities().cloned());
     let provider = session::find_profile(f, &profile).and_then(|p| p.provider());
@@ -1049,7 +1049,7 @@ async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> 
         let ev = match e {
             E::Refuse(r) => return Err(refused(r, &why)),
             E::Detach => {
-                if let Ok(sess) = f.core.agents.find(&p.sid) {
+                if let Ok(sess) = f.core.agents.find_process(&p.sid) {
                     sess.detach();
                     crate::soft::done(
                         f.core.agents.cancel_after_tool(&p.sid, HoldSource::Revert),
@@ -1152,7 +1152,7 @@ async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> 
                 }
             }
             E::Reattach => {
-                if !rewound && let Ok(sess) = f.core.agents.find(&p.sid) {
+                if !rewound && let Ok(sess) = f.core.agents.find_process(&p.sid) {
                     sess.reattach(None);
                 }
                 continue;

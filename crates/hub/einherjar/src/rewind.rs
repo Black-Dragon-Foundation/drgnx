@@ -316,7 +316,7 @@ pub async fn rewind_conversation(
         ));
     };
     let (cwd, task) = (PathBuf::from(&row.4), row.5.clone());
-    let live = hub.find(&t.sid).ok();
+    let live = hub.find_process(&t.sid).ok();
     let provider = session::find_profile(front, &row.2).and_then(|p| p.provider());
     let level = planned_level(provider, live.as_ref().and_then(|s| s.capabilities()));
     let steps = steps_of(front, &t.sid).await?;
@@ -422,7 +422,7 @@ pub async fn fork_conversation(
     let same = provider(&name).is_some() && provider(&name) == provider(&src_profile);
     let steps = steps_of(front, &t.sid).await?;
     let (point, attach) = if same {
-        let live = hub.find(&t.sid).ok();
+        let live = hub.find_process(&t.sid).ok();
         let level = planned_level(
             provider(&name),
             live.as_ref().and_then(|s| s.capabilities()),

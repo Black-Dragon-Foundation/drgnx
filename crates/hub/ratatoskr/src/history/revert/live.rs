@@ -206,7 +206,7 @@ impl Live {
     /// The hub dies at the park: its agent is gone with it (the row stays), and a second hub on the same stores
     /// finishes the revert at its start.
     async fn crash_and_restart(&self) -> Front {
-        if let Ok(s) = self.fx.front.core.agents.find(&self.sid) {
+        if let Ok(s) = self.fx.front.core.agents.find_process(&self.sid) {
             s.close_now().await;
         }
         self.second().await

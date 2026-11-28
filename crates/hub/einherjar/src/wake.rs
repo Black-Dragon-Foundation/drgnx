@@ -125,7 +125,7 @@ pub async fn recover(front: &dyn Host) {
         if state == "sending" {
             let held = front
                 .agent_hub()
-                .find(&sid)
+                .find_process(&sid)
                 .is_ok_and(|s| s.holds_key(&wake_key(&job)));
             let job = job.clone();
             if held {
@@ -152,7 +152,7 @@ pub async fn recover(front: &dyn Host) {
         }
         let held = front
             .agent_hub()
-            .find(&sid)
+            .find_process(&sid)
             .map_or(true, |s| s.holds_key(&wake_key(&r.id)));
         let Some(done) = front.exec().done(&r.id) else {
             continue;
@@ -173,14 +173,14 @@ pub async fn run(front: Arc<dyn Host>, mut events: tokio::sync::broadcast::Recei
             Ok(JobEvent::Queued {
                 session: Some(sid), ..
             }) => {
-                if let Ok(s) = front.agent_hub().find(&sid) {
+                if let Ok(s) = front.agent_hub().find_process(&sid) {
                     s.queue_wait(true);
                 }
             }
             Ok(JobEvent::Admitted {
                 session: Some(sid), ..
             }) => {
-                if let Ok(s) = front.agent_hub().find(&sid) {
+                if let Ok(s) = front.agent_hub().find_process(&sid) {
                     s.queue_wait(false);
                 }
             }

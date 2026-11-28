@@ -258,7 +258,7 @@ impl ToolHub {
         front
             .core
             .agents
-            .find(sid)
+            .find_process(sid)
             .map_err(|_| "only a chat drgnx runs edits your checkout".to_string())
     }
 }
@@ -510,7 +510,7 @@ impl Hub for ToolHub {
 
     fn wait_refused(&self, sid: &str) {
         if let Some(front) = self.front.get().and_then(std::sync::Weak::upgrade)
-            && let Ok(s) = front.core.agents.find(sid)
+            && let Ok(s) = front.core.agents.find_process(sid)
         {
             s.refuse_wait();
         }

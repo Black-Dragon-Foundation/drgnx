@@ -122,7 +122,7 @@ fn second_agent_runs_from_the_checkpoint() {
                 .any(|p| p["sessionId"] == json!(b) && p["text"] == json!("try it the other way")),
             "{prompts:?}"
         );
-        let src = l.fx.front.core.agents.find(&l.sid).unwrap();
+        let src = l.fx.front.core.agents.find_process(&l.sid).unwrap();
         assert!(!src.is_closed());
         assert_eq!(
             row_acp(&l.fx, &l.sid).await.as_deref(),
@@ -327,7 +327,15 @@ fn drop_frees_the_tree_and_keeps_compare() {
             .into_iter()
             .any(|p| p.name == t.f.branch && p.kind == verdandi::PinKind::Frozen);
         assert!(frozen, "the fork's branch is frozen");
-        assert!(!t.fx.front.core.agents.find(&t.sid).unwrap().is_closed());
+        assert!(
+            !t.fx
+                .front
+                .core
+                .agents
+                .find_process(&t.sid)
+                .unwrap()
+                .is_closed()
+        );
         // the source is no fork
         let r = drop_fork(
             &t.fx.front,

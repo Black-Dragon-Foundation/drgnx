@@ -39,6 +39,8 @@ mod steps;
 mod turn;
 
 pub use cleanup::Going;
+mod cell;
+pub use cell::SessionCell;
 pub use files::*;
 pub use permission::*;
 pub use resume::*;
@@ -172,11 +174,6 @@ struct MdMessage {
 struct State {
     /// The turn, the queue, the Stop and the permission requests' choices (`turn_core.rs`).
     core: TurnCore,
-    /// The session's row as `asession` keeps it ([`store`]): one cell for the session, shared by every launch's
-    /// object (a resume hands it from the old one to the new one, so an event reaching the old handle lands in it).
-    /// Changed only by [`life::transition`] (with `core`), written through at every commit.  Lock order: `State`,
-    /// then this; never across an `.await`.
-    row: Arc<Mutex<life::Row>>,
     /// The settings the transition reads, as they were at the last event the shell applied.
     policy: life::Policy,
     /// The launch this object's process (and `core`) is: set once, when it lands on the row.
@@ -444,8 +441,8 @@ pub struct Session {
     live: Arc<crate::exec::Live>,
     /// Waits refused since the turn began (a running job's `job_result`/`job_log`, a sleep loop).
     wait_refusals: AtomicU32,
-    /// Moves at every event applied to its row, and when the hub's table replaces it: what a second resume waits on.
-    life_tx: tokio::sync::watch::Sender<u64>,
+    /// The session's cell: its row, its watch, the process serving it ([`cell`]).  This object is a process of it.
+    cell: Arc<SessionCell>,
     /// The decision-log version the freshness gate last told this session of (Task 24).
     gated: AtomicU64,
     state: Mutex<State>,
@@ -803,10 +800,10 @@ impl Session {
     /// different tasks the later state has the newer version, and the older lands never after it ([`store::write`]).
     fn row_now(&self) -> Option<(urdr::Handle, life::Row)> {
         let db = self.db.clone()?;
-        let mut st = lock(&self.state);
-        // through the one writer (it moves the version); lock order: `State`, then the row (in `life_step`)
-        st.life_step(life::Event::Persist);
-        Some((db, st.row()))
+        let mut l = self.locked();
+        // through the one writer (it moves the version)
+        l.life_step(life::Event::Persist);
+        Some((db, l.row.clone()))
     }
 
     /// The row written ([`Session::row_now`]); returns once it has landed (write-ahead: what leaves the hub after it
@@ -1089,8 +1086,9 @@ impl Session {
 
     pub fn snapshot(&self) -> Snapshot {
         let identity = self.identities.get(&self.id);
+        // the row first, then the State (the lock order)
+        let row = self.cell.row();
         let st = lock(&self.state);
-        let row = st.row();
         Snapshot {
             ordinal: identity.as_ref().map(|i| i.ordinal),
             handle: identity.as_ref().map(|i| i.handle.clone()),
@@ -1216,9 +1214,9 @@ impl Session {
     fn turn_event(self: &Arc<Self>, ev: TurnEvent) -> Vec<TurnEffect> {
         let policy = self.policy();
         let stepped = {
-            let mut st = lock(&self.state);
-            st.policy = policy;
-            st.turn_step(ev)
+            let mut l = self.locked();
+            l.policy = policy;
+            l.turn_step(ev)
         };
         let fx = stepped.fx.clone();
         self.perform(stepped);
@@ -1264,9 +1262,9 @@ impl Session {
         }
         let policy = self.policy();
         let mut stepped = {
-            let mut st = lock(&self.state);
-            st.policy = policy;
-            st.life_step(ev)
+            let mut l = self.locked();
+            l.policy = policy;
+            l.life_step(ev)
         };
         let rest: Vec<life::Effect> = stepped
             .life
@@ -1284,40 +1282,28 @@ impl Session {
 
     /// The row as it stands now.
     pub fn row(&self) -> life::Row {
-        lock(&self.state).row()
+        self.cell.row()
     }
 
-    /// The session's row cell, which the next launch's object shares ([`Session::landed`]).
-    pub(super) fn row_cell(&self) -> Arc<Mutex<life::Row>> {
-        lock(&self.state).row.clone()
-    }
-
-    /// The object serving the session's newer launch, when this one's is an older one: what reaches an old handle (a
+    /// The process serving the session's newer launch, when this one's is an older one: what reaches an old handle (a
     /// late join, a stop, a send) goes there.  Its process's own events stay with it (they change nothing).
     fn newer(&self) -> Option<Arc<Session>> {
-        let mine = {
-            let st = lock(&self.state);
-            if !st.stale() {
-                return None;
-            }
-            st.epoch
-        };
-        let front = self.front()?;
-        front
-            .agent_hub()
-            .find(&self.id)
-            .ok()
-            .filter(|s| s.epoch() > mine)
+        let mine = self.epoch();
+        let running = life::process(&self.cell.life())?;
+        if running == mine {
+            return None;
+        }
+        self.cell.process().filter(|s| s.epoch() > mine)
     }
 
     /// Whoever waits on this session's life looks again ([`Session::watch`]).
     pub fn life_changed(&self) {
-        self.life_tx.send_modify(|n| *n += 1);
+        self.cell.changed();
     }
 
-    /// Changes of this session's life: an event applied, the hub's table replacing it.
+    /// Changes of this session's life: an event applied, its process replaced.
     pub fn watch(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.life_tx.subscribe()
+        self.cell.watch()
     }
 
     /// The launch this object serves (its row's epoch when it landed): the hub's table keeps the newest.
@@ -1325,28 +1311,21 @@ impl Session {
         lock(&self.state).epoch
     }
 
-    /// The process of EPOCH's launch has landed on the session's row CELL (a new session's, a resume's: the one cell
-    /// of the session, shared with the object it follows): this object serves it, and the core is made from the row
+    /// The process of EPOCH's launch has landed on the session's cell (a new session's, a resume's): this object
+    /// serves it, and the core is made from the row
     /// (`Launched`).  What it decided (the first queued turn) is the caller's to do once the session is in the hub's
     /// table; none when the row no longer waits on this launch (a stop or kill came first: the caller ends the process).
     /// TOLD goes first in its queue, held when HOLD ([`life::Event::Told`]).
-    fn landed(
-        self: &Arc<Self>,
-        cell: Arc<Mutex<life::Row>>,
-        epoch: u64,
-        told: Option<Queued>,
-        hold: bool,
-    ) -> Option<Stepped> {
+    fn landed(self: &Arc<Self>, epoch: u64, told: Option<Queued>, hold: bool) -> Option<Stepped> {
         let policy = self.policy();
-        let mut st = lock(&self.state);
-        st.row = cell;
-        st.epoch = epoch;
-        st.policy = policy;
-        // both steps under one lock of `State` (then the row, in `life_step`): nothing lands between them
+        // both steps under one lock (the cell's row, then the State): nothing lands between them
+        let mut l = self.locked();
+        l.epoch = epoch;
+        l.policy = policy;
         if told.is_some() || hold {
-            st.life_step(life::Event::Told { item: told, hold });
+            l.life_step(life::Event::Told { item: told, hold });
         }
-        let mut stepped = st.life_step(life::Event::Launched { epoch });
+        let mut stepped = l.life_step(life::Event::Launched { epoch });
         if !stepped.life.contains(&life::Effect::Install { epoch }) {
             return None;
         }
@@ -1422,7 +1401,7 @@ impl Session {
         if let Some(newer) = self.newer() {
             return newer.stop_turn();
         }
-        if life::process(&lock(&self.state).life()).is_none() {
+        if life::process(&self.cell.life()).is_none() {
             return false;
         }
         !self
@@ -1468,7 +1447,7 @@ impl Session {
             return false;
         }
         let stepped = {
-            let mut st = lock(&self.state);
+            let mut st = self.locked();
             if !st.core.paused() || st.core.wheel().is_some() {
                 return false;
             }
@@ -1688,8 +1667,7 @@ impl Session {
     /// Free for a delivery: idle, not held by a Stop, nothing waiting (`drgnx-agents-free-p`).  A delivery is a new
     /// turn, never an interruption.
     pub fn is_free(&self) -> bool {
-        let st = lock(&self.state);
-        st.core.is_free() && life::process(&st.life()).is_some()
+        life::process(&self.cell.life()).is_some() && lock(&self.state).core.is_free()
     }
 
     /// Does the prompt the hub keyed KEY (`message:ID`, `wake:JOB`) wait in the queue or stand in the transcript?  (A
@@ -1923,7 +1901,7 @@ impl Session {
     /// Closed on purpose (idle on a job, a swap that never came): the agent's process is gone, a wake or a send
     /// brings it back.
     pub fn is_closed(&self) -> bool {
-        matches!(lock(&self.state).life(), life::Life::Closed { .. })
+        matches!(self.cell.life(), life::Life::Closed { .. })
     }
 
     fn setting_u64(&self, name: &str, default: u64) -> u64 {
@@ -1979,14 +1957,14 @@ impl Session {
     /// has not reached the agent goes back to the queue, and the queue is kept on disk for the session that follows.
     #[cfg_attr(not(test), allow(dead_code, reason = "called by the rewind"))]
     pub fn detach(self: &Arc<Self>) {
-        let fx = lock(&self.state).turn_step(TurnEvent::Detach);
+        let fx = self.locked().turn_step(TurnEvent::Detach);
         self.perform(fx);
     }
 
     /// Its new conversation is live (a rewind's): TOLD first, then the queue as the swap kept it.  Also a revert's
     /// that stopped before anything changed: the same conversation goes on.
     pub fn reattach(self: &Arc<Self>, told: Option<String>) {
-        let fx = lock(&self.state).turn_step(TurnEvent::Reattach { told });
+        let fx = self.locked().turn_step(TurnEvent::Reattach { told });
         self.perform(fx);
     }
 
@@ -2071,7 +2049,7 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
     if p.if_free == Some(true) {
         return f
             .agent_hub()
-            .find(p.id.as_str())?
+            .find_process(p.id.as_str())?
             .prompt_if_free(text, Origin::User);
     }
     // a session closed on a job is resumed first: the message must reach a running agent
@@ -2103,7 +2081,7 @@ pub fn entries_subscribe(
     c: &Caller,
     p: runstav::methods::agents::SessionRef,
 ) -> Result<runstav::methods::agents::EntriesSubscribed, Error> {
-    let s = f.agent_hub().find(p.session.as_str())?;
+    let s = f.agent_hub().find_process(p.session.as_str())?;
     Ok(runstav::methods::agents::EntriesSubscribed {
         seq: s.subscribe_entries(c.conn_id),
     })
@@ -2126,7 +2104,7 @@ pub fn tool_input(
     _: &Caller,
     p: runstav::methods::agents::ToolInputParams,
 ) -> Result<runstav::methods::agents::ToolInput, Error> {
-    let s = f.agent_hub().find(p.session.as_str())?;
+    let s = f.agent_hub().find_process(p.session.as_str())?;
     let (raw_input, truncated) = s
         .tool_input(&p.tool_call)
         .ok_or_else(|| invalid("tool_call", "a tool call of this session with a raw input"))?;
@@ -2141,7 +2119,10 @@ pub async fn wheel_take(f: &dyn Host, c: &Caller, p: ById) -> Result<bool, Error
     if c.class != Class::User {
         return Err(refuse("only the user takes an agent's wheel"));
     }
-    f.agent_hub().find(p.id.as_str())?.wheel_take().await?;
+    f.agent_hub()
+        .find_process(p.id.as_str())?
+        .wheel_take()
+        .await?;
     Ok(true)
 }
 
@@ -2150,7 +2131,10 @@ pub async fn wheel_give(f: &dyn Host, c: &Caller, p: ById) -> Result<bool, Error
     if c.class != Class::User {
         return Err(refuse("only the user gives an agent's wheel back"));
     }
-    f.agent_hub().find(p.id.as_str())?.wheel_give().await?;
+    f.agent_hub()
+        .find_process(p.id.as_str())?
+        .wheel_give()
+        .await?;
     Ok(true)
 }
 
@@ -2169,7 +2153,10 @@ pub async fn pair(
     if c.class != Class::User {
         return Err(refuse("only the user turns pair mode on or off"));
     }
-    f.agent_hub().find(p.id.as_str())?.pair_toggle(p.on).await?;
+    f.agent_hub()
+        .find_process(p.id.as_str())?
+        .pair_toggle(p.on)
+        .await?;
     Ok(true)
 }
 
@@ -2179,7 +2166,7 @@ pub fn tool_output(
     _: &Caller,
     p: runstav::methods::agents::ToolOutputParams,
 ) -> Result<runstav::methods::agents::ToolOutput, Error> {
-    let s = f.agent_hub().find(p.id.as_str())?;
+    let s = f.agent_hub().find_process(p.id.as_str())?;
     let page = s
         .tool_output(&p.tool_call, p.from, p.to)
         .ok_or_else(|| invalid("tool_call", "a tool call of this session"))?;
@@ -2310,7 +2297,7 @@ pub async fn move_session(
     profile: &str,
 ) -> Result<Started, Error> {
     let hub = &front.agent_hub();
-    let old = hub.find(id)?;
+    let old = hub.find_process(id)?;
     front.refresh_settings().await;
     if find_profile(front, profile).is_none() {
         return Err(invalid("profile", format!("no agent profile {profile:?}")));

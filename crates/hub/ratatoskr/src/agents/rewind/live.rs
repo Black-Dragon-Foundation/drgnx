@@ -129,7 +129,7 @@ fn keeps_the_sid_budget_task_and_queue() {
         assert_eq!(level, RestoreLevel::Message);
         let after = row_acp(&fx, &sid).await.expect("the row stays");
         assert_ne!(after, before, "a new conversation under the same session");
-        assert!(hub(&fx).find(&sid).is_ok());
+        assert!(hub(&fx).find_process(&sid).is_ok());
         let prompts = prompted(&fx, "a.log", "later").await;
         assert_eq!(
             of(&prompts, &after),
@@ -250,7 +250,7 @@ fn summary_without_a_message_is_refused() {
         };
         assert!(e.message.contains("needs-message"), "{}", e.message);
         // refused before anything changed
-        let s = hub(&fx).find(&sid).unwrap();
+        let s = hub(&fx).find_process(&sid).unwrap();
         assert!(!s.is_closed() && s.status() != SessionStatus::Exited);
         assert_eq!(row_acp(&fx, &sid).await, a);
     })
@@ -263,7 +263,7 @@ fn runs_with_no_live_session() {
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await.unwrap();
-        hub(&fx).find(&sid).unwrap().close_now().await;
+        hub(&fx).find_process(&sid).unwrap().close_now().await;
         // as at start-up: a hub that holds no session yet, on the same runtime.db
         let fresh = Hub::default();
         fresh.open_store(fx.runtime.clone());
@@ -271,7 +271,7 @@ fn runs_with_no_live_session() {
             .await
             .expect("a rewind from the row alone");
         assert_eq!(level, RestoreLevel::Message);
-        assert!(fresh.find(&sid).is_ok());
+        assert!(fresh.find_process(&sid).is_ok());
         assert_ne!(row_acp(&fx, &sid).await.unwrap(), a);
     })
 }
@@ -394,7 +394,7 @@ fn fork_keeps_the_source_running() {
         .expect("a fork");
         assert_eq!(level, RestoreLevel::Message);
         assert_ne!(started.id, sid);
-        let s = hub(&fx).find(&sid).unwrap();
+        let s = hub(&fx).find_process(&sid).unwrap();
         assert!(!s.is_closed() && s.status() != SessionStatus::Exited);
         assert_eq!(row_acp(&fx, &sid).await.as_deref(), Some(a.as_str()));
         let b = row_acp(&fx, &started.id).await.unwrap();

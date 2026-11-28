@@ -89,7 +89,7 @@ impl Session {
                             self.budgets.notify(booked.hits);
                         }
                         let (stepped, begun, live_out, moved) = {
-                            let mut st = lock(&self.state);
+                            let mut st = self.locked();
                             st.apply(&v);
                             let begun = std::mem::take(&mut st.mcp_begun);
                             let live_out = std::mem::take(&mut st.live_out);
@@ -274,9 +274,10 @@ impl Session {
                     stderr,
                 } => {
                     let (gone, ending, stop_due) = {
-                        let st = lock(&self.state);
+                        let st = self.locked();
                         (
-                            life::process(&st.life()).is_none(),
+                            // no process of the session's runs, or a newer launch's does
+                            life::process(&st.row.life) != Some(st.epoch),
                             st.core.ending(),
                             st.core.stop_killed(),
                         )
@@ -476,7 +477,8 @@ impl Session {
     /// queued prompt unless a Stop or a pause holds it.  The prompt goes only if the turn is still to send (the core's
     /// `Sending` step, under the state's lock): the hub's end may have put it back in the queue since it began.
     pub(super) async fn turn(self: Arc<Self>, turn: u64, item: Queued) {
-        let send = lock(&self.state)
+        let send = self
+            .locked()
             .turn_step(TurnEvent::Sending { turn })
             .fx
             .contains(&TurnEffect::Prompt { turn });
@@ -546,7 +548,7 @@ impl Session {
         let jobs = self.has_jobs();
         // ENDING as the step saw it, under its lock: a hub that begins ending after the step ends what it started
         let (stepped, ending) = {
-            let mut st = lock(&self.state);
+            let mut st = self.locked();
             st.open = None;
             let mut rest = Map::new();
             let mut used = TurnUse::default();
@@ -665,7 +667,7 @@ impl Session {
     /// The hub ends: the transcript written, the agent's process group ended, the queue left as it is in the row for
     /// the next start, with a turn whose prompt has not reached the agent back at its front.
     pub async fn shutdown(self: &Arc<Self>) {
-        let stepped = lock(&self.state).turn_step(TurnEvent::Kill {
+        let stepped = self.locked().turn_step(TurnEvent::Kill {
             why: KillWhy::HubEnding,
         });
         let put_back = stepped.fx.contains(&TurnEffect::Persist);
