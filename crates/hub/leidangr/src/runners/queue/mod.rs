@@ -11,7 +11,7 @@
 
 use super::artifacts;
 use super::attempts::{self, Effect, Event as AEvent, Listed, Rows};
-use super::health::{self, Facts, StrikeCtx, Strikes};
+use super::health::{self, Facts, Health, StrikeCtx, Strikes};
 use super::job::{self as jb, Class, End, Held, How, Job as QJob, Phase, Refusal, Site, Why};
 use super::keys::{self, Keys};
 use super::link::{LinkEvent, Route, Session};
@@ -467,6 +467,13 @@ fn requeue_of(reason: &str) -> jb::Requeue {
 fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>) -> Class {
     match r {
         WaitReason::Benched => Class::NeedsUser(format!("ratatoskr runner unbench {runner}")),
+        // a check that failed runs again by itself every 5 minutes; `runner check` runs it now
+        WaitReason::Unproven => match state {
+            Some(RunnerState::Unproven { failed: Some(_) }) => {
+                Class::NeedsUser(format!("ratatoskr runner check {runner}"))
+            }
+            _ => Class::Transient,
+        },
         WaitReason::NeedsLogin => match state {
             Some(RunnerState::NeedsLogin(cmd)) => Class::NeedsUser(cmd.clone()),
             _ => Class::NeedsUser(format!("log in to {runner} as its card says")),
@@ -531,8 +538,29 @@ struct Remote {
     features: Vec<String>,
     /// The opt-in container features the user allowed there, as (project, feature) (`runners/feature`).
     enabled: BTreeSet<(Feature, ProjectId)>,
-    /// When its last health check passed.
-    checked: Option<u64>,
+    /// `runner upgrade` drains it first: offered no job meanwhile ([`Queue::upgrade_drain`]).
+    upgrade: Option<UpgradeDrain>,
+}
+
+/// `runner upgrade`'s drain of a runner: since its first tick, and the upgrade's answer, once, when its jobs have
+/// ended (`Ok`) or the drain's limit passed with these attempts still running (`Err`). The upgrade dropped (stopped),
+/// the drain ends and the runner is offered jobs again.
+struct UpgradeDrain {
+    since: Option<u64>,
+    told: Option<tokio::sync::oneshot::Sender<Result<(), Vec<String>>>>,
+}
+
+/// A linked runner's state from its STRIKES and its HEALTH: benched while a bench holds, unproven until a check
+/// passes on its bundle, else ready.
+fn linked_state(strikes: &Strikes, health: &Health) -> RunnerState {
+    match (strikes.benched(), health) {
+        (Some(why), _) => RunnerState::Benched(why.to_string()),
+        (None, Health::Healthy { .. }) => RunnerState::Ready,
+        (None, Health::Unproven) => RunnerState::Unproven { failed: None },
+        (None, Health::Failed(why)) => RunnerState::Unproven {
+            failed: Some(why.clone()),
+        },
+    }
 }
 
 impl Remote {
@@ -1458,6 +1486,7 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::NeedsKeys => "its runner needs keys".into(),
         WaitReason::CloudCap(why) => why.clone(),
         WaitReason::Benched => "its runner is benched".into(),
+        WaitReason::Unproven => "its runner's health check has not passed yet".into(),
         WaitReason::Mode => "the project's send mode keeps it on this machine".into(),
         WaitReason::Os(Os::Macos) => "needs a Mac runner".into(),
         WaitReason::Os(Os::Linux) => "needs a Linux machine".into(),
@@ -1792,6 +1821,11 @@ impl Queue {
         let st = self.lock();
         let r = st.runners.get(name)?;
         let state = match &r.state {
+            _ if r.upgrade.is_some() => "draining: its bundle is upgraded once its jobs end".into(),
+            RunnerState::Unproven { failed: None } => "unproven: its health check runs".into(),
+            RunnerState::Unproven { failed: Some(why) } => {
+                format!("unproven: its health check failed: {why}")
+            }
             RunnerState::Ready => "ready".to_string(),
             RunnerState::Benched(why) => r
                 .strikes
@@ -1809,8 +1843,73 @@ impl Queue {
             state,
             strikes: r.strikes.count(),
             last: r.strikes.last().map(String::from),
-            checked: r.checked,
+            checked: match st.store.health(name) {
+                Health::Healthy { at } => Some(at),
+                _ => None,
+            },
         })
+    }
+
+    /// Runner NAME's bundle is new (it was added, or upgraded): unproven in the store, offered no job until its health
+    /// check, due now, passes.
+    pub fn set_unproven(&self, name: &str) {
+        let mut st = self.lock();
+        if let Err(e) = st.store.set_health(name, Some(&Health::Unproven)) {
+            tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
+        }
+        if let Some(r) = st.runners.get_mut(name) {
+            if matches!(r.state, RunnerState::Ready | RunnerState::Unproven { .. }) {
+                r.state = RunnerState::Unproven { failed: None };
+            }
+            r.next_check = 1;
+        }
+    }
+
+    /// Runner NAME's bundle passed a check at AT, before the test (a runner recorded and proven).
+    #[cfg(test)]
+    pub(crate) fn proven(&self, name: &str, at: u64) {
+        let h = Health::Healthy { at };
+        self.lock().store.set_health(name, Some(&h)).unwrap();
+    }
+
+    /// Runner NAME is gone: its health row goes with it.
+    pub fn forget_health(&self, name: &str) {
+        if let Err(e) = self.lock().store.set_health(name, None) {
+            tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
+        }
+    }
+
+    /// `runner upgrade`'s drain of runner NAME: no job is offered there from now, and the answer comes once its jobs
+    /// have ended, or with the attempts still running once [`forseti::drain::DRAIN_ABANDON_S`] has passed (the drain
+    /// then ends: it takes jobs again). Dropping the answer's receiver (the upgrade stopped) ends the drain too. A
+    /// runner the queue doesn't know is drained at once. [`Queue::upgrade_done`] ends a drain that succeeded.
+    pub fn upgrade_drain(
+        &self,
+        name: &str,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), Vec<String>>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut st = self.lock();
+        match st.runners.get_mut(name) {
+            Some(r) => {
+                r.upgrade = Some(UpgradeDrain {
+                    since: None,
+                    told: Some(tx),
+                })
+            }
+            None => {
+                crate::soft::done(tx.send(Ok(())).map_err(|_| "gone"), "upgrade");
+            }
+        }
+        drop(st);
+        self.wake.notify_one();
+        rx
+    }
+
+    /// Runner NAME's upgrade is over (its bundle swapped, or the swap failed): its drain ends.
+    pub fn upgrade_done(&self, name: &str) {
+        if let Some(r) = self.lock().runners.get_mut(name) {
+            r.upgrade = None;
+        }
     }
 
     /// Runner NAME's health check is due at the next tick.
@@ -1829,6 +1928,7 @@ impl Queue {
                 RunnerState::Unreachable { .. }
                     | RunnerState::Sleeping { .. }
                     | RunnerState::Benched(_)
+                    | RunnerState::Unproven { .. }
                     | RunnerState::Ready
             ) && r.session.ended()
         })
@@ -1899,7 +1999,7 @@ impl Queue {
                 synced: vec![],
                 features: vec![],
                 enabled: BTreeSet::new(),
-                checked: None,
+                upgrade: None,
             },
         );
     }
@@ -2064,10 +2164,13 @@ impl Queue {
 
     /// The user's `runners/unbench`: NAME back in rotation, with no strikes.
     pub fn unbench(&self, name: &str) {
-        if let Some(r) = self.lock().runners.get_mut(name) {
+        let mut st = self.lock();
+        let health = st.store.health(name);
+        if let Some(r) = st.runners.get_mut(name) {
             r.strikes.clear();
+            // an unproven bundle stays out until its check passes: the bench was the only thing the user lifts
             if matches!(r.state, RunnerState::Benched(_)) {
-                r.state = RunnerState::Ready;
+                r.state = linked_state(&r.strikes, &health);
             }
         }
     }

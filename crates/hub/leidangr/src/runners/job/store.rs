@@ -4,6 +4,7 @@
 //! query on the store's own connection.
 
 use super::super::attempts::Attempt;
+use super::super::health::Health;
 use super::super::sync::Frozen;
 use super::phase::{End, Held, How, Job, Phase};
 use super::transition::{self, Ctx, Effect, Event};
@@ -49,6 +50,9 @@ pub enum Artifact {
     Building(String),
     Present(String),
 }
+
+/// The `kv` key prefix of a runner's [`Health`].
+const HEALTH_KV: &str = "runner-health/";
 
 /// One transaction's rows: the jobs it wrote.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -596,6 +600,33 @@ impl Store {
             });
         }
         all
+    }
+
+    /// Runner NAME's health (`kv` row `runner-health/NAME`): unproven when no row says otherwise.
+    pub fn health(&self, name: &str) -> Health {
+        self.c
+            .query_row(
+                "select value from kv where key = ?1",
+                [format!("{HEALTH_KV}{name}")],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|v| decode(&v).ok())
+            .unwrap_or(Health::Unproven)
+    }
+
+    /// Runner NAME's health is H now (none: the runner is gone, and its row with it).
+    pub fn set_health(&mut self, name: &str, h: Option<&Health>) -> villa::Result<()> {
+        let key = format!("{HEALTH_KV}{name}");
+        match h {
+            Some(h) => self.c.execute(
+                "insert into kv(key, value) values (?1, ?2) on conflict(key) do update set value = excluded.value",
+                (&key, encode(h)?),
+            ),
+            None => self.c.execute("delete from kv where key = ?1", [&key]),
+        }
+        .map_err(db)?;
+        Ok(())
     }
 
     /// Artifact KEY was evicted on MACHINE (whichever role built it there).

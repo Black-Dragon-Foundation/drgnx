@@ -148,8 +148,6 @@ pub struct Record {
     pub features: Vec<String>,
     #[serde(default)]
     pub speed: Option<f64>,
-    #[serde(default)]
-    pub checked: Option<f64>,
     /// The image its health check's canary and its bench ran in, by digest.
     #[serde(default)]
     pub image: Option<String>,
@@ -906,6 +904,8 @@ impl Registry {
         let mut new = rec.clone();
         new.bundle = bundle;
         self.cfg.store.put(&new).await.map_err(failed)?;
+        // a new bundle has passed no check: no job goes there until its canary passes
+        self.cfg.queue.set_unproven(&rec.name);
         Ok(Some(new))
     }
 
@@ -914,11 +914,29 @@ impl Registry {
         saman::lock(&self.stale).get(name).cloned()
     }
 
-    /// NAME given the hub's bundle now: copied and recorded, and linked again so `serve` runs from it. A failed copy
-    /// is the answer's error, and the runner keeps the bundle it has (and is linked again from it).
+    /// NAME given the hub's bundle now. It drains first: no new job goes there, and the upgrade waits for its jobs to
+    /// end, at most [`forseti::drain::DRAIN_ABANDON_S`] (the whole-machine drain's limit); past it the upgrade is refused
+    /// naming the attempts still running, and the runner keeps its bundle and takes jobs again (never half swapped).
+    /// Drained, the bundle is copied and recorded, `serve` linked again from it, and the runner is unproven until its
+    /// canary passes. A failed copy is the answer's error, and the runner keeps the bundle it has (and is linked again
+    /// from it). The call dropped, the drain ends.
     pub async fn upgrade(&self, name: &str) -> Result<wire::Runner, RegError> {
         let _g = self.busy.lock().await;
         let rec = self.record(name).await?;
+        let _drain = UpgradeEnds {
+            q: &self.cfg.queue,
+            name,
+        };
+        match self.cfg.queue.upgrade_drain(name).await {
+            Ok(Ok(())) => {}
+            Ok(Err(left)) => {
+                return Err(refused(format!(
+                    "{name}: attempts still running: {}; its bundle is kept",
+                    left.join(", ")
+                )));
+            }
+            Err(_) => return Err(failed(format!("{name}: the queue ended its drain"))),
+        }
         let linked = self.connect(&rec).await?;
         if let Some(why) = self.stale_bundle(name) {
             return Err(failed(format!("{name}: {why}")));
@@ -998,7 +1016,6 @@ impl Registry {
             landlock_abi: 0,
             features: vec![],
             speed: None,
-            checked: None,
             image: None,
             allow_own_account: own_account,
             allow_admin: admin,
@@ -1143,10 +1160,12 @@ impl Registry {
             rec.image = Some(img.clone());
             rec.speed = Some(self.bench_run(rec, img).await?);
         }
-        rec.checked = Some(crate::clock::wall_secs());
         self.cfg.store.put(rec).await.map_err(failed)?;
+        // its bundle has passed no health check: no job goes there until its canary, due at its link, passes
+        self.cfg.queue.set_unproven(&rec.name);
         if let Err(e) = self.connect(rec).await {
             crate::soft::done(self.cfg.store.remove(&rec.name).await, "registry");
+            self.cfg.queue.forget_health(&rec.name);
             return Err(e);
         }
         Ok(())
@@ -1338,11 +1357,8 @@ impl Registry {
             Some(row) => (row.state, row.strikes, row.last, row.checked),
             None => ("not connected".to_string(), 0, None, None),
         };
-        // the later of the last `runners/check` (the record's) and the last passing health check (the queue's)
-        let checked = match (r.checked, passed.map(|t| t as f64)) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
+        // the last passing health check, as the job store keeps the runner's health
+        let checked = passed.map(|t| t as f64);
         let jobs = self.cfg.queue.runner_jobs(&r.name);
         Ok(wire::Runner {
             name: r.name.clone(),
@@ -1554,7 +1570,20 @@ impl Registry {
         let gone = self.sh_ok(&cfg, &script, &[], LONG).await;
         self.cfg.transport.stop(name).await;
         gone?;
+        self.cfg.queue.forget_health(name);
         self.cfg.store.remove(name).await.map_err(failed)
+    }
+}
+
+/// Ends runner NAME's upgrade drain when the upgrade ends, however it ends (its answer, an error, or the call dropped).
+struct UpgradeEnds<'a> {
+    q: &'a Queue,
+    name: &'a str,
+}
+
+impl Drop for UpgradeEnds<'_> {
+    fn drop(&mut self) {
+        self.q.upgrade_done(self.name);
     }
 }
 
@@ -2019,9 +2048,11 @@ mod tests {
         let rec: Record = serde_json::from_value(serde_json::json!({
             "name": "r1", "host": "h", "trust": "mine", "profile": "dedicated", "accept": "all", "root": "/r",
             "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 8, "mem_mib": 16384,
-            "disk_free_gb": 100, "podman": "5", "linger": true, "landlock_abi": 0, "checked": 5.0
+            "disk_free_gb": 100, "podman": "5", "linger": true, "landlock_abi": 0
         }))
         .unwrap();
+        // its bundle passed a check at 5
+        q.proven("r1", 5);
         let store = Arc::new(MemStore::default());
         store.put(&rec).await.unwrap();
         let reg = Registry::new(Cfg {
@@ -2125,8 +2156,9 @@ mod tests {
         })
     }
 
-    // [D]: `runners/upgrade` is the door for the same: the hub's bundle copied, recorded, `serve` started again from
-    // it on a linked runner, the user's choices kept
+    // [D]: `runners/upgrade` is the door for the same: the runner drained (nothing ran there), the hub's bundle copied,
+    // recorded, `serve` started again from it on a linked runner, the user's choices kept; the new bundle is unproven
+    // until its canary passes (w5f commit 8)
     #[test]
     fn runner_upgrade_moves_a_linked_runner_to_the_hubs_bundle() {
         saman::block_on_current(async move {
@@ -2136,8 +2168,20 @@ mod tests {
             until_ready(&r.q).await;
             // the hub is upgraded under it: a new bundle where its was
             hub_bundle(r._dir.path(), b"newer");
+            let ticks = ticking(&r.q);
             let row = r.reg.upgrade("r1").await;
+            ticks.abort();
             assert!(row.is_ok(), "{row:?}");
+            let state = row.map(|w| w.state).unwrap_or_default();
+            assert!(
+                state.starts_with("unproven") || state == "ready",
+                "the new bundle's check runs: {state}"
+            );
+            assert!(
+                !matches!(r.q.runner("r1").map(|w| w.checked), Some(Some(5))),
+                "the old bundle's check no longer proves it"
+            );
+            until_ready(&r.q).await;
             let v = bundle_version(b"newer");
             assert_eq!(stored(&r).await.bundle, v);
             assert_eq!(
@@ -2151,15 +2195,28 @@ mod tests {
         })
     }
 
-    /// Lets the link's tasks and the pump run until runner r1 is `ready` (a bound, never a wait on time).
+    /// Lets the link's tasks and the pump run, the queue ticking, until runner r1 is `ready` (an unproven one's check
+    /// runs on those ticks; a bound, never a wait on time).
     async fn until_ready(q: &Queue) {
         for _ in 0..10_000 {
             if q.runner("r1").is_some_and(|r| r.state == "ready") {
                 return;
             }
+            q.tick(NOW);
             tokio::task::yield_now().await;
         }
         panic!("r1 is not ready: {:?}", q.runner("r1"));
+    }
+
+    /// The queue ticking at NOW as the hub's does, until the handle drops.
+    fn ticking(q: &Arc<Queue>) -> crate::clock::Spawned<()> {
+        let q = q.clone();
+        crate::clock::spawn("test:tick", async move {
+            loop {
+                q.tick(NOW);
+                tokio::task::yield_now().await;
+            }
+        })
     }
 
     async fn state(reg: &Registry) -> String {

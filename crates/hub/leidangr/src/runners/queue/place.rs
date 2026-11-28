@@ -480,7 +480,12 @@ impl Queue {
                 // the runner's features are its probe's: a Mac's packages and tools (a missing one waits with its
                 // install line), a Linux runner's podman, gpu and kvm
                 features: advertised(&r.features, &r.enabled, &job.spec.project, r.r.trust),
-                state: r.state.clone(),
+                // `runner upgrade` drains it: no new job until its bundle is swapped
+                state: if r.upgrade.is_some() {
+                    RunnerState::Draining
+                } else {
+                    r.state.clone()
+                },
                 accept: if bound.is_some() {
                     Accept::All
                 } else {

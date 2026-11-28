@@ -2,16 +2,21 @@ use super::*;
 
 impl Queue {
     /// Runner NAME's health check at NOW: started when due (its probe asked, its canary offered, offered again after a
-    /// refusal), judged once every answer is in or its wait has run out. A pass clears its strikes and returns it to
-    /// rotation; a failure is a strike, which may bench it.
+    /// refusal), judged once every answer is in or its wait has run out. A pass proves its bundle (the store's
+    /// [`Health::Healthy`]), clears its strikes and returns it to rotation; a failure of a proven runner is a strike,
+    /// which may bench it, and of an unproven one its [`Health::Failed`] (no strike: it was in no rotation).
     pub(super) fn health(&self, st: &mut St, name: &str, now: u64) {
+        Self::drain_for_upgrade(st, name, now);
         let Some(r) = st.runners.get_mut(name) else {
             return;
         };
         if r.next_check == 0 {
             r.next_check = now + health::CHECK_EVERY_S;
         }
-        let up = matches!(r.state, RunnerState::Ready | RunnerState::Benched(_));
+        let up = matches!(
+            r.state,
+            RunnerState::Ready | RunnerState::Benched(_) | RunnerState::Unproven { .. }
+        );
         if r.check.is_none() && up && now >= r.next_check {
             r.session.send(Frame::Probe);
             r.check = Some(Check {
@@ -73,16 +78,42 @@ impl Queue {
             return;
         };
         r.next_check = now + health::CHECK_EVERY_S;
-        match health::judge(&c.facts) {
+        let proven = matches!(st.store.health(name), Health::Healthy { .. });
+        let judged = health::judge(&c.facts);
+        // a proven runner's failure is a strike, never a new health: its bundle passed once
+        let now_health = match &judged {
+            Ok(()) => Some(Health::Healthy { at: now }),
+            Err(_) if proven => None,
+            Err(why) => Some(Health::Failed(why.message().to_string())),
+        };
+        if let Some(h) = now_health
+            && let Err(e) = st.store.set_health(name, Some(&h))
+        {
+            tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
+        }
+        let Some(r) = st.runners.get_mut(name) else {
+            return;
+        };
+        match judged {
             Ok(()) => {
                 r.strikes.clear();
-                r.checked = Some(now);
-                if matches!(r.state, RunnerState::Benched(_)) {
+                if matches!(
+                    r.state,
+                    RunnerState::Benched(_) | RunnerState::Unproven { .. }
+                ) {
                     r.state = RunnerState::Ready;
                 }
                 tracing::info!("runners: {name}: the health check passed");
                 if let Some(note) = health::clock_note(&c.facts) {
                     tracing::info!("runners: {name}: {note}");
+                }
+            }
+            Err(why) if !proven => {
+                tracing::info!("runners: {name}: its first health check failed: {why}");
+                if matches!(r.state, RunnerState::Unproven { .. }) {
+                    r.state = RunnerState::Unproven {
+                        failed: Some(why.message().to_string()),
+                    };
                 }
             }
             Err(why) => {
@@ -95,6 +126,42 @@ impl Queue {
         }
         if let Some(job) = c.canary {
             st.attempts.forget(&job);
+        }
+    }
+
+    /// Runner NAME's upgrade drain at NOW ([`Queue::upgrade_drain`]): the upgrade told once its attempts (a canary's
+    /// aside) have ended, or, past [`forseti::drain::DRAIN_ABANDON_S`] from the drain's first tick, which still run (the
+    /// drain then ends). An upgrade that stopped waiting ends the drain.
+    fn drain_for_upgrade(st: &mut St, name: &str, now: u64) {
+        let open: Vec<String> = st
+            .attempts
+            .attempts()
+            .filter(|((job, _), a)| a.runner == name && a.state.open() && !is_canary(job))
+            .map(|((job, n), _)| format!("{job}.{n}"))
+            .collect();
+        let Some(r) = st.runners.get_mut(name) else {
+            return;
+        };
+        let Some(d) = r.upgrade.as_mut() else {
+            return;
+        };
+        let Some(tx) = d.told.take() else {
+            // told already: drained, it waits for the swap's end
+            return;
+        };
+        if tx.is_closed() {
+            tracing::info!("runners: {name}: the upgrade stopped; it takes jobs again");
+            r.upgrade = None;
+            return;
+        }
+        let since = *d.since.get_or_insert(now);
+        if open.is_empty() {
+            crate::soft::done(tx.send(Ok(())).map_err(|_| "gone"), "upgrade");
+        } else if now >= since + forseti::drain::DRAIN_ABANDON_S {
+            crate::soft::done(tx.send(Err(open)).map_err(|_| "gone"), "upgrade");
+            r.upgrade = None;
+        } else {
+            d.told = Some(tx);
         }
     }
 
@@ -250,12 +317,14 @@ impl Queue {
             Frame::HelloOk {
                 attempts, linger, ..
             } => {
+                let health = st.store.health(runner);
                 if let Some(r) = st.runners.get_mut(runner) {
-                    // a benched runner stays out of rotation until a check passes or the user unbenches it
-                    r.state = match r.strikes.benched() {
-                        Some(why) => RunnerState::Benched(why.to_string()),
-                        None => RunnerState::Ready,
-                    };
+                    // a benched runner stays out of rotation until a check passes or the user unbenches it; an
+                    // unproven one until its check, due at once on every link, passes
+                    r.state = linked_state(&r.strikes, &health);
+                    if !matches!(health, Health::Healthy { .. }) {
+                        r.next_check = 1;
+                    }
                     // linger is read again at every hello: without it the jobs there end with the login, so their
                     // attempts have no grace, from now on and for those placed before
                     r.linger = linger;

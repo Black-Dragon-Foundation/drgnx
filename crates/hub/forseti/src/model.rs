@@ -576,6 +576,8 @@ pub enum WaitReason {
     NeedsKeys,
     CloudCap(String),
     Benched,
+    /// Its runner's bundle has not passed a health check yet (added, or upgraded): its canary runs first.
+    Unproven,
     /// The project's send mode or the runner's accept mode keeps it off.
     Mode,
     /// No runner offers the OS the job needs (`macos`: "needs a Mac runner").

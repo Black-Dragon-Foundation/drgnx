@@ -28,6 +28,11 @@ pub enum RunnerState {
     },
     Draining,
     Preempting,
+    /// Added, or given a new bundle, and no health check has passed on it yet: offered no job until its canary passes.
+    /// FAILED: why its last check failed.
+    Unproven {
+        failed: Option<String>,
+    },
 }
 
 /// What a runner accepts (per runner).
@@ -224,6 +229,7 @@ fn check(
             Some(WaitReason::DesktopUnreachable { since: *since })
         }
         RunnerState::Draining | RunnerState::Preempting => Some(WaitReason::DrainWaits),
+        RunnerState::Unproven { .. } => Some(WaitReason::Unproven),
     };
     if let Some(r) = state {
         return Err((STAGE_STATE, r));

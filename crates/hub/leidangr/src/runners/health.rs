@@ -184,6 +184,20 @@ impl Strikes {
     }
 }
 
+/// Whether a runner's bundle has passed a health check, as the job store keeps it ([`super::job::Store::health`]): a
+/// runner added, or given a new bundle, is unproven and is offered no job until its canary passes. A restart keeps it:
+/// an unproven runner's check runs again at its next link.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Health {
+    /// No check has passed on this bundle yet: its check is due at once.
+    Unproven,
+    /// Its last check passed, at AT.
+    Healthy { at: u64 },
+    /// Unproven, and its check failed: why, in the check's words. The next check (every [`CHECK_EVERY_S`], or
+    /// `runner check`) may prove it.
+    Failed(String),
+}
+
 /// What a health check found.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {

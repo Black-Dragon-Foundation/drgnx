@@ -47,8 +47,17 @@ fn remote(name: &str, grace_s: u64) -> RemoteRunner {
     }
 }
 
-/// Runner NAME on a link that is fed by hand (what it is sent goes nowhere).
+/// Runner NAME on a link that is fed by hand (what it is sent goes nowhere), its bundle proven by a check before.
 fn add(q: &Arc<Queue>, name: &str, grace_s: u64) {
+    q.lock()
+        .store
+        .set_health(name, Some(&Health::Healthy { at: 1 }))
+        .unwrap();
+    add_unproven(q, name, grace_s);
+}
+
+/// [`add`] for a runner whose bundle no check has proven (none passed since its add or its upgrade).
+fn add_unproven(q: &Arc<Queue>, name: &str, grace_s: u64) {
     q.add_runner(
         remote(name, grace_s),
         Session::start(name, idle(), q.route(), q.link_events()),
@@ -166,6 +175,185 @@ fn lost(q: &Queue, runner: &str, now: u64) -> Vec<Outcome> {
 /// The canary of runner NAME's health check now, if it has one.
 fn canary_of(q: &Queue, name: &str) -> Option<String> {
     q.lock().runners[name].check.as_ref()?.canary.clone()
+}
+
+/// Runner NAME's health check at NOW answered in full: the probe passes the contract, the clock is the hub's, the
+/// canary (offered by the tick before) ends VERDICT; then a tick judges it.
+fn check_answered(q: &Queue, name: &str, verdict: &str, now: u64) {
+    let probe = Frame::ProbeResult {
+        facts: Some(sleipnir::proto::Facts {
+            disk_free_gb: 100,
+            ..Default::default()
+        }),
+        missing: vec![],
+        limits: None,
+        features: vec![],
+        mem_available_mib: 8192,
+    };
+    frame(q, name, probe, now);
+    q.on_link(
+        LinkEvent::Clock {
+            runner: name.into(),
+            skew: health::Skew {
+                ms: 0,
+                within_ms: 5,
+            },
+        },
+        now,
+    );
+    let canary = canary_of(q, name).expect("the check's canary is offered");
+    let c = current(q, &canary);
+    admitted(q, name, &c, 256, now);
+    started(q, name, &c, now);
+    frame(
+        q,
+        name,
+        Frame::Finished {
+            r: c,
+            result: json!({ "verdict": verdict }),
+        },
+        now,
+    );
+    q.tick(now);
+}
+
+// [D] pure (w5f commit 8): an added runner is unproven: no job goes there before its canary, due at its first link,
+// passes; it waits saying so; after the pass the job goes, and the store keeps the runner healthy
+#[test]
+fn an_added_runner_gets_no_job_before_its_canary_passes() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add_unproven(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        q.submit(job("x1", Priority::P3, 64), 100);
+        assert_eq!(placed(&q, 100), None, "no job before the check");
+        let waiting = q.row("x1").unwrap().waiting.unwrap_or_default();
+        assert!(
+            waiting.contains("r1: its runner's health check has not passed yet"),
+            "{waiting}"
+        );
+        assert_eq!(
+            q.runner("r1").unwrap().state,
+            "unproven: its health check runs"
+        );
+        check_answered(&q, "r1", "Pass", 101);
+        assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
+        assert_eq!(
+            q.lock().store.health("r1"),
+            Health::Healthy { at: 101 },
+            "kept in the store"
+        );
+    })
+}
+
+// [D] pure (w5f commit 8): an unproven runner's failed check keeps it out with the check's words, no strike; the
+// store keeps it failed, and a hub restart (a new queue on the same store) keeps it unproven, its check due at once
+#[test]
+fn an_unproven_runner_that_fails_its_check_stays_out_across_a_restart() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            add_unproven(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            q.tick(100);
+            check_answered(&q, "r1", "Red", 101);
+            let r1 = q.runner("r1").unwrap();
+            assert_eq!(r1.strikes, 0, "{r1:?}");
+            assert!(
+                r1.state.starts_with("unproven: its health check failed: "),
+                "{r1:?}"
+            );
+        }
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add_unproven(&q, "r1", 600);
+        hello(&q, "r1", true, 200);
+        ready(&q, "r1", 8000, &[], &[], 200);
+        q.submit(job("x1", Priority::P3, 64), 200);
+        assert_eq!(placed(&q, 200), None, "still unproven after the restart");
+        assert!(canary_of(&q, "r1").is_some(), "its check is due at once");
+    })
+}
+
+// [D] pure (w5f commit 8): `runner upgrade` drains its runner: no new job goes there, the upgrade hears nothing while
+// an attempt runs, and is told once that attempt ends
+#[test]
+fn an_upgrade_drain_waits_for_the_running_attempt() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        q.submit(job("x1", Priority::P3, 64), 100);
+        assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+        let a = current(&q, "x1");
+        admitted(&q, "r1", &a, 256, 101);
+        started(&q, "r1", &a, 101);
+        let mut told = q.upgrade_drain("r1");
+        q.submit(job("x2", Priority::P3, 64), 102);
+        q.tick(102);
+        assert_eq!(
+            q.row("x2").unwrap().machine,
+            None,
+            "no new job while it drains"
+        );
+        assert!(told.try_recv().is_err(), "x1 still runs");
+        frame(
+            &q,
+            "r1",
+            Frame::Finished {
+                r: a,
+                result: json!({"verdict": "Pass"}),
+            },
+            103,
+        );
+        q.tick(104);
+        assert_eq!(told.try_recv(), Ok(Ok(())), "drained");
+        q.upgrade_done("r1");
+        q.tick(105);
+        assert_eq!(q.row("x2").unwrap().machine.as_deref(), Some("r1"));
+    })
+}
+
+// [D] pure (w5f commit 8): an upgrade's drain past its limit names the attempts still running and ends: the runner
+// takes jobs again; an upgrade that stopped waiting (its answer dropped) ends its drain too
+#[test]
+fn an_upgrade_drain_past_its_limit_names_the_attempts_and_ends() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        q.submit(job("x1", Priority::P3, 64), 100);
+        assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+        let a = current(&q, "x1");
+        admitted(&q, "r1", &a, 256, 101);
+        started(&q, "r1", &a, 101);
+        let mut told = q.upgrade_drain("r1");
+        q.tick(102);
+        q.tick(102 + forseti::drain::DRAIN_ABANDON_S);
+        assert_eq!(
+            told.try_recv(),
+            Ok(Err(vec![format!("x1.{}", a.attempt)])),
+            "the attempts still running"
+        );
+        assert_eq!(
+            q.runner("r1").unwrap().state,
+            "ready",
+            "it takes jobs again"
+        );
+        drop(q.upgrade_drain("r1"));
+        q.tick(103 + forseti::drain::DRAIN_ABANDON_S);
+        assert_eq!(
+            q.runner("r1").unwrap().state,
+            "ready",
+            "a stopped upgrade ends its drain"
+        );
+    })
 }
 
 // [D] pure (links fed by hand; the org hub, 2026-11-28 06:22): a link lost while the health check's canary runs is

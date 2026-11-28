@@ -4998,7 +4998,29 @@ or after 120 s (`CHECK_WAIT_S`) with what it has. A pass clears the strikes and 
 failure is a strike (`health check: …`). `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
 `Queue::unbench(name)` is the user's override (the `runners/unbench` method is the registry's).
 
-Tests: `runners::health::` [D] (the strike table, two in an hour, the check's parts); `tests/fleet_runners.rs` `health::`
+**A new bundle is unproven.** A runner's `health::Health` (`Unproven`, `Healthy {at}`, `Failed(why)`) is a fact of the
+job store (`Store::health`, `set_health`: `runtime.db`'s `kv` row `runner-health/<name>`, read at every look, no copy
+in memory; no row is `Unproven`). `runner add` (`Queue::set_unproven`, before its link) and every bundle copy
+(`Registry::upgrade_bundle`) make it `Unproven`; its link's `hello-ok` then puts it in `RunnerState::Unproven {failed}`
+(forseti's filter keeps every job off it: `WaitReason::Unproven`, "its runner's health check has not passed yet") and
+makes its check due at once. A pass writes `Healthy {at}` and puts it in rotation; a failure of an unproven runner writes
+`Failed(why)` (no strike: it was in no rotation; the row says `unproven: its health check failed: …`, a wait on it needs
+`runner check`), and the next check, every 300 s or `runner check`, may prove it. A proven runner's failure is a strike
+as above and leaves its health alone. A restart keeps the store's word: an unproven runner stays out and checks again at
+its next link. The list's `checked` is the `Healthy` time; `runner remove` drops the row (`Queue::forget_health`).
+
+**`runner upgrade` drains first.** `Registry::upgrade` asks `Queue::upgrade_drain(name)`: the runner is offered no job
+(placement reads it as `Draining`; its row says `draining: its bundle is upgraded once its jobs end`), and each tick
+(`Queue::drain_for_upgrade`) answers once its attempts (a canary aside) have ended, or, `DRAIN_ABANDON_S` (1800 s, the
+whole-machine drain's limit) after the drain's first tick, with the attempts still running: the upgrade is refused
+naming them (`attempts still running: x1.1; its bundle is kept`), and the runner takes jobs again on its old bundle,
+never half swapped. Drained, it copies and links as `connect` does and the new bundle is unproven. The drain ends with
+the call however it ends (`UpgradeEnds`), so a stopped upgrade puts the runner back in rotation.
+
+Tests: `runners::health::` [D] (the strike table, two in an hour, the check's parts); `runners::queue::tests::`
+`an_added_runner_gets_no_job_before_its_canary_passes`, `an_unproven_runner_that_fails_its_check_stays_out_across_a_restart`,
+`an_upgrade_drain_waits_for_the_running_attempt`, `an_upgrade_drain_past_its_limit_names_the_attempts_and_ends` [D];
+`tests/fleet_runners.rs` `health::`
 [C]: two jobs a runner can't start bench it and the next job runs here; a passing check returns a benched runner with no
 strikes; a hub clock 5 s off the runner's fails the check, saying so.
 
@@ -5044,8 +5066,7 @@ and IO limit are the record's and stay). A failed copy is kept by name (`Registr
 again, which tries the copy again, and answers the copy's failure as its error. The old bundle goes at the runner's
 next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
 reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
-The list's `checked` is the later of the record's (the last `runners/check`) and the queue's last passing health
-check.
+The list's `checked` is the last passing health check, as the job store keeps the runner's health ("Runners: health").
 
 `runners/list` and the others are the user's alone (`runstav::methods::runners`); each change sends `runners-changed`
 with the whole list and gives the runner names to the machine registry (`work::machines::set_runners`), which lists them

@@ -25,6 +25,15 @@ trust, profile, features, island and IO limit stay as they were, and nothing nee
 `old bundle:` line saying why. Fix the cause, then run `drgnx runner upgrade NAME` to copy it again now. The old
 bundle's folder goes at the runner's next cleanup.
 
+`drgnx runner upgrade NAME` lets the runner's jobs finish first: no new job goes there, and the upgrade waits for the
+ones running, up to 30 minutes. If any still run after that, the upgrade is refused and names them, and the runner
+keeps its old bundle and takes jobs again. Stopping the command (Ctrl-C) puts the runner back the same way.
+
+A runner you just added, or one with a new bundle, takes no job until its health check passes: the check runs at
+once, and the list shows `unproven: its health check runs` meanwhile. When the check fails, the list says why
+(`unproven: its health check failed: …`); fix it and run `drgnx runner check NAME`, or wait for the next check five
+minutes later.
+
 ## Disk
 
 Every runner keeps its own disk in order. drgnx removes only what it made there and recorded, and never anything in
