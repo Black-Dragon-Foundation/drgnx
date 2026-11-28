@@ -125,7 +125,8 @@ async fn batches(
                     f,
                     UsagesParams {
                         root: root.clone(),
-                        name: name.clone(),
+                        name: Some(name.clone()),
+                        names: None,
                         scope: None,
                         k: Some(INDEX_K),
                         base: None,
@@ -366,6 +367,7 @@ mod tests {
         let ans = UsagesAnswer {
             defined: vec![def("src/p.rs", 1), mac],
             usages: vec![usage("src/m.el", &[4]), usage("src/main.rs", &[1])],
+            by_name: None,
             fresh: Fresh {
                 files_pending: 0,
                 view: view(),
@@ -414,6 +416,7 @@ mod tests {
         let ans = UsagesAnswer {
             defined: vec![def("src/p.rs", 3)],
             usages: vec![usage("src/main.rs", &[7, 9, 99]), usage("src/p.rs", &[10])],
+            by_name: None,
             fresh: Fresh {
                 files_pending: 0,
                 view: view(),
@@ -530,6 +533,7 @@ mod tests {
                 usage("a.rs", &[4]),
                 usage("b.rs", &[5]),
             ],
+            by_name: None,
             fresh: Fresh {
                 files_pending: 0,
                 view: view(),

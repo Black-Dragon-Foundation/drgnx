@@ -351,7 +351,8 @@ pub fn fresh_line(f: &w::Fresh) -> String {
 }
 
 /// `search/symbols`' text answer: a head line when the match was not exact, then each definition's place, kind,
-/// name, the definition around it and its doc line, with its signature below.
+/// name, the definition around it and its doc line, with its signature below. With `names`, a group per name: `NAME:`
+/// and its definitions, or `NAME: not found`.
 pub fn render_symbols(a: &w::SymbolsAnswer) -> String {
     let mut out = String::new();
     if a.matched != w::NameMatch::Exact {
@@ -361,10 +362,33 @@ pub fn render_symbols(a: &w::SymbolsAnswer) -> String {
             .unwrap_or_default();
         out.push_str(&format!("matched: {m}\n"));
     }
-    if a.symbols.is_empty() {
-        out.push_str("no definitions\n");
+    match &a.by_name {
+        Some(groups) => {
+            for g in groups {
+                if g.symbols.is_empty() {
+                    out.push_str(&format!("{}: not found\n", g.name));
+                } else {
+                    out.push_str(&format!("{}:\n", g.name));
+                    symbol_lines(&mut out, &g.symbols);
+                }
+            }
+        }
+        None => {
+            if a.symbols.is_empty() {
+                out.push_str("no definitions\n");
+            }
+            symbol_lines(&mut out, &a.symbols);
+        }
     }
-    for s in &a.symbols {
+    out.push('\n');
+    out.push_str(&fresh_line(&a.fresh));
+    out.push('\n');
+    out
+}
+
+/// A line per definition, its signature below.
+fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit]) {
+    for s in symbols {
         out.push_str(&format!(
             "{}:{}-{}  {}  {}{}{}\n",
             s.path,
@@ -383,10 +407,6 @@ pub fn render_symbols(a: &w::SymbolsAnswer) -> String {
             out.push_str(&format!("    {}\n", s.sig));
         }
     }
-    out.push('\n');
-    out.push_str(&fresh_line(&a.fresh));
-    out.push('\n');
-    out
 }
 
 /// `search/outline`'s text answer: the path and language, then a line per definition, indented by its depth.
@@ -444,10 +464,30 @@ fn rel_ok(p: &str) -> bool {
         && !p.split('/').any(|c| c == "..")
 }
 
+/// NAME or NAMES, not both: a name of 1 to 200 characters, or 1 to 20 of them (Task 29).
+fn names_ok(name: &Option<String>, names: &Option<Vec<String>>) -> Result<(), ArgsError> {
+    let bad = |n: &str| n.trim().is_empty() || n.chars().count() > 200;
+    match (name, names) {
+        (Some(_), Some(_)) => Err(arg_err("names", "name or names, not both")),
+        (Some(n), None) if !bad(n) => Ok(()),
+        (_, None) => Err(arg_err("name", "a name of 1 to 200 characters")),
+        (None, Some(l)) if !l.is_empty() && l.len() <= 20 && !l.iter().any(|n| bad(n)) => Ok(()),
+        (None, Some(_)) => Err(arg_err("names", "1 to 20 names of 1 to 200 characters")),
+    }
+}
+
+/// The `names` argument's schema.
+fn names_schema() -> Value {
+    json!({"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 200}, "minItems": 1, "maxItems": 20, "description": "several names at once, each answered under its own (instead of name)"})
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SymbolsArgs {
-    name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    names: Option<Vec<String>>,
     #[serde(default, rename = "match")]
     mode: Option<w::NameMatch>,
     #[serde(default)]
@@ -464,9 +504,7 @@ struct SymbolsArgs {
 
 fn decode_symbols(args: &Value) -> Result<SymbolsArgs, ArgsError> {
     let a: SymbolsArgs = decode_as(args)?;
-    if a.name.trim().is_empty() || a.name.chars().count() > 200 {
-        return Err(arg_err("name", "a name of 1 to 200 characters"));
-    }
+    names_ok(&a.name, &a.names)?;
     if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
         return Err(arg_err("k", "1 to 100"));
     }
@@ -493,7 +531,8 @@ impl Tool<SearchCtx> for Symbols {
     fn description(&self) -> &'static str {
         "Find where names are defined in this project: functions, types, macros, variables, methods, and markdown \
          headings (kind heading, by their text). Faster and exacter than search for a known name. Each answer gives \
-         the place, kind, signature and first doc line. Pass your worktree when you work in one."
+         the place, kind, signature and first doc line. Several names: `names` (up to 20, each answered under its \
+         own, exact by default), or `match=regex` with `^(a|b|c)$`. Pass your worktree when you work in one."
     }
 
     fn input_schema(&self) -> Value {
@@ -501,6 +540,7 @@ impl Tool<SearchCtx> for Symbols {
             "type": "object",
             "properties": {
                 "name": {"type": "string", "minLength": 1, "maxLength": 200, "description": "a name, a prefix, part of a name, or a regular expression (see match)"},
+                "names": names_schema(),
                 "match": {"type": "string", "enum": ["auto", "exact", "prefix", "contains", "regex"], "description": "auto (default): exact, else prefix, else contains; the answer says which matched"},
                 "kind": {"type": "array", "items": {"type": "string"}, "maxItems": 12, "description": "only these kinds, e.g. function, method, struct, class, macro, variable"},
                 "path": {"type": "string", "maxLength": 500, "description": "only files matching this glob, relative to the project"},
@@ -508,7 +548,6 @@ impl Tool<SearchCtx> for Symbols {
                 "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many; 20 by default"},
                 "worktree": worktree_schema()
             },
-            "required": ["name"],
             "additionalProperties": false
         })
     }
@@ -527,8 +566,10 @@ impl Tool<SearchCtx> for Symbols {
                 Ok(r) => r,
                 Err(e) => return ToolResult::Err(e),
             };
-            let mut params = json!({"root": root, "name": a.name});
+            let mut params = json!({"root": root});
             for (key, v) in [
+                ("name", json!(a.name)),
+                ("names", json!(a.names)),
                 ("match", json!(a.mode)),
                 ("kind", json!(a.kind)),
                 ("path", json!(a.path)),
@@ -636,23 +677,40 @@ pub fn render_map(a: &w::MapAnswer) -> String {
 }
 
 /// `search/usages`' text answer: a head line with where NAME is defined and that the match is by name, then one line
-/// per using file: `path:line  in <definition>  ×n  [lines …]`.
+/// per using file: `path:line  in <definition>  ×n  [lines …]`. With `names`, that for each name in turn (NAME is
+/// then unused).
 pub fn render_usages(name: &str, a: &w::UsagesAnswer) -> String {
-    let defined = if a.defined.is_empty() {
+    let mut out = String::new();
+    match &a.by_name {
+        Some(groups) => {
+            for g in groups {
+                usage_lines(&mut out, &g.name, &g.defined, &g.usages);
+            }
+        }
+        None => usage_lines(&mut out, name, &a.defined, &a.usages),
+    }
+    out.push('\n');
+    out.push_str(&fresh_line(&a.fresh));
+    out.push('\n');
+    out
+}
+
+/// One name's head line and its using files.
+fn usage_lines(out: &mut String, name: &str, defined: &[w::SymbolHit], usages: &[w::Usage]) {
+    let defined = if defined.is_empty() {
         "no definition in the index".to_string()
     } else {
-        let places: Vec<String> = a
-            .defined
+        let places: Vec<String> = defined
             .iter()
             .map(|d| format!("{}:{}-{}", d.path, d.line_start, d.line_end))
             .collect();
         format!("defined at {}", places.join(", "))
     };
-    let mut out = format!("{name}: {defined}; usages by name only\n");
-    if a.usages.is_empty() {
+    out.push_str(&format!("{name}: {defined}; usages by name only\n"));
+    if usages.is_empty() {
         out.push_str("no usages\n");
     }
-    for u in &a.usages {
+    for u in usages {
         let lines: Vec<String> = u.lines.iter().map(u32::to_string).collect();
         out.push_str(&format!(
             "{}:{}  in {}  ×{}  [lines {}]\n",
@@ -663,10 +721,6 @@ pub fn render_usages(name: &str, a: &w::UsagesAnswer) -> String {
             lines.join(", ")
         ));
     }
-    out.push('\n');
-    out.push_str(&fresh_line(&a.fresh));
-    out.push('\n');
-    out
 }
 
 #[derive(Deserialize)]
@@ -777,7 +831,10 @@ impl Tool<SearchCtx> for RepoMap {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UsagesArgs {
-    name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    names: Option<Vec<String>>,
     #[serde(default)]
     scope: Option<w::Scope>,
     #[serde(default)]
@@ -788,9 +845,7 @@ struct UsagesArgs {
 
 fn decode_usages(args: &Value) -> Result<UsagesArgs, ArgsError> {
     let a: UsagesArgs = decode_as(args)?;
-    if a.name.trim().is_empty() || a.name.chars().count() > 200 {
-        return Err(arg_err("name", "a name of 1 to 200 characters"));
-    }
+    names_ok(&a.name, &a.names)?;
     if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
         return Err(arg_err("k", "1 to 100"));
     }
@@ -807,8 +862,8 @@ impl Tool<SearchCtx> for FindUsages {
 
     fn description(&self) -> &'static str {
         "Where a name is used, by name only (no type resolution: same-named things in other scopes show up too). \
-         Grouped by the definition that uses it, ranked by how central the using file is. Pass your worktree when you \
-         work in one."
+         Grouped by the definition that uses it, ranked by how central the using file is. Several names: `names` (up \
+         to 20, each answered under its own). Pass your worktree when you work in one."
     }
 
     fn input_schema(&self) -> Value {
@@ -816,11 +871,11 @@ impl Tool<SearchCtx> for FindUsages {
             "type": "object",
             "properties": {
                 "name": {"type": "string", "minLength": 1, "maxLength": 200},
+                "names": names_schema(),
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "all by default; tests ranked after code"},
                 "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many places; 20 by default"},
                 "worktree": worktree_schema()
             },
-            "required": ["name"],
             "additionalProperties": false
         })
     }
@@ -839,8 +894,13 @@ impl Tool<SearchCtx> for FindUsages {
                 Ok(r) => r,
                 Err(e) => return ToolResult::Err(e),
             };
-            let mut params = json!({"root": root, "name": a.name});
-            for (key, v) in [("scope", json!(a.scope)), ("k", json!(a.k))] {
+            let mut params = json!({"root": root});
+            for (key, v) in [
+                ("name", json!(a.name)),
+                ("names", json!(a.names)),
+                ("scope", json!(a.scope)),
+                ("k", json!(a.k)),
+            ] {
                 if !v.is_null() {
                     params[key] = v;
                 }
@@ -848,7 +908,7 @@ impl Tool<SearchCtx> for FindUsages {
             match ctx.backend.call("search/usages", params).await {
                 Ok(v) => match serde_json::from_value::<w::UsagesAnswer>(v.clone()) {
                     Ok(answer) => ToolResult::Ok {
-                        text: render_usages(&a.name, &answer),
+                        text: render_usages(a.name.as_deref().unwrap_or(""), &answer),
                         structured: Some(v),
                     },
                     Err(e) => ToolResult::Err(e.to_string()),

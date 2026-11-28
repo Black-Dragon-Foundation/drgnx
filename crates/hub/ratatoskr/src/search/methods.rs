@@ -226,6 +226,41 @@ fn check_rel(p: &str, field: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// The most names one `search/symbols` or `search/usages` call takes.
+pub const NAMES_MAX: usize = 20;
+
+/// The names a call asks about, and whether it named one (NAME) rather than a list (NAMES): one of them, each 1 to 200
+/// characters, NAMES 1 to [`NAMES_MAX`] long.
+fn names_of(
+    name: Option<String>,
+    names: Option<Vec<String>>,
+) -> Result<(Vec<String>, bool), Error> {
+    let bad = |n: &str| n.trim().is_empty() || n.chars().count() > 200;
+    match (name, names) {
+        (Some(_), Some(_)) => Err(error(
+            ErrorCode::InvalidParams,
+            "name or names, not both",
+            Some("names"),
+        )),
+        (Some(n), None) if !bad(&n) => Ok((vec![n], true)),
+        (_, None) => Err(error(
+            ErrorCode::InvalidParams,
+            "a name of 1 to 200 characters",
+            Some("name"),
+        )),
+        (None, Some(list))
+            if !list.is_empty() && list.len() <= NAMES_MAX && !list.iter().any(|n| bad(n)) =>
+        {
+            Ok((list, false))
+        }
+        (None, Some(_)) => Err(error(
+            ErrorCode::InvalidParams,
+            "1 to 20 names of 1 to 200 characters",
+            Some("names"),
+        )),
+    }
+}
+
 fn wire_hit(h: hrafn::symbols::SymbolHit) -> w::SymbolHit {
     w::SymbolHit {
         path: h.path,
@@ -981,20 +1016,13 @@ impl Hub {
         })
     }
 
-    /// `search/symbols`.
+    /// `search/symbols`: NAME, or each of NAMES on its own (Task 29: one call for several names, `exact` by default).
     pub async fn symbols(
         &self,
         front: &Front,
         a: w::SymbolsParams,
     ) -> Result<w::SymbolsAnswer, Error> {
-        let n = a.name.chars().count();
-        if a.name.trim().is_empty() || n > 200 {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "a name of 1 to 200 characters",
-                Some("name"),
-            ));
-        }
+        let (asked, one) = names_of(a.name.clone(), a.names.clone())?;
         if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
             return Err(error(ErrorCode::InvalidParams, "1 to 100", Some("k")));
         }
@@ -1011,33 +1039,57 @@ impl Hub {
         let (p, of) = self
             .view_of(front, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let f = hrafn::symbols::Find {
-            name: a.name,
-            mode: match a.mode {
-                Some(w::NameMatch::Exact) => hrafn::symbols::Match::Exact,
-                Some(w::NameMatch::Prefix) => hrafn::symbols::Match::Prefix,
-                Some(w::NameMatch::Contains) => hrafn::symbols::Match::Contains,
-                Some(w::NameMatch::Regex) => hrafn::symbols::Match::Regex,
-                Some(w::NameMatch::Auto) | None => hrafn::symbols::Match::Auto,
-            },
+        let matched = |m: hrafn::symbols::Match| match m {
+            hrafn::symbols::Match::Exact => w::NameMatch::Exact,
+            hrafn::symbols::Match::Prefix => w::NameMatch::Prefix,
+            hrafn::symbols::Match::Contains => w::NameMatch::Contains,
+            hrafn::symbols::Match::Regex => w::NameMatch::Regex,
+            hrafn::symbols::Match::Auto => w::NameMatch::Auto,
+        };
+        let mode = match a.mode {
+            Some(w::NameMatch::Exact) => hrafn::symbols::Match::Exact,
+            Some(w::NameMatch::Prefix) => hrafn::symbols::Match::Prefix,
+            Some(w::NameMatch::Contains) => hrafn::symbols::Match::Contains,
+            Some(w::NameMatch::Regex) => hrafn::symbols::Match::Regex,
+            Some(w::NameMatch::Auto) => hrafn::symbols::Match::Auto,
+            None if one => hrafn::symbols::Match::Auto,
+            None => hrafn::symbols::Match::Exact,
+        };
+        let mut f = hrafn::symbols::Find {
+            name: String::new(),
+            mode,
             kinds: a.kind.unwrap_or_default(),
             glob: a.path,
             scope: a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
             k: a.k.unwrap_or(20) as usize,
         };
-        let found = hrafn::symbols::find(p.store(), of.view, &f)
-            .await
-            .map_err(symbols_error)?;
+        let mut groups = Vec::new();
+        for name in asked {
+            f.name = name.clone();
+            let found = hrafn::symbols::find(p.store(), of.view, &f)
+                .await
+                .map_err(symbols_error)?;
+            groups.push(w::SymbolsOfName {
+                name,
+                matched: matched(found.matched),
+                symbols: found.hits.into_iter().map(wire_hit).collect(),
+            });
+        }
+        let fresh = self.fresh(&p, &of).await?;
+        if one {
+            let g = groups.pop().expect("one name");
+            return Ok(w::SymbolsAnswer {
+                matched: g.matched,
+                symbols: g.symbols,
+                by_name: None,
+                fresh,
+            });
+        }
         Ok(w::SymbolsAnswer {
-            matched: match found.matched {
-                hrafn::symbols::Match::Exact => w::NameMatch::Exact,
-                hrafn::symbols::Match::Prefix => w::NameMatch::Prefix,
-                hrafn::symbols::Match::Contains => w::NameMatch::Contains,
-                hrafn::symbols::Match::Regex => w::NameMatch::Regex,
-                hrafn::symbols::Match::Auto => w::NameMatch::Auto,
-            },
-            symbols: found.hits.into_iter().map(wire_hit).collect(),
-            fresh: self.fresh(&p, &of).await?,
+            matched: matched(mode),
+            symbols: groups.iter().flat_map(|g| g.symbols.clone()).collect(),
+            by_name: Some(groups),
+            fresh,
         })
     }
 
@@ -1189,43 +1241,56 @@ impl Hub {
         front: &Front,
         a: w::UsagesParams,
     ) -> Result<w::UsagesAnswer, Error> {
-        if a.name.trim().is_empty() || a.name.chars().count() > 200 {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "a name of 1 to 200 characters",
-                Some("name"),
-            ));
-        }
+        let (asked, one) = names_of(a.name.clone(), a.names.clone())?;
         if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
             return Err(error(ErrorCode::InvalidParams, "1 to 100", Some("k")));
         }
         let (p, of) = self
             .view_of(front, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let u = hrafn::map::usages(
-            p.store(),
-            of.view,
-            &a.name,
-            a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
-            a.k.unwrap_or(20) as usize,
-        )
-        .await
-        .map_err(symbols_error)?;
+        let mut groups = Vec::new();
+        for name in asked {
+            let u = hrafn::map::usages(
+                p.store(),
+                of.view,
+                &name,
+                a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
+                a.k.unwrap_or(20) as usize,
+            )
+            .await
+            .map_err(symbols_error)?;
+            groups.push(w::UsagesOfName {
+                name,
+                defined: u.defined.into_iter().map(wire_hit).collect(),
+                usages: u
+                    .usages
+                    .into_iter()
+                    .map(|x| w::Usage {
+                        path: x.path,
+                        line: x.line,
+                        lines: x.lines,
+                        n: x.n,
+                        enclosing: x.enclosing,
+                        rank: x.rank,
+                    })
+                    .collect(),
+            });
+        }
+        let fresh = self.fresh(&p, &of).await?;
+        if one {
+            let g = groups.pop().expect("one name");
+            return Ok(w::UsagesAnswer {
+                defined: g.defined,
+                usages: g.usages,
+                by_name: None,
+                fresh,
+            });
+        }
         Ok(w::UsagesAnswer {
-            defined: u.defined.into_iter().map(wire_hit).collect(),
-            usages: u
-                .usages
-                .into_iter()
-                .map(|x| w::Usage {
-                    path: x.path,
-                    line: x.line,
-                    lines: x.lines,
-                    n: x.n,
-                    enclosing: x.enclosing,
-                    rank: x.rank,
-                })
-                .collect(),
-            fresh: self.fresh(&p, &of).await?,
+            defined: groups.iter().flat_map(|g| g.defined.clone()).collect(),
+            usages: groups.iter().flat_map(|g| g.usages.clone()).collect(),
+            by_name: Some(groups),
+            fresh,
         })
     }
 

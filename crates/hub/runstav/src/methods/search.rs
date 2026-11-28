@@ -1211,9 +1211,14 @@ pub enum NameMatch {
 #[serde(deny_unknown_fields)]
 pub struct SymbolsParams {
     pub root: AbsPath,
-    /// A name, a prefix, part of a name or a regular expression, 1 to 200 characters.
-    pub name: String,
-    /// Default `auto`.
+    /// A name, a prefix, part of a name or a regular expression, 1 to 200 characters. NAME or NAMES, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Several names, 1 to 20 of 1 to 200 characters, each answered on its own (`by_name`); the match defaults to
+    /// `exact` for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<String>>,
+    /// Default `auto` (`exact` with NAMES).
     #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
     pub mode: Option<NameMatch>,
     /// Only these kinds (`function`, `method`, `struct`, `class`, `macro`, `variable`, …), at most 12.
@@ -1266,8 +1271,21 @@ pub struct Fresh {
 pub struct SymbolsAnswer {
     /// The match that answered (never `auto`).
     pub matched: NameMatch,
+    /// With NAMES: every group's hits, in the order of the names.
     pub symbols: Vec<SymbolHit>,
+    /// With NAMES: one group per name, in their order; a name with no definition has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_name: Option<Vec<SymbolsOfName>>,
     pub fresh: Fresh,
+}
+
+/// The definitions of one of `search/symbols`' NAMES.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SymbolsOfName {
+    pub name: String,
+    pub matched: NameMatch,
+    pub symbols: Vec<SymbolHit>,
 }
 
 /// `search/outline`: one file's definitions, in ROOT's view.
@@ -1412,8 +1430,12 @@ pub struct MapAnswer {
 #[serde(deny_unknown_fields)]
 pub struct UsagesParams {
     pub root: AbsPath,
-    /// 1 to 200 characters.
-    pub name: String,
+    /// 1 to 200 characters. NAME or NAMES, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Several names, 1 to 20 of 1 to 200 characters, each answered on its own (`by_name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<String>>,
     /// Default `all`; tests are ranked after code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
@@ -1444,10 +1466,22 @@ pub struct Usage {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UsagesAnswer {
-    /// Where the name is defined (exact).
+    /// Where the name is defined (exact). With NAMES: every group's, in the order of the names.
     pub defined: Vec<SymbolHit>,
     pub usages: Vec<Usage>,
+    /// With NAMES: one group per name, in their order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_name: Option<Vec<UsagesOfName>>,
     pub fresh: Fresh,
+}
+
+/// Where one of `search/usages`' NAMES is defined and used.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UsagesOfName {
+    pub name: String,
+    pub defined: Vec<SymbolHit>,
+    pub usages: Vec<Usage>,
 }
 
 /// `search/files`'s answer: QUERY numbers the query.

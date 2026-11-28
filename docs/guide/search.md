@@ -26,6 +26,12 @@ to the next heading of the same or a higher level. Both forms count: `#` to `###
 or `---` (a `---` after a blank line is a rule, and a `#` line inside a fenced block is code). `symbols` finds them as
 kind `heading` by their text, so `symbols name="Task 23" match=prefix scope=docs` gives a plan's task and its lines.
 
+## Several names in one call
+
+`symbols` and `find_usages` take `names`, a list of up to 20, instead of `name`: each is answered under its own name, in
+the order given, and one with no definition says `not found`. For `symbols` the match is exact unless `match` says
+otherwise. `match=regex` with `^(a|b|c)$` works too, as one list of hits.
+
 ## The download and its total
 
 `ratatoskr search download qwen3-embedding-0.6b-q8_0` lists every file it would fetch, each with its bytes, the total
