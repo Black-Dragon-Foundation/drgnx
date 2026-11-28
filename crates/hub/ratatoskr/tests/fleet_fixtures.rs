@@ -1,7 +1,8 @@
 //! Task 37, the generic proof: the runners on five projects that are not drgnx (`test/fixtures/projects/*`), through
 //! the CLI against a hub that has a runner for each fixture's image (the org hub, Task 23). They run only there
 //! (`#[ignore = "fleet"]`): `DRGNX_FIXTURE_HUB=1 cargo test -p ratatoskr --features fleet --test fleet fleet_fixtures:: --
-//! --ignored --test-threads=1`, as the user whose hub it is. Each row copies a fixture to a git repository of its own.
+//! --ignored --test-threads=1`, as the user whose hub it is, from the tree's root, with `DRGNX_FIXTURE_RATATOSKR` naming
+//! that hub's own `ratatoskr`. Each row copies a fixture to a git repository of its own.
 //!
 //! Not covered here: `FIXTURE_RED=1` (a job's environment is the project file's, so there is no way to set it from
 //! `jobs check`), and the reused-output-folder check (rust `target`, node `node_modules`, ...), which is the fake
@@ -9,14 +10,26 @@
 
 use std::path::{Path, PathBuf};
 
-fn ratatoskr() -> &'static str {
-    env!("CARGO_BIN_EXE_ratatoskr")
+/// The CLI the rows drive: `DRGNX_FIXTURE_RATATOSKR` when set (the org hub's own, so the rows run against its hub and
+/// runners), else the one this build made.
+fn ratatoskr() -> String {
+    std::env::var("DRGNX_FIXTURE_RATATOSKR")
+        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_ratatoskr").to_string())
 }
 
+/// Fixture NAME in the tree: where the build left the tree, else under the current folder. A binary built in a
+/// container (at `/work`) runs where that path isn't; the fleet's harness and the checks start in the tree's root.
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../test/fixtures/projects")
-        .join(name)
+    const IN_TREE: &str = "test/fixtures/projects";
+    let built = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join(IN_TREE);
+    let base = if built.is_dir() {
+        built
+    } else {
+        std::env::current_dir().unwrap().join(IN_TREE)
+    };
+    base.join(name)
 }
 
 fn run(dir: &Path, program: &str, args: &[&str]) -> (i32, String) {
@@ -67,7 +80,7 @@ fn check(wt: &Path, tag: &str) -> (i32, String, String) {
     let out = wt.join(".claude/tmp/check").join(tag);
     let (rc, text) = run(
         wt,
-        ratatoskr(),
+        &ratatoskr(),
         &[
             "jobs",
             "check",
@@ -108,7 +121,7 @@ fn end_to_end(name: &str, edit: (&str, &str)) {
         text.contains("0 ran"),
         "{name}: the second check runs nothing:\n{text}"
     );
-    let green = |wt: &Path| run(wt, ratatoskr(), &["jobs", "green", wt.to_str().unwrap()]);
+    let green = |wt: &Path| run(wt, &ratatoskr(), &["jobs", "green", wt.to_str().unwrap()]);
     let (rc, text) = green(&wt);
     assert_eq!(rc, 0, "{name}: green after the check: {text}");
     touch(&wt, edit.0, edit.1);
