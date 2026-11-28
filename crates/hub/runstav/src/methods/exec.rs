@@ -202,7 +202,7 @@ pub struct StartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Bounded<String, 128>>,
     /// Variables the job gets besides its base environment (the user's jobs only; at most 16; a name that looks like
-    /// a key is refused).  Their values are kept nowhere but a queued job's `pending.json`.
+    /// a key is refused). Their values are kept nowhere but the job's row in the job store (its `pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Bounded<Vec<EnvVar>, 16>>,
     /// The most memory the job's unit may use, in systemd's syntax (`512M`, `2G`; the user's jobs only).
