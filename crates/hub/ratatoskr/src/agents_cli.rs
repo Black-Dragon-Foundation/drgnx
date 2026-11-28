@@ -530,7 +530,7 @@ fn context(c: &mut Client, env: &Env, kind: &str, project: &Path) -> villa::Resu
         exempt: Exempt::new(&globs)?,
         kind: kind.to_owned(),
         search_relaxed: relaxed == "relaxed",
-        local_builds_denied: builds == "deny",
+        local_builds_denied: builds == "deny-mutated",
         check_command: shell.check_command,
         remote: shell.remote,
     })
