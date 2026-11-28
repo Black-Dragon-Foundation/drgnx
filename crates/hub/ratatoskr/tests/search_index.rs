@@ -1212,3 +1212,56 @@ fn base_setting_builds_from_that_checkout() {
         );
     })
 }
+
+async fn symbol_count(p: &Project, name: &'static str) -> i64 {
+    p.store()
+        .handle()
+        .read(move |c| {
+            Ok(
+                c.query_row("select count(*) from symbol where name = ?1", [name], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .await
+        .unwrap()
+}
+
+/// Pattern D. A grammar built after the last pass moves the language stamp: the hub's tick runs tier 1 though no
+/// file changed, and the file that read as text has its symbol. The grammar registry is the process's (nextest gives
+/// this row a process of its own); the row puts the test run's grammars back at its end.
+#[test]
+fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let lock = std::env::var("DRGNX_PACK_LOCK").expect("the test run's pack grammars");
+        let grammars = std::env::var("DRGNX_PACK_GRAMMARS").expect("the test run's pack grammars");
+        let f = fixture(&[(
+            "a.py".to_string(),
+            "def make_widget(n):\n    return n\n".to_string(),
+        )]);
+        let p = Project::open(project_spec(&f, vec![], Path::new("/nonexistent")))
+            .await
+            .unwrap();
+
+        // the Python grammar is not built: the file reads as text, and a tick with nothing new does nothing
+        skald::registry::install(Vec::new());
+        p.refresh_now().await.unwrap();
+        assert_eq!(symbol_count(&p, "make_widget").await, 0);
+        assert!(
+            p.tick().await.unwrap().is_none(),
+            "no file and no grammar changed"
+        );
+
+        // the grammar is built: the next tick parses the unedited file again
+        skald::registry::install_from(Path::new(&lock), Path::new(&grammars)).unwrap();
+        assert!(
+            p.tick().await.unwrap().is_some(),
+            "the moved stamp runs tier 1"
+        );
+        assert_eq!(symbol_count(&p, "make_widget").await, 1);
+        assert!(
+            p.tick().await.unwrap().is_none(),
+            "and then nothing is stale"
+        );
+    })
+}

@@ -877,9 +877,11 @@ fn debug_adapter_lines(adapters: &Value) -> String {
     out
 }
 
-/// One line per pack that is not built: `pack X not built (why)`.
+/// One line per pack that is not built: `pack X not built (why)`, then, when a built-in one is among them, the command
+/// that builds them.
 fn pack_lines(packs: &Value) -> String {
     let mut out = String::new();
+    let mut unbuilt = false;
     for p in packs
         .as_array()
         .into_iter()
@@ -889,14 +891,20 @@ fn pack_lines(packs: &Value) -> String {
         let name = p["pack"].as_str().unwrap_or("?");
         if p["removed"] == true {
             out.push_str(&format!(
-                "\npack {name} removed by you; `drgnx packs install {name}` to get it back: its files read as text"
+                "\npack {name} removed by you; `ratatoskr packs install {name}` to get it back: its files read as text"
             ));
             continue;
         }
+        unbuilt |= p["fetched"] != true;
         out.push_str(&format!(
             "\npack {name} not built ({}): its files read as text",
             p["why"].as_str().unwrap_or("?")
         ));
+    }
+    if unbuilt {
+        out.push_str(
+            "\n`ratatoskr packs install` builds the hub's grammars (it needs git, the network and a C compiler); the hub parses with them from its next start",
+        );
     }
     out
 }
@@ -1313,8 +1321,17 @@ mod tests {
             {"pack": "java", "built": false, "why": "no lock"},
             {"pack": "c", "built": true}
         ]));
-        assert!(lines.contains("pack go removed by you; `drgnx packs install go` to get it back"));
+        assert!(
+            lines.contains("pack go removed by you; `ratatoskr packs install go` to get it back")
+        );
         assert!(lines.contains("pack java not built (no lock)"));
+        // the command that builds it, once, after the packs: the retired `drgnx packs` is named nowhere
+        assert_eq!(
+            lines.matches("`ratatoskr packs install` builds").count(),
+            1,
+            "{lines}"
+        );
+        assert!(!lines.contains("drgnx packs"), "{lines}");
         assert!(!lines.contains("pack c"));
     }
 
