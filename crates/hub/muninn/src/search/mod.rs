@@ -235,7 +235,9 @@ impl Search {
             engine_pick::Plan::Cpu { asset, notes, .. } => {
                 (vec![(*asset, "none".to_string())], notes.clone())
             }
-            engine_pick::Plan::Wait { why, .. } => return Err(EmbedError(why.clone())),
+            engine_pick::Plan::Wait { .. } => {
+                return Err(EmbedError(resolved.plan.wait_text().unwrap_or_default()));
+            }
         };
         for n in notes {
             tracing::info!("search: {n}");

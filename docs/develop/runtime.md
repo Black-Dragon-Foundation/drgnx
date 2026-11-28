@@ -1725,7 +1725,10 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
 - **Vendor build.** NVIDIA runs CUDA (the newest build the driver runs: `EngineAsset::min_driver`), AMD runs ROCm on
   x64 when `/dev/kfd` exists and the card's gfx target (`/sys/class/kfd`) is on `ROCM_TARGETS`, macOS runs Metal, and
   Intel and every card the vendor build cannot drive run Vulkan, with the reason in `doctor`. Upstream's ROCm asset
-  bundles no ROCm libraries: the machine needs ROCm 7.x (`doctor` names each missing library).
+  bundles no ROCm libraries: the machine needs ROCm 7.x (`doctor` names each missing library). An NVIDIA driver that
+  is there but does not answer (`nvidia-smi` runs and fails, `smi_failure`: most often a driver updated without a
+  reboot) keeps CUDA: the plan waits (`Plan::Wait`, its notes kept, `wait_text`) instead of dropping to Vulkan, and
+  when another vendor's GPU runs meanwhile the wait is one of its notes.
 - **Device.** The engine is started with `--device ID --split-mode none` (`ID` from its own `--list-devices`).
   `CUDA_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` are passed to it and also read by the
   vendor choice (`visible`). The default is the fastest GPU (memory, discrete over integrated, until rates are
