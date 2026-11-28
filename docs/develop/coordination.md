@@ -604,6 +604,11 @@ same guard: `norn::tools::tools_for(ToolSets { tracker })` lists 22 tools, or th
   shows as a stub to an agent: `records_read` reads it in full) and ranks by words (FTS) and says `vectors: "behind N"` while entities in the caller's scope (its
   project and the projects granted to it) lack a vector; the vector half
   waits for the embedder (Task 12b).
+- **Notes read back.** `task_read get` with `include: ["notes"]` lists the notes about the task that the caller may
+  read in full, each note by its own scope: an agent's note about a hub-imported task (no project, a stub to the
+  agent) is there, another project's note is not. `task_read get` of a note's id (`note:…`) answers
+  `{note: {id, kind, about, body}}`, the body whole and fenced like any other text; a note the caller may not read is
+  "no such task".
 
 **Where Rust and Lisp differ, on purpose:**
 - an identity's error texts name the agent's id instead of `DRGNX_AGENT`;
