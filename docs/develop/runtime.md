@@ -1610,13 +1610,18 @@ that its row draws as `+N lines` and a hover.
   tags (a tag at its commit). A read takes `rev-list --ignore-missing NEW --not TIPS`, where TIPS are the refs as the last
   complete read left them, skips shas it has, and reads 100 commits per `git log --no-walk=unsorted --cc -p --root
   --find-renames -l20000`. A merge's file list is its diff against its first parent (`diff-tree --name-status`); its
-  hunks are `--cc`'s, the conflict resolution only. A hunk keeps its changed lines (`+`/`-` prefixed), 40 per row.
+  hunks are `--cc`'s, the conflict resolution only. A hunk keeps its changed lines (`+`/`-` prefixed), 40 per row, and
+  each row goes through the chunker's one splitter (`hrafn::chunk::split_text`, the chunk budget of 1,800 non-whitespace
+  characters): a long line (a minified file, a data blob) is cut into rows under it, so no text reaches an embedder
+  over the model's tokens. A message over the budget is embedded as its first piece; the store and the keyword route
+  keep it whole. History store version 2 reads the history again from nothing (the rows of version 1 were not split).
 - **The rules** (`Filter`): §11's layers as the checkout has them now. A file the built-in layer refuses or ignores
   (locks, vendored and minified files, images, dot paths, secret-like names, nested repositories, the deny-list) is
   listed with treat `names` and no hunks; one the repo's or user's layer ignores, or any layer marks `no-embed`, is
   `keyword` (FTS rows, no vectors); the rest `embed`. A commit of more than 200 files keeps its whole list and the hunks
   of its first 50 files (`cut`).
-- **Keys** (MP-29): a message's vector is keyed by the sha256 of "subject, blank line, body", a hunk row's by that of its
+- **Keys** (MP-29): a message's vector is keyed by the sha256 of "subject, blank line, body" (its first piece when over
+  the budget), a hunk row's by that of its
   text without the path, so a cherry-pick or the same change elsewhere reuses one vector. Every key is held in each
   model's cache under holder `history:<id>` (`VectorCache::held` gives what it last reported, so a hold sends the diff),
   and `Caches::get` registers every history file's holder like the repo stores'.

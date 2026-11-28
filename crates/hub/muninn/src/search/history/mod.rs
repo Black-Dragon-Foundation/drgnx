@@ -239,12 +239,18 @@ pub struct HistoryStatus {
     pub waiting: Option<String>,
 }
 
-/// A message's embed text: the subject, then the body after a blank line.
+/// A message's embed text: the subject, then the body after a blank line; a message over the chunk budget is embedded
+/// as its first piece of the one splitter ([`hrafn::chunk::split_text`]: its key is that piece's), while the store and
+/// keyword search keep the whole message. A message under the budget is its own one piece, so its key is unchanged.
 pub(crate) fn message_text(subject: &str, body: &str) -> String {
-    if body.trim().is_empty() {
+    let whole = if body.trim().is_empty() {
         subject.to_string()
     } else {
         format!("{subject}\n\n{}", body.trim())
+    };
+    match hrafn::chunk::split_text(&whole).first() {
+        Some(first) if first.len() < whole.len() => first.to_string(),
+        _ => whole,
     }
 }
 
@@ -599,12 +605,22 @@ fn rows_of(repo: &Path, shas: &[String], filter: &Filter) -> villa::Result<Vec<s
             }
             for h in &f.hunks {
                 for piece in h.lines.chunks(read::HUNK_LINES) {
-                    let text: String = piece.iter().map(|l| format!("{l}\n")).collect();
-                    if text.trim().is_empty() {
-                        continue;
+                    let rows: String = piece.iter().map(|l| format!("{l}\n")).collect();
+                    // every row's text goes through the chunker's one splitter: a long line (a minified file, a data
+                    // blob) is cut under the budget, so no hunk row is over the model's tokens
+                    for text in hrafn::chunk::split_text(&rows) {
+                        if text.trim().is_empty() {
+                            continue;
+                        }
+                        let key = (treat == Treat::Embed).then(|| hrafn::chunk_key(text));
+                        hunks.push((
+                            f.path.clone(),
+                            h.line_start,
+                            h.line_end,
+                            text.to_string(),
+                            key,
+                        ));
                     }
-                    let key = (treat == Treat::Embed).then(|| hrafn::chunk_key(&text));
-                    hunks.push((f.path.clone(), h.line_start, h.line_end, text, key));
                 }
             }
             if c.parents.len() <= 1 {

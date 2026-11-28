@@ -31,7 +31,11 @@ pub const BUDGET: usize = 1800;
 /// budget on its own cut inside. The one splitter every embed text goes through (the files' plain-text chunks, the
 /// history's hunks), so no text reaches an embedder over the model's tokens.
 pub fn split_text(text: &str) -> Vec<&str> {
-    vec![text]
+    let nws = Nws::new(text);
+    text::windows(text, &nws, (0, text.len()), BUDGET)
+        .into_iter()
+        .map(|(a, b)| &text[a..b])
+        .collect()
 }
 
 /// Bump it when chunking changes: tier 1 chunks every stored file again (3: the embedded text lost its path).
