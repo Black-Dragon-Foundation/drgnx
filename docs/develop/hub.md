@@ -1284,8 +1284,9 @@ answers with two methods.
 
 - **`settings_change {scope, name, value, reason}`**: `scope` is `global`, `private` or `shared`; the id is
   `option:global:<name>` or the session's project's `option:private/<project>:<name>` / `option:shared/…`
-  (`norn::options::option_id`: a plain variable, never a dir or mode section). The checks, in order: `value` read by
-  `huginn` as one datum of data (a refusal names `value`), a secret in the value or the reason refused, the tool's own
+  (`norn::options::option_id`: a plain variable, never a dir or mode section). The checks, in order: `value` read as
+  one JSON value (data, never evaluated; a refusal names `value`), and, for one of the hub's own settings, decoded by
+  that setting's decoder (`Hub::check_value`: the refusal says where in the value), a secret in the value or the reason refused, the tool's own
   deny-list check (`norn::options::deny`), then the store's rule for kind `option` (`norn::options::may_write`:
   outside agents never; an active `options` grant of the scope whose `names` match; the deny-list again). Under a
   grant the change is a **proposed** tx of the agent's (tool `mcp:settings_change`, the reason as its `note`), the
@@ -1505,7 +1506,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `graph/record` | user | `{collected?: string, commits: [{date: number, seq?: integer, sha: string, subject: Text}], repo: AbsPath, task: string}` | `{ids?: [string]}` | yes |
 | `graph/revert` | user | `{cascade?: boolean, entity?: string, tx?: natnum, ver?: natnum}` | `{blocked?: [integer], listed?: boolean, reverted?: Reverted}` | yes |
 | `graph/scrub` | user | `{}` | `{blocked_by?: string, vacuumed: boolean, wal_truncated: boolean}` | yes |
-| `graph/settings` | user | `{get?: Empty, set?: {only_user_closes?: boolean}}` | `{only_user_closes: boolean}` | yes |
+| `graph/settings` | user | `{get?: Empty, set?: {only_user_closes?: boolean, project?: string}}` | `{only_user_closes: boolean}` | yes |
 | `graph/sql` | user | `{deadline_ms?: natnum, params?: [SqlParam], rows?: natnum, sql: string}` | `{columns?: [string], rows?: [[any]], truncated: boolean}` | no |
 | `hello` | user, agent, service | `{client?: string, cwd?: AbsPath, drgnx_version?: string, nonce: Nonce, proof?: Hex64, proto: natnum, records?: natnum, schema?: natnum, session?: string}` | `HelloReply` | no |
 | `history/batch` | user | `{buffer_id: string, changes: [{inserted: string, old_len: natnum, origin?: string, start: natnum}], region_hash?: string, version: natnum}` | `{ok?: boolean, resync?: boolean}` | yes |
@@ -1659,7 +1660,9 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/why` | user | `{path: string, root: AbsPath}` | `{layer: "builtin" \| "repo" \| "user", list: "include" \| "ignore" \| "no-embed" \| "default", rule?: string, verdict: "index" \| "no-embed" \| "ignored"}` | no |
 | `settings/confirm` | user | `{error?: string, ok: boolean, tx: natnum}` | `{state: "accepted" \| "reverted" \| "blocked"}` | yes |
 | `settings/explained` | user | `{req: natnum, settings: [JsonObject]}` | `boolean` | no |
+| `settings/get` | user | `{key: string, project?: string}` | `{from: string, key: string, layers: [Layer], value: any}` | no |
 | `settings/record` | user | `{changes: [{file: string, id: string, line?: natnum, value?: Text}], req: string, reverts?: natnum, tool: string}` | `{tx: integer}` | yes |
+| `settings/set` | user | `{key: string, level: string, project?: string, value: SettingValue}` | `{file: string, key: string, level: string}` | no |
 | `shutdown` | user | `{}` | `boolean` | no |
 | `spend` | user, agent, service | `{agent?: AgentName, job?: Id, task?: TaskRef}` | `{cost: number, input: natnum, output: natnum, requests: natnum}` | no |
 | `status` | user, agent, service | `{}` | `HubStatus` | no |
@@ -4075,12 +4078,19 @@ set. It only asks a connection that proved itself and starts nothing.
 
 ## Settings
 
-Ratatoskr reads `<config>/settings.el` itself, and the shipped `settings/runtime-defaults.el`, which it embeds at build
-time (`include_str!`): the hub and the editor are built from one checkout, so with no editor connected the hub still
-has every preset and built-in profile (unified settings design §11.1; amends runtime design §5.9). Both are read as
-data with `huginn` ([settings.md](settings.md#the-data-subset)): never loaded, never written. The code is
+Ratatoskr reads its settings through `skipan` ([settings.md](settings.md#how-the-hub-reads-its-settings-hattr-over-skipan)):
+`<config>/settings.toml` (user), `<config>/machine.toml`, each served project's `.drgnx/settings.toml` (the team's,
+restricted by `hattr::trust`) and `<config>/projects/<id>/settings.toml` (the user's own, project-local), over the
+shipped `settings/defaults.toml`, which it embeds at build time (`include_str!`): with no editor connected the hub still
+has every preset and built-in profile. The user's guide is [guide/settings.md](../guide/settings.md); the user's door
+is `ratatoskr settings get|set` (`settings/get`, `settings/set`: a setting's value and every level that sets it, and a
+value in one level's file, both user class). The hub's own readers of the store's old `setting:` kv rows are gone: the
+`work.only-user-closes` and `records.adopt` settings are files, and `settings::move_old_rows` and
+`hattr::migrate::move_user_file` (the old `settings.el`) are the start's install migration. The code is
 the `hattr` crate, `crates/hub/hattr/src/` (`lib.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
-reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub re-exports as `settings`.
+reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub re-exports as `settings`. The bullets
+below were written for the first (Lisp) reader; where they name `settings.el`, `huginn` or a `drgnx-…` key, read the
+TOML file and the `<area>.<rest>` key.
 
 - **Only the runtime settings.** `settings::RUNTIME` lists them with their Rust type and fallback: the
   `drgnx-agents-{profiles,default,mcp,routes,openrouter,allow-unsandboxed}` (`strict`) and `drgnx-ai-{providers,roles}`

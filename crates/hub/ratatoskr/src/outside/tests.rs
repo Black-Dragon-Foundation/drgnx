@@ -48,6 +48,8 @@ fn repo(dir: &Path, name: &str) -> PathBuf {
 }
 
 struct World {
+    /// The hub's runtime.db, open for the settings.
+    _runtime: urdr::Store,
     dir: tempfile::TempDir,
     f: Arc<Front>,
     /// The project the agent works in, and another one.
@@ -75,10 +77,15 @@ fn world() -> World {
     std::fs::create_dir_all(&hub).unwrap();
     let f = Arc::new(front_in(&hub));
     f.tool_hub.bind(&f);
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
+    f.settings.open(config, runtime);
     let root = repo(dir.path(), "org");
     let other = repo(dir.path(), "other");
     let mine = norn::project::resolve(&root).unwrap().unwrap().id;
     World {
+        _runtime: store,
         dir,
         f,
         root,
@@ -511,7 +518,8 @@ fn an_outside_write_is_a_tx_with_its_ext_actor() {
         let revert: Params =
             Params::GraphRevert(serde_json::from_value(json!({"tx": tx})).unwrap());
         let coord = w.f.mcp.coord();
-        let r = crate::graph::serve(&w.f.writer, &coord, None, &user(), revert).await;
+        let r =
+            crate::graph::serve(&w.f.writer, &coord, None, &w.f.settings, &user(), revert).await;
         match r {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => panic!("the revert: {}", e.message),
@@ -854,13 +862,7 @@ impl World {
     }
 
     async fn only_user_closes(&self, on: bool) {
-        self.f
-            .writer
-            .write(&user(), "graph/settings", move |tx| {
-                crate::graph::put_setting(tx, norn::tracker::ONLY_USER_CLOSES, on)
-            })
-            .await
-            .unwrap();
+        self.f.settings.set_only_user_closes(on, None).unwrap();
     }
 }
 

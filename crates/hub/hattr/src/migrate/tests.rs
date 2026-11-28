@@ -19,10 +19,13 @@ fn the_old_defaults_convert_to_the_new_defaults() {
     // the same data as the shipped defaults.toml, table for table
     let (mut now, mut shipped) = (flat(&parse(&c.toml)), flat(&parse(DEFAULTS)));
     // the old file never held the three last-good settings (their default is empty), and `:caps ()` is no caps
+    // nor the two store settings that became files (`records.adopt`, `work.only-user-closes`)
     for k in [
         ".ai.providers",
         ".ai.roles",
         ".sandbox.proxy-pinned-addresses",
+        ".records.adopt",
+        ".work.only-user-closes",
     ] {
         shipped.remove(k);
     }
@@ -149,4 +152,82 @@ fn a_file_that_is_not_the_settings_form_is_refused() {
     assert!(convert_el("(other 1)").is_err());
     assert!(convert_el("(settings").is_err());
     assert!(convert_el("(settings) (settings)").is_err());
+}
+
+fn read(path: &std::path::Path) -> String {
+    eitri::read_string(path, crate::load::MAX_BYTES).unwrap()
+}
+
+#[test]
+fn the_users_settings_el_becomes_settings_toml_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join(OLD_FILE);
+    stofn::fsio::write(
+        &old,
+        "(settings :version 1 (drgnx-search-battery-gpu \"dgpu\") (drgnx-nope 1))",
+    )
+    .unwrap();
+    let moved = move_user_file(dir.path()).unwrap();
+    let FileMove::Moved { skipped } = moved else {
+        panic!("the file should move");
+    };
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    let toml = read(&dir.path().join("settings.toml"));
+    assert_eq!(parse(&toml)["search"]["battery-gpu"], "dgpu");
+    assert!(!old.exists());
+    assert!(dir.path().join(MIGRATED_FILE).exists());
+    // a second run changes nothing
+    assert_eq!(move_user_file(dir.path()).unwrap(), FileMove::Nothing);
+    assert_eq!(read(&dir.path().join("settings.toml")), toml);
+}
+
+#[test]
+fn a_different_settings_toml_is_never_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join(OLD_FILE);
+    stofn::fsio::write(&old, "(settings (drgnx-search-battery-gpu \"dgpu\"))").unwrap();
+    let mine = "search.battery-gpu = \"igpu\"\n";
+    stofn::fsio::write(dir.path().join("settings.toml"), mine).unwrap();
+    assert!(move_user_file(dir.path()).is_err());
+    assert!(old.exists(), "the old file stays where it was");
+    assert_eq!(read(&dir.path().join("settings.toml")), mine);
+    // the same content only puts the old file aside
+    let same = convert_el("(settings (drgnx-search-battery-gpu \"dgpu\"))")
+        .unwrap()
+        .toml;
+    stofn::fsio::write(dir.path().join("settings.toml"), &same).unwrap();
+    assert!(matches!(
+        move_user_file(dir.path()).unwrap(),
+        FileMove::Moved { .. }
+    ));
+    assert!(!old.exists());
+}
+
+#[test]
+fn old_rows_land_in_their_files_and_a_failed_write_keeps_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+    let s = Settings::new();
+    s.open(dir.path().to_path_buf(), db);
+    let rows = vec![
+        // a folder that no longer exists still lands, by its own path
+        (format!("{ROW_ADOPT}/gone/for/good"), "off".to_owned()),
+        (ROW_ONLY_USER_CLOSES.to_owned(), "true".to_owned()),
+        ("setting:something-else".to_owned(), "1".to_owned()),
+    ];
+    assert_eq!(
+        s.take_old_rows(&rows),
+        vec![rows[0].0.clone(), rows[1].0.clone()]
+    );
+    assert_eq!(
+        s.project_local_value(std::path::Path::new("/gone/for/good"), "records.adopt"),
+        Some(json!(false))
+    );
+    assert!(s.only_user_closes_for(None));
+    // the same rows again write the same values: nothing changes
+    assert_eq!(s.take_old_rows(&rows).len(), 2);
+    assert!(s.adopt_off(std::path::Path::new("/gone/for/good/below")));
+    // a hub with no config folder cannot write: no row lands, so none is deleted
+    assert!(Settings::new().take_old_rows(&rows).is_empty());
 }

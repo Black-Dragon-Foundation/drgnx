@@ -167,6 +167,8 @@ params! {
     GraphPrivacy(graph::PrivacyParams),
     SettingsRecord(settings::RecordParams),
     SettingsConfirm(settings::ConfirmParams),
+    SettingsGet(settings::GetParams),
+    SettingsSet(settings::SetParams),
     SettingsExplained(settings::ExplainedParams),
     TasksReady(tasks::ReadyParams),
     TasksFind(tasks::FindParams),

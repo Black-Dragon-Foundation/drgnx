@@ -722,9 +722,12 @@ pub struct CompactAnswer {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct SettingsSet {
-    /// "Only I close my tasks" (`setting:only-user-closes`).
+    /// "Only I close my tasks" (the hub setting `work.only-user-closes`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_user_closes: Option<bool>,
+    /// The project's folder: set the value for that project only (its project-local settings file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -989,7 +992,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "graph/settings", GraphSettings(SettingsParams) -> Settings,
             classes: [User], writes: true,
-            doc: "the store's settings (only_user_closes: only I close my tasks), written in a user-class tx only",
+            doc: "the hub's work setting (only_user_closes: only I close my tasks, `work.only-user-closes`), set for the user or for one project (set.project), the user's connection only",
             check: check_settings,
         ),
         method!(

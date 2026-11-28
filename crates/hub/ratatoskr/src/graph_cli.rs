@@ -42,7 +42,7 @@ pub const USAGE: &str = "usage: ratatoskr graph export [--project P --out DIR] [
     \x20      ratatoskr graph grants [list [--who W] | grant WHO WHAT [--access read|edit-user-tasks] [--expires T] | revoke ID] [--json]\n\
     \x20      ratatoskr graph grants grant --who WHO --where PROJECT|plan:ID|task:ID --what OP... [--until T] [--json]\n\
     \x20      ratatoskr graph grants edit ID [--what OP...] [--until T|none] [--json]   show WHO [--json]\n\
-    \x20      ratatoskr graph settings [only-user-closes on|off] [--json]\n\
+    \x20      ratatoskr graph settings [only-user-closes on|off [--project DIR]] [--json]\n\
     \x20      ratatoskr graph sql 'SELECT …' [--json]\n\
     \x20      ratatoskr graph compact [--dry-run] [--json]\n\
     \x20      ratatoskr graph proposed accept|reject TX... [--json]\n\
@@ -88,6 +88,8 @@ pub enum Sub {
     /// The store's settings: shown, or "only I close my tasks" set.
     Settings {
         only_user_closes: Option<bool>,
+        /// The project's folder: the value is that project's own, not every project's.
+        project: Option<String>,
     },
     Sql(String),
     Compact {
@@ -457,8 +459,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<GraphCom
             Sub::Grants(g)
         }
         "settings" => {
-            known(&[])?;
+            known(&["project"])?;
             no_words(2)?;
+            let project = get("project");
             let only_user_closes = match words.as_slice() {
                 [] => None,
                 [k, v] if k == "only-user-closes" => Some(match v.as_str() {
@@ -476,7 +479,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<GraphCom
                     ));
                 }
             };
-            Sub::Settings { only_user_closes }
+            if project.is_some() && only_user_closes.is_none() {
+                return Err(villa::Error::invalid(
+                    "graph settings --project goes with only-user-closes on|off",
+                ));
+            }
+            Sub::Settings {
+                only_user_closes,
+                project,
+            }
         }
         "forget" => {
             known(&["root", "missing", "path", "dry-run", "yes"])?;
@@ -743,10 +754,19 @@ impl GraphCommand {
                 ("graph/grants", json!({"list": l}))
             }
             Sub::Grants(GrantsSub::Revoke(id)) => ("graph/grants", json!({"revoke": id})),
-            Sub::Settings { only_user_closes } => (
+            Sub::Settings {
+                only_user_closes,
+                project,
+            } => (
                 "graph/settings",
                 match only_user_closes {
-                    Some(on) => json!({"set": {"only_user_closes": on}}),
+                    Some(on) => {
+                        let mut set = json!({"only_user_closes": on});
+                        if let Some(p) = project {
+                            set["project"] = json!(p);
+                        }
+                        json!({"set": set})
+                    }
                     None => json!({"get": {}}),
                 },
             ),
@@ -1361,6 +1381,17 @@ mod tests {
             m(&["settings", "only-user-closes", "off"]).1,
             json!({"set": {"only_user_closes": false}})
         );
+        assert_eq!(
+            m(&[
+                "settings",
+                "only-user-closes",
+                "off",
+                "--project",
+                "/w/demo"
+            ])
+            .1,
+            json!({"set": {"only_user_closes": false, "project": "/w/demo"}})
+        );
         for bad in [
             &["grants", "grant", "--who", "any-outside", "--what", "note"][..],
             &[
@@ -1369,6 +1400,7 @@ mod tests {
             &["grants", "edit", "grant:x"],
             &["grants", "show"],
             &["settings", "only-user-closes"],
+            &["settings", "--project", "/w/demo"],
             &["settings", "only-user-closes", "maybe"],
             &["settings", "nonsense", "on"],
         ] {
@@ -1396,6 +1428,7 @@ mod tests {
         let (t, _) = render(
             &Sub::Settings {
                 only_user_closes: None,
+                project: None,
             },
             &json!({"only_user_closes": true}),
         );

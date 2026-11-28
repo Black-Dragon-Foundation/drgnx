@@ -589,12 +589,21 @@ mod tests {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         crate::fsio::write(&p, text).unwrap();
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
+        let settings = std::sync::Arc::new(hattr::Settings::new());
+        settings.open(config.clone(), runtime);
+        let views = super::super::Views::default();
+        views.bind_settings(settings.clone());
         let f = Fix {
             hub: dir.path().join("hub"),
             root,
             db: CoordDb::spawn(dir.path().join("work.db")),
-            views: super::super::Views::default(),
-            deny: DenyList::load(&dir.path().join("home"), &dir.path().join("config")),
+            views,
+            deny: DenyList::load(&dir.path().join("home"), &config),
+            settings,
+            _store,
             _dir: dir,
         };
         f.import(only, false).await;

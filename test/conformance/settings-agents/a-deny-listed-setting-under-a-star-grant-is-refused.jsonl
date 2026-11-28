@@ -16,7 +16,7 @@
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "agents.hook-rules", "value": "[]", "reason": "my library"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "name: agents.hook-rules is on the settings deny-list: no agent changes it, under any grant"}], "isError": true}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "after-save-hook", "value": "(my-upload)", "reason": "upload on save"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "after-save-hook", "value": "[\"my-upload\"]", "reason": "upload on save"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": "name: after-save-hook is on the settings deny-list: no agent changes it, under any grant"}], "isError": true}}}
 {"do": "expect_silent", "conn": "e", "for_ms": 500}
 {"do": "sql_expect", "sql": "select (select count(*) from tx where tool = 'mcp:settings_change'), (select count(*) from card where kind = 'access'), (select count(*) from entity where kind = 'option')", "rows": [[0, 0, 0]]}

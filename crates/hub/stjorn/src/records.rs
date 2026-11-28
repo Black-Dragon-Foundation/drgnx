@@ -106,6 +106,8 @@ pub type Reanchor = Arc<
 pub struct Views {
     state: Arc<Mutex<State>>,
     reanchor: Arc<std::sync::OnceLock<Reanchor>>,
+    /// The hub's settings, for `records.adopt` (the hub binds them once; unbound, every folder is adopted).
+    settings: Arc<std::sync::OnceLock<Arc<hattr::Settings>>>,
 }
 
 fn now() -> f64 {
@@ -787,35 +789,33 @@ fn skipped_key(root: &Path) -> String {
     format!("records-skipped:{}", root.to_string_lossy())
 }
 
-/// ROOT's `records.adopt`, a project setting of the store's: `off` after `records/forget-root`, absent when on.
-fn adopt_key(root: &Path) -> String {
-    format!("setting:records-adopt:{}", root.to_string_lossy())
-}
-
-/// Whether ROOT may be adopted: neither it nor a folder above it was forgotten.
-async fn adopt_on(db: &CoordDb, root: &Path) -> Result<bool, Error> {
-    let keys: Vec<String> = lexical(root).ancestors().map(adopt_key).collect();
-    db.read(move |c| Ok(keys.iter().all(|k| kv_get(c, k).is_none())))
+/// Whether ROOT may be adopted: `records.adopt` is on for its project, and neither it nor a folder above it was
+/// forgotten (the project-local files of the settings say so).
+async fn adopt_on(views: &Views, root: &Path) -> Result<bool, Error> {
+    let Some(settings) = views.settings.get().cloned() else {
+        return Ok(true);
+    };
+    let root = lexical(root);
+    crate::clock::blocking(move || !settings.adopt_off(&root))
         .await
-        .map_err(fail)
+        .map_err(|e| err(format!("records.adopt: {e}")))
 }
 
 /// The folders below ROOT that were forgotten (`records.adopt` off): an import of ROOT leaves them alone.
-async fn forgotten_below(db: &CoordDb, root: &Path) -> Result<Vec<PathBuf>, Error> {
-    let mut prefix = adopt_key(&lexical(root));
-    prefix.push('/');
-    let cut = adopt_key(Path::new("")).len();
-    db.read(move |c| {
-        let mut q = c.prepare("select key from kv where substr(key, 1, ?1) = ?2")?;
-        let rows = q.query_map((prefix.len() as i64, &prefix), |r| r.get::<_, String>(0))?;
-        let mut out = Vec::new();
-        for k in rows {
-            out.push(PathBuf::from(&k?[cut..]));
-        }
-        Ok(out)
+async fn forgotten_below(views: &Views, root: &Path) -> Result<Vec<PathBuf>, Error> {
+    let Some(settings) = views.settings.get().cloned() else {
+        return Ok(Vec::new());
+    };
+    let root = lexical(root);
+    crate::clock::blocking(move || {
+        settings
+            .forgotten_roots()
+            .into_iter()
+            .filter(|f| f != &root && f.starts_with(&root))
+            .collect()
     })
     .await
-    .map_err(fail)
+    .map_err(|e| err(format!("records.adopt: {e}")))
 }
 
 /// The records of the file at PATH retired, with the links and rulings it made, and its marks dropped (so it is adopted
@@ -1016,6 +1016,11 @@ impl Views {
     /// After each sync, the file's paragraph comments find their paragraphs again through R (set once).
     pub fn set_reanchor(&self, r: Reanchor) {
         crate::soft::done(self.reanchor.set(r).map_err(|_| "set twice"), "records");
+    }
+
+    /// The settings `records.adopt` is read from and written to (set once).
+    pub fn bind_settings(&self, s: Arc<hattr::Settings>) {
+        crate::soft::done(self.settings.set(s).map_err(|_| "set twice"), "records");
     }
 
     /// The file at PATH differs from what the hub last wrote or read there (false when it knows nothing of it yet).
@@ -2521,7 +2526,7 @@ pub async fn import_core(
         return Err(err(PERSONAL_NOTES_REFUSAL));
     }
     // "not for this project": a root (or a folder of one) whose `records.adopt` is off adopts nothing
-    if !adopt_on(db, root).await? {
+    if !adopt_on(views, root).await? {
         return Err(refuse(format!(
             "records.adopt is off for {} (records/forget-root); import with adopt: true to adopt it again",
             root.display()
@@ -2533,7 +2538,7 @@ pub async fn import_core(
     let git = GitIgnore::load(root).map_err(err)?;
     let (mut found, mut skips) = discover(root, only, &ign, &git);
     // a folder below the root that was forgotten stays forgotten: nothing under it is adopted or listed as skipped
-    let forgotten = forgotten_below(db, root).await?;
+    let forgotten = forgotten_below(views, root).await?;
     found.retain(|f| !forgotten.iter().any(|g| f.path.starts_with(g)));
     skips.retain(|s| !forgotten.iter().any(|g| Path::new(&s.path).starts_with(g)));
     if let Some(one) = one {
@@ -2780,7 +2785,7 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
         f.broadcast(name, body);
     };
     if p.adopt == Some(true) {
-        set_adopt(&f.writer().db, Path::new(p.root.as_str()), true).await?;
+        set_adopt(f.records(), Path::new(p.root.as_str()), true).await?;
     }
     import_core(
         &f.writer().db,
@@ -2863,7 +2868,7 @@ pub async fn forget_root_core(
             }
         }
     }
-    set_adopt(db, &root, false).await?;
+    set_adopt(views, &root, false).await?;
     kv_set(db, skipped_key(&root), None).await?;
     Ok(Forgotten {
         pieces,
@@ -2871,15 +2876,19 @@ pub async fn forget_root_core(
     })
 }
 
-/// ROOT's `records.adopt` (project level, in the store's `kv`): off after `records/forget-root`, on again by
+/// ROOT's `records.adopt` (the project-local file of its project): off after `records/forget-root`, on again by
 /// `records/import {adopt: true}`.
-pub async fn set_adopt(db: &CoordDb, root: &Path, on: bool) -> Result<(), Error> {
-    kv_set(
-        db,
-        adopt_key(&lexical(root)),
-        (!on).then(|| "off".to_owned()),
-    )
+pub async fn set_adopt(views: &Views, root: &Path, on: bool) -> Result<(), Error> {
+    let Some(settings) = views.settings.get().cloned() else {
+        return Err(refuse("the hub's settings are not bound to the records"));
+    };
+    let root = lexical(root);
+    crate::clock::blocking(move || {
+        settings.set_project_local_for_root(&root, "records.adopt", serde_json::json!(on))
+    })
     .await
+    .map_err(|e| err(format!("records.adopt: {e}")))?
+    .map_err(|e| refuse(format!("records.adopt is not saved: {e}")))
 }
 
 pub async fn forget_root(
@@ -3049,6 +3058,9 @@ pub mod fixture {
         pub db: CoordDb,
         pub views: Views,
         pub deny: DenyList,
+        /// The settings the views read `records.adopt` from, over `<dir>/config`.
+        pub settings: Arc<hattr::Settings>,
+        pub _store: urdr::Store,
     }
 
     pub fn fix() -> Fix {
@@ -3060,12 +3072,21 @@ pub mod fixture {
             crate::fsio::write(p, text).unwrap();
         }
         let db = CoordDb::spawn(dir.path().join("work.db"));
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
+        let settings = Arc::new(hattr::Settings::new());
+        settings.open(config.clone(), runtime);
+        let views = Views::default();
+        views.bind_settings(settings.clone());
         Fix {
             hub: dir.path().join("hub"),
             root,
             db,
-            views: Views::default(),
-            deny: DenyList::load(&dir.path().join("home"), &dir.path().join("config")),
+            views,
+            deny: DenyList::load(&dir.path().join("home"), &config),
+            settings,
+            _store,
             _dir: dir,
         }
     }
@@ -5547,6 +5568,49 @@ pub mod tests {
         })
     }
 
+    /// After forget-root the project-local file holds `adopt = false` (beside the `# root` line that names the folder)
+    /// and the repository is unchanged.
+    #[test]
+    fn forget_root_writes_the_project_local_file_and_leaves_the_repository() {
+        saman::block_on_current(async move {
+            let f = fix();
+            f.import(None, false).await;
+            let before = snapshot(&f.root);
+            forget_root_core(&f.db, &f.views, &f.root).await.unwrap();
+            assert_eq!(snapshot(&f.root), before, "the repository is unchanged");
+            assert_eq!(
+                f.settings.project_local_value(&f.root, "records.adopt"),
+                Some(serde_json::json!(false))
+            );
+            let projects = f._dir.path().join("config/projects");
+            let files: Vec<PathBuf> = std::fs::read_dir(&projects)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path().join("settings.toml"))
+                .collect();
+            assert_eq!(files.len(), 1, "{files:?}");
+            let text = crate::fsio::read_to_string(&files[0]).unwrap();
+            assert!(text.contains("# root = "), "{text}");
+            assert!(text.contains("adopt = false"), "{text}");
+            assert_eq!(f.settings.forgotten_roots().len(), 1);
+        })
+    }
+
+    /// `records.adopt` is a team's choice, so a repository's own `.drgnx/settings.toml` may turn it off.
+    #[test]
+    fn a_repositorys_own_file_can_turn_adopt_off() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let own = f.root.join(".drgnx");
+            std::fs::create_dir_all(&own).unwrap();
+            crate::fsio::write(own.join("settings.toml"), "[records]\nadopt = false\n").unwrap();
+            f.settings.serve(&f.root).unwrap();
+            let e = import_result(&f).await.unwrap_err();
+            assert_eq!(e.code, ErrorCode::NotAllowed, "{}", e.message);
+            assert!(e.message.contains("records.adopt"), "{}", e.message);
+        })
+    }
+
     #[test]
     fn adopt_on_again_imports_the_root_afresh() {
         saman::block_on_current(async move {
@@ -5555,7 +5619,7 @@ pub mod tests {
             let live = f.count(LIVE_RECS).await;
             forget_root_core(&f.db, &f.views, &f.root).await.unwrap();
             let before = snapshot(&f.root);
-            set_adopt(&f.db, &f.root, true).await.unwrap();
+            set_adopt(&f.views, &f.root, true).await.unwrap();
             let (r, heard) = f.import_heard(None, false).await;
             assert!(r.backup.is_some(), "a fresh adoption backs up first: {r:?}");
             assert!(

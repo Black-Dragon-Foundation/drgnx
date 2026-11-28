@@ -23,6 +23,7 @@ pub(crate) struct Fx {
 
 impl Fx {
     pub(crate) fn new() -> Fx {
+        TEST_ONLY_USER_CLOSES.with(|c| c.set(None));
         let mut c = db7();
         let a = project(&mut c, "alpha");
         let b = project(&mut c, "beta");
@@ -178,11 +179,9 @@ impl Fx {
         });
     }
 
+    /// The hub's `work.only-user-closes` for the tasks this thread's test makes.
     fn only_user_closes(&mut self, on: bool) {
-        self.write(TxMeta::new("user", Class::User, "test"), |tx| {
-            crate::write::meta::put_text(tx, ONLY_USER_CLOSES, if on { "1" } else { "0" })
-                .map_err(|e| WriteError::Sql(e.to_string()))
-        });
+        TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(on)));
     }
 }
 

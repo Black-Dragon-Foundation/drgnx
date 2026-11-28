@@ -40,7 +40,9 @@ use serde_json::{Value, json};
 pub use load::{FileState, Kv, Loaded, Problem};
 pub use profiles::{AgentProfile, AgentRoute, OpenRouterRestrictions};
 pub use providers::{ChainStep, ProviderEntry, RoleChain};
-pub use store::{Confirmed, Current, Outcome, PENDING_WAIT, Pending, Settings};
+pub use store::{
+    Confirmed, Current, Explained, LayerValue, Outcome, PENDING_WAIT, Pending, Settings,
+};
 
 /// The shipped defaults, embedded at build time: with no file the hub has every preset and built-in profile.
 pub const DEFAULTS: &str = include_str!("../../../../settings/defaults.toml");
@@ -296,6 +298,16 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "The folder of recorded runs the disk register counts.",
     ),
     setting(
+        "records.adopt",
+        S,
+        "Whether a folder's record files are adopted (off after `records/forget-root`; a team may set it in the repository).",
+    ),
+    setting(
+        "work.only-user-closes",
+        S,
+        "Whether only the user closes tasks: an agent's `done` is proposed to the user (per project in the project-local file).",
+    ),
+    setting(
         "sandbox.proxy-pinned-addresses",
         L,
         "Names the proxies resolve to a fixed address.",
@@ -499,6 +511,10 @@ pub struct RuntimeValues {
     pub runners_jobs_overlay: Option<String>,
     /// The folder of recorded runs the disk register counts (an absolute path; none: no recordings are counted).
     pub recordings_root: Option<String>,
+    /// Whether a folder's record files are adopted (`records/forget-root` turns it off for a project).
+    pub records_adopt: bool,
+    /// Whether only the user closes tasks (an agent's `done` is proposed to the user).
+    pub work_only_user_closes: bool,
     pub sandbox_proxy_pins: ProxyPins,
     /// Where models come from instead of the Hugging Face host.
     pub search_model_mirror: Option<String>,

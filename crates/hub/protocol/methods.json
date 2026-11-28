@@ -24699,7 +24699,7 @@
       "classes": [
         "user"
       ],
-      "doc": "the store's settings (only_user_closes: only I close my tasks), written in a user-class tx only",
+      "doc": "the hub's work setting (only_user_closes: only I close my tasks, `work.only-user-closes`), set for the user or for one project (set.project), the user's connection only",
       "name": "graph/settings",
       "params": {
         "$defs": {
@@ -24710,9 +24710,16 @@
           "SettingsSet": {
             "properties": {
               "only_user_closes": {
-                "description": "\"Only I close my tasks\" (`setting:only-user-closes`).",
+                "description": "\"Only I close my tasks\" (the hub setting `work.only-user-closes`).",
                 "type": [
                   "boolean",
+                  "null"
+                ]
+              },
+              "project": {
+                "description": "The project's folder: set the value for that project only (its project-local settings file).",
+                "type": [
+                  "string",
                   "null"
                 ]
               }
@@ -44387,6 +44394,96 @@
       "classes": [
         "user"
       ],
+      "doc": "one setting's value in effect, the level and place it comes from, and every level that sets it (project-local, project, machine, user, the shipped default), the winner first",
+      "name": "settings/get",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`settings/get`: one setting and why it has its value.",
+        "properties": {
+          "key": {
+            "description": "The setting's key, such as `search.battery-gpu`.",
+            "maxLength": 256,
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's folder: its project files are read too. Without it only the user's levels count.",
+            "maxLength": 4096,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "GetParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "Layer": {
+            "additionalProperties": false,
+            "description": "One level that sets a setting.",
+            "properties": {
+              "file": {
+                "description": "The file it is in (none for the shipped default).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "level": {
+                "description": "`project-local`, `project`, `machine`, `user` or `default`.",
+                "type": "string"
+              },
+              "value": true
+            },
+            "required": [
+              "level",
+              "value"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "A setting's value in effect, where it comes from, and every level that sets it.",
+        "properties": {
+          "from": {
+            "description": "The level and place it comes from, as a sentence (\"user /home/…/settings.toml:3\").",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "layers": {
+            "description": "Every level that sets it, the one that wins first; the shipped default is last.",
+            "items": {
+              "$ref": "#/$defs/Layer"
+            },
+            "type": "array"
+          },
+          "value": {
+            "description": "The value in effect."
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "from",
+          "layers"
+        ],
+        "title": "Got",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "Emacs-era, re-decide at B1: one write of a settings file recorded as one user-class tx on kind option (data {value, file, line}; null value: removed; a value that looks like a secret is never stored: no value, redacted true), its tool the editor's door (ui:settings, file:<name>, lisp:<file>), keyed by req so a retry is one tx; the project from the ids",
       "name": "settings/record",
       "params": {
@@ -44492,6 +44589,85 @@
         "type": "object"
       },
       "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "set one setting in the user's, the machine's, a project's own or the repository's settings file (`Settings::set`); a key a repository may not set is refused at `project` with the reason; a value the setting's decoder refuses is refused with its path",
+      "name": "settings/set",
+      "params": {
+        "$defs": {
+          "SettingValue": {
+            "description": "JSON of the setting's runtime type (an alist is an object): at most 64 KiB (65536 bytes as JSON)",
+            "type": [
+              "object",
+              "array",
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`settings/set`: a value in one level's file.",
+        "properties": {
+          "key": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "level": {
+            "description": "`user`, `machine`, `project` (the repository's `.drgnx/settings.toml`, never a key a repository may not set) or\n`project-local` (the user's own file for the project).",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's folder: needed by `project` and `project-local`.",
+            "maxLength": 4096,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "$ref": "#/$defs/SettingValue",
+            "description": "The value as JSON, checked by the setting's own decoder."
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "level"
+        ],
+        "title": "SetParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "What `settings/set` wrote.",
+        "properties": {
+          "file": {
+            "description": "The file written.",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "level",
+          "file"
+        ],
+        "title": "SetDone",
+        "type": "object"
+      },
+      "writes": false
     },
     {
       "classes": [
