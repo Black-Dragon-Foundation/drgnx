@@ -11,6 +11,7 @@
 mod r#gen;
 pub mod history;
 mod metrics;
+pub mod usages;
 
 pub use r#gen::{HISTORY_LIMIT, clean_subject, generate, read_set, write_sets};
 pub use metrics::{

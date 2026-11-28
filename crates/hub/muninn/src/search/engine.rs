@@ -53,6 +53,8 @@ pub const ENGINE_BATCH: usize = 32;
 const CTX_STEP: u32 = 512;
 /// The engine's physical batch (`-ub`), in real tokens (the module's doc).
 pub const PHYSICAL_BATCH: u32 = 2048;
+/// The tokens of one document request of the hub's (the spec's `ubatch`; the module's doc).
+pub const DOC_REQUEST_TOKENS: u32 = hrafn_embed::models::QWEN3_MAX_TOKENS;
 /// The least cosine of the self-check's vector to its reference.
 pub const SELFCHECK_MIN: f32 = 0.99;
 /// The tokens a text gets beyond its own (the end-of-text token that last-token pooling reads, and one spare).

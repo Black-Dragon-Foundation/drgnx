@@ -393,6 +393,47 @@ fn a_question_waits_for_at_most_the_one_request_in_flight() {
     });
 }
 
+/// Task 25's review. A document request that waits for its turn and is dropped (tier 2's fresh pass gives up at its
+/// deadline) is no longer counted as waiting.
+#[test]
+fn a_dropped_document_wait_is_no_longer_counted() {
+    on_hub_runtime(async {
+        let r = Rig::new(&["--serial", "--hold-dir", "{dir}"]);
+        let mut spec = r.spec();
+        spec.ubatch = 16;
+        let e = std::sync::Arc::new(LocalEngine::new(spec));
+        let pass = |name: &'static str, t: [&str; 1]| {
+            let (e, t) = (e.clone(), texts(&t));
+            clock::spawn(name, async move { e.embed_docs(&t).await })
+        };
+        let a = pass("test:in-flight", ["slow a1"]);
+        skuld::wait_until("the first request came", 30, || {
+            r.arrivals().iter().any(|b| b[0] == "slow a1").then_some(())
+        });
+        let b = pass("test:waiting", ["slow b1"]);
+        skuld::wait_until("the second waits for its turn", 30, || {
+            (e.docs_waiting() == 1).then_some(())
+        });
+        // stopped: its future is dropped before this returns
+        assert!(b.stop().await.is_err(), "it was waiting, not done");
+        assert_eq!(e.docs_waiting(), 0, "the dropped wait is not counted");
+        ratatoskr::fsio::write(r.dir.path().join("go-1"), "").unwrap();
+        assert_eq!(a.await.unwrap().unwrap().len(), 1);
+        e.close().await;
+    });
+}
+
+/// Task 25's review. A question waits for at most the one document request in flight, so that request is one physical
+/// batch (2,048 tokens), not the whole context (four of them, which on a slow GPU can pass the question's one second).
+/// The first index costs about the same (an RTX 2060 Max-Q: 22.7 s at 2,048 a request, 23.5 s at 8,192).
+#[test]
+fn a_document_request_is_one_physical_batch() {
+    assert_eq!(
+        ratatoskr::search::engine::DOC_REQUEST_TOKENS,
+        ratatoskr::search::engine::PHYSICAL_BATCH
+    );
+}
+
 /// A question behind a long background request (the user's hub: a search timed out three times in a row) answers within
 /// `QUESTION_WAIT` on the hub's clock, an error that says why, so the search goes on with its other lists; the
 /// background request still ends. Forced: the mock holds the document request until the test lets it go.

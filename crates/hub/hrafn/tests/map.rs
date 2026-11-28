@@ -402,6 +402,10 @@ fn usages_of_types_and_qualified_names_are_found() {
                 "src/flakes.rs",
                 "pub async fn on_evidence(n: u32) -> u32 {\n    n\n}\n",
             ),
+            (
+                "src/more.rs",
+                "impl crate::wire::TreeSpec {\n    pub fn build() -> u32 {\n        1\n    }\n}\n",
+            ),
         ];
         index(&s, &owned(&files)).await;
         let lines = |u: &hrafn::map::Usages| -> Vec<(String, Vec<u32>)> {
@@ -442,6 +446,17 @@ fn usages_of_types_and_qualified_names_are_found() {
             lines(&u),
             [("src/methods.rs".to_string(), vec![2])],
             "the call through the path, not main()"
+        );
+        // Task 25's review: an impl that names its type through a path (`impl crate::wire::TreeSpec`)
+        let u = usages(&s, View::Base, "TreeSpec::build", Scope::All, 20)
+            .await
+            .unwrap();
+        assert_eq!(
+            u.defined
+                .iter()
+                .map(|d| (d.path.as_str(), d.line_start))
+                .collect::<Vec<_>>(),
+            [("src/more.rs", 2)]
         );
         for (name, line) in [("SETTINGS_ARE_THE_USERS", 3), ("on_evidence", 2)] {
             let u = usages(&s, View::Base, name, Scope::All, 20).await.unwrap();
