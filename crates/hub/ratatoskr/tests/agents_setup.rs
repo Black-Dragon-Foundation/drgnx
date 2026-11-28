@@ -297,6 +297,35 @@ fn zed_gets_its_context_servers_and_the_rules_in_its_instructions() {
     assert!(!p.proj.join("AGENTS.md").exists());
 }
 
+/// opencode and Zed both read `AGENTS.md`: one block serves both, written by the first setup and kept by the other's,
+/// and a removal leaves it while the other is still set up.
+#[test]
+fn opencode_and_zed_share_one_block_in_agents_md() {
+    let p = place();
+    let agents = p.proj.join("AGENTS.md");
+    write(&agents, "# Mine\n");
+    let open = project(&p, Kind::Opencode, BIN);
+    let zed = project(&p, Kind::Zed, BIN);
+    run(&open);
+    let first = read(&agents);
+    run(&zed);
+    assert_eq!(
+        read(&agents),
+        first,
+        "Zed's setup keeps the block opencode wrote"
+    );
+    assert_eq!(setup::plan(&open).unwrap(), [], "opencode stays set up");
+    let b = block(&first);
+    for t in TEXTS {
+        assert!(b.contains(t.body().trim()), "the block holds {}", t.name);
+    }
+    remove(&open);
+    assert_eq!(read(&agents), first, "Zed still reads the block");
+    assert_eq!(setup::plan(&zed).unwrap(), [], "Zed stays set up");
+    remove(&zed);
+    assert_eq!(read(&agents), "# Mine\n");
+}
+
 /// `ratatoskr doctor`'s lines: none set up, current, then out of date after the binary moved.
 #[test]
 fn the_doctor_says_whether_the_kit_is_current() {
