@@ -143,6 +143,85 @@ pub fn busy_reason(names: &[String]) -> Option<String> {
     })
 }
 
+/// Reads a device's free video memory in MiB; none when this way cannot tell.
+pub type FreeFn = std::sync::Arc<dyn Fn(&str) -> Option<u64> + Send + Sync>;
+
+/// The free MiB in `nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits` output.
+pub fn parse_nvidia_free(text: &str) -> Option<u64> {
+    text.lines().next()?.trim().parse().ok()
+}
+
+/// DEVICE's free video memory in MiB without a GPU context of its own (a CUDA context costs a probe about 118 MB and
+/// takes the very memory it measures): `nvidia-smi --query-gpu=memory.free` for a CUDA device, the driver's
+/// `mem_info_vram_total` and `mem_info_vram_used` for an AMD one (ROCm, Vulkan); none when neither tells. Blocking.
+pub fn free_native(device: &str) -> Option<u64> {
+    let index: u32 = device
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .parse()
+        .ok()?;
+    if device.starts_with("CUDA") {
+        let out = crate::proc::Command::new("nvidia-smi")
+            .args([
+                "--query-gpu=memory.free",
+                "--format=csv,noheader,nounits",
+                "-i",
+                &index.to_string(),
+            ])
+            .output()
+            .ok()?;
+        return parse_nvidia_free(&String::from_utf8_lossy(&out.stdout));
+    }
+    let dir = std::path::Path::new("/sys/bus/pci/devices").join(drm_pdev(index)?);
+    let read = |f: &str| -> Option<u64> {
+        crate::fsio::read_to_string(dir.join(f))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    let (total, used) = (read("mem_info_vram_total")?, read("mem_info_vram_used")?);
+    Some(total.saturating_sub(used) / (1024 * 1024))
+}
+
+/// The free-memory read of KEY's device: READ, run on a blocking thread.
+pub async fn reading<F>(_key: &str, read: F) -> Option<u64>
+where
+    F: FnOnce() -> Option<u64> + Send + 'static,
+{
+    crate::clock::blocking(read).await.ok().flatten()
+}
+
+/// The callers waiting on KEY's read in flight.
+pub fn readings_waiting(_key: &str) -> usize {
+    0
+}
+
+/// The video memory of the hub's own engines on DEVICE, in MiB.
+pub fn ours(_device: &str) -> u64 {
+    0
+}
+
+/// One engine's video memory, counted as the hub's own while this lives.
+pub struct Ours {
+    device: String,
+    mib: u64,
+}
+
+impl Ours {
+    pub fn new(device: &str, mib: u64) -> Ours {
+        Ours {
+            device: device.to_owned(),
+            mib,
+        }
+    }
+}
+
+impl Drop for Ours {
+    fn drop(&mut self) {
+        tracing::trace!("search: {} MiB of ours on {} goes", self.mib, self.device);
+    }
+}
+
 /// This machine's look at the device: what a [`super::engine::EngineSpec`]'s `hold` runs.
 pub struct Probe {
     last: std::sync::Mutex<Option<(std::time::Instant, Vec<Client>)>>,

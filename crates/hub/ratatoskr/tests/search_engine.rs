@@ -110,6 +110,7 @@ impl Rig {
             limits: ratatoskr::search::engine_limits::Limits::default(),
             systemd: None,
             hold: None,
+            free: None,
             keep_warm: KeepWarm::OnDemand,
         }
     }
@@ -1397,5 +1398,140 @@ fn f7_every_document_request_looks_at_the_device() {
         e.embed_docs(&texts(&["c"])).await.unwrap();
         assert_eq!(r.lines("list").len(), looks + 2, "one look a request");
         e.close().await;
+    });
+}
+
+// The OOM of 2026-11-28: every request that read the device's free memory started its own `llama-server
+// --list-devices` (about 118 MB each, up to 20 s), each probe's memory read as "another program took video memory", the
+// engine stayed held and the requests probed again: 87 probes, about 10 GB, were alive when the kernel killed the
+// session. The device's reading has one probe in flight, and the hub's own engines never count as another program.
+
+/// Pattern C. N reads of one device's free memory at once start one probe, and each has its answer.
+#[test]
+fn n_concurrent_reads_of_a_device_start_at_most_one_probe() {
+    use ratatoskr::search::engine_hold::{reading, readings_waiting};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const N: usize = 8;
+    on_hub_runtime(async {
+        let probes = Arc::new(AtomicUsize::new(0));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        let readers: Vec<_> = (0..N)
+            .map(|_| {
+                let (probes, wait) = (probes.clone(), wait.clone());
+                clock::spawn_untracked("test:read", async move {
+                    reading("CUDA7", move || {
+                        probes.fetch_add(1, Ordering::SeqCst);
+                        // the probe runs until the test lets it end (a real one takes up to 20 s)
+                        soft_recv(&wait);
+                        Some(1234)
+                    })
+                    .await
+                })
+            })
+            .collect();
+        skuld::wait_until("every read is asked", 30, || {
+            (probes.load(Ordering::SeqCst) == N || readings_waiting("CUDA7") == N).then_some(())
+        });
+        for _ in 0..N {
+            go.send(()).unwrap();
+        }
+        for r in readers {
+            assert_eq!(r.await.unwrap(), Some(1234), "each read has the answer");
+        }
+        assert_eq!(probes.load(Ordering::SeqCst), 1, "one probe for {N} reads");
+    });
+}
+
+/// The next message on a test's channel.
+fn soft_recv(rx: &Mutex<std::sync::mpsc::Receiver<()>>) {
+    saman::lock(rx).recv().unwrap();
+}
+
+/// Two engines of ours on one device whose free memory the test states (a native read, as `nvidia-smi` or sysfs gives
+/// it): FREE MiB.
+fn two_of_ours(
+    r: &Rig,
+    free: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> (std::sync::Arc<LocalEngine>, std::sync::Arc<LocalEngine>) {
+    let spec = || {
+        let mut s = r.spec();
+        s.device = Some("ROCm0".into());
+        s.keep_warm = KeepWarm::Always;
+        let f = free.clone();
+        s.free = Some(std::sync::Arc::new(move |_: &str| {
+            Some(f.load(std::sync::atomic::Ordering::SeqCst))
+        }));
+        s
+    };
+    (
+        std::sync::Arc::new(LocalEngine::new(spec())),
+        std::sync::Arc::new(LocalEngine::new(spec())),
+    )
+}
+
+/// The video memory the hub counts for engine E (its need at its context).
+fn need_of(e: &LocalEngine) -> u64 {
+    match e.state() {
+        EngineState::Ready { ctx, .. } => ratatoskr::search::engine_limits::vram_need_mib(0, ctx),
+        other => panic!("ready: {other:?}"),
+    }
+}
+
+/// Pattern C. A second engine of ours started on the device takes its memory, and the first engine's next request is
+/// not held by it: the hub's own engines never read as another program.
+#[test]
+fn our_own_second_engine_does_not_hold_the_first() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    on_hub_runtime(async {
+        let r = rig_with_devices(ROCM_ONE);
+        let free = std::sync::Arc::new(AtomicU64::new(22212));
+        let (a, b) = two_of_ours(&r, &free);
+        a.embed_docs(&texts(&["a"])).await.unwrap();
+        b.embed_docs(&texts(&["b"])).await.unwrap();
+        free.fetch_sub(need_of(&b), Ordering::SeqCst);
+        let got = clock::real_timeout(Duration::from_secs(10), a.embed_docs(&texts(&["c"]))).await;
+        assert!(
+            matches!(got, Ok(Ok(_))),
+            "not held by our own engine: {:?}",
+            a.holding()
+        );
+        assert_eq!(a.holding(), None);
+        a.close().await;
+        b.close().await;
+    });
+}
+
+/// Pattern B. Another program's video memory holds the engine, and the hold ends when it is given back, our second
+/// engine still up on the device; the owner looks again at its own pace (a poll interval), not a request's.
+#[test]
+fn the_hold_ends_when_the_other_program_goes_with_our_second_engine_up() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    on_hub_runtime(async {
+        let r = rig_with_devices(ROCM_ONE);
+        let free = std::sync::Arc::new(AtomicU64::new(22212));
+        let (a, b) = two_of_ours(&r, &free);
+        a.embed_docs(&texts(&["a"])).await.unwrap();
+        b.embed_docs(&texts(&["b"])).await.unwrap();
+        let foreign = need_of(&a);
+        free.fetch_sub(need_of(&b) + foreign, Ordering::SeqCst);
+        let run = saman::spawn("embed", {
+            let a = a.clone();
+            async move { a.embed_docs(&several()).await }
+        });
+        let why =
+            skuld::wait_until_async("the engine says it is held", 30, || async { a.holding() })
+                .await;
+        assert!(why.contains("taken"), "{why}");
+        free.fetch_add(foreign, Ordering::SeqCst);
+        clock::advance(ratatoskr::search::engine_hold::HOLD_POLL).await;
+        let out = clock::real_timeout(Duration::from_secs(10), run)
+            .await
+            .expect("the hold ended with the other program");
+        assert_eq!(out.unwrap().unwrap().len(), 5);
+        assert_eq!(a.holding(), None);
+        a.close().await;
+        b.close().await;
     });
 }

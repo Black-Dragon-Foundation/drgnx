@@ -276,6 +276,7 @@ impl Search {
                     let probe = Arc::new(engine_hold::Probe::new());
                     Arc::new(move |d: &str, own: &[i32]| probe.foreign(d, own))
                 }),
+                free: Some(Arc::new(engine_hold::free_native)),
                 keep_warm: settings.keep_warm,
             }));
             identity.get_or_insert_with(|| engine.identity());
