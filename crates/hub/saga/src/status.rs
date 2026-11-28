@@ -59,6 +59,12 @@ pub(crate) fn status_line(raw: &str) -> Option<Line> {
     None
 }
 
+/// The reason after the dash on the status line of the task piece RAW (`**Status:** blocked — on task:x` →
+/// `on task:x`), when it has one.
+pub fn status_reason(raw: &str) -> Option<String> {
+    status_line(raw).map(|l| l.reason).filter(|r| !r.is_empty())
+}
+
 /// The tasks of the plan TEXT whose status line holds a word that is no status: (task number, the word).  Their text
 /// stays as it is and the ticks decide; the import reports them.
 pub fn unknown_status_words(text: &str) -> Vec<(String, String)> {

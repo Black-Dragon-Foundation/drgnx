@@ -671,7 +671,7 @@ const FILE_TO: &[&str] = &[
 ];
 
 /// The file's words that say a task waits (on a task, a merge, the user or nothing named).
-const WAIT_WORDS: &[&str] = &["waiting", "blocked", "needs-input"];
+pub const WAIT_WORDS: &[&str] = &["waiting", "blocked", "needs-input"];
 
 /// The row's `status` and `data` as a state; [`Corrupt`] when they are not one.
 /// A held state's holder, epoch and bound come from `data.state` here; [`of_ent`] reads them from the lease columns.
@@ -972,6 +972,23 @@ pub fn of_file(word: &str, reason: Option<&str>, file: &str) -> (State, Value) {
     (state, json!({}))
 }
 
+/// The task row E when no state reads it ([`of_ent`] answers [`Corrupt`]: an import's bare `waiting` stored before
+/// births), as its word maps by [`of_file`]: the state, and the `data` patch that stores it (`data.state`, and for a
+/// piece of a file the kept word).  None for a row a state reads.  Only the move to schema 20 (`migrate20`) asks it:
+/// after it, every reader refuses such a row.
+pub(crate) fn of_unread_row(e: &Ent) -> Option<(State, Value)> {
+    of_ent(e).err()?;
+    let word = e.status.clone().unwrap_or_default();
+    let reason = e.data.get("status_reason").and_then(Value::as_str);
+    let file = e.data.pointer("/records/file").and_then(Value::as_str);
+    let (to, kept) = of_file(&word, reason, file.unwrap_or("work.db's move to schema 20"));
+    let mut patch = json!({"state": super::state_patch(KEYS, to.fields())});
+    if file.is_some() {
+        patch["records"] = kept;
+    }
+    Some((to, patch))
+}
+
 /// The `data.records` keys of a word no state holds, cleared.
 fn no_kept_word() -> Value {
     json!({"status_word": null, "status_reason": null})
@@ -1073,16 +1090,16 @@ fn file_wait(
 }
 
 /// The adoption of E's file, in TX (by the tx's writer): a status word the file kept while only imported
-/// ([`of_file`]) becomes a real state now, through the file's event ([`file_status`]); E's state as it is when it kept
-/// none.  E is read after its `records.mirror` mark was set.
-pub fn adopted(tx: &mut Tx<'_>, e: &Ent) -> Result<State, Refused> {
+/// ([`of_file`]) becomes a real state now, through the file's event ([`file_status`]): the state it moved to, none
+/// when E kept no word (nothing written).  E is read after its `records.mirror` mark was set.
+pub fn adopted(tx: &mut Tx<'_>, e: &Ent) -> Result<Option<State>, Refused> {
     let Some(word) = e
         .data
         .pointer("/records/status_word")
         .and_then(Value::as_str)
         .map(str::to_owned)
     else {
-        return of_ent(e).map_err(Refused::Corrupt);
+        return Ok(None);
     };
     let reason = e
         .data
@@ -1090,10 +1107,7 @@ pub fn adopted(tx: &mut Tx<'_>, e: &Ent) -> Result<State, Refused> {
         .and_then(Value::as_str)
         .map(str::to_owned);
     let caller = super::caller_of(tx);
-    match file_status(tx, e, &word, reason.as_deref(), &caller)? {
-        Some(s) => Ok(s),
-        None => of_ent(e).map_err(Refused::Corrupt),
-    }
+    file_status(tx, e, &word, reason.as_deref(), &caller)
 }
 
 /// E after EVENT by CALLER at NOW, in TX, with the fields of EXTRA (title, body, priority, a data patch: never the

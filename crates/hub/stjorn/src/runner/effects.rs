@@ -464,18 +464,20 @@ pub fn write_plan(
                     )));
                 }
             }
-            if let Some(t) = &p.title {
-                entity::update(
-                    tx,
-                    e.n,
-                    None,
-                    Changes {
-                        title: Some(Some(t.as_str().to_owned())),
-                        ..Changes::default()
-                    },
-                )?;
+            match &p.title {
+                Some(t) => {
+                    let caller = norn::lifecycle::caller_of(tx);
+                    norn::plan::write(
+                        tx,
+                        norn::plan::PlanOp::Title {
+                            plan: e,
+                            title: t.as_str().to_owned(),
+                        },
+                        &caller,
+                    )?
+                }
+                None => e,
             }
-            e
         }
         None => {
             // a new plan of an agent is in its own project (once that is in the graph); naming another is refused
@@ -502,22 +504,20 @@ pub fn write_plan(
                 None => None,
             };
             let title = p.title.as_ref().map(|t| t.as_str().to_owned());
-            let id = norn::tracker::new_id(tx, "plan", project)?;
-            entity::create(
+            let caller = norn::lifecycle::caller_of(tx);
+            norn::plan::write(
                 tx,
-                EntityNew {
-                    id,
-                    kind: "plan".into(),
+                norn::plan::PlanOp::Create(norn::plan::PlanNew {
+                    id: None,
                     project,
                     title,
-                    status: Some("open".into()),
                     body: None,
-                    priority: None,
-                    assignee: None,
+                    status: None,
                     data: json!({}),
                     origin: Origin::Recorded,
                     source: None,
-                },
+                }),
+                &caller,
             )?
         }
     };
@@ -622,32 +622,39 @@ pub fn write_plan(
                 e
             }
             None => {
+                // born open under the plan (its writer: the event row, the `parent_of` link), then the status asked
+                // for through its lifecycle, as for a task the plan had
                 let id = norn::tracker::new_id(tx, "task", plan.project)?;
-                let e = entity::create(
+                let caller = norn::lifecycle::caller_of(tx);
+                let (e, _) = norn::lifecycle::task::create(
                     tx,
-                    EntityNew {
+                    norn::lifecycle::task::Birth {
                         id,
-                        kind: "task".into(),
                         project: plan.project,
                         title: Some(
                             w.title
                                 .as_ref()
                                 .map_or_else(|| number.to_owned(), |t| t.as_str().to_owned()),
                         ),
-                        status: Some(
-                            w.status
-                                .as_ref()
-                                .map_or_else(|| "open".to_owned(), |s| s.as_str().to_owned()),
-                        ),
                         body: None,
                         priority: None,
-                        assignee: None,
                         data: Value::Object(data),
-                        origin: Origin::Recorded,
+                        parent: Some(plan.clone()),
                         source: None,
+                        from: norn::lifecycle::task::BirthFrom::Tracker,
                     },
-                )?;
-                link::add(tx, plan.n, "parent_of", e.n, None, Origin::Recorded, None)?;
+                    &caller,
+                )
+                .map_err(|r| CoordError::from(urdr::graph::WriteError::from(r)))?;
+                if let Some(s) = w.status.as_ref().map(|s| s.as_str()) {
+                    norn::tracker::ops::write_plan_task(
+                        tx,
+                        &e,
+                        Some(s),
+                        w.reason.as_ref().map(|r| r.as_str()),
+                        Changes::default(),
+                    )?;
+                }
                 e
             }
         };

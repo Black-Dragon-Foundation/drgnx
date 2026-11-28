@@ -1,4 +1,4 @@
-# The store (Urdr): `work.db` schema 18
+# The store (Urdr): `work.db` schema 20
 
 `work.db` holds one knowledge graph across projects: entities and immutable links with transaction-time history,
 written by Ratatoskr only. The graph layer is the generic `urdr::graph` (kinds, link names and policy are the
@@ -877,7 +877,19 @@ file (a `records-adopted:` key and pieces marked `records.view`) becomes a `clea
 and piece stamps taken from its `records-rendered:` key; the pieces' mark becomes `data.records.mirror`; the three-way
 merge's `data.records.conflict` flags go; the kv keys `records-adopted:`, `records-rendered:`, `records-base:` and
 `records-view:` go. Nothing else holds a mirror's state (`docs/develop/records.md`). A file of schema 18 is
-`Ready { 18 }` and one above it is read-only. Test: `migrate18::tests::an_adopted_file_becomes_a_clean_mirror_row_once`.
+`Ready { 18 }`. Test: `migrate18::tests::an_adopted_file_becomes_a_clean_mirror_row_once`.
+
+## Schema 20: task rows no state reads become states (work tracking, births)
+
+`norn::migrate20` moves the file in one `BEGIN IMMEDIATE` transaction (a crash leaves it as it was). Before births the
+records importer wrote a file's word straight into a task's `status` (a bare `waiting`, with no `on` and no bound): a
+row `task::of_ent` refuses (`Corrupt`). Each such row (a live task of no job) is rewritten through the mapping a birth
+uses (`task::of_file`, via `task::of_unread_row`): a wait word is `open`, its word and reason kept in
+`data.records.status_word`/`status_reason` for a piece of a file; and one `task` event per row (`op` `migrate`, `why`
+`migrate20::WHY`, `was` the old word), in one tx of the hub's (`migrate20`). After it every reader refuses such a row,
+with no special case. Schema 19 is Hrafn's step; until it is in, `migrate20::FROM` is 18, and the merge that brings
+both sets it to 19. A file of schema 20 is `Ready { 20 }` and one above it is read-only. Test:
+`migrate20::tests::a_bare_waiting_task_becomes_open_with_its_word_kept_once`.
 
 ## Parsed entities (Task 15a)
 
@@ -889,6 +901,9 @@ after) is never undone by a write that checked the older list.
 
 **`graph/put-parsed`** `{root?, sources?, gone?, updates?, collected?}` → `{changed, retired, refused}`:
 
+- **Not a plan or a task:** a plan file's head and tasks are the records importer's (`records import`, their one
+  maker; `docs/develop/records.md`, "Births"): an entity or update of kind `plan` or `task` is refused, naming
+  `records import`.
 - **A source is typed:** `{kind: "file"|"spec"|"commit"|"branch", path?}`. Its entities are stored with origin
   `parsed` and the source text schema 6 used (the path, `spec PATH`, `commit`, `branch`), so migrated rows and new
   ones are one set. A `file` or `spec` source is whole: an entity or `parsed` link of it that is not sent again is

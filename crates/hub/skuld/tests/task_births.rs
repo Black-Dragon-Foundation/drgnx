@@ -40,6 +40,11 @@ const VARIABLE: &[(&str, &str, &str)] = &[
         "put_record",
         "its callers pass the runner kinds (KINDS), huddle and always",
     ),
+    (
+        "stjorn/src/records/structure.rs",
+        "create_piece",
+        "its `task` and `plan` arms birth through task::create and plan::write; this arm is every other kind",
+    ),
 ];
 
 /// What a site's `kind:` is.

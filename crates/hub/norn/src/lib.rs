@@ -27,6 +27,7 @@ pub mod migrate15;
 pub mod migrate16;
 pub mod migrate17;
 pub mod migrate18;
+pub mod migrate20;
 pub mod migrate7;
 pub mod migrate8;
 pub mod migrate9;

@@ -1,4 +1,5 @@
-//! A plan's one writer ([`write`]): its creation and its title.  A plan has no lifecycle of its own (its progress is
+//! A plan's one writer ([`write`]): its creation, its title and the status word its tasks give it (the importer's).
+//! A plan has no lifecycle of its own (its progress is
 //! its tasks', it holds no lease, waits on nothing and has no bound, so a restart has nothing to finish), so it has
 //! no state enum: only this writer.  If a plan ever gets a status of its own, it gets the full set (a state enum, its
 //! exits and a property test).
@@ -39,6 +40,12 @@ pub enum PlanOp {
     Title {
         plan: Ent,
         title: String,
+    },
+    /// PLAN's status is WORD: the word its file's tasks give it (the importer's, from the file; `saga::record`'s
+    /// plan status).  Not a state of its own: no exits, no event.
+    Status {
+        plan: Ent,
+        word: String,
     },
 }
 
@@ -84,6 +91,21 @@ pub fn write(tx: &mut Tx<'_>, op: PlanOp, caller: &Caller) -> Result<Ent, WriteE
                     ..Changes::default()
                 },
             )?;
+            entity::by_n(tx.sql(), plan.n)?
+                .ok_or_else(|| WriteError::Refused(format!("no such plan: {}", plan.id)))
+        }
+        PlanOp::Status { plan, word } => {
+            if plan.status.as_deref() != Some(word.as_str()) {
+                entity::update(
+                    tx,
+                    plan.n,
+                    None,
+                    Changes {
+                        status: Some(Some(word)),
+                        ..Changes::default()
+                    },
+                )?;
+            }
             entity::by_n(tx.sql(), plan.n)?
                 .ok_or_else(|| WriteError::Refused(format!("no such plan: {}", plan.id)))
         }

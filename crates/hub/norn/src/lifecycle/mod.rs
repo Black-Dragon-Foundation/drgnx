@@ -110,8 +110,8 @@ pub(crate) fn exit(
     Ok(to)
 }
 
-/// The writer of TX as a caller (the transitions a writer module makes for its own tx).
-pub(crate) fn caller_of(tx: &urdr::graph::Tx<'_>) -> Caller {
+/// The writer of TX as a caller (the transitions a writer module makes for its own tx, the importer's births).
+pub fn caller_of(tx: &urdr::graph::Tx<'_>) -> Caller {
     let m = tx.meta();
     Caller {
         class: m.class,

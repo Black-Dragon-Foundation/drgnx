@@ -141,6 +141,23 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   `in-review`, `wip` is `running`, `merged` is `done`: `normalize`'s words); any other word is an error, never `open`.
   For the walker a word that is no status stays in the file as text, the ticks decide, and `records/import` lists it
   in `warnings` (file, task, word); adoption refuses the file (below).
+- **Births: a file's tasks and plan through their writers.** A plan file's head and tasks are made by the importer
+  only (`records import`, a mirror's apply): `graph/put-parsed` refuses the kinds `plan` and `task` (`a task is its
+  plan file's, made by records import, not the scan`; `norn::parsed::RECORDS_OWN`). A new task piece is born by
+  `norn::lifecycle::task::create` (`BirthFrom::File`: born `open`, one `create` event row), and the file's word is
+  then its next event (`Event::File`, one `file` event row); a plan's head is made by `norn::plan::write` (`Create`),
+  its title changed by `Title`, the word its tasks give it by `Status` (the importer's). A plan has no state of its own: its status is the word its tasks give it. If a plan
+  ever gets a status of its own, it gets the full set (one state type, one writer, its exits and restart story). A
+  changed task piece takes the file's text first, then its status through `task::file_status`; a re-import that
+  changes nothing writes nothing. The word maps by `task::of_file`: `in-review done accepted parked superseded` as
+  themselves (`by` the file), `dropped` with the reason "the file says dropped", anything else `open`. A wait word
+  (`waiting blocked needs-input`) in a file that is only imported is no wait (nothing bounds it there): the task is
+  `open` and keeps the word in `data.records.status_word` (and the reason in `status_reason`) for the views. **At
+  adoption** (the mirror's move into `clean`, `mirror::put`) a kept word becomes a real state in that transaction
+  (`task::adopted`): a wait on a task or a merge is `waiting` with its bound (`until` = now + `WAIT_SECS`), a wait on
+  the user is `needs-input` with its card. In an adopted mirror, an edit's wait word that names no task, merge or the
+  user holds the mirror (`blocked`, nothing applied), for each of the three words. Which entity a plan file is:
+  `norn::plan::by_file(path)`, the one answer (the budget chain asks it for a job proposed by a plan's path).
 - **Records as fields (`saga::record`).** `parse_plan(text, path)` reads a plan into its facts: per task the number,
   title, status and reason, `depends` (the `**Depends:**` line's task numbers), `files` (the `**Files:**` paragraph's
   code spans), `estimate_days` (`**Estimate:** N days`) and steps, the body kept as text (heading, body and the

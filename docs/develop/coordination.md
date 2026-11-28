@@ -326,7 +326,7 @@ typed fields; nothing else holds the state, and a row no state reads is reported
 (`Refused::Corrupt`), never read as a fallback. Every open state has a stored bound or waits only on the user: the
 hub fires the bounds at its start and every minute (`lifecycle::on_start`: task leases and waits, a gating or ready
 merge's 24 h, a fixed flake's 14 days of no proving run, a grant's expiry; an expired grant is stored, then
-retired). A refusal is typed (`Refused`), so a door can say it.
+retired; the server calls it once before it serves and then on its 60 s tick). A refusal is typed (`Refused`), so a door can say it.
 
 - **Tasks:** `open`, `claimed`, `running`, `in-review`, `needs-input {card}`, `waiting {on, until}`, `done`,
   `accepted`, `dropped {why}`, `parked` (the user's), `superseded {by}`. Every change of state clears the lease. A
@@ -334,6 +334,15 @@ retired). A refusal is typed (`Refused`), so a door can say it.
   merge it is `waiting`, on the user `needs-input`; one that names neither is refused. Readiness is one function
   over the `blocks` links. A piece of a record file that was imported but not adopted is read-only
   (`Refused::ImportedNotAdopted`, naming `records adopt`).
+- **Births.** A task comes out of none by one door, `task::born` (the exit `none → create → open`), and nothing else
+  makes a task row: the tracker's create and split, `plans/write`'s new tasks, a report's follow-up
+  (`BirthFrom::Tracker`) and the importer's pieces (`BirthFrom::File`, [records.md](records.md), "Births"). A task
+  is born `open`; one under a closed parent is refused (`Refused::ParentClosed`); its `parent_of` is the link
+  writer's (`tracker::ops::link_birth`, `ends` with `Why::Birth`, which admits a parsed end only for a part born in
+  the same tx). `task::create` adds the `create` event row for the doors whose op writes none. A plan is made, retitled
+  and given its tasks' word by `norn::plan::write` only (`Create`, `Title`, `Status`), and `norn::plan::by_file` says which plan a file is.
+  `skuld`'s `task_births` check holds the rule in norn, stjorn and ratatoskr; the export's restore (`urdr`) is a copy
+  of rows, not a birth, and outside it.
 - **Cards:** `open`, `settled {choice, follow_up}` and `withdrawn {why}`. A settle whose follow-up runs after its tx
   (a settings card's allowed change; a job card's action) settles `pending`, and the result is its own event: done,
   or failed with why, which waits on the user again (settle it again, or withdraw it). An ask, an acceptance level,
