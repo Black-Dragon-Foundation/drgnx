@@ -99,6 +99,10 @@ cargo test -p ratatoskr --features fleet --test fleet_link --no-run      # in th
 cargo test -p ratatoskr --features fleet --test fleet --no-run   # fleet_runners:: and fleet_registry::, fleet_sync::, fleet_keys::, term_scope:: are rows of it too
 ```
 
+`fleet_real_path::` (same binary, built with `test-hooks`) starts the real hub binary: `target/debug/ratatoskr`, copied
+beside the test's `deps/` with the bundle binaries. It adds `r1` with `runner add` and runs one check through `jobs
+check` (docs/develop/ci.md, "The real-path row").
+
 `test` copies the `sleipnir` binary beside the test's `deps/` into the share and tells the rows where the share is
 (`DRGNX_FLEET_SHARE`); each row installs it into its own runner root as a bundle (`<root>/bin/<name>/sleipnir`).
 A runner's `/proc/pressure`, `/proc/meminfo`, disk and power supplies are the host's, so each row also writes

@@ -234,6 +234,16 @@ lane on a `ci/*` branch. When it passes, the drills (`tests/fleet_drills.rs`, `t
 `fleet` feature rows (`fleet_keys`, `fleet_runners`, `fleet_registry`, `fleet_sync`, `fleet_link`) are added to the job
 and it joins the gate. Until then the fleet rows run on the desktop (`test/runners/README.md`).
 
+**The real-path row.** `fleet_real_path::a_check_runs_on_a_real_runner_through_the_cli` (a row of the `fleet` binary,
+`#[ignore = "fleet"]`) is the runners' end-to-end proof: the real `ratatoskr` binary serves, `runner add` takes a fake
+runner, and `jobs check` runs one stage there; it passes on `ok rc=0`, the stage's log, and the job store's job ended
+as a pass with a running event on the runner. Until the `fleet` lane gates, the runners work's gate runs it on the
+desktop as a second step after the plain stages, through the slot queue, and the merge check runs the same: build the
+`fleet` binary (`--features fleet,test-hooks`), `target/debug/ratatoskr` and the test-hooks `sleipnir`, copy them out of
+the build's target, `fleet.sh up --runners 2`, then `fleet.sh test --test-threads=1 --exact fleet_real_path::…`, and
+`fleet.sh down` on exit. Its exit status is a gate stage: a missing podman, image or binary fails it (75 is a failure,
+never a skip). It is never cached.
+
 ### macOS
 
 A Mac is a hub, never a runner (`docs/guide/runners.md`): OpenSSH ships with macOS and the private agent's socket is

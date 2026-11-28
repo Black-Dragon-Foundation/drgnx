@@ -27,7 +27,7 @@ fuzzing = ["einherjar/fuzzing"]
 fleet = []
 
 # The fleet rows (all `#[ignore = "fleet"]`, run in the fake fleet's harness with --test-threads=1): fleet_keys,
-# fleet_registry, fleet_runners, fleet_sync, fleet_fixtures and term_scope are modules of one binary, `fleet` (tests/groups/fleet.rs).
+# fleet_registry, fleet_runners, fleet_sync, fleet_fixtures, fleet_real_path and term_scope are modules of one binary, `fleet` (tests/groups/fleet.rs).
 # Rows: `fleet.sh test <file>::` (fleet_runners' link session, queue and health check against a real `sleipnir serve`;
 # the registry's rows; sync's job trust and overlay; keys; term_scope: a terminal's worker outlives its hub's unit
 # under KillMode=mixed).
