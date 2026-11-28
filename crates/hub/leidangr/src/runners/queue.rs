@@ -8603,8 +8603,12 @@ mod tests {
     /// and an eviction order not yet answered `evicts` each item it names
     #[test]
     fn the_graph_has_cache_artifact_lease_and_evicts_nodes() {
-        use forseti::disk::{DiskItem, DiskReport, ItemKind};
         let dir = tempfile::tempdir().unwrap();
+        saman::block_on_current(async move { graph_nodes_body(dir) })
+    }
+
+    fn graph_nodes_body(dir: tempfile::TempDir) {
+        use forseti::disk::{DiskItem, DiskReport, ItemKind};
         let (q, _rx) = test_queue(dir.path(), None, true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
