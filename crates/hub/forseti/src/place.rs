@@ -396,6 +396,36 @@ pub fn pick_with(
     }
 }
 
+/// What a feature stands for, in the words a refusal uses: `kvm` is the device `/dev/kvm`.
+fn feature_words(f: &str) -> String {
+    match f {
+        "kvm" => "/dev/kvm".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// When the features alone keep every machine from taking JOB: each machine, with what it lacks ("desktop: no
+/// /dev/kvm; laptop: no /dev/kvm, gpu"), so `jobs why` names the missing device per runner. None when any machine has
+/// them all, or when something other than features stops one first.
+pub fn why_missing(job: &Job, cands: &[Candidate], ctx: &PlaceCtx) -> Option<String> {
+    let mut lines = vec![];
+    for c in cands {
+        match check(job, c, ctx.send, ctx.machines_cell_allows, true) {
+            // a Mac's packages and toolchains have their own hints (the machine-wide text says them)
+            Err((STAGE_FEATURES, WaitReason::Features(f)))
+                if !f
+                    .iter()
+                    .any(|x| x.starts_with("brew:") || x.starts_with("tool:")) =>
+            {
+                let words: Vec<String> = f.iter().map(|x| feature_words(x)).collect();
+                lines.push(format!("{}: no {}", c.name, words.join(", ")));
+            }
+            _ => return None,
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("; "))
+}
+
 /// Why a job runs here although other runners exist, in the design's words, when trust alone keeps it here: a key no
 /// runner may get, commits the public origin lacks, or a private project with only shared runners free. `None` when
 /// a runner may take it, or something other than trust holds it.
@@ -666,6 +696,27 @@ mod tests {
             filter(&j, &mac, Send::All, true),
             Err(WaitReason::Trust(t)) if t.contains("Mac")
         ));
+    }
+
+    /// [D] pure (Task 33): when features alone keep every machine from a job, `why` names what each lacks, the device
+    /// by its path; a machine that has them all, or another refusal first, gives no such line.
+    #[test]
+    fn why_names_the_missing_device_per_runner() {
+        let mut j = job("j", Priority::P3, 0);
+        j.spec.features = keys(&["kvm", "gpu"]);
+        let mut desk = cand("desktop", RunnerTrust::Mine);
+        desk.features = keys(&["gpu"]);
+        let lap = local();
+        assert_eq!(
+            why_missing(&j, &[desk.clone(), lap.clone()], &ctx()).as_deref(),
+            Some("desktop: no /dev/kvm; local: no /dev/kvm, gpu")
+        );
+        desk.features = keys(&["gpu", "kvm"]);
+        assert_eq!(why_missing(&j, &[desk.clone(), lap.clone()], &ctx()), None);
+        let mut benched = cand("desktop", RunnerTrust::Mine);
+        benched.features = keys(&["kvm", "gpu"]);
+        benched.state = RunnerState::Benched("x".into());
+        assert_eq!(why_missing(&j, &[benched, lap], &ctx()), None);
     }
 
     #[test]

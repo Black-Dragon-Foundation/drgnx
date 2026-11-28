@@ -147,7 +147,8 @@ is `/private/var`) still matches; a job there
 queued or running, or one that ended whose end the evidence watcher has not recorded yet, so a tick between a run's
 end and its evidence never holds): red first then waits, and the next tick judges it with that run (a start that answered later
 than the review came, as on the macOS lane; row `runner/a-gate-waits-for-a-run-still-starting`, whose hub answers
-`exec/start` 30 s late with the test hook `RATATOSKR_TEST_EXEC_START_DELAY_MS`). Its actions:
+`exec/start` only after a gate has found the start on its way and waits for it, with the test hook
+`RATATOSKR_TEST_EXEC_START_HELD`: held on that event, not on a clock). Its actions:
 **Check again**, **Tell the agent** (the task goes back to its agent with the card's words), **Waive once…** (with a
 reason) and **Drop the task**.
 

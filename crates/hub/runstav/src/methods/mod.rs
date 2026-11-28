@@ -478,6 +478,11 @@ params! {
     JobsRetire(runners::RetireParams),
     JobsGreen(runners::GreenParams),
     JobsRecordsPrune(Empty),
+    // the resource graph and this machine's switches (runners lane C2: Tasks 33 and 39)
+    RunnersGraph(runners::GraphParams),
+    RunnersWhy(runners::RunnerWhyParams),
+    RunnersUses(runners::RunnerUsesParams),
+    RunnersSwitch(runners::SwitchParams),
 }
 
 /// Every method, in no order.

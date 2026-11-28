@@ -1554,7 +1554,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/project-remove` | user | `{id: string}` | `boolean` | yes |
 | `jobs/records-prune` | user | `{}` | `{pruned: natnum}` | no |
 | `jobs/retire` | user | `{paths: [AbsPath]}` | `{released: natnum}` | no |
-| `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine]}` | no |
+| `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine], waiters?: [WaiterLine]}` | no |
 | `jobs/why` | user, agent | `{id: Id}` | `{steps?: [WhyStep]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
 | `machines/move` | user | `{machine: string, target: string}` | `{card?: string, moved: boolean, said: string}` | yes |
@@ -1616,6 +1616,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/check` | user | `{name: Id}` | `Runner` | yes |
 | `runners/disk` | user, agent | `{name?: Id}` | `{machines?: [MachineDisk]}` | no |
 | `runners/feature` | user | `{feature: string, name: Id, on: boolean, project: string}` | `Runner` | yes |
+| `runners/graph` | user, agent | `{around?: string, at?: natnum, depth?: natnum}` | `{edges?: [GraphEdge], nodes?: [GraphNode]}` | no |
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
 | `runners/keys-held` | user | `{}` | `{names?: [KeyName]}` | no |
 | `runners/list` | user | `{}` | `{runners?: [Runner]}` | no |
@@ -1624,9 +1625,12 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |
 | `runners/remove` | user | `{confirm: boolean, name: Id}` | `{name: string}` | yes |
 | `runners/set` | user | `{accept?: "all" \| "heavy", island?: string, name: Id, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, trust?: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/switch` | user | `{battery_ok?: boolean, heavy_for_min?: natnum, max_job_mib?: natnum}` | `{battery_ok: boolean, heavy_until?: natnum, max_job_mib?: natnum}` | no |
 | `runners/telemetry/range` | user | `{from: natnum, ids?: [string], level: string, runner: Id, step_ms?: natnum, to: natnum}` | `{markers?: [TelemetryMarker], series?: [TelemetrySeries]}` | no |
 | `runners/telemetry/subscribe` | user | `{every_ms?: natnum, ids?: [string], level: string, runner: Id}` | `{every_ms: natnum, level: string, runner: Id, watch: natnum}` | no |
 | `runners/unbench` | user | `{name: Id}` | `Runner` | yes |
+| `runners/uses` | user, agent | `{item: string}` | `{holders?: [string]}` | no |
+| `runners/why` | user, agent | `{at?: natnum, job: string}` | `{lines?: [string]}` | no |
 | `say/end` | user | `{id: Id}` | `boolean` | yes |
 | `say/revise` | user | `{id: Id, text: Text}` | `boolean` | yes |
 | `say/start` | user | `{profile?: string, project?: Id, repo: AbsPath, text: Text}` | `{id: string}` | yes |
@@ -4638,6 +4642,34 @@ runner's `hello` lists them, and jobs running here are adopted by the job layer,
 Tests: `runners::queue::`, `runners::local::`, `runtime_db::`, `exec::tests::a_queued_pending_json_is_read_once` [D];
 `test/conformance/runners/*.jsonl` [B]; `tests/fleet_runners.rs` `queue::` [C] (a heavy job goes to the runner under
 `send heavy` while the light one waits here).
+
+## Runners: the operator's view and the resource graph
+
+**Waits** (`leidangr::runners::waits`, `runtime.db` migration 18 `rq_wait`). `Queue::wait_notices` feeds each waiting
+job's reason to a `WaitLog`: the first look says it, a look at another *kind* (the reason without its digits) says it
+again, and a wait that goes on is said every 5 minutes (`REPEAT_S`). Each change is a row (`job, at, kind, reason,
+ended`), kept 14 days; `jobs why` appends the job's waits to its text. `jobs check --wait` repeats a wait the same way
+(`jobs_cli::follow_check`). `place_line` and `places` give the `jobs --once` place lines (`JobsStatus.waiters`);
+`MachineLine.notes` holds a machine's btrfs line and its alarm. A stuck report is `waits::write_report`
+(`<state>/reports/<time>-<job>.txt`, one notice naming it).
+
+**Switches** (`LocalRunner`, `runners/switch`): `battery_ok`, `heavy_until` (the laptop-only mode; `Limits::light_only_at`)
+and `max_job_mib` (`admit::size_capped`) are atomics read at every admission try (`LocalRunner::limits`), so a change
+reaches jobs already waiting. The method is the user's connection only, except reading.
+
+**The graph** (`leidangr::runners::graph`, migration 19 `graph_event`). `graph::build(Facts)` is pure: `Queue::graph_facts`
+reads the queue (running jobs and their slots and reservations, waiting jobs and what each waits on, images, disk items),
+and `Queue::graph_tick` (after every `tick`) turns each appearing or vanishing edge into an `Event`, kept in memory, in
+`graph_event` and (after a restart) read back in `Kept::graph`. `graph::at(events, t)` replays the events to a past
+time; `prune` drops events older than 14 days and writes the edges true at the cut back one second before it, so a replay
+stays right. `why` follows `waits_for` edges (through the job that holds a reservation or lease) to the root; `uses`
+lists holders. Wire: `runners/graph`, `runners/why`, `runners/uses`. Gaps: the lease and cache nodes appear only as far as
+the queue knows them (a lease from a wait's text), and `evicts` edges are not filled yet.
+
+Tests: `runners::waits::`, `runners::graph::`, `runners::local::a_setting_change_reaches_jobs_already_waiting`,
+`forseti::admit::{battery_ok_…, heavy_until_expires, a_grant_over_the_ceiling_is_clamped}`,
+`forseti::place::why_names_the_missing_device_per_runner`, `jobs_cli::tests` (golden frames) [D];
+`test/conformance/runners/graph-why-names-the-blocker.jsonl`, `runners/switch-is-user-only.jsonl` [B].
 
 ## Runners: partial rows and learned placement
 

@@ -139,6 +139,46 @@ pub fn parse_span(s: &str) -> Option<u64> {
     n.checked_mul(per)
 }
 
+/// `runner profile local …` and `runner switch …`: this machine's switches as one `runners/switch` call. LOCAL reads the
+/// laptop-only mode from `--heavy-until SPAN` (the mode ends after that span, a day at most; `0` ends it now), else
+/// from `--heavy-for SPAN`.
+fn switch_call(opt: &dyn Fn(&str) -> Option<String>, local: bool) -> villa::Result<RunnerCommand> {
+    let mut params = serde_json::Map::new();
+    if let Some(v) = opt("battery-ok") {
+        let on = one_of("--battery-ok", v, &["on", "off"])? == "on";
+        params.insert("battery_ok".into(), json!(on));
+    }
+    let span = if local { "heavy-until" } else { "heavy-for" };
+    if let Some(v) = opt(span) {
+        let ms = if v == "0" {
+            0
+        } else {
+            parse_span(&v).filter(|ms| *ms >= 60_000).ok_or_else(|| {
+                villa::Error::invalid(format!(
+                    "--{span} is a span of at least a minute like 90m or 2h, or 0, not {v:?}"
+                ))
+            })?
+        };
+        let minutes = u32::try_from(ms / 60_000).unwrap_or(u32::MAX);
+        if minutes > 24 * 60 {
+            return Err(villa::Error::invalid(format!(
+                "--{span} is a day at most, not {v:?}"
+            )));
+        }
+        params.insert("heavy_for_min".into(), json!(minutes));
+    }
+    if let Some(v) = opt("max-job-mib") {
+        let n = v.parse::<u64>().map_err(|_| {
+            villa::Error::invalid(format!("--max-job-mib is a number of MiB, not {v:?}"))
+        })?;
+        params.insert("max_job_mib".into(), json!(n));
+    }
+    Ok(RunnerCommand::Call {
+        method: "runners/switch",
+        params: serde_json::Value::Object(params),
+    })
+}
+
 /// What `runner top` keeps: the last sample of each (level, id), its values by metric name.
 pub type Latest =
     std::collections::BTreeMap<(String, String), std::collections::BTreeMap<String, f64>>;
@@ -211,7 +251,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         None => {
             return Err(villa::Error::invalid(
                 "runner needs a subcommand (list, add, check, bench, trust, profile, unbench, remove, audit, disk, \
-                 top, telemetry, reclaim, pin, cloud)",
+                 top, telemetry, reclaim, pin, cloud, why, uses, graph, switch)",
             ));
         }
     };
@@ -233,7 +273,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             "allow-admin",
             "reserve-mib",
         ],
-        "profile" => &["reserve-mib", "island"],
+        "profile" => &["reserve-mib", "island", "heavy-until", "battery-ok"],
+        "why" => &["at"],
+        "uses" => &[],
+        "graph" => &["around", "depth", "at"],
+        "switch" => &["battery-ok", "heavy-for", "max-job-mib"],
         "feature" => &["project"],
         "remove" => &["yes"],
         "audit" => &["key", "job"],
@@ -364,6 +408,55 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             Ok(RunnerCommand::Call {
                 method: "runners/set",
                 params: json!({"name": words[0], "trust": trust}),
+            })
+        }
+        // this machine's own switches: `profile local --heavy-until 2h` (the laptop-only mode, for a while) and
+        // `--battery-ok on|off`, or `switch` with the same options and `--max-job-mib`
+        "profile" if words == ["local"] => switch_call(&opt, true),
+        "switch" => {
+            want(
+                0,
+                "switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N]",
+            )?;
+            switch_call(&opt, false)
+        }
+        "why" => {
+            want(1, "why JOB [--at EPOCH_SECONDS]")?;
+            let mut params = json!({"job": words[0]});
+            if let Some(a) = opt("at") {
+                params["at"] = json!(a.parse::<u64>().map_err(|_| {
+                    villa::Error::invalid(format!("--at is epoch seconds, not {a:?}"))
+                })?);
+            }
+            Ok(RunnerCommand::Call {
+                method: "runners/why",
+                params,
+            })
+        }
+        "uses" => {
+            want(1, "uses PATH|IMAGE|CACHE")?;
+            Ok(RunnerCommand::Call {
+                method: "runners/uses",
+                params: json!({"item": words[0]}),
+            })
+        }
+        "graph" => {
+            want(0, "graph [--around NODE] [--depth N] [--at EPOCH_SECONDS]")?;
+            let mut params = serde_json::Map::new();
+            if let Some(a) = opt("around") {
+                params.insert("around".into(), json!(a));
+            }
+            for k in ["depth", "at"] {
+                if let Some(v) = opt(k) {
+                    let n = v.parse::<u64>().map_err(|_| {
+                        villa::Error::invalid(format!("--{k} is a number, not {v:?}"))
+                    })?;
+                    params.insert(k.into(), json!(n));
+                }
+            }
+            Ok(RunnerCommand::Call {
+                method: "runners/graph",
+                params: Value::Object(params),
             })
         }
         "profile" => {
@@ -1057,6 +1150,24 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
     match Client::user(env, Duration::from_secs(5)).and_then(|mut c| c.call(method, params, within))
     {
         Ok(a) => {
+            // the graph's chains and holders are lines of words
+            let key = match method {
+                "runners/why" => Some("lines"),
+                "runners/uses" => Some("holders"),
+                _ => None,
+            };
+            if let Some(key) = key {
+                let rows: Vec<String> = a[key]
+                    .as_array()
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(|l| l.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                crate::soft::out_text(&format!("{}\n", rows.join("\n")));
+                return 0;
+            }
             // `add` and `profile` answer the runner: its lack of room is said plainly, not only in the JSON
             if let Some(why) = a["no_room"].as_str() {
                 crate::soft::err_line(&(wrap(why, 0).join("\n")).to_string());
@@ -1090,6 +1201,72 @@ mod tests {
 
     fn p(args: &[&str]) -> villa::Result<RunnerCommand> {
         parse(args.iter().map(OsString::from))
+    }
+
+    /// Pattern D (Task 33, 39): `runner why`, `uses`, `graph`, `switch` and `profile local --heavy-until` are one call
+    /// each; the laptop-only mode is a span of a minute to a day, and `0` ends it.
+    #[test]
+    fn the_graph_and_switch_commands_are_one_call_each() {
+        assert_eq!(
+            p(&["why", "j7"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/why",
+                params: json!({"job": "j7"}),
+            })
+        );
+        assert_eq!(
+            p(&["uses", "cargo-home"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/uses",
+                params: json!({"item": "cargo-home"}),
+            })
+        );
+        assert_eq!(
+            p(&[
+                "graph", "--around", "job:j7", "--depth", "3", "--at", "1000"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/graph",
+                params: json!({"around": "job:j7", "depth": 3, "at": 1000}),
+            })
+        );
+        assert_eq!(
+            p(&["profile", "local", "--heavy-until", "2h"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/switch",
+                params: json!({"heavy_for_min": 120}),
+            })
+        );
+        assert_eq!(
+            p(&[
+                "profile",
+                "local",
+                "--heavy-until",
+                "0",
+                "--battery-ok",
+                "on"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/switch",
+                params: json!({"battery_ok": true, "heavy_for_min": 0}),
+            })
+        );
+        assert_eq!(
+            p(&["switch", "--max-job-mib", "12288"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/switch",
+                params: json!({"max_job_mib": 12288}),
+            })
+        );
+        for bad in [
+            &["why"][..],
+            &["profile", "local", "--heavy-until", "30s"],
+            &["profile", "local", "--heavy-until", "2d"],
+            &["switch", "--battery-ok", "maybe"],
+            &["graph", "--depth", "x"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
     }
 
     fn runner(name: &str, state: &str) -> Value {

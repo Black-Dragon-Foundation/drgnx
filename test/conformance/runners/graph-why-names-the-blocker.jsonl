@@ -1,0 +1,20 @@
+{"scenario": "runners/graph-why-names-the-blocker", "requires": ["v1", "test-hooks"], "doc": "[B] The resource graph: with one job slot (DRGNX_TEST_JOB_SLOTS=1) held by a job parked on a FIFO, the first job runs_in a slot and the second waits_for what keeps it (runners/why names the slot's use in words, runners/uses lists the holder); an agent's connection may read the graph. When the first ends the second runs."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkfifo $ROOT/gate"], "expect_code": 0}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_JOB_SLOTS": "1"}, "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/start", "params": {"argv": ["sh", "-c", "cat $ROOT/gate"], "cwd": "$ROOT"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:first", "text": "$string"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:second", "text": "$string"}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "runners/why", "params": {"job": "$second"}}, "expect": {"id": 3, "result": {"lines": {"$text": "every job slot"}}}, "within_ms": 20000, "every_ms": 200}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "runners/graph", "params": {}}, "expect": {"id": 4, "result": {"edges": {"$text": "runs_in"}}}, "within_ms": 20000, "every_ms": 200}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "runners/graph", "params": {}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "result": {"nodes": "$any", "edges": "$any"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "runners/uses", "params": {"item": "local"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"holders": "$any"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "runners/graph", "params": {"around": "no-such-node"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/gate"], "expect_code": 0}
+{"do": "poll", "conn": "c", "json": {"id": 7, "method": "exec/get", "params": {"id": "$second"}}, "expect": {"id": 7, "result": {"id": "$second", "status": "done"}}, "within_ms": 20000, "every_ms": 200}

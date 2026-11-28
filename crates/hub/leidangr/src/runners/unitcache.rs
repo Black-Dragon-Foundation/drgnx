@@ -40,6 +40,9 @@ pub struct UnitCache {
     pub whole_tree: Vec<String>,
     pub global_dirs: Vec<String>,
     pub extra_files: Vec<String>,
+    /// `key-paths`: `(unit, path prefixes)` the unit claims ([`forseti::passkey::Extras::key_paths`]).
+    #[serde(default)]
+    pub key_paths: Vec<(String, Vec<String>)>,
     /// The job's command with `{rows}` kept where a selection goes.
     pub template: Vec<String>,
     /// The check asked for rows (`STAGE=A,B`): the stage never skips or records.
@@ -185,6 +188,10 @@ impl UnitCache {
             whole_tree: canon.get("key-whole-tree").map(strs).unwrap_or_default(),
             global_dirs: canon.get("key-global-dirs").map(strs).unwrap_or_default(),
             extra_files: canon.get("key-extra-files").map(strs).unwrap_or_default(),
+            key_paths: match canon.get("key-paths") {
+                Some(Canon::Plist(kv)) => kv.iter().map(|(u, v)| (u.clone(), strs(v))).collect(),
+                _ => vec![],
+            },
             template: template.to_vec(),
             filtered,
             tree_key: tree_key.to_string(),
@@ -198,6 +205,7 @@ impl UnitCache {
             whole_tree: self.whole_tree.clone(),
             global_dirs: self.global_dirs.clone(),
             files: self.extra_files.clone(),
+            key_paths: self.key_paths.clone(),
         }
     }
 

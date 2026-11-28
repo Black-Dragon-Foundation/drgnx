@@ -29,9 +29,49 @@ snapshot, whatever you edit meanwhile.
 - `--wait` (the default) follows the stages and writes `summary.txt` (`STAGE rc=N`, `rc=no-result` for a stage that
   never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). It exits 0 when every stage
   passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
-- A job that waits ten minutes is said so, once.
+- Waits are announced: `--wait` says why a stage waits when the wait starts, when its reason changes to another kind, and
+  every five minutes while it lasts; a job that waits ten minutes is also said so, once. The hub keeps each job's waits
+  (14 days) and `jobs why J` lists them: `waited 12 min for: …`.
+- No stage words: the project file's `default-pipeline` runs. A file without one asks you to name the stages.
+- A stage ended because what it needs (an artifact, another stage) failed shows `setup rc=1` first in `summary.txt`, and
+  the stages after it `rc=no-result`.
 - `--role gate` marks a merge gate's run: the project file is read from the base commit, nothing is reused. Only you may
   ask for it; an agent's check is an author's.
+
+## The live view
+
+`ratatoskr jobs` (and `--once`) show each waiting job's place under it (`3rd of 7, oldest first; the head needs 8000
+MiB`), and under a machine its notes: the btrfs allocation with an alarm line when under 4 GiB is unallocated (a heavy
+job then waits; `runner disk` shows the balance command).
+
+When no machine can take a job because of a missing device, `jobs why` names each machine and what it lacks:
+`desktop: no /dev/kvm; local: no /dev/kvm, gpu`.
+
+A stuck job's stop leaves a report, `<hub state>/reports/<time>-<job>.txt`, and sends one notice that names it.
+
+### This machine's switches
+
+```
+ratatoskr runner switch                                   # show them
+ratatoskr runner switch --battery-ok on|off               # jobs may start on battery (flagged in their records); off pauses (the default)
+ratatoskr runner profile local --heavy-until 2h           # laptop-only mode: heavy jobs may run here for 2 h (a day at most); 0 ends it now
+ratatoskr runner switch --max-job-mib 12288               # the most memory one job is given here; 0 removes the ceiling
+```
+
+Only your own connection changes them (an agent's session may read). The laptop keeps its 2 GiB for you in laptop-only
+mode, and every try reads the current switches, so a change reaches jobs already waiting.
+
+## Who holds what
+
+The hub keeps a graph of the runners' resources: runner, slot, job, stage, reservation, output-folder lease, cache,
+image, artifact and disk item, with the edges `runs_in`, `holds`, `uses`, `waits_for`, `stored_on` and `evicts`. Each
+change of an edge is kept for 14 days, so you can ask about a past time.
+
+```
+ratatoskr runner why J [--at SECONDS]       # J's wait chain to its root: "waits for memory: job:a reserves 8000 MiB until …"
+ratatoskr runner uses PATH|IMAGE|CACHE      # who holds or uses it now
+ratatoskr runner graph [--around NODE] [--depth N] [--at SECONDS]   # JSON: nodes and edges
+```
 
 ## Green
 

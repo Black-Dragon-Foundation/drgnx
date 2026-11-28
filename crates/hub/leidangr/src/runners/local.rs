@@ -119,9 +119,58 @@ pub struct LocalRunner {
     root: PathBuf,
     /// When the ladder last stopped a job (seconds since the epoch; 0: never).
     last_kill: AtomicU64,
+    /// The runner settings that change admission here, read at every try so a change reaches the jobs already waiting
+    /// (the shell re-read its knobs on every try): `battery_ok`, the laptop-only mode's end (0: none) and the per-job
+    /// memory ceiling (0: none).
+    battery_ok: AtomicBool,
+    heavy_until: AtomicU64,
+    max_job_mib: AtomicU64,
 }
 
 impl LocalRunner {
+    /// `battery_ok` set or cleared: from the next try on, jobs may start on battery (their runs are flagged).
+    pub fn set_battery_ok(&self, ok: bool) {
+        self.battery_ok.store(ok, Ordering::Relaxed);
+    }
+
+    /// The laptop-only mode until UNTIL (unix seconds), none to end it now.
+    pub fn set_heavy_until(&self, until: Option<u64>) {
+        self.heavy_until
+            .store(until.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// The per-job memory ceiling, MiB; none for no ceiling.
+    pub fn set_max_job_mib(&self, mib: Option<u64>) {
+        self.max_job_mib.store(mib.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// The switches as set: `battery_ok`, the laptop-only mode's end and the per-job ceiling.
+    pub fn switches(&self) -> (bool, Option<u64>, Option<u64>) {
+        let until = self.heavy_until.load(Ordering::Relaxed);
+        let ceiling = self.max_job_mib.load(Ordering::Relaxed);
+        (
+            self.battery_ok.load(Ordering::Relaxed),
+            (until > 0).then_some(until),
+            (ceiling > 0).then_some(ceiling),
+        )
+    }
+
+    /// Whether the laptop-only mode is on at NOW (every heavy run it allows says so).
+    pub fn heavy_mode_at(&self, now: u64) -> bool {
+        self.heavy_until.load(Ordering::Relaxed) > now
+    }
+
+    /// This machine's limits now: [`local_limits`] with the settings above.
+    pub fn limits(&self, mem_total_mib: u64, cores: u32) -> Limits {
+        let until = self.heavy_until.load(Ordering::Relaxed);
+        let ceiling = self.max_job_mib.load(Ordering::Relaxed);
+        local_limits(mem_total_mib, cores)
+            .with_battery_ok(self.battery_ok.load(Ordering::Relaxed))
+            .with_heavy_until((until > 0).then_some(until))
+            .with_max_job_mib((ceiling > 0).then_some(ceiling))
+            .unwrap_or_else(|_| local_limits(mem_total_mib, cores))
+    }
+
     /// This machine, admitting by ADMISSION; its jobs' disk is FOLDER's filesystem.
     pub fn new(admission: Admission, folder: &Path) -> LocalRunner {
         #[cfg(target_os = "linux")]
@@ -144,6 +193,9 @@ impl LocalRunner {
             warned: AtomicBool::new(false),
             root: folder.to_path_buf(),
             last_kill: AtomicU64::new(0),
+            battery_ok: AtomicBool::new(false),
+            heavy_until: AtomicU64::new(0),
+            max_job_mib: AtomicU64::new(0),
         }
     }
 
@@ -156,7 +208,7 @@ impl LocalRunner {
             let Ok(mem) = p.memory() else {
                 return vec![];
             };
-            let limits = local_limits(mem.total_mib, cores);
+            let limits = self.limits(mem.total_mib, cores);
             let Ok(mut m) = p.machine(now, &limits) else {
                 return vec![];
             };
@@ -310,7 +362,7 @@ impl LocalRunner {
         let reservations = p.reservations();
         reservations.with_admit_lock(|| {
             let mem = p.memory()?;
-            let limits = local_limits(mem.total_mib, cores);
+            let limits = self.limits(mem.total_mib, cores);
             let mut m = p.machine(now, &limits)?;
             m.running = running.to_vec();
             m.last_start = last.at;
@@ -345,7 +397,7 @@ impl LocalRunner {
         #[cfg(target_os = "linux")]
         if let (Admission::Live, Some(p)) = (self.admission, &self.probe) {
             let cores = p.cpus_usable().map(|c| c.len() as u32).unwrap_or(1);
-            let limits = local_limits(p.memory().ok()?.total_mib, cores);
+            let limits = self.limits(p.memory().ok()?.total_mib, cores);
             let mut m = p.machine(now, &limits).ok()?;
             m.running = running.to_vec();
             m.last_start = last.at;
@@ -446,7 +498,7 @@ pub fn admit_on(
             reserve_mib: job.spec.mem_mib.min,
         }
     } else {
-        forseti::size(job, exp, &budget, 1)
+        forseti::admit::size_capped(job, exp, &budget, 1, limits.max_job_mib)
     })
 }
 
@@ -612,6 +664,43 @@ mod tests {
             admit_on(&heavy, Priority::P3, &unknown(), &m, &limits),
             Err(WaitReason::Mode)
         );
+    }
+
+    /// [D] pure (Task 33): a setting change reaches a job that is already waiting, because every try reads the
+    /// settings: the heavy job held by the light-only rule starts after `heavy_until` is set and waits again after it
+    /// ended; a battery wait ends with `battery_ok`.
+    #[test]
+    fn a_setting_change_reaches_jobs_already_waiting() {
+        let r = LocalRunner::new(Admission::Fixed(4), Path::new("/"));
+        let mut heavy = job();
+        heavy.spec.weight = forseti::Weight::Heavy;
+        let m = laptop(1000);
+        let try_heavy =
+            |m: &MachineState| admit_on(&heavy, Priority::P3, &unknown(), m, &r.limits(32768, 16));
+        assert_eq!(try_heavy(&m), Err(WaitReason::Mode), "held while it waits");
+        r.set_heavy_until(Some(1600));
+        assert!(try_heavy(&m).is_ok(), "the next try sees the setting");
+        assert!(r.heavy_mode_at(1000));
+        let mut later = laptop(1600);
+        later.now = 1600;
+        assert_eq!(
+            try_heavy(&later),
+            Err(WaitReason::Mode),
+            "it ends by itself"
+        );
+        assert!(!r.heavy_mode_at(1600));
+        // the battery: a wait that ends when the setting is switched on, and back
+        let mut b = laptop(1000);
+        b.on_ac = false;
+        let light = || admit_on(&job(), Priority::P3, &unknown(), &b, &r.limits(32768, 16));
+        assert_eq!(light(), Err(WaitReason::OnBattery));
+        r.set_battery_ok(true);
+        assert!(light().is_ok());
+        r.set_battery_ok(false);
+        assert_eq!(light(), Err(WaitReason::OnBattery));
+        // a ceiling on one job's memory, as set
+        r.set_max_job_mib(Some(1024));
+        assert_eq!(r.limits(32768, 16).max_job_mib, Some(1024));
     }
 
     /// [D] pure: the laptop keeps 2 GiB for its user (a job that would take it waits), and the app gate holds every

@@ -365,6 +365,9 @@ pub struct Inner {
     /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
     /// when the check ends (`ratatoskr`'s `exec::check::start`).
     pub frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
+    /// Turns true once the queue is put back after a restart ([`Inner::restore`]); a read of the jobs waits for it
+    /// ([`Runner::restored`]), so a queued job is never shown before its queue row (its `waiting`) is back.
+    restored: tokio::sync::watch::Sender<bool>,
 }
 
 /// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
@@ -609,6 +612,10 @@ pub struct Runner {
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
     starting: Mutex<Vec<PathBuf>>,
     unsettled: Arc<Unsettled>,
+    /// test-hooks: a merge gate asked about a tree and found a run with no result yet ([`Runner::held_start`] waits for
+    /// it). A permit, so the order of the two never matters.
+    #[cfg(feature = "test-hooks")]
+    gate_waited: tokio::sync::Notify,
 }
 
 impl Default for Runner {
@@ -620,6 +627,8 @@ impl Default for Runner {
             no_cache: Mutex::default(),
             starting: Mutex::default(),
             unsettled: Arc::default(),
+            #[cfg(feature = "test-hooks")]
+            gate_waited: tokio::sync::Notify::new(),
         }
     }
 }
@@ -864,6 +873,7 @@ impl Runner {
                 admit: Mutex::default(),
                 projects: tokio::sync::OnceCell::new(),
                 frozen: Mutex::default(),
+                restored: tokio::sync::watch::channel(false).0,
             });
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
             let weak = Arc::downgrade(&inner);
@@ -986,6 +996,15 @@ impl Runner {
 
     pub fn get(&self, id: &str) -> Option<ExecRow> {
         self.inner.get()?.row(id)
+    }
+
+    /// Returns once the queue is back after a restart (at once on a hub that found no queued job to put back): a
+    /// queued job's row is read after this, or it has no `waiting` yet.
+    pub async fn restored(&self) {
+        if let Some(i) = self.inner.get() {
+            let mut rx = i.restored.subscribe();
+            crate::soft::done(rx.wait_for(|done| *done).await.map(|_| ()), "restored");
+        }
     }
 
     /// Raises queued job ID to priority 1; its row, or none when no queue holds it.
@@ -1156,7 +1175,19 @@ impl Runner {
         let real = crate::clock::blocking(move || std::fs::canonicalize(&t).unwrap_or(t))
             .await
             .unwrap_or_else(|_| top.to_path_buf());
-        self.busy_in(&real)
+        let busy = self.busy_in(&real);
+        #[cfg(feature = "test-hooks")]
+        if busy {
+            self.gate_waited.notify_one();
+        }
+        busy
+    }
+
+    /// test-hooks: returns once a merge gate has found a run in a tree with no result yet (at once if one already
+    /// has): a start held here answers only after the gates wait for it, as a slow machine's does, whatever the load.
+    #[cfg(feature = "test-hooks")]
+    pub async fn held_start(&self) {
+        self.gate_waited.notified().await;
     }
 
     /// Whether a run in TOP (or a folder inside it) has no result yet: a session's `exec/start` there on its way, a
@@ -2880,6 +2911,8 @@ impl Inner {
     /// Watch every job a hub before this one left without a result.
     fn reattach(self: &Arc<Self>) {
         let Ok(rd) = std::fs::read_dir(&self.root) else {
+            // no folder of jobs: nothing to put back
+            self.restored.send_replace(true);
             return;
         };
         let mut running = HashSet::new();
@@ -2962,10 +2995,12 @@ impl Inner {
         // jobs that waited when the last hub ended wait again, oldest first
         waiting.sort_by(|a, b| a.0.total_cmp(&b.0));
         let me = self.clone();
-        crate::clock::spawn(
-            "exec:queue-restore",
-            me.restore(waiting.into_iter().map(|(_, id)| id).collect()),
-        );
+        crate::clock::spawn("exec:queue-restore", async move {
+            me.clone()
+                .restore(waiting.into_iter().map(|(_, id)| id).collect())
+                .await;
+            me.restored.send_replace(true);
+        });
         self.prune();
         // a podman client that died with the last hub leaves its container (and a networked job its sidecar): remove
         // those of this hub's label no running job owns, and the relay images of an older binary

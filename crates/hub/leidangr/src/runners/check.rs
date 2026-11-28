@@ -185,6 +185,32 @@ pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
         out.push(w.clone());
         Ok(())
     }
+    // no words: the file's `default-pipeline`, never a list of the core's own
+    let default;
+    let words = if words.is_empty() {
+        let Some(d) = &pack.default_pipeline else {
+            return Err(villa::Error::invalid(format!(
+                "no stage words, and the project file names no `default-pipeline` (stages: {}; pipelines: {})",
+                pack.stages
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                pack.pipelines
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        };
+        default = [Word {
+            stage: d.clone(),
+            select: None,
+        }];
+        &default[..]
+    } else {
+        words
+    };
     let mut out = vec![];
     for w in words {
         if let Some(p) = pack.pipelines.iter().find(|p| p.name == w.stage) {
@@ -287,6 +313,31 @@ fn seconds(c: &Canon, key: &str) -> Option<u64> {
         }
         _ => None,
     }
+}
+
+/// `wall-min`: the stage's wall-clock limit in minutes, as seconds.
+fn wall_min(c: &Canon) -> Option<u64> {
+    match c.get("wall-min")? {
+        Canon::Int(n) => u64::try_from(*n).ok().filter(|m| *m > 0).map(|m| m * 60),
+        _ => None,
+    }
+}
+
+/// ARGV behind a look for each of TOOLS on the image's path: a missing one ends the job with 127, saying which, before
+/// the command starts.
+pub fn toolcheck_argv(tools: &[String], argv: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = [
+        "sh",
+        "-c",
+        "for t in $1; do command -v \"$t\" >/dev/null 2>&1 || { echo \"toolcheck: the image has no $t\" >&2; exit 127; }; done; shift; exec \"$@\"",
+        "toolcheck",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    out.push(tools.join(" "));
+    out.extend(argv);
+    out
 }
 
 fn steps_of(c: &Canon) -> Vec<Vec<String>> {
@@ -605,6 +656,16 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         }
         (None, true) => {}
     }
+    // the programs the stage's image must have (the pack's, then the stage's own): looked up before the command starts
+    if !e.host {
+        let mut tools = found.pack.tools.clone();
+        tools.extend(strs(&canon, "tools"));
+        tools.sort();
+        tools.dedup();
+        if !tools.is_empty() {
+            argv = toolcheck_argv(&tools, argv);
+        }
+    }
     let timing = str_of(&canon, "lane").as_deref() == Some("timing");
     let class = e.class;
     let mut flags = vec![
@@ -700,7 +761,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         outputs: e.outputs.clone(),
         mem_mib: int_pair(&canon, "mem"),
         cores: int_pair(&canon, "cores").map(|(a, b)| (a as u32, b as u32)),
-        timeout_s: seconds(&canon, "timebox"),
+        timeout_s: seconds(&canon, "timebox").or_else(|| wall_min(&canon)),
         features: strs(&canon, "features"),
         heavy: class != Class::Light,
         suite,

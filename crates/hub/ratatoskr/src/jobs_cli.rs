@@ -527,6 +527,16 @@ pub fn render_status(s: &JobsStatus) -> String {
                 ),
             };
             out.push_str(&format!("  {}  {state}  {name}  {detail}\n", j.id));
+            if let Some(w) = s.waiters.iter().find(|w| w.job == j.id) {
+                out.push_str(&format!(
+                    "      {}\n",
+                    crate::runners::waits::place_line(
+                        w.place as usize,
+                        w.total as usize,
+                        w.head_need_mib
+                    )
+                ));
+            }
         }
     }
     out.push_str("machines\n");
@@ -554,6 +564,9 @@ pub fn render_status(s: &JobsStatus) -> String {
         }
         line.push('\n');
         out.push_str(&line);
+        for n in &m.notes {
+            out.push_str(&format!("    {n}\n"));
+        }
     }
     out
 }
@@ -592,6 +605,13 @@ fn state_verdict(state: &str) -> Verdict {
 pub fn summary_of(state: &CheckState) -> (String, i32) {
     let mut rows = vec![];
     let mut verdicts = vec![];
+    // a stage that ended because what it needs (an artifact, a stage) failed: the shell's `setup rc=1`, then the stages
+    // after it with no result
+    if state.stages.iter().any(|s| {
+        s.state.starts_with("infra: artifact ") || s.state.starts_with("infra: needed job ")
+    }) {
+        rows.push(("setup".to_string(), "1".to_string()));
+    }
     for s in &state.stages {
         let v = state_verdict(&s.state);
         verdicts.push(v);
@@ -748,6 +768,8 @@ fn follow_check(
     // when each stage was first seen waiting, and the ones already told they waited ten minutes (once each)
     let mut waiting: Vec<(String, u64)> = vec![];
     let mut told: Vec<String> = vec![];
+    // when each waiting job was last said, for the five-minute repeat
+    let mut heard: Vec<(String, u64)> = vec![];
     let state: CheckState = loop {
         let s: CheckState = decode(call(
             client,
@@ -778,10 +800,35 @@ fn follow_check(
                     .map(|st| (j.clone(), *since, st.state.clone()))
             })
             .collect();
+        let mut ten_now: Vec<String> = vec![];
         for (j, since, why) in rows {
             if now.saturating_sub(since) >= crate::runners::checks::WAIT_NOTICE_S {
                 say(&format!("job {j} has waited 10 min: {why}"));
+                ten_now.push(j.clone());
                 told.push(j);
+            }
+        }
+        // a wait that goes on is said again every five minutes (the 10-minute notice above stands for its own poll)
+        for st in &s.stages {
+            let Some((_, since)) = waiting.iter().find(|(j, _)| j == &st.job) else {
+                heard.retain(|(j, _)| j != &st.job);
+                continue;
+            };
+            let last = heard
+                .iter()
+                .find(|(j, _)| j == &st.job)
+                .map_or(*since, |(_, t)| *t);
+            if now.saturating_sub(last) >= crate::runners::waits::REPEAT_S {
+                if !ten_now.contains(&st.job) {
+                    say(&format!(
+                        "job {} still waits ({} min): {}",
+                        st.job,
+                        now.saturating_sub(*since) / 60,
+                        st.state
+                    ));
+                }
+                heard.retain(|(j, _)| j != &st.job);
+                heard.push((st.job.clone(), now));
             }
         }
         for st in &s.stages {
@@ -1200,6 +1247,7 @@ mod tests {
             psi: Some((1.0, 12.0, 3.0)),
             island: island.map(String::from),
             disk: vec![("job-folder".into(), 3 << 30), ("cache".into(), 5 << 29)],
+            notes: vec![],
         }
     }
 
@@ -1209,6 +1257,7 @@ mod tests {
         let s = JobsStatus {
             jobs: vec![],
             machines: vec![machine("local", None)],
+            waiters: vec![],
         };
         assert_eq!(
             render_status(&s),
@@ -1240,6 +1289,7 @@ mod tests {
                 ),
             ],
             machines: vec![machine("r1", Some("j9"))],
+            waiters: vec![],
         };
         assert_eq!(
             render_status(&s),
@@ -1251,6 +1301,51 @@ mod tests {
              machines\n  \
              r1: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island held by j9, \
              disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+        );
+    }
+
+    /// [D] pure (Task 33, golden): a waiter's place line, and a machine's btrfs line with its alarm.
+    #[test]
+    fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
+        use runstav::methods::runners::WaiterLine;
+        let mut m = machine("desk", None);
+        m.notes = vec![
+            "btrfs: 2.5 GiB unallocated".into(),
+            "ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance".into(),
+        ];
+        let s = JobsStatus {
+            jobs: vec![
+                row("j2", ExecStatus::Queued, None, Some("needs 8000 MiB")),
+                row("j3", ExecStatus::Queued, None, Some("needs 4000 MiB")),
+            ],
+            machines: vec![m],
+            waiters: vec![
+                WaiterLine {
+                    job: "j2".into(),
+                    place: 1,
+                    total: 2,
+                    head_need_mib: Some(8000),
+                },
+                WaiterLine {
+                    job: "j3".into(),
+                    place: 2,
+                    total: 2,
+                    head_need_mib: Some(8000),
+                },
+            ],
+        };
+        assert_eq!(
+            render_status(&s),
+            "jobs\n  \
+             j2  waiting  stage-j2  needs 8000 MiB\n      \
+             1st of 2, oldest first\n  \
+             j3  waiting  stage-j3  needs 4000 MiB\n      \
+             2nd of 2, oldest first; the head needs 8000 MiB\n\
+             machines\n  \
+             desk: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
+             disk job-folder 3.0 GiB, cache 2.5 GiB\n    \
+             btrfs: 2.5 GiB unallocated\n    \
+             ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance\n"
         );
     }
 

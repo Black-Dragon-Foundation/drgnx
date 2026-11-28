@@ -56,6 +56,8 @@ const TOP: &[&str] = &[
     "gate",
     "defaults",
     "policy-files",
+    "default-pipeline",
+    "tools",
 ];
 const STAGE_ONLY: &[&str] = &[
     "host",
@@ -70,6 +72,9 @@ const STAGE_ONLY: &[&str] = &[
     "key-whole-tree",
     "key-global-dirs",
     "key-extra-files",
+    "key-paths",
+    "wall-min",
+    "tools",
 ];
 const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain", "path"];
 const TOOLCHAIN: &[&str] = &["image", "env"];
@@ -207,6 +212,10 @@ pub struct JobPack {
     /// `[defaults]`: the stage fields an entry leaves out.
     pub defaults: Canon,
     pub policy_files: Vec<String>,
+    /// `default-pipeline`: the pipeline `jobs check` runs when it is given no stage words.
+    pub default_pipeline: Option<String>,
+    /// `tools`: programs every stage's image must have (a stage's own `tools` add to them).
+    pub tools: Vec<String>,
     /// The entries an overlay replaced (stage and artifact names), for `jobs pack show`.
     pub replaced: Vec<String>,
     /// The project's own presets (`.drgnx/presets/`), set by the caller that read them: they win over the built-in
@@ -366,6 +375,13 @@ fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool)
         }
         i += 1;
     }
+}
+
+/// A program name the toolcheck can look up: letters, digits and `._+-`.
+pub fn tool_name(t: &str) -> bool {
+    !t.is_empty()
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
 }
 
 fn digest_ok(image: &str) -> bool {
@@ -854,7 +870,25 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         .get("policy-files")
         .map(|p| strings(&mut cx, p, "policy-files"))
         .unwrap_or_default();
+    let default_pipeline = root
+        .get("default-pipeline")
+        .and_then(str_of)
+        .map(String::from);
+    let tools = root
+        .get("tools")
+        .map(|t| strings(&mut cx, t, "tools"))
+        .unwrap_or_default();
+    for t in &tools {
+        if !tool_name(t) {
+            cx.err(
+                root.get("tools").and_then(|i| i.span()),
+                format!("`tools` names programs on a path: `{t}` is not a program name"),
+            );
+        }
+    }
     let pack = JobPack {
+        default_pipeline,
+        tools,
         version: version.unwrap_or(0),
         project,
         toolchains,
@@ -965,6 +999,14 @@ impl JobPack {
                     );
                 }
             }
+        }
+        if let Some(d) = &self.default_pipeline
+            && !self.pipelines.iter().any(|p| &p.name == d)
+        {
+            bad(
+                1,
+                format!("`default-pipeline` names `{d}`, which is not one of the `[pipelines]`"),
+            );
         }
         if let Some(g) = &self.gate {
             for s in g.stages.iter().chain(g.max_age.iter().map(|(s, _)| s)) {

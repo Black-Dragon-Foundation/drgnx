@@ -443,18 +443,13 @@ async fn start_as(
             .map(|wt| f.core.exec.starting(wt)),
         _ => None,
     };
-    // `RATATOSKR_TEST_EXEC_START_DELAY_MS` (test-hooks): a session's start answers that late, as a slow machine's
+    // `RATATOSKR_TEST_EXEC_START_HELD` (test-hooks): a session's start answers only after a merge gate has found it on
+    // its way and waits for it, as a slow machine's does; held on that event, not on a clock, so load changes nothing
     #[cfg(feature = "test-hooks")]
     if c.sid.is_some() && gate.is_none() {
-        static DELAY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-        let ms = *DELAY.get_or_init(|| {
-            std::env::var("RATATOSKR_TEST_EXEC_START_DELAY_MS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0)
-        });
-        if ms > 0 {
-            crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
+        static HELD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *HELD.get_or_init(|| std::env::var_os("RATATOSKR_TEST_EXEC_START_HELD").is_some()) {
+            f.core.exec.held_start().await;
         }
     }
     // the hub sets an agent's job's priority; only the user's connections choose one
@@ -678,12 +673,17 @@ impl Phases {
 }
 
 pub async fn get(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
-    visible(runner(f)?, c, p.id.as_str())
+    let r = runner(f)?;
+    // after a restart the queue is put back in the background: a queued job read before that has no `waiting`
+    r.restored().await;
+    visible(r, c, p.id.as_str())
 }
 
 pub async fn list(f: &Front, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
+    let r = runner(f)?;
+    r.restored().await;
     Ok(Jobs {
-        jobs: runner(f)?.list(
+        jobs: r.list(
             p.session.as_ref().map(|s| s.as_str()),
             p.running == Some(true),
         ),

@@ -70,7 +70,7 @@ pub async fn check_state(f: &Front, _: &Caller, p: CheckRef) -> Result<CheckStat
 pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error> {
     let q = crate::exec::queue(f)?;
     // the user sees every job; a session only its own (the others hold the user's argv and folders)
-    let jobs = f
+    let jobs: Vec<_> = f
         .core
         .exec
         .list(None, false)
@@ -79,9 +79,16 @@ pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error
         .filter(|r| !is_session(c) || r.session == c.sid)
         .collect();
     let now = crate::clock::wall_secs() as u64;
+    // a place is shown for the jobs the caller may see
+    let waiters = q
+        .waiter_lines()
+        .into_iter()
+        .filter(|w| jobs.iter().any(|j| j.id == w.job))
+        .collect();
     Ok(JobsStatus {
         jobs,
         machines: q.machine_block(now),
+        waiters,
     })
 }
 
@@ -209,6 +216,105 @@ pub async fn records_prune(
     let now = crate::clock::wall_secs() as u64;
     Ok(runstav::methods::runners::RecordsPruned {
         pruned: u32::try_from(q.prune_records(now)).unwrap_or(u32::MAX),
+    })
+}
+
+/// `runners/graph`: the resource graph now or at a past time, or the subgraph around a node.
+pub async fn graph(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::runners::GraphParams,
+) -> Result<runstav::methods::runners::GraphAnswer, Error> {
+    use leidangr::runners::graph as g;
+    let q = crate::exec::queue(f)?;
+    let whole = q.graph_at(p.at);
+    let shown = match &p.around {
+        None => whole,
+        Some(a) => {
+            let name = a.as_str();
+            let centre = whole
+                .nodes
+                .keys()
+                .find(|n| n.as_str() == name || n.rsplit_once(':').is_some_and(|(_, x)| x == name))
+                .cloned()
+                .ok_or_else(|| {
+                    error(
+                        ErrorCode::InvalidParams,
+                        format!("no node {name} in the graph"),
+                    )
+                })?;
+            whole.around(&centre, p.depth.unwrap_or(2))
+        }
+    };
+    Ok(runstav::methods::runners::GraphAnswer {
+        nodes: shown
+            .nodes
+            .iter()
+            .map(|(id, k)| runstav::methods::runners::GraphNode {
+                id: id.clone(),
+                kind: k.name().to_string(),
+            })
+            .collect(),
+        edges: shown
+            .edges
+            .iter()
+            .map(|e: &g::Edge| runstav::methods::runners::GraphEdge {
+                from: e.from.clone(),
+                to: e.to.clone(),
+                rel: e.rel.name().to_string(),
+                note: e.note.clone(),
+            })
+            .collect(),
+    })
+}
+
+/// `runners/why`: a job's wait chain to its root.
+pub async fn runner_why(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::runners::RunnerWhyParams,
+) -> Result<runstav::methods::runners::RunnerWhy, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(runstav::methods::runners::RunnerWhy {
+        lines: leidangr::runners::graph::why(&q.graph_at(p.at), p.job.as_str()),
+    })
+}
+
+/// `runners/uses`: who holds or uses an item.
+pub async fn runner_uses(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::runners::RunnerUsesParams,
+) -> Result<runstav::methods::runners::RunnerUses, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(runstav::methods::runners::RunnerUses {
+        holders: leidangr::runners::graph::uses(&q.graph_at(None), p.item.as_str()),
+    })
+}
+
+/// `runners/switch`: this machine's switches, set by the user's connection only.
+pub async fn switch(
+    f: &Front,
+    c: &Caller,
+    p: runstav::methods::runners::SwitchParams,
+) -> Result<runstav::methods::runners::Switches, Error> {
+    if p.battery_ok.is_some() || p.heavy_for_min.is_some() || p.max_job_mib.is_some() {
+        user_only(c, "runner switches")?;
+    }
+    if p.heavy_for_min.is_some_and(|m| m > 24 * 60) {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "heavy_for_min: the laptop-only mode lasts at most a day (1440 minutes)",
+        ));
+    }
+    let q = crate::exec::queue(f)?;
+    let now = crate::clock::wall_secs() as u64;
+    let (battery_ok, heavy_until, max_job_mib) =
+        q.switches(p.battery_ok, p.heavy_for_min, p.max_job_mib, now);
+    Ok(runstav::methods::runners::Switches {
+        battery_ok,
+        heavy_until,
+        max_job_mib,
     })
 }
 
