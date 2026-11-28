@@ -2242,22 +2242,16 @@ pub async fn import_core(
     let is_fresh = |p: &Path| fresh.iter().any(|f| f.path == p);
     let mut files = Vec::new();
     for f in &found {
-        let has = !pieces(db, &f.path).await?.is_empty();
-        if adopted.contains(&f.path) {
-            files.push(ImportedFile {
-                path: f.path.to_string_lossy().into_owned(),
-                kind: f.kind,
-                entity: pieces(db, &f.path).await?.first().map(|p| p.id.clone()),
-                entities: 0,
-                ops: 0,
-            });
-        } else if dry || !has {
+        let held = pieces(db, &f.path).await?;
+        // a mirror, or an imported file the graph holds already, is listed as it is (the one-way read below takes an
+        // imported file's edits); a new file, or any file in a dry run, is imported
+        if !adopted.contains(&f.path) && (dry || held.is_empty()) {
             files.push(import_one(db, f, dry, is_fresh(&f.path), meta()).await?);
         } else {
             files.push(ImportedFile {
                 path: f.path.to_string_lossy().into_owned(),
                 kind: f.kind,
-                entity: pieces(db, &f.path).await?.first().map(|p| p.id.clone()),
+                entity: held.first().map(|p| p.id.clone()),
                 entities: 0,
                 ops: 0,
             });

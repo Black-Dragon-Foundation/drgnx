@@ -118,13 +118,9 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   text: a relative markdown link or a backtick path naming a record is `relates`; a plan's `**Spec:**` line (or its
   first link to a spec) is `derives`; `X.ledger.md` relates to `X.md`; an ADR's link on a line saying `Supersedes` is
   `supersedes`. Links inside code fences, to files that are not records, or out of the root are dropped.
-- **The merge.** `saga::merge::merge(file, base, live)` is the three-way merge of a view with the graph, piece by
-  piece: FILE is the file's pieces now, BASE what the hub last wrote or read of each (the digests of its last texts,
-  newest first), LIVE the graph's pieces in order. A piece changed on one side takes that side; changed on both to
-  different text, or changed in the file back to an older text of the base (a stale editor save), or changed in a
-  user-only field (`saga::merge::USER_ONLY_FIELDS`), keeps the file's text and is flagged (`Act::Conflict`); a
-  piece new in the file is created, one deleted from it retired (flagged when the graph changed it meanwhile); a
-  piece new in the graph is placed after its neighbour. An unchanged graph and file render the file byte for byte.
+- **One regime, no merge.** A file is either imported (the file is the truth: the hub reads it one way and never
+  writes it) or a mirror (its records are the truth: the hub renders it, below). There is no three-way merge of the
+  two. The fields only the user may set are `saga::user_only::USER_ONLY_FIELDS` (now `matrix`).
 - **Views.** `saga::view::render` concatenates the pieces in `seq` order: an unchanged graph renders the imported
   file byte for byte. The hub writes no header; a file still carrying the old view header loses it at its next write.
 - **Statuses.** `saga::status::normalize` maps a file's word to the graph's (`open running needs-input in-review
@@ -155,26 +151,19 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   word they cannot map is a `ParseProblem` (`FILE:LINE: task N: "wibble" is no status …`), and the file is refused.
   Set it with `ratatoskr plan status PLAN TASK STATUS [--reason TEXT]`, or `plan_write` with `status` and `reason`.
   `ratatoskr task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task.
-- **Keeping in step: `Views::sync(path)`.** One function for both directions, under a lock per file. It first writes
-  each piece's graph status into its text (`saga::status::with_status`: a DEFERRED row's status/state cell or an
-  entry's `Status:` bullet word, an Org keyword, a plan task's ticks; a text that already says it, a row of several
-  lines and a keyword of the file's own are left alone). Then it reads the file, parses it, keeps the graph's id for a
-  piece the graph knows by an older id with the same text (`align`: records adopted before the ids were keyed), and
-  merges it with the graph's pieces against the **base** (`saga::merge`, above): the base is, per piece, the digests
-  of the last 8 texts the hub wrote or read (`kv` `records-base:PATH`, kept in memory too). The merge's acts go into
-  one transaction (file edits update records, new pieces are created, deleted ones retired, both-changed ones get
-  `data.records.conflict {file, at}`, and pieces take the merge's order as `seq`); then, when the merged text differs,
-  the file is read again and, if it changed meanwhile, the merge starts over (3 times, then the file is `busy` until
-  the next change); else the text is written (tmp file, `fsync`, rename). The base becomes what was written, except
-  for conflicted pieces, which keep theirs, so they stay flagged and the file keeps its text.
+- **Reading an imported file: `Mirrors::sync(path)`.** One way only: it reads the file, parses it, keeps the graph's
+  id for a piece the graph knows by an older id with the same text (`align`: records adopted before the ids were
+  keyed) and makes the graph hold the file's text in one transaction (`structure::apply_text`: edited pieces update
+  their records, new ones are created, gone ones retired, pieces take the file's order as `seq`). The file is never
+  written, and its text wins. A mirror is never read this way (the walker lists it as it is).
 - **When it runs.** The follower (`records::follow`) syncs every file 300 ms after the last write of the front's
   methods; `records/status` and an import sync too. Newly flagged records are sent as `records-conflict {path, ids}`.
 - **Resolving.** `records/resolve {id, keep: file|graph}` (the user) or the tool `record_conflict_resolve` (a manager
   or worker, under the matrix's `graph.change`, only for files under its own project's root; `record_conflict_read` /
   `records/conflict` show both versions). `file`: the file's text becomes the record's (its status read from it);
   `graph`: the base takes the file's text, so the next sync sees only the graph changed and writes the graph's version
-  back. Either clears the flag. An agent never keeps a file's change to a user-only field (`saga::merge::USER_ONLY_FIELDS`,
-  now `matrix`); the user may.
+  back. Either clears the flag. An agent never keeps a file's change to a user-only field
+  (`saga::user_only::USER_ONLY_FIELDS`, now `matrix`); the user may.
 - **Never committed.** The hub runs no git on view files. The files stay modified in the work tree; committing them
   is the user's.
 
@@ -313,7 +302,7 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
 ## The seam: text to structure
 
 `ratatoskr::records::structure` is the step from a record file's text to the graph's structure, with no file I/O and
-no three-way merge. The importer and the file sync use it for the graph side; records kept in the stream log call it on
+no merge. The importer and the one-way read use it for the graph side; records kept in the stream log call it on
 each take of a document (and `render` to seed one).
 
 - `pieces(db, file) -> Vec<PieceRef {id, key, kind, role, seq, version}>`: the file's live pieces, in `seq` order.
@@ -321,14 +310,13 @@ each take of a document (and `render` to seed one).
   the graph knows by an older id keeps it (by its text), and the acts (new, changed and retired pieces, `seq`, the
   plan links) go in **one transaction as META's actor**. `tx` is none when the graph already holds the text (no `tx`
   row is added). A caller of class agent or extension never changes a field only the user may set
-  (`saga::merge::USER_ONLY_FIELDS`): a piece that would add, change or drop one is listed in `refused` with the reason
+  (`saga::user_only::USER_ONLY_FIELDS`): a piece that would add, change or drop one is listed in `refused` with the reason
   and left as it is; the user and the hub's own writes are not screened. The file's kind is its pieces' kind, else its
   path's (`DEFERRED.md`, `*.ledger.md`, a `plans/`, `specs/`, `decisions/` or `adr/` folder).
 - `render(db, file) -> String`: the pieces' texts in `seq` order. An unchanged graph renders the file byte for byte.
 
-The first adoption of a file goes through `apply_text` as the hub. `Views::sync` keeps the file I/O, the base, the
-three-way merge, the retries and the write; it takes the file's pieces from the seam (`ops_of`: parse and keep older
-ids) and hands the merge's acts back to it (`apply_merged`).
+The first adoption of a file goes through `apply_text` as the hub. `Mirrors::sync` (an imported file) reads the
+file and hands its text to `apply_text`; a mirror's render reads the pieces and writes the file. Neither merges.
 
 ## Scale
 

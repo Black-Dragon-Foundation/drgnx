@@ -95,7 +95,7 @@ pub async fn pieces(db: &CoordDb, file: &Path) -> villa::Result<Vec<PieceRef>> {
 
 /// TEXT as the graph's pieces of FILE: `saga` parses it, the pieces the graph knows by an older id keep it (by their
 /// text), then the acts (new, changed, retired, links, seq) go in one transaction as META's actor.  A field only the
-/// user may set (`saga::merge::USER_ONLY_FIELDS`), changed by an agent or an extension, is refused per piece and
+/// user may set (`saga::user_only::USER_ONLY_FIELDS`), changed by an agent or an extension, is refused per piece and
 /// never applied.  The file's kind is the graph's, else its path's.
 pub async fn apply_text(
     db: &CoordDb,
