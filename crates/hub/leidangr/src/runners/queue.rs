@@ -3510,7 +3510,13 @@ impl Queue {
             cands.clear();
             return (cands, held_off, no_room);
         }
+        // an artifact made on a runner keeps the job to that runner, whatever its class: the runner takes it as if
+        // everything were sent and accepted there (place's `send` too), since nowhere else can run it
+        let bound = Self::bound_to(st, job);
         for (name, r) in &st.runners {
+            if bound.as_ref().is_some_and(|b| b != name) {
+                continue;
+            }
             if r.r.trust == RunnerTrust::Shared
                 && let Some(why) = &q.shared_why
             {
@@ -3559,7 +3565,11 @@ impl Queue {
                 // install line), a Linux runner's podman, gpu and kvm
                 features: advertised(&r.features, &r.enabled, &job.spec.project, r.r.trust),
                 state: r.state.clone(),
-                accept: r.r.accept,
+                accept: if bound.is_some() {
+                    Accept::All
+                } else {
+                    r.r.accept
+                },
                 link_bps: None,
                 missing_bytes,
                 start_s: 0.0,
@@ -3609,16 +3619,34 @@ impl Queue {
         })
     }
 
-    /// Why no machine can ever take queued job J, or None: this machine refuses it ([`Self::local_refusal`]) and its
-    /// tree is in no registered project, so it goes to no runner either (nothing it waits for can change that: the
-    /// project was resolved at submit).
+    /// The runner an artifact JOB uses was made on (no artifact moves between machines), if one was: the job runs
+    /// there or nowhere.
+    fn bound_to(st: &St, job: &Job) -> Option<String> {
+        job.spec.artifacts.iter().find_map(|a| {
+            let (on, _) = st.artifacts.present_on(&a.key)?;
+            (on != LOCAL).then_some(on)
+        })
+    }
+
+    /// Why no machine can ever take queued job J, or None. This machine refuses it ([`Self::local_refusal`]: a reason
+    /// no tick changes) and no runner can ever take it: its tree is in no registered project (resolved at submit), it is
+    /// pinned here, or the runner its artifact was made on is gone. A wait a user's command can end (an allow-list
+    /// entry, a feature opt-in, a runner coming back) is no such case: it waits, its line saying what ends it.
     fn nowhere(st: &St, j: &QJob) -> Option<String> {
-        let unregistered = j.s.place.unregistered.as_ref()?;
-        let here = Self::local_refusal(st, &Self::forseti_job(j))?;
-        Some(format!(
-            "no machine can take it: {here}; and {}",
-            wait_text(&WaitReason::NotRegistered(unregistered.clone()))
-        ))
+        let job = Self::forseti_job(j);
+        let here = Self::local_refusal(st, &job)?;
+        let away = if let Some(u) = &j.s.place.unregistered {
+            wait_text(&WaitReason::NotRegistered(u.clone()))
+        } else if !j.s.place.may_leave() {
+            "it may not leave this machine".to_string()
+        } else if let Some(on) = Self::bound_to(st, &job)
+            && !st.runners.contains_key(&on)
+        {
+            format!("runner {on}, where its artifact is, is gone")
+        } else {
+            return None;
+        };
+        Some(format!("no machine can take it: {here}; and {away}"))
     }
 
     /// How a start of the job whose slot is SLOT, in IMAGE, would be on C: warm when C's last `ready` lists both.
@@ -3654,9 +3682,14 @@ impl Queue {
         let drained = (cands.len() < before).then_some(WaitReason::DrainWaits);
         let place = q.s.place.clone();
         let all = cands.clone();
+        // a job bound to its artifact's runner goes there whatever its class, unless its project sends nothing
+        let send = match q.s.place.send {
+            SendMode::Heavy if Self::bound_to(st, job).is_some() => SendMode::All,
+            s => s,
+        };
         let ctx = PlaceCtx {
             eff,
-            send: q.s.place.send.forseti(),
+            send: send.forseti(),
             machines_cell_allows: q.s.place.machines_cell,
             gates_allowed: false,
             cloud_after_s: CLOUD_AFTER_S,
@@ -5897,7 +5930,8 @@ impl Queue {
                         job: s.job.clone(),
                         state: state_of(row.verdict, Some(&end.verdict)),
                         rc: Some(super::check::rc_text(row.verdict, None)),
-                        log: None,
+                        // an ended stage's log is readable while the check goes on (`--out` copies it at once)
+                        log: row.log,
                     };
                 }
                 let state = match st.jobs.get(&s.job) {

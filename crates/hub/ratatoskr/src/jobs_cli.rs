@@ -729,10 +729,24 @@ pub fn render_why(w: &Why) -> String {
 /// Each stage of STATE that has ended (no longer queued or running) and not yet in WRITTEN: its log copied to
 /// `OUT/<stage>.log` now, so a red stage's log is there while the check goes on (and if it is stopped).
 fn write_ended_logs(
-    _state: &CheckState,
-    _out: &Path,
-    _written: &mut Vec<String>,
+    state: &CheckState,
+    out: &Path,
+    written: &mut Vec<String>,
 ) -> villa::Result<()> {
+    for st in &state.stages {
+        if st.state.starts_with("queued")
+            || st.state.starts_with("running")
+            || written.contains(&st.stage)
+        {
+            continue;
+        }
+        let Some(bytes) = st.log.as_ref().and_then(|l| crate::fsio::read(l).ok()) else {
+            continue;
+        };
+        std::fs::create_dir_all(out)?;
+        crate::fsio::write(out.join(format!("{}.log", st.stage)), bytes)?;
+        written.push(st.stage.clone());
+    }
     Ok(())
 }
 

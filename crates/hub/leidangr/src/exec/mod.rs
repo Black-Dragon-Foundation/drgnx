@@ -811,9 +811,10 @@ fn now() -> f64 {
 }
 
 /// Whether job S that `runtime.db` kept comes back into the queue at a restart: META, its folder here has a meta; ENDED,
-/// it has an end.
-fn restorable(_s: &queue::Stored, meta: bool, ended: bool) -> bool {
-    meta && !ended
+/// it has an end. An artifact build the queue made has no folder until it runs here (none, when it runs on a runner):
+/// it comes back too, or its row and the rows of the stages that need it stay queued for ever.
+fn restorable(s: &queue::Stored, meta: bool, ended: bool) -> bool {
+    !ended && (meta || s.submit.spec.derived.build.is_some())
 }
 
 fn refusal(message: impl Into<String>) -> Refusal {
