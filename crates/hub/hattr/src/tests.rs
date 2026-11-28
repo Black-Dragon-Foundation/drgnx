@@ -600,6 +600,26 @@ fn a_bad_profile_has_a_path() {
 }
 
 #[test]
+fn a_repositorys_file_is_refused_a_deny_listed_key_at_set_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+    let s = Settings::new();
+    s.open(dir.path().to_path_buf(), db);
+    let folder = tempfile::tempdir().unwrap();
+    let e = s
+        .set_level(
+            "work.only-user-closes",
+            serde_json::json!(true),
+            "project",
+            Some(folder.path()),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("may not be set in a repository's file"), "{e}");
+}
+
+#[test]
 fn refresh_reads_again_only_when_the_stamp_changed() {
     saman::block_on_current(async move {
         let dir = config("agents.mcp = [\"bogus\"]\n");
