@@ -318,7 +318,8 @@ fn an_oversized_hunk_and_message_are_split_under_the_budget() {
         let line: String = (0..40_000)
             .map(|i| char::from(b'a' + (i % 26) as u8))
             .collect();
-        r.write("dist/app.min.js", &format!("{line}\n"));
+        // one long line in a file the rules embed (a `.min.js` is listed by name only)
+        r.write("data/table.txt", &format!("{line}\n"));
         let body = "word ".repeat(8_000);
         let sha = r.commit(&format!("ship the bundle\n\n{body}"));
         let (h, f) = (open_history(&r, state.path()), filter(&r));
