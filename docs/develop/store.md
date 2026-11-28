@@ -1,4 +1,4 @@
-# The store (Urdr): `work.db` schema 20
+# The store (Urdr): `work.db`
 
 `work.db` holds one knowledge graph across projects: entities and immutable links with transaction-time history,
 written by Ratatoskr only. The graph layer is the generic `urdr::graph` (kinds, link names and policy are the
@@ -665,11 +665,11 @@ result. What the rule answers for the file it finds:
 
 | The file | The answer |
 |---|---|
-| missing (or empty) | made at schema 7 and moved to 18: schema 6's tables, then shaped as a migrated file is, so both have the same schema |
-| schema 6 | migrated (below), then moved to 8 and on to 18, then `Ready { 18 }` |
-| schema 7 to 17 | moved one schema at a time to 18 (next sections), then `Ready { 18 }` |
-| schema 18 | `Ready { 18 }` |
-| above 18 | `ReadOnly { schema }`: writes answer `schema`; nothing is changed or copied |
+| missing (or empty) | made at schema 7 and moved to `norn::store::SCHEMA` (the last step's, `S` below; 19 now): schema 6's tables, then shaped as a migrated file is, so both have the same schema |
+| schema 6 | migrated (below), then moved to 8 and on to `S`, then `Ready { S }` |
+| schema 7 to `S` − 1 | moved one schema at a time to `S` (next sections), then `Ready { S }` |
+| schema `S` | `Ready { S }` |
+| above `S` | `ReadOnly { schema }`: writes answer `schema`; nothing is changed or copied |
 | below 6 | `NotReady`: "work.db is schema N; open it once with drgnx 6 first, or remove it (installs are disposable)" |
 | a migration that failed | `Failed { reason }`, never tried again in this process (call 18) |
 
@@ -791,7 +791,7 @@ so older files and fresh ones arrive at 10 too; a crash leaves 9): it builds the
 for), drops the old table and sets `schema = 10`. A table that already has the key (a file made from today's DDL) only
 gets the number. A second move does nothing. Tests: `rebuild_keeps_every_row_and_its_model`,
 `a_second_model_sits_beside_the_first`, `a_table_with_the_key_is_left_alone`, `a_failed_move_changes_nothing`, and
-`tests/entity_vec_schema8.rs` (a schema-8 file through the real opening rule). A file of schema 16 or above is
+`tests/entity_vec_schema8.rs` (a schema-8 file through the real opening rule). A file above `norn::store::SCHEMA` is
 read-only.
 
 ## Schema 11: forecast samples (agent system part 5)
@@ -879,16 +879,28 @@ merge's `data.records.conflict` flags go; the kv keys `records-adopted:`, `recor
 `records-view:` go. Nothing else holds a mirror's state (`docs/develop/records.md`). A file of schema 18 is
 `Ready { 18 }`. Test: `migrate18::tests::an_adopted_file_becomes_a_clean_mirror_row_once`.
 
+## Schema 19: the entity vectors' skips (`norn::migrate19`; Hrafn batch 5, F6)
+
+An entity the personal-notes deny-list keeps from the provider was listed as stale by every round and counted as denied
+for ever. `entity_vec_skip(n, model, ver, reason)` records it once: entity `n` at version `ver` is not sent to the
+fingerprint `model` (`reason` is `denied`). `urdr::graph::search::vec_stale` passes over an entity whose skip row names
+its current version, so an edited entity is looked at again; the row holds no text. Its one writer is the entity round
+(`muninn::embed::fill_chain`, through `urdr::graph::search::vec_skip`); an entity gone between the round's two reads is
+neither sent nor counted. `norn::migrate19` moves a schema-18 file to 19, making the table in one `BEGIN IMMEDIATE`
+transaction (a crash leaves 18); a new file has it from `GRAPH_DDL` already (`create table if not exists`). A file of
+schema 19 is `Ready { 19 }`. Tests:
+`search_prefer::f6_a_denied_entity_is_recorded_and_not_listed_again`, and the opening rule's rows against
+`norn::store::SCHEMA`.
+
 ## Schema 20: task rows no state reads become states (work tracking, births)
 
-`norn::migrate20` moves the file in one `BEGIN IMMEDIATE` transaction (a crash leaves it as it was). Before births the
-records importer wrote a file's word straight into a task's `status` (a bare `waiting`, with no `on` and no bound): a
-row `task::of_ent` refuses (`Corrupt`). Each such row (a live task of no job) is rewritten through the mapping a birth
-uses (`task::of_file`, via `task::of_unread_row`): a wait word is `open`, its word and reason kept in
+`norn::migrate20` moves a schema-19 file to 20 in one `BEGIN IMMEDIATE` transaction (a crash leaves 19). Before births
+the records importer wrote a file's word straight into a task's `status` (a bare `waiting`, with no `on` and no bound):
+a row `task::of_ent` refuses (`Corrupt`). Each such row (a live task of no job) is rewritten through the mapping a
+birth uses (`task::of_file`, via `task::of_unread_row`): a wait word is `open`, its word and reason kept in
 `data.records.status_word`/`status_reason` for a piece of a file; and one `task` event per row (`op` `migrate`, `why`
 `migrate20::WHY`, `was` the old word), in one tx of the hub's (`migrate20`). After it every reader refuses such a row,
-with no special case. Schema 19 is Hrafn's step; until it is in, `migrate20::FROM` is 18, and the merge that brings
-both sets it to 19. A file of schema 20 is `Ready { 20 }` and one above it is read-only. Test:
+with no special case. A file of schema 20 is `Ready { 20 }` and one above it is read-only. Test:
 `migrate20::tests::a_bare_waiting_task_becomes_open_with_its_word_kept_once`.
 
 ## Parsed entities (Task 15a)

@@ -11,12 +11,16 @@
 //!   covers 95 % of the chunks, else the built-in model), embeds the question with it and asks `hrafn::search`. With no
 //!   model the answer is keyword, symbol and path results at once, and says why.
 //! - **The embedders** of a project are the local engine (when the `embed` role names it and its download was
-//!   consented and is in place), the servers the gateway has, and the built-in model's worker (when
-//!   `search.builtin` is on and the model is `Ready`). A change in that set opens the project again.
+//!   consented and its install row says installed), the servers the gateway has, and the built-in model's worker (when
+//!   `search.builtin` is on and its install row says installed). A change in that set opens the project again.
+//! - **Installs** go through the one owner ([`super::install::Installs`]): a download and an import of a model each begin
+//!   with its `Start` and end with `Done` or `Fail`; a second one while one runs joins it (`started: false`) or, for an
+//!   import, is refused.
 
 use super::engine_pool::EnginePool;
+use super::install::{By, Event, ImportError, Install, Refused};
 use super::manage::{PauseWhy, RootState};
-use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, project_id};
+use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, Wait, project_id};
 use super::saved::Saved;
 use super::worker::WorkerEmbedder;
 use super::{DocEmbedder, Search, download, power, prefer, saved, scope};
@@ -25,7 +29,7 @@ use crate::dispatch::Caller;
 use crate::embed::ProviderEmbedder;
 use crate::front::Front;
 use hrafn::{Config, Lag, Query, Scope, VectorCache};
-use hrafn_embed::cache::{ModelState, model_dir, state};
+use hrafn_embed::cache::model_dir;
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use hrafn_embed::{default_model, download_bytes};
 use runstav::methods::Params;
@@ -50,18 +54,23 @@ struct Dirs {
     runtime: urdr::Handle,
 }
 
-#[derive(Default)]
-struct Download {
-    running: bool,
+/// A running download's progress: bytes held and bytes in all. Whether it runs, and how it ended, is the install row's.
+#[derive(Clone, Copy, Default)]
+struct Progress {
     have: u64,
     total: u64,
-    failed: Option<String>,
 }
+
+/// The downloads' progress, by model.
+type Downloads = Arc<Mutex<HashMap<String, Progress>>>;
 
 struct Open {
     project: Arc<Project>,
-    /// The models that fill it: a different set is another project.
+    /// Its base checkout: another base is another project.
     sig: String,
+    /// What its sources are (the models' fingerprints and the engine's wait): another set is a transition of the same
+    /// project ([`Project::set_sources`]), never a reopen.
+    sources: String,
     _watch: Arc<hrafn::ProjectWatch>,
     /// Keeps the entry of `Hub::watches` alive as long as the project is open.
     _watch_state: Arc<Mutex<hrafn::WatchState>>,
@@ -107,11 +116,11 @@ pub struct Hub {
     projects: Projects,
     /// Each open project's watch state, for `status.watch` (a closed project's entry dies with its watcher).
     watches: Mutex<Vec<(PathBuf, Weak<Mutex<hrafn::WatchState>>)>>,
-    download: Arc<Mutex<Download>>,
+    download: Downloads,
     /// The entity embedder's chain and its driver (`crate::server`'s tick steps it; Task 192).
     pub embed: Arc<crate::embed::Shared>,
-    /// What each server proved at its last probe, and when ([`Hub::probed`]); a server that did not answer is `None`.
-    probes: Mutex<HashMap<String, (tokio::time::Instant, Option<Identity>)>>,
+    /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`None` inside: it did not answer).
+    probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
     serve: tokio::sync::Mutex<Option<crate::embed_serve::Running>>,
     /// Why the local engine is no source now, while the `embed` chain names it ([`Hub::engine`] sets it): a project's
@@ -119,9 +128,40 @@ pub struct Hub {
     engine_wait: Mutex<Option<String>>,
 }
 
-/// How long a call that only needs a server's fingerprint (a query, a project's signature) reuses a probe, so that
-/// none of them costs a request to the server. Tier 2 probes before every batch on its own.
-const PROBE_TTL: Duration = Duration::from_secs(10);
+/// The end of MODEL's install: done at SHA with ASSETS, or failed with FAILED's words.
+fn install_end(sha: &str, assets: Vec<String>, failed: Option<String>) -> Event {
+    match failed {
+        None => Event::Done {
+            sha: sha.to_owned(),
+            assets,
+        },
+        Some(detail) => Event::Fail { detail },
+    }
+}
+
+/// The refusal of an install while another of the same model runs.
+fn install_refused(model: &str, r: Refused) -> Error {
+    error(
+        ErrorCode::NotAllowed,
+        format!("{model}: {r}: one install of a model at a time"),
+        Some("model"),
+    )
+}
+
+/// The servers' probes in flight, by server.
+type Probes = Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<Option<Option<Identity>>>>>>;
+
+/// A probe in flight: its entry goes when it ends, answered or dropped.
+struct Flight<'a> {
+    probes: &'a Probes,
+    key: String,
+}
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        saman::lock(self.probes).remove(&self.key);
+    }
+}
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
     Error {
@@ -337,7 +377,20 @@ impl Hub {
     /// Where things are, once the server knows: ENV for the state and cache folders, HOME and CONFIG for the deny-list,
     /// RUNTIME for the model consent.
     pub fn configure(&self, env: &Env, home: PathBuf, config: PathBuf, runtime: urdr::Handle) {
-        crate::soft::done(self.search.set(Search::new(env)), "methods");
+        crate::soft::done(
+            self.search.set(Search::new(env, runtime.clone())),
+            "methods",
+        );
+        // the installs' restart story: one an earlier hub run left running has failed (the row's, never the files');
+        // one this run began meanwhile goes on, so its order with an early download does not matter
+        if let Some(search) = self.search.get() {
+            let installs = search.installs().clone();
+            clock::spawn("search:install-rows", async move {
+                installs
+                    .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
+                    .await;
+            });
+        }
         crate::soft::done(
             self.saved.set(Arc::new(Saved::new(
                 paths::state_dir(env).join("hub").join("search"),
@@ -355,9 +408,9 @@ impl Hub {
         );
     }
 
-    /// The built-in model's worker, once the model is `Ready` in the cache.
-    pub fn builtin(&self) -> Option<Arc<WorkerEmbedder>> {
-        self.search.get()?.builtin()
+    /// The built-in model's worker, once its install row says it is installed.
+    pub async fn builtin(&self) -> Option<Arc<WorkerEmbedder>> {
+        self.search.get()?.builtin().await
     }
 
     /// The local engine and the provider id its step goes by, when the `embed` role names a provider of kind `llama`
@@ -525,34 +578,45 @@ impl Hub {
         front.gate.embedders(&chain).unwrap_or_default()
     }
 
-    /// What server S proves of its model now, from a probe of the last [`PROBE_TTL`] when there is one (which S then
-    /// takes as its own), else from a new probe. None: it does not answer.
+    /// What server S proves of its model now: a probe of it, read at need. Calls that ask while one is in flight take
+    /// its answer (which S then takes as its own), so concurrent queries cost the server one probe; nothing is kept
+    /// after it answers. None: it does not answer.
     async fn probed(&self, s: &ProviderEmbedder) -> Option<Identity> {
         let key = s.cache_key();
-        let now = crate::clock::now();
-        let cached = {
-            let p = saman::lock(&self.probes);
-            {
-                p.get(&key)
-                    .filter(|(at, _)| now.saturating_duration_since(*at) < PROBE_TTL)
-                    .map(|(_, got)| got.clone())
+        let (mut rx, mine) = {
+            let mut p = saman::lock(&self.probes);
+            match p.get(&key) {
+                Some(tx) => (tx.subscribe(), None),
+                None => {
+                    let tx = Arc::new(tokio::sync::watch::channel(None).0);
+                    p.insert(key.clone(), tx.clone());
+                    (tx.subscribe(), Some(tx))
+                }
             }
         };
-        match cached {
-            Some(got) => {
+        if let Some(tx) = mine {
+            // the entry goes with this call, answered or dropped: a waiter of a dropped probe probes itself
+            let flight = Flight {
+                probes: &self.probes,
+                key,
+            };
+            let got = DocEmbedder::probe(s).await.ok();
+            drop(flight);
+            tx.send_replace(Some(got.clone()));
+            return got;
+        }
+        // the answer taken out of the watch's guard before any await
+        let answered = crate::clock::real(rx.wait_for(Option::is_some))
+            .await
+            .map(|v| v.clone().flatten());
+        match answered {
+            Ok(got) => {
                 if let Some(i) = &got {
                     s.seed(i.clone());
                 }
                 got
             }
-            None => {
-                let got = DocEmbedder::probe(s).await.ok();
-                {
-                    let mut p = saman::lock(&self.probes);
-                    p.insert(key, (now, got.clone()));
-                }
-                got
-            }
+            Err(_) => DocEmbedder::probe(s).await.ok(),
         }
     }
 
@@ -616,6 +680,39 @@ impl Hub {
         Ok(cfg)
     }
 
+    /// Tier 2's sources: the EMBEDDERS, then the `vectors` providers REMOTES (another machine's `embed serve`).
+    fn sources_of(
+        &self,
+        front: &Front,
+        embedders: Vec<Arc<dyn DocEmbedder>>,
+        remotes: Vec<(String, String, Option<String>, bool)>,
+    ) -> Vec<Arc<dyn super::sources::Source>> {
+        let db = front.gate.runtime_db();
+        let docs = embedders.into_iter().map(|e| {
+            Arc::new(super::sources::DocSource::new(e)) as Arc<dyn super::sources::Source>
+        });
+        let remote = remotes.into_iter().map(|(id, url, token, trusted)| {
+            let pins: Arc<dyn super::remote::Pins> = match &db {
+                Some(db) => Arc::new(super::remote::KvPins {
+                    db: db.clone(),
+                    key: super::remote::pin_key(&id),
+                }),
+                None => Arc::new(super::remote::MemPins::default()),
+            };
+            Arc::new(super::remote::RemoteVectors::new(
+                super::remote::RemoteSpec {
+                    id,
+                    url,
+                    token,
+                    trusted,
+                    pins,
+                    ledger: Some(front.gate.ledger()),
+                },
+            )) as Arc<dyn super::sources::Source>
+        });
+        docs.chain(remote).collect()
+    }
+
     /// The open project whose id is ID, without opening one (a reader of its watcher, `search/files`). None when it is
     /// not open, or while another call holds the list.
     pub fn opened(&self, id: &str) -> Option<Arc<Project>> {
@@ -646,7 +743,7 @@ impl Hub {
         let mut fingerprints: Vec<String> = Vec::new();
         // the local engine first, when the role names it and it may run (it knows its fingerprint without a start)
         if let Some((_, e)) = self.engine(front).await {
-            fingerprints.push(format!("engine:{}", e.identity().fp.hex()));
+            fingerprints.push(e.identity().fp.hex());
             embedders.push(e);
         }
         for (i, s) in self.servers(front).into_iter().enumerate() {
@@ -658,7 +755,7 @@ impl Hub {
             embedders.push(Arc::new(s));
         }
         if Self::builtin_on(front)
-            && let Some(b) = self.builtin()
+            && let Some(b) = self.builtin().await
         {
             fingerprints
                 .push(DocEmbedder::identity(b.as_ref()).map_or_else(String::new, |id| id.fp.hex()));
@@ -673,21 +770,31 @@ impl Hub {
         // with the global settings or off; nothing is opened, the next call asks git again
         let unread = |e: String| internal(format!("search: {e}"));
         let base = Self::base_for(front, &real).await.map_err(unread)?;
-        // another base is another project too: it is opened again (and its base rebuilt)
-        let sig = fingerprints
-            .into_iter()
-            .chain(base.iter().map(|b| format!("base={}", b.display())))
+        // another base is another project: it is opened again (and its base rebuilt). Other sources are the same
+        // project's: one transition, tier 2 kept
+        let sig = base
+            .iter()
+            .map(|b| format!("base={}", b.display()))
             .collect::<Vec<_>>()
             .join(",");
+        let wait = saman::lock(&self.engine_wait).clone();
+        let sources_sig = format!(
+            "{}|{}",
+            fingerprints.join(","),
+            wait.as_deref().unwrap_or_default()
+        );
         let mut open = self.projects.lock().await;
         // `search.battery-engine` as it is now: a change counts from the next pass of tier 2
         let battery_engine = front.settings.current().loaded.values.search_battery_engine;
-        if let Some(o) = open.get(&id)
+        if let Some(o) = open.get_mut(&id)
             && o.sig == sig
         {
             o.project.set_battery_engine(battery_engine);
-            o.project
-                .set_engine_wait(saman::lock(&self.engine_wait).clone());
+            if o.sources != sources_sig {
+                o.project
+                    .set_sources(self.sources_of(front, embedders, remotes), wait);
+                o.sources = sources_sig;
+            }
             return Ok(o.project.clone());
         }
         let config = self
@@ -701,7 +808,8 @@ impl Hub {
                 home: dirs.home.clone(),
                 config_dir: dirs.config.clone(),
                 config,
-                embedders,
+                // its sources come with the transition below, as every change of them does
+                embedders: Vec::new(),
                 power_root: power::root(),
                 base,
                 #[cfg(feature = "test-hooks")]
@@ -710,31 +818,7 @@ impl Hub {
             .await
             .map_err(project_error)?,
         );
-        let db = front.gate.runtime_db();
-        project.add_sources(
-            remotes
-                .into_iter()
-                .map(|(id, url, token, trusted)| {
-                    let pins: Arc<dyn super::remote::Pins> = match &db {
-                        Some(db) => Arc::new(super::remote::KvPins {
-                            db: db.clone(),
-                            key: super::remote::pin_key(&id),
-                        }),
-                        None => Arc::new(super::remote::MemPins::default()),
-                    };
-                    Arc::new(super::remote::RemoteVectors::new(
-                        super::remote::RemoteSpec {
-                            id,
-                            url,
-                            token,
-                            trusted,
-                            pins,
-                            ledger: Some(front.gate.ledger()),
-                        },
-                    )) as Arc<dyn super::sources::Source>
-                })
-                .collect(),
-        );
+        project.set_sources(self.sources_of(front, embedders, remotes), wait);
         let common = real.join(".git");
         let watch = Arc::new(hrafn::ProjectWatch::new(move || {
             hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
@@ -774,7 +858,6 @@ impl Hub {
             rows.push((real.clone(), Arc::downgrade(&state)));
         }
         project.set_battery_engine(battery_engine);
-        project.set_engine_wait(saman::lock(&self.engine_wait).clone());
         project.start_tier2();
         let weak = Arc::downgrade(&project);
         clock::spawn("search:driver", async move {
@@ -792,6 +875,7 @@ impl Hub {
             Open {
                 project: project.clone(),
                 sig,
+                sources: sources_sig,
                 _watch: watch,
                 _watch_state: state,
             },
@@ -799,22 +883,19 @@ impl Hub {
         Ok(project)
     }
 
-    fn builtin_reason(&self, front: &Front) -> String {
+    async fn builtin_reason(&self, front: &Front) -> String {
         if !Self::builtin_on(front) {
             return "the built-in model is off (search.builtin)".into();
         }
-        let Ok(dirs) = self.dirs() else {
+        let Some(search) = self.search.get() else {
             return "the built-in model is not set up".into();
         };
-        let spec = default_model();
-        let dir = model_dir(&super::models_root(&dirs.env), spec);
-        match state(spec, &dir) {
-            ModelState::Missing => "built-in model not downloaded".into(),
-            ModelState::Partial { .. } => "built-in model download is partial".into(),
-            ModelState::Corrupt { file } => {
-                format!("built-in model is corrupt ({file}): download it again")
-            }
-            ModelState::Ready => "the built-in model did not answer".into(),
+        if search.builtin_ready().await.is_some() {
+            return "the built-in model did not answer".into();
+        }
+        match search.installs().row(default_model().id).await {
+            None => "built-in model not downloaded".into(),
+            Some(row) => format!("the built-in model: {}", row.text()),
         }
     }
 
@@ -831,7 +912,7 @@ impl Hub {
     ) -> Result<w::QueryAnswer, Error> {
         let (p, of) = self.view_of(front, root, base).await?;
         let builtin = if Self::builtin_on(front) {
-            self.builtin()
+            self.builtin().await
         } else {
             None
         };
@@ -935,9 +1016,10 @@ impl Hub {
             },
             None => {
                 let engine_wait = saman::lock(&self.engine_wait).clone();
+                let builtin_why = self.builtin_reason(front).await;
                 notice = Some(no_vectors_reason(
                     engine_wait.as_deref(),
-                    || self.builtin_reason(front),
+                    || builtin_why,
                     &down,
                 ));
                 None
@@ -1360,7 +1442,7 @@ impl Hub {
             }
         }
         if Self::builtin_on(front)
-            && let Some(b) = self.builtin()
+            && let Some(b) = self.builtin().await
             && let Some(id) = DocEmbedder::identity(b.as_ref())
             && let Ok(v) = b.embed_query(text, None).await
         {
@@ -1582,7 +1664,7 @@ impl Hub {
             }
         }
         models.sort_by(|a, b| a.model.cmp(&b.model));
-        let builtin = self.builtin();
+        let builtin = self.builtin().await;
         let builtin_id = builtin
             .as_ref()
             .and_then(|b| DocEmbedder::identity(b.as_ref()));
@@ -1668,23 +1750,26 @@ impl Hub {
     }
 
     async fn embedders(&self, front: &Front) -> Result<w::EmbeddersAnswer, Error> {
-        let dirs = self.dirs()?;
         let spec = default_model();
-        let dir = model_dir(&super::models_root(&dirs.env), spec);
-        let (mut st, mut held) = match state(spec, &dir) {
-            ModelState::Missing => ("missing", 0),
-            ModelState::Partial { have, .. } => ("partial", have),
-            ModelState::Ready => ("ready", download_bytes(spec)),
-            ModelState::Corrupt { .. } => ("corrupt", 0),
+        let search = self.search.get().ok_or_else(|| internal("search"))?;
+        // the install row's state: its files only checked for an installed one
+        let ready = search.builtin_ready().await.is_some();
+        let row = search.installs().row(spec.id).await;
+        let progress = saman::lock(&self.download)
+            .get(spec.id)
+            .copied()
+            .unwrap_or_default();
+        let (st, held, failed) = match &row {
+            _ if ready => ("ready", download_bytes(spec), None),
+            Some(Install::Installing {
+                by: By::Download, ..
+            }) => ("downloading", progress.have.min(progress.total), None),
+            Some(Install::Installing { by: By::Import, .. }) => ("importing", 0, None),
+            Some(r @ Install::Failed { .. }) => ("failed", 0, Some(r.text())),
+            Some(r @ Install::NotInstalled { .. }) => ("gone", 0, Some(r.text())),
+            Some(Install::Installed { .. }) | None => ("missing", 0, None),
         };
-        let failed = {
-            let d = saman::lock(&self.download);
-            if d.running {
-                (st, held) = ("downloading", d.have.min(d.total));
-            }
-            d.failed.clone()
-        };
-        let builtin = self.builtin();
+        let builtin = self.builtin().await;
         let mut servers = Vec::new();
         let mut preferred = None;
         for s in self.servers(front) {
@@ -1801,19 +1886,23 @@ impl Hub {
                 .as_deref(),
         )
         .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
+        let installs = self
+            .search
+            .get()
+            .ok_or_else(|| internal("search"))?
+            .installs()
+            .clone();
+        // one install of a model at a time: a second download while one runs joins it
+        if installs
+            .transition(spec.id, Event::Start(By::Download))
+            .await
+            .is_err()
         {
-            let mut d = saman::lock(&self.download);
-            if d.running {
-                return Ok(w::Started { started: false });
-            }
-            *d = Download {
-                running: true,
-                have: 0,
-                total: download_bytes(spec),
-                failed: None,
-            };
+            return Ok(w::Started { started: false });
         }
         super::store_consent(&dirs.runtime, &consent).await;
+        let total = download_bytes(spec);
+        saman::lock(&self.download).insert(spec.id.to_owned(), Progress { have: 0, total });
         let (progress_state, projects) = (self.download.clone(), self.projects.clone());
         let front_weak = self.front.get().cloned();
         let root = super::models_root(&dirs.env);
@@ -1821,16 +1910,18 @@ impl Hub {
             let progress = {
                 let state = progress_state.clone();
                 move |have: u64, total: u64| {
-                    let mut d = saman::lock(&state);
-                    (d.have, d.total) = (have, total);
+                    saman::lock(&state).insert(spec.id.to_owned(), Progress { have, total });
                 }
             };
             let result = download(spec, &root, &base, &consent, &progress).await;
-            {
-                let mut d = saman::lock(&progress_state);
-                d.running = false;
-                d.failed = result.as_ref().err().map(|e| format!("{e:?}"));
-            }
+            let failed = result.as_ref().err().map(|e| format!("{e:?}"));
+            saman::lock(&progress_state).remove(spec.id);
+            crate::soft::done(
+                installs
+                    .transition(spec.id, install_end(spec.revision, Vec::new(), failed))
+                    .await,
+                "search: install",
+            );
             if result.is_ok() {
                 reopen(&projects, front_weak).await;
             }
@@ -1852,12 +1943,15 @@ impl Hub {
         let settings = super::engine_setup::EngineSettings::from_values(
             &front.settings.current().loaded.values,
         );
-        let machine = self
-            .search
-            .get()
-            .ok_or_else(|| internal("search"))?
-            .machine();
+        let search = self.search.get().ok_or_else(|| internal("search"))?;
+        let machine = search.machine();
+        let installs = search.installs().clone();
         let cache = paths::cache_dir(&dirs.env);
+        // the assets the install row names: what an earlier install holds (the download skips what it holds)
+        let held = match installs.row(gguf.id).await {
+            Some(Install::Installed { assets, .. }) => assets,
+            _ => Vec::new(),
+        };
         let resolved = {
             let (cache, st) = (cache.clone(), settings.clone());
             clock::blocking(move || {
@@ -1867,6 +1961,7 @@ impl Hub {
                     &super::engine_pick::Visible::from_env(),
                     &st,
                     false,
+                    &held,
                 )
             })
             .await
@@ -1905,18 +2000,15 @@ impl Hub {
                 .as_deref(),
         )
         .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
+        // one install of a model at a time: a second download while one runs joins it
+        if installs
+            .transition(gguf.id, Event::Start(By::Download))
+            .await
+            .is_err()
         {
-            let mut d = saman::lock(&self.download);
-            if d.running {
-                return Ok(w::Started { started: false });
-            }
-            *d = Download {
-                running: true,
-                have: 0,
-                total,
-                failed: None,
-            };
+            return Ok(w::Started { started: false });
         }
+        saman::lock(&self.download).insert(gguf.id.to_owned(), Progress { have: 0, total });
         let consent = super::Consent {
             model: gguf.id.to_string(),
             bytes: total,
@@ -1932,8 +2024,7 @@ impl Hub {
             .collect();
         clock::spawn("search:download", async move {
             let held = |have: u64| {
-                let mut d = saman::lock(&state);
-                d.have = have;
+                saman::lock(&state).insert(gguf.id.to_owned(), Progress { have, total });
             };
             let mut result = super::download_gguf(gguf, &models, &base, &held).await;
             let mut before = gguf.bytes;
@@ -1953,16 +2044,173 @@ impl Hub {
                 .map(|_| ());
                 before += asset.total_bytes();
             }
-            {
-                let mut d = saman::lock(&state);
-                d.running = false;
-                d.failed = result.as_ref().err().map(|e| format!("{e:?}"));
-            }
+            let failed = result.as_ref().err().map(|e| format!("{e:?}"));
+            saman::lock(&state).remove(gguf.id);
+            let ids = assets.iter().map(|a| a.id()).collect();
+            crate::soft::done(
+                installs
+                    .transition(gguf.id, install_end(gguf.sha256, ids, failed))
+                    .await,
+                "search: install",
+            );
             if result.is_ok() {
                 reopen(&projects, front_weak).await;
             }
         });
         Ok(w::Started { started: true })
+    }
+
+    /// `search/model-import`: a model's files from a folder on this machine (an air-gapped install), through the same
+    /// install transition as a download: the built-in model's files, or the engine's GGUF with this machine's engine
+    /// assets (their archives as the download names them). Every file's sum is checked first; it is linked on the same
+    /// filesystem, copied across. A missing or wrong file fails the import and names it; an import while an install of
+    /// the model runs is refused.
+    async fn model_import(
+        &self,
+        front: &Front,
+        p: w::ModelImportParams,
+    ) -> Result<w::ModelImportAnswer, Error> {
+        let dirs = self.dirs()?;
+        let search = self.search.get().ok_or_else(|| internal("search"))?;
+        let installs = search.installs().clone();
+        let model = p.model.as_str().to_owned();
+        let from = PathBuf::from(p.from.as_str());
+        if !from.is_dir() {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                format!("{} is not a folder", from.display()),
+                Some("from"),
+            ));
+        }
+        let gguf = hrafn_embed::default_gguf();
+        let cache = paths::cache_dir(&dirs.env);
+        let engine = model == gguf.id;
+        let (spec, assets) = if engine {
+            let settings = super::engine_setup::EngineSettings::from_values(
+                &front.settings.current().loaded.values,
+            );
+            let machine = search.machine();
+            let c = cache.clone();
+            let resolved = clock::blocking(move || {
+                super::engine_setup::resolve(
+                    &c,
+                    &machine,
+                    &super::engine_pick::Visible::from_env(),
+                    &settings,
+                    false,
+                    &[],
+                )
+            })
+            .await
+            .map_err(internal)?;
+            let assets: Vec<&'static hrafn_embed::EngineAsset> =
+                resolved.assets.iter().map(|s| s.asset).collect();
+            if assets.is_empty() {
+                return Err(error(
+                    ErrorCode::NotAllowed,
+                    "no GPU engine for this machine (no usable GPU, or no build pinned for it)",
+                    Some("model"),
+                ));
+            }
+            (None, assets)
+        } else {
+            let spec = super::model(&model).ok_or_else(|| {
+                error(
+                    ErrorCode::InvalidParams,
+                    format!("no model {model}"),
+                    Some("model"),
+                )
+            })?;
+            (Some(spec), Vec::new())
+        };
+        installs
+            .transition(&model, Event::Start(By::Import))
+            .await
+            .map_err(|r| install_refused(&model, r))?;
+        let models = super::models_root(&dirs.env);
+        let placed: Result<(String, Vec<String>), ImportError> = match spec {
+            Some(spec) => {
+                let (from, dir) = (from.clone(), model_dir(&models, spec));
+                clock::blocking(move || {
+                    for f in spec.files {
+                        super::install::place(&from, &dir, f)?;
+                    }
+                    Ok((spec.revision.to_owned(), Vec::new()))
+                })
+                .await
+                .unwrap_or_else(|e| Err(ImportError::Io(e.to_string())))
+            }
+            None => {
+                let (f, dir) = (from.clone(), models.join(gguf.id));
+                let mut got = clock::blocking(move || {
+                    super::install::place(&f, &dir, &gguf.model_file()).map(|_| ())
+                })
+                .await
+                .unwrap_or_else(|e| Err(ImportError::Io(e.to_string())));
+                for a in &assets {
+                    if got.is_err() {
+                        break;
+                    }
+                    let dir = super::engine_install::dir_for(&cache, a);
+                    got = super::engine_install::import(a, &from, &dir)
+                        .await
+                        .map(|_| ());
+                }
+                got.map(|()| {
+                    (
+                        gguf.sha256.to_owned(),
+                        assets.iter().map(|a| a.id()).collect(),
+                    )
+                })
+            }
+        };
+        let (sha, ids) = match placed {
+            Ok(done) => done,
+            Err(e) => {
+                crate::soft::done(
+                    installs
+                        .transition(
+                            &model,
+                            Event::Fail {
+                                detail: e.to_string(),
+                            },
+                        )
+                        .await,
+                    "search: install",
+                );
+                return Err(error(
+                    ErrorCode::InvalidParams,
+                    format!("{model} was not imported: {e}"),
+                    Some("from"),
+                ));
+            }
+        };
+        if engine {
+            // the import is the user's act: the engine may run, as after a consented download
+            let bytes = gguf.bytes + assets.iter().map(|a| a.total_bytes()).sum::<u64>();
+            let consent = super::Consent {
+                model: gguf.id.to_string(),
+                bytes,
+                at: clock::wall_secs(),
+            };
+            super::store_engine_consent(&dirs.runtime, &consent).await;
+        }
+        installs
+            .transition(
+                &model,
+                Event::Done {
+                    sha: sha.clone(),
+                    assets: ids.clone(),
+                },
+            )
+            .await
+            .map_err(|r| internal(format!("{model}: {r}")))?;
+        reopen(&self.projects, self.front.get().cloned()).await;
+        Ok(w::ModelImportAnswer {
+            model,
+            sha,
+            assets: ids,
+        })
     }
 
     async fn typing(&self) {
@@ -2132,7 +2380,7 @@ impl Hub {
     async fn index(&self, front: &Front, i: w::IndexParams) -> Result<w::Started, Error> {
         let p = self.project(front, Path::new(i.root.as_str())).await?;
         if i.now == Some(true) {
-            p.index_now();
+            p.index_now().await.map_err(project_error)?;
         }
         if i.rebuild == Some(true) {
             p.rebuild().await.map_err(project_error)?;
@@ -2188,7 +2436,7 @@ impl Hub {
         let open = self.opened(id);
         let st = match &open {
             Some(p) => p.state(),
-            None => match super::manage::UserState::parse(user.as_deref()) {
+            None => match super::manage::UserSet::parse(user.as_deref()).state {
                 super::manage::UserState::Paused => RootState::Paused(PauseWhy::User),
                 super::manage::UserState::Stopped => RootState::Stopped,
                 super::manage::UserState::On => RootState::Idle,
@@ -2250,8 +2498,17 @@ impl Hub {
                 None => {
                     let store = hrafn::CodeStore::open(&super::project::store_path(&state, &id))
                         .map_err(internal)?;
+                    // the user's state written, `index now` kept
+                    let was = store
+                        .meta_get(super::manage::META_STATE)
+                        .await
+                        .map_err(internal)?;
+                    let set = super::manage::UserSet {
+                        state: user,
+                        ..super::manage::UserSet::parse(was.as_deref())
+                    };
                     store
-                        .meta_set(super::manage::META_STATE, user.as_str())
+                        .meta_set(super::manage::META_STATE, &set.as_string())
                         .await
                         .map_err(internal)?;
                 }
@@ -2355,7 +2612,7 @@ impl Hub {
             embedders.push(e);
         }
         if Self::builtin_on(front)
-            && let Some(b) = self.builtin()
+            && let Some(b) = self.builtin().await
         {
             embedders.push(b);
         }
@@ -2435,15 +2692,15 @@ fn wire_why(st: RootState) -> Option<w::PauseReason> {
 
 fn tier2_name(t: &Tier2) -> &'static str {
     match t {
-        Tier2::Stopped => "stopped",
         Tier2::Idle => "idle",
         Tier2::Running => "running",
-        Tier2::Typing => "typing",
-        Tier2::Battery => "battery",
-        Tier2::Load => "load",
-        Tier2::DiskFloor => "disk-floor",
-        Tier2::Paused => "paused",
-        Tier2::Failed(_) => "failed",
+        Tier2::Waiting(Wait::User) => "paused",
+        Tier2::Waiting(Wait::Typing) => "typing",
+        Tier2::Waiting(Wait::Battery) => "battery",
+        Tier2::Waiting(Wait::Load) => "load",
+        Tier2::Waiting(Wait::DiskFloor) => "disk-floor",
+        Tier2::Waiting(Wait::NoSource(_)) => "no-source",
+        Tier2::Failed { .. } => "failed",
     }
 }
 
@@ -2548,6 +2805,7 @@ pub async fn serve(
             Ok(json!(true))
         }
         Params::SearchModelDownload(d) => hub.model_download(front, d).await.map(|s| json!(s)),
+        Params::SearchModelImport(i) => hub.model_import(front, i).await.map(|s| json!(s)),
         Params::SearchSymbolAt(a) => symbol_at(a).await.map(|s| json!(s)),
         Params::SearchSymbols(a) => hub.symbols(front, a).await.map(|s| json!(s)),
         Params::SearchOutline(a) => hub.outline(front, a).await.map(|o| json!(o)),

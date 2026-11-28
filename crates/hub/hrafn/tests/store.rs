@@ -35,12 +35,17 @@ fn file(path: &str) -> FileRow {
     }
 }
 
+/// The schema the store's last migration makes.
+fn latest() -> String {
+    hrafn::schema::MIGRATIONS.last().unwrap().0.to_string()
+}
+
 #[test]
 fn open_creates_v1() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
-        assert_eq!(s.meta_get("schema").await.unwrap().as_deref(), Some("8"));
+        assert_eq!(s.meta_get("schema").await.unwrap(), Some(latest()));
         for t in [
             "tree",
             "file",
@@ -86,7 +91,7 @@ fn reopen_is_idempotent() {
             .unwrap();
         let s = CodeStore::open(&p).unwrap();
         assert_eq!(count(&s, "select count(*) from file").await, 1);
-        assert_eq!(s.meta_get("schema").await.unwrap().as_deref(), Some("8"));
+        assert_eq!(s.meta_get("schema").await.unwrap(), Some(latest()));
         assert_eq!(
             s.meta_get("chunker_version").await.unwrap().as_deref(),
             Some("1")

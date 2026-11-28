@@ -26,6 +26,7 @@ fn el(path: &str, blob: &str) -> Listed {
         generated: false,
         embed: true,
         size: 1,
+        digest: None,
     }
 }
 
@@ -329,7 +330,9 @@ fn v8_drops_vec_and_reembeds() {
             })
             .await
             .unwrap();
-        assert_eq!((tables, schema.as_deref()), (0, Some("8")));
+        // migrated to the last schema (v8 dropped `vec`)
+        let latest = hrafn::schema::MIGRATIONS.last().unwrap().0.to_string();
+        assert_eq!((tables, schema), (0, Some(latest)));
         let cache = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
         let tree = Tree::new(&[("a.el", A), ("b.el", B)]);
         let r = run_in(&s, &cache, &tree, &[el("a.el", "a1"), el("b.el", "b1")]).await;
@@ -802,11 +805,9 @@ fn an_index_of_the_old_chunker_is_chunked_again() {
 
 mod fresh {
     use super::*;
-    use hrafn::fresh::{Due, Fresh, Settle, diff};
+    use hrafn::fresh::diff;
     use hrafn::{Config, GitCli, list};
-    use skuld::{Core, Partial, events};
     use std::path::Path;
-    use std::time::Duration;
 
     fn git(dir: &Path, args: &[&str]) {
         crate::gitfx::git(dir, args);
@@ -994,95 +995,5 @@ mod fresh {
             assert!(capped.capped);
             assert_eq!(index(&s, d.path(), &now).await.files_changed, 2);
         })
-    }
-
-    const QUIET: Duration = Duration::from_millis(2000);
-
-    #[derive(Clone, Debug)]
-    enum Ev {
-        /// A change under the gitdir (HEAD, index, refs).
-        Git,
-        /// `index.lock` appeared (true) or went (false).
-        Lock(bool),
-        /// The clock reads this many ms.
-        At(u64),
-    }
-    events!(Ev { Git, Lock, At });
-
-    /// The settle core, recording every refresh it calls for and the state it called for it in.
-    struct Probe {
-        settle: Settle,
-        now: Duration,
-        locked: bool,
-        last_git: Option<Duration>,
-        dues: Vec<(Duration, bool, Option<Duration>)>,
-    }
-
-    impl Core for Probe {
-        type Event = Ev;
-        fn step(&mut self, ev: Ev) -> Vec<Ev> {
-            let fed = match ev {
-                Ev::Git => {
-                    self.last_git = Some(self.now);
-                    Fresh::Git
-                }
-                Ev::Lock(on) => {
-                    self.locked = on;
-                    Fresh::Lock(on)
-                }
-                Ev::At(ms) => {
-                    self.now = Duration::from_millis(ms);
-                    Fresh::At(self.now)
-                }
-            };
-            if let Some(Due::All) = self.settle.feed(fed) {
-                self.dues.push((self.now, self.locked, self.last_git));
-                self.last_git = None;
-            }
-            vec![]
-        }
-    }
-
-    /// Pattern A. A checkout writes HEAD and the index under `index.lock`: in every order of those writes, the lock and
-    /// the clock, a refresh is called for only once the lock is gone and the gitdir has been quiet for the period, and
-    /// the last write is always followed by one.
-    #[test]
-    fn git_event_waits_for_index_lock() {
-        let mut p = Partial::new();
-        let git = p.source("gitdir", vec![Ev::Git, Ev::Git]);
-        let lock = p.source("lock", vec![Ev::Lock(true), Ev::Lock(false)]);
-        let clock = p.source("clock", vec![Ev::At(500), Ev::At(1500), Ev::At(9000)]);
-        // the shell's claims: git takes the lock before it writes, drops it after; the last reading comes last
-        p.before((lock, 0), (git, 0))
-            .before((git, 1), (lock, 1))
-            .before((git, 1), (clock, 2))
-            .before((lock, 1), (clock, 2));
-        let report = skuld::every_order(
-            &p,
-            skuld::Bound::default(),
-            || Probe {
-                settle: Settle::new(QUIET, Duration::from_secs(30)),
-                now: Duration::ZERO,
-                locked: false,
-                last_git: None,
-                dues: vec![],
-            },
-            |probe, _| {
-                for (at, locked, last) in &probe.dues {
-                    if *locked {
-                        return Err(format!("a refresh at {at:?} while index.lock is there"));
-                    }
-                    let last = last.ok_or(format!("a refresh at {at:?} with no git change"))?;
-                    if *at < last + QUIET {
-                        return Err(format!("a refresh at {at:?}, {last:?} + quiet not reached"));
-                    }
-                }
-                if probe.last_git.is_some() {
-                    return Err("the last change was never followed by a refresh".into());
-                }
-                Ok(())
-            },
-        );
-        assert!(report.orders > 1, "{report:?}");
     }
 }

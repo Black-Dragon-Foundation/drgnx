@@ -313,6 +313,7 @@ fn listed(path: &str, class: Class, size: u64) -> Listed {
         generated: false,
         embed: true,
         size,
+        digest: None,
     }
 }
 

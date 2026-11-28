@@ -233,6 +233,7 @@ fn tier1_writes_references_and_the_reset_clears_them() {
             generated: false,
             embed: true,
             size: text.len() as u64,
+            digest: None,
         }];
         let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
         refresh(&s, &l, &read, &[]).await.unwrap();
@@ -276,6 +277,7 @@ fn tier1_gives_back_its_page_cache() {
             generated: false,
             embed: true,
             size: text.len() as u64,
+            digest: None,
         }];
         let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
         refresh(&s, &l, &read, &[]).await.unwrap();
@@ -299,6 +301,7 @@ fn a_store_from_the_parse_before_references_gains_them() {
             generated: false,
             embed: true,
             size: text.len() as u64,
+            digest: None,
         }];
         let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
         refresh(&s, &l, &read, &[]).await.unwrap();

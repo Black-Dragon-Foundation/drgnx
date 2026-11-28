@@ -21,7 +21,7 @@ use urdr::graph::{OpenOutcome, Writer, WriterHandle, WriterOpts};
 use urdr::graph::{TxMeta, WriteError};
 use urdr::{Handle, Mode, Store, StoreSpec};
 
-/// The schema the store writes (schema 20).
+/// The schema the store writes: the last step's.
 pub const SCHEMA: u32 = crate::migrate20::SCHEMA;
 
 /// What a read closure sees: the connection (read-only).
@@ -342,15 +342,22 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    /// A fresh in-memory database as the opening rule leaves it (schema 20) for a writer's unit tests (`tx_of`
+    /// A fresh in-memory database as the opening rule leaves it ([`SCHEMA`]) for a writer's unit tests (`tx_of`
     /// makes the transaction).  The name is from schema 7.
     pub(crate) fn db7() -> urdr::Connection {
-        let mut c = db18();
+        let mut c = db19();
         assert!(crate::migrate20::upgrade(&mut c).unwrap());
         c
     }
 
-    /// A fresh in-memory database at schema 18, before the task rows no state reads are moved.
+    /// A fresh in-memory database at schema 19, before the task rows no state reads are moved.
+    pub(crate) fn db19() -> urdr::Connection {
+        let mut c = db18();
+        assert!(crate::migrate19::upgrade(&mut c).unwrap());
+        c
+    }
+
+    /// A fresh in-memory database at schema 18, before the entity vectors' skips.
     pub(crate) fn db18() -> urdr::Connection {
         let mut c = db17();
         assert!(crate::migrate18::upgrade(&mut c).unwrap());
@@ -566,7 +573,7 @@ pub(crate) mod tests {
     }
 
     /// The hub's start in its order (`ratatoskr::server::open_store`, then the front's first reads): a schema-6 file
-    /// migrated to 16 by the writer's opening rule, then the coordination store's read connection, a read pool of four
+    /// migrated to [`SCHEMA`] by the writer's opening rule, then the coordination store's read connection, a read pool of four
     /// and the front's own read-only `work.db` connection (`stjorn::store::WorkDb`), each having read.  After that no
     /// connection holds a lock a write waits on: another connection with no busy wait at all takes the write lock and
     /// a PASSIVE checkpoint finds no reader in its way, and the first event the hub adds (a `report_test`) answers.

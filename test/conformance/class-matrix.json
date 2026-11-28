@@ -295,6 +295,7 @@
   "search/import": ["user"],
   "search/index": ["user"],
   "search/model-download": ["user"],
+  "search/model-import": ["user"],
   "search/query": ["user"],
   "search/status": ["user"],
   "search/symbol-at": ["user"],

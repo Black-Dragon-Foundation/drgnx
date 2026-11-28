@@ -24,6 +24,7 @@ mod rank;
 mod refs;
 mod rules;
 mod shared_content;
+mod state;
 mod store;
 mod structural;
 mod symbol_at;

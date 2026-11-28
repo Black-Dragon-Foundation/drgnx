@@ -103,6 +103,27 @@ The model is 639,150,592 bytes. The engine is the build for your GPU, and the to
 `ratatoskr doctor` names the build chosen for your machine and why a vendor build was not used (an old driver, no
 `/dev/kfd`, an AMD card outside ROCm's list).
 
+## The air-gapped install
+
+On a machine without the network, copy the model's files into a folder (from a machine that downloaded them, or from
+the model host by hand), then:
+
+```
+ratatoskr search model import MODEL FROM
+```
+
+MODEL is the model's name (`ratatoskr search embedders` lists them); FROM is the folder. For the built-in model, the
+folder holds its files as the host names them (`model.safetensors`, `tokenizer.json`, …). For the engine, it holds
+the GGUF and the engine archive (and the runtime archive) of this machine's build, as the download names them.
+
+Every file is checked by its size and sum first; a wrong or missing file is refused by name and nothing is installed.
+On the same filesystem the files are linked, not copied; across filesystems they are copied and checked again. The
+import is an install like a download: while a download of the model runs, the import is refused, and the reverse.
+
+Search uses a model only when its install says so, never because files happen to be in the cache. When a file of an
+installed model goes missing, the model reads as gone (`search/embedders` says which file): download or import it
+again.
+
 ## What the vendor runtimes need
 
 - **NVIDIA:** a driver new enough for the build (580 for CUDA 13.5, 570 for CUDA 12.8). The CUDA libraries come in the download.
@@ -169,7 +190,9 @@ While another program works on the engine's GPU, indexing waits after the batch 
 stops. `ratatoskr search status` names the program (`held`, with the reason). Two things count: a process other than
 our own engines that uses at least 10 percent of the GPU (NVIDIA: `nvidia-smi pmon`; AMD and Intel: the DRM client list in
 `/proc`), and free video memory under what the engine needs. A program that only holds a context open and does nothing
-(a compositor) does not hold the GPU.
+(a compositor) does not hold the GPU, and the hub's own engines and its own looks at the GPU never count: an engine's
+memory is measured when it starts, again at every restart. While indexing waits, the hub looks at the GPU every few
+seconds, once, however many searches come in.
 
 A search never waits for the GPU: while the engine is held, or busy for more than a second with indexing, the answer
 comes from the keyword, symbol and path lists, and it says why it has no vectors. The one wait is the engine's start:

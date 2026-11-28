@@ -1,13 +1,10 @@
-//! `work.db` schema 18 → 20: task rows no state reads become states (work tracking, births).
+//! `work.db` schema 19 → 20: task rows no state reads become states (work tracking, births).
 //!
 //! Before births the records importer wrote a file's word straight into a task's `status` (a bare `waiting`, with no
 //! `on` and no bound). Such a row is one `norn::lifecycle::task::of_ent` refuses (`Corrupt`). The move rewrites each
 //! through the same mapping a birth uses (`task::of_file`): a wait word is `open`, the word and its reason kept in
 //! `data.records` for the views; and writes one `task` event per row (`op` `migrate`, with [`WHY`]). After it, a row
 //! no state reads is refused everywhere, with no special case.
-//!
-//! Schema 19 is Hrafn's step (`task/hrafn-h5`); until it is in, this step moves 18 to 20 ([`FROM`]), and the merge that
-//! brings both sets [`FROM`] to 19 and adds 19 to the steps.
 //!
 //! The entity rows are written through urdr (one tx of the hub's, `migrate20`), so their history keeps the move. The
 //! move is one `BEGIN IMMEDIATE` transaction. A crash leaves the file as it was.
@@ -26,7 +23,7 @@ use crate::lifecycle::task;
 pub const SCHEMA: u32 = 20;
 
 /// The schema it moves from.
-pub const FROM: u32 = 18;
+pub const FROM: u32 = crate::migrate19::SCHEMA;
 
 /// The reason on the event of each row the move rewrites.
 pub const WHY: &str = "stored before births: its word read through the file's mapping";
@@ -148,7 +145,7 @@ mod tests {
     /// reads is left alone, and a second move does nothing.
     #[test]
     fn a_bare_waiting_task_becomes_open_with_its_word_kept_once() {
-        let mut c = crate::store::tests::db18();
+        let mut c = crate::store::tests::db19();
         c.execute_batch(concat!(
             "insert",
             " into entity (id, kind, status, data, origin, source, created_tx, updated_tx, ver) values

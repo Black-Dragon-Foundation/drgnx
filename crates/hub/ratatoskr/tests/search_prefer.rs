@@ -374,6 +374,10 @@ fn builtin(dir: &Path) -> WorkerEmbedder {
 }
 
 async fn put(db: &CoordDb, id: &str, title: &str) {
+    put_data(db, id, title, json!({})).await;
+}
+
+async fn put_data(db: &CoordDb, id: &str, title: &str, data: serde_json::Value) {
     let (id, title) = (id.to_owned(), title.to_owned());
     db.write(
         urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "gateway"),
@@ -389,7 +393,7 @@ async fn put(db: &CoordDb, id: &str, title: &str) {
                     body: None,
                     priority: None,
                     assignee: None,
-                    data: json!({}),
+                    data,
                     origin: urdr::graph::entity::Origin::Recorded,
                     source: None,
                 },
@@ -486,5 +490,48 @@ fn entity_round_writes_fingerprint_hex() {
             }
         );
         assert_eq!(models_of_vectors(&db).await, vec![(id.fp.hex(), 2)]);
+    })
+}
+
+/// Pattern C. F6: an entity the deny-list keeps from the provider is recorded as skipped for the model: the next round
+/// does not list it again and has nothing to do ("embedded 0, denied 760" every round: it was listed for ever).
+#[test]
+fn f6_a_denied_entity_is_recorded_and_not_listed_again() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let dir = TempDir::new().unwrap();
+        let server = Server::start(dir.path());
+        let g = gate(
+            dir.path(),
+            json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
+        )
+        .await;
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
+        e.probe().await.unwrap();
+        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let home = dir.path().join("home");
+        put(&db, "task:a", "fix the timer").await;
+        put_data(
+            &db,
+            "task:b",
+            "my notes",
+            json!({"path": home.join("org/notes.org")}),
+        )
+        .await;
+        let deny = DenyList::load(&home, &dir.path().join("config"));
+        let mut chain = embed::Chain::default();
+        let (now, mut changes) = (tokio::time::Instant::from_std(skuld::origin()), Vec::new());
+        let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;
+        assert_eq!(
+            out,
+            Outcome::Filled {
+                embedded: 1,
+                denied: 1
+            }
+        );
+        assert_eq!(
+            embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await,
+            Outcome::Nothing,
+            "the denied entity is not listed again"
+        );
     })
 }
