@@ -1353,7 +1353,9 @@ async fn file_seen_in(db: &CoordDb, path: &Path, author: Author) -> villa::Resul
                     .map_err(coord)?
                     .map(|(_, d)| d)
             };
-            if held.as_deref() == Some(view::digest(&t).as_str()) {
+            // the held bytes seen again change nothing, unless the user saved them: the user's word is new (the watch
+            // may see the editor's write before `records/saved` does)
+            if held.as_deref() == Some(view::digest(&t).as_str()) && author != Author::User {
                 return Ok(());
             }
             take_edit(db, path, author, t, base.clone()).await
