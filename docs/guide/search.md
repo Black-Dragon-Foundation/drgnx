@@ -169,7 +169,9 @@ While another program works on the engine's GPU, indexing waits after the batch 
 stops. `ratatoskr search status` names the program (`held`, with the reason). Two things count: a process other than
 our own engines that uses at least 10 percent of the GPU (NVIDIA: `nvidia-smi pmon`; AMD and Intel: the DRM client list in
 `/proc`), and free video memory under what the engine needs. A program that only holds a context open and does nothing
-(a compositor) does not hold the GPU.
+(a compositor) does not hold the GPU, and the hub's own engines and its own looks at the GPU never count: an engine's
+memory is measured when it starts, again at every restart. While indexing waits, the hub looks at the GPU every few
+seconds, once, however many searches come in.
 
 A search never waits for the GPU: while the engine is held, or busy for more than a second with indexing, the answer
 comes from the keyword, symbol and path lists, and it says why it has no vectors. The one wait is the engine's start:

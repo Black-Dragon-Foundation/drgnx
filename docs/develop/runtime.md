@@ -1743,18 +1743,42 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   start, bulk indexing waits and `doctor` offers a pack or remote GPU, the CPU within a limit, or the CPU when idle
   (`drgnx-search-no-gpu`). On battery `drgnx-search-battery-gpu` decides.
 - **Pool.** `engine_pool::EnginePool` holds one `LocalEngine` per member, hands each a share of a batch by its rate
-  (`split_weighted`, a moving average of vectors per second), and moves a dead member's share to the others; one member
-  failing alone is an error. Its `max_batch` is one engine's batch per member.
+  (`split_weighted`, a moving average of vectors per second), and moves a failed member's share to the others. A
+  member is `Live` or `Down{reason, until}` (`MemberState`; `Member::fail` and `live_now` its one writer): a failed one
+  gets no batch for `DOWN_FOR`, then gets batches again. One member failing alone is an error, and a text over the
+  model's tokens is no member's failure (the pool answers with it, every member live). Its `max_batch` is one engine's
+  batch per member. `Search::engine` resolves under one lock to its end, so concurrent first requests share one
+  resolve and one pool; the pool, or why there is none, is kept per settings, power state and installed assets, and a
+  resolve that picks the same devices keeps the pool and its engines (the power state is not the pool's key).
 - **Limits.** `engine_limits`: CPU is `-t` and `cpu.max`, memory is `memory.max`, both through `systemd-run --user
   --scope` where the user manager runs (else the thread count alone, noted in `doctor`); VRAM is checked against the
-  device's free memory and the ceiling before a start (`vram_check`, from the device's `--list-devices` line) and after
-  it (`vram_over`); the GPU busy cap rests the engine after each batch (`hrafn_embed::pace::rest_after`).
+  device's free memory and the ceiling before a start (`vram_check`) and after it (`vram_over`); the GPU busy cap rests
+  the engine after each batch (`hrafn_embed::pace::rest_after`). The device's free memory is read natively
+  (`engine_hold::free_native`: `nvidia-smi --query-gpu=memory.free` on CUDA, sysfs `mem_info_vram_total - _used` on
+  AMD), `--list-devices` only where neither answers. One read of a device is in flight at a time
+  (`engine_hold::reading`): callers that ask meanwhile take its answer, nothing is kept after it. On 2026-11-28 every
+  request started its own `--list-devices` (about 118 MB, up to 20 s), each probe's memory read as another program's,
+  the engine stayed held and the requests probed again: 87 probes, about 10 GB, when the kernel killed the session.
 
 ### The local engine
 
 `search/engine.rs` (MP-8) runs llama.cpp's `llama-server` from the installed asset as a process the hub manages, the
 way it runs the built-in model's worker: started by the first request that needs it, ended after `IDLE` (300 s, on the
 hub's clock) without one, and started again, once, when it dies inside a request.
+
+- **One owner.** Each `LocalEngine` has one task, its owner, started by its first request: it alone starts, ends,
+  restarts and refuses the process, and it alone writes the state (`EngineState`, with `held` beside it in one watch).
+  Requests are commands to it (`Embed`, `Check`, `Close`); questions go before the documents queued, and a document
+  request is sent only while no question is in flight or waiting. A caller that gives up drops only its answer: the
+  owner cancels that job's step, and no hold or counter is left behind. A start goes on when its caller goes, and a
+  close during a start ends it at once.
+- **The hold.** The owner looks at the device before each document batch (`look`): the spec's `hold` (another
+  program at work on the GPU, `engine_hold::Probe`, one look at a time, a look begun after the ask shared), then the
+  free memory against the start's baseline. The baseline is read at every start after the model loaded, and the
+  engine's own memory is the drop of the free memory at its start (`engine_hold::Ours`): the free memory with every
+  engine of ours counted back in, so neither our engines nor a restart of one reads as another program (the second
+  clue of 2026-11-28: a baseline older than the engine's own 1,748 MiB). While held, the owner looks again every
+  `HOLD_POLL`, at its own pace, not a request's.
 
 - **The start.** Through `draugr`, in a process group of its own, with an allowlisted environment (`PATH`, `HOME`,
   `XDG_RUNTIME_DIR`, the locale, and the `VK_`, `MESA_`, `RADV_`, `__NV_`, `__GLX_` and `GGML_` variables) and the
@@ -1905,17 +1929,27 @@ hub's clock) without one, and started again, once, when it dies inside a request
      the next batch, and tier 2 wakes when one is due. While every source is down and none is due,
      `SourceChain::step` reads no store rows.
   A `Guarded` wrapper refuses `embed` for a source that may not be sent text, so a lookup-only source never sees one
-  whatever the chain does. `Project::add_sources` adds sources before tier 2 starts (the engine, and the remotes).
+  whatever the chain does. `Project::set_sources(sources, engine_wait)` is tier 2's sources from then on (the
+  models' embedders, the engine, the remotes) and why the engine is not among them, written together and one
+  transition: a change of embedders or of the engine never reopens the project (its sig is its base alone), and tier 2
+  with no source waits for one. `Project::add_sources` adds sources in tests.
   **Remote sources (`search/remote.rs`, MP-18).** A `vectors` provider (another machine's `ratatoskr embed serve`,
   [vector-protocol.md](vector-protocol.md)) is a `RemoteVectors` source: `Lookup` (source 2: keys only) unless its
   entry says `trusted`, then `Embed` (source 3: its `embed` asks `/v1/lookup` for the batch first and sends only the
   misses as texts). Its identity is the first fingerprint of its `/v1/info`; its certificate is pinned on first use.
   Entity vectors build no chain (MP-17).
   **The user's state (§11A, `search/manage.rs`).** `Project::pause` writes `index_state = paused` to the store's meta
-  and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Tier2::Paused`) until `resume`;
-  `stop` writes `stopped`, aborts tier 2 and publishes `Stopped`, and the next refresh that changed files (or
-  `search/index`) resumes it. The user's pause is checked before any automatic gate, so the battery's end never lifts
-  it. `Project::state()` is `RootState` (`Idle`, `Running`, `Paused(PauseWhy)`, `Stopped`), the user's reason first.
+  and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Waiting(User)`) until `resume`;
+  `stop` writes `stopped` and aborts tier 2, and the next refresh that changed files (or `search/index`) resumes it.
+  `index now` is the user's too, kept in the same row (`on now`, `paused now`): a restart, a stop or a resume keep it
+  until a pass finds nothing missing. The user's pause is checked before any automatic gate, so the battery's end
+  never lifts it. **Tier 2's state is one value** (`Inner::tier2_state`): the user's state first (`Waiting(User)`),
+  then no source (`Waiting(NoSource(engine's reason))`), then what the loop's last pass did (`Idle`, `Running`,
+  `Waiting(Typing | Battery | Load | DiskFloor | NoSource)`, `Failed{reason: Store | Cache | Down, retry_at}`). The
+  loop writes only its pass; each input's writer restates the value under the watch's lock. A failure says when it is
+  tried again (a down source's due time, else `hrafn::state::RETRY`, 30 s) and tier 2 tries it then by itself.
+  `Project::state()` is `RootState` (`Idle`, `Running`, `Paused(PauseWhy)`, `Stopped`) read from that value, the
+  user's reason first; a failure is `Paused(Failed(reason))`.
   `manage::delete_root` removes a closed root's store files and packs and drops its holds in every cache
   (`VectorCache::drop_holder`, which deletes only the keys no other holder holds).
   **Order of work (MP-14).** `missing_first(store, cache, n, order)` takes the chunks of `order`'s paths first (open
@@ -1923,7 +1957,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   at most 500 paths), then the rest in chunk order. **The built-in model's chain** (its own fingerprint, its own
   vectors) steps only in a pass where no main chain filled anything (MP-15). **Battery:** the local sources (built-in,
   local engine) wait unless `index now` or `drgnx-search-battery-engine` is on; remote sources are never held, and
-  `Tier2::Battery` shows only when a local source is all there is. `search/status` has `sources`: per fingerprint the
+  `Waiting(Battery)` shows only when a local source is all there is. `search/status` has `sources`: per fingerprint the
   chain's entries (`cache`, then each source with `answering`, `down` and why, `held` or `no text`).
 - **The query (`hrafn::query`).** Lists from the routes, fused by RRF (k = 60): an exact one-identifier query pins its
   definitions first (non-test before test, then by kind); prefix and trigram name matches from the identifier-like
@@ -2036,7 +2070,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   hex, into that fingerprint's cache file, and the old one's file stays (`search_fingerprint::swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay`).
   A server that has not answered a probe has no fingerprint and embeds nothing; the entity chain knows it as
   `unprobed:<provider>`, which no vector is ever stored under. `VectorCache::put(kind, dims, rows)` refuses a
-  row whose length is not `dims`, and tier 2 then publishes `Tier2::Failed("<label>: N dims, the fingerprint says D")` and
+  row whose length is not `dims`, and tier 2 then publishes `Failed{reason: Cache("<label>: N dims, the fingerprint says D"), retry_at}` and
   writes nothing of that batch. The calls that only need the fingerprint (a query, `Hub::project`'s sources, the joined
   fingerprints, so a changed probe is `Project::set_sources`) probe at need, one probe of a server in flight at a time:
   a call that asks while one runs takes its answer, and nothing is kept after it (no time to live). A query to a

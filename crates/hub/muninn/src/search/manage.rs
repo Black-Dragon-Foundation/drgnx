@@ -8,8 +8,10 @@
 //! - **delete** (`search/delete`): the root's store and packs go, and its vectors with them, except those another
 //!   root's store still holds; the deletion is recorded with its reason. It asks first (`--yes` skips the question) and
 //!   is the user's only: no MCP tool reaches it.
-//! - **Automatic pauses** (battery, no embedder; load and the disk floor have no gate in tier 2 yet) hold and clear by
-//!   themselves, and never clear the user's pause: [`RootState`] says which reason holds, the user's first.
+//! - **Automatic pauses** (battery, load, the disk floor, no embedder, the engine's wait, a failed pass until its
+//!   retry) hold and clear by themselves, and never clear the user's pause: [`RootState`] says which reason holds, the
+//!   user's first.
+//! - **index now** is the user's too ([`UserSet::now`]), kept beside the state: until nothing is missing.
 //! - **list** and **status** are what an agent may see too.
 
 use super::caches::Caches;
