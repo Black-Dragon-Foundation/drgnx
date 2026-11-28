@@ -5,12 +5,15 @@
 //! find their paragraphs again (`work::comments::reanchor`).  A hand edit is applied; a piece both sides changed keeps
 //! the file's text and is flagged until it is resolved.  The hub never commits the files.
 
+pub mod adopt;
 pub mod disk;
 mod ignore;
 mod paths;
 pub mod read;
+pub mod render;
 pub mod runs;
 pub mod structure;
+pub mod watch;
 pub mod write;
 
 use crate::coord::fail;

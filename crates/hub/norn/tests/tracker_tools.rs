@@ -563,6 +563,113 @@ mod tools {
         })
     }
 
+    /// A hub-imported task (no project) as an outside agent's records show it: the agent's own note about it, and
+    /// another project's note it may not see.
+    async fn imported_task_with_notes(w: &World) -> (Identity, String, String) {
+        let (ha, hb) = (w.place("pa"), w.place("pb"));
+        let (a, b) = (w.agent("a1", &ha), w.agent("b1", &hb));
+        let task = w
+            .user_write(|tx| {
+                Ok(entity::create(
+                    tx,
+                    EntityNew {
+                        id: "task:rec-aaaa-bbbb".into(),
+                        kind: "task".into(),
+                        project: None,
+                        title: Some("10 settings: the TOML files".into()),
+                        status: Some("in-review".into()),
+                        body: Some("### Task 10: settings\n".into()),
+                        priority: None,
+                        assignee: None,
+                        data: json!({"number": "10"}),
+                        origin: Origin::Imported,
+                        source: Some("records:aaaa".into()),
+                    },
+                )?
+                .id)
+            })
+            .await;
+        let long = format!(
+            "hand-off: {}",
+            "the gate is green, the merge waits. ".repeat(8)
+        );
+        let mine = w
+            .call(
+                &a,
+                "note_add",
+                json!({"about": task, "text": long, "kind": "handoff"}),
+            )
+            .await;
+        assert!(!mine.err, "{}", mine.text);
+        let theirs = w
+            .call(
+                &b,
+                "note_add",
+                json!({"about": task, "text": "B's own note"}),
+            )
+            .await;
+        assert!(!theirs.err, "{}", theirs.text);
+        let id = mine.structured["note"]["id"].as_str().unwrap().to_owned();
+        (a, task, id)
+    }
+
+    /// Pattern D. `task_read get` with `include: notes` on a task of no project (a stub to the agent) lists the notes
+    /// the agent may read, in full, its own among them, and never another project's.
+    #[test]
+    fn a_note_about_a_task_is_in_its_task_read() {
+        saman::block_on_current(async {
+            let w = World::new().await;
+            let (a, task, note) = imported_task_with_notes(&w).await;
+            let o = w
+                .call(
+                    &a,
+                    "task_read",
+                    json!({"op": "get", "id": task, "include": ["notes"]}),
+                )
+                .await;
+            assert!(!o.err, "{}", o.text);
+            let notes = o.structured["task"]["notes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let ids: Vec<&str> = notes.iter().filter_map(|n| n["id"].as_str()).collect();
+            assert_eq!(ids, [note.as_str()], "the agent's note, not B's: {notes:?}");
+            assert_eq!(notes[0]["kind"], "handoff");
+            assert!(
+                notes[0]["body"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.ends_with("the merge waits. ")),
+                "in full: {:?}",
+                notes[0]["body"]
+            );
+            assert!(o.text.contains(&format!("note {note}")), "{}", o.text);
+        })
+    }
+
+    /// Pattern D. A note is read by its id, in full (`task_read get note:…`), fenced like any other text.
+    #[test]
+    fn a_note_is_readable_in_full_by_id() {
+        saman::block_on_current(async {
+            let w = World::new().await;
+            let (a, task, note) = imported_task_with_notes(&w).await;
+            let o = w
+                .call(&a, "task_read", json!({"op": "get", "id": note}))
+                .await;
+            assert!(!o.err, "{}", o.text);
+            let n = &o.structured["note"];
+            assert_eq!(n["id"], note.as_str());
+            assert_eq!(n["kind"], "handoff");
+            assert_eq!(n["about"], json!([task]));
+            assert!(
+                n["body"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("hand-off: ") && t.len() > 200),
+                "{n:?}"
+            );
+            assert!(is_authored(&n["body"]), "{n:?}");
+        })
+    }
+
     /// `note_add` about a `file:` or `sym:` id nobody recorded makes it a bare entity of the caller's project, so the
     /// note has an end; any other unknown id is refused and writes nothing. A new note tells the hub once, its replay
     /// never.

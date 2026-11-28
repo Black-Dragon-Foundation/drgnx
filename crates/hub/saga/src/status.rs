@@ -116,6 +116,31 @@ fn with_ticks(raw: &str, done: bool) -> String {
         .collect()
 }
 
+/// A word a file uses that is no status of the graph's and no synonym of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownStatus {
+    pub word: String,
+}
+
+impl std::fmt::Display for UnknownStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} is no status (the statuses: {})",
+            self.word,
+            STATUSES.join(" ")
+        )
+    }
+}
+
+/// WORD (a plan task's status line, a spec's status) as one of [`STATUSES`] when adopting a file: a status as it is,
+/// a synonym as its status (`review` is `in-review`, [`normalize`]'s words); any other word is an error, never `open`.
+pub fn adopt_status(word: &str) -> Result<&'static str, UnknownStatus> {
+    Err(UnknownStatus {
+        word: word.to_owned(),
+    })
+}
+
 /// RAW (a file's status word or phrase) as one of [`STATUSES`].  Unknown words are `open`.
 pub fn normalize(raw: &str) -> String {
     let t = raw

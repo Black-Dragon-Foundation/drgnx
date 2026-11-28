@@ -674,6 +674,9 @@ struct ReportEditArgs {
     paths: Strings,
     /// What you changed, one line
     summary: Option<String>,
+    /// A view file of the hub's records that a command changed (the org folder's shell hook): the view watcher does
+    /// not apply the change
+    claim: Option<bool>,
 }
 
 /// `split-string` with OMIT-NULLS and TRIM `[ \t\r]+`.
@@ -777,6 +780,7 @@ async fn report_edit(
         return Err("paths is required: the files you changed (an array, or one per line)".into());
     }
     let root = path_text(&root);
+    let _claim_stub = args.claim;
     let kept = fitting(&root, &paths);
     let n = paths.len();
     let e = Event {
