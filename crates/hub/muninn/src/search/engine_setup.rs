@@ -197,3 +197,21 @@ pub fn consent_text(model: &str, given: u64, items: &[(String, u64)]) -> (u64, S
     ));
     (total, text)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `search.engine.keep-warm` reaches the engine's settings: `on-demand` lets the idle timer end it, anything else
+    /// (unset included) keeps it warm, and the pool's key tells the two apart.
+    #[test]
+    fn keep_warm_comes_from_the_setting() {
+        let mut v = Values::default();
+        let warm = EngineSettings::from_values(&v);
+        assert_eq!(warm.keep_warm, KeepWarm::Always);
+        v.search_engine_keep_warm = Some("on-demand".into());
+        let cold = EngineSettings::from_values(&v);
+        assert_eq!(cold.keep_warm, KeepWarm::OnDemand);
+        assert_ne!(warm.key(false), cold.key(false));
+    }
+}

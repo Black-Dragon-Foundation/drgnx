@@ -322,8 +322,10 @@ fn a_dirty_set_over_the_limit_answers_in_time_and_names_the_rest() {
     on_hub_runtime(async {
         let m = Meaning::new(SourceKind::LocalEngine, Duration::from_millis(50));
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
+        // each form over half the chunk budget, so each is a chunk of its own
+        let words = "word ".repeat(250);
         let more: String = (0..10)
-            .map(|i| format!("(defun dirty-{i} () \"Number {i}.\" {i})\n"))
+            .map(|i| format!("\n(defun dirty-{i} ()\n  \"Number {i}: {words}\"\n  {i})\n"))
             .collect();
         append(&fx.root, "core/alpha.el", &more);
         fx.p.fresh_for_query().await.unwrap();
@@ -505,6 +507,37 @@ fn a_branch_switch_goes_through_the_batch_path() {
 }
 
 // ---- Task 36: the gates hold back only the backlog ----
+
+/// Task 36. While the user types (the signal again every 10 ms), a fresh edit is still embedded: typing holds only the
+/// backlog, never the dirty set.
+#[test]
+fn typing_does_not_hold_a_fresh_edit() {
+    on_hub_runtime(async {
+        let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+        let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+        fx.p.start_tier2();
+        status_until(&fx.p, "idle after the first fill", |s| {
+            s.tier2 == Tier2::Idle
+        })
+        .await;
+        fx.p.note_typing();
+        append(&fx.root, "core/alpha.el", SUITCASE);
+        fx.p.refresh_now().await.unwrap();
+        // the typing never stops, so a hold of the dirty set would never end
+        let filled = real_bound(BOUND, async {
+            loop {
+                if m.texts().iter().any(|t| t.contains("pack-the-suitcase")) {
+                    return;
+                }
+                fx.p.note_typing();
+                clock::advance(Duration::from_millis(10)).await;
+                stund::real::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(filled.is_some(), "embedded while typing: {:?}", m.texts());
+    })
+}
 
 /// Task 36. On battery tier 2 still embeds a fresh edit (a few keys); the backlog (the files never embedded) waits.
 #[test]

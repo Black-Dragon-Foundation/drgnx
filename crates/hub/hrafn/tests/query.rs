@@ -1006,3 +1006,137 @@ fn golden_ranks_vectors_off() {
         );
     })
 }
+
+/// FILES (path, text, class) indexed; the store and the texts.
+async fn indexed_with(
+    files: &[(&'static str, &'static str, Class)],
+) -> (
+    tempfile::TempDir,
+    CodeStore,
+    HashMap<&'static str, &'static str>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
+    let listed: Vec<Listed> = files
+        .iter()
+        .map(|(p, t, class)| Listed {
+            path: (*p).into(),
+            blob: format!("blob-{p}"),
+            class: *class,
+            lang: hrafn::classify(p, t.as_bytes()).0,
+            generated: false,
+            embed: true,
+            size: t.len() as u64,
+        })
+        .collect();
+    let texts: HashMap<&str, &str> = files.iter().map(|(p, t, _)| (*p, *t)).collect();
+    let by_path = texts.clone();
+    refresh(
+        &store,
+        &listed,
+        &move |p: &str| {
+            by_path
+                .get(p)
+                .map(|t| t.as_bytes().to_vec())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        },
+        &[],
+    )
+    .await
+    .unwrap();
+    (dir, store, texts)
+}
+
+/// Pattern D. A query that is one exact identifier or setting key (it holds `-`, `_`, `:`, `/` or `.`) puts the chunks
+/// that hold it literally first, after its definitions: a data form in a test fixture that names it, above the code
+/// that only shares its words; a key in a string, above the code whose words it shares.
+#[test]
+fn an_exact_identifier_or_key_ranks_its_literal_chunks_first() {
+    saman::block_on_current(async {
+        let files = [
+            (
+                "core/browser.el",
+                ";;; browser.el --- the agents' browser\n\n(defun drgnx-browser-memory-watch (high)\n  \"Watch the agents' browser memory; stop it past HIGH.\"\n  (ignore high))\n",
+                Class::Code,
+            ),
+            (
+                "core/agents.el",
+                ";;; agents.el --- agents\n\n(defun drgnx-agents-memory (agents)\n  \"The memory the AGENTS' browser holds, high or low.\"\n  (ignore agents))\n",
+                Class::Code,
+            ),
+            (
+                "test/fixtures/settings/defaults.el",
+                "(drgnx-settings\n (drgnx-agents-session-memory \"4G\")\n (drgnx-agents-browser-memory-high 80)\n (drgnx-agents-history t))\n",
+                Class::Test,
+            ),
+            (
+                "src/fresh.rs",
+                "/// How long a query may embed the edits.\npub fn fresh_limit(v: &Values) -> u64 {\n    v.get(\"search.fresh-ms\").unwrap_or(150)\n}\n",
+                Class::Code,
+            ),
+            (
+                "src/search.rs",
+                "/// The search is fresh: every query sees the edits, in ms.\npub fn search_fresh(ms: u64) -> bool {\n    ms > 0\n}\n",
+                Class::Code,
+            ),
+        ];
+        let (_dir, store, texts) = indexed_with(&files).await;
+        let now = unchanged(texts);
+        for (query, want) in [
+            (
+                "drgnx-agents-browser-memory-high",
+                "test/fixtures/settings/defaults.el",
+            ),
+            ("search.fresh-ms", "src/fresh.rs"),
+        ] {
+            let a = search(
+                &store,
+                &q(query, Scope::Code),
+                hrafn::View::Base,
+                None,
+                &now,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                a.hits.first().map(|h| h.path.as_str()),
+                Some(want),
+                "{query}: {:?}",
+                a.hits
+            );
+            assert!(a.hits[0].routes.contains(&"exact"), "{:?}", a.hits[0]);
+        }
+    })
+}
+
+/// Pattern D. A text file of an extension no grammar knows is indexed as plain text: its words are found.
+#[test]
+fn a_file_with_no_grammar_is_searched_as_text() {
+    saman::block_on_current(async {
+        let files = [(
+            "etc/engine.conf.tmpl",
+            "listen = 127.0.0.1\nwarm-engine-marker = always\n",
+            Class::Code,
+        )];
+        assert_eq!(
+            hrafn::classify(files[0].0, files[0].1.as_bytes()).0,
+            Lang::Text
+        );
+        let (_dir, store, texts) = indexed_with(&files).await;
+        let a = search(
+            &store,
+            &q("warm-engine-marker", Scope::Code),
+            hrafn::View::Base,
+            None,
+            &unchanged(texts),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            a.hits.first().map(|h| h.path.as_str()),
+            Some("etc/engine.conf.tmpl"),
+            "{:?}",
+            a.hits
+        );
+    })
+}

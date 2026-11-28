@@ -278,7 +278,8 @@ fn a_device_short_of_memory_starts_at_the_batch_context() {
         let c: Vec<Option<String>> = starts.iter().map(|a| flag_after(a, "-c")).collect();
         assert_eq!(
             c,
-            vec![Some("512".into()), Some("2048".into())],
+            // 1,500 characters and the special tokens, rounded up to 512
+            vec![Some("512".into()), Some("1536".into())],
             "the batch's own context, then more: {starts:?}"
         );
         e.close().await;

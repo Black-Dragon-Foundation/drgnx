@@ -45,6 +45,7 @@ const APART: &[&str] = &[
     "fleet_registry",
     "fleet_runners",
     "fleet_sync",
+    "fresh_timing",
     "hrafn_parse_sandbox",
     "launch_sandboxed",
     "mac_runner",

@@ -141,7 +141,6 @@
  (drgnx-search-memory-limit nil)
  (drgnx-search-vram-limit nil)
  (drgnx-search-gpu-busy nil)
- (drgnx-search-engine-keep-warm nil)
  (drgnx-search-fresh-ms nil)
  (drgnx-search-ignore-rules "index")
  (drgnx-agents-plugins nil)

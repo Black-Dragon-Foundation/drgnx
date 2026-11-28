@@ -636,11 +636,13 @@ impl Project {
         let mut sources = Vec::new();
         let mut fp = None;
         for s in self.inner.sources() {
+            // a probe is within the limit too: a server that does not answer never holds the query
+            let rest = deadline.saturating_duration_since(clock::now());
             let id = match s.identity() {
                 Some(id) => id,
-                None => match s.probe().await {
-                    Ok(id) => id,
-                    Err(_) => continue,
+                None => match clock::timeout(rest, s.probe()).await {
+                    Ok(Ok(id)) => id,
+                    Ok(Err(_)) | Err(_) => continue,
                 },
             };
             if id.fp.hex() == cache.fp_hex() {
@@ -659,6 +661,8 @@ impl Project {
             }
             match clock::timeout(rest, chain.fill(cache, part, clock::now())).await {
                 Ok(FillOutcome::Filled { n, .. }) => {
+                    // the counts are of chunks: a part's path keys are not
+                    let n = n.min(chunks(part));
                     out.embedded += n;
                     out.left = out.left.saturating_sub(n);
                 }
