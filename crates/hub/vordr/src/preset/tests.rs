@@ -140,6 +140,30 @@ fn every_fixture_project_lints_clean() {
     }
 }
 
+/// (Task 37) A project whose stages name no preset runs plain: the cmake fixture with its `preset` lines removed
+/// resolves every stage to the built-in `plain` (no output folder, no unit listing), and its stages still run.
+#[test]
+fn a_project_with_no_preset_runs_plain() {
+    let (_, text) = FIXTURE_PACKS[4];
+    let bare: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("preset ="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(!bare.contains("preset ="));
+    assert_eq!(text.lines().count() - bare.lines().count(), 3);
+    let pack = jobs::load(&bare, jobs::FILE).unwrap();
+    assert_eq!(pack.stages.len(), 3);
+    for s in &pack.stages {
+        let e = pack.entry(&s.name).unwrap();
+        let r = resolve(&pack, e, pack.merged(&s.name).unwrap()).unwrap();
+        assert_eq!(r.preset.name, "plain", "{}", s.name);
+        assert!(!r.from_project, "{}", s.name);
+        assert!(r.preset.outputs.is_empty(), "{}: no folder", s.name);
+        assert!(r.preset.units.is_none(), "{}: one unit", s.name);
+    }
+}
+
 #[test]
 fn point_env_flag_and_mount_render_against_a_fake_lease() {
     let p = fake();

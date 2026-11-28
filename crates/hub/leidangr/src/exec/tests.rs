@@ -1,6 +1,7 @@
 //! Task 11's rows: `exec/*` in this crate (the hub-level ones are `test/conformance/exec/*.jsonl`).
 
 use super::*;
+use runstav::methods::exec::ExecKind;
 
 fn hooks() -> Hooks {
     Hooks {

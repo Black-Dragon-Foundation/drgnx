@@ -311,7 +311,11 @@ impl Project {
     }
 
     fn commit(&self, file: &str, text: &str) {
-        ratatoskr::fsio::write(self.work.join(file), text).unwrap();
+        let path = self.work.join(file);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        ratatoskr::fsio::write(path, text).unwrap();
         git(&self.work, &["add", "-A"]);
         git(&self.work, &["commit", "-qm", file]);
     }

@@ -7313,6 +7313,135 @@ mod tests {
         })
     }
 
+    /// The `units-plan` frames RUNNER was sent up to now (read up to a `ping` sent after them), as JSON.
+    async fn plans_heard(
+        q: &Queue,
+        runner: &str,
+        lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+        mark: u64,
+    ) -> Vec<Value> {
+        assert!(
+            q.lock().runners[runner]
+                .session
+                .send(Frame::Ping { at: mark })
+        );
+        let mut plans = vec![];
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let Ok(f) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if f["t"] == "ping" && f["at"] == mark {
+                return plans;
+            }
+            if f["t"] == "units-plan" {
+                plans.push(f);
+            }
+        }
+        panic!("the link to {runner} ended");
+    }
+
+    /// A job of stage `nextest` that keeps a pass record per unit (`u1` and `u2`, each with one file).
+    fn unit_job(id: &str) -> Submit {
+        let mut s = job(id, Priority::P3, 64);
+        s.place.pack = Some(super::super::check::PackJob {
+            stage: "nextest".into(),
+            units: Some(super::super::unitcache::UnitCache {
+                list: vec!["units".into()],
+                reader: "lines".into(),
+                dialect: Some("args:--package={name}".into()),
+                template: vec!["run".into(), ROWS.into()],
+                tree_key: "t1".into(),
+                files: Some(Arc::new(vec![
+                    ("u1/f".into(), "b1".into()),
+                    ("u2/f".into(), "b2".into()),
+                ])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        s
+    }
+
+    /// Runs unit job ID on r1 up to its listing: the runner's `units` frame (TEXT, or ERR) and the plan it is sent.
+    async fn listed_plan(
+        q: &Queue,
+        heard: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+        id: &str,
+        text: &str,
+        err: Option<&str>,
+        mark: u64,
+    ) -> (JobRef, Value) {
+        q.submit(unit_job(id), 100);
+        q.tick(100);
+        let r = current(q, id);
+        admitted(q, "r1", &r, 64, 100);
+        started(q, "r1", &r, 100);
+        let f = Frame::Units {
+            r: r.clone(),
+            text: text.into(),
+            err: err.map(String::from),
+        };
+        frame(q, "r1", f, 101);
+        let plans = plans_heard(q, "r1", heard, mark).await;
+        assert_eq!(plans.len(), 1, "{plans:?}");
+        (r, plans[0].clone())
+    }
+
+    fn passed(q: &Queue, r: &JobRef, rows: &[&str]) {
+        let rows: Vec<Value> = rows
+            .iter()
+            .map(|n| json!({"name": n, "verdict": "pass"}))
+            .collect();
+        let result = json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows});
+        frame(
+            q,
+            "r1",
+            Frame::Finished {
+                r: r.clone(),
+                result,
+            },
+            110,
+        );
+    }
+
+    // [D] pure (a link fed by hand): a runner's listing is answered with the units that have no record; a pass records
+    // the units it ran, so the next listing of the same tree skips them all; a listing that failed runs the job whole
+    // and records nothing
+    #[test]
+    fn a_listing_is_planned_from_the_records_and_a_pass_records_its_units() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let text = "u1 u1\nu2 u2\n";
+            // no record yet: both units run, selected by name
+            let (r, plan) = listed_plan(&q, &mut heard, "x1", text, None, 1).await;
+            assert_eq!(
+                plan["argv"],
+                json!(["run", "--package=u1", "--package=u2"]),
+                "{plan}"
+            );
+            assert_eq!(plan["skip"], false, "{plan}");
+            assert_eq!(q.lock().records.len(), 0);
+            passed(&q, &r, &["u1::t", "u2::t"]);
+            assert_eq!(q.lock().records.len(), 2, "a pass records each unit it ran");
+            // the same tree again: every unit has a record, nothing runs
+            let (r, plan) = listed_plan(&q, &mut heard, "x2", text, None, 2).await;
+            assert_eq!(plan["skip"], true, "{plan}");
+            assert!(plan["argv"].is_null(), "{plan}");
+            passed(&q, &r, &[]);
+            assert_eq!(q.lock().records.len(), 2, "a skipped unit records nothing");
+            // a listing that failed: no plan, the job runs as it is, and nothing is recorded
+            let (r, plan) = listed_plan(&q, &mut heard, "x3", "", Some("boom"), 3).await;
+            assert_eq!(plan["skip"], false, "{plan}");
+            assert!(plan["argv"].is_null(), "{plan}");
+            passed(&q, &r, &["u1::t", "u2::t"]);
+            assert_eq!(q.lock().records.len(), 2, "no listing, no records");
+        })
+    }
+
     fn frozen(key: &str, size: u64) -> Frozen {
         Frozen {
             worktree: PathBuf::from("/src/p"),
