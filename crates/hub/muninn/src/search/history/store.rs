@@ -1,0 +1,457 @@
+//! The history's tables (§11B, "Where it lives"): one SQLite file per project, `<state>/history/<id>.db`, beside the
+//! file index's store and never inside `code/` (the caches open every file there as a repo store).
+//!
+//! - `tip`: the refs as the last complete read left them (`rev-list NEW --not` these).
+//! - `commits`: one row per commit; `gone_since` is when no indexed ref reached it any more (MP-29); `msg_key` is the
+//!   key of its message's vector.
+//! - `files`: its whole file list with each file's [`super::Treat`]; `hunks`: the hunk rows kept, `key` the vector key
+//!   (none: keyword only); `syms`: the definitions a commit added, changed or removed.
+//! - `fts`: the messages (`hunk` 0) and the hunk rows, for the keyword route.
+
+use hrafn::KeyKind;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::{BTreeMap, HashSet};
+
+pub(super) const MIGRATIONS: &[(u32, &str)] = &[(
+    1,
+    "create table tip(name text primary key, sha text not null) without rowid;
+     create table commits(sha text primary key, parents text not null, time integer not null,
+                          author text not null, subject text not null, body text not null,
+                          merge integer not null, cut integer not null, msg_key blob not null,
+                          gone_since integer) without rowid;
+     create index commits_time on commits(time);
+     create table files(sha text not null, ord integer not null, path text not null, old_path text,
+                        status text not null, treat integer not null, primary key(sha, ord)) without rowid;
+     create index files_path on files(path);
+     create index files_old on files(old_path) where old_path is not null;
+     create table hunks(id integer primary key, sha text not null, ord integer not null, path text not null,
+                        line_start integer not null, line_end integer not null, text text not null, key blob);
+     create index hunks_sha on hunks(sha);
+     create index hunks_key on hunks(key) where key is not null;
+     create table syms(sha text not null, path text not null, name text not null, change text not null,
+                       primary key(sha, path, name)) without rowid;
+     create index syms_name on syms(name);
+     create virtual table fts using fts5(text, sha unindexed, hunk unindexed);",
+)];
+
+/// A file row: `(path, old_path, status, treat)`.
+pub(super) type FileRow = (String, Option<String>, String, i64);
+/// A hunk row to write: `(path, line_start, line_end, text, key)`.
+pub(super) type HunkIn = (String, u32, u32, String, Option<[u8; 32]>);
+
+/// One commit's rows, ready to write.
+#[derive(Clone, Debug, Default)]
+pub(super) struct CommitRows {
+    pub sha: String,
+    pub parents: Vec<String>,
+    pub time: i64,
+    pub author: String,
+    pub subject: String,
+    pub body: String,
+    pub merge: bool,
+    pub cut: bool,
+    pub msg_key: [u8; 32],
+    pub files: Vec<FileRow>,
+    pub hunks: Vec<HunkIn>,
+    /// `(path, name, change)`.
+    pub syms: Vec<(String, String, &'static str)>,
+}
+
+/// A commit's row as queries read it.
+#[derive(Clone, Debug)]
+pub(super) struct CommitRow {
+    pub sha: String,
+    pub time: i64,
+    pub author: String,
+    pub subject: String,
+    pub body: String,
+    pub merge: bool,
+    pub cut: bool,
+}
+
+/// A hunk row.
+#[derive(Clone, Debug)]
+pub(super) struct HunkRow {
+    pub id: i64,
+    pub sha: String,
+    pub path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub text: String,
+    pub key: Option<[u8; 32]>,
+}
+
+pub(super) fn key_of(v: Option<Vec<u8>>) -> Option<[u8; 32]> {
+    v.and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+}
+
+pub(super) fn tips(c: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
+    let mut st = c.prepare("select name, sha from tip")?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+pub(super) fn set_tips(c: &Connection, tips: &BTreeMap<String, String>) -> rusqlite::Result<()> {
+    c.execute("delete from tip", [])?;
+    let mut put = c.prepare("insert into tip(name, sha) values (?1, ?2)")?;
+    for (n, s) in tips {
+        put.execute(params![n, s])?;
+    }
+    Ok(())
+}
+
+/// Which of SHAS the history has.
+pub(super) fn known(c: &Connection, shas: &[String]) -> rusqlite::Result<HashSet<String>> {
+    let mut st = c.prepare("select 1 from commits where sha = ?1")?;
+    let mut out = HashSet::new();
+    for s in shas {
+        if st.exists([s])? {
+            out.insert(s.clone());
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn insert(c: &Connection, rows: &[CommitRows]) -> rusqlite::Result<()> {
+    let mut commit = c.prepare(
+        "insert or ignore into commits(sha, parents, time, author, subject, body, merge, cut, msg_key)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )?;
+    let mut file = c.prepare(
+        "insert into files(sha, ord, path, old_path, status, treat) values (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    let mut hunk = c.prepare(
+        "insert into hunks(sha, ord, path, line_start, line_end, text, key) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    let mut sym =
+        c.prepare("insert or ignore into syms(sha, path, name, change) values (?1, ?2, ?3, ?4)")?;
+    let mut fts = c.prepare("insert into fts(text, sha, hunk) values (?1, ?2, ?3)")?;
+    for r in rows {
+        if commit.execute(params![
+            r.sha,
+            r.parents.join(" "),
+            r.time,
+            r.author,
+            r.subject,
+            r.body,
+            r.merge,
+            r.cut,
+            r.msg_key.as_slice()
+        ])? == 0
+        {
+            continue;
+        }
+        for (i, (path, old, status, treat)) in r.files.iter().enumerate() {
+            file.execute(params![r.sha, i as i64, path, old, status, treat])?;
+        }
+        fts.execute(params![format!("{}\n{}", r.subject, r.body), r.sha, 0i64])?;
+        for (i, (path, a, b, text, key)) in r.hunks.iter().enumerate() {
+            hunk.execute(params![
+                r.sha,
+                i as i64,
+                path,
+                a,
+                b,
+                text,
+                key.as_ref().map(|k| k.as_slice())
+            ])?;
+            fts.execute(params![text, r.sha, c.last_insert_rowid()])?;
+        }
+        for (path, name, change) in &r.syms {
+            sym.execute(params![r.sha, path, name, change])?;
+        }
+    }
+    Ok(())
+}
+
+/// Marks the commits REACH lacks as gone from NOW (when not yet), and those it has as back.
+pub(super) fn mark_gone(c: &Connection, reach: &HashSet<String>, now: i64) -> rusqlite::Result<()> {
+    let all: Vec<(String, Option<i64>)> = c
+        .prepare("select sha, gone_since from commits")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut set = c.prepare("update commits set gone_since = ?2 where sha = ?1")?;
+    for (sha, gone) in all {
+        match (reach.contains(&sha), gone) {
+            (false, None) => {
+                set.execute(params![sha, now])?;
+            }
+            (true, Some(_)) => {
+                set.execute(params![sha, Option::<i64>::None])?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Every key the history holds (messages and hunk rows that embed).
+pub(super) fn all_keys(c: &Connection) -> rusqlite::Result<HashSet<[u8; 32]>> {
+    let mut out = HashSet::new();
+    for sql in [
+        "select msg_key from commits",
+        "select key from hunks where key is not null",
+    ] {
+        let mut st = c.prepare(sql)?;
+        let rows = st.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        for k in rows {
+            if let Some(k) = key_of(Some(k?)) {
+                out.insert(k);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// SHA's keys: its message's and its hunk rows'.
+pub(super) fn commit_keys(c: &Connection, sha: &str) -> rusqlite::Result<Vec<[u8; 32]>> {
+    let mut out: Vec<[u8; 32]> = Vec::new();
+    let msg: Option<Vec<u8>> = c
+        .query_row("select msg_key from commits where sha = ?1", [sha], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    out.extend(key_of(msg));
+    let mut st =
+        c.prepare("select key from hunks where sha = ?1 and key is not null order by ord")?;
+    for k in st.query_map([sha], |r| r.get::<_, Vec<u8>>(0))? {
+        if let Some(k) = key_of(Some(k?))
+            && !out.contains(&k)
+        {
+            out.push(k);
+        }
+    }
+    Ok(out)
+}
+
+/// The commits gone since before CUTOFF dropped, rows and all: how many, and the keys no commit left uses.
+pub(super) fn drop_gone(c: &Connection, cutoff: i64) -> rusqlite::Result<(usize, Vec<[u8; 32]>)> {
+    let due: Vec<String> = c
+        .prepare("select sha from commits where gone_since is not null and gone_since <= ?1")?
+        .query_map([cutoff], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut keys: HashSet<[u8; 32]> = HashSet::new();
+    for sha in &due {
+        keys.extend(commit_keys(c, sha)?);
+        for sql in [
+            "delete from fts where sha = ?1",
+            "delete from hunks where sha = ?1",
+            "delete from files where sha = ?1",
+            "delete from syms where sha = ?1",
+            "delete from commits where sha = ?1",
+        ] {
+            c.execute(sql, [sha])?;
+        }
+    }
+    let mut used_msg = c.prepare("select 1 from commits where msg_key = ?1")?;
+    let mut used_hunk = c.prepare("select 1 from hunks where key = ?1")?;
+    let mut removed = Vec::new();
+    for k in keys {
+        if !used_msg.exists([k.as_slice()])? && !used_hunk.exists([k.as_slice()])? {
+            removed.push(k);
+        }
+    }
+    removed.sort();
+    Ok((due.len(), removed))
+}
+
+/// The embed texts of the history, newest commit first: each commit's message, then its hunk rows that embed; a key
+/// once. OFFSET and LIMIT count commits.
+pub(super) fn embed_items(
+    c: &Connection,
+    offset: usize,
+    limit: usize,
+) -> rusqlite::Result<Vec<([u8; 32], String)>> {
+    let page: Vec<(String, Vec<u8>, String, String)> = c
+        .prepare(
+            "select sha, msg_key, subject, body from commits order by time desc, sha limit ?1 offset ?2",
+        )?
+        .query_map(params![limit as i64, offset as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut hunks =
+        c.prepare("select key, text from hunks where sha = ?1 and key is not null order by ord")?;
+    let mut out = Vec::new();
+    for (sha, key, subject, body) in page {
+        if let Some(k) = key_of(Some(key)) {
+            out.push((k, super::message_text(&subject, &body)));
+        }
+        for row in hunks.query_map([&sha], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (k, t) = row?;
+            if let Some(k) = key_of(Some(k)) {
+                out.push((k, t));
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn counts(c: &Connection) -> rusqlite::Result<(u64, u64, u64)> {
+    let n = |sql: &str| {
+        c.query_row(sql, [], |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+    };
+    Ok((
+        n("select count(*) from commits")?,
+        n("select count(*) from hunks")?,
+        n(
+            "select count(*) from (select msg_key k from commits union select key from hunks where key is not null)",
+        )?,
+    ))
+}
+
+fn commit_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommitRow> {
+    Ok(CommitRow {
+        sha: r.get(0)?,
+        time: r.get(1)?,
+        author: r.get(2)?,
+        subject: r.get(3)?,
+        body: r.get(4)?,
+        merge: r.get(5)?,
+        cut: r.get(6)?,
+    })
+}
+
+const COMMIT_COLS: &str = "sha, time, author, subject, body, merge, cut";
+
+/// The commit SHA names: the full sha, or a prefix of four or more characters that names one commit only.
+pub(super) fn resolve(c: &Connection, sha: &str) -> rusqlite::Result<Option<CommitRow>> {
+    if sha.len() < 4 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    let rows: Vec<CommitRow> = c
+        .prepare(&format!(
+            "select {COMMIT_COLS} from commits where sha >= ?1 and sha < ?1 || 'g' limit 2"
+        ))?
+        .query_map([sha.to_ascii_lowercase()], commit_row)?
+        .collect::<Result<_, _>>()?;
+    Ok(if rows.len() == 1 {
+        rows.into_iter().next()
+    } else {
+        None
+    })
+}
+
+pub(super) fn commit_rows(c: &Connection, shas: &[String]) -> rusqlite::Result<Vec<CommitRow>> {
+    let mut st = c.prepare(&format!("select {COMMIT_COLS} from commits where sha = ?1"))?;
+    let mut out = Vec::new();
+    for s in shas {
+        if let Some(r) = st.query_row([s], commit_row).optional()? {
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
+/// Every commit, newest first: `(sha, time, author)`.
+pub(super) fn all_commits(c: &Connection) -> rusqlite::Result<Vec<(String, i64, String)>> {
+    c.prepare("select sha, time, author from commits order by time desc, sha")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect()
+}
+
+pub(super) fn files_of(c: &Connection, sha: &str) -> rusqlite::Result<Vec<FileRow>> {
+    c.prepare("select path, old_path, status, treat from files where sha = ?1 order by ord")?
+        .query_map([sha], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect()
+}
+
+fn hunk_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HunkRow> {
+    Ok(HunkRow {
+        id: r.get(0)?,
+        sha: r.get(1)?,
+        path: r.get(2)?,
+        line_start: r.get(3)?,
+        line_end: r.get(4)?,
+        text: r.get(5)?,
+        key: key_of(r.get(6)?),
+    })
+}
+
+const HUNK_COLS: &str = "id, sha, path, line_start, line_end, text, key";
+
+pub(super) fn hunks_of(c: &Connection, sha: &str) -> rusqlite::Result<Vec<HunkRow>> {
+    c.prepare(&format!(
+        "select {HUNK_COLS} from hunks where sha = ?1 order by ord"
+    ))?
+    .query_map([sha], hunk_row)?
+    .collect()
+}
+
+pub(super) fn hunk(c: &Connection, id: i64) -> rusqlite::Result<Option<HunkRow>> {
+    c.query_row(
+        &format!("select {HUNK_COLS} from hunks where id = ?1"),
+        [id],
+        hunk_row,
+    )
+    .optional()
+}
+
+/// The commits that touched PATH (at it, or renamed from it), newest first: `(sha, time, old_path of a rename to it)`.
+pub(super) fn touching(
+    c: &Connection,
+    path: &str,
+) -> rusqlite::Result<Vec<(String, i64, Option<String>)>> {
+    c.prepare(
+        "select f.sha, c.time, case when f.path = ?1 then f.old_path end from files f join commits c on c.sha = f.sha
+          where f.path = ?1 or f.old_path = ?1 order by c.time desc, f.sha",
+    )?
+    .query_map([path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    .collect()
+}
+
+/// The commits that added, changed or removed a definition NAME, oldest first: `(sha, time, path, change)`.
+pub(super) fn symbol_life(
+    c: &Connection,
+    name: &str,
+) -> rusqlite::Result<Vec<(String, i64, String, String)>> {
+    c.prepare(
+        "select s.sha, c.time, s.path, s.change from syms s join commits c on c.sha = s.sha
+          where s.name = ?1 order by c.time, s.sha, s.path",
+    )?
+    .query_map([name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+    .collect()
+}
+
+/// The keyword route: `(sha, hunk id or 0)` of the rows matching the FTS query MATCH, best first.
+pub(super) fn keyword(
+    c: &Connection,
+    query: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    c.prepare("select sha, hunk from fts where fts match ?1 order by rank limit ?2")?
+        .query_map(params![query, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
+/// The commits whose file paths hold TERM (any case), newest first.
+pub(super) fn path_route(
+    c: &Connection,
+    term: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<String>> {
+    c.prepare(
+        "select f.sha from files f join commits c on c.sha = f.sha where instr(lower(f.path), ?1) > 0
+          group by f.sha order by max(c.time) desc limit ?2",
+    )?
+    .query_map(params![term, limit as i64], |r| r.get(0))?
+    .collect()
+}
+
+/// `(sha, msg_key)` of every commit, newest first.
+pub(super) fn message_keys(c: &Connection) -> rusqlite::Result<Vec<(String, [u8; 32])>> {
+    let rows: Vec<(String, Vec<u8>)> = c
+        .prepare("select sha, msg_key from commits order by time desc, sha")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(s, k)| Some((s, key_of(Some(k))?)))
+        .collect())
+}
+
+/// The kind every history key is of.
+pub(super) const KIND: KeyKind = KeyKind::Chunk;

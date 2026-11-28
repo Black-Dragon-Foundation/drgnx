@@ -24,7 +24,7 @@ fn balanced_is_the_mockups_table() {
     use Action::*;
     use Verdict::*;
     let p = preset(Preset::Balanced);
-    let rows: [(Action, [Verdict; 3]); 33] = [
+    let rows: [(Action, [Verdict; 3]); 35] = [
         (AgentsStart, [Allow, Never, Never]),
         (AgentsModel, [Allow, Never, Never]),
         (AgentsControl, [Allow, Never, Never]),
@@ -58,8 +58,10 @@ fn balanced_is_the_mockups_table() {
         (DebugFork, [Allow, Allow, Allow]),
         (DebugLiveEval, [Ask, Ask, Ask]),
         (DebugDrive, [Ask, Ask, Ask]),
+        (StreamAccept, [Ask, Never, Never]),
+        (AcceptLevelChange, [Never, Never, Never]),
     ];
-    assert_eq!(p.cells.len(), 33 * 3);
+    assert_eq!(p.cells.len(), 35 * 3);
     for (a, vs) in rows {
         for (r, want) in [Role::Manager, Role::Worker, Role::Chat]
             .into_iter()
@@ -109,7 +111,7 @@ fn browser_rows_per_preset() {
             assert_eq!(decide(&eff(&[&m], &who(r)), a, None), want);
         }
     }
-    assert_eq!(Action::ALL.len(), 33);
+    assert_eq!(Action::ALL.len(), 35);
     let at = |a| Action::ALL.iter().position(|x| *x == a).unwrap();
     assert_eq!(
         (at(Browser), at(BrowserWeb), at(BrowserPrivate)),
@@ -687,7 +689,7 @@ const OUTSIDE_BY_MATRIX: [Action; 18] = [
 ];
 
 /// What an outside agent never gets (MP-2), written out here as the design lists it.
-const MUST_NEVER: [Action; 15] = [
+const MUST_NEVER: [Action; 17] = [
     Action::TaskDone,
     Action::PushCi,
     Action::PushMain,
@@ -703,7 +705,88 @@ const MUST_NEVER: [Action; 15] = [
     Action::SettingsChange,
     Action::Unsandboxed,
     Action::UserPrivate,
+    Action::StreamAccept,
+    Action::AcceptLevelChange,
 ];
+
+/// Every column a layer can name for an agent: the three roles, a named agent's and a provider's.
+fn every_column() -> [Column; 5] {
+    [
+        Column::Role(Role::Manager),
+        Column::Role(Role::Worker),
+        Column::Role(Role::Chat),
+        agent_column("x"),
+        provider_column("p"),
+    ]
+}
+
+/// [Task 19] Only the user changes an acceptance level (editing-model spec §4.3): an Allow in every column of every
+/// layer, over every preset, leaves `accept-level.change` Never for every agent, whatever its role, name or provider.
+#[test]
+fn an_allow_layer_cannot_give_an_agent_accept_level_change() {
+    let mut open = Matrix::default();
+    for c in every_column() {
+        open.set(Action::AcceptLevelChange, c, cell(Verdict::Allow));
+    }
+    for p in [Preset::Cautious, Preset::Balanced, Preset::Autonomous] {
+        let base = preset(p);
+        for r in [Role::Manager, Role::Worker, Role::Chat] {
+            assert_eq!(
+                base.cells[&(Action::AcceptLevelChange, Column::Role(r))].verdict,
+                Verdict::Never,
+                "the preset {p:?} {r:?}"
+            );
+            let w = Who {
+                role: Some(r),
+                agent: Some("x".into()),
+                provider: Some("p".into()),
+            };
+            for layers in [vec![&open], vec![&base, &open], vec![&open, &base, &open]] {
+                let e = eff(&layers, &w);
+                assert_eq!(
+                    e.cell(Action::AcceptLevelChange).verdict,
+                    Verdict::Never,
+                    "{p:?} {r:?}"
+                );
+                assert_eq!(decide(&e, Action::AcceptLevelChange, None), Verdict::Never);
+            }
+        }
+    }
+    // a hand-built Allow cell is still Never when decided
+    let mut e = Effective::default();
+    e.cells
+        .insert(Action::AcceptLevelChange, cell(Verdict::Allow));
+    assert_eq!(decide(&e, Action::AcceptLevelChange, None), Verdict::Never);
+}
+
+/// [Task 19] Accepting a stream's events onto a real branch: Never for a worker and a chat, Ask (a card) for a
+/// manager, at every preset; a user layer may still narrow it, as for any row.
+#[test]
+fn stream_accept_is_never_for_a_worker_and_ask_for_a_manager() {
+    use Verdict::*;
+    for p in [Preset::Cautious, Preset::Balanced, Preset::Autonomous] {
+        let m = preset(p);
+        for (r, want) in [
+            (Role::Manager, Ask),
+            (Role::Worker, Never),
+            (Role::Chat, Never),
+        ] {
+            let c = m.cells[&(Action::StreamAccept, Column::Role(r))];
+            assert_eq!((c.verdict, c.limit), (want, None), "{p:?} {r:?}");
+            assert_eq!(
+                decide(&eff(&[&m], &who(r)), Action::StreamAccept, None),
+                want
+            );
+        }
+    }
+    for (a, id) in [
+        (Action::StreamAccept, "stream.accept"),
+        (Action::AcceptLevelChange, "accept-level.change"),
+    ] {
+        assert_eq!(a.id(), id);
+        assert_eq!(Action::from_id(id), Some(a));
+    }
+}
 
 fn outside_who() -> Who {
     Who {

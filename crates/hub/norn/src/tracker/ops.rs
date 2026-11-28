@@ -145,9 +145,9 @@ fn cleared(e: &Ent, bump: bool) -> Lease {
     }
 }
 
-/// A `note` about E (kind KIND: `progress`, `handoff`, `reassign`), linked `about` → E: its id. The text passes the
-/// secret check and the cut; an empty one makes nothing.
-fn add_note(
+/// A `note` about E (kind KIND: `progress`, `handoff`, `reassign`; the view watcher's `rule` and `records-conflict`),
+/// linked `about` → E: its id. The text passes the secret check and the cut; an empty one makes nothing.
+pub fn add_note(
     tx: &mut Tx<'_>,
     e: &Ent,
     kind: &str,

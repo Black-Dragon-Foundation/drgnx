@@ -1133,6 +1133,44 @@ mod tests {
         assert!(open.get("gateway").is_none());
     }
 
+    /// `doctor` only reads: with no hub running, a `settings.el` of an earlier install and a `settings.toml` beside it
+    /// stay byte for byte, and nothing is added to or taken from the config folder (the install migration is the
+    /// hub's start, never the doctor's).
+    #[test]
+    fn the_doctor_leaves_the_settings_files_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
+        let env = Env::new(
+            &[
+                (stig::SYSTEM_RUNTIME_VAR, &p("r")),
+                ("DRGNX_DATA_DIR", &p("d")),
+                (stig::Xdg::State.var(), &p("s")),
+                (stig::HOME_VAR, &p("h")),
+            ],
+            rustix::process::geteuid().as_raw(),
+        );
+        let config = paths::config_dir(&env);
+        std::fs::create_dir_all(&config).unwrap();
+        let el = "(settings :version 1 (drgnx-agents-silent-after 5))\n";
+        let toml = "[work]\nonly-user-closes = true\n";
+        eitri::replace_file(&config.join("settings.el"), el.as_bytes()).unwrap();
+        eitri::replace_file(&config.join("settings.toml"), toml.as_bytes()).unwrap();
+        let listing = || {
+            let mut names: Vec<String> = std::fs::read_dir(&config)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = listing();
+        assert_eq!(doctor(&env, true), 0);
+        assert_eq!(listing(), before);
+        let read = |name: &str| eitri::read_string(&config.join(name), 1 << 20).unwrap();
+        assert_eq!(read("settings.el"), el);
+        assert_eq!(read("settings.toml"), toml);
+    }
+
     #[test]
     fn rfc3339_reads_back_what_the_log_writes() {
         for secs in [0, 86_399, 19_782 * 86_400 + 3_661, 1_800_000_000] {

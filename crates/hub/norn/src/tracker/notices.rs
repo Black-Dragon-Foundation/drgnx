@@ -112,6 +112,22 @@ pub(crate) fn now_ready(tx: &mut Tx<'_>, caller: &Caller, blocker: i64) -> Resul
     Ok(())
 }
 
+/// The one entry point for a task's status change, whatever made it (a tracker op, a view edit the hub applied, a
+/// record write): when TASK went from OLD to a status that closes it (`CLOSED`), each task it blocked that is ready
+/// now tells its assignee "now ready".  BY is who changed it (never told about its own change).
+pub fn on_status_changed(
+    tx: &mut Tx<'_>,
+    by: &Caller,
+    task: i64,
+    old: &str,
+    new: &str,
+) -> Result<(), WriteError> {
+    if super::CLOSED.contains(&new) && !super::CLOSED.contains(&old) {
+        now_ready(tx, by, task)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{Fx, ok};

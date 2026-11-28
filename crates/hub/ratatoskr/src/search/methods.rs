@@ -24,7 +24,7 @@ use crate::clock;
 use crate::dispatch::Caller;
 use crate::embed::ProviderEmbedder;
 use crate::front::Front;
-use hrafn::{Config, Lag, Query, Scope};
+use hrafn::{Config, Lag, Query, Scope, VectorCache};
 use hrafn_embed::cache::{ModelState, model_dir, state};
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use hrafn_embed::{default_model, download_bytes};
@@ -224,6 +224,50 @@ fn check_rel(p: &str, field: &str) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+/// The most names one `search/symbols` or `search/usages` call takes.
+pub const NAMES_MAX: usize = 20;
+
+/// The names a call asks about, and whether it named one (NAME) rather than a list (NAMES): one of them, each 1 to 200
+/// characters, NAMES 1 to [`NAMES_MAX`] long.
+fn names_of(
+    name: Option<String>,
+    names: Option<Vec<String>>,
+) -> Result<(Vec<String>, bool), Error> {
+    let bad = |n: &str| n.trim().is_empty() || n.chars().count() > 200;
+    match (name, names) {
+        (Some(_), Some(_)) => Err(error(
+            ErrorCode::InvalidParams,
+            "name or names, not both",
+            Some("names"),
+        )),
+        (Some(n), None) if !bad(&n) => Ok((vec![n], true)),
+        (_, None) => Err(error(
+            ErrorCode::InvalidParams,
+            "a name of 1 to 200 characters",
+            Some("name"),
+        )),
+        (None, Some(list))
+            if !list.is_empty() && list.len() <= NAMES_MAX && !list.iter().any(|n| bad(n)) =>
+        {
+            Ok((list, false))
+        }
+        (None, Some(_)) => Err(error(
+            ErrorCode::InvalidParams,
+            "1 to 20 names of 1 to 200 characters",
+            Some("names"),
+        )),
+    }
+}
+
+fn wire_hunk(h: super::history::HunkHit) -> w::CommitHunk {
+    w::CommitHunk {
+        path: h.path,
+        line_start: h.line_start,
+        line_end: h.line_end,
+        text: h.text,
+    }
 }
 
 fn wire_hit(h: hrafn::symbols::SymbolHit) -> w::SymbolHit {
@@ -981,20 +1025,13 @@ impl Hub {
         })
     }
 
-    /// `search/symbols`.
+    /// `search/symbols`: NAME, or each of NAMES on its own (Task 29: one call for several names, `exact` by default).
     pub async fn symbols(
         &self,
         front: &Front,
         a: w::SymbolsParams,
     ) -> Result<w::SymbolsAnswer, Error> {
-        let n = a.name.chars().count();
-        if a.name.trim().is_empty() || n > 200 {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "a name of 1 to 200 characters",
-                Some("name"),
-            ));
-        }
+        let (asked, one) = names_of(a.name.clone(), a.names.clone())?;
         if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
             return Err(error(ErrorCode::InvalidParams, "1 to 100", Some("k")));
         }
@@ -1011,33 +1048,57 @@ impl Hub {
         let (p, of) = self
             .view_of(front, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let f = hrafn::symbols::Find {
-            name: a.name,
-            mode: match a.mode {
-                Some(w::NameMatch::Exact) => hrafn::symbols::Match::Exact,
-                Some(w::NameMatch::Prefix) => hrafn::symbols::Match::Prefix,
-                Some(w::NameMatch::Contains) => hrafn::symbols::Match::Contains,
-                Some(w::NameMatch::Regex) => hrafn::symbols::Match::Regex,
-                Some(w::NameMatch::Auto) | None => hrafn::symbols::Match::Auto,
-            },
+        let matched = |m: hrafn::symbols::Match| match m {
+            hrafn::symbols::Match::Exact => w::NameMatch::Exact,
+            hrafn::symbols::Match::Prefix => w::NameMatch::Prefix,
+            hrafn::symbols::Match::Contains => w::NameMatch::Contains,
+            hrafn::symbols::Match::Regex => w::NameMatch::Regex,
+            hrafn::symbols::Match::Auto => w::NameMatch::Auto,
+        };
+        let mode = match a.mode {
+            Some(w::NameMatch::Exact) => hrafn::symbols::Match::Exact,
+            Some(w::NameMatch::Prefix) => hrafn::symbols::Match::Prefix,
+            Some(w::NameMatch::Contains) => hrafn::symbols::Match::Contains,
+            Some(w::NameMatch::Regex) => hrafn::symbols::Match::Regex,
+            Some(w::NameMatch::Auto) => hrafn::symbols::Match::Auto,
+            None if one => hrafn::symbols::Match::Auto,
+            None => hrafn::symbols::Match::Exact,
+        };
+        let mut f = hrafn::symbols::Find {
+            name: String::new(),
+            mode,
             kinds: a.kind.unwrap_or_default(),
             glob: a.path,
             scope: a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
             k: a.k.unwrap_or(20) as usize,
         };
-        let found = hrafn::symbols::find(p.store(), of.view, &f)
-            .await
-            .map_err(symbols_error)?;
+        let mut groups = Vec::new();
+        for name in asked {
+            f.name = name.clone();
+            let found = hrafn::symbols::find(p.store(), of.view, &f)
+                .await
+                .map_err(symbols_error)?;
+            groups.push(w::SymbolsOfName {
+                name,
+                matched: matched(found.matched),
+                symbols: found.hits.into_iter().map(wire_hit).collect(),
+            });
+        }
+        let fresh = self.fresh(&p, &of).await?;
+        if one {
+            let g = groups.pop().expect("one name");
+            return Ok(w::SymbolsAnswer {
+                matched: g.matched,
+                symbols: g.symbols,
+                by_name: None,
+                fresh,
+            });
+        }
         Ok(w::SymbolsAnswer {
-            matched: match found.matched {
-                hrafn::symbols::Match::Exact => w::NameMatch::Exact,
-                hrafn::symbols::Match::Prefix => w::NameMatch::Prefix,
-                hrafn::symbols::Match::Contains => w::NameMatch::Contains,
-                hrafn::symbols::Match::Regex => w::NameMatch::Regex,
-                hrafn::symbols::Match::Auto => w::NameMatch::Auto,
-            },
-            symbols: found.hits.into_iter().map(wire_hit).collect(),
-            fresh: self.fresh(&p, &of).await?,
+            matched: matched(mode),
+            symbols: groups.iter().flat_map(|g| g.symbols.clone()).collect(),
+            by_name: Some(groups),
+            fresh,
         })
     }
 
@@ -1189,43 +1250,257 @@ impl Hub {
         front: &Front,
         a: w::UsagesParams,
     ) -> Result<w::UsagesAnswer, Error> {
-        if a.name.trim().is_empty() || a.name.chars().count() > 200 {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "a name of 1 to 200 characters",
-                Some("name"),
-            ));
-        }
+        let (asked, one) = names_of(a.name.clone(), a.names.clone())?;
         if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
             return Err(error(ErrorCode::InvalidParams, "1 to 100", Some("k")));
         }
         let (p, of) = self
             .view_of(front, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let u = hrafn::map::usages(
-            p.store(),
-            of.view,
-            &a.name,
-            a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
-            a.k.unwrap_or(20) as usize,
-        )
-        .await
-        .map_err(symbols_error)?;
+        let mut groups = Vec::new();
+        for name in asked {
+            let u = hrafn::map::usages(
+                p.store(),
+                of.view,
+                &name,
+                a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
+                a.k.unwrap_or(20) as usize,
+            )
+            .await
+            .map_err(symbols_error)?;
+            groups.push(w::UsagesOfName {
+                name,
+                defined: u.defined.into_iter().map(wire_hit).collect(),
+                usages: u
+                    .usages
+                    .into_iter()
+                    .map(|x| w::Usage {
+                        path: x.path,
+                        line: x.line,
+                        lines: x.lines,
+                        n: x.n,
+                        enclosing: x.enclosing,
+                        rank: x.rank,
+                    })
+                    .collect(),
+            });
+        }
+        let fresh = self.fresh(&p, &of).await?;
+        if one {
+            let g = groups.pop().expect("one name");
+            return Ok(w::UsagesAnswer {
+                defined: g.defined,
+                usages: g.usages,
+                by_name: None,
+                fresh,
+            });
+        }
         Ok(w::UsagesAnswer {
-            defined: u.defined.into_iter().map(wire_hit).collect(),
-            usages: u
-                .usages
+            defined: groups.iter().flat_map(|g| g.defined.clone()).collect(),
+            usages: groups.iter().flat_map(|g| g.usages.clone()).collect(),
+            by_name: Some(groups),
+            fresh,
+        })
+    }
+
+    /// ROOT's project with its history read up to the refs as they are now (§11B): what `search/commits` and
+    /// `search/commit` answer from.
+    async fn history_of(
+        &self,
+        front: &Front,
+        root: &Path,
+    ) -> Result<(Arc<Project>, Arc<super::history::History>), Error> {
+        let p = self.project(front, root).await?;
+        p.history_sync().await.map_err(project_error)?;
+        let h = p.history().await.map_err(project_error)?;
+        Ok((p, h))
+    }
+
+    /// A query vector for history's vector route, from the first model that answers (the local engine, a server, the
+    /// built-in model when it is on), with its cache; none: the keyword and path routes answer alone.
+    async fn history_qvec(
+        &self,
+        front: &Front,
+        p: &Project,
+        text: &str,
+    ) -> Option<(Arc<VectorCache>, Vec<f32>)> {
+        if let Some((_, e)) = self.engine(front).await
+            && let Ok(v) = e.embed_query(text, None).await
+        {
+            return Some((p.cache(&e.identity()).await.ok()?, v));
+        }
+        for s in self.servers(front) {
+            if let Some(id) = self.probed(&s).await
+                && let Ok(v) = s.embed_query(text, None).await
+            {
+                return Some((p.cache(&id).await.ok()?, v));
+            }
+        }
+        if Self::builtin_on(front)
+            && let Some(b) = self.builtin()
+            && let Some(id) = DocEmbedder::identity(b.as_ref())
+            && let Ok(v) = b.embed_query(text, None).await
+        {
+            return Some((p.cache(&id).await.ok()?, v));
+        }
+        None
+    }
+
+    /// The work graph's task, plan and session of SHAS (none when work.db has no graph or the read fails: a hit
+    /// stands without them).
+    async fn commit_links(
+        front: &Front,
+        shas: Vec<String>,
+    ) -> HashMap<String, super::history::graph::CommitLinks> {
+        front
+            .work_db
+            .read(move |c| match c {
+                Some(c) => super::history::graph::links(c, &shas),
+                None => Ok(HashMap::new()),
+            })
+            .await
+            .unwrap_or_default()
+    }
+
+    /// `search/commits`.
+    pub async fn commits(
+        &self,
+        front: &Front,
+        a: w::CommitsParams,
+    ) -> Result<w::CommitsAnswer, Error> {
+        if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
+            return Err(error(ErrorCode::InvalidParams, "1 to 100", Some("k")));
+        }
+        if let Some(path) = &a.path {
+            check_rel(path, "path")?;
+        }
+        let exact = a.exact == Some(true);
+        if exact && a.symbol.is_none() {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                "exact needs a symbol",
+                Some("exact"),
+            ));
+        }
+        let root = Path::new(a.root.as_str());
+        let (p, h) = self.history_of(front, root).await?;
+        let unread = |e: villa::Error| internal(format!("search: {e}"));
+        let mut only: Option<std::collections::HashSet<String>> = match &a.git_ref {
+            Some(r) => Some(h.reachable_from(r).await.map_err(unread)?),
+            None => None,
+        };
+        let (mut path, mut symbol) = (a.path.clone(), a.symbol.clone());
+        if exact {
+            // git's line history of the definition, in the file named or the one it last was in
+            let name = symbol.take().unwrap_or_default();
+            let file = match path.take() {
+                Some(f) => Some(f),
+                None => h.symbol_file(&name).await.map_err(unread)?,
+            };
+            let shas: std::collections::HashSet<String> = match file {
+                Some(f) => h
+                    .exact_symbol(&name, &f)
+                    .await
+                    .map_err(unread)?
+                    .into_iter()
+                    .collect(),
+                None => Default::default(),
+            };
+            only = Some(match only {
+                Some(o) => o.intersection(&shas).cloned().collect(),
+                None => shas,
+            });
+        }
+        let q = super::history::CommitsQuery {
+            query: a.query.clone().filter(|q| !q.trim().is_empty()),
+            path,
+            symbol,
+            author: a.author.clone(),
+            since: a.since,
+            until: a.until,
+            only,
+            k: a.k.unwrap_or(10) as usize,
+        };
+        let qvec = match &q.query {
+            Some(text) => self.history_qvec(front, &p, text).await,
+            None => None,
+        };
+        let hits = h
+            .commits(&q, qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())))
+            .await
+            .map_err(|e| internal(format!("search: {e}")))?;
+        let mut links =
+            Self::commit_links(front, hits.iter().map(|c| c.sha.clone()).collect()).await;
+        let st = p.history_status().await.map_err(project_error)?;
+        Ok(w::CommitsAnswer {
+            commits: hits
                 .into_iter()
-                .map(|x| w::Usage {
-                    path: x.path,
-                    line: x.line,
-                    lines: x.lines,
-                    n: x.n,
-                    enclosing: x.enclosing,
-                    rank: x.rank,
+                .map(|c| {
+                    let l = links.remove(&c.sha).unwrap_or_default();
+                    w::CommitHitWire {
+                        sha: c.sha,
+                        subject: c.subject,
+                        time: c.time,
+                        author: c.author,
+                        score: c.score,
+                        routes: c.routes.into_iter().map(str::to_owned).collect(),
+                        hunk: c.hunk.map(wire_hunk),
+                        change: c.change,
+                        path: c.path,
+                        task: l.task,
+                        plan: l.plan,
+                        session: l.session,
+                    }
                 })
                 .collect(),
-            fresh: self.fresh(&p, &of).await?,
+            history: w::HistoryState {
+                commits: st.commits,
+                missing: st.missing,
+                waiting: st.waiting,
+            },
+        })
+    }
+
+    /// `search/commit`.
+    pub async fn commit(
+        &self,
+        front: &Front,
+        a: w::CommitParams,
+    ) -> Result<w::CommitAnswer, Error> {
+        let (_, h) = self.history_of(front, Path::new(a.root.as_str())).await?;
+        let Some(c) = h
+            .commit(&a.sha, a.query.as_deref())
+            .await
+            .map_err(|e| internal(format!("search: {e}")))?
+        else {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                format!(
+                    "the history has no commit {}: give a sha (or a prefix of four or more characters that names one commit) of a branch or tag",
+                    a.sha
+                ),
+                Some("sha"),
+            ));
+        };
+        Ok(w::CommitAnswer {
+            sha: c.sha,
+            subject: c.subject,
+            body: c.body,
+            author: c.author,
+            time: c.time,
+            merge: c.merge,
+            cut: c.cut,
+            files: c
+                .files
+                .into_iter()
+                .map(|f| w::CommitFile {
+                    path: f.path,
+                    old_path: f.old_path,
+                    status: f.status,
+                    treat: f.treat.as_str().to_owned(),
+                })
+                .collect(),
+            hunks: c.hunks.into_iter().map(wire_hunk).collect(),
         })
     }
 
@@ -1730,13 +2005,20 @@ impl Hub {
             }
         };
         let created = clock::wall_secs() as i64;
-        let done = super::packs::export(
+        let history = if p.history == Some(true) {
+            project.history_sync().await.map_err(project_error)?;
+            Some(project.history().await.map_err(project_error)?)
+        } else {
+            None
+        };
+        let done = super::packs::export_with(
             project.caches(),
             project.store(),
             scope,
             &write_to,
             created,
             (None, None),
+            history.as_deref(),
         )
         .await
         .map_err(pack_error)?;
@@ -1795,11 +2077,19 @@ impl Hub {
                 root: p.base_root(),
             })
             .collect();
+        // the open projects' histories as read so far (no read here: a first one of a large repo takes minutes): a
+        // pack's history row of a commit none of them has is dropped
+        let mut histories = Vec::new();
+        for pr in &projects {
+            histories.push(pr.history().await.map_err(project_error)?);
+        }
+        let hist: Vec<&super::history::History> = histories.iter().map(|h| h.as_ref()).collect();
         let now_ms = (clock::wall_secs() * 1000.0) as i64;
-        let got = super::packs::import(
+        let got = super::packs::import_with(
             &caches,
             Path::new(p.file.as_str()),
             &open,
+            &hist,
             &known,
             p.keep_all == Some(true),
             now_ms,
@@ -2241,6 +2531,8 @@ pub async fn serve(
         Params::SearchWhy(a) => hub.why(front, a).await.map(|o| json!(o)),
         Params::SearchMap(a) => hub.map(front, a).await.map(|m| json!(m)),
         Params::SearchUsages(a) => hub.usages(front, a).await.map(|u| json!(u)),
+        Params::SearchCommits(a) => hub.commits(front, a).await.map(|c| json!(c)),
+        Params::SearchCommit(a) => hub.commit(front, a).await.map(|c| json!(c)),
         Params::SearchRecent(r) => hub.saved().map(|s| {
             json!(w::RecentAnswer {
                 recent: s.recent(Path::new(r.root.as_str()), crate::clock::now()),

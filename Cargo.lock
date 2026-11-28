@@ -4908,6 +4908,7 @@ dependencies = [
  "rcgen",
  "ring",
  "runstav",
+ "rusqlite",
  "rustix",
  "rustls",
  "saman",

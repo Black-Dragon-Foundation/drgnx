@@ -59,6 +59,15 @@ impl WorkDb {
             .map_err(|_| villa::Error::invalid("the work.db thread dropped a read"))?
     }
 
+    /// F over the read-only work.db (none: no file yet), on its thread: for readers outside this crate (Hrafn's history
+    /// hits name their task from the graph's `commit` records).
+    pub async fn read<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(Option<&urdr::Connection>) -> villa::Result<R> + Send + 'static,
+    ) -> villa::Result<R> {
+        self.run(f).await
+    }
+
     /// `meta.schema` of work.db; 0 when there is no file (or no `meta` yet).
     pub async fn schema(&self) -> villa::Result<u32> {
         self.run(|c| match c {

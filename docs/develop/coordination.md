@@ -368,7 +368,9 @@ identity of its own (below). Messages are addressed to a session's id (or its na
 | `record_decision {kind, subject, task?, paths?, reason, replaces?, seen_version}` | current inside its own task, else proposed |
 | `claim_task`, `update_task`, `complete_task` `{task, …, seen_version}` | the lease and the status; `update_task` takes `running`, `needs-input`, `in-review` (and `failed` outside a job), nothing else |
 | `task_status {job?}` | the job's tasks |
-| `work_status` | the work tracker's plans, paged: `{plans: [{id, title, path, status, tasks, steps}], next_cursor?}` (counts as `[done, all]`; `status`, `limit` 1-50 (20), `cursor`, `path_prefix`; default the plans not done) |
+| `work_status` | the work tracker's plans, paged: `{plans: [{id, title, path, status, counts, steps}], next_cursor?}` (`path` the plan's view file, `status` its own;
+`counts` its tasks by status, `{done, in_review, blocked, waiting, running, open, all}`: `done` every closed task
+(done, accepted, dropped, superseded), `waiting` also needs-input and parked; `steps` as `[done, all]`; `status`, `limit` 1-50 (20), `cursor`, `path_prefix`; default the plans not done) |
 | `escalate {subject, text, seen_version}` | a message to `user`, queued (the Work space's What needs you shows it) |
 
 A held write answers `HELD: the decision log moved on — read these changes, then retry with seen_version N.` and
@@ -382,7 +384,7 @@ reports what it does with four more tools. Their events feed the Work space:
 | Tool | Does |
 |---|---|
 | `hello {name?, cwd?, branch?, plan?, task?}` | registers the agent (an `agent` row): kind, name, cwd, worktree (`git rev-parse --show-toplevel` of the cwd), branch (given, else the cwd's), plan, task, pid. `base` is `git rev-parse HEAD` of the cwd at its first hello, kept by later ones (taken again only when the agent shows up in another worktree). A first hello writes a `start` event. Answers `{agent, version, cwd, worktree, base}` (the identity and the decision log's version), and a `note` when the identity is a fallback |
-| `report_edit {paths, summary?}` | an `edit` event, data `{root, paths: [RELATIVE…], more?: N}`. `paths` is best an array of strings. A string takes one path per line; only a string with no newline is split on commas (so a name with a comma needs the array or lines). At most 1,000 paths; more are refused before any is looked at. Each must lie inside the agent's worktree (else its cwd), or the whole report is refused and nothing is written |
+| `report_edit {paths, summary?, claim?}` | an `edit` event, data `{root, paths: [RELATIVE…], more?: N, claim?: true}`. With `claim: true` the paths are views a command changed: the view watcher does not apply that change within 120 s ([records.md](records.md), "Who edits a view"). `paths` is best an array of strings. A string takes one path per line; only a string with no newline is split on commas (so a name with a comma needs the array or lines). At most 1,000 paths; more are refused before any is looked at. Each must lie inside the agent's worktree (else its cwd), or the whole report is refused and nothing is written |
 | `report_test {command, passed?, failed?, summary?}` | a `test` event, data `{command, passed?, failed?}`. The counts must be whole numbers, 0 or more. With no summary, the summary is `N passed, M failed: COMMAND` |
 | `ask_user {question, options?, task?}` | a message to `user` starting `[escalation]`, sent as a question, so its event is a `question` and it is open until answered. Options are an array of strings (best; `items` declared) or one per line, at most 20; an option holding a `\|` (the separator drgnx writes them with) is refused. Any line of the question starting `Options:` is dropped: that line is drgnx's to write. For one of drgnx's agents, a task it holds (`task`, else its session's) goes to `needs-input`. The answer comes back as a message (`read_inbox`) |
 
@@ -604,6 +606,11 @@ same guard: `norn::tools::tools_for(ToolSets { tracker })` lists 22 tools, or th
   shows as a stub to an agent: `records_read` reads it in full) and ranks by words (FTS) and says `vectors: "behind N"` while entities in the caller's scope (its
   project and the projects granted to it) lack a vector; the vector half
   waits for the embedder (Task 12b).
+- **Notes read back.** `task_read get` with `include: ["notes"]` lists the notes about the task that the caller may
+  read in full, each note by its own scope: an agent's note about a hub-imported task (no project, a stub to the
+  agent) is there, another project's note is not. `task_read get` of a note's id (`note:…`) answers
+  `{note: {id, kind, about, body}}`, the body whole and fenced like any other text; a note the caller may not read is
+  "no such task".
 
 **Where Rust and Lisp differ, on purpose:**
 - an identity's error texts name the agent's id instead of `DRGNX_AGENT`;
@@ -1050,7 +1057,7 @@ delivery (`agents::wheel::tests`); the rows are `test/conformance/wheel/*` and t
 ## The permissions matrix
 
 `norn::matrix` (`crates/hub/norn/src/matrix/`) is the policy on the wire's vocabulary
-(`runstav::methods::matrix`). Rows are the 25 `Action`s (ids such as `agents.start`, `push.main`); columns are
+(`runstav::methods::matrix`). Rows are the 35 `Action`s (ids such as `agents.start`, `push.main`); columns are
 roles (manager, worker, chat), named agents and providers; a cell is `Allow`, `Ask` or `Never` with an optional
 limit (`amount` in a `Unit`).
 
@@ -1065,7 +1072,7 @@ limit (`amount` in a `Unit`).
   later layer replaces a cell), then takes the most restrictive of the columns that match the session: `Never >
   Ask > Allow`. A provider or agent column can tighten a role, never widen it. At the same verdict a limit beats
   none and the smaller limit wins; limits in different units do not compare, so the cell becomes Ask with no limit.
-  `unsandboxed` and `user.private` are Never whatever a layer says (`always_never`); an action without a cell is
+  `unsandboxed`, `user.private` and `accept-level.change` are Never whatever a layer says (`always_never`); an action without a cell is
   Never. `browser.private` is capped at Ask (`always_ask`): after the merge an Allow there becomes Ask with its limit
   kept, whichever layer or column said Allow; a Never stays Never.
 - **Deciding:** `decide(effective, action, amount)` is the cell's verdict; over the cell's limit it is Ask if
@@ -1076,6 +1083,23 @@ limit (`amount` in a `Unit`).
   no limit, or in another unit, is wider). Otherwise `Widening { action }` names the first offender.
 - **Time presets:** `active(base, time_presets, away, minute)` picks the first `Away` preset while the user is away,
   else the first `Between(from, to)` holding at that minute of day (wrapping past midnight), else the base.
+- **Acceptance** (the editing model's levels: off, auto when green, full auto). Two rows, both decided here and
+  consumed by the stream acceptance code:
+  - `stream.accept` (accept a stream's events onto a real branch): Ask for a manager, Never for a worker and a chat,
+    at every preset. A user layer may change it like any row.
+  - `accept-level.change` (change a task's or an agent's acceptance level): only the user changes a level, so it is
+    in `always_never` and Never for every agent column whatever a layer says. An agent asks instead:
+    `norn::write::cards::accept_level_card(tx, task, asked_by, level, now)` makes an open `accept-level` card (data
+    `{asked_by, level, task}`, ids and the level only; the same open question is the same card). It refuses a level
+    other than `off`, `auto-when-green` or `full-auto`, a task or asker that is not a plain id, an agent asking in
+    another's name (an agent's or outside agent's tx must name its own actor) and a user's tx. `card_settle` and
+    `card_set` refuse any tx but the user's on such a card (the class is the tx's, from the connection), so neither
+    an agent, an outside agent nor the hub can answer it. `card_create` refuses the `accept-level` kind, so every such
+    card was made by `accept_level_card`. One agent has at most `OPEN_ASKS` (8) open asks; one more is refused until
+    the user answers. `card_withdraw` on such a card is the user's, the hub's (the asker's session ended) or the
+    asker's own; another agent's or outside agent's tx is refused. The hub's tx may name any agent as the asker (it
+    relays the agent it serves). The card changes nothing by itself.
+  - Both rows are in `OUTSIDE_NEVER`: an outside agent never accepts and never changes a level.
 
 Tests: `cargo test -p norn matrix` (the Balanced table cell by cell, the browser rows in every preset, the Ask cap
 in every layer, combination, overrides, narrowing as a property test and for the browser rows, units, time presets).
@@ -1142,8 +1166,8 @@ from an attached, bound bridge) is an outside agent's. `effective_for` gives it:
 - with no role (unbound): Never at every action, whatever any layer says;
 - else its role's and its kind's (`ext:KIND`) cells from every layer, as for a session (an agent column only
   tightens), then `norn::matrix::outside_effective`: every row of `OUTSIDE_NEVER` (task done, the pushes and merge,
-  starting or steering agents, spending, containers and keys, machines, `settings.change`, and the two rows no one
-  gets) is Never, and on a record it did not create (`ActionCtx.own_record` false) each row of `OUTSIDE_ASK_AT_MOST`
+  starting or steering agents, spending, containers and keys, machines, `settings.change`, the two rows no one
+  gets, and the two acceptance rows) is Never, and on a record it did not create (`ActionCtx.own_record` false) each row of `OUTSIDE_ASK_AT_MOST`
   (`graph.change`) is at most Ask. `matrix/get` shows both lists as `outside: {never, ask_at_most}`, read from these
   same constants.
 No delegation is ever read for it. An Ask's card keeps `own_record` in its data, and `recheck` reads it back, so the

@@ -924,11 +924,12 @@ fn golden_ranks_vectors_off() {
                 "timer",
                 vec![
                     "core/drgnx-timer.el",
+                    // its heading "Timers" is a symbol since markdown headings are (Task 28)
+                    "docs/timers.md",
                     "core/drgnx-macro.el",
                     "core/drgnx-var.el",
                     "core/drgnx-loaddefs.el",
                     "test/drgnx-timer-test.el",
-                    "docs/timers.md",
                 ],
             ),
             (

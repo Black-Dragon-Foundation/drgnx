@@ -1600,6 +1600,45 @@ The hub's side is `view/search/pattern.rs`: `FindQuery::Pattern {pattern, lang?}
 Text's files (scopes and globs apply), and each match carries a `Span` mark (lines past its first, its metavariables)
 that its row draws as `+N lines` and a hover.
 
+### The history index
+
+`muninn::search::history` indexes a project's commits beside its file index (Hrafn redesign §11B). Its tables are
+`<state>/history/<id>.db` (0600, the project's id), never under `code/`, whose files the caches open as repo stores.
+
+- **Reading** (`read.rs`): only through the trusted git (`draugr::git`, read only). The refs are the local branches and
+  tags (a tag at its commit). A read takes `rev-list --ignore-missing NEW --not TIPS`, where TIPS are the refs as the last
+  complete read left them, skips shas it has, and reads 100 commits per `git log --no-walk=unsorted --cc -p --root
+  --find-renames -l20000`. A merge's file list is its diff against its first parent (`diff-tree --name-status`); its
+  hunks are `--cc`'s, the conflict resolution only. A hunk keeps its changed lines (`+`/`-` prefixed), 40 per row.
+- **The rules** (`Filter`): §11's layers as the checkout has them now. A file the built-in layer refuses or ignores
+  (locks, vendored and minified files, images, dot paths, secret-like names, nested repositories, the deny-list) is
+  listed with treat `names` and no hunks; one the repo's or user's layer ignores, or any layer marks `no-embed`, is
+  `keyword` (FTS rows, no vectors); the rest `embed`. A commit of more than 200 files keeps its whole list and the hunks
+  of its first 50 files (`cut`).
+- **Keys** (MP-29): a message's vector is keyed by the sha256 of "subject, blank line, body", a hunk row's by that of its
+  text without the path, so a cherry-pick or the same change elsewhere reuses one vector. Every key is held in each
+  model's cache under holder `history:<id>` (`VectorCache::held` gives what it last reported, so a hold sends the diff),
+  and `Caches::get` registers every history file's holder like the repo stores'.
+- **Rewrites**: when the tips moved, the commits they no longer reach get `gone_since`; one gone 14 days drops with its
+  rows, and the keys no other commit uses are reported (`SyncReport::removed_keys`) for the caches' sweep.
+- **Symbols** (`symbols.rs`): for each changed file of a commit that is not a merge, the file chunker's definitions of
+  its text before (the old path's, for a rename) and after; a name is `added`, `removed`, or `changed` when an added line
+  falls in its new range or a removed one in its old.
+- **Tier 2**: after a file pass that filled nothing and was not held, `History::backfill` asks the same slots (the same
+  chains, backoffs and gates: battery and load hold the local sources, the disk floor and the user's pause hold all) for
+  the missing history keys, newest commit first; a wake looks for missing history keys too. With no source,
+  `history_status` says why with the file index's own words (`RootState::why`).
+- **Questions** (`query.rs`): `search/commits` fuses by RRF (k = 60) a keyword route (FTS5 over messages and hunk rows),
+  a vector route (the question's vector, from the first model that answers, against every message and the keyword route's
+  hunks) and a path route (a word of four or more letters in a changed path), then narrows by `path` (through renames),
+  `symbol` (its life), `author`, `since`/`until`, `ref` and `exact` (`git log -L :name:file`, at most 50). Each hit names
+  its task, plan and session when work.db's graph has a `commit:<sha>` record (`history::graph::links`, read only).
+  `search/commit` resolves a sha or a unique prefix of four or more. Both read the refs first (`Project::history_sync`).
+  `History::changed_since` is the staleness checks' question.
+- **Packs** (MP-30): `search/export` with `history` adds every commit's `(sha, kind, key)` rows and their vectors;
+  `search/import` keeps a row whose sha an open project's history has, and drops the others with the vectors only they
+  use, even with `keep_all`.
+
 ### The embedder
 
 Hrafn is the code search behind `search/*` and the MCP `search` tool. `hrafn-embed` holds its embedding side, in pure Rust
@@ -1898,7 +1937,10 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `search.sock` beside `mcp.sock` (recorded in the session's row, so it is bound again at a restart and closed with the
   session): the tools `search` (`query`, `scope`, `k`), `symbols` (`name`, `match`, `kind`, `path`, `scope`, `k`) and
   `outline` (`path`, `docs`), pinned to the session's `cwd`; the paths a tool takes are relative and stay inside it.
-  **`worktree`:** every question tool (`search`, `symbols`, `outline`, `repo_map`, `find_usages`) takes an optional
+  The history tools `commits` and `commit`, and `search` with `scope: history`, are `search/commits` and `search/commit`
+  ("The history index").
+  **`worktree`:** every question tool (`search`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`)
+  takes an optional
   absolute `worktree`, and its description says "pass your worktree when you work in one". It is accepted only when
   `git worktree list` of the pinned root names it (`mcp::view_root`; a path with `..`, a relative one, another
   repository or a plain folder is refused with `worktree: …` and the rule), so an agent still cannot ask about another

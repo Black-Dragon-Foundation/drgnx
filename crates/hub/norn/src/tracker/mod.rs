@@ -450,7 +450,8 @@ fn task_event(
     Ok(())
 }
 
-/// The ready tasks in SCOPE with all of LABELS (computed over `link_in`, never stored): open tracker tasks (or claimed
+/// The ready tasks in SCOPE with all of LABELS (computed over `link_in`, never stored): open tracker tasks and tasks of
+/// an adopted view (`data.records.view`: the records are the source, the file their view), or claimed
 /// ones whose lease ran out) with no open `blocks` into them, no open `parent_of` child and no live lease, by
 /// priority then age, at most LIMIT.
 pub fn ready(
@@ -468,7 +469,8 @@ pub fn ready(
         ),
     };
     let sql = format!(
-        "select e.n from entity e where e.kind = 'task' and e.retired_tx is null and e.origin = 'recorded' \
+        "select e.n from entity e where e.kind = 'task' and e.retired_tx is null \
+         and (e.origin = 'recorded' or json_extract(e.data, '$.records.view') = 1) \
          and json_extract(e.data, '$.job') is null{within} and {} \
          and not exists (select 1 from json_each(?2) w \
                          where w.value not in (select value from json_each(e.data, '$.labels'))) \

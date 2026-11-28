@@ -4,7 +4,7 @@
 //! record, which the user (or a manager, under `graph.change`) resolves.  The hub never commits the files.
 
 use super::graph::ParsedId;
-use super::{invalid, method};
+use super::{Empty, invalid, method};
 use crate::registry::Method;
 use crate::types::{AbsPath, Bounded, Id, Status, Text, null_as_empty};
 use crate::wire::Error;
@@ -320,6 +320,82 @@ pub struct RecordView {
     pub links: Vec<RecordLink>,
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct AdoptParams {
+    /// The org folder the files lie under.
+    pub root: AbsPath,
+    /// The plans, specs and decision records to adopt as views.
+    pub paths: Vec<AbsPath>,
+    /// Read and report, write nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dry_run: Option<bool>,
+}
+
+/// One file adopted: its head entity and how many pieces it holds (none and 0 on a dry run).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptedFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    pub pieces: u64,
+}
+
+/// What keeps a file from being adopted: the file, the task (when one), the line (1-based) and why.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptProblem {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub line: u32,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptReport {
+    pub dry_run: bool,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub adopted: Vec<AdoptedFile>,
+    /// A file with a problem is not adopted.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub problems: Vec<AdoptProblem>,
+}
+
+/// One adopted view: its file, the entity it shows and the digest of its last render.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptedView {
+    pub path: String,
+    pub entity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_render: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptedViews {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub views: Vec<AdoptedView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ClaimParams {
+    /// The view files a command is about to change.
+    pub paths: Vec<AbsPath>,
+    /// Who runs the command (an agent's id), for the note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Claimed {
+    /// How many of the paths are views (the others are no one's).
+    pub views: u64,
+}
+
 fn check_write(p: &RecordWrite) -> Result<(), Error> {
     if p.path.is_some() && p.record.is_some() {
         return Err(invalid("path", "a record that exists has its path already"));
@@ -364,6 +440,21 @@ pub(crate) fn methods() -> Vec<Method> {
             "records/forget-root", RecordsForgetRoot(ForgetRootParams) -> Forgotten,
             classes: [User], writes: true,
             doc: "not for this project: the root's records retired and its records.adopt turned off (an import refuses it until adopt: true); the files are never touched",
+        ),
+        method!(
+            "records/adopt", RecordsAdopt(AdoptParams) -> AdoptReport,
+            classes: [User], writes: true,
+            doc: "plans, specs and decision records adopted once: the records become the source and each file their view (a file with a status word that maps to none is refused, every problem named)",
+        ),
+        method!(
+            "records/views", RecordsViews(Empty) -> AdoptedViews,
+            classes: [User], writes: false,
+            doc: "the adopted views: each file, the entity it shows, the digest of its last render",
+        ),
+        method!(
+            "records/claim", RecordsClaim(ClaimParams) -> Claimed,
+            classes: [User], writes: true,
+            doc: "view files a shell command is about to change, claimed for 120 s: the watcher does not apply that change (a rule note, then the render)",
         ),
     ]
 }

@@ -5,12 +5,15 @@
 //! find their paragraphs again (`work::comments::reanchor`).  A hand edit is applied; a piece both sides changed keeps
 //! the file's text and is flagged until it is resolved.  The hub never commits the files.
 
+pub mod adopt;
 pub mod disk;
 mod ignore;
 mod paths;
 pub mod read;
+pub mod render;
 pub mod runs;
 pub mod structure;
+pub mod watch;
 pub mod write;
 
 use crate::coord::fail;
@@ -531,6 +534,10 @@ pub(super) fn data_of(op: &GraphOp, file: &Path, kind: RecordKind) -> Value {
         "file": file.to_string_lossy(), "kind": kind_name(kind),
     });
     let mut d = json!({"records": r});
+    // a plan's or spec's head names its view file (the `node` view's path, `work_status`'s)
+    if op.seq == 0 && matches!(op.kind, "plan" | "spec" | "decision") {
+        d["path"] = json!(file.to_string_lossy());
+    }
     if let Some(t) = &op.task {
         d["number"] = json!(t.number);
         d["steps"] = json!(
@@ -885,6 +892,13 @@ async fn forget_gone(
         if !path.starts_with(root) || found.iter().any(|f| f.path == path) {
             continue;
         }
+        // a view's records are the source: a deleted view is written again (the watcher), never forgotten
+        if adopt::is_view(db, &path)
+            .await
+            .map_err(structure::wire_of)?
+        {
+            continue;
+        }
         let kind = kind_in(&pieces(db, &path).await?);
         let leaves = !path.exists()
             || skips.iter().any(|s| s.path == p)
@@ -1144,6 +1158,23 @@ impl Views {
             || ignored_now(db, path).await?
         {
             return Ok((Flush::Unchanged, 0, Vec::new()));
+        }
+        // an adopted file is a view of its records: no merge, the watcher's rules (the file is the user's edit or the
+        // hub's render), then the render
+        if adopt::is_view(db, path).await.map_err(structure::wire_of)? {
+            let digest = |p: &Path| {
+                crate::fsio::read_to_string(p)
+                    .ok()
+                    .map(|t| view::digest(&t))
+            };
+            let was = digest(path);
+            watch::on_view_changed(db, path)
+                .await
+                .map_err(structure::wire_of)?;
+            return Ok(match digest(path) {
+                Some(h) if Some(&h) != was.as_ref() => (Flush::Written(h), 0, Vec::new()),
+                _ => (Flush::Unchanged, 0, Vec::new()),
+            });
         }
         sync_bodies(db, path).await?;
         let Some(kind) = kind_in(&pieces(db, path).await?) else {
@@ -2460,6 +2491,10 @@ pub async fn resolve_core(
 /// change reaches its file, a hand edit its records) and the editors hear of each write.
 pub async fn follow(front: Arc<dyn Host>) {
     let signals = front.writer().signals.clone();
+    // the views against their last renders first: an edit made while the hub was down is applied now
+    if let Err(e) = watch::reconcile_all(&front.writer().db).await {
+        tracing::warn!("records: views not reconciled at start: {}", e.message());
+    }
     loop {
         signals.records.notified().await;
         loop {
@@ -2476,6 +2511,39 @@ pub async fn follow(front: Arc<dyn Host>) {
                 }
             }
             Err(e) => tracing::warn!("records: {}", e.message),
+        }
+    }
+}
+
+/// How often the view watcher looks at the adopted views' files.
+const VIEW_POLL: Duration = Duration::from_secs(2);
+
+/// The view watcher, the caller of [`Views::on_change`] for adopted views: every [`VIEW_POLL`] each view file's size
+/// and mtime, and a file that changed (or went) is synced after [`DEBOUNCE`] (the watcher's rules, `watch.rs`).  A poll
+/// of a few dozen stats, so it needs no project watcher on the org folder (which would index it).
+pub async fn watch_views(front: Arc<dyn Host>) {
+    let mut seen: HashMap<PathBuf, Option<(u64, std::time::SystemTime)>> = HashMap::new();
+    loop {
+        crate::clock::sleep(VIEW_POLL).await;
+        let db = front.writer().db.clone();
+        let Ok(views) = adopt::views(&db).await else {
+            continue;
+        };
+        for v in views {
+            let now = std::fs::metadata(&v.path)
+                .ok()
+                .and_then(|m| Some((m.len(), m.modified().ok()?)));
+            // a view seen for the first time is looked at too: it may have been edited since its adoption
+            let changed = seen.get(&v.path) != Some(&now);
+            seen.insert(v.path.clone(), now);
+            if changed {
+                let f = front.clone();
+                let emit: Arc<dyn Fn(ViewEvent) + Send + Sync> = Arc::new(move |e: ViewEvent| {
+                    let (name, body) = e.parts();
+                    f.broadcast(name, body);
+                });
+                front.records().on_change(db.clone(), v.path, emit);
+            }
         }
     }
 }
@@ -2591,10 +2659,28 @@ pub async fn import_core(
         }
         Some(dir)
     };
+    // an adopted file is a view of its records: the walker reads it no more (the watcher takes the user's edits)
+    let mut adopted = HashSet::new();
+    for f in &found {
+        if adopt::is_view(db, &f.path)
+            .await
+            .map_err(structure::wire_of)?
+        {
+            adopted.insert(f.path.clone());
+        }
+    }
     let mut files = Vec::new();
     for f in &found {
         let has = !pieces(db, &f.path).await?.is_empty();
-        if dry || !has {
+        if adopted.contains(&f.path) {
+            files.push(ImportedFile {
+                path: f.path.to_string_lossy().into_owned(),
+                kind: f.kind,
+                entity: pieces(db, &f.path).await?.first().map(|p| p.id.clone()),
+                entities: 0,
+                ops: 0,
+            });
+        } else if dry || !has {
             let back = !noticed(db, &f.path).await?;
             files.push(import_one(db, f, dry, back, meta()).await?);
         } else {
@@ -2642,6 +2728,9 @@ pub async fn import_core(
         .await?;
     }
     for (f, row) in found.iter().zip(files.iter_mut()) {
+        if adopted.contains(&f.path) {
+            continue;
+        }
         let (fl, acts, flagged) = views.sync_flagged(db, &f.path).await?;
         row.entities += acts;
         row.ops += acts;
@@ -2801,6 +2890,133 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
         },
     )
     .await
+}
+
+/// `records/adopt`: the files adopted as views ([`adopt::adopt`]); a file the personal-notes rule denies is a problem,
+/// never read.
+pub async fn adopt_files(
+    f: &dyn Host,
+    _: &Caller,
+    p: runstav::methods::records::AdoptParams,
+) -> Result<runstav::methods::records::AdoptReport, Error> {
+    use runstav::methods::records::{AdoptProblem, AdoptReport as Report, AdoptedFile};
+    let dirs = f
+        .dirs()
+        .get()
+        .ok_or_else(|| err("the graph store is not open"))?;
+    let (home, config) = (dirs.home.clone(), dirs.config.clone());
+    let deny = crate::clock::blocking(move || DenyList::load(&home, &config))
+        .await
+        .map_err(|e| err(format!("deny-list: {e}")))?;
+    let root = lexical(Path::new(p.root.as_str()));
+    let mut problems = Vec::new();
+    let mut paths = Vec::new();
+    for a in &p.paths {
+        let path = lexical(Path::new(a.as_str()));
+        if matches!(deny.check(&path), Verdict::Allowed | Verdict::OptedIn) {
+            paths.push(path);
+        } else {
+            problems.push(AdoptProblem {
+                file: path.to_string_lossy().into_owned(),
+                task: None,
+                line: 1,
+                message: PERSONAL_NOTES_REFUSAL.into(),
+            });
+        }
+    }
+    let dry = p.dry_run.unwrap_or(false);
+    let r = adopt::adopt(&f.writer().db, &root, &paths, dry)
+        .await
+        .map_err(structure::wire_of)?;
+    problems.extend(r.problems.into_iter().map(|x| AdoptProblem {
+        file: x.file,
+        task: x.task,
+        line: x.line,
+        message: x.message,
+    }));
+    Ok(Report {
+        dry_run: dry,
+        adopted: r
+            .adopted
+            .into_iter()
+            .map(|a| AdoptedFile {
+                path: a.path.to_string_lossy().into_owned(),
+                entity: a.entity,
+                pieces: a.pieces,
+            })
+            .collect(),
+        problems,
+    })
+}
+
+/// `records/views`: every adopted view.
+pub async fn adopted_views(
+    f: &dyn Host,
+    _: &Caller,
+    _: runstav::methods::Empty,
+) -> Result<runstav::methods::records::AdoptedViews, Error> {
+    use runstav::methods::records::{AdoptedView, AdoptedViews};
+    let vs = adopt::views(&f.writer().db)
+        .await
+        .map_err(structure::wire_of)?;
+    Ok(AdoptedViews {
+        views: vs
+            .into_iter()
+            .map(|v| AdoptedView {
+                path: v.path.to_string_lossy().into_owned(),
+                entity: v.entity,
+                last_render: v.last_render,
+            })
+            .collect(),
+    })
+}
+
+/// `records/claim`: the view files among PATHS claimed for [`watch::CLAIM_SECS`] (an edit event with `claim: true`,
+/// as `report_edit` with `claim` writes one): the watcher does not apply the change it sees then.
+pub async fn claim(
+    f: &dyn Host,
+    _: &Caller,
+    p: runstav::methods::records::ClaimParams,
+) -> Result<runstav::methods::records::Claimed, Error> {
+    let db = &f.writer().db;
+    let mut rel = Vec::new();
+    for a in &p.paths {
+        let path = lexical(Path::new(a.as_str()));
+        if adopt::is_view(db, &path)
+            .await
+            .map_err(structure::wire_of)?
+        {
+            rel.push(
+                path.strip_prefix("/")
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    let views = rel.len() as u64;
+    if !rel.is_empty() {
+        let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
+        db.write(meta(), move |tx| {
+            norn::write::event::event(
+                tx,
+                norn::write::event::Event {
+                    at: crate::clock::wall_secs(),
+                    agent: Some(agent),
+                    job: None,
+                    task: None,
+                    kind: norn::write::event::EventKind::Edit,
+                    summary: "claim".into(),
+                    data: Some(json!({"root": "/", "paths": rel, "claim": true})),
+                    turn: false,
+                },
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(fail)?;
+    }
+    Ok(runstav::methods::records::Claimed { views })
 }
 
 pub async fn status(f: &dyn Host, _: &Caller, p: ByPath) -> Result<ViewsAnswer, Error> {

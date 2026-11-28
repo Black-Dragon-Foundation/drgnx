@@ -60,4 +60,5 @@ pub use store::{
 pub use tree::{TreeId, TreeRow, TreeState, View};
 pub use vector_pack::{
     ExportScope, PACK_FORMAT, PackHeader, PackReader, export_keys, read_pack, write_pack,
+    write_pack_with_history,
 };

@@ -393,6 +393,32 @@ fn report_rate_holds_the_21st_and_tells_once_an_hour() {
     })
 }
 
+/// Pattern D. `report_edit` with `claim: true` (the org folder's shell hook, for a view file a command changed)
+/// records the claim in the edit event, which the view watcher reads.
+#[test]
+fn report_edit_records_a_claim() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let proj = std::fs::canonicalize(w.dir.path()).unwrap().join("org");
+        std::fs::create_dir(&proj).unwrap();
+        let who = session("s-1", None, &proj);
+        let (error, text) = w
+            .call(
+                &who,
+                "report_edit",
+                json!({"paths": ["docs/plans/drgnx/p.md"], "claim": true, "summary": "sed -i"}),
+            )
+            .await;
+        assert!(!error, "{text}");
+        let data: Value =
+            serde_json::from_str(&w.text("select data from event where id = 1").unwrap()).unwrap();
+        assert_eq!(
+            data,
+            json!({"root": proj.to_str().unwrap(), "paths": ["docs/plans/drgnx/p.md"], "claim": true})
+        );
+    })
+}
+
 #[test]
 fn report_edit_path_rules() {
     saman::block_on_current(async {
@@ -1222,10 +1248,10 @@ fn work_status_defaults_to_plans_not_done() {
         assert_eq!(done["plans"].as_array().unwrap().len(), 1);
         // the compact row
         let row = &got["plans"][0];
-        for k in ["id", "title", "path", "status", "tasks", "steps"] {
+        for k in ["id", "title", "path", "status", "counts", "steps"] {
             assert!(row.get(k).is_some(), "{k}");
         }
-        for k in ["spec", "branch", "merged", "todos", "commits"] {
+        for k in ["tasks", "spec", "branch", "merged", "todos", "commits"] {
             assert!(row.get(k).is_none(), "{k}");
         }
     })
@@ -1263,6 +1289,66 @@ fn work_status_path_prefix_filters() {
         let got = work_status(&w, json!({"path_prefix": "docs/plans/x/"})).await;
         assert_eq!(got["plans"].as_array().unwrap().len(), 1);
         assert_eq!(got["plans"][0]["id"], "plan:a");
+    })
+}
+
+/// A plan `plan:p` at PATH with STATUS and one task per status in TASKS (`task:p#N`, under the plan).
+async fn world_with_tasks(path: &str, status: &str, tasks: &[&str]) -> World {
+    let w = World::new(&[]);
+    let mut stmts = vec![format!(
+        "insert into node values ('plan:p', 'plan', 'Plan p', '{path}', 1, '{status}', null, 0, 'f', null, 1.0)"
+    )];
+    for (i, s) in tasks.iter().enumerate() {
+        stmts.push(format!(
+            "insert into node values ('task:p#{i}', 'task', 'Task {i}', null, {i}, '{s}', 'plan:p', {i}, 'f', null, 1.0)"
+        ));
+    }
+    let refs: Vec<&str> = stmts.iter().map(String::as_str).collect();
+    w.put_scanned(Scanned::of(&refs)).await;
+    w
+}
+
+/// Pattern D. The 2026-11-27 bug: tasks in review are counted as in review, apart from done and open, and every
+/// status the tracker knows has its count.
+#[test]
+fn work_status_counts_in_review_apart_from_done() {
+    saman::block_on_current(async {
+        let w = world_with_tasks(
+            "docs/plans/p.md",
+            "running",
+            &[
+                "done",
+                "done",
+                "in-review",
+                "in-review",
+                "in-review",
+                "blocked",
+                "waiting",
+                "running",
+                "open",
+                "open",
+            ],
+        )
+        .await;
+        let got = work_status(&w, json!({})).await;
+        assert_eq!(
+            got["plans"][0]["counts"],
+            json!({"done": 2, "in_review": 3, "blocked": 1, "waiting": 1, "running": 1, "open": 2, "all": 10}),
+            "{got}"
+        );
+    })
+}
+
+/// Pattern D. A plan's row names its view file and its own status.
+#[test]
+fn work_status_shows_the_plans_view_path() {
+    saman::block_on_current(async {
+        let w = world_with_tasks("docs/plans/drgnx/p.md", "in-review", &["in-review"]).await;
+        let got = work_status(&w, json!({})).await;
+        let row = &got["plans"][0];
+        assert_eq!(row["path"], "docs/plans/drgnx/p.md");
+        assert_eq!(row["status"], "in-review");
+        assert_eq!(row["counts"]["all"], 1, "{row}");
     })
 }
 

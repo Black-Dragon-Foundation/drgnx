@@ -17,6 +17,7 @@ pub mod engine_notice;
 pub mod engine_pick;
 pub mod engine_pool;
 pub mod engine_setup;
+pub mod history;
 pub mod host;
 pub mod manage;
 pub mod packs;

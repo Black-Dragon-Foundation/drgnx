@@ -1,0 +1,642 @@
+//! History: the commits of a project, searched (Hrafn redesign §11B, Task 27).
+//!
+//! - **Read** ([`read`]): the refs (local branches and tags), the commits a ref move added (`rev-list NEW --not
+//!   INDEXED_TIPS`), and each commit's message, files (renames found) and hunks, through the trusted git. A merge keeps
+//!   its file list and its conflict resolution only (`--cc`, MP-28).
+//! - **§11's rules** ([`Filter`]): a file the built-in layer refuses or ignores (locks, vendored and minified files,
+//!   images, dot paths, secrets' names) has its name listed and no hunks ([`Treat::Names`]); one the repo's or the user's
+//!   layer ignores, or any layer marks `no-embed`, gets keyword rows and no vectors ([`Treat::Keyword`]); the rest embed.
+//!   A commit of more than [`WIDE_FILES`] files keeps its list and the hunks of the first [`WIDE_KEEP`] files (`cut`).
+//! - **Keys** (MP-29): a message's vector is keyed by the sha256 of its text, a hunk row's by that of its text without
+//!   its path, so a cherry-pick or the same change elsewhere reuses the vector. The keys are held in each cache like a
+//!   repo store's (holder `history:<id>`), and a commit no indexed ref reaches any more drops after [`GRACE_SECS`]; its
+//!   keys no other commit uses are reported to go.
+//! - **Symbols** (27c): for each changed file, the definitions of its before and after text (the file chunker's), each
+//!   `added`, `changed` (a hunk's added or removed line in it) or `removed`.
+//! - **Asked** ([`query`]): commits ranked by RRF over keyword, vector and path, filtered by path (following renames),
+//!   symbol, author and time; one commit's view; what changed since a commit; `git log -L` capped at [`EXACT_CAP`].
+
+pub mod graph;
+mod query;
+mod read;
+mod store;
+mod symbols;
+
+use super::sources::{FillOutcome, Item, Slot};
+use crate::clock;
+use hrafn::rules::{Layer, RuleSet, Rules, Verdict};
+use hrafn::{KeyKind, VectorCache};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use urdr::{Handle, Mode, Store, StoreSpec};
+
+/// A commit touching more than this many files keeps its list, and only the first [`WIDE_KEEP`] files' hunks.
+pub const WIDE_FILES: usize = 200;
+pub const WIDE_KEEP: usize = 50;
+/// How long a commit no indexed ref reaches stays (MP-29), in seconds.
+pub const GRACE_SECS: i64 = 14 * 24 * 3600;
+/// The most commits `git log -L` gives.
+pub const EXACT_CAP: usize = 50;
+/// Commits one git read takes.
+const READ_BATCH: usize = 100;
+/// Commits one page of [`History::missing`] reads.
+const MISSING_PAGE: usize = 200;
+
+/// How a file's hunks are kept (§11's rules).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Treat {
+    /// Its name is listed; no hunks.
+    Names,
+    /// Keyword rows, no vectors.
+    Keyword,
+    /// Keyword rows and vectors.
+    Embed,
+}
+
+impl Treat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Treat::Names => "names",
+            Treat::Keyword => "keyword",
+            Treat::Embed => "embed",
+        }
+    }
+
+    fn code(self) -> i64 {
+        match self {
+            Treat::Names => 0,
+            Treat::Keyword => 1,
+            Treat::Embed => 2,
+        }
+    }
+
+    fn of_code(c: i64) -> Treat {
+        match c {
+            0 => Treat::Names,
+            1 => Treat::Keyword,
+            _ => Treat::Embed,
+        }
+    }
+}
+
+/// §11's rules for the files of a commit: the built-in layer, the repo's `.drgnx/search.toml` as the checkout has it
+/// now, the user's layer, the nested repositories and the deny-list.
+#[derive(Clone)]
+pub struct Filter {
+    rules: Arc<Rules>,
+    allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
+impl Filter {
+    /// The rules of the checkout REPO with the user's layer USER; ALLOW is the deny-list's say on a path.
+    pub fn read(
+        repo: &Path,
+        user: &RuleSet,
+        allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ) -> std::io::Result<Filter> {
+        use hrafn::Git;
+        let repo_layer = hrafn::files::read_repo(repo)?;
+        let nested = hrafn::GitCli.nested(repo).unwrap_or_default();
+        Ok(Filter {
+            rules: Arc::new(Rules::new(
+                &hrafn::rules::builtin_rules(),
+                &repo_layer,
+                user,
+                &nested,
+            )),
+            allow,
+        })
+    }
+
+    /// How PATH's hunks are kept.
+    pub fn treat(&self, path: &str) -> Treat {
+        let d = self.rules.decide(path, &*self.allow);
+        match (d.verdict, d.layer) {
+            (Verdict::Ignored, Layer::Builtin) => Treat::Names,
+            (Verdict::Ignored, _) | (Verdict::NoEmbed, _) => Treat::Keyword,
+            (Verdict::Index, _) => Treat::Embed,
+        }
+    }
+}
+
+/// What a [`History::sync`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Commits the refs gained since the last complete read (what `rev-list NEW --not OLD` listed).
+    pub listed: usize,
+    /// Commits read.
+    pub read: usize,
+    /// Commits dropped (gone longer than the grace).
+    pub dropped: usize,
+    /// The read stopped at its limit: more commits wait.
+    pub more: bool,
+    /// Keys no commit uses any more.
+    pub removed_keys: Vec<(KeyKind, [u8; 32])>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub commits: u64,
+    pub hunks: u64,
+    /// Distinct vector keys.
+    pub keys: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HunkHit {
+    pub path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub text: String,
+}
+
+/// One commit of an answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommitHit {
+    pub sha: String,
+    pub subject: String,
+    /// Author time, seconds.
+    pub time: i64,
+    pub author: String,
+    pub score: f64,
+    /// The routes that found it: `keyword`, `vector`, `path`, `symbol`.
+    pub routes: Vec<&'static str>,
+    /// The hunk that matched best.
+    pub hunk: Option<HunkHit>,
+    /// A symbol's life: `added`, `changed` or `removed`.
+    pub change: Option<String>,
+    /// The file it touched, for a `path` or `symbol` question.
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileView {
+    pub path: String,
+    pub old_path: Option<String>,
+    /// `A`, `M`, `D` or `R`.
+    pub status: String,
+    pub treat: Treat,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommitView {
+    pub sha: String,
+    pub subject: String,
+    pub body: String,
+    pub author: String,
+    pub time: i64,
+    pub merge: bool,
+    /// A wide commit: its hunks are of its first [`WIDE_KEEP`] files only.
+    pub cut: bool,
+    pub files: Vec<FileView>,
+    pub hunks: Vec<HunkHit>,
+}
+
+/// A `commits` question; every field narrows it.
+#[derive(Clone, Debug, Default)]
+pub struct CommitsQuery {
+    pub query: Option<String>,
+    /// The commits that touched this file, through its renames.
+    pub path: Option<String>,
+    /// The life of a definition of this name.
+    pub symbol: Option<String>,
+    /// Part of the author's name, any case.
+    pub author: Option<String>,
+    /// Author time, seconds, inclusive.
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+    /// Only these shas.
+    pub only: Option<HashSet<String>>,
+    pub k: usize,
+}
+
+/// What [`History::changed_since`] asks about.
+#[derive(Clone, Copy, Debug)]
+pub enum Target<'a> {
+    Path(&'a str),
+    Symbol(&'a str),
+}
+
+/// What one [`History::backfill`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Backfill {
+    /// Vectors written (from a source or found in the cache).
+    pub embedded: usize,
+    /// Keys are left and no source took them: why.
+    pub waiting: Option<String>,
+    /// Only the battery or the load rule kept a local source from them.
+    pub held: bool,
+}
+
+/// What a project's history index says of itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryStatus {
+    pub commits: u64,
+    /// Vectors still to make.
+    pub missing: u64,
+    /// Why they wait, in the words of the file index's state.
+    pub waiting: Option<String>,
+}
+
+/// A message's embed text: the subject, then the body after a blank line.
+pub(crate) fn message_text(subject: &str, body: &str) -> String {
+    if body.trim().is_empty() {
+        subject.to_string()
+    } else {
+        format!("{subject}\n\n{}", body.trim())
+    }
+}
+
+fn db(e: urdr::Error) -> villa::Error {
+    villa::Error::io(format!("history: {e}"))
+}
+
+fn joined<T>(r: Result<villa::Result<T>, impl std::fmt::Display>) -> villa::Result<T> {
+    r.map_err(|e| villa::Error::internal(format!("history: a blocking task ended: {e}")))?
+}
+
+/// One project's history index.
+pub struct History {
+    repo: PathBuf,
+    holder: String,
+    handle: Handle,
+    _store: Store,
+}
+
+impl History {
+    /// The history in DB (made, 0600, when there is none) of the repository whose checkout is REPO.
+    pub fn open(db_path: &Path, repo: &Path) -> villa::Result<History> {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Some(dir) = db_path.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(|e| villa::Error::io(format!("history: {}: {e}", dir.display())))?;
+        }
+        let (store, handle) = Store::spawn(StoreSpec {
+            path: db_path.to_path_buf(),
+            mode: Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: false,
+            },
+            migrations: store::MIGRATIONS,
+        })
+        .map_err(db)?;
+        let stem = db_path
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        Ok(History {
+            repo: repo.to_path_buf(),
+            holder: holder_id(&stem),
+            handle,
+            _store: store,
+        })
+    }
+
+    /// The name it holds keys under in a vector cache.
+    pub fn holder_id(&self) -> &str {
+        &self.holder
+    }
+
+    async fn read<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&urdr::Connection) -> rusqlite::Result<R> + Send + 'static,
+    ) -> villa::Result<R> {
+        self.handle.read(move |c| Ok(f(c)?)).await.map_err(db)
+    }
+
+    async fn write<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&urdr::Connection) -> rusqlite::Result<R> + Send + 'static,
+    ) -> villa::Result<R> {
+        self.handle.write(move |c| Ok(f(c)?)).await.map_err(db)
+    }
+
+    /// Reads the commits the refs gained since the last complete read (at most LIMIT of them, newest first), marks the
+    /// commits no ref reaches any more as gone from NOW (seconds), and drops those gone longer than [`GRACE_SECS`].
+    pub async fn sync(
+        &self,
+        filter: &Filter,
+        now: i64,
+        limit: Option<usize>,
+    ) -> villa::Result<SyncReport> {
+        let repo = self.repo.clone();
+        let refs = joined(clock::blocking(move || read::refs(&repo)).await)?;
+        let tips: BTreeMap<String, String> = refs.into_iter().collect();
+        let old = self.read(store::tips).await?;
+        let shas = |m: &BTreeMap<String, String>| -> Vec<String> {
+            let set: std::collections::BTreeSet<&String> = m.values().collect();
+            set.into_iter().cloned().collect()
+        };
+        let (new, was) = (shas(&tips), shas(&old));
+        let repo = self.repo.clone();
+        let listed = {
+            let (n, o) = (new.clone(), was.clone());
+            joined(clock::blocking(move || read::rev_list(&repo, &n, &o)).await)?
+        };
+        let probe = listed.clone();
+        let known = self.read(move |c| store::known(c, &probe)).await?;
+        let (listed, mut todo): (usize, Vec<String>) = (
+            listed.len(),
+            listed.into_iter().filter(|s| !known.contains(s)).collect(),
+        );
+        let more = limit.is_some_and(|l| todo.len() > l);
+        if let Some(l) = limit {
+            todo.truncate(l);
+        }
+        let mut report = SyncReport {
+            listed,
+            more,
+            ..SyncReport::default()
+        };
+        for batch in todo.chunks(READ_BATCH) {
+            let (repo, batch, f) = (self.repo.clone(), batch.to_vec(), filter.clone());
+            let rows = joined(clock::blocking(move || rows_of(&repo, &batch, &f)).await)?;
+            report.read += rows.len();
+            self.write(move |c| store::insert(c, &rows)).await?;
+        }
+        if !more && tips != old {
+            let repo = self.repo.clone();
+            let reach = joined(clock::blocking(move || read::reachable(&repo, &new)).await)?;
+            let t = tips.clone();
+            self.write(move |c| {
+                store::mark_gone(c, &reach, now)?;
+                store::set_tips(c, &t)
+            })
+            .await?;
+        }
+        let (dropped, removed) = self
+            .write(move |c| store::drop_gone(c, now - GRACE_SECS))
+            .await?;
+        report.dropped = dropped;
+        report.removed_keys = removed.into_iter().map(|k| (store::KIND, k)).collect();
+        Ok(report)
+    }
+
+    pub async fn counts(&self) -> villa::Result<Counts> {
+        let (commits, hunks, keys) = self.read(store::counts).await?;
+        Ok(Counts {
+            commits,
+            hunks,
+            keys,
+        })
+    }
+
+    /// Whether the history has commit SHA (a full sha).
+    pub async fn has_commit(&self, sha: &str) -> villa::Result<bool> {
+        let s = vec![sha.to_string()];
+        Ok(!self.read(move |c| store::known(c, &s)).await?.is_empty())
+    }
+
+    /// Up to LIMIT keys CACHE lacks, with their texts, the newest commits first: each commit's message, then its hunk
+    /// rows that embed.
+    pub async fn missing(&self, cache: &VectorCache, limit: usize) -> villa::Result<Vec<Item>> {
+        let mut out: Vec<Item> = Vec::new();
+        let mut seen: HashSet<[u8; 32]> = HashSet::new();
+        let mut offset = 0;
+        while out.len() < limit {
+            let page = self
+                .read(move |c| store::embed_items(c, offset, MISSING_PAGE))
+                .await?;
+            if page.is_empty() {
+                break;
+            }
+            offset += MISSING_PAGE;
+            let fresh: Vec<([u8; 32], String)> =
+                page.into_iter().filter(|(k, _)| seen.insert(*k)).collect();
+            let keys: Vec<[u8; 32]> = fresh.iter().map(|(k, _)| *k).collect();
+            let has = cache
+                .has(store::KIND, &keys)
+                .await
+                .map_err(|e| villa::Error::io(format!("history: {e}")))?;
+            for ((k, t), h) in fresh.into_iter().zip(has) {
+                if !h && out.len() < limit {
+                    out.push((store::KIND, k, t));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// How many keys CACHE lacks (none counted past CAP).
+    pub async fn missing_count(
+        &self,
+        cache: Option<&VectorCache>,
+        cap: usize,
+    ) -> villa::Result<u64> {
+        match cache {
+            Some(c) => Ok(self.missing(c, cap).await?.len() as u64),
+            None => Ok(self.counts().await?.keys),
+        }
+    }
+
+    /// One round of the backfill: for each slot, up to LIMIT of the keys its cache lacks, filled through its chain at
+    /// NOW (the file index's sources and gates; the built-in model's chain only when the others filled nothing).
+    pub async fn backfill(
+        &self,
+        slots: &mut [Slot],
+        now: tokio::time::Instant,
+        limit: usize,
+    ) -> villa::Result<Backfill> {
+        let mut out = Backfill::default();
+        for builtin in [false, true] {
+            if builtin && out.embedded > 0 {
+                break;
+            }
+            for slot in slots.iter_mut().filter(|s| s.chain.is_builtin() == builtin) {
+                let items = self.missing(&slot.cache, limit).await?;
+                if items.is_empty() {
+                    continue;
+                }
+                match slot.chain.fill(&slot.cache, &items, now).await {
+                    FillOutcome::Filled { n, .. } => out.embedded += n,
+                    FillOutcome::AllDown => {
+                        if slot.chain.blocked_by_hold(now) {
+                            out.held = true;
+                        } else if out.waiting.is_none() {
+                            out.waiting =
+                                Some(slot.chain.why().unwrap_or("no source answers").to_owned());
+                        }
+                    }
+                    FillOutcome::Nothing => {}
+                }
+            }
+        }
+        if out.embedded > 0 {
+            out.waiting = None;
+            out.held = false;
+        }
+        Ok(out)
+    }
+
+    /// The history's live key set reported to CACHE (the diff against what it last held there), the checkout its root.
+    pub async fn hold(&self, cache: &VectorCache, now_ms: i64) -> villa::Result<()> {
+        let live = self.read(store::all_keys).await?;
+        let io = |e: hrafn::StoreError| villa::Error::io(format!("history: {e}"));
+        let held = cache.held(&self.holder, store::KIND).await.map_err(io)?;
+        let added: Vec<[u8; 32]> = live.difference(&held).copied().collect();
+        let removed: Vec<[u8; 32]> = held.difference(&live).copied().collect();
+        if added.is_empty() && removed.is_empty() && !held.is_empty() {
+            return Ok(());
+        }
+        cache
+            .hold(
+                &self.holder,
+                &self.repo,
+                store::KIND,
+                &added,
+                &removed,
+                now_ms,
+            )
+            .await
+            .map_err(io)
+    }
+
+    /// The commits the question asks for, best first (newest first with no `query`; a symbol's life oldest first).
+    /// QVEC: the query's vector and the cache of its fingerprint, for the vector route.
+    pub async fn commits(
+        &self,
+        q: &CommitsQuery,
+        qvec: Option<(&VectorCache, &[f32])>,
+    ) -> villa::Result<Vec<CommitHit>> {
+        query::commits(self, q, qvec).await
+    }
+
+    /// One commit: its message, files and hunks (only those that hold a word of QUERY when one is given and any does).
+    /// None: the history has no commit SHA names (a full sha, or a prefix of four or more that names one commit).
+    pub async fn commit(
+        &self,
+        sha: &str,
+        query: Option<&str>,
+    ) -> villa::Result<Option<CommitView>> {
+        query::commit(self, sha, query).await
+    }
+
+    /// The commits after SINCE (a sha the history has) that touched the target, newest first.
+    pub async fn changed_since(&self, t: Target<'_>, since: &str) -> villa::Result<Vec<String>> {
+        query::changed_since(self, t, since).await
+    }
+
+    /// `git log -L :NAME:FILE` through the trusted git: the commits that changed NAME, newest first, at most
+    /// [`EXACT_CAP`].
+    pub async fn exact_symbol(&self, name: &str, file: &str) -> villa::Result<Vec<String>> {
+        let (repo, name, file) = (self.repo.clone(), name.to_string(), file.to_string());
+        joined(clock::blocking(move || read::line_log(&repo, &name, &file, EXACT_CAP)).await)
+    }
+
+    /// The commits the branch or tag NAME reaches (none for a name the repository lacks, or one that reads as an
+    /// option).
+    pub async fn reachable_from(&self, name: &str) -> villa::Result<HashSet<String>> {
+        if name.is_empty() || name.starts_with('-') || name.contains(char::is_whitespace) {
+            return Ok(HashSet::new());
+        }
+        let (repo, name) = (self.repo.clone(), vec![name.to_string()]);
+        joined(clock::blocking(move || read::reachable(&repo, &name)).await)
+    }
+
+    /// The newest file a definition NAME was in (from its life), for `git log -L`.
+    pub async fn symbol_file(&self, name: &str) -> villa::Result<Option<String>> {
+        let n = name.to_string();
+        Ok(self
+            .read(move |c| store::symbol_life(c, &n))
+            .await?
+            .into_iter()
+            .rev()
+            .find(|(_, _, _, ch)| ch != "removed")
+            .map(|(_, _, p, _)| p))
+    }
+
+    /// A commit's keys: its message's and its hunk rows'.
+    pub async fn commit_keys(&self, sha: &str) -> villa::Result<Vec<[u8; 32]>> {
+        let s = sha.to_string();
+        self.read(move |c| store::commit_keys(c, &s)).await
+    }
+
+    /// Every commit's `(sha, key)` pairs, for a pack (`--history`).
+    pub async fn pack_rows(&self) -> villa::Result<Vec<(String, KeyKind, [u8; 32])>> {
+        let shas: Vec<String> = self
+            .read(store::all_commits)
+            .await?
+            .into_iter()
+            .map(|(s, _, _)| s)
+            .collect();
+        let mut out = Vec::new();
+        for s in shas {
+            for k in self.commit_keys(&s).await? {
+                out.push((s.clone(), store::KIND, k));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The holder name of the history in `<…>/STEM.db`.
+pub fn holder_id(stem: &str) -> String {
+    format!("history:{stem}")
+}
+
+/// `<state>/history/<id>.db`.
+pub fn history_path(state: &Path, id: &str) -> PathBuf {
+    state.join("history").join(format!("{id}.db"))
+}
+
+/// The rows of the commits SHAS of REPO (blocking: runs git).
+fn rows_of(repo: &Path, shas: &[String], filter: &Filter) -> villa::Result<Vec<store::CommitRows>> {
+    let raws = read::commits(repo, shas)?;
+    let mut out = Vec::with_capacity(raws.len());
+    for c in raws {
+        let treats: Vec<Treat> = c.files.iter().map(|f| filter.treat(&f.path)).collect();
+        let cut = c.files.len() > WIDE_FILES;
+        let keep = if cut { WIDE_KEEP } else { c.files.len() };
+        let mut hunks = Vec::new();
+        let mut syms = Vec::new();
+        for (i, f) in c.files.iter().enumerate().take(keep) {
+            let treat = treats[i];
+            if treat == Treat::Names || f.binary {
+                continue;
+            }
+            for h in &f.hunks {
+                for piece in h.lines.chunks(read::HUNK_LINES) {
+                    let text: String = piece.iter().map(|l| format!("{l}\n")).collect();
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    let key = (treat == Treat::Embed).then(|| hrafn::chunk_key(&text));
+                    hunks.push((f.path.clone(), h.line_start, h.line_end, text, key));
+                }
+            }
+            if c.parents.len() <= 1 {
+                syms.extend(symbols::of_file(repo, &c, f));
+            }
+        }
+        out.push(store::CommitRows {
+            msg_key: hrafn::chunk_key(&message_text(&c.subject, &c.body)),
+            files: c
+                .files
+                .iter()
+                .zip(&treats)
+                .map(|(f, t)| {
+                    (
+                        f.path.clone(),
+                        f.old_path.clone(),
+                        f.status.clone(),
+                        t.code(),
+                    )
+                })
+                .collect(),
+            merge: c.parents.len() > 1,
+            cut,
+            hunks,
+            syms,
+            sha: c.sha,
+            parents: c.parents,
+            time: c.time,
+            author: c.author,
+            subject: c.subject,
+            body: c.body,
+        });
+    }
+    Ok(out)
+}
