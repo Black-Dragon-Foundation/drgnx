@@ -21,6 +21,11 @@ Highest first, so a higher level wins over a lower one:
 sha256 of the main checkout's real path, so every worktree of one repository shares one project-local file. The file
 carries a comment, `# root = "…"`, that says which folder it is for.
 
+### An edit applies at once
+
+Edit any of these files while drgnx runs and the new value is in effect within a second or two: no restart, no new
+session. A file that does not parse keeps the values it last held, and drgnx tells you the problem in a notice.
+
 ### Project and project-local
 
 Both hold settings for one project. The project file is the team's: whoever clones the repository gets it, so it may

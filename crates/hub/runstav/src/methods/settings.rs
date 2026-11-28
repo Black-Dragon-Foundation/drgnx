@@ -2,7 +2,7 @@
 //!
 //! - `settings/record`: the editor reports a change of a settings file (the UI's, a hand edit's, your Lisp's effect)
 //!   and the hub records it as one user-class transaction on entities of kind `option` (`norn::write::options`).
-//!   The file stays the truth; the store keeps its history. A repository's `.drgnx/settings.el` comes in through
+//!   The file stays the truth; the store keeps its history. A repository's `.drgnx/settings.toml` comes in through
 //!   `graph/put-parsed` instead (the scan's door).
 //! - Agents' changes (design §13; Task 32): the tools `settings_get` and `settings_change` ask the editor through two
 //!   events, `settings/explain` ([`Explain`]) and `settings/proposed` ([`Proposed`]), and the editor answers with
@@ -93,8 +93,8 @@ fn check_record(p: &RecordParams) -> Result<(), Error> {
     Ok(())
 }
 
-/// Which file an agent's setting is in: `settings.el` (global), the private workspace file or the shared
-/// `.drgnx/settings.el` of the session's project.
+/// Which file an agent's setting is in: `settings.toml` (global), the private workspace file or the shared
+/// `.drgnx/settings.toml` of the session's project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SettingScope {

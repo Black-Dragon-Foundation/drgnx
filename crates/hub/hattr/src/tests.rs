@@ -620,6 +620,24 @@ fn a_repositorys_file_is_refused_a_deny_listed_key_at_set_level() {
 }
 
 #[test]
+fn an_edit_of_a_settings_file_shows_until_the_next_read() {
+    saman::block_on_current(async move {
+        let dir = config("agents.mcp = [\"bogus\"]\n");
+        let db_dir = tempfile::tempdir().unwrap();
+        let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+        let s = Settings::new();
+        assert!(!s.files_changed(), "nothing is read before open");
+        s.open(dir.path().to_path_buf(), db);
+        s.refresh().await;
+        assert!(!s.files_changed(), "the file is the one just read");
+        write(dir.path(), "agents.mcp = [\"bogus\", \"another\"]\n");
+        assert!(s.files_changed(), "the file is not the one that was read");
+        s.refresh().await;
+        assert!(!s.files_changed(), "read again");
+    })
+}
+
+#[test]
 fn refresh_reads_again_only_when_the_stamp_changed() {
     saman::block_on_current(async move {
         let dir = config("agents.mcp = [\"bogus\"]\n");

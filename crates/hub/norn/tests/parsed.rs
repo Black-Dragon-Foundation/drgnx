@@ -407,14 +407,14 @@ fn refuses_non_parsed_kinds() {
     assert_eq!((a.changed, a.refused.len()), (1, 0), "{a:?}");
 }
 
-/// A repository's `.drgnx/settings.el` (unified-settings Task 24): its shared settings come in as parsed options, the
+/// A repository's `.drgnx/settings.toml` (unified-settings Task 24): its shared settings come in as parsed options, the
 /// content compare and the retiring as for any file; a global or private id there, an option of another file, a
 /// malformed id or `data` beyond `value`, `file` and `line` refuses the source, which then stores nothing.
 #[test]
 fn a_repositorys_settings_file_brings_its_shared_options() {
     let f = fx();
     let mut c = db();
-    let file = "/w/a/.drgnx/settings.el";
+    let file = "/w/a/.drgnx/settings.toml";
     let shared = "option:shared/root-0123456789ab:fill-column";
     let source = |path: &str, id: &str, data: Value| {
         json!({"sources": [{"source": {"kind": "file", "path": path}, "mtime": 1.0,
@@ -449,10 +449,10 @@ fn a_repositorys_settings_file_brings_its_shared_options() {
             f.plan.as_str(),
             shared,
             good.clone(),
-            "options come only from a repository's .drgnx/settings.el",
+            "options come only from a repository's .drgnx/settings.toml",
         ),
         (
-            "/w/a/not.drgnx/settings.el",
+            "/w/a/not.drgnx/settings.toml",
             shared,
             good.clone(),
             "options come only from",
@@ -496,7 +496,7 @@ fn a_repositorys_settings_file_brings_its_shared_options() {
         (
             file,
             shared,
-            json!({"value": "80", "file": "/w/b/.drgnx/settings.el"}),
+            json!({"value": "80", "file": "/w/b/.drgnx/settings.toml"}),
             "an option's data is",
         ),
         (file, shared, json!({"value": 80}), "an option's data is"),
