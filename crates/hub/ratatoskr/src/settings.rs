@@ -11,7 +11,26 @@ pub const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 /// The hub applies an edit of a settings file at once: every [`WATCH_EVERY`] the stamps are looked at, and a changed one
 /// reads the files again ([`crate::front::Front::refresh_settings`]: a file that does not parse keeps the last good values
 /// and tells the problem, as at start). The task ends with the front.
-pub fn watch(_front: &std::sync::Arc<crate::front::Front>) {}
+pub fn watch(front: &std::sync::Arc<crate::front::Front>) {
+    let weak = std::sync::Arc::downgrade(front);
+    // outside the virtual clock's tracking: it looks at files the hub does not write
+    crate::clock::spawn_untracked("settings:watch", async move {
+        let mut tick = crate::clock::real_interval(WATCH_EVERY);
+        loop {
+            tick.tick().await;
+            let Some(front) = weak.upgrade() else {
+                return;
+            };
+            let settings = front.settings.clone();
+            if crate::clock::blocking(move || settings.files_changed())
+                .await
+                .unwrap_or(false)
+            {
+                front.refresh_settings().await;
+            }
+        }
+    });
+}
 
 /// The install migration's second half: the `setting:records-adopt:*` and `setting:only-user-closes` rows of an
 /// earlier work.db are written to their settings files, then deleted (only the ones that landed). A start with no such

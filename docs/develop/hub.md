@@ -4090,7 +4090,10 @@ has every preset and built-in profile. The user's guide is [guide/settings.md](.
 is `ratatoskr settings get|set` (`settings/get`, `settings/set`: a setting's value and every level that sets it, and a
 value in one level's file, both user class). The hub's own readers of the store's old `setting:` kv rows are gone: the
 `work.only-user-closes` and `records.adopt` settings are files, and `settings::move_old_rows` and
-`hattr::migrate::move_user_file` (the old `settings.el`) are the start's install migration. The code is
+`hattr::migrate::move_user_file` (the old `settings.el`) are the start's install migration. An edit of a file while
+the hub runs applies within a second (`settings::watch`: a stamp check every second, then `refresh_settings`; a file
+that does not parse keeps the last good values). A repository's `.drgnx/settings.toml` also comes in as parsed
+`option:shared/…` entities through `graph/put-parsed` (`norn::parsed`). The code is
 the `hattr` crate, `crates/hub/hattr/src/` (`lib.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
 reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub re-exports as `settings`. The bullets
 below were written for the first (Lisp) reader; where they name `settings.el`, `huginn` or a `drgnx-…` key, read the

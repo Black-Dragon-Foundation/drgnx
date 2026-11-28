@@ -673,7 +673,7 @@ impl Settings {
     /// Whether a file the stack reads is not the one [`Settings::refresh`] last read (its stamp differs): what the hub's
     /// watch asks every second, so that only an edit costs a read. False before the first read. Blocking: stats the files.
     pub fn files_changed(&self) -> bool {
-        false
+        self.read_once.load(Ordering::Relaxed) && *saman::lock(&self.stamps) != self.file_stamps()
     }
 
     fn recompute(&self) {

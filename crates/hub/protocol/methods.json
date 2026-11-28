@@ -4501,7 +4501,7 @@
       "data": {
         "$defs": {
           "SettingScope": {
-            "description": "Which file an agent's setting is in: `settings.el` (global), the private workspace file or the shared\n`.drgnx/settings.el` of the session's project.",
+            "description": "Which file an agent's setting is in: `settings.toml` (global), the private workspace file or the shared\n`.drgnx/settings.toml` of the session's project.",
             "enum": [
               "global",
               "private",
@@ -4553,7 +4553,7 @@
       "data": {
         "$defs": {
           "SettingScope": {
-            "description": "Which file an agent's setting is in: `settings.el` (global), the private workspace file or the shared\n`.drgnx/settings.el` of the session's project.",
+            "description": "Which file an agent's setting is in: `settings.toml` (global), the private workspace file or the shared\n`.drgnx/settings.toml` of the session's project.",
             "enum": [
               "global",
               "private",
@@ -24068,7 +24068,7 @@
                 "type": "string"
               },
               "kind": {
-                "description": "spec, plan, task, step, ruling, todo, file, commit or branch; option from a repository's `.drgnx/settings.el`.",
+                "description": "spec, plan, task, step, ruling, todo, file, commit or branch; option from a repository's `.drgnx/settings.toml`.",
                 "maxLength": 32,
                 "type": "string"
               },

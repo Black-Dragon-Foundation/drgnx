@@ -32,6 +32,12 @@ The user's side is [docs/guide/settings.md](../guide/settings.md).
 - **Migration.** `hattr::migrate::convert_el` turns an old `settings.el` into TOML (keys renamed, alists as tables,
   comments kept; `:caps ()` is left out rather than written as `[]`). The install migration uses it; nothing else
   reads `huginn` data in the hub.
+- **An edit applies at once.** `settings::watch` (started by `server::run` once the files are open) looks at the files'
+  stamps every second of real time (`Settings::files_changed`: the user, machine, served project and project-local
+  files) and reads them again (`Front::refresh_settings`) when one changed. A file that does not parse keeps the last
+  good values and gives its notice, as at start. It is a timer on `eykt::clock::real_interval`, not a file watcher, so
+  no served folder needs adding or removing as sessions come and go. Conformance:
+  `settings/a-file-edit-applies-without-a-restart`.
 
 ## The data subset
 
