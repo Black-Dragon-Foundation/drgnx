@@ -10,6 +10,7 @@
 pub mod graph;
 mod migrate;
 mod open;
+pub mod outbox;
 mod thread;
 #[cfg(feature = "test-hooks")]
 pub mod wait;

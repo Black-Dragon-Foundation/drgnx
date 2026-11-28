@@ -277,6 +277,10 @@ pub struct Job {
     pub input: Option<String>,
     /// The artifact key it builds, for a [`Kind::Build`].
     pub builds: Option<String>,
+    /// The stage it runs and the tree it runs at, for a check's stage: what its passes are kept under
+    /// ([`super::passes`]).
+    #[serde(default)]
+    pub stage: Option<super::passes::StageRef>,
     /// Why a `shared` runner may not get its overlay (`sync::overlay_for`), scanned once at submit.
     #[serde(default)]
     pub shared_why: Option<String>,

@@ -66,7 +66,7 @@ pub enum Event {
 }
 
 /// What the caller carries out once the transition is stored.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Effect {
     /// Cancel ATTEMPT of the job on RUNNER.
     Cancel { runner: String, attempt: u32 },

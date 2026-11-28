@@ -2,12 +2,16 @@
 //! truth. [`phase`] is its state with the reason as data, [`transition`] the one rule that changes it, [`store`] the one
 //! writer that keeps each change in one transaction, [`render`] its words.
 
+pub mod passes;
 pub mod phase;
+pub mod publish;
 pub mod render;
 pub mod store;
 pub mod transition;
 
+pub use passes::{Evidence, StageRef, UnitResult};
 pub use phase::{Class, End, Held, How, Job, Kind, Phase, Refusal, Requeue, Room, Site, Stop, Why};
+pub use publish::{Change, Cmd, Outcome};
 pub use store::{Artifact, ArtifactRow, Store, Write, serving};
 pub use transition::{Ctx, Effect, Event, STOP_WAIT_S, WAIT_LIMIT_S, transition};
 

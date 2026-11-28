@@ -444,6 +444,7 @@ fn new_job(s: &Submit, now: u64) -> QJob {
         pending: s.pending.clone(),
         input: s.inputs.as_ref().map(|f| f.input_key.clone()),
         builds: s.spec.derived.build.as_ref().map(|b| b.key.0.clone()),
+        stage: None,
         shared_why,
         placed_why: None,
         room: None,
