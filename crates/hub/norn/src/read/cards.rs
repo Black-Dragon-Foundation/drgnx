@@ -44,7 +44,22 @@ macro_rules! row {
     };
 }
 
-/// `job`'s cards (only those in `state` when given), newest first.
+/// Whether card C waits on the user: open, or settled with a failed follow-up (`norn::lifecycle::card`).
+pub fn waits_on_the_user(c: &Card) -> bool {
+    match c.state.as_deref() {
+        Some("open") => true,
+        Some("settled") => {
+            c.data
+                .as_ref()
+                .and_then(|d| d["state"]["follow_up"].as_str())
+                == Some("failed")
+        }
+        _ => false,
+    }
+}
+
+/// `job`'s cards (only those in `state` when given; `open`: every card that waits on the user, a failed follow-up's
+/// too), newest first.
 pub fn cards(conn: &Tx, job: &str, state: Option<&str>) -> Result<Vec<Card>, CoordError> {
     let mut st = conn.prepare(&format!(
         "select {COLS} from card where job = ?1 order by id desc"
@@ -53,7 +68,12 @@ pub fn cards(conn: &Tx, job: &str, state: Option<&str>) -> Result<Vec<Card>, Coo
     let mut out = Vec::new();
     for c in rows {
         let c: Card = c?;
-        if state.is_none() || c.state.as_deref() == state {
+        let keep = match state {
+            None => true,
+            Some("open") => waits_on_the_user(&c),
+            Some(s) => c.state.as_deref() == Some(s),
+        };
+        if keep {
             out.push(c);
         }
     }

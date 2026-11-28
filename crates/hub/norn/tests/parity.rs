@@ -593,7 +593,6 @@ fn call_task5(tx: &mut WTx<'_>, fn_name: &str, args: &Value, clock: &mut Clock) 
             let set = CardSet {
                 title: text(args, "title"),
                 data: data(),
-                state: text(args, "state"),
             };
             cards::card_set(tx, int("id"), set, now()).unwrap();
             Value::Null

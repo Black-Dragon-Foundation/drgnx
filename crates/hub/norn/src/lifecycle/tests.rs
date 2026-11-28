@@ -513,14 +513,14 @@ proptest! {
         let mut fx = Fx::new();
         let user = fx.user(fx.a);
         let h = hub();
-        // a settings card's follow-up runs outside the settle's tx; an ask has none
-        let id = card(&mut fx, if settings { "settings" } else { "ask" });
+        // a settings card's (kind `access`) follow-up runs outside the settle's tx, so its settle says so; an ask has none
+        let id = card(&mut fx, if settings { "access" } else { "ask" });
         let mut state = card::read(&fx.c, id);
         prop_assert_eq!(state.clone(), Ok(card::State::Open));
         for e in steps {
             let (who, ev) = match e {
-                0 => (user.clone(), Event::Settle { choice: "yes".into() }),
-                1 => (h.clone(), Event::Settle { choice: "yes".into() }),
+                0 => (user.clone(), Event::Settle { choice: "yes".into(), pending: settings }),
+                1 => (h.clone(), Event::Settle { choice: "yes".into(), pending: settings }),
                 2 => (h.clone(), Event::FollowUp(FollowUpResult::Done)),
                 3 => (h.clone(), Event::FollowUp(FollowUpResult::Failed(reason("the file is read-only")))),
                 _ => (h.clone(), Event::Withdraw { why: card::WithdrawWhy::AskerGone }),
@@ -967,6 +967,7 @@ fn a_settle_goes_through_the_card_transition() {
             id,
             card::Event::Settle {
                 choice: "yes".into(),
+                pending: false,
             },
             &user,
         )
