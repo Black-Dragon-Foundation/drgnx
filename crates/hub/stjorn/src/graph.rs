@@ -18,9 +18,8 @@
 //!   rest `internal`; what only the user may do, asked by another class, is `not-allowed`.
 
 mod copies;
-mod follow_ups;
+pub mod follow_ups;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -1793,7 +1792,10 @@ pub async fn settle_with(
     match r {
         Ok(settled) => {
             let a = lock(&allowed).take();
-            if let Some(a) = a {
+            // a crash here leaves the card settled with its follow-up pending: the hub's start finishes it
+            if let Some(a) = a
+                && !follow_ups::crashed()
+            {
                 allow(w, tools, caller, a, now).await;
             }
             Ok(json!(Settled { settled }))

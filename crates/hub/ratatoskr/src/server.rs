@@ -369,6 +369,12 @@ pub async fn run(args: ServeArgs) -> Exit {
             Err(e) => tracing::warn!("matrix cards of an earlier hub not withdrawn: {e:?}"),
         }
     }
+    // a settings card settled before a crash cut its follow-up short is finished now (its proposal, or its failure)
+    let finished =
+        stjorn::graph::follow_ups::on_start(&front.writer, Some(front.tools.as_ref())).await;
+    if finished > 0 {
+        tracing::info!("{finished} settled cards' follow-ups finished");
+    }
     // the lifecycles' bounds (task leases and waits, merges, fixed flakes, grants): fired now, from the store, and
     // again on the hub's timer
     lifecycle_bounds(&front).await;
