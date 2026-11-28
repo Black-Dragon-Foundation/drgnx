@@ -628,6 +628,29 @@ mod tests {
         assert!(why(&build(&cyc), "x").last().unwrap().contains("a cycle"));
     }
 
+    /// [D] pure (Task 39): a job holds the output folder it leases and uses the caches and artifacts it names
+    #[test]
+    fn a_job_holds_its_leases_and_uses_its_caches() {
+        let f = Facts {
+            uses: vec![
+                ("a".into(), Kind::Lease, "target".into()),
+                ("a".into(), Kind::Cache, "cargo-home".into()),
+                ("a".into(), Kind::Artifact, "hub-grammars".into()),
+            ],
+            ..Facts::default()
+        };
+        let g = build(&f);
+        let has = |rel: Rel, to: &str| {
+            g.edges
+                .iter()
+                .any(|e| e.from == "job:a" && e.rel == rel && e.to == to)
+        };
+        assert!(has(Rel::Holds, "lease:target"), "{g:?}");
+        assert!(has(Rel::Uses, "cache:cargo-home"), "{g:?}");
+        assert!(has(Rel::Uses, "artifact:hub-grammars"), "{g:?}");
+        assert_eq!(uses(&g, "target"), ["job:a holds lease:target"]);
+    }
+
     /// [D] pure
     #[test]
     fn uses_lists_holders_of_a_cache() {

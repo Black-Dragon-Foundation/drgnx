@@ -1104,6 +1104,7 @@ impl Registry {
             } else {
                 forseti::Os::Linux
             },
+            arch: rec.arch.clone(),
             grace_s: cfg.grace().as_secs(),
             image: rec.image.clone(),
         }

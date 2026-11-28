@@ -192,6 +192,7 @@ pub(crate) async fn green(
         role: forseti::Role::Gate,
         fresh: false,
         words: &words,
+        image: None,
     };
     let planned = graph::graph(
         &found,
@@ -263,6 +264,7 @@ pub(crate) async fn green(
                     .collect(),
                 tag: p.tag.clone(),
                 fresh: false,
+                image: None,
                 role: Some(CheckRole::Gate),
             },
         )
@@ -418,6 +420,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         role,
         fresh: p.fresh,
         words: &words,
+        image: None,
     };
     let allow = q.allow_list(&who.0, "image");
     // the graph reads the frozen tree and nothing else; no await while it does

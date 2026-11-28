@@ -81,6 +81,12 @@ fn entity_n(look: &Look<'_>, id: &str) -> Result<i64, CoordError> {
         .ok_or_else(|| CoordError::Refused(format!("no such entity: {id}")))
 }
 
+/// The runners scope of `graph_read` (Task 39): an id `runners:` is the whole resource graph, `runners:NODE` the
+/// subgraph around NODE. Anything else is the work graph's (none).
+fn runners_target(_id: &str) -> Option<Option<String>> {
+    None
+}
+
 fn walk_text(e: WalkError) -> String {
     match e {
         WalkError::Refused(t) => t,
@@ -507,4 +513,21 @@ async fn my_grants(coord: &Coord, who: &Identity) -> Result<Answer, String> {
         structured: json!({"grants": rows}),
         links: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runners_target;
+
+    /// [D] pure (Task 39): the `runners:` scope names the resource graph, whole or around a node
+    #[test]
+    fn the_runners_scope_names_the_resource_graph() {
+        assert_eq!(runners_target("runners:"), Some(None));
+        assert_eq!(
+            runners_target("runners:job:abc"),
+            Some(Some("job:abc".to_string()))
+        );
+        assert_eq!(runners_target("task:1"), None);
+        assert_eq!(runners_target("runner:x"), None);
+    }
 }

@@ -542,6 +542,10 @@ pub struct CheckParams {
     /// Every job runs again: nothing is joined or reused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
+    /// `jobs check --image`: the toolchain image of every stage that runs in one, a reference by digest
+    /// (`NAME@sha256:HEX`), instead of the project file's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Bounded<String, 256>>,
     /// `gate`: the user's connections only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<CheckRole>,

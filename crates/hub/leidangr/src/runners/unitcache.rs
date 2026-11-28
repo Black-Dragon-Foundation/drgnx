@@ -63,6 +63,8 @@ pub struct Run {
     pub record: Vec<String>,
     /// The units that had a record (the stage's `cached` count).
     pub cached: Vec<String>,
+    /// The whole-tree key of a stage with `key-paths` ([`UnitCache::whole_key`]); none for any other.
+    pub whole: Option<String>,
 }
 
 /// The hub's answer to `units`: the command to run (none: the job as it is) and what to keep for the job's end.
@@ -222,6 +224,18 @@ impl UnitCache {
         };
         Some(passkey::unit_keys(&sk, units, files, &self.extras()))
     }
+
+    /// The key of the stage's whole-tree record (a stage with `key-paths` only): every input of the stage, claimed or
+    /// not, as the key of a stage with one unit. A full run that records every unit writes it too.
+    pub fn whole_key(&self, _stage: &str) -> Option<String> {
+        None
+    }
+
+    /// The keys `jobs green` asks for: for a stage with `key-paths` the one whole-tree record (unit `.`), never the
+    /// unit records; for any other the keys of UNITS.
+    pub fn gate_keys(&self, stage: &str, units: &[UnitDef]) -> Option<BTreeMap<String, String>> {
+        self.keys(stage, units)
+    }
 }
 
 /// The units TEXT lists. The runner's listing is always the generic `lines` format (`NAME DIR DEP…`): no reader is
@@ -291,6 +305,7 @@ pub fn answer(
                     keys,
                     record: vec![],
                     cached,
+                    whole: None,
                 }),
             };
         }
@@ -343,6 +358,7 @@ pub fn answer(
             keys,
             record,
             cached,
+            whole: None,
         }),
     }
 }
@@ -487,6 +503,77 @@ mod tests {
             answer(&lost, "nextest", METADATA, false, 1, &none),
             Answer::off()
         );
+    }
+
+    /// A cache whose stage has `key-paths`: `hub-core` claims `docs/hub-core/`.
+    fn claimed(files: Vec<(String, String)>) -> UnitCache {
+        UnitCache {
+            key_paths: vec![("hub-core".into(), vec!["docs/hub-core/".into()])],
+            ..cache(files, false)
+        }
+    }
+
+    /// [D] pure (Task 40): `jobs green` asks the stage's whole-tree record, one unit `.`, and never a unit's; a stage
+    /// with no `key-paths` is asked per unit as before
+    #[test]
+    fn green_asks_for_the_whole_record_not_unit_records() {
+        let units = read_units("lines", METADATA).unwrap();
+        let uc = claimed(tree());
+        let got = uc.gate_keys("conformance", &units).unwrap();
+        assert_eq!(
+            got.keys().collect::<Vec<_>>(),
+            [&".".to_string()],
+            "{got:?}"
+        );
+        assert_eq!(
+            got.get("."),
+            uc.whole_key("conformance").as_ref(),
+            "the whole-tree key"
+        );
+        // an edit in a file a unit claims moves the whole key, though it moves only that unit's key
+        let mut edited = tree();
+        edited.push(("docs/hub-core/a.md".into(), "b1".into()));
+        let after = claimed(edited);
+        assert_ne!(after.whole_key("conformance"), uc.whole_key("conformance"));
+        let plain = cache(tree(), false);
+        assert_eq!(
+            plain.gate_keys("nextest", &units),
+            plain.keys("nextest", &units)
+        );
+        assert!(plain.whole_key("nextest").is_none());
+    }
+
+    /// [D] pure (Task 40): a pass that records every unit records the whole tree too; a run of some units does not
+    #[test]
+    fn a_full_run_also_records_the_whole_tree() {
+        let uc = claimed(tree());
+        let none = |_: &str, _: &str| None;
+        let run = answer(&uc, "conformance", METADATA, false, 1, &none)
+            .run
+            .unwrap();
+        assert_eq!(run.whole, uc.whole_key("conformance"));
+        let got = recordable(&run, &[], true, &[]);
+        let whole = got.iter().find(|(u, _, _)| u == ".").expect("{got:?}");
+        assert_eq!(Some(&whole.1), run.whole.as_ref());
+        // some units had a record: the run is partial, so no whole-tree record
+        let first = run.units[0].name.clone();
+        let keys = run.keys.clone();
+        let have = |u: &str, k: &str| {
+            (u == first && keys.get(u).map(String::as_str) == Some(k)).then_some(5)
+        };
+        let part = answer(&uc, "conformance", METADATA, false, 1, &have)
+            .run
+            .unwrap();
+        assert!(
+            !recordable(&part, &[], true, &[])
+                .iter()
+                .any(|(u, _, _)| u == ".")
+        );
+        // a stage without `key-paths` never has one
+        let plain = answer(&cache(tree(), false), "nextest", METADATA, false, 1, &none)
+            .run
+            .unwrap();
+        assert!(plain.whole.is_none());
     }
 
     /// [D] a pass records every unit it ran; a red run only the units whose rows all passed.

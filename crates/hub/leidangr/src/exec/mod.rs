@@ -108,6 +108,9 @@ pub struct UserJob {
     pub env: Vec<(String, String)>,
     /// `MemoryMax` of the unit, instead of `agents-job-memory`.
     pub memory_max: Option<String>,
+    /// The memory the scheduler reserves for the job, MiB (`exec/start`'s `mem_mib`); none: the default.
+    #[serde(default)]
+    pub mem_mib: Option<u64>,
     pub nice: Option<i8>,
     /// The job has no time box: `ExecSpec::timebox` is not used and the timer never ends it.
     #[serde(default)]
@@ -3286,6 +3289,7 @@ pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &StartParams) -> Resul
             .map(|v| (v.name.as_str().to_string(), v.value.to_string()))
             .collect(),
         memory_max: p.memory_max.as_ref().map(|m| m.to_string()),
+        mem_mib: None,
         nice: p.nice,
         no_timebox: p.no_timebox == Some(true),
         stall_s: p.stall_s,

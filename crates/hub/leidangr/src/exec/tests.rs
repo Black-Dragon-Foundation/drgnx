@@ -687,6 +687,7 @@ fn a_user_job_gets_its_name_env_and_nice() {
             name: Some("grammars".into()),
             env: vec![("JOB_VAR".into(), "from-the-request".into())],
             memory_max: None,
+            mem_mib: None,
             nice: Some(7),
             no_timebox: false,
             stall_s: None,
@@ -2645,6 +2646,31 @@ fn the_guard_limits_reach_the_job_and_a_runner() {
             .extend(bad.as_object().unwrap().clone());
         assert!(decode(&v).is_err(), "{v}");
     }
+}
+
+/// [D] `mem_mib` on `exec/start` (Task 31, `jobs run --mem`): the user's container job reserves that much in the
+/// scheduler (its unit takes no `memory_max`), an agent's request for it is refused, and 0 is no size.
+#[test]
+fn a_container_jobs_mem_reaches_the_reservation_and_only_the_user_sets_it() {
+    let p = params(json!({"kind": "container", "image": "ci", "mem_mib": 6144}));
+    let user = user_job(&None, CheckKind::Container, &p).unwrap();
+    assert_eq!(user.mem_mib, Some(6144));
+    let mut s = spec(
+        Starter::User,
+        Path::new("/p"),
+        "true",
+        Duration::from_secs(5),
+    );
+    s.user = user;
+    assert_eq!(
+        s.forseti_spec("x1", "1G", &Default::default()).mem_mib.max,
+        6144
+    );
+    let e = user_job(&Some("s1".into()), CheckKind::Container, &p).unwrap_err();
+    assert!(e.message.starts_with("mem_mib:"), "{}", e.message);
+    let decode = runstav::registry::find("exec/start").unwrap().decode;
+    let zero = json!({"argv": ["true"], "cwd": "/", "mem_mib": 0});
+    assert!(decode(&zero).is_err());
 }
 
 /// [D] `lane` and `whole_machine` on `exec/start` (design §5.6): a timing run is an island run unless it asks for the

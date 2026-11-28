@@ -208,6 +208,10 @@ pub struct StartParams {
     /// The most memory the job's unit may use, in systemd's syntax (`512M`, `2G`; the user's jobs only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_max: Option<Bounded<String, 16>>,
+    /// The memory the scheduler reserves for the job, MiB (1 to 1048576; the user's jobs only): the job's expected peak,
+    /// for a container job too, whose unit takes no cap of its own (`jobs run --mem`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_mib: Option<u64>,
     /// How much nicer than the hub the job runs, 0 to 19 (the user's jobs only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nice: Option<i8>,

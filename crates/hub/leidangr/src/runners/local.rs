@@ -55,6 +55,11 @@ pub fn ladder_on(m: &MachineState, limits: &Limits, last_kill_ago: Option<u64>) 
         .collect()
 }
 
+/// The memory ladder's state as `jobs --once` shows it under the machine: its level and how many of our jobs run.
+pub fn ladder_text(_level: forseti::Level, _running: usize) -> String {
+    String::new()
+}
+
 /// One disk pass over REG at NOW: the plan for DF's reading and PINS, carried out with the pins' active items as what
 /// is in use (re-checked before each removal), DF re-read for the floor and IO for the pacing. What it did.
 pub fn pass_on(
@@ -128,6 +133,29 @@ pub struct LocalRunner {
 }
 
 impl LocalRunner {
+    /// Job ID starts here on M under LIMITS: when that is on battery, because `battery_ok` allows it, the run is
+    /// flagged ([`LocalRunner::ran_on_battery`]; its record and `jobs why` say so).
+    pub fn note_start(&self, _id: &str, _limits: &Limits, _m: &MachineState) {}
+
+    /// The limits a machine whose probe failed admits under: the count's, with the laptop's own rules kept (light-only,
+    /// the battery rule, `heavy_until`, the per-job ceiling), so a probe that fails never lets a heavy job in.
+    pub fn fallback_limits(&self) -> Limits {
+        Limits::fixed_slots(FIXED_SLOTS)
+    }
+
+    /// This machine admitted a job by count because its probe failed or is missing: `jobs --once` says so.
+    pub fn note_degraded(&self) {}
+
+    /// The line `jobs --once` shows while the probe is down.
+    pub fn degraded(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether job ID started here on battery under `battery_ok`.
+    pub fn ran_on_battery(&self, _id: &str) -> bool {
+        false
+    }
+
     /// `battery_ok` set or cleared: from the next try on, jobs may start on battery (their runs are flagged).
     pub fn set_battery_ok(&self, ok: bool) {
         self.battery_ok.store(ok, Ordering::Relaxed);
@@ -649,6 +677,66 @@ mod tests {
         m.disk_total_gb = 200;
         m.psi.app_mem_some10 = Some(0.0);
         m
+    }
+
+    /// [D] pure (Review 22, blocker 3): a probe error keeps the laptop light-only, on battery pause and under its
+    /// ceiling; it admits by count, and says so
+    #[test]
+    fn a_probe_error_keeps_the_laptop_light_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = LocalRunner::new(Admission::Live, dir.path());
+        r.set_max_job_mib(Some(12288));
+        let l = r.fallback_limits();
+        assert!(l.light_only, "light-only holds when the probe is down");
+        assert!(l.no_jobs_on_battery);
+        assert_eq!(l.fixed_slots, Some(FIXED_SLOTS));
+        assert_eq!(l.max_job_mib, Some(12288));
+        let m = laptop(1000);
+        let mut heavy = job();
+        heavy.spec.weight = forseti::Weight::Heavy;
+        assert_eq!(
+            admit_on(&heavy, Priority::P3, &unknown(), &m, &l),
+            Err(WaitReason::Mode)
+        );
+        assert!(admit_on(&job(), Priority::P3, &unknown(), &m, &l).is_ok());
+        assert_eq!(r.degraded(), None);
+        r.note_degraded();
+        let line = r.degraded().expect("the machine says its probe is down");
+        assert!(line.contains("light"), "{line}");
+    }
+
+    /// [D] pure (Task 33): the ladder's line names its level and the jobs it guards
+    #[test]
+    fn the_ladder_line_names_the_level_and_the_jobs() {
+        assert_eq!(
+            ladder_text(forseti::Level::Normal, 2),
+            "memory ladder: normal, 2 jobs running"
+        );
+        assert_eq!(
+            ladder_text(forseti::Level::Danger, 1),
+            "memory ladder: danger, 1 job running"
+        );
+        assert_eq!(
+            ladder_text(forseti::Level::Tight, 0),
+            "memory ladder: tight, no jobs running"
+        );
+    }
+
+    /// [D] pure (Task 33): `battery_ok` lets a job start on battery and the run is flagged; a run on mains, or one the
+    /// default would have paused, never is
+    #[test]
+    fn battery_ok_lets_a_job_run_on_battery_and_flags_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = LocalRunner::new(Admission::Fixed(2), dir.path());
+        let mut m = laptop(1000);
+        m.on_ac = false;
+        let ok = local_limits(32768, 16).with_battery_ok(true);
+        r.note_start("on-battery", &ok, &m);
+        assert!(r.ran_on_battery("on-battery"));
+        m.on_ac = true;
+        r.note_start("on-mains", &ok, &m);
+        assert!(!r.ran_on_battery("on-mains"));
+        assert!(!r.ran_on_battery("never-started"));
     }
 
     /// [D] pure (§4.8): the laptop as a runner takes a light job and holds a heavy one (`Mode`).
