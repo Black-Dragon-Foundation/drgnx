@@ -735,7 +735,8 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   `test/container/image-tag.sh`, proven equal by a test that runs the script) and the entry's `tag-inputs` files. The hub
   asks the registry for this tree's tag only: with a digest the runner pulls by digest (`guard::check_pull`, repository on
   the project's allow-list), without one it runs `podman build --pull=never --layers --label org.drgnx.artifact=<key>`
-  (`podman::build_argv`; `--network=none` unless the runner allows `build-net` for the project). The store folder holds
+  (`podman::build_argv`; `--network=none` unless the runner allows `build-net` for the project). The pull or build line
+  is `artifact::image::job_argv`, which the hub's own machine runs too for an image it builds. The store folder holds
   `image.json` (the image ID, built or pulled). An image runs **by ID**, and only when its label names the key
   (`ImageRef::Id`), so a registry's older image under another tag never runs for a newer key.
 - **Toolchains are images by digest.** `Derived::toolchain` is the platform digest (`toolchain_identity`): it is in the

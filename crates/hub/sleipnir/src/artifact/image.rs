@@ -295,6 +295,58 @@ pub fn built_id(iidfile: &std::path::Path) -> villa::Result<String> {
     Ok(id.strip_prefix("sha256:").unwrap_or(id).to_string())
 }
 
+/// The `podman` arguments (without the program) of image artifact B's job, the one builder for a runner's `serve` and
+/// the hub's own machine: a pull by digest (checked against the recipe's allow-list), or a build of the tree SRC
+/// labelled with the key, its dnf cache (`DIR/dnf`, made here) and iidfile (`DIR/image.id`) in DIR, with the network
+/// only when RA allows `build-net`.
+#[cfg(feature = "linux")]
+pub fn job_argv(
+    b: &forseti::ArtifactBuild,
+    src: &std::path::Path,
+    dir: &std::path::Path,
+    ra: &crate::linux::podman::RunnerArgs,
+) -> villa::Result<Vec<String>> {
+    use crate::linux::podman::{self, BuildReq};
+    let bad = |why: String| villa::Error::invalid(why);
+    let i = b
+        .image
+        .as_ref()
+        .ok_or_else(|| bad("an image artifact names its recipe".into()))?;
+    let strings = |v: Vec<std::ffi::OsString>| -> villa::Result<Vec<String>> {
+        v.into_iter()
+            .map(|a| {
+                a.into_string()
+                    .map_err(|_| bad("a podman argument is not UTF-8".into()))
+            })
+            .collect()
+    };
+    match &i.digest {
+        Some(d) => {
+            let reference = format!("{}@{d}", i.repo);
+            crate::sync::guard::check_pull(&reference, i.index.as_deref(), &i.allow)
+                .map_err(|e| villa::Error::refused(e.to_string()))?;
+            strings(podman::pull_argv(&reference).map_err(|r| bad(r.message))?)
+        }
+        None => {
+            let req = BuildReq {
+                key: b.key.clone(),
+                containerfile: src.join(&i.containerfile),
+                context: src.join(&i.context),
+                dnf_cache: dir.join("dnf"),
+                iidfile: dir.join(IIDFILE),
+                net: ra.allowed.contains(&podman::Feature::BuildNet),
+                proxy: None,
+            };
+            std::fs::create_dir_all(&req.dnf_cache)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", req.dnf_cache.display())))?;
+            strings(podman::build_argv(&req, ra).map_err(|r| bad(r.message))?)
+        }
+    }
+}
+
+/// The file a tree build's image ID is written to, in its job's folder ([`job_argv`]).
+pub const IIDFILE: &str = "image.id";
+
 /// The platform digest of the image for OS and ARCH in INDEX (an OCI image index or a manifest list, as JSON): the
 /// manifest's digest, never the index's own. None: no such platform, or the document is not an index.
 pub fn platform_digest(index: &str, os: &str, arch: &str) -> Option<String> {

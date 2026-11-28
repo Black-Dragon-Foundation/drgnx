@@ -19,8 +19,8 @@ use crate::artifact::image::{self, RECORD, Recorded};
 use crate::artifact::store::Store;
 use crate::artifact::{command, name_ok};
 use crate::linux::podman::{
-    self, ART_INSIDE, BuildReq, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE, OutputMount,
-    RunnerArgs, UseMount, WORK,
+    ART_INSIDE, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE, OutputMount, RunnerArgs,
+    UseMount, WORK,
 };
 
 use super::OUTPUTS_DIR;
@@ -419,7 +419,8 @@ fn use_of(
     Ok(())
 }
 
-/// The command line of an image artifact's job: a pull by digest, or a build from the tree.
+/// The command line of an image artifact's job: a pull by digest, or a build from the tree (the builder shared with
+/// the hub's own machine, [`image::job_argv`]).
 fn image_job(
     dir: &Path,
     src: &Path,
@@ -427,45 +428,8 @@ fn image_job(
     ra: &RunnerArgs,
 ) -> villa::Result<Vec<String>> {
     let b = spec.derived.build.as_ref().ok_or_else(|| bad("no build"))?;
-    let i = b
-        .image
-        .as_ref()
-        .ok_or_else(|| bad("an image artifact names its recipe"))?;
-    let strings = |v: Vec<std::ffi::OsString>| -> villa::Result<Vec<String>> {
-        v.into_iter()
-            .map(|a| {
-                a.into_string()
-                    .map_err(|_| bad("a podman argument is not UTF-8"))
-            })
-            .collect()
-    };
     let mut argv = vec!["podman".to_string()];
-    match &i.digest {
-        Some(d) => {
-            let reference = format!("{}@{d}", i.repo);
-            crate::sync::guard::check_pull(&reference, i.index.as_deref(), &i.allow)
-                .map_err(|e| villa::Error::refused(e.to_string()))?;
-            argv.extend(strings(
-                podman::pull_argv(&reference).map_err(|r| bad(r.message))?,
-            )?);
-        }
-        None => {
-            let req = BuildReq {
-                key: b.key.clone(),
-                containerfile: src.join(&i.containerfile),
-                context: src.join(&i.context),
-                dnf_cache: dir.join("dnf"),
-                iidfile: dir.join("image.id"),
-                net: ra.allowed.contains(&podman::Feature::BuildNet),
-                proxy: None,
-            };
-            std::fs::create_dir_all(&req.dnf_cache)
-                .map_err(|e| villa::Error::io(format!("{}: {e}", req.dnf_cache.display())))?;
-            argv.extend(strings(
-                podman::build_argv(&req, ra).map_err(|r| bad(r.message))?,
-            )?);
-        }
-    }
+    argv.extend(image::job_argv(b, src, dir, ra)?);
     Ok(argv)
 }
 
@@ -501,7 +465,7 @@ pub(super) fn done(root: &Path, dir: &Path, spec: &JobSpec, passed: bool) -> vil
                     let r = format!("{}@{d}", i.repo);
                     (image::id_of(&r)?, "pulled", Some(r))
                 }
-                None => (image::built_id(&dir.join("image.id"))?, "built", None),
+                None => (image::built_id(&dir.join(image::IIDFILE))?, "built", None),
             };
             if source == "built" && image::label_of(&id)?.as_deref() != Some(b.key.0.as_str()) {
                 return Err(bad(format!(
