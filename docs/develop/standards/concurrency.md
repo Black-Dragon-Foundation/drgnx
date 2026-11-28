@@ -17,6 +17,9 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
   `saman::spawn_thread(name, f)`, which names it and returns the `JoinHandle` (or an `unavailable` error);
   `saman::spawn_thread_with_stack(name, Some(bytes), f)` gives it a stack of its own size.
 - `Task` cancels on drop. `task.detach("why")` lets one run on, and must say why.
+- A cancel only asks: the task's future, and what it holds, is dropped later on the runtime. Code that needs what the
+  task held (a connection, a permit) calls `task.abort()` and then awaits the task, which returns once the future is
+  gone. The hub's `clock::Spawned::stop()` does both.
 - `Cancel::child()` is cancelled with its parent; work checks `cancelled().await` at its awaits.
 - The UI loop runs posted closures with `UiLoop::run_pending`, never waiting, each under the `Watchdog`: over 8 ms is
   a warning, over 100 ms an error event with the handler's name.

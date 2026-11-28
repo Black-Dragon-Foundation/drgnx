@@ -144,11 +144,9 @@ impl Session {
     /// it is.
     pub async fn close(&self) {
         let tasks = std::mem::take(&mut *self.0.tasks());
+        // `stop`, not `abort`: an aborted task's future is dropped later, and the next dial was refused meanwhile
         for t in &tasks {
-            t.abort();
-        }
-        for t in tasks {
-            crate::soft::done(t.await, "link");
+            crate::soft::done(t.stop().await, "link");
         }
     }
 }

@@ -232,6 +232,14 @@ impl<T> Task<T> {
         self.name
     }
 
+    /// Cancel the task and keep it: awaiting it then returns once it has ended, its future dropped with everything
+    /// it held (dropping a task only asks for the cancel). A detached task is left as it is.
+    pub fn abort(&self) {
+        if let Some(h) = &self.handle {
+            h.abort();
+        }
+    }
+
     /// Whether the task has ended (finished, panicked or been cancelled). A detached task reports `true`.
     pub fn is_finished(&self) -> bool {
         self.handle.as_ref().is_none_or(|h| h.is_finished())

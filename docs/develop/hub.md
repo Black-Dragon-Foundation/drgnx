@@ -4303,7 +4303,9 @@ Transport`):
   0700 and refused when a link or another user's, `ssh_config::control_dir`), then `true` on it, so a dead link
   or a login banner shows before any session of ours starts, then three sessions: control, bulk in, bulk out. Each
   `Channel` has `tx`, `rx` and `err`; `Channel::new(tx, rx)` makes one over any pipe, for a link's tests. At most
-  `SESSIONS` (3) per runner, kept by a semaphore: a second `open` while they are open is refused.
+  `SESSIONS` (3) per runner, kept by a semaphore: a second `open` while they are open is refused. A link's
+  `Session::close` returns only once its tasks are gone (`clock::Spawned::stop`), so a reconnect right after it
+  (`runners/set`, `runners/feature`, a bench) finds the sessions free.
 - `round_trip(r) -> Duration`, within `ROUND_TRIP_DEADLINE` (60 s, the keep-alive's 15 s × 4): `true` while a session
   is free, else the next bytes on the control channel (both ends ping every 10 s), so the check never needs a fourth
   session. `-O check` only asks the master's local socket, which still answers after its link died: it is
