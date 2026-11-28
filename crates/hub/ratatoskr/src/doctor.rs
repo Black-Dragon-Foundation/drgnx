@@ -1313,8 +1313,17 @@ mod tests {
             {"pack": "java", "built": false, "why": "no lock"},
             {"pack": "c", "built": true}
         ]));
-        assert!(lines.contains("pack go removed by you; `drgnx packs install go` to get it back"));
+        assert!(
+            lines.contains("pack go removed by you; `ratatoskr packs install go` to get it back")
+        );
         assert!(lines.contains("pack java not built (no lock)"));
+        // the command that builds it, once, after the packs: the retired `drgnx packs` is named nowhere
+        assert_eq!(
+            lines.matches("`ratatoskr packs install` builds").count(),
+            1,
+            "{lines}"
+        );
+        assert!(!lines.contains("drgnx packs"), "{lines}");
         assert!(!lines.contains("pack c"));
     }
 

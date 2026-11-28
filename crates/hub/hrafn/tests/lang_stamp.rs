@@ -101,6 +101,30 @@ fn a_grammar_built_later_re_parses_the_files_without_an_edit() {
     })
 }
 
+/// The hub asks the store whether its rows are stale before it decides that nothing changed: a grammar built after
+/// the last pass makes it stale, and the pass that parses again makes it current.
+#[test]
+fn a_store_parsed_without_a_grammar_is_stale_once_the_grammar_is_built() {
+    let _registry = saman::lock(&REGISTRY);
+    saman::block_on_current(async {
+        let lock = std::env::var("DRGNX_PACK_LOCK").expect("the test run's pack grammars");
+        let grammars = std::env::var("DRGNX_PACK_GRAMMARS").expect("the test run's pack grammars");
+        let dir = tempfile::tempdir().unwrap();
+        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+
+        // never built: not stale (its first pass runs anyway)
+        skald::registry::install(Vec::new());
+        assert!(!hrafn::index::langs_stale(&s).await.unwrap());
+        index(&s).await;
+        assert!(!hrafn::index::langs_stale(&s).await.unwrap());
+
+        skald::registry::install_from(Path::new(&lock), Path::new(&grammars)).unwrap();
+        assert!(hrafn::index::langs_stale(&s).await.unwrap());
+        index(&s).await;
+        assert!(!hrafn::index::langs_stale(&s).await.unwrap());
+    })
+}
+
 /// The stamp is a hash of the packs, the grammars' availability and the version of the language rules
 /// ([`hrafn::files::LANG_RULES`]): the same twice, and a hash of 64 hex digits.
 #[test]
