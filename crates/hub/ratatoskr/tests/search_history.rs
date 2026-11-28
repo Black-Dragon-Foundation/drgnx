@@ -315,9 +315,8 @@ fn an_oversized_hunk_and_message_are_split_under_the_budget() {
         let state = tempfile::tempdir().unwrap();
         let caches = Caches::shared(state.path());
         let r = Repo::new();
-        let line: String = (0..40_000)
-            .map(|i| char::from(b'a' + (i % 26) as u8))
-            .collect();
+        // no two pieces alike (a piece is a key once)
+        let line: String = (0..10_000).map(|i| format!("{i};")).collect();
         // one long line in a file the rules embed (a `.min.js` is listed by name only)
         r.write("data/table.txt", &format!("{line}\n"));
         let body = "word ".repeat(8_000);
@@ -339,7 +338,8 @@ fn an_oversized_hunk_and_message_are_split_under_the_budget() {
             .map(|t| nws(t))
             .sum();
         assert_eq!(
-            hunk, 40_001,
+            hunk,
+            nws(&line) + 1,
             "the hunk's pieces are the whole hunk (its `+` too)"
         );
         assert!(
