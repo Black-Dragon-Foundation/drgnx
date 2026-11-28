@@ -58,7 +58,7 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr records claim PATH... [--agent ID] [--json]\n\
     \x20      ratatoskr records edited PATH... --tool edit|write|shell|script|formatter|generator [--agent ID] [--note TEXT] [--json]\n\
     \x20      ratatoskr queue list [--json]\n\
-    \x20      ratatoskr queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]... [--json]\n\
+    \x20      ratatoskr queue add BRANCH HEAD TARGET [--repo DIR] [--task ID]... [--waits-for MERGE]... [--json]\n\
     \x20      ratatoskr queue order MERGE POSITION [--json]\n\
     \x20      ratatoskr queue refuse MERGE REASON [--json]\n\
     \x20      ratatoskr lane list [--plan PLAN] [--json]\n\
@@ -158,8 +158,10 @@ pub enum Sub {
     },
     /// The merge queue (`queue/list`).
     QueueList,
-    /// A merge at the queue's end (`queue/write add`).
+    /// A merge at the queue's end (`queue/write add`), in the repository of REPO (`--repo`, else the folder the
+    /// command runs in).
     QueueAdd {
+        repo: String,
         branch: String,
         head: String,
         target: String,
@@ -270,7 +272,7 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             Long(name @ ("tool" | "note")) if group == "records" => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
-            Long(name @ ("task" | "waits-for")) if group == "queue" => {
+            Long(name @ ("task" | "waits-for" | "repo")) if group == "queue" => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
             Long("plan") if group == "lane" => opts.push((
@@ -379,6 +381,7 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
         },
         ("queue", ["list"]) => Sub::QueueList,
         ("queue", ["add", branch, head, target]) => Sub::QueueAdd {
+            repo: absolute(&take_opt(&mut opts, "repo").unwrap_or_else(|| ".".into()))?,
             branch: (*branch).into(),
             head: (*head).into(),
             target: (*target).into(),
@@ -805,6 +808,7 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             Ok((out, a, true))
         }
         Sub::QueueAdd {
+            repo,
             branch,
             head,
             target,
@@ -813,7 +817,7 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
         } => {
             let a = hub(
                 "queue/write",
-                json!({"op": "add", "branch": branch, "head": head, "target": target,
+                json!({"op": "add", "repo": repo, "branch": branch, "head": head, "target": target,
                        "tasks": tasks, "waits_for": waits_for}),
             )?;
             let t = format!(
@@ -1069,6 +1073,8 @@ mod tests {
                 "task:x",
                 "--waits-for",
                 "merge:1",
+                "--repo",
+                "/w/repo",
             ],
         )
         .unwrap();
@@ -1077,7 +1083,7 @@ mod tests {
             seen,
             [(
                 "queue/write".into(),
-                json!({"op": "add", "branch": "task/a", "head": "abc", "target": "rel/0.1.0",
+                json!({"op": "add", "repo": "/w/repo", "branch": "task/a", "head": "abc", "target": "rel/0.1.0",
                        "tasks": ["task:x"], "waits_for": ["merge:1"]})
             )]
         );

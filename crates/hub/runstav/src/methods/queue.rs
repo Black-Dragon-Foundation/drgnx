@@ -13,8 +13,12 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct MergeRow {
     pub id: String,
+    /// The repository's common git dir (a merge is of one repository).
+    pub repo: String,
     pub branch: String,
-    pub head: String,
+    /// The head it is at, while open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
     pub target: String,
     /// `queued`, `gating`, `ready`, `landed` or `refused`.
     pub state: String,
@@ -24,7 +28,7 @@ pub struct MergeRow {
     pub tasks: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub waits_for: Vec<String>,
-    /// The green run that made it ready.
+    /// The run gating it, or the green run that made it ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_run: Option<String>,
     /// Landed: the target's head when it was seen there.
@@ -47,8 +51,11 @@ pub struct Queue {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum QueueWrite {
-    /// A merge of BRANCH at HEAD into TARGET at the queue's end.
+    /// A merge of BRANCH at HEAD into TARGET at the queue's end, in the repository REPO (a folder of it): a new
+    /// generation when the pair's last merge landed or was refused; refused at once when TARGET is not an
+    /// integration branch.
     Add {
+        repo: String,
         branch: String,
         head: String,
         target: String,
@@ -59,11 +66,11 @@ pub enum QueueWrite {
     },
     /// The merge moves to POSITION (1 is next).
     Order { id: String, position: u32 },
-    /// The merge's gate is running on its head.
-    Gating { id: String },
+    /// The merge's gate RUN is running on its head (a queued merge only).
+    Gating { id: String, run: String },
     /// The merge is ready: RUN is a green run on its head (refused otherwise).
     Ready { id: String, run: String },
-    /// The merge leaves the queue for REASON.
+    /// The merge leaves the queue for REASON (never empty); the tasks waiting on it are told.
     Refuse { id: String, reason: String },
 }
 
