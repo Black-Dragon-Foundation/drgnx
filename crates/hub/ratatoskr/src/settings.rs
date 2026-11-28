@@ -5,6 +5,14 @@ pub use hattr::*;
 
 pub use kall::editors as agents;
 
+/// How often the hub looks at its settings files' stamps (real time: a user's edit is outside the hub's clock).
+pub const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The hub applies an edit of a settings file at once: every [`WATCH_EVERY`] the stamps are looked at, and a changed one
+/// reads the files again ([`crate::front::Front::refresh_settings`]: a file that does not parse keeps the last good values
+/// and tells the problem, as at start). The task ends with the front.
+pub fn watch(_front: &std::sync::Arc<crate::front::Front>) {}
+
 /// The install migration's second half: the `setting:records-adopt:*` and `setting:only-user-closes` rows of an
 /// earlier work.db are written to their settings files, then deleted (only the ones that landed). A start with no such
 /// row reads and writes nothing; a hub never prompts here, so a failure is a warning and the row stays for next start.

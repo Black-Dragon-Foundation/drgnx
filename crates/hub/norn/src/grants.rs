@@ -181,7 +181,7 @@ pub enum What {
     Task(i64),
     /// For `TaskWrite`: a plan (its entity's id) and every task under it.
     Plan(String),
-    /// For `Options`: the global settings (`settings.el`).
+    /// For `Options`: the global settings (`settings.toml`).
     OptionsGlobal,
     /// For `Options`: the private and shared settings of the agent's own project.
     OptionsProject,
@@ -2107,7 +2107,7 @@ mod tests {
                 Err(text) => assert_eq!(got, Err(WriteError::Refused((*text).into())), "{what}"),
             }
         }
-        // put-parsed itself: a repository's `.drgnx/settings.el` brings its shared settings in as parsed entities of
+        // put-parsed itself: a repository's `.drgnx/settings.toml` brings its shared settings in as parsed entities of
         // the repository's project; a global or private id there, or an option of any other file, refuses its source.
         conn.execute_batch(
             "create table if not exists parsed_file (path text primary key, mtime real);
@@ -2117,16 +2117,16 @@ mod tests {
         let home = _d.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         let deny = crate::deny::DenyList::load(&home, &_d.path().join("config"));
-        let file = "/w/a/.drgnx/settings.el";
+        let file = "/w/a/.drgnx/settings.toml";
         let opt = |id: String| json!({"id": id, "kind": "option", "data": {"value": "80", "file": file, "line": 1}});
         let shared = format!("option:shared/{pa}:fill-column");
         let req: crate::parsed::PutParsed = serde_json::from_value(json!({"sources": [
             {"source": {"kind": "file", "path": file}, "mtime": 1.0, "entities": [opt(shared.clone())]},
             {"source": {"kind": "file", "path": "/w/a/.drgnx/global.el"},
              "entities": [opt("option:global:fill-column".into())]},
-            {"source": {"kind": "file", "path": "/w/b/.drgnx/settings.el"},
+            {"source": {"kind": "file", "path": "/w/b/.drgnx/settings.toml"},
              "entities": [opt("option:global:tab-width".into())]},
-            {"source": {"kind": "file", "path": "/w/c/.drgnx/settings.el"},
+            {"source": {"kind": "file", "path": "/w/c/.drgnx/settings.toml"},
              "entities": [opt(format!("option:private/{pa}:tab-width"))]},
         ]}))
         .unwrap();
@@ -2201,7 +2201,7 @@ mod tests {
             body: None,
             priority: None,
             assignee: None,
-            data: json!({"value": "100", "file": "settings.el", "line": 3}),
+            data: json!({"value": "100", "file": "settings.toml", "line": 3}),
             origin: Origin::Recorded,
             source: None,
         }
