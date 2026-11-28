@@ -12,7 +12,8 @@
 //! - `jobs green WORKTREE|COMMIT [--run] [--tag T]`: whether every unit of the project's `[gate]` has a pass record at
 //!   that tree (`MISSING stage unit` lines); exit 0 green, 1 something missing, 2 no answer.
 //! - `jobs records prune`: the pass records unused for 14 days go now.
-//! - `jobs project add PATH [--name N]`, `jobs project list`: register a repository (prints its id) and list them.
+//! - `jobs project add PATH [--name N]`, `jobs project list`, `jobs project remove ID`: register a repository (prints
+//!   its id), list them, forget one.
 //! - `jobs allow PROJECT CLASS [VALUE] [--rm]`: add (or remove) an image, tool, host or fetch entry of a project's
 //!   allow-list; without VALUE, list it.
 //! - `jobs retire NAME…`: `git worktree remove` (never `--force`), then the hub lets go of what it held for each.
@@ -128,6 +129,10 @@ pub enum Sub {
     },
     /// `project list`: the registered projects, each with its id.
     ProjectList,
+    /// `project remove ID`: project ID forgotten, with its clones' mappings (only the user may).
+    ProjectRemove {
+        id: String,
+    },
     /// `allow PROJECT CLASS [VALUE] [--rm]`: VALUE added to (or, with `--rm`, removed from) PROJECT's CLASS allow-list;
     /// without a VALUE the list is shown.
     Allow {
@@ -458,7 +463,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 allowed(&[])?;
                 Sub::ProjectList
             }
-            _ => return Err(bad("project is `add PATH [--name N]` or `list`")),
+            Some((v, r)) if v == "remove" => {
+                allowed(&[])?;
+                Sub::ProjectRemove {
+                    id: one("a project id", r)?,
+                }
+            }
+            _ => {
+                return Err(bad(
+                    "project is `add PATH [--name N]`, `list` or `remove ID`",
+                ));
+            }
         },
         Some("allow") => {
             allowed(&["rm"])?;
@@ -597,6 +612,7 @@ impl JobsCommand {
                 ("jobs/project-add", p)
             }
             Sub::ProjectList => ("jobs/project-list", json!({})),
+            Sub::ProjectRemove { id } => ("jobs/project-remove", json!({"id": id})),
             Sub::Allow {
                 project,
                 class,
@@ -1227,6 +1243,10 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
             for p in &list {
                 say(&project_line(p));
             }
+            0
+        }
+        Sub::ProjectRemove { id } => {
+            say(&format!("project {id} removed"));
             0
         }
         Sub::Allow { class, .. } => {
@@ -1876,6 +1896,10 @@ mod tests {
             Some(("jobs/project-list", json!({})))
         );
         assert_eq!(
+            m(&["project", "remove", "p1"]),
+            Some(("jobs/project-remove", json!({"id": "p1"})))
+        );
+        assert_eq!(
             m(&["allow", "p1", "image", "r/i@sha256:ab"]),
             Some((
                 "jobs/allow",
@@ -1903,6 +1927,7 @@ mod tests {
             &["project", "add", "a", "b"],
             &["project", "list", "x"],
             &["project", "drop"],
+            &["project", "remove"],
             &["allow", "p1"],
             &["allow", "p1", "image", "a", "b"],
             &["allow", "p1", "image", "--rm"],

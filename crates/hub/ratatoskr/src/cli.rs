@@ -31,6 +31,16 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr machines report --machine M --ttl SECS [--json FILE|-]   (a machine's slots, from jobq)\n\
     \x20      ratatoskr runner list [--json] | add HOST --trust T [--name N] [--profile P] [--accept A] [--root DIR] [--prefix P]\n\
     \x20          | check NAME | bench NAME | upgrade NAME | trust NAME T | unbench NAME | remove NAME [--yes] | audit   (the runners)\n\
+    \x20      ratatoskr runner feature NAME F on|off --project P   (a runner's opt-in for a project; NAME local: this machine)\n\
+    \x20      ratatoskr jobs [--once]   (the runners' live jobs and each machine)\n\
+    \x20      ratatoskr jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--over SIZE]\n\
+    \x20      ratatoskr jobs check WORKTREE [tag=NAME] [STAGE...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME]\n\
+    \x20      ratatoskr jobs green WORKTREE|COMMIT [--run] [--tag T]   (exit 0: every gate unit has a pass record; 1: MISSING lines)\n\
+    \x20      ratatoskr jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
+    \x20      ratatoskr jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | retire NAME...\n\
+    \x20      ratatoskr jobs pack show [--json] [--overlay DIR] [WORKTREE] | pack lint FILE   (the project file)\n\
+    \x20      ratatoskr jobs project add PATH [--name N] | project list | project remove ID   (the registered repositories)\n\
+    \x20      ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host or fetch allow-list)\n\
     \x20      ratatoskr packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
     \x20      ratatoskr packs sync --plan FILE [--out FILE] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
     \x20      ratatoskr packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\

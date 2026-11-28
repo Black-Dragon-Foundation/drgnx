@@ -121,6 +121,7 @@ ratatoskr jobs pack lint FILE                              # file:line: reason, 
 ratatoskr jobs retire NAME...                              # git worktree remove (never --force), then let go of its pins
 ratatoskr jobs project add PATH [--name N]                 # register the repository PATH is in; prints its id
 ratatoskr jobs project list                                # the registered projects: id, name, origin
+ratatoskr jobs project remove ID                           # forget project ID and its clones' mappings
 ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|fetch list; no VALUE: list it
 ```
 
