@@ -110,6 +110,21 @@ A machine with no usable GPU waits for your choice (`drgnx-search-no-gpu`): `"pa
 GPU), `"cpu"` (indexing on the CPU within your CPU limit) or `"cpu-idle"` (on the CPU only while the machine is idle).
 On battery, `drgnx-search-battery-gpu` is `"pause"` (the default), `"igpu"` or `"dgpu"`.
 
+## Fresh vectors
+
+An answer is as of now, like grep's. A saved file is indexed about 100 ms after the last save, and its new chunks are
+embedded before anything else, on battery and while you type too. Only the backlog (files never embedded) waits for AC
+and for a pause in typing.
+
+A question asked right after an edit embeds the edited files' missing chunks first, within `drgnx-search-fresh-ms`
+(150 ms by default; 0 turns it off). What doesn't fit is answered from the vectors there are, and the lag line says
+`N chunks newer than the vectors`.
+
+The engine stays up between requests (`drgnx-search-engine-keep-warm`, `"always"` by default), so a question costs
+milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. It holds about 0.7 GB of
+video memory while it's up. `"on-demand"` stops it after five idle minutes. `ratatoskr doctor` and `search status`
+say which one runs.
+
 ## Limits
 
 Each is enforced; hitting one slows indexing and never fails it silently.

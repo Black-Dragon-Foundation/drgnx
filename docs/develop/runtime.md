@@ -1799,7 +1799,22 @@ hub's clock) without one, and started again, once, when it dies inside a request
   all over the name index, and at the default 2 MB that index was most of what references cost tier 1 (6.7 s against
   5.4 s on a drgnx checkout, on the desktop).
 - **When tier 1 runs (`hrafn::fresh`).** `Settle` is a pure core over the watcher's events: a change under the gitdir is
-  due once `index.lock` is gone and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 30 s.
+  due once `index.lock` is gone and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 100 ms
+  (`SAVE_DEBOUNCE`; a burst of saves is one refresh, of the last text). Besides the hub's driver tick, idle tier 2
+  takes a watched project's events itself every 100 ms, so a save is refreshed and embedded with no tick from outside.
+- **The dirty set (H3, `project.rs`).** The files an edit's tier-1 pass wrote (`hrafn::refresh_naming`; at most
+  `FRESH_FILES`, 32: a first build, a rebuild or a branch switch is the backlog's), and a worktree's re-checked saves.
+  `search/query` embeds their missing keys (`hrafn::missing_of`, nothing of the rest) before the vector list, within
+  `search.fresh-ms` (150 ms by default, from Task 33's 22–58 ms a key), with a chain of its own past the battery rule; a
+  request still in flight at the limit is dropped, and the lag line adds `N chunks newer than the vectors`. Tier 2
+  embeds the set before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits.
+- **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine stays up from its
+  first request until the hub stops, about 0.7 GB of video memory, and the engine's label says `kept warm`;
+  `on-demand` ends it after five idle minutes. `doctor` prints which.
+- **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store; after that a change is followed: a store
+  write reads the key index again (keys that went are dropped, keys that came are looked up one probe each), a cache
+  commit appends the vectors past the highest `last_used` read (`NEWER_SQL`, by the `last_used` index). A vector the
+  cache collected stays until the next whole read; the re-rank finds no row and skips it.
   One watcher instance per project (`hrafn::HostWatch`, feature `host`) feeds it and serves the main checkout and its
   worktrees: inotify driven directly on Linux and Android (mask without `IN_OPEN` and `IN_MODIFY`), `notify`'s FSEvents
   on macOS. Events are tagged with their tree (`File{tree, rel}`, `Git{tree}`, `Lock{tree, held}`, `Overflow`; the longest
