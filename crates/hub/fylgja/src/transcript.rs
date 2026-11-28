@@ -294,6 +294,29 @@ mod tests {
         assert!(s.load("nobody").is_empty());
     }
 
+    /// A hub that died mid-line left a torn last line: the next append starts on a line of its own, so its entry reads
+    /// back (it was merged into the torn line and lost).
+    #[test]
+    fn an_append_after_a_torn_tail_starts_on_its_own_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::new(dir.path());
+        s.append("a1", &[(0, entry(EntryType::User, "first"))])
+            .unwrap();
+        let path = dir.path().join("transcripts/a1.jsonl");
+        let mut f = eitri::open_append(&path, Some(0o600)).unwrap();
+        f.write_all(b"{\"n\": 1, \"entry\": {\"ty").unwrap();
+        drop(f);
+        s.append("a1", &[(1, entry(EntryType::Agent, "second"))])
+            .unwrap();
+        let back = s.load("a1");
+        assert_eq!(
+            back.iter()
+                .map(|e| e.rest["text"].clone())
+                .collect::<Vec<_>>(),
+            [json!("first"), json!("second")]
+        );
+    }
+
     #[test]
     fn the_queue_file_comes_and_goes() {
         let dir = tempfile::tempdir().unwrap();

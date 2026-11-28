@@ -1,0 +1,156 @@
+//! test-pattern: scenario (a real hub session on the mock agent, `ratatoskr-mock acp`, one case per finding)
+//!
+//! A session's life through the hub, on the mock agent: a closed session resumed twice at once is one agent (F1); an
+//! agent that crashes waits for the user, its life in the row (F3), and a send resumes it; a kill leaves a tombstone
+//! and no live entry (F2); the Always grants read back from their records (F4).
+
+use super::attach_tests::Fx;
+use super::*;
+use runstav::methods::agents::{Grant, SessionStatus, StartParams};
+use serde_json::json;
+
+async fn start(fx: &Fx) -> String {
+    let p: StartParams =
+        serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
+    fx.front
+        .core
+        .agents
+        .start(&fx.front, p, &crate::runner::user())
+        .await
+        .expect("a session")
+        .id
+}
+
+/// Until session SID's status is STATUS.
+async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
+    let s = fx.front.core.agents.find(sid).unwrap();
+    crate::clock::blocking(move || {
+        skuld::wait_until("the session's status", 60, || {
+            (s.status() == status).then_some(())
+        })
+    })
+    .await
+    .unwrap();
+}
+
+/// Until the mock's LOG has N lines with KEY.
+async fn until_logged(fx: &Fx, key: &'static str, n: usize) -> usize {
+    let path = fx.dir.path().join("a.log");
+    crate::clock::blocking(move || {
+        skuld::wait_until("the mock's log", 60, || {
+            let got = crate::fsio::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .filter(|v| v.get(key).is_some())
+                .count();
+            (got >= n).then_some(got)
+        })
+    })
+    .await
+    .unwrap()
+}
+
+/// F1: two resumes of a closed session at once launch one agent, and both callers get the same session.
+#[test]
+fn two_resumes_of_a_closed_session_launch_one_agent() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        let agents = &fx.front.core.agents;
+        agents.find(&sid).unwrap().close_now().await;
+        let (a, b) = tokio::join!(
+            resume_closed(agents, &fx.front, &sid),
+            resume_closed(agents, &fx.front, &sid)
+        );
+        let (a, b) = (a.expect("the first resume"), b.expect("the second resume"));
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "one session for the sid");
+        let resumes =
+            fx.logged("a.log", "session/resume").len() + fx.logged("a.log", "session/load").len();
+        assert_eq!(resumes, 1, "one agent launched");
+    })
+}
+
+/// F3 (`agents.after-exit = wait`, the default): an agent that crashes is Exited in the row with its exit and stderr;
+/// the session stays the hub's; a send resumes it on the same transcript.
+#[test]
+fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        let agents = &fx.front.core.agents;
+        agents.send(&sid, "crash boom".into()).unwrap();
+        until_status(&fx, &sid, SessionStatus::Exited).await;
+        let row = store::read(&fx.runtime, &sid)
+            .await
+            .unwrap()
+            .map(|r| r.life);
+        let Some(life::Life::Exited { exit, .. }) = row else {
+            panic!("the row says Exited: {row:?}")
+        };
+        assert_eq!(exit.code, Some(3));
+        assert!(exit.stderr_tail.contains("mock crashed: boom"), "{exit:?}");
+        assert!(agents.find(&sid).is_ok(), "the session is still the hub's");
+        assert!(
+            agents.send(&sid, "say back".into()).is_ok(),
+            "a send resumes it"
+        );
+        assert!(until_logged(&fx, "session/resume", 1).await >= 1);
+    })
+}
+
+/// F2: a kill leaves the row as a tombstone and no live session for the sid.
+#[test]
+fn a_kill_leaves_a_tombstone_and_no_live_session() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        let agents = &fx.front.core.agents;
+        agents.kill(&sid).await.unwrap();
+        assert!(agents.find(&sid).is_err(), "no live session after the kill");
+        let row = store::read(&fx.runtime, &sid)
+            .await
+            .unwrap()
+            .map(|r| r.life);
+        assert!(
+            matches!(
+                row,
+                Some(life::Life::Ended {
+                    reason: life::EndReason::UserKill,
+                    ..
+                })
+            ),
+            "{row:?}"
+        );
+    })
+}
+
+/// F4: the Always grants are read back from their records, revoked ones too.
+#[test]
+fn the_always_grants_read_back_from_their_records() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let g = Grant {
+            id: "always:s1:execute-1".into(),
+            session: "s1".into(),
+            tool: "execute".into(),
+            key: "execute-1".into(),
+            title: Some("cargo test".into()),
+            card: None,
+            at: 1.0,
+            revoked: true,
+        };
+        let data = serde_json::to_value(&g).unwrap();
+        let meta = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "agents/grants");
+        fx.front
+            .writer
+            .db
+            .write(meta, move |tx| {
+                norn::write::always::put(tx, "s1:execute-1", data).map(|_| ())
+            })
+            .await
+            .unwrap();
+        assert_eq!(load_grants(&fx.front.writer.db, "s1").await, [g]);
+        assert!(load_grants(&fx.front.writer.db, "s2").await.is_empty());
+    })
+}

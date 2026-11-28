@@ -20,7 +20,13 @@ mod background_tests;
     )
 )]
 pub mod blocks;
+pub mod life;
+#[cfg(test)]
+mod life_tests;
 pub mod panel;
+pub mod store;
+#[cfg(test)]
+mod store_tests;
 pub mod turn_core;
 
 use super::launch;
@@ -402,6 +408,29 @@ impl State {
             exit: None,
             stderr: None,
         }
+    }
+
+    /// What the transcript file is given next: each entry it does not hold yet, and each one it holds that changed
+    /// since (a later line for an index replaces the earlier one), as (index, entry); a turn not yet sent to the agent
+    /// waits.
+    fn to_flush(&mut self) -> Vec<(u64, Entry)> {
+        let to = self
+            .unsent_at
+            .unwrap_or(self.entries.len())
+            .min(self.entries.len());
+        let from = self.flushed.min(to);
+        self.flushed = to;
+        self.entries[from..to]
+            .iter()
+            .enumerate()
+            .map(|(i, e)| ((from + i) as u64, e.clone()))
+            .collect()
+    }
+
+    /// The tool calls still pending or running in the entries of a process that is gone (a restart, an exit): each
+    /// is marked orphaned, with WHY; their indexes.
+    fn orphan_running(&mut self, _why: &str) -> Vec<usize> {
+        Vec::new()
     }
 
     /// The budget booked DELTA of cost; the turn running owns it.
@@ -2723,6 +2752,15 @@ pub async fn resume_all(hub: &super::Hub, front: &dyn Host) {
     }
 }
 
+/// Session SID's Always grants as its records keep them (`always:SID:KEY`, revoked ones too), oldest first: what its
+/// ledger is restored from at a launch.
+pub async fn load_grants(
+    _db: &norn::store::CoordDb,
+    _sid: &str,
+) -> Vec<runstav::methods::agents::Grant> {
+    Vec::new()
+}
+
 /// A recorded session: sid, name, profile, role, cwd, task, job, acp id, parent, started.
 pub type Row = (
     String,
@@ -4057,17 +4095,7 @@ impl Session {
     fn flush_transcript(&self) {
         let Some(store) = &self.store else { return };
         let mut st = lock(&self.state);
-        let to = st
-            .unsent_at
-            .unwrap_or(st.entries.len())
-            .min(st.entries.len());
-        let from = st.flushed.min(to);
-        st.flushed = to;
-        let fresh: Vec<(u64, Entry)> = st.entries[from..to]
-            .iter()
-            .enumerate()
-            .map(|(i, e)| ((from + i) as u64, e.clone()))
-            .collect();
+        let fresh = st.to_flush();
         let (store, sid) = (store.clone(), self.id.clone());
         self.disk.push(
             format!("session {sid}: transcript not written"),
@@ -7606,6 +7634,58 @@ mod tests {
         assert_eq!(st.entries[0].rest["status"], "completed");
         assert_eq!(st.entries[0].rest["title"], "Read x");
         assert_eq!(st.entries[0].rest["id"], "t1");
+    }
+
+    /// F6: a tool call that completes after its entry reached the transcript file is written again, so the file says
+    /// completed (a later line for an index replaces the earlier one).
+    #[test]
+    fn a_tool_call_completed_after_a_flush_is_flushed_again() {
+        let mut st = State::new();
+        st.apply(&upd(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
+            "title": "Bash sleep", "kind": "execute", "status": "pending"}),
+        ));
+        let first = st.to_flush();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1.rest["status"], "pending");
+        st.apply(&upd(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+            "status": "completed"}),
+        ));
+        let again = st.to_flush();
+        assert_eq!(
+            again
+                .iter()
+                .map(|(n, e)| (*n, e.rest["status"].clone()))
+                .collect::<Vec<_>>(),
+            [(0, json!("completed"))],
+            "the changed entry is written again"
+        );
+        assert!(st.to_flush().is_empty(), "nothing changed since");
+    }
+
+    /// F6: a tool call still pending or running when its process is gone is orphaned, not running forever.
+    #[test]
+    fn a_running_tool_call_of_a_gone_process_is_orphaned() {
+        let mut st = State::new();
+        for (id, status) in [
+            ("t1", "pending"),
+            ("t2", "in_progress"),
+            ("t3", "completed"),
+        ] {
+            st.apply(&upd(json!({"sessionUpdate": "tool_call", "toolCallId": id,
+                "title": id, "kind": "execute", "status": status})));
+        }
+        st.to_flush();
+        assert_eq!(st.orphan_running("hub-restarted"), [0, 1]);
+        assert_eq!(st.entries[0].rest["status"], "orphaned");
+        assert_eq!(st.entries[1].rest["status"], "orphaned");
+        assert_eq!(st.entries[2].rest["status"], "completed");
+        assert_eq!(
+            st.to_flush().iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            [0, 1],
+            "the orphaned entries are written again"
+        );
     }
 
     #[test]

@@ -5,4 +5,6 @@ pub use einherjar::session::*;
 #[cfg(test)]
 pub(crate) mod attach_tests;
 #[cfg(test)]
+mod life_tests;
+#[cfg(test)]
 mod tests;

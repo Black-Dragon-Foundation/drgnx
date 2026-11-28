@@ -12,6 +12,8 @@
 //! put the prompt back at the front of the queue, the user's kill names it with what it discards).
 
 use super::super::queue::{Origin, Queue, Queued};
+use super::super::wheel::Taken;
+use super::life::{Holds, TurnMark, WheelHold};
 use runstav::methods::agents::SessionStatus;
 
 // who holds a running turn: in `stofn`, so the budget, the supervisor and the manager (`stjorn`) name it too
@@ -713,7 +715,39 @@ impl TurnCore {
     pub fn held(&self) -> Vec<u64> {
         self.held.iter().map(|(r, _)| *r).collect()
     }
+
+    /// The holds on the queue.
+    pub fn holds(&self) -> Holds {
+        Holds::new()
+    }
+
+    /// Where the turn is, as the row keeps it.
+    pub fn mark(&self) -> TurnMark {
+        TurnMark::Idle
+    }
+
+    /// Where the user's wheel is (none: the agent drives).
+    pub fn wheel(&self) -> Option<WheelHold> {
+        self.wheel.then_some(WheelHold::Taking)
+    }
+
+    /// The user takes the wheel: the turn running is paused after its tool call and no turn starts until the give.
+    /// Refused when the session has exited.
+    pub fn take_wheel(&mut self) -> villa::Result<(Taken, Vec<TurnEffect>)> {
+        let fx = self.step(TurnEvent::PauseAfterTool {
+            source: HoldSource::Wheel,
+        });
+        self.set_wheel(true);
+        Ok((Taken::Taking, fx))
+    }
+
+    /// The user gives the wheel back: ITEM goes first, the hold lifts and the next turn starts.  Refused until held.
+    pub fn give_wheel(&mut self, _item: Queued) -> villa::Result<Vec<TurnEffect>> {
+        Err(villa::Error::conflict(crate::wheel::NOT_HELD))
+    }
 }
 
+#[cfg(test)]
+mod holds_tests;
 #[cfg(test)]
 mod tests;

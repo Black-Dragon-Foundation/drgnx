@@ -1,0 +1,615 @@
+//! test-pattern: table (one row per finding of the session state review, on the pure transition)
+//!
+//! [`super::life::transition`] and [`super::life::restart`] row by row: one case per finding of the 2026-11-28 session
+//! state review that the pure step decides (a single-flight resume, the two cleanup lists, the agent's exit under each
+//! `agents.after-exit`, bounded resumes, a send to a closed session, the restart of each state).
+
+use super::life::{
+    AfterExit, AgentExit, CloseWhy, Effect, EndReason, Event, Hold, LaunchFail, Life, Policy,
+    ResumeCause, Row, Stamp, SwapKind, Timer, TurnMark, UserWait, WaitsOn, WheelHold, core_of,
+    restart, transition, waiting_on,
+};
+use super::turn_core::{TurnCore, TurnEffect, TurnEvent};
+use crate::queue::{Origin, Queued};
+
+const NOW: Stamp = 1_000_000;
+
+fn user(text: &str) -> Queued {
+    Queued {
+        text: text.into(),
+        origin: Origin::User,
+        steer: false,
+        key: None,
+    }
+}
+
+fn row(life: Life) -> Row {
+    Row { life, ..Row::new() }
+}
+
+fn live() -> (Row, TurnCore) {
+    let mut r = Row::new();
+    let mut core = core_of(&r);
+    transition(
+        &mut r,
+        &mut core,
+        Event::Launched { epoch: 1 },
+        NOW,
+        &Policy::default(),
+    );
+    (r, core)
+}
+
+fn crash() -> AgentExit {
+    AgentExit {
+        code: None,
+        signal: Some(9),
+        stderr_tail: "mock crashed: boom".into(),
+        stop_due: false,
+    }
+}
+
+fn step(r: &mut Row, core: &mut TurnCore, ev: Event, p: &Policy) -> Vec<Effect> {
+    transition(r, core, ev, NOW, p)
+}
+
+fn launches(fx: &[Effect]) -> usize {
+    fx.iter()
+        .filter(|e| matches!(e, Effect::Launch { .. }))
+        .count()
+}
+
+fn count(fx: &[Effect], f: impl Fn(&Effect) -> bool) -> usize {
+    fx.iter().filter(|e| f(e)).count()
+}
+
+#[test]
+fn a_launch_that_lands_makes_the_session_live_and_installs_it() {
+    let (r, _core) = live();
+    assert_eq!(r.life, Life::Live { epoch: 1 });
+    let mut r = Row::new();
+    let mut core = core_of(&r);
+    let fx = step(
+        &mut r,
+        &mut core,
+        Event::Launched { epoch: 1 },
+        &Policy::default(),
+    );
+    assert!(fx.contains(&Effect::Install { epoch: 1 }), "{fx:?}");
+    assert!(r.rev > 0, "the transition moves the row's version");
+}
+
+/// F1: two wakes and a send for a closed session launch one agent; the second resume joins the first.
+#[test]
+fn a_second_resume_while_resuming_launches_nothing() {
+    let p = Policy::default();
+    let mut r = row(Life::Closed {
+        why: CloseWhy::IdleOnJob,
+    });
+    let mut core = core_of(&r);
+    let wake = |job: &str| Event::Wake {
+        job: job.into(),
+        item: Queued {
+            text: format!("[job {job} done]"),
+            origin: Origin::Hub,
+            steer: false,
+            key: Some(format!("wake:{job}")),
+        },
+    };
+    let first = step(&mut r, &mut core, wake("x1"), &p);
+    assert_eq!(launches(&first), 1, "{first:?}");
+    let Life::Resuming { epoch, .. } = r.life.clone() else {
+        panic!("resuming: {:?}", r.life)
+    };
+    let second = step(&mut r, &mut core, wake("x2"), &p);
+    let third = step(&mut r, &mut core, Event::UserSend(user("hi")), &p);
+    assert_eq!(
+        launches(&second) + launches(&third),
+        0,
+        "{second:?} {third:?}"
+    );
+    assert!(second.contains(&Effect::Join { epoch }), "{second:?}");
+    assert_eq!(
+        r.queue.len(),
+        3,
+        "both wakes and the send wait in the row's queue"
+    );
+    let fx = step(&mut r, &mut core, Event::Launched { epoch }, &p);
+    assert_eq!(
+        count(&fx, |e| matches!(e, Effect::Install { .. })),
+        1,
+        "{fx:?}"
+    );
+    // a launch of an older epoch that lands late is not installed
+    let late = step(&mut r, &mut core, Event::Launched { epoch: epoch - 1 }, &p);
+    assert!(
+        !late.iter().any(|e| matches!(e, Effect::Install { .. })),
+        "{late:?}"
+    );
+}
+
+/// F2: every way into `Ended` runs the process's list (when it had one) and the session's list, once each.
+#[test]
+fn every_end_runs_both_cleanup_lists_once() {
+    let p = Policy::default();
+    let ends: Vec<(&str, Event)> = vec![
+        ("stop", Event::Stop),
+        ("kill", Event::Kill),
+        ("lock", Event::LockBroken("bypassPermissions".into())),
+    ];
+    for (name, ev) in ends {
+        let (mut r, mut core) = live();
+        let fx = step(&mut r, &mut core, ev, &p);
+        assert!(matches!(r.life, Life::Ended { .. }), "{name}: {:?}", r.life);
+        assert_eq!(
+            count(&fx, |e| *e == Effect::ProcessGone),
+            1,
+            "{name}: {fx:?}"
+        );
+        assert_eq!(
+            count(&fx, |e| matches!(e, Effect::SessionEnd(_))),
+            1,
+            "{name}: {fx:?}"
+        );
+        // nothing more after the end
+        let again = step(&mut r, &mut core, Event::Kill, &p);
+        assert!(
+            again.iter().all(|e| matches!(e, Effect::Refused(_))),
+            "{name}: {again:?}"
+        );
+    }
+    // an exited session has no process left: its end runs the session's list only
+    let (mut r, mut core) = live();
+    step(&mut r, &mut core, Event::Exited(crash()), &p);
+    let fx = step(&mut r, &mut core, Event::Stop, &p);
+    assert_eq!(count(&fx, |e| *e == Effect::ProcessGone), 0, "{fx:?}");
+    assert_eq!(
+        count(&fx, |e| matches!(e, Effect::SessionEnd(_))),
+        1,
+        "{fx:?}"
+    );
+    assert!(
+        matches!(&r.life, Life::Ended { reason: EndReason::AgentExit { exit }, .. } if exit.signal == Some(9)),
+        "{:?}",
+        r.life
+    );
+    // a profile that is gone ends a resume at once; a launch that keeps failing ends it after the retries
+    let mut r = row(Life::Resuming {
+        epoch: 2,
+        cause: ResumeCause::Restart,
+        tries: 0,
+        retry_at: None,
+    });
+    let mut core = core_of(&r);
+    let fx = step(
+        &mut r,
+        &mut core,
+        Event::LaunchFailed {
+            epoch: 2,
+            why: LaunchFail::ProfileGone {
+                name: "gone".into(),
+            },
+        },
+        &p,
+    );
+    assert!(
+        matches!(&r.life, Life::Ended { reason: EndReason::ProfileGone { name }, .. } if name == "gone"),
+        "{:?}",
+        r.life
+    );
+    assert_eq!(
+        count(&fx, |e| matches!(e, Effect::SessionEnd(_))),
+        1,
+        "{fx:?}"
+    );
+}
+
+/// F3 under `wait`: an agent killed by signal 9 is Exited with its signal and stderr, its process's list run and the
+/// session's kept; a restart leaves it so; a send resumes it on the same transcript.
+#[test]
+fn an_exit_under_wait_is_exited_and_a_send_resumes_it() {
+    let p = Policy::default();
+    let (mut r, mut core) = live();
+    let fx = step(&mut r, &mut core, Event::Exited(crash()), &p);
+    assert_eq!(
+        r.life,
+        Life::Exited {
+            exit: crash(),
+            at: NOW
+        }
+    );
+    assert_eq!(count(&fx, |e| *e == Effect::ProcessGone), 1, "{fx:?}");
+    assert_eq!(
+        count(&fx, |e| matches!(e, Effect::SessionEnd(_))),
+        0,
+        "{fx:?}"
+    );
+    assert_eq!(
+        waiting_on(&r, &core),
+        Some(WaitsOn::User(UserWait::Exited)),
+        "the user is waited on, with no deadline"
+    );
+    let (after, again) = restart(&r, NOW + 5);
+    assert_eq!(
+        after.life, r.life,
+        "a restart does not resume an exited session"
+    );
+    assert_eq!(launches(&again), 0, "{again:?}");
+    let fx = step(&mut r, &mut core, Event::UserSend(user("go on")), &p);
+    assert_eq!(launches(&fx), 1, "{fx:?}");
+    assert!(
+        matches!(
+            r.life,
+            Life::Resuming {
+                cause: ResumeCause::UserSend,
+                ..
+            }
+        ),
+        "{:?}",
+        r.life
+    );
+    assert_eq!(r.queue.len(), 1, "the send waits in the row's queue");
+}
+
+/// F3 under `end`: an exit ends the session, both lists run.
+#[test]
+fn an_exit_under_end_ends_the_session() {
+    let p = Policy {
+        after_exit: AfterExit::End,
+        ..Policy::default()
+    };
+    let (mut r, mut core) = live();
+    let fx = step(&mut r, &mut core, Event::Exited(crash()), &p);
+    assert!(
+        matches!(
+            &r.life,
+            Life::Ended {
+                reason: EndReason::AgentExit { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        r.life
+    );
+    assert_eq!(count(&fx, |e| *e == Effect::ProcessGone), 1, "{fx:?}");
+    assert_eq!(
+        count(&fx, |e| matches!(e, Effect::SessionEnd(_))),
+        1,
+        "{fx:?}"
+    );
+}
+
+/// F3 under `relaunch`: a crash loop relaunches up to the limit inside the window, then waits Exited; a stop's kill
+/// never relaunches.
+#[test]
+fn relaunch_stops_at_its_limit_and_waits_exited() {
+    let p = Policy {
+        after_exit: AfterExit::Relaunch,
+        relaunch_limit: 3,
+        ..Policy::default()
+    };
+    let (mut r, mut core) = live();
+    for n in 0..3u64 {
+        let fx = transition(&mut r, &mut core, Event::Exited(crash()), NOW + n, &p);
+        let Some(Effect::Launch { epoch, cause }) = fx
+            .iter()
+            .find(|e| matches!(e, Effect::Launch { .. }))
+            .cloned()
+        else {
+            panic!("relaunch {n}: {fx:?}")
+        };
+        assert_eq!(cause, ResumeCause::Exit);
+        transition(&mut r, &mut core, Event::Launched { epoch }, NOW + n, &p);
+    }
+    assert_eq!(r.relaunches.len(), 3, "kept in the row");
+    let fx = transition(&mut r, &mut core, Event::Exited(crash()), NOW + 10, &p);
+    assert_eq!(launches(&fx), 0, "the fourth is not relaunched: {fx:?}");
+    assert!(matches!(r.life, Life::Exited { .. }), "{:?}", r.life);
+    // a stop's kill is never relaunched
+    let (mut r, mut core) = live();
+    let fx = step(
+        &mut r,
+        &mut core,
+        Event::Exited(AgentExit {
+            signal: Some(9),
+            stop_due: true,
+            ..AgentExit::default()
+        }),
+        &p,
+    );
+    assert_eq!(launches(&fx), 0, "{fx:?}");
+    assert!(matches!(r.life, Life::Exited { .. }), "{:?}", r.life);
+}
+
+/// F5: a resume that keeps failing is retried at its backoff, each retry armed, then ends `ResumeFailed`.
+#[test]
+fn a_resume_that_keeps_failing_ends_resume_failed() {
+    let p = Policy::default();
+    let mut r = row(Life::Closed {
+        why: CloseWhy::IdleOnJob,
+    });
+    let mut core = core_of(&r);
+    step(&mut r, &mut core, Event::Resume, &p);
+    for n in 0..3 {
+        let Life::Resuming { epoch, .. } = r.life.clone() else {
+            panic!("try {n}: {:?}", r.life)
+        };
+        let fx = step(
+            &mut r,
+            &mut core,
+            Event::LaunchFailed {
+                epoch,
+                why: LaunchFail::Refused { why: "no".into() },
+            },
+            &p,
+        );
+        let Some(Effect::Arm {
+            at,
+            timer: Timer::Retry,
+        }) = fx.iter().find(|e| matches!(e, Effect::Arm { .. })).cloned()
+        else {
+            panic!("try {n} arms its retry: {fx:?}")
+        };
+        assert!(at > NOW, "{at}");
+        assert_eq!(waiting_on(&r, &core), Some(WaitsOn::Hub { at: Some(at) }));
+        let fx = step(&mut r, &mut core, Event::Due(Timer::Retry), &p);
+        assert_eq!(launches(&fx), 1, "try {n}: {fx:?}");
+    }
+    let Life::Resuming { epoch, .. } = r.life.clone() else {
+        panic!("{:?}", r.life)
+    };
+    step(
+        &mut r,
+        &mut core,
+        Event::LaunchFailed {
+            epoch,
+            why: LaunchFail::Refused { why: "no".into() },
+        },
+        &p,
+    );
+    assert!(
+        matches!(
+            r.life,
+            Life::Ended {
+                reason: EndReason::ResumeFailed { tries: 4, .. },
+                ..
+            }
+        ),
+        "{:?}",
+        r.life
+    );
+}
+
+/// F5: a session waiting on a job is closed at its deadline, and says what it waits on.
+#[test]
+fn waiting_on_a_job_closes_at_its_deadline() {
+    let p = Policy {
+        close_idle: Some(5000),
+        ..Policy::default()
+    };
+    let (mut r, mut core) = live();
+    step(&mut r, &mut core, Event::UserSend(user("run the job")), &p);
+    let turn = core.turn();
+    step(
+        &mut r,
+        &mut core,
+        Event::Turn(TurnEvent::Sending { turn }),
+        &p,
+    );
+    let fx = step(
+        &mut r,
+        &mut core,
+        Event::Turn(TurnEvent::PromptDone {
+            turn,
+            cancelled: false,
+            jobs: true,
+        }),
+        &p,
+    );
+    assert_eq!(
+        r.life,
+        Life::Waiting {
+            epoch: 1,
+            close_at: Some(NOW + 5000)
+        }
+    );
+    assert!(
+        fx.contains(&Effect::Arm {
+            at: NOW + 5000,
+            timer: Timer::CloseIdle
+        }),
+        "{fx:?}"
+    );
+    assert_eq!(
+        waiting_on(&r, &core),
+        Some(WaitsOn::Job {
+            close_at: Some(NOW + 5000)
+        })
+    );
+    let fx = step(&mut r, &mut core, Event::Due(Timer::CloseIdle), &p);
+    assert!(fx.contains(&Effect::CloseProcess), "{fx:?}");
+    assert_eq!(count(&fx, |e| *e == Effect::ProcessGone), 1, "{fx:?}");
+    assert_eq!(
+        r.life,
+        Life::Closed {
+            why: CloseWhy::IdleOnJob
+        }
+    );
+}
+
+/// The smaller finding: a prompt to a closed session is queued in the row and the session resumed, never lost.
+#[test]
+fn a_prompt_to_a_closed_session_queues_and_resumes() {
+    let p = Policy::default();
+    let mut r = row(Life::Closed {
+        why: CloseWhy::IdleOnJob,
+    });
+    let mut core = core_of(&r);
+    let fx = step(
+        &mut r,
+        &mut core,
+        Event::UserSend(user("are you there")),
+        &p,
+    );
+    assert_eq!(launches(&fx), 1, "{fx:?}");
+    assert_eq!(r.queue.len(), 1);
+}
+
+/// The restart of each state, read from the row; a second restart changes nothing.
+#[test]
+fn a_restart_goes_on_from_each_state() {
+    let mut holds = std::collections::BTreeSet::new();
+    holds.insert(Hold::UserStop);
+    holds.insert(Hold::Wheel {
+        wheel: WheelHold::Taking,
+    });
+    holds.insert(Hold::Pause {
+        source: super::life::Source::Budget,
+    });
+    let cases: Vec<(Row, fn(&Life) -> bool)> = vec![
+        (row(Life::Starting { epoch: 1 }), |l| {
+            matches!(
+                l,
+                Life::Resuming {
+                    cause: ResumeCause::Restart,
+                    epoch: 2,
+                    ..
+                }
+            )
+        }),
+        (row(Life::Live { epoch: 3 }), |l| {
+            matches!(
+                l,
+                Life::Resuming {
+                    cause: ResumeCause::Restart,
+                    epoch: 4,
+                    ..
+                }
+            )
+        }),
+        (
+            row(Life::Waiting {
+                epoch: 3,
+                close_at: Some(NOW + 9),
+            }),
+            |l| matches!(l, Life::Resuming { epoch: 4, .. }),
+        ),
+        (
+            row(Life::Closed {
+                why: CloseWhy::IdleOnJob,
+            }),
+            |l| matches!(l, Life::Closed { .. }),
+        ),
+        (
+            row(Life::Detached {
+                epoch: 3,
+                swap: SwapKind::Rewind,
+                deadline: NOW + 9,
+            }),
+            |l| {
+                matches!(
+                    l,
+                    Life::Closed {
+                        why: CloseWhy::Detached
+                    }
+                )
+            },
+        ),
+        (
+            row(Life::Resuming {
+                epoch: 3,
+                cause: ResumeCause::Wake("x1".into()),
+                tries: 1,
+                retry_at: Some(NOW + 9),
+            }),
+            |l| {
+                matches!(
+                    l,
+                    Life::Resuming {
+                        epoch: 4,
+                        tries: 1,
+                        ..
+                    }
+                )
+            },
+        ),
+        (
+            row(Life::Ended {
+                reason: EndReason::UserKill,
+                at: NOW,
+            }),
+            |l| matches!(l, Life::Ended { .. }),
+        ),
+    ];
+    for (r, want) in cases {
+        let (after, _) = restart(&r, NOW + 1);
+        assert!(
+            want(&after.life),
+            "{:?} restarted as {:?}",
+            r.life,
+            after.life
+        );
+        let (twice, _) = restart(&after, NOW + 2);
+        assert_eq!(
+            (&twice.life, &twice.holds, &twice.queue, twice.turn),
+            (&after.life, &after.holds, &after.queue, after.turn),
+            "{:?}: a second restart changes nothing",
+            r.life
+        );
+    }
+    // a turn whose prompt never reached the agent goes back to the queue's front; a sent one is interrupted
+    let mut unsent = row(Life::Live { epoch: 1 });
+    unsent.turn = TurnMark::Unsent;
+    unsent.queue.push("first".into(), Origin::User, false);
+    let (after, _) = restart(&unsent, NOW);
+    assert_eq!(after.turn, TurnMark::Idle);
+    assert_eq!(after.queue.len(), 1);
+    let mut sent = row(Life::Live { epoch: 1 });
+    sent.turn = TurnMark::Sent;
+    let (after, _) = restart(&sent, NOW);
+    assert_eq!(after.turn, TurnMark::Idle);
+    assert!(
+        after.holds.iter().any(|h| matches!(h, Hold::Error { .. })),
+        "an interrupted turn holds the queue: {:?}",
+        after.holds
+    );
+    // the holds on a running turn drop with it; the user's stay; a wheel being taken is held
+    let mut held = row(Life::Live { epoch: 1 });
+    held.holds = holds;
+    let (after, _) = restart(&held, NOW);
+    assert!(after.holds.contains(&Hold::UserStop), "{:?}", after.holds);
+    assert!(
+        after.holds.contains(&Hold::Wheel {
+            wheel: WheelHold::Held { base: None }
+        }),
+        "{:?}",
+        after.holds
+    );
+    assert!(
+        !after.holds.iter().any(|h| matches!(h, Hold::Pause { .. })),
+        "{:?}",
+        after.holds
+    );
+}
+
+/// The turn core is rebuilt from the row's queue and holds: a held queue starts nothing.
+#[test]
+fn the_core_comes_back_from_the_row() {
+    let mut r = row(Life::Live { epoch: 1 });
+    r.queue.push("waiting".into(), Origin::User, false);
+    r.holds.insert(Hold::UserStop);
+    let mut core = core_of(&r);
+    assert_eq!(core.queue().len(), 1, "the queue from the row");
+    assert!(core.start_next().is_empty(), "held: nothing starts");
+    let mut free = row(Life::Live { epoch: 1 });
+    free.queue.push("waiting".into(), Origin::User, false);
+    let mut core = core_of(&free);
+    core.ready(false);
+    assert!(
+        matches!(
+            core.start_next().first(),
+            Some(TurnEffect::StartTurn { .. })
+        ),
+        "free: it starts"
+    );
+}

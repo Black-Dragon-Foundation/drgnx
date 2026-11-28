@@ -685,6 +685,10 @@ impl Budgets {
         self.st().scopes.insert(key(scope), scope.clone());
     }
 
+    /// SCOPE is gone (its session ended): no longer a member, its readings and last hour forgotten; what it spent
+    /// still counts toward the scopes above it.
+    pub fn unenroll(&self, _scope: &BudgetScope) {}
+
     /// SCOPE's own limits.
     pub fn limits(&self, scope: &BudgetScope) -> Vec<Limit> {
         self.st()

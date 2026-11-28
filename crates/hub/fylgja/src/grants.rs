@@ -78,6 +78,10 @@ impl Ledger {
         g
     }
 
+    /// The ledger as the session's records keep it (ROWS, read back at its launch): what it lists and refuses from now
+    /// on.
+    pub fn restore(&self, _rows: Vec<Grant>) {}
+
     /// Every grant, revoked ones too, oldest first.
     pub fn list(&self) -> Vec<Grant> {
         lock(&self.rows).clone()
@@ -167,5 +171,22 @@ mod tests {
         // giving it again lifts the revoke
         l.record("s1", Some(&t), None, 2.0);
         assert!(!l.revoked_covers(Some(&t)));
+    }
+
+    /// F4: a ledger restored from the session's records lists its grants, and a revoked one still asks.
+    #[test]
+    fn a_restored_ledger_keeps_its_revokes() {
+        let before = Ledger::default();
+        let t = tool("execute", "cargo test");
+        let g = before.record("s1", Some(&t), None, 1.0);
+        before.revoke(&g.id, false).unwrap();
+        before.record("s1", Some(&tool("edit", "Edit a.rs")), None, 2.0);
+        let after = Ledger::default();
+        after.restore(before.list());
+        assert_eq!(after.list(), before.list());
+        assert!(
+            after.revoked_covers(Some(&t)),
+            "the revoke survives the restart"
+        );
     }
 }

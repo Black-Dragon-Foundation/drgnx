@@ -1,0 +1,462 @@
+//! test-pattern: property (proptest over random event sequences, restarts included)
+//!
+//! A session's life (`einherjar::session::life`) over random sequences of what happens to a session: the user's sends,
+//! stops, kills and pauses, the agent's answers and exits, launches that land or fail, wakes, swaps, broken locks,
+//! timers and hub restarts, under every `agents.after-exit`.  The invariants of the state rule (every non-terminal
+//! state has a reason, everything settles at an end or a user wait, stop works from every state, restart is
+//! idempotent, each cleanup list runs once) hold after every step.  Here, not in einherjar, so that the property test
+//! uses the workspace's proptest without a new dependency.
+
+use einherjar::session::life::{
+    AfterExit, AgentExit, Effect, EndReason, Event, LaunchFail, Life, Policy, RELAUNCH_WINDOW,
+    ResumeCause, Row, Stamp, SwapKind, WaitsOn, core_of, restart, transition, waiting_on,
+};
+use einherjar::session::turn_core::{HoldSource, KillWhy, TurnCore, TurnEffect, TurnEvent};
+use fylgja::queue::{Origin, Queued};
+use proptest::prelude::*;
+use runstav::methods::agents::SessionStatus;
+
+/// One thing that happens, before it is made an event of the session as it stands.
+#[derive(Clone, Debug)]
+enum Op {
+    Send,
+    Stop,
+    Kill,
+    Pause(u8),
+    ClearHold(u8),
+    Sending,
+    Written,
+    ToolCompleted,
+    Answer {
+        cancelled: bool,
+        jobs: bool,
+    },
+    PromptFailed,
+    Exit {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    Wake,
+    Resume,
+    LaunchOk,
+    LaunchFail {
+        profile_gone: bool,
+    },
+    Detach,
+    Reattach,
+    LockBroken,
+    Tick(u32),
+    FireTimers,
+    Restart,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        4 => Just(Op::Send),
+        2 => Just(Op::Stop),
+        1 => Just(Op::Kill),
+        1 => (0u8..3).prop_map(Op::Pause),
+        1 => (0u8..3).prop_map(Op::ClearHold),
+        3 => Just(Op::Sending),
+        2 => Just(Op::Written),
+        1 => Just(Op::ToolCompleted),
+        3 => (any::<bool>(), any::<bool>()).prop_map(|(cancelled, jobs)| Op::Answer { cancelled, jobs }),
+        1 => Just(Op::PromptFailed),
+        1 => (proptest::option::of(0i32..4), proptest::option::of(Just(9)))
+            .prop_map(|(code, signal)| Op::Exit { code, signal }),
+        2 => Just(Op::Wake),
+        1 => Just(Op::Resume),
+        3 => Just(Op::LaunchOk),
+        1 => any::<bool>().prop_map(|profile_gone| Op::LaunchFail { profile_gone }),
+        1 => Just(Op::Detach),
+        1 => Just(Op::Reattach),
+        1 => Just(Op::LockBroken),
+        2 => (0u32..2_000_000).prop_map(Op::Tick),
+        2 => Just(Op::FireTimers),
+        1 => Just(Op::Restart),
+    ]
+}
+
+fn policy() -> impl Strategy<Value = Policy> {
+    (
+        prop_oneof![
+            Just(AfterExit::Wait),
+            Just(AfterExit::End),
+            Just(AfterExit::Relaunch)
+        ],
+        0u32..4,
+        proptest::option::of(1u64..3_600_000),
+    )
+        .prop_map(|(after_exit, relaunch_limit, close_idle)| Policy {
+            after_exit,
+            relaunch_limit,
+            close_idle,
+        })
+}
+
+fn source(n: u8) -> HoldSource {
+    [HoldSource::Budget, HoldSource::Supervisor, HoldSource::User][usize::from(n % 3)]
+}
+
+fn item(text: &str, origin: Origin, key: Option<String>) -> Queued {
+    Queued {
+        text: text.to_string(),
+        origin,
+        steer: false,
+        key,
+    }
+}
+
+/// The session, the hub around it, and what the invariants count.
+struct Model {
+    row: Row,
+    core: TurnCore,
+    policy: Policy,
+    now: Stamp,
+    timers: Vec<(Stamp, Event)>,
+    /// The launch under way (its epoch).
+    launching: Option<u64>,
+    /// The epoch whose process runs.
+    running: Option<u64>,
+    /// Exits the shell feeds next (a kill it did).
+    exits: Vec<AgentExit>,
+    jobs: u32,
+    process_gone: u32,
+    processes: u32,
+    session_end: u32,
+    relaunches: Vec<Stamp>,
+    after_end: Vec<Effect>,
+}
+
+impl Model {
+    fn new(policy: Policy) -> Model {
+        let row = Row::new();
+        let core = core_of(&row);
+        Model {
+            row,
+            core,
+            policy,
+            now: 1_000_000,
+            timers: Vec::new(),
+            launching: Some(1),
+            running: None,
+            exits: Vec::new(),
+            jobs: 0,
+            process_gone: 0,
+            processes: 0,
+            session_end: 0,
+            relaunches: Vec::new(),
+            after_end: Vec::new(),
+        }
+    }
+
+    fn ended(&self) -> bool {
+        matches!(self.row.life, Life::Ended { .. })
+    }
+
+    fn apply(&mut self, ev: Event) -> Result<(), String> {
+        let was_ended = self.ended();
+        let fx = transition(&mut self.row, &mut self.core, ev, self.now, &self.policy);
+        self.effects(fx, was_ended)
+    }
+
+    fn effects(&mut self, fx: Vec<Effect>, was_ended: bool) -> Result<(), String> {
+        for e in fx {
+            if was_ended && !matches!(e, Effect::Refused(_)) {
+                self.after_end.push(e.clone());
+            }
+            match e {
+                Effect::Launch { epoch, cause } => {
+                    if let Some(other) = self.launching {
+                        return Err(format!("a launch of {epoch} while {other} is under way"));
+                    }
+                    if cause == ResumeCause::Exit {
+                        self.relaunches.push(self.now);
+                    }
+                    self.launching = Some(epoch);
+                }
+                Effect::Install { epoch } => {
+                    self.running = Some(epoch);
+                    self.processes += 1;
+                }
+                Effect::ProcessGone => {
+                    self.process_gone += 1;
+                    self.running = None;
+                }
+                Effect::SessionEnd(_) => self.session_end += 1,
+                Effect::Arm { at, timer } => self.timers.push((at, Event::Due(timer))),
+                Effect::Turn(TurnEffect::ArmStopDeadline { turn }) => self.timers.push((
+                    self.now + 2000,
+                    Event::Turn(TurnEvent::Kill {
+                        why: KillWhy::StopDue { turn },
+                    }),
+                )),
+                Effect::Turn(TurnEffect::KillProcess) => self.exits.push(AgentExit {
+                    signal: Some(9),
+                    stop_due: true,
+                    ..AgentExit::default()
+                }),
+                _ => {}
+            }
+        }
+        // the shell feeds a process it killed back as its exit
+        while let Some(exit) = self.exits.pop() {
+            let was_ended = self.ended();
+            let fx = transition(
+                &mut self.row,
+                &mut self.core,
+                Event::Exited(exit),
+                self.now,
+                &self.policy,
+            );
+            self.effects(fx, was_ended)?;
+        }
+        Ok(())
+    }
+
+    fn fire_timers(&mut self) -> Result<(), String> {
+        let due: Vec<(Stamp, Event)> = std::mem::take(&mut self.timers);
+        for (at, ev) in due {
+            self.now = self.now.max(at);
+            self.apply(ev)?;
+        }
+        Ok(())
+    }
+
+    /// The hub ends and starts again: what the row keeps is all that is left.
+    fn restart(&mut self) -> Result<(), String> {
+        let (r1, fx) = restart(&self.row, self.now);
+        let (r2, _) = restart(&r1, self.now);
+        if (&r1.life, &r1.turn, &r1.holds, &r1.queue) != (&r2.life, &r2.turn, &r2.holds, &r2.queue)
+        {
+            return Err(format!(
+                "a restart is not idempotent: {:?} then {:?}",
+                r1.life, r2.life
+            ));
+        }
+        self.row = r1;
+        self.core = core_of(&self.row);
+        self.timers.clear();
+        self.launching = None;
+        self.running = None;
+        self.effects(fx, self.ended())
+    }
+
+    fn step(&mut self, op: Op) -> Result<(), String> {
+        let turn = self.core.turn();
+        match op {
+            Op::Send => self.apply(Event::UserSend(item("hi", Origin::User, None))),
+            Op::Stop => self.apply(Event::Stop),
+            Op::Kill => self.apply(Event::Kill),
+            Op::Pause(n) => {
+                self.apply(Event::Turn(TurnEvent::PauseAfterTool { source: source(n) }))
+            }
+            Op::ClearHold(n) => self.apply(Event::Turn(TurnEvent::ClearHold { source: source(n) })),
+            Op::Sending => self.apply(Event::Turn(TurnEvent::Sending { turn })),
+            Op::Written => self.apply(Event::Turn(TurnEvent::Written { turn })),
+            Op::ToolCompleted => self.apply(Event::Turn(TurnEvent::ToolCompleted)),
+            Op::Answer { cancelled, jobs } => {
+                if jobs {
+                    self.jobs += 1;
+                }
+                self.apply(Event::Turn(TurnEvent::PromptDone {
+                    turn,
+                    cancelled,
+                    jobs,
+                }))
+            }
+            Op::PromptFailed => self.apply(Event::Turn(TurnEvent::PromptFailed {
+                turn,
+                closed: false,
+                jobs: false,
+            })),
+            Op::Exit { code, signal } => {
+                if self.running.is_none() {
+                    return Ok(());
+                }
+                self.apply(Event::Exited(AgentExit {
+                    code,
+                    signal,
+                    stderr_tail: "boom".into(),
+                    stop_due: false,
+                }))
+            }
+            Op::Wake => {
+                if self.jobs == 0 {
+                    return Ok(());
+                }
+                self.jobs -= 1;
+                let job = format!("x{}", self.jobs);
+                self.apply(Event::Wake {
+                    item: item("[job done]", Origin::Hub, Some(format!("wake:{job}"))),
+                    job,
+                })
+            }
+            Op::Resume => self.apply(Event::Resume),
+            Op::LaunchOk => match self.launching.take() {
+                Some(epoch) => self.apply(Event::Launched { epoch }),
+                None => Ok(()),
+            },
+            Op::LaunchFail { profile_gone } => match self.launching.take() {
+                Some(epoch) => {
+                    let why = if profile_gone {
+                        LaunchFail::ProfileGone { name: "p".into() }
+                    } else {
+                        LaunchFail::Refused { why: "no".into() }
+                    };
+                    self.apply(Event::LaunchFailed { epoch, why })
+                }
+                None => Ok(()),
+            },
+            Op::Detach => self.apply(Event::Detach(SwapKind::Rewind)),
+            Op::Reattach => self.apply(Event::Reattach),
+            Op::LockBroken => self.apply(Event::LockBroken("mode".into())),
+            Op::Tick(ms) => {
+                self.now += u64::from(ms);
+                Ok(())
+            }
+            Op::FireTimers => self.fire_timers(),
+            Op::Restart => self.restart(),
+        }
+    }
+
+    /// Everything the hub does by itself until nothing is left: launches land, timers fire, turns are answered.
+    fn settle(&mut self) -> Result<(), String> {
+        for _ in 0..64 {
+            if let Some(epoch) = self.launching.take() {
+                self.apply(Event::Launched { epoch })?;
+                continue;
+            }
+            if self.core.status() == SessionStatus::Busy && self.running.is_some() {
+                let turn = self.core.turn();
+                self.apply(Event::Turn(TurnEvent::Sending { turn }))?;
+                self.apply(Event::Turn(TurnEvent::Written { turn }))?;
+                self.apply(Event::Turn(TurnEvent::PromptDone {
+                    turn,
+                    cancelled: false,
+                    jobs: false,
+                }))?;
+                continue;
+            }
+            if !self.timers.is_empty() {
+                self.fire_timers()?;
+                continue;
+            }
+            return Ok(());
+        }
+        Err(format!("no end after 64 rounds: {:?}", self.row.life))
+    }
+
+    fn busy(&self) -> bool {
+        self.core.status() == SessionStatus::Busy && matches!(self.row.life, Life::Live { .. })
+    }
+
+    /// The invariants that hold after every step.
+    fn check(&self) -> Result<(), String> {
+        let life = &self.row.life;
+        // 1. every non-terminal state has a reason, and every wait that is not the user's a deadline
+        if !self.ended() && !self.busy() {
+            match waiting_on(&self.row, &self.core) {
+                None => return Err(format!("{life:?} waits on nothing")),
+                Some(WaitsOn::Hub { at: None })
+                    if matches!(
+                        life,
+                        Life::Detached { .. } | Life::Resuming { tries: 1.., .. }
+                    ) =>
+                {
+                    return Err(format!("{life:?} waits on the hub with no deadline"));
+                }
+                Some(WaitsOn::Job { close_at: None }) if self.policy.close_idle.is_some() => {
+                    return Err(format!("{life:?} waits on a job with no close"));
+                }
+                _ => {}
+            }
+        }
+        // 4. one launch at a time (checked as effects come), and the relaunch limit in its window
+        let recent = self
+            .relaunches
+            .iter()
+            .filter(|at| self.now.saturating_sub(**at) < RELAUNCH_WINDOW)
+            .count();
+        if recent > self.policy.relaunch_limit as usize {
+            return Err(format!(
+                "{recent} relaunches over the limit {}",
+                self.policy.relaunch_limit
+            ));
+        }
+        // 6. each cleanup list once where it is due, nothing after the end
+        if self.process_gone > self.processes {
+            return Err(format!(
+                "{} process ends for {} processes",
+                self.process_gone, self.processes
+            ));
+        }
+        if self.session_end > 1 || (self.ended() && self.session_end != 1) {
+            return Err(format!("the session's end ran {} times", self.session_end));
+        }
+        if !self.after_end.is_empty() {
+            return Err(format!("effects after the end: {:?}", self.after_end));
+        }
+        Ok(())
+    }
+}
+
+/// OPS under POLICY, checked after each; then the hub settles: ended, or waiting on the user (2).
+fn run(policy: Policy, ops: &[Op]) -> Result<(), String> {
+    let mut m = Model::new(policy);
+    for op in ops {
+        m.step(op.clone())?;
+        m.check()?;
+    }
+    m.settle()?;
+    m.check()?;
+    match (&m.row.life, waiting_on(&m.row, &m.core)) {
+        (Life::Ended { .. }, _) | (_, Some(WaitsOn::User(_))) => Ok(()),
+        (life, w) => Err(format!("settled at {life:?}, waiting on {w:?}")),
+    }
+}
+
+/// 3. A Stop after OPS: no turn runs once the hub settles, and a session with no turn running ends.
+fn stop_after(policy: Policy, ops: &[Op]) -> Result<(), String> {
+    let mut m = Model::new(policy);
+    for op in ops {
+        m.step(op.clone())?;
+    }
+    let (was_busy, was_ended) = (m.busy(), m.ended());
+    m.apply(Event::Stop)?;
+    m.settle()?;
+    if m.busy() {
+        return Err(format!(
+            "a turn still runs after the Stop: {:?}",
+            m.row.life
+        ));
+    }
+    let ended = matches!(
+        m.row.life,
+        Life::Ended {
+            reason: EndReason::UserStop | EndReason::AgentExit { .. },
+            ..
+        }
+    );
+    if !was_busy && !was_ended && !ended {
+        return Err(format!(
+            "a Stop with no turn running ends the session: {:?}",
+            m.row.life
+        ));
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_sessions_life_keeps_its_invariants(policy in policy(), ops in proptest::collection::vec(op(), 0..48)) {
+        run(policy, &ops).map_err(TestCaseError::fail)?;
+    }
+
+    #[test]
+    fn stop_works_from_every_state(policy in policy(), ops in proptest::collection::vec(op(), 0..48)) {
+        stop_after(policy, &ops).map_err(TestCaseError::fail)?;
+    }
+}
