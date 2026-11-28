@@ -255,6 +255,7 @@
   "records/forget-root": ["user"],
   "records/import": ["user"],
   "records/read": ["user"],
+  "records/release": ["user"],
   "records/resolve": ["user"],
   "records/status": ["user"],
   "records/views": ["user"],

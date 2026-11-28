@@ -31,6 +31,8 @@ pub struct Watch {
     rx: mpsc::UnboundedReceiver<Seen>,
     /// The folders the OS watches now (what `notify` was told; the mirror rows decide what it should be).
     dirs: HashSet<PathBuf>,
+    /// The mirrors the hooks' list names now (what was written; the mirror rows decide what it should be).
+    listed: Option<Vec<PathBuf>>,
 }
 
 impl Watch {
@@ -53,7 +55,23 @@ impl Watch {
             os,
             rx,
             dirs: HashSet::new(),
+            listed: None,
         })
+    }
+
+    /// The watch and the hooks' mirrors list (`<hub state>/records/mirrors.json`) follow the mirror rows again: after
+    /// every pass (a front write that may have adopted or ended a mirror: `records/adopt`, `records/write`, a forget)
+    /// and every change sent.  The list is written when the set of mirrors changed.
+    pub async fn follow(&mut self, worker: &Worker) {
+        let now = live(worker).await;
+        self.set(&now);
+        if self.listed.as_ref() == Some(&now) {
+            return;
+        }
+        match worker.write_list().await {
+            Ok(()) => self.listed = Some(now),
+            Err(e) => tracing::warn!("records: the mirrors list not written: {}", e.message()),
+        }
     }
 
     /// The OS now watches the folders of MIRRORS, and only those.  A folder that cannot be watched (gone, the
@@ -109,8 +127,8 @@ async fn live(worker: &Worker) -> Vec<PathBuf> {
     }
 }
 
-/// SEEN sent to the worker for each mirror it names, by the claim's agent or nobody; then the OS watch follows the
-/// rows again.
+/// SEEN sent to the worker for each mirror it names, by the claim's agent or nobody; then the OS watch and the list
+/// follow the rows again.
 pub async fn on_seen(worker: &Worker, watch: &mut Watch, seen: Seen) {
     let now = live(worker).await;
     for path in hits(seen, &now) {
@@ -125,7 +143,7 @@ pub async fn on_seen(worker: &Worker, watch: &mut Watch, seen: Seen) {
             tracing::warn!(path = %path.display(), "records: {}", e.message());
         }
     }
-    watch.set(&live(worker).await);
+    watch.follow(worker).await;
 }
 
 /// The hub's mirrors task (spawned once at the hub's start).
@@ -151,7 +169,7 @@ pub async fn run(front: Arc<dyn Host>) {
             return;
         }
     };
-    watch.set(&live(&worker).await);
+    watch.follow(&worker).await;
     let signals = front.writer().signals.clone();
     loop {
         tokio::select! {
@@ -163,7 +181,7 @@ pub async fn run(front: Arc<dyn Host>) {
                     }
                 }
                 stjorn::records::pass(&*front).await;
-                watch.set(&live(&worker).await);
+                watch.follow(&worker).await;
             }
             seen = watch.next() => {
                 let Some(seen) = seen else {

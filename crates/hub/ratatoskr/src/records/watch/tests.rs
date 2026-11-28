@@ -56,6 +56,43 @@ fn a_mirror_edit_is_seen_without_a_poll() {
     })
 }
 
+/// The hooks' list follows the mirror rows: a mirror adopted outside the worker (`records/adopt`) is listed at the next
+/// follow, and gone from it once it is forgotten.
+#[test]
+fn the_hooks_list_follows_the_mirror_rows() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = f.root.join("docs/plans/x/w.md");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        crate::fsio::write(&p, PLAN).unwrap();
+        let worker = Worker::start(f.db.clone(), f.hub.clone(), Arc::new(|_: &str, _| {}));
+        let list = || -> Vec<String> {
+            let text = crate::fsio::read_to_string(stjorn::records::worker::list_file(&f.hub))
+                .unwrap_or_default();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            v["mirrors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str().map(str::to_owned))
+                .collect()
+        };
+        let mut watch = Watch::start().unwrap();
+        watch.follow(&worker).await;
+        assert!(list().is_empty(), "no mirror yet: {:?}", list());
+        stjorn::records::adopt::adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
+            .await
+            .unwrap();
+        watch.follow(&worker).await;
+        assert_eq!(list(), [p.to_string_lossy()]);
+        mirror::forget(&f.db, &p, mirror::DetachWhy::Forgot)
+            .await
+            .unwrap();
+        watch.follow(&worker).await;
+        assert!(list().is_empty(), "forgotten: {:?}", list());
+    })
+}
+
 /// A rescan names every mirror; a file event names only the mirrors among its paths (a swap file is none).
 #[test]
 fn a_rescan_names_every_mirror_and_an_event_only_its_own() {

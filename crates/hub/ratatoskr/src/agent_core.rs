@@ -241,6 +241,7 @@ pub async fn serve(
         Params::RecordsAdopt(p) => arm!(answer(records::adopt_files(f, c, p).await)),
         Params::RecordsViews(p) => arm!(answer(records::adopted_views(f, c, p).await)),
         Params::RecordsClaim(p) => arm!(answer(records::claim(f, c, p).await)),
+        Params::RecordsRelease(p) => arm!(answer(records::release(f, c, p).await)),
         Params::RecordsEdited(p) => arm!(answer(records::edited(f, c, p).await)),
         Params::QueueList(p) => arm!(answer(stjorn::merges::list(f, c, p).await)),
         Params::QueueWrite(p) => arm!(answer(stjorn::merges::write(f, c, p).await)),

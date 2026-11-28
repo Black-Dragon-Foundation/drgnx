@@ -122,6 +122,32 @@ fn a_user_edit_after_the_agents_release_is_the_users() {
     })
 }
 
+/// Pattern D. M1: an agent's session end (`records/release` with no path) ends every claim it holds, and only its own:
+/// the next change is nobody's.
+#[test]
+fn a_session_end_ends_the_agents_claims() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        claim_open(&f.db, AGENT, std::slice::from_ref(&p))
+            .await
+            .unwrap();
+        claim_open(&f.db, AGENT, std::slice::from_ref(&p))
+            .await
+            .unwrap();
+        claim_open(&f.db, "ext:claude:2-cd", std::slice::from_ref(&p))
+            .await
+            .unwrap();
+        assert_eq!(claims_end(&f.db, AGENT).await.unwrap(), 2);
+        assert!(
+            matches!(author_of(&f.db, &p).await.unwrap(), Author::Agent { agent, .. } if agent == "ext:claude:2-cd"),
+            "the other agent's claim stays"
+        );
+        assert_eq!(claims_end(&f.db, "ext:claude:2-cd").await.unwrap(), 1);
+        assert_eq!(author_of(&f.db, &p).await.unwrap(), Author::Unattributed);
+    })
+}
+
 /// Pattern D. F1, the checkout path: bytes equal to an older render (an untick that brings one back) are held, not
 /// silently overwritten and not silently applied.
 #[test]

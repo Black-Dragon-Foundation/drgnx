@@ -211,9 +211,15 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
   A deleted view is written again (a `rule` note; tasks are set to dropped, never deleted). At the hub's start
   `records::follow` reconciles every view against its last render first, so an edit made while the hub was down is
   applied then.
-- **Outside agents.** A harness hook reads `ratatoskr records views --json` to refuse an agent's file edit of a view
-  (naming the tool to use), and claims the views a shell command names with `ratatoskr records claim PATH…` before it
-  runs.
+- **Outside agents.** The hub writes the mirrors list `<hub state>/records/mirrors.json` (`{mirrors: [PATH…]}`,
+  `stjorn::records::worker::write_list`) whenever the set of mirrors changes: the mirrors' task writes it after each
+  pass and each change it sends (`ratatoskr::records::watch`). The harness hooks read it as it is, with no age check:
+  one refuses an agent's file edit of a mirror (naming the tool to use); the other claims the mirrors a shell command
+  names before it runs (`ratatoskr records claim PATH… --agent ID`, `records/claim {paths, agent?}`, a `mirror_claim`
+  row) and releases them after it (`ratatoskr records release PATH… --agent ID`, `records/release`). A change seen
+  while a claim is open, or at its release, is the agent's and is held with its bytes. A claim ends by its release, by
+  the agent's session end (`records/release` with no paths, `ratatoskr records release --agent ID`: every claim it
+  holds) or by a hub restart, never by time. Both answer `{mirrors: natnum}`, the mirrors among the paths.
 - **Edit provenance.** The org's edit hook (PostToolUse on Edit, Write and Bash) reports each edit with the tool that
   made it: `ratatoskr records edited PATH… --tool edit|write|shell|script|formatter|generator [--agent ID] [--note
   TEXT]` (`records/edited`, user class). The hub writes an `edit` event with the tool, `touched` links from the lane

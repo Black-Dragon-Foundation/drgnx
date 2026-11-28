@@ -279,6 +279,7 @@ params! {
     RecordsAdopt(records::AdoptParams),
     RecordsViews(Empty),
     RecordsClaim(records::ClaimParams),
+    RecordsRelease(records::ClaimParams),
     RecordsEdited(records::EditedParams),
     QueueList(Empty),
     QueueWrite(queue::QueueWrite),

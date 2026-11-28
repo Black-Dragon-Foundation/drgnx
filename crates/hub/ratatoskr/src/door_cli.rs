@@ -14,7 +14,9 @@
 //! - `records adopt PATH... [--root ORG] [--dry-run] [--ledgers]` adopts plans, specs and decision records as views of
 //!   their records (`records/adopt`; exit 1 when a file was refused, each problem named; a `*.ledger.md` only with
 //!   `--ledgers`), `records views` lists them, `records claim
-//!   PATH... [--agent ID]` claims the views a shell command is about to change (`records/claim`, the org hook's), and
+//!   PATH... [--agent ID]` claims the mirrors a shell command is about to change (`records/claim`, the org hook's,
+//!   before the command) and `records release PATH... [--agent ID]` ends the claim after it (`records/release`; with
+//!   no path and `--agent ID`, the agent's session ended: all its claims), and
 //!   `records edited PATH... --tool T [--agent ID] [--note TEXT]` reports files an edit changed with the tool that made
 //!   it (`records/edited`, the edit hook's: `touched` links from the lane that holds them, the note on that lane).
 //! - `queue list` shows the merge queue, `queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]...`,
@@ -56,6 +58,8 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--ledgers] [--json]\n\
     \x20      ratatoskr records views [--json]\n\
     \x20      ratatoskr records claim PATH... [--agent ID] [--json]\n\
+    \x20      ratatoskr records release PATH... [--agent ID] [--json]\n\
+    \x20      ratatoskr records release --agent ID [--json]\n\
     \x20      ratatoskr records edited PATH... --tool edit|write|shell|script|formatter|generator [--agent ID] [--note TEXT] [--json]\n\
     \x20      ratatoskr queue list [--json]\n\
     \x20      ratatoskr queue add BRANCH HEAD TARGET [--repo DIR] [--task ID]... [--waits-for MERGE]... [--json]\n\
@@ -145,10 +149,12 @@ pub enum Sub {
     },
     /// The adopted views (`records/views`).
     RecordsViews,
-    /// View files a shell command is about to change, claimed (`records/claim`).
+    /// Mirror files a shell command is about to change, claimed (`records/claim`); or, after it ran, released
+    /// (`records/release`).
     RecordsClaim {
         paths: Vec<String>,
         agent: Option<String>,
+        release: bool,
     },
     /// Files an edit changed, reported with the tool that made it (`records/edited`, the org's edit hook).
     RecordsEdited {
@@ -368,13 +374,24 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             ledgers: std::mem::take(&mut ledgers),
         },
         ("records", ["views"]) => Sub::RecordsViews,
-        ("records", ["claim", paths @ ..]) if !paths.is_empty() => Sub::RecordsClaim {
-            paths: paths
-                .iter()
-                .map(|p| absolute(p))
-                .collect::<villa::Result<_>>()?,
-            agent: agent.take(),
+        // a release with no path is the session's end: the agent's every claim, so it names the agent
+        ("records", ["release"]) => Sub::RecordsClaim {
+            paths: Vec::new(),
+            agent: Some(agent.take().ok_or_else(|| {
+                villa::Error::invalid("records release with no path needs --agent")
+            })?),
+            release: true,
         },
+        ("records", [word @ ("claim" | "release"), paths @ ..]) if !paths.is_empty() => {
+            Sub::RecordsClaim {
+                paths: paths
+                    .iter()
+                    .map(|p| absolute(p))
+                    .collect::<villa::Result<_>>()?,
+                agent: agent.take(),
+                release: *word == "release",
+            }
+        }
         ("records", ["edited", paths @ ..]) if !paths.is_empty() => Sub::RecordsEdited {
             paths: paths
                 .iter()
@@ -755,13 +772,22 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             }
             Ok((out, a, true))
         }
-        Sub::RecordsClaim { paths, agent } => {
+        Sub::RecordsClaim {
+            paths,
+            agent,
+            release,
+        } => {
             let mut p = json!({"paths": paths});
             if let Some(a) = agent {
                 p["agent"] = json!(a);
             }
-            let a = hub("records/claim", p)?;
-            Ok((format!("claimed {} views\n", a["views"]), a, true))
+            let (method, did) = if *release {
+                ("records/release", "released")
+            } else {
+                ("records/claim", "claimed")
+            };
+            let a = hub(method, p)?;
+            Ok((format!("{did} {} mirrors\n", a["mirrors"]), a, true))
         }
         Sub::RecordsEdited {
             paths,
@@ -1192,7 +1218,7 @@ mod tests {
             &["claim", "/o/docs/plans/a.md", "--agent", "ext:claude:1"],
         )
         .unwrap();
-        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"views": 1}))]);
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"mirrors": 1}))]);
         assert_eq!(
             seen,
             [(
@@ -1201,6 +1227,32 @@ mod tests {
             )]
         );
         assert!(r.unwrap().2);
+        // the release after the command names the same agent
+        let c = p(
+            "records",
+            &["release", "/o/docs/plans/a.md", "--agent", "ext:claude:1"],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"mirrors": 1}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/release".into(),
+                json!({"paths": ["/o/docs/plans/a.md"], "agent": "ext:claude:1"})
+            )]
+        );
+        assert!(r.unwrap().0.contains("released 1 mirrors"));
+        // the session's end: no path, every claim of the agent; it must name the agent
+        let c = p("records", &["release", "--agent", "ext:claude:1"]).unwrap();
+        let (_, seen) = run_fake(&c.sub, vec![Ok(json!({"mirrors": 2}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/release".into(),
+                json!({"paths": [], "agent": "ext:claude:1"})
+            )]
+        );
+        assert!(p("records", &["release"]).is_err());
         assert_eq!(p("records", &["views"]).unwrap().sub, Sub::RecordsViews);
         assert!(p("records", &["status", "--dry-run"]).is_err());
         assert!(p("records", &["adopt"]).is_err());

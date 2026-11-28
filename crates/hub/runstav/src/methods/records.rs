@@ -383,20 +383,24 @@ pub struct AdoptedViews {
     pub views: Vec<AdoptedView>,
 }
 
+/// `records/claim` and `records/release`: the files a command is about to change, or has changed, and who runs it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct ClaimParams {
-    /// The view files a command is about to change.
+    /// The mirror files a command is about to change (claim), or changed (release; none: the agent's session ended,
+    /// and all its claims end).
+    #[serde(default)]
     pub paths: Vec<AbsPath>,
-    /// Who runs the command (an agent's id), for the note.
+    /// Who runs the command (an agent's id): a claim and its release name the same one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 }
 
+/// A claim opened or released: it lasts until its release, the agent's session end or a hub restart, never by time.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Claimed {
-    /// How many of the paths are views (the others are no one's).
-    pub views: u64,
+    /// How many of the paths are mirrors whose claim was opened (claim) or ended (release); the others are no one's.
+    pub mirrors: u64,
 }
 
 /// What made an edit (`report_edit`'s `tool`, `records/edited`).
@@ -511,7 +515,12 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "records/claim", RecordsClaim(ClaimParams) -> Claimed,
             classes: [User], writes: true,
-            doc: "view files a shell command is about to change, claimed for 120 s: the watcher does not apply that change (a rule note, then the render)",
+            doc: "mirror files a shell command is about to change, claimed until its release (records/release), the agent's session end or a hub restart, never by time: a change seen while the claim is open is the agent's and held with its bytes",
+        ),
+        method!(
+            "records/release", RecordsRelease(ClaimParams) -> Claimed,
+            classes: [User], writes: true,
+            doc: "a shell command on mirror files ended: its claims end, and a change it made that the hub has not seen yet is seen as the agent's; with no paths the agent's session ended and all its claims end",
         ),
         method!(
             "records/edited", RecordsEdited(EditedParams) -> Edited,

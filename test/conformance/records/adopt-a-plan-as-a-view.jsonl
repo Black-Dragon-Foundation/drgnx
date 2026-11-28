@@ -1,4 +1,4 @@
-{"scenario": "records/adopt-a-plan-as-a-view", "requires": ["v1", "test-hooks"], "doc": "records/adopt is the user's: an agent's call is not-allowed; the user's adopts a plan whose task says review (in-review, never open), records/views lists it, records/claim claims it, and a plan with a status word that maps to none is refused with the file, the task, the line and the word."}
+{"scenario": "records/adopt-a-plan-as-a-view", "requires": ["v1", "test-hooks"], "doc": "records/adopt is the user's: an agent's call is not-allowed; the user's adopts a plan whose task says review (in-review, never open), records/views lists it, records/claim claims it and records/release ends the claim, and a plan with a status word that maps to none is refused with the file, the task, the line and the word."}
 {"do": "root"}
 {"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n"}
 {"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/bad.md", "text": "# B\n\n### Task 1: a\n\n**Status:** wibble — hmm\n\n- [ ] x\n"}
@@ -12,5 +12,7 @@
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "records/views", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"views": [{"path": "$ROOT/org/docs/plans/drgnx/p.md"}]}}}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "records/claim", "params": {"paths": ["$ROOT/org/docs/plans/drgnx/p.md", "$ROOT/org/docs/plans/drgnx/bad.md"], "agent": "ext:claude:1-ab"}}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"views": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"mirrors": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "records/release", "params": {"paths": ["$ROOT/org/docs/plans/drgnx/p.md"], "agent": "ext:claude:1-ab"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"mirrors": 1}}}
 {"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "**Status:** review — built\n"}

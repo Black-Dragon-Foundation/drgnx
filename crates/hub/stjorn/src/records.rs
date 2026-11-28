@@ -2550,10 +2550,43 @@ pub async fn claim(
         .map(|a| lexical(Path::new(a.as_str())))
         .collect();
     let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
-    let views = mirror::claim_open(&f.writer().db, &agent, &paths)
+    let mirrors = mirror::claim_open(&f.writer().db, &agent, &paths)
         .await
         .map_err(structure::wire_of)?;
-    Ok(runstav::methods::records::Claimed { views })
+    Ok(runstav::methods::records::Claimed { mirrors })
+}
+
+/// `records/release`: AGENT's command on PATHS ended (the hook after it, [`mirror::claim_release`]): its claims end, and
+/// a change it made that the hub has not seen yet is seen now, as the agent's.  No paths: the agent's session ended,
+/// and every claim it still holds ends ([`mirror::claims_end`]).
+pub async fn release(
+    f: &dyn Host,
+    _: &Caller,
+    p: runstav::methods::records::ClaimParams,
+) -> Result<runstav::methods::records::Claimed, Error> {
+    let paths: Vec<PathBuf> = p
+        .paths
+        .iter()
+        .map(|a| lexical(Path::new(a.as_str())))
+        .collect();
+    let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
+    let db = &f.writer().db;
+    if paths.is_empty() {
+        let mirrors = mirror::claims_end(db, &agent)
+            .await
+            .map_err(structure::wire_of)?;
+        return Ok(runstav::methods::records::Claimed { mirrors });
+    }
+    let mirrors = mirror::claim_release(db, &agent, &paths)
+        .await
+        .map_err(structure::wire_of)?;
+    // a change the release saw moved its mirror: every released mirror's state is told
+    for p in &paths {
+        if let Some(s) = mirror::state(db, p).await.map_err(structure::wire_of)? {
+            f.broadcast("mirror-state", worker::state_body(p, &s));
+        }
+    }
+    Ok(runstav::methods::records::Claimed { mirrors })
 }
 
 /// `records/edited`: files an outside agent's tool changed, as its hook reports them (work tracking §5.7).
