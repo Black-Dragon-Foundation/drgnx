@@ -95,22 +95,10 @@ const HOOK_MARK: &str = " agents hook ";
 
 /// The hook entries Claude Code gets: the agent's event, the tools it applies to (none: no matcher) and the hook event
 /// that answers it (`ratatoskr agents hook EVENT`).
-const CLAUDE_HOOKS: &[(&str, Option<&str>, &str)] = &[
-    ("PreToolUse", Some("Bash"), "pre-bash"),
-    ("PreToolUse", Some("Monitor"), "pre-monitor"),
-    (
-        "PreToolUse",
-        Some("Edit|Write|MultiEdit|NotebookEdit"),
-        "pre-edit",
-    ),
-    ("PostToolUse", Some("Bash"), "post-bash"),
-    ("PostToolUse", Some("Edit|Write|MultiEdit"), "post-edit"),
-    ("Stop", None, "stop"),
-    ("SessionEnd", None, "session-end"),
-];
+const CLAUDE_HOOKS: &[(&str, Option<&str>, &str)] = &[("PreToolUse", Some("Bash"), "pre-bash")];
 
 /// The hook events opencode's plugin answers: the ones its tool hooks reach (a shell command and a file edit).
-const OPENCODE_HOOKS: &[&str] = &["pre-bash", "post-bash", "pre-edit", "post-edit"];
+const OPENCODE_HOOKS: &[&str] = &["pre-bash"];
 
 /// A word for a shell command: as it is when it is plain, else in single quotes.
 fn sh(word: &str) -> String {

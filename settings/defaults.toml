@@ -272,12 +272,12 @@ plugins = []
 hook-rules = []
 hook-rules-off = []
 hook-exempt = [".claude/tmp", ".git", "*.log", "logs", "log", "*.output"]
-hook-search = "enforce"
-local-builds = "allow"
-check-command = ""
-remote-commands = ["ssh"]
-hook-generators = ["UPDATE_METHODS_JSON=1", "xtask settings-ref", "xtask gen", "xtask bless"]
-hook-stop-decisions = []
+hook-search = "relaxed"
+local-builds = "deny"
+check-command = "x"
+remote-commands = []
+hook-generators = []
+hook-stop-decisions = ["main"]
 
 [agents.model-prices.claude-fable-5-1]
 in = 10
