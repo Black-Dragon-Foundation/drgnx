@@ -730,7 +730,7 @@ fn a_fresh_file_is_schema_7() {
     assert_eq!(
         open(&mut c, &fx.db, &fx.opts),
         OpenOutcome::Ready {
-            schema: crate::migrate17::SCHEMA
+            schema: crate::store::SCHEMA
         }
     );
     assert!(fx.backups().is_empty(), "nothing to copy");
@@ -739,7 +739,7 @@ fn a_fresh_file_is_schema_7() {
         kv,
         vec![
             vec![json!("compat-read"), json!("6")],
-            vec![json!("schema"), json!("17")]
+            vec![json!("schema"), json!(crate::store::SCHEMA.to_string())]
         ]
     );
     let schema = |c: &Connection| {
@@ -753,7 +753,7 @@ fn a_fresh_file_is_schema_7() {
     assert_eq!(
         open(&mut migrated_conn, &m.db, &m.opts),
         OpenOutcome::Ready {
-            schema: crate::migrate17::SCHEMA
+            schema: crate::store::SCHEMA
         }
     );
     assert_eq!(schema(&c), schema(&migrated_conn));
