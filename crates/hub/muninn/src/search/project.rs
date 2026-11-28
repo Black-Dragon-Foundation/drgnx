@@ -70,6 +70,15 @@ pub const TREE_IDLE: Duration = Duration::from_secs(14 * 24 * 3600);
 /// How often removed and idle trees are swept.
 pub const TREE_SWEEP: Duration = Duration::from_secs(3600);
 
+/// What a query's fresh step did ([`Project::embed_dirty`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FreshEmbed {
+    /// Keys of the dirty set embedded and written to the cache.
+    pub embedded: usize,
+    /// Keys of the dirty set still without a vector: the time limit ran out first (tier 2 fills them).
+    pub left: usize,
+}
+
 /// Which view answers a query about a root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewOf {
@@ -616,6 +625,19 @@ impl Project {
             None if !built || stale => Ok(Some(self.refresh_now().await?)),
             None => Ok(None),
         }
+    }
+
+    /// Before a query's vector list (Hrafn Task 34): the keys CACHE lacks of the files edited since their last index
+    /// (the dirty set), embedded by CACHE's chain within WITHIN; what does not fit is left to tier 2 and counted.
+    pub async fn embed_dirty(
+        &self,
+        _cache: &VectorCache,
+        _within: Duration,
+    ) -> Result<FreshEmbed, ProjectError> {
+        Ok(FreshEmbed {
+            embedded: usize::MAX,
+            left: usize::MAX,
+        })
     }
 
     /// Before a query, for a project with no watches: the blobs diffed (at most [`DIFF_LIMIT`] named), tier 1 when

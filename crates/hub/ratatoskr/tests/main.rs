@@ -53,6 +53,7 @@ const APART: &[&str] = &[
     "sandbox_inner",
     "sandbox_run",
     "search_engine",
+    "search_fresh",
     "search_index",
     "term_scope",
     "timing",

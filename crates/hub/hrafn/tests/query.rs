@@ -481,6 +481,60 @@ fn what_a_query_keeps_ends_at_the_next_write() {
     })
 }
 
+/// Pattern D (Hrafn Task 37). The vectors are held in memory: a vector written after a query is found by the next one,
+/// added to what the memo holds, not read again with every other vector.
+#[test]
+fn a_new_vector_is_found_by_the_next_query_without_a_rebuild() {
+    saman::block_on_current(async {
+        let (dir, store, texts) = indexed().await;
+        let c = cache(dir.path());
+        let want = hrafn::missing(&store, &c, 100).await.unwrap();
+        let key = |name: &str| {
+            want.iter()
+                .find(|(k, _, t)| *k == KeyKind::Chunk && t.contains(name))
+                .unwrap()
+                .1
+        };
+        c.put(
+            KeyKind::Chunk,
+            4,
+            &[(key("drgnx-hub-call"), vec![1.0, 0.0, 0.0, 0.0])],
+        )
+        .await
+        .unwrap();
+        let (query, same) = (
+            q("completely unrelated words", Scope::All),
+            unchanged(texts),
+        );
+        let ask = || {
+            search(
+                &store,
+                &query,
+                hrafn::View::Base,
+                Some((&c, &[0.0, 1.0, 0.0, 0.0])),
+                &same,
+            )
+        };
+        let first = ask().await.unwrap();
+        assert_eq!(first.hits[0].path, "core/drgnx-hub.el", "{:?}", first.hits);
+        assert_eq!(hrafn::query::sign_loads(&store), 1);
+        c.put(
+            KeyKind::Chunk,
+            4,
+            &[(key("drgnx-ai-embed"), vec![0.0, 1.0, 0.0, 0.0])],
+        )
+        .await
+        .unwrap();
+        let after = ask().await.unwrap();
+        assert_eq!(after.hits[0].path, "core/drgnx-ai.el", "{:?}", after.hits);
+        assert_eq!(
+            hrafn::query::sign_loads(&store),
+            1,
+            "the new vector is added to the memo, not every vector read again"
+        );
+    })
+}
+
 /// Pattern D. The vector scan reads each vector once and looks its chunk up by key: its plan has no scan of `chunk` and
 /// no list built from a subquery (that plan took 37 s on a 16,000-chunk project, 55 ms the other way).
 #[test]

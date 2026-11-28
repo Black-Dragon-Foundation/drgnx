@@ -391,6 +391,11 @@ pub const VEC_SQL: &str = "select vec, scale from vc.chunk_vec where key = ?1";
 /// A path's vector for key ?1: one primary-key probe of the cache's `path_vec`.
 pub const PATH_VEC_SQL: &str = "select vec, scale from vc.path_vec where key = ?1";
 
+/// How often STORE's queries read the vectors' sign bits whole (every vector of the attached cache) since it opened.
+pub fn sign_loads(store: &crate::CodeStore) -> u64 {
+    crate::memo::lock(&store.memo()).sign_loads
+}
+
 /// The int8 dot product of the query's values QINTS with the stored vector BLOB (sign bits first, BYTES of them),
 /// dequantised by the vector's own scale.
 fn dot8(blob: &[u8], bytes: usize, qints: &[i8], scale: f64) -> f64 {
@@ -431,6 +436,7 @@ fn nearest(
             .is_some_and(|s| s.model == model && s.dims == v.len() && s.bytes == bytes)
         {
             memo.signs = Some(signs(c, model, v.len(), bytes)?);
+            memo.sign_loads += 1;
         }
         let signs = memo.signs.as_ref().expect("filled above");
         let mut located = c.prepare(KEY_CHUNKS_SQL)?;

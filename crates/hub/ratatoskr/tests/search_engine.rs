@@ -10,7 +10,7 @@
 
 use hrafn_embed::fingerprint::{FingerprintRecord, Pooling};
 use ratatoskr::clock;
-use ratatoskr::search::engine::{EngineSpec, LocalEngine, SelfCheck};
+use ratatoskr::search::engine::{EngineSpec, KeepWarm, LocalEngine, SelfCheck};
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -107,6 +107,7 @@ impl Rig {
             limits: ratatoskr::search::engine_limits::Limits::default(),
             systemd: None,
             hold: None,
+            keep_warm: KeepWarm::OnDemand,
         }
     }
 
@@ -280,6 +281,45 @@ fn a_device_short_of_memory_starts_at_the_batch_context() {
             vec![Some("512".into()), Some("2048".into())],
             "the batch's own context, then more: {starts:?}"
         );
+        e.close().await;
+    });
+}
+
+/// Hrafn Task 36: `search.engine.keep-warm = always` keeps the engine up past its idle time (a cold start was 543 ms on
+/// the RX 7900 XTX and 1.7 s on an RTX 2060 laptop, a warm question 8 and 12 ms).
+#[test]
+fn keep_warm_always_keeps_the_engine_past_idle() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.keep_warm = KeepWarm::Always;
+        let e = LocalEngine::new(spec);
+        e.embed_docs(&texts(&["a"])).await.unwrap();
+        let pid = e.pid().expect("running");
+        clock::advance(IDLE * 3).await;
+        assert!(alive(pid), "still up after three idle times");
+        assert_eq!(e.pid(), Some(pid));
+        e.embed_docs(&texts(&["b"])).await.unwrap();
+        assert_eq!(r.starts().len(), 1, "no second start");
+        e.close().await;
+    });
+}
+
+/// Hrafn Task 36: `search.engine.keep-warm = on-demand` ends the engine after its idle time, as before.
+#[test]
+fn keep_warm_on_demand_stops_the_engine_when_idle() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.keep_warm = KeepWarm::OnDemand;
+        let e = LocalEngine::new(spec);
+        e.embed_docs(&texts(&["a"])).await.unwrap();
+        let pid = e.pid().expect("running");
+        clock::advance(IDLE).await;
+        skuld::wait_until("the engine exits after its idle time", 30, || {
+            (!alive(pid)).then_some(())
+        });
+        assert_eq!(e.pid(), None);
         e.close().await;
     });
 }

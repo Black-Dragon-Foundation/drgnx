@@ -96,6 +96,7 @@ fn engine() -> Arc<LocalEngine> {
         limits: ratatoskr::search::engine_limits::Limits::default(),
         systemd: None,
         hold: None,
+        keep_warm: ratatoskr::search::engine::KeepWarm::OnDemand,
     }))
 }
 

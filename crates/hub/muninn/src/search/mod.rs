@@ -270,6 +270,7 @@ impl Search {
                     let probe = Arc::new(engine_hold::Probe::new());
                     Arc::new(move |d: &str, own: &[i32]| probe.foreign(d, own))
                 }),
+                keep_warm: engine::KeepWarm::OnDemand,
             }));
             identity.get_or_insert_with(|| engine.identity());
             let rate = resolved.pin.rates.get(&device).copied().unwrap_or(0.0);

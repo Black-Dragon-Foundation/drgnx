@@ -101,6 +101,19 @@ pub struct EngineSpec {
     pub systemd: Option<PathBuf>,
     /// The look for another program on the device (a game, a training job); none: not looked for.
     pub hold: Option<HoldFn>,
+    /// Whether it stays up between requests (`search.engine.keep-warm`).
+    pub keep_warm: KeepWarm,
+}
+
+/// `search.engine.keep-warm`: whether the engine stays up between requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeepWarm {
+    /// Up from its first request until the hub stops (a question's vector in milliseconds, not a start's half second;
+    /// it holds its video memory, about 0.7 GB for the 0.6B model).
+    Always,
+    /// Started when a request needs it and ended after [`EngineSpec::idle`] without one.
+    #[default]
+    OnDemand,
 }
 
 /// A running engine.

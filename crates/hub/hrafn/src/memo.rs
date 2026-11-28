@@ -41,6 +41,8 @@ pub(crate) struct Memo {
     vectors: Option<Option<(String, i64)>>,
     pub lag: HashMap<(Option<String>, View), Counts>,
     pub signs: Option<Signs>,
+    /// How often the sign bits were read whole (every vector of the cache): [`crate::query::sign_loads`].
+    pub sign_loads: u64,
     pub graphs: crate::graph::Graphs,
 }
 
