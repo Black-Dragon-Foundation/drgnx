@@ -136,7 +136,10 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   <reason>`, the first non-blank line under its heading; the line wins over the ticks, and with no line the ticks
   decide (all steps ticked is `done`). A sync writes the graph's status into the line when a tick cannot say it
   (anything but `open`, and `done` for a task with no steps), keeping the reason; `open` and `done` with steps go back
-  to the ticks and the line goes. A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
+  to the ticks and the line goes, unless an `open` line has a reason: it stays as `open — <reason>`. A word that is
+  not a state is rewritten to the state it means: in an adopted mirror `in-progress — on the desktop` (a held word,
+  open, since a lease is an agent's: `norn::lifecycle::task::of_file`) becomes `open — on the desktop`; no second
+  copy of the word is kept. A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
   word is read with `saga::status::adopt_status`: a status as itself, a synonym as its status (`review` is
   `in-review`, `wip` is `running`, `merged` is `done`: `normalize`'s words); any other word is an error, never `open`.
   For the walker a word that is no status stays in the file as text, the ticks decide, and `records/import` lists it

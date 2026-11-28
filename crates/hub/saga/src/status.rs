@@ -297,7 +297,8 @@ fn org_keyword(status: &str) -> &'static str {
 
 /// The plan task piece RAW with its status set to STATUS and, when REASON is given, the line's reason; `None`: the text
 /// already says it, or STATUS is no graph status.  A status a tick cannot say goes into the line, its reason kept
-/// (REASON replaces it); `open` and `done` (with steps to tick) go back to the ticks.
+/// (REASON replaces it); `open` and `done` (with steps to tick) go back to the ticks, except an `open` whose line has a
+/// reason: the line stays, as `open — REASON`.
 pub fn task_with_status(raw: &str, status: &str, reason: Option<&str>) -> Option<String> {
     if !STATUSES.contains(&status)
         || (reason.is_none() && status_of("task", "task", raw).as_deref() == Some(status))
@@ -308,6 +309,8 @@ pub fn task_with_status(raw: &str, status: &str, reason: Option<&str>) -> Option
     let reason = reason.unwrap_or(&old);
     let steps: Vec<bool> = raw.lines().filter_map(is_step_line).collect();
     let out = match status {
+        // a line with a reason keeps it: a word that is no state is rewritten to the state it means
+        "open" if !reason.is_empty() => with_line(raw, Some(("open", reason))),
         "open" => {
             let bare = with_line(raw, None);
             if !steps.is_empty() && steps.iter().all(|d| *d) {

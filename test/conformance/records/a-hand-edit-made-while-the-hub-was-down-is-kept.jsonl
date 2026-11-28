@@ -1,4 +1,4 @@
-{"scenario": "records/a-hand-edit-made-while-the-hub-was-down-is-kept", "requires": ["v1", "test-hooks"], "doc": "the real path: a hub adopts a plan as a mirror, stops; the user edits the file while it is down; the next hub's start applies the edit from the mirror's row (an unattributed change of a field anyone may set), the task's status through its writer (the file's event, with its event row), the file keeps the edit and records/mirrors says clean."}
+{"scenario": "records/a-hand-edit-made-while-the-hub-was-down-is-kept", "requires": ["v1", "test-hooks"], "doc": "the real path: a hub adopts a plan as a mirror, stops; the user edits the file while it is down; the next hub's start applies the edit from the mirror's row (an unattributed change of a field anyone may set), the task's status through its writer (the file's event, with its event row), the file keeps the edit's meaning and its reason (`in-progress` is no state: the line is rewritten to the state it means, `open — on the desktop`) and records/mirrors says clean."}
 {"do": "root"}
 {"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n"}
 {"do": "start", "hub": "h"}
@@ -14,4 +14,4 @@
 {"do": "sql_expect", "sql": "select count(*) from event where kind = 'task' and json_extract(data, '$.op') = 'file'", "rows": [[2]]}
 {"do": "send", "conn": "d", "json": {"id": 3, "method": "records/mirrors", "params": {}}}
 {"do": "expect", "conn": "d", "json": {"id": 3, "result": {"mirrors": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "state": "clean"}]}}}
-{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "**Status:** in-progress — on the desktop\n"}
+{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "**Status:** open — on the desktop\n"}
