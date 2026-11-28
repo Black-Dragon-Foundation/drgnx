@@ -384,6 +384,16 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How busy the GPU may be while the engine embeds, in percent.",
     ),
     setting(
+        "search.engine.keep-warm",
+        S,
+        "Whether the local engine stays up between requests: always or on-demand.",
+    ),
+    setting(
+        "search.fresh-ms",
+        S,
+        "How long a query may embed the edits newer than the vectors, in ms.",
+    ),
+    setting(
         "search.ignore-rules",
         S,
         "Which files Quick Open and Find list: index or real.",
@@ -551,6 +561,11 @@ pub struct RuntimeValues {
     pub search_vram_limit: Option<u64>,
     /// `search.gpu-busy`: How busy the GPU may be while the engine embeds, in percent (batches are paced).
     pub search_gpu_busy: Option<u32>,
+    /// `search.engine.keep-warm`: Whether the local engine stays up between requests: `always` or `on-demand` (it ends
+    /// after five idle minutes). None: `always` (a start is 0.5 to 1.7 s, a warm question 8 to 12 ms: Hrafn Task 33).
+    pub search_engine_keep_warm: Option<String>,
+    /// `search.fresh-ms`: How long a query may embed the edits newer than the vectors, in ms (none: 150; 0: none).
+    pub search_fresh_ms: Option<u64>,
     /// Which files Quick Open, Find and the text search list: `index` (the index's filters) or `real`
     /// (the rows that listed them are switched off: `view/REPLACED.md`).
     pub search_ignore_rules: String,

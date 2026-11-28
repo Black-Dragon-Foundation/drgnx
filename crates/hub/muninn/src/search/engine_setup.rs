@@ -2,6 +2,7 @@
 //! devices they list, and the [`Plan`] that follows. One function ([`resolve`]) serves the engine's start, `doctor` and
 //! the download's consent, so they never disagree about the pinned device.
 
+use super::engine::KeepWarm;
 use super::engine_install::{dir_for, installed};
 use super::engine_limits::Limits;
 use super::engine_pick::{
@@ -16,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub struct EngineSettings {
     pub cfg: Config,
     pub limits: Limits,
+    /// `search.engine.keep-warm` (default `always`).
+    pub keep_warm: KeepWarm,
     /// A setting whose value is refused: it is named in `doctor`, and its default holds.
     pub errors: Vec<String>,
 }
@@ -50,12 +53,19 @@ impl EngineSettings {
         };
         s.cfg = cfg;
         s.limits = limits;
+        s.keep_warm = match v.search_engine_keep_warm.as_deref() {
+            Some("on-demand") => KeepWarm::OnDemand,
+            _ => KeepWarm::Always,
+        };
         s
     }
 
     /// What the engine's choice depends on, as a key: a different one builds the pool again.
     pub fn key(&self, on_battery: bool) -> String {
-        format!("{:?}|{:?}|{on_battery}", self.cfg, self.limits)
+        format!(
+            "{:?}|{:?}|{:?}|{on_battery}",
+            self.cfg, self.limits, self.keep_warm
+        )
     }
 }
 

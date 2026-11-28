@@ -256,7 +256,13 @@ impl Search {
                 exe,
                 gguf: engine_install::gguf_path(&self.models, gguf),
                 record: (gguf.record)(EMBED_TEXT_VERSION),
-                label: format!("the engine ({} on {device})", gguf.id),
+                // the status line names a warm engine: it holds its video memory between requests
+                label: match settings.keep_warm {
+                    engine::KeepWarm::Always => {
+                        format!("the engine ({} on {device}, kept warm)", gguf.id)
+                    }
+                    engine::KeepWarm::OnDemand => format!("the engine ({} on {device})", gguf.id),
+                },
                 ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
                 ubatch: hrafn_embed::models::QWEN3_MAX_TOKENS,
                 idle: engine::IDLE,
@@ -270,7 +276,7 @@ impl Search {
                     let probe = Arc::new(engine_hold::Probe::new());
                     Arc::new(move |d: &str, own: &[i32]| probe.foreign(d, own))
                 }),
-                keep_warm: engine::KeepWarm::OnDemand,
+                keep_warm: settings.keep_warm,
             }));
             identity.get_or_insert_with(|| engine.identity());
             let rate = resolved.pin.rates.get(&device).copied().unwrap_or(0.0);

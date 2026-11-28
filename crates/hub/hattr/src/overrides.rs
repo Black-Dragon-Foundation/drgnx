@@ -218,6 +218,14 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "search.memory-limit" => values.search_memory_limit = de(v)?,
         "search.vram-limit" => values.search_vram_limit = de(v)?,
         "search.gpu-busy" => values.search_gpu_busy = de(v)?,
+        "search.engine.keep-warm" => {
+            let s: String = de(v)?;
+            if !["always", "on-demand"].contains(&s.as_str()) {
+                return Err(refused("", "\"always\" or \"on-demand\""));
+            }
+            values.search_engine_keep_warm = Some(s);
+        }
+        "search.fresh-ms" => values.search_fresh_ms = de(v)?,
         "search.ignore-rules" => {
             let s: String = de(v)?;
             if !["index", "real"].contains(&s.as_str()) {
@@ -391,6 +399,8 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "search.memory-limit" => json!(values.search_memory_limit),
         "search.vram-limit" => json!(values.search_vram_limit),
         "search.gpu-busy" => json!(values.search_gpu_busy),
+        "search.engine.keep-warm" => json!(values.search_engine_keep_warm),
+        "search.fresh-ms" => json!(values.search_fresh_ms),
         "search.ignore-rules" => json!(values.search_ignore_rules),
         "agents.plugins" => json!(values.agents_plugins),
         "agents.hook-rules" => match &values.agents_hook_rules {

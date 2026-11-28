@@ -1,5 +1,6 @@
 //! The local engine (MP-8): `llama-server` of a pinned llama.cpp release ([`super::engine_install`]), a process the hub
-//! starts when a request needs it and ends after [`IDLE`] without one, like the built-in model's worker.
+//! starts when a request needs it and ends after [`IDLE`] without one, like the built-in model's worker; with
+//! `search.engine.keep-warm = "always"` ([`KeepWarm::Always`]) it stays up from its first request until the hub stops.
 //!
 //! - It is started through `draugr` in a process group of its own, with an allowlisted environment, as `llama-server -m
 //!   GGUF --embedding --pooling last -c CTX -b CTX -ub CTX -ngl 999 --host 127.0.0.1 --port 0 --no-webui`: a free port
@@ -109,11 +110,22 @@ pub struct EngineSpec {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeepWarm {
     /// Up from its first request until the hub stops (a question's vector in milliseconds, not a start's half second;
-    /// it holds its video memory, about 0.7 GB for the 0.6B model).
+    /// it holds its video memory, about 0.7 GB for the 0.6B model). The default: Task 33 measured a start at 543 ms
+    /// (RX 7900 XTX) and 1.7 s (RTX 2060), past a fresh query's whole time limit.
+    #[default]
     Always,
     /// Started when a request needs it and ended after [`EngineSpec::idle`] without one.
-    #[default]
     OnDemand,
+}
+
+impl KeepWarm {
+    /// The setting's value: `always` or `on-demand`.
+    pub fn name(self) -> &'static str {
+        match self {
+            KeepWarm::Always => "always",
+            KeepWarm::OnDemand => "on-demand",
+        }
+    }
 }
 
 /// A running engine.
@@ -569,7 +581,9 @@ impl LocalEngine {
             s.device.as_deref().unwrap_or("default")
         );
         self.shared.touch();
-        self.idle_timer(pid);
+        if s.keep_warm == KeepWarm::OnDemand {
+            self.idle_timer(pid);
+        }
         Ok(Running { port, ..r })
     }
 

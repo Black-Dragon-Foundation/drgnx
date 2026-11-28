@@ -92,7 +92,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `search.cache-cap` | no | a resource limit of the machine |
 | `search.battery-engine`, `search.gpus`, `search.battery-gpu`, `search.no-gpu` | no | a machine's power or GPU choice |
 | `search.gpus-noticed` | no | what you answered |
-| `search.cpu-limit`, `search.memory-limit`, `search.vram-limit`, `search.gpu-busy` | no | a resource limit of the machine |
+| `search.cpu-limit`, `search.memory-limit`, `search.vram-limit`, `search.gpu-busy`, `search.engine.keep-warm`, `search.fresh-ms` | no | a resource limit of the machine |
 | `search.ignore-rules` | no | whether dot paths and secret-looking names are left out of the index |
 
 An editor override of one of the "no" keys is not applied at once either: the hub holds it and asks you first.

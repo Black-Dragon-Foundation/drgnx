@@ -245,6 +245,8 @@ pub mod deny {
         "search.battery-gpu",
         "search.cache-cap",
         "search.cpu-limit",
+        "search.engine.keep-warm",
+        "search.fresh-ms",
         "search.gpu-busy",
         "search.gpus",
         "search.gpus-noticed",
