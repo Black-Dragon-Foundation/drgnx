@@ -71,6 +71,10 @@ value to allow. The value follows the command: a branch that changes the stage's
 allowed, so a change in a pull request can never ride on an allow you gave the stage by name. It may not use artifacts
 or keys.
 
+The allow binds the command, not the code the command runs. A host stage builds and runs the branch's own code on the
+runner with no container, so a command such as `cargo xtask measure` runs whatever the branch's `xtask` is. Allow a host
+stage only for trees you trust, and prefer to give it to the gate role (your own merged code).
+
 ## Presets
 
 A stage may name a `preset`: a toolchain's defaults as data. A preset says which commands the image needs (`tools`),
@@ -138,7 +142,8 @@ run is limited to some units, and how a result row names its unit).
   an unclaimed file reruns every unit. drgnx's `conformance` stage is split this way, one unit per group folder of
   `test/conformance`, so a scenario edit reruns one group. A stage with no `key-paths` keys as before. A stage with
   `key-paths` also keeps one whole-tree record (unit `.`, keyed on every input, claimed or not), written by a green run
-  that recorded every unit; `jobs green` asks for that record and never for a unit's.
+  that recorded every unit; `jobs green` asks for that record and never for a unit's. A gate check that finds it
+  missing runs every unit.
 - The `[gate]` (`stages`, `max-age`) is what `ratatoskr jobs green` asks the records about ([jobs](jobs.md)).
 
 ## Your own overlay
