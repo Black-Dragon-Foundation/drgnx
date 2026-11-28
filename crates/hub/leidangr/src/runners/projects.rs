@@ -551,6 +551,27 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_added_again_under_its_name_says_it_is_that_project() {
+        // [D] (the org hub's step 9: a stale registration's name hid that the copy was another history) a clone of a
+        // registered repository, added under the same name, is told it is that project already; another history under
+        // that name is told the name is taken
+        let t = tempfile::tempdir().unwrap();
+        let mut p = Projects::default();
+        let a = repo(t.path(), "a", "a", None);
+        let added = p.add(&a, Some("fx")).unwrap();
+        git(t.path(), &["clone", "-q", a.to_str().unwrap(), "c"]);
+        let c = t.path().join("c");
+        git(&c, &["remote", "remove", "origin"]);
+        let e = p.add(&c, Some("fx")).unwrap_err();
+        let want = format!("is project \"fx\" ({}) already", added.id);
+        assert!(e.message().contains(&want), "{e}");
+        let e = p
+            .add(&repo(t.path(), "b", "b", None), Some("fx"))
+            .unwrap_err();
+        assert!(e.message().contains("the name \"fx\" is project"), "{e}");
+    }
+
+    #[test]
     fn two_worktrees_are_one_project() {
         // [D] a linked worktree shares its clone's common dir: one project, one mapping
         let t = tempfile::tempdir().unwrap();

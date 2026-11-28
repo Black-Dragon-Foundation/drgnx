@@ -1203,6 +1203,23 @@ mod tests {
         }
     }
 
+    // [D] the usage is what a caller reads with no arguments or a wrong word: the runners' `jobs` lines are in it (the
+    // callers call `ratatoskr jobs` directly), and the runner's `feature` door
+    #[test]
+    fn the_usage_lists_the_jobs_lines() {
+        for line in [
+            "ratatoskr jobs [--once]",
+            "ratatoskr jobs check WORKTREE",
+            "ratatoskr jobs green WORKTREE|COMMIT",
+            "ratatoskr jobs why J",
+            "ratatoskr jobs project add PATH",
+            "ratatoskr jobs allow PROJECT CLASS",
+            "feature NAME F on|off --project P",
+        ] {
+            assert!(USAGE.contains(line), "the usage lacks {line:?}");
+        }
+    }
+
     #[test]
     fn mcp_bridge_parses() {
         let bridge = |target| {

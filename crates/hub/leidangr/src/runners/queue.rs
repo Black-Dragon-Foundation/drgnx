@@ -7186,6 +7186,45 @@ mod tests {
         })
     }
 
+    /// The end tick T told of job ID, as its result's text.
+    fn end_of(t: &Ticked, id: &str) -> Option<String> {
+        t.outcomes.iter().find_map(|o| match o {
+            Outcome::Done { id: i, result, .. } if i == id => Some(result.to_string()),
+            _ => None,
+        })
+    }
+
+    // [D] pure (the org hub's step 9, again: a fixture copy in no registered project waited 30 minutes, its image build
+    // refused here and kept off every runner): a job no machine can ever take ends at once, saying both why's; its
+    // stage then ends naming the artifact
+    #[test]
+    fn a_job_no_machine_can_take_ends_at_once_saying_why() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, false);
+            q.set_local_podman(true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let (mut s, art) = image_consumer("use", 'g');
+            s.spec.project = ProjectId::default();
+            s.place.unregistered = Some("its tree is in no registered project".into());
+            q.submit(s, 100);
+            let t = q.tick(100);
+            let end = end_of(&t, &art).unwrap_or_default();
+            assert!(
+                end.contains("build-net") && end.contains("no registered project"),
+                "the build ends at once, saying why: {end:?}"
+            );
+            let t = q.tick(101);
+            let end = end_of(&t, "use").unwrap_or_default();
+            assert!(
+                end.contains("ci"),
+                "the stage ends naming its artifact: {end:?}"
+            );
+        })
+    }
+
     use super::super::transport::{Channel, Channels, LinkError, Login, Transport};
 
     fn idle() -> Channels {
