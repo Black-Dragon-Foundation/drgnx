@@ -234,6 +234,38 @@ pub struct Snapshot {
     /// that keeps the state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<f64>,
+    /// Why it ended, once it has (its row is a tombstone then): the last snapshot an editor gets of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
+}
+
+/// Why a session ended.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Ended {
+    pub reason: EndedReason,
+    /// What the reason names: the lock's refusal, the last launch's failure, the profile that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum EndedReason {
+    /// `agents/stop` with no turn running.
+    UserStop,
+    /// `agents/kill`.
+    UserKill,
+    /// Its agent switched to a mode its lock refuses.
+    LockBroken,
+    /// Its agent exited (`agents.after-exit = end`, or the user ended it after the exit).
+    AgentExit,
+    /// Its agent would not come back after its retries.
+    ResumeFailed,
+    /// Its agent profile is gone.
+    ProfileGone,
+    /// Its row could not be read back.
+    Unreadable,
 }
 
 /// What woke the agent: the background item whose end came before a turn nobody asked for.

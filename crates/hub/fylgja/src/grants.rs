@@ -80,7 +80,9 @@ impl Ledger {
 
     /// The ledger as the session's records keep it (ROWS, read back at its launch): what it lists and refuses from now
     /// on.
-    pub fn restore(&self, _rows: Vec<Grant>) {}
+    pub fn restore(&self, rows: Vec<Grant>) {
+        *lock(&self.rows) = rows;
+    }
 
     /// Every grant, revoked ones too, oldest first.
     pub fn list(&self) -> Vec<Grant> {

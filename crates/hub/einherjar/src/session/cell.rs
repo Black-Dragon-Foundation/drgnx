@@ -356,6 +356,12 @@ impl SessionCell {
         {
             tracing::warn!(sid = self.id, "an ended session's rows not removed: {e}");
         }
+        // the editors' last snapshot of it says why it ended (no process: no entries, so no change number)
+        if let Some(snap) = self.snapshot() {
+            front
+                .editors()
+                .broadcast_agent(&self.id, json!({"id": self.id, "seq": 0, "session": snap}));
+        }
         front.say().stopped(&self.id);
         hub.drop_cell(self);
     }
@@ -397,6 +403,7 @@ impl SessionCell {
             "exit": exit.map(life::AgentExit::status),
             "stderr": exit.map(|e| e.stderr_tail.clone()).filter(|s| !s.is_empty()),
             "since": row.since as f64 / 1000.0,
+            "ended": life::ended_of(&row.life),
         }))
         .ok()
     }

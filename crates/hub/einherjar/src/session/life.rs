@@ -443,6 +443,29 @@ pub fn transition(
     fx
 }
 
+/// Why LIFE ended, as the wire says it (none: it has not).
+pub fn ended_of(life: &Life) -> Option<runstav::methods::agents::Ended> {
+    use runstav::methods::agents::{Ended, EndedReason as R};
+    let Life::Ended { reason, .. } = life else {
+        return None;
+    };
+    let (reason, why) = match reason {
+        EndReason::UserStop => (R::UserStop, None),
+        EndReason::UserKill => (R::UserKill, None),
+        EndReason::LockBroken { why } => (R::LockBroken, Some(why.clone())),
+        EndReason::AgentExit { exit } => (
+            R::AgentExit,
+            Some(exit.stderr_tail.clone()).filter(|s| !s.is_empty()),
+        ),
+        EndReason::ResumeFailed { tries, why } => {
+            (R::ResumeFailed, Some(format!("{tries} tries: {why}")))
+        }
+        EndReason::ProfileGone { name } => (R::ProfileGone, Some(name.clone())),
+        EndReason::Unreadable { why } => (R::Unreadable, Some(why.clone())),
+    };
+    Some(Ended { reason, why })
+}
+
 /// The epoch of the process a live or waiting session runs (none: no process of the session's runs).
 pub fn process(life: &Life) -> Option<u64> {
     match life {

@@ -99,6 +99,8 @@ impl Session {
         {
             tracing::warn!(sid = self.id, "an ended session's rows not removed: {e}");
         }
+        // the editors' last snapshot of it says why it ended
+        self.emit();
         let Some(front) = self.front() else { return };
         front.say().stopped(&self.id);
         front.agent_hub().remove(self);

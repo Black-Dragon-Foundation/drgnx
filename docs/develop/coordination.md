@@ -1056,8 +1056,8 @@ and the UI says "stops after its current step", never "pauses".
    these files again before you change them". Nothing changed (a chat's give reads only the edit history: its
    worktree is the user's checkout) sends "Continue." keyed `wheel:resumed` ("resumed by you"). The messages queued while held follow in order,
    and `agent-wheel {id, state: free}` goes out.
-5. **It lasts:** the hold survives an editor's disconnect and a hub restart (`<sid>.wheel.json` beside the queue,
-   with the snapshot's tree and the boundary's record); the hub never gives the wheel back on its own. While held the supervisor's rules
+5. **It lasts:** the hold survives an editor's disconnect and a hub restart (the `Wheel` hold of the session's row,
+   `asession` in runtime.db, with the snapshot's tree and the boundary's record); the hub never gives the wheel back on its own. While held the supervisor's rules
    (`silent`, `repeat`, …) and the plan run's `stale` rule pass the session by.
 
 The order logic is pure (`wheel::{take, turn_ended, give}` over the wheel and the session's turn core, under the

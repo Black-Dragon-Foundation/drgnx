@@ -63,10 +63,32 @@ pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
 /// Session SID's Always grants as its records keep them (`always:SID:KEY`, revoked ones too), oldest first: what its
 /// ledger is restored from at a launch.
 pub async fn load_grants(
-    _db: &norn::store::CoordDb,
-    _sid: &str,
+    db: &norn::store::CoordDb,
+    sid: &str,
 ) -> Vec<runstav::methods::agents::Grant> {
-    Vec::new()
+    let prefix = format!("always:{sid}:");
+    let read = db
+        .read(move |c| {
+            let mut q = c.prepare(
+                "select data from entity where kind = 'always' \
+                 and substr(id, 1, length(?1)) = ?1 order by n",
+            )?;
+            let rows = q
+                .query_map([&prefix], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await;
+    match read {
+        Ok(rows) => rows
+            .iter()
+            .filter_map(|d| serde_json::from_str(d).ok())
+            .collect(),
+        Err(e) => {
+            tracing::warn!(sid, "the session's Always grants not read: {e}");
+            Vec::new()
+        }
+    }
 }
 
 /// A recorded session: sid, name, profile, role, cwd, task, job, acp id, parent, started.
@@ -519,6 +541,9 @@ pub async fn relaunch(
         kept.as_ref()
             .and_then(|entries| last_user_message(entries, s.ask_channel())),
     );
+    // its Always grants as its records keep them, revoked ones too: a revoked one is asked again (F4)
+    s.grants
+        .restore(load_grants(&front.writer().db, &sid).await);
     if let Some(entries) = kept {
         // its steps go on from its last in the step table: an entry's `step` is that table's seq
         let last = last_step(&front.writer().db, &sid).await;

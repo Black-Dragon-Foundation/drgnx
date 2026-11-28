@@ -1020,8 +1020,8 @@ resume, the tick goes on from the store with the same workers, and the wakes sti
   and discarded by the user's kill (`agents/kill`, or `agents/stop` with no turn running) goes back to `queued`
   (`deliver::put_back`), so its recipient's next session gets it.
 - **A queued message stays in the store** and is delivered after the sessions are back
-  ([coordination.md](coordination.md#delivery-the-hub)); a prompt queued in a session is read back from its
-  `<sid>.queue.json`.
+  ([coordination.md](coordination.md#delivery-the-hub)); a prompt queued in a session is read back from its row
+  (`asession` in runtime.db, "Sessions across a restart").
 
 ## Rewind and fork
 
@@ -1327,7 +1327,8 @@ What crosses the socket is JSON shaped by the record schemas of `core/drgnx-reco
 - A `Snapshot` is `drgnx-records-session` (`status`, `via`, `mode` are strings of closed lists), an `Entry` is
   `drgnx-records-entry` (its `text` joined by the hub, `drgnx-agents-join-text`).
 - `agents/list` answers `{sessions: [Snapshot]}`, `agents/get` `{session, entries, seq}`; the events `agent`
-  `{id, seq, session}` and `agent-entries` `{id, seq, entries: [[index, Entry]]}`.
+  `{id, seq, session}` (a session's last one carries `ended: {reason, why?}`: `user-stop`, `user-kill`, `lock-broken`,
+  `agent-exit`, `resume-failed`, `profile-gone` or `unreadable`) and `agent-entries` `{id, seq, entries: [[index, Entry]]}`.
 - `events` and `events/since` rows carry `data` as an object (the store's column, parsed), or no `data`.
 - The editor's mirror (`drgnx-agents-mirror`) decodes with `drgnx-records-from-json`: status and entry types become
   symbols, and a record that does not decode (an unknown type, a wrong shape) is skipped with one message.
@@ -1944,7 +1945,7 @@ and name. The session is recorded in `runtime.db` (`asession`, migration 5) and 
   setting `drgnx-agents-start-env-names` and must not be `refused_env_name` (a name with KEY, TOKEN, SECRET, PASSWORD,
   PASSPHRASE or CREDENTIAL in it) nor a provider's `key_env` (as `env/set`), else `invalid-params` at `env[i].name`; the values are added to the launch plan's
   environment last, so they win over the profile's and the lock's. The hub keeps them in the session's notes
-  (`meta.json`, 0600 in its own folder): a session it restarts or resumes gets them again, checked against the settings
+  (the `meta` column of its `asession` row in runtime.db, 0600): a session it restarts or resumes gets them again, checked against the settings
   as they are then (a name taken off the list since, or now a provider's `key_env`, is left out and logged). The mirror (`drgnx-agents-mirror-start`) fills `env` from the hook and
   drops, with one notice, the names the hub would refuse. The mirror also runs `drgnx-agents-task-functions` for hub
   sessions that have a task: `start` when a session is first seen, `turn-start` when a turn begins and `turn-end` when
@@ -2579,10 +2580,13 @@ view's connection only.
 ### After a restart
 
 `Hub::shutdown` (server end) ends every session's process group and leaves the rows, transcripts and queues.
-`Hub::resume_all` (a background task after the settings are read) reads `asession`, starts each profile's agent and
-brings the session back: `session/resume` when the agent advertises it, else `session/load` (the agent replays its
-history, and the transcript is not used), else the row stays for the next start. The transcript and the queue are
-read back, and the first queued prompt is delivered. `restart-when-idle` counts the hub's busy sessions: a running
+`Hub::resume_all` (a background task after the settings are read) reads `asession`, makes each session's cell from
+its row (`life::restart`: a live or waiting session resumes, a closed or exited one stays down until a door calls)
+and launches the ones that resume: `session/resume` when the agent advertises it, else `session/load` (the agent
+replays its history, and the transcript is not used). A launch that fails is retried at its backoff and, after its
+tries, ends the session (`ended: {reason: resume-failed}` in its last snapshot); a profile that is gone ends it at once
+(`profile-gone`). The transcript (its running tool calls marked `orphaned: hub-restarted`), the queue and the Always
+grants (from their `always:<sid>:*` records, revoked ones too) are read back, and the first queued prompt is delivered. `restart-when-idle` counts the hub's busy sessions: a running
 turn delays the restart, an idle session does not.
 
 ## Rows
