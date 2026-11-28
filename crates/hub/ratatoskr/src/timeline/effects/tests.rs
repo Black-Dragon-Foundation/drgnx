@@ -327,18 +327,18 @@ fn lists_queued_and_remote_jobs() {
     step(&f, "s1", 1, 0.0, None, 0).await;
     db.write(|c| {
         Ok(c.execute_batch(
-            "insert into rq_job (id, spec, own, effective, trust, project, state, submitted, attempt) values \
-             ('q1', '{\"session\": \"s1\"}', 3, 3, 'own', 'p', 'queued', 1.0, 0), \
-             ('r1', '{\"session\": \"s1\"}', 3, 3, 'own', 'p', 'running', 1.0, 1), \
-             ('q2', '{\"session\": \"s2\"}', 3, 3, 'own', 'p', 'queued', 1.0, 0); \
-             insert into rq_attempt (job, attempt, nonce, runner, placed, state) values \
-             ('r1', 1, 'n', 'box', 2.0, 'running');",
+            "insert into job (id, phase, body) values \
+             ('q1', 'ready', '{\"session\": \"s1\", \"phase\": {\"Ready\": {}}}'), \
+             ('r1', 'running', '{\"session\": \"s1\", \"phase\": {\"Running\": {\"site\": {\"Runner\": \"box\"}}}}'), \
+             ('h1', 'running', '{\"session\": \"s1\", \"phase\": {\"Running\": {\"site\": \"Local\"}}}'), \
+             ('e1', 'ended', '{\"session\": \"s1\", \"phase\": {\"Ended\": {}}}'), \
+             ('q2', 'ready', '{\"session\": \"s2\", \"phase\": {\"Ready\": {}}}');",
         )?)
     })
     .await
     .unwrap();
     let e = of(&f, &target("s1", 1)).await.unwrap();
-    assert_eq!(e.jobs_running, ["q1 (queued)", "r1 (on box)"]);
+    assert_eq!(e.jobs_running, ["h1 (here)", "q1 (queued)", "r1 (on box)"]);
 })
 }
 

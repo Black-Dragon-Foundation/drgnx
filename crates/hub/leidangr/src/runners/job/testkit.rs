@@ -37,6 +37,8 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         pending: serde_json::Value::Null,
         input: None,
         builds: None,
+        shared_why: None,
+        placed_why: None,
         attempt: 0,
         phase: Phase::Ready {
             why: Why::New(None),

@@ -171,8 +171,8 @@ fn remote_refs(store: &Path, commit: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// The session's jobs that run or wait: the hub's own (by the session that started each), then the runners queue's
-/// queued rows and remote attempts (`runtime.db`), each named with where it runs.
+/// The session's jobs that run or wait: the hub's own (by the session that started each), then the job store's live
+/// jobs (`runtime.db`'s `job` table), each named with where it runs: the runner its phase names, or here.
 async fn jobs(front: &dyn Host, sid: &str) -> Vec<String> {
     let mut out: Vec<String> = front
         .exec()
@@ -188,9 +188,10 @@ async fn jobs(front: &dyn Host, sid: &str) -> Vec<String> {
     let rows: Vec<(String, String, Option<String>)> = db
         .read(move |c| {
             let mut st = c.prepare(
-                "select j.id, j.state, a.runner from rq_job j left join rq_attempt a \
-                 on a.job = j.id and a.attempt = j.attempt and j.attempt > 0 \
-                 where json_extract(j.spec, '$.session') = ?1 and j.state in ('queued', 'running') order by j.id",
+                "select id, phase, coalesce(json_extract(body, '$.phase.Offered.runner'), \
+                 json_extract(body, '$.phase.Detached.runner'), json_extract(body, '$.phase.Running.site.Runner'), \
+                 json_extract(body, '$.phase.Stopping.site.Runner')) from job \
+                 where json_extract(body, '$.session') = ?1 and phase != 'ended' order by id",
             )?;
             let rows = st.query_map([&s], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -202,7 +203,7 @@ async fn jobs(front: &dyn Host, sid: &str) -> Vec<String> {
         });
     for (id, state, runner) in rows {
         let line = match (state.as_str(), runner) {
-            ("queued", _) => format!("{id} (queued)"),
+            ("held" | "ready", _) => format!("{id} (queued)"),
             (_, Some(r)) => format!("{id} (on {r})"),
             _ => format!("{id} (here)"),
         };

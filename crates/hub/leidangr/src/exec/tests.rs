@@ -1482,7 +1482,7 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
     })
 }
 
-/// [D] (files and a store): a queued job an older hub left as `pending.json` is read into `rq_job` once, its file
+/// [D] (files and a store): a queued job an older hub left as `pending.json` is entered in the job store once, its file
 /// then gone, and a second open (the next hub) reads nothing twice. No slot here (fixed 0), so it stays queued.
 #[test]
 fn a_queued_pending_json_is_read_once() {
@@ -1524,14 +1524,13 @@ fn a_queued_pending_json_is_read_once() {
             let db = db.clone();
             async move {
                 db.read(|c| {
-                    let mut st = c.prepare("select id, own, state, spec from rq_job")?;
+                    let mut st = c.prepare("select id, phase, body from job")?;
                     let rows = st
                         .query_map([], |r| {
                             Ok((
                                 r.get::<_, String>(0)?,
-                                r.get::<_, i64>(1)?,
+                                r.get::<_, String>(1)?,
                                 r.get::<_, String>(2)?,
-                                r.get::<_, String>(3)?,
                             ))
                         })?
                         .collect::<Result<Vec<_>, _>>()?;
@@ -1555,15 +1554,15 @@ fn a_queued_pending_json_is_read_once() {
             r
         };
         let first = opened(db.clone());
-        let got = skuld::wait_until_async("the pending job in rq_job", 30, || {
+        let got = skuld::wait_until_async("the pending job in the job store", 30, || {
             let rows = rows();
             async move { Some(rows.await).filter(|r| !r.is_empty()) }
         })
         .await;
         assert_eq!(got.len(), 1, "{got:?}");
-        let (id, own, state, spec) = &got[0];
-        assert_eq!((id.as_str(), *own, state.as_str()), ("xolder", 3, "queued"));
-        assert!(spec.contains("echo older"), "{spec}");
+        let (id, phase, body) = &got[0];
+        assert_eq!((id.as_str(), phase.as_str()), ("xolder", "ready"));
+        assert!(body.contains("echo older"), "{body}");
         skuld::wait_until_async("pending.json to go", 30, || {
             std::future::ready((!dir.join("pending.json").exists()).then_some(()))
         })
@@ -1571,7 +1570,7 @@ fn a_queued_pending_json_is_read_once() {
         assert_eq!(first.get("xolder").unwrap().status, ExecStatus::Queued);
         drop(first);
         let second = opened(db.clone());
-        // its queue holds it again (from rq_job: the file is gone), and says why it waits
+        // its queue holds it again (from the job store: the file is gone), and says why it waits
         let row = skuld::wait_until_async("the next hub's queue to hold it", 30, || {
             std::future::ready(second.get("xolder").filter(|r| r.waiting.is_some()))
         })
@@ -1947,54 +1946,6 @@ fn a_read_after_a_restart_waits_for_the_queue_to_be_put_back() {
         );
         crate::soft::done(r.stop("xq").await.map(|_| ()), "tests");
     });
-}
-
-/// [D] (the org hub's step 9: an image build the queue made had no folder, so a restart left it out and its row and its
-/// stages' rows stayed queued forever) an artifact build kept in `runtime.db` comes back at a restart though it has no
-/// folder (the queue makes it; nothing writes a meta for it until it runs here); a job with an end, or a job of no build
-/// with no folder, does not
-#[test]
-fn a_queue_made_build_comes_back_at_a_restart() {
-    let stored = |build: bool| {
-        let mut spec = crate::runners::queue::blank_spec("artx");
-        if build {
-            spec.derived.build = Some(forseti::ArtifactBuild {
-                kind: "image".into(),
-                key: forseti::ArtifactKey("a".repeat(64)),
-                name: "ci".into(),
-                steps: vec![],
-                keep: None,
-                image: None,
-            });
-        }
-        crate::runners::queue::Stored {
-            submit: crate::runners::queue::Submit {
-                id: "artx".into(),
-                session: None,
-                own: forseti::Priority::P3,
-                spec,
-                place: Default::default(),
-                pending: serde_json::Value::Null,
-                inputs: None,
-            },
-            submitted: 1,
-            state: "queued".into(),
-            attempt: 0,
-        }
-    };
-    assert!(
-        restorable(&stored(true), false, false),
-        "a build with no folder"
-    );
-    assert!(!restorable(&stored(true), true, true), "a build that ended");
-    assert!(
-        !restorable(&stored(false), false, false),
-        "no build, no folder"
-    );
-    assert!(
-        restorable(&stored(false), true, false),
-        "a job with its folder"
-    );
 }
 
 /// A hub with no folder of jobs has nothing to put back: a read does not wait for it.

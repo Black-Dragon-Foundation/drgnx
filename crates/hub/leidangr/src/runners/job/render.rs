@@ -48,8 +48,14 @@ pub fn why(w: &Why) -> String {
     match w {
         Why::New(None) => "not looked at yet".into(),
         Why::New(Some(r)) => format!("back in the queue: {}", requeue(*r)),
-        Why::Behind(p) => format!("behind {p:?} work"),
-        Why::Drain(m) => format!("{m} drains for a whole-machine run"),
+        Why::Behind(p) => super::super::queue::wait_text(&forseti::WaitReason::Behind(*p)),
+        Why::Drain(m) => format!("{m}: the machine is draining"),
+        Why::DrainGaveUp(m) => {
+            let min = forseti::drain::DRAIN_ABANDON_S / 60;
+            format!(
+                "{m}: its machine didn't empty in {min} min: the drain gave up, and starts again in {min} min"
+            )
+        }
         Why::Card(r) => super::super::queue::wait_text(r),
         Why::Machines(each) => machines(each),
     }

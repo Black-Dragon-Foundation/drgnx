@@ -44,6 +44,13 @@ snapshot, whatever you edit meanwhile.
   runner feature local build-net on --project P); desktop: benched (ratatoskr runner unbench desktop)`. With no runner
   at all it says `ratatoskr runner add HOST`. A runner that is only away for now (unreachable, draining) keeps the job
   waiting, and the wait names each machine the same way.
+- A wait that may never be met ends after an hour (`jobs.wait-limit`), or after the job's own time box when that is
+  shorter: a machine that never comes back, a priority that stays ahead, a refusal no card of yours answers. It ends
+  as infra, naming each machine with when it was last heard from. A job queued behind others (a machine full, the
+  head of the queue holding its room, a drain) waits as long as they run: each of them has its own time box, so the
+  wait ends when they do, and the job then runs.
+- The hub keeps every job in one store (`runtime.db`), so a restart reads back exactly what waited and what ran. The
+  jobs queued when you upgrade to this store are not carried over: start them again.
 - Waits are announced: `--wait` says why a stage waits when the wait starts, when its reason changes to another kind, and
   every five minutes while it lasts; a job that waits ten minutes is also said so, once. The hub keeps each job's waits
   (14 days) and `jobs why J` lists them: `waited 12 min for: …`.

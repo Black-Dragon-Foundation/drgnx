@@ -36,7 +36,7 @@ pub struct Meta {
     /// A user's job's name.
     #[serde(default)]
     pub name: Option<String>,
-    /// The job is in the queue (`runtime.db`'s `rq_job` holds what to start); it has no process here yet.
+    /// The job is in the queue (the job store's `job` row holds what to start); it has no process here yet.
     #[serde(default)]
     pub queued: bool,
     /// Where it runs: `local`, or a runner's name; none while it waits.

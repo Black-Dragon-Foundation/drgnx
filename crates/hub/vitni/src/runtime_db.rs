@@ -22,9 +22,8 @@
 //! - `delegation` (8): the cells a manager handed a worker (`sid` → JSON), so a restarted worker never runs wider than
 //!   its manager delegated ([`crate::manager`]); a worker whose row is missing gets nothing and a card.
 //!
-//! - the queue (9; `rq_history.io_mib` 15): `rq_job`, `rq_attempt`, `rq_offer`, `rq_admission`, `rq_detached`, `rq_input`, `rq_history`
-//!   and `rq_rows`, the runners design's §7.4 columns (`rq_input.commit_sha` is its `commit`, a word SQL keeps)
-//!   ([`crate::runners::queue`]).
+//! - the queue (9; `rq_history.io_mib` 15): `rq_history` and `rq_rows`, the runners design's §7.4 columns
+//!   ([`crate::runners::queue`]); its job tables went with the job store (21).
 //!
 //! - the plugins (10): `plugin` (the hash last seen on disk, the hash the user approved with when and the manifest's
 //!   whole reach as JSON, and whether it is switched on) and `plugin_kv` (a plugin's key-value store, shared by the
@@ -57,6 +56,9 @@
 //!   with its typed reason in it: the job's only truth), `job_artifact` (each artifact key's row: the job that builds
 //!   it, where it was evicted) and `job_event` (each job's phase history, what `jobs why` shows)
 //!   (`leidangr::runners::job`).
+//! - the job store's inputs and attempts (21): `job_input` (each job's frozen inputs as JSON) and `attempt` (each
+//!   attempt on a runner as the attempt protocol has it, written through); `rq_job`, `rq_attempt`, `rq_offer`,
+//!   `rq_admission`, `rq_detached` and `rq_input` are dropped (jobs queued at the switch are lost).
 //!
 //! A file of a newer schema (left by a newer binary before an `update --back`) is moved aside, with its `-wal` and
 //! `-shm`, as `runtime.db.newer-N-UNIXTIME`, and a new one made.  From migration 2 that loses the sessions it held:
@@ -199,6 +201,13 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
          phase text not null); \
          create index job_event_job on job_event(job, id);",
     ),
+    (
+        21,
+        "create table job_input(job text primary key, body text not null); \
+         create table attempt(job text not null, n integer not null, body text not null, primary key(job, n)); \
+         drop table rq_job; drop table rq_attempt; drop table rq_offer; drop table rq_admission; \
+         drop table rq_detached; drop table rq_input;",
+    ),
 ];
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
@@ -315,61 +324,12 @@ mod tests {
         store.shutdown();
         let c = urdr::open_readonly(&dir.path().join("runtime.db")).unwrap();
         let want: &[(&str, &[&str])] = &[
-            (
-                "rq_job",
-                &[
-                    "id",
-                    "spec",
-                    "own",
-                    "effective",
-                    "trust",
-                    "pin",
-                    "project",
-                    "input_key",
-                    "state",
-                    "submitted",
-                    "attempt",
-                ],
-            ),
-            (
-                "rq_attempt",
-                &[
-                    "job",
-                    "attempt",
-                    "nonce",
-                    "runner",
-                    "placed",
-                    "grant",
-                    "state",
-                    "verdict",
-                    "log_offset",
-                ],
-            ),
-            (
-                "rq_offer",
-                &["id", "job", "attempt", "runner", "sent", "expires"],
-            ),
-            (
-                "rq_admission",
-                &["job", "attempt", "runner", "grant", "admitted"],
-            ),
-            (
-                "rq_detached",
-                &["job", "attempt", "runner", "since", "grace_until", "reason"],
-            ),
-            (
-                "rq_input",
-                &[
-                    "key",
-                    "commit_sha",
-                    "tree",
-                    "manifest_hash",
-                    "manifest",
-                    "extras",
-                    "created",
-                    "last_used",
-                ],
-            ),
+            // the job store (20, 21): a job's only truth, its history, its inputs and its attempts
+            ("job", &["id", "phase", "ended_at", "body"]),
+            ("job_artifact", &["key", "builder", "body"]),
+            ("job_event", &["id", "job", "at", "phase"]),
+            ("job_input", &["job", "body"]),
+            ("attempt", &["job", "n", "body"]),
             (
                 "rq_history",
                 &[

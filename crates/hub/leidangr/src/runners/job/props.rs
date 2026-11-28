@@ -4,12 +4,16 @@
 //! After every step:
 //! 1. a job that ends drops its attempt's maps ([`Effect::Forget`]);
 //! 2. a wait on machines names a machine that may still take the job (else the job has ended);
-//! 3. a wait on machines has a deadline within the wait limit, a card none; past it the job ends; a need that ended
+//! 3. a wait on machines has a deadline within the wait limit, a card and a wait the jobs ahead bound none; past it the
+//!    job ends; a need that ended
 //!    without passing has ended its consumer;
 //! 4. a stopped job is never ready, held or offered again;
 //! 5. a restart reads back what was written, and a second restart changes nothing;
 //! 6. a job is never placed where one of its artifacts is not;
 //! 7. an end never changes.
+//!
+//! And at the end of every sequence (8): with the clock past every bound and the jobs ahead ended, every job has
+//! ended or waits only on the user (a card, or the job it needs waits on one).
 
 use super::phase::{Class, Phase, Requeue, Site, Stop, Why};
 use super::store::Store;
@@ -51,7 +55,7 @@ fn op() -> impl Strategy<Value = Op> {
         i.clone().prop_map(Op::GraceEnd),
         i.clone().prop_map(Op::Requeue),
         i.clone().prop_map(Op::Stop),
-        (i.clone(), 0u8..3).prop_map(|(i, w)| Op::Waits(i, w)),
+        (i.clone(), 0u8..4).prop_map(|(i, w)| Op::Waits(i, w)),
         (i, any::<bool>()).prop_map(|(i, y)| Op::Card(i, y)),
         (0u64..2 * LIMIT_S).prop_map(Op::Clock),
         Just(Op::Restart),
@@ -66,9 +70,21 @@ fn site(s: u8) -> Site {
     }
 }
 
-/// The wait W: every machine needs the user, one may still take it, or a card.
+/// The wait W: every machine needs the user, one may still take it, this machine full (the jobs ahead bound it), or a
+/// card.
 fn why(w: u8) -> Why {
     match w {
+        2 => Why::Machines(vec![
+            refusal(
+                "local",
+                WaitReason::NoRoom {
+                    need_mib: 64,
+                    free_mib: 0,
+                },
+                Class::Transient,
+            ),
+            refusal("r1", WaitReason::Pinned, Class::Never),
+        ]),
         0 => Why::Machines(vec![
             refusal(
                 "r1",
@@ -237,7 +253,7 @@ impl Run {
         for j in self.store.jobs() {
             match &j.phase {
                 Phase::Ready {
-                    why: Why::Machines(each),
+                    why: w @ Why::Machines(each),
                     since,
                     deadline,
                 } => {
@@ -246,13 +262,20 @@ impl Run {
                         "invariant 2: {} waits only on the user: {each:?}",
                         j.id
                     );
-                    let d = deadline.expect("invariant 3: a wait on machines has a deadline");
-                    assert!(d <= since + LIMIT_S, "invariant 3: {d} within the limit");
-                    assert!(
-                        self.now <= d,
-                        "invariant 3: {} waits past its deadline",
-                        j.id
-                    );
+                    if w.bounded_by_others() {
+                        assert_eq!(
+                            *deadline, None,
+                            "invariant 3: a wait the jobs ahead bound has no deadline"
+                        );
+                    } else {
+                        let d = deadline.expect("invariant 3: a wait on machines has a deadline");
+                        assert!(d <= since + LIMIT_S, "invariant 3: {d} within the limit");
+                        assert!(
+                            self.now <= d,
+                            "invariant 3: {} waits past its deadline",
+                            j.id
+                        );
+                    }
                 }
                 Phase::Ready {
                     why: Why::Card(_),
@@ -318,6 +341,50 @@ proptest! {
         for op in &ops {
             run.step(op);
             run.check();
+        }
+        run.settle();
+    }
+}
+
+impl Run {
+    /// Invariant 8 (everything reaches an end, or waits only on the user): the clock past every bound, the jobs ahead
+    /// end (each attempt's verdict comes), so a wait they bound meets only the machines that may never take it, and
+    /// its deadline ends it; a card waits for the user, without a deadline.
+    fn settle(&mut self) {
+        for _ in 0..IDS.len() + 1 {
+            for j in self.store.live() {
+                match &j.phase {
+                    Phase::Offered { .. }
+                    | Phase::Running { .. }
+                    | Phase::Detached { .. }
+                    | Phase::Stopping { .. } => self.apply(&j.id, Event::Verdict(Verdict::Pass)),
+                    Phase::Ready {
+                        why: Why::Card(_), ..
+                    } => {}
+                    Phase::Ready { .. } => self.apply(&j.id, Event::Waits(why(1))),
+                    Phase::Held(_) | Phase::Ended(_) => {}
+                }
+            }
+            self.step(&Op::Clock(2 * LIMIT_S + 1));
+            self.check();
+        }
+        let live: BTreeSet<String> = self.store.live().into_iter().map(|j| j.id).collect();
+        for j in self.store.live() {
+            let on_the_user = match &j.phase {
+                Phase::Ready {
+                    why: Why::Card(_),
+                    deadline,
+                    ..
+                } => deadline.is_none(),
+                // held for a job that waits on the user's card
+                Phase::Held(super::phase::Held::Needs(ids)) => ids.iter().all(|n| live.contains(n)),
+                _ => false,
+            };
+            assert!(
+                on_the_user,
+                "invariant 8: {} never ends: {:?}",
+                j.id, j.phase
+            );
         }
     }
 }

@@ -306,6 +306,7 @@ fn queue_with_r1(
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(Admission::Fixed(1), dir),
         db: None,
+        store: dir.join("runtime.db"),
     });
     q.adopt("xbusy", Priority::P1, now());
     let (channels, child) = serve("r1", root, prefix, hub);
@@ -494,6 +495,7 @@ mod queue {
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
                 db: None,
+                store: dir.path().join("runtime.db"),
             });
             q.adopt("xbusy", Priority::P1, now());
             let (channels, _child) = serve(r1, &root, prefix, hub);
@@ -625,6 +627,7 @@ mod drill {
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
                 db: None,
+                store: dir.path().join("runtime.db"),
             });
             q.adopt("xbusy", Priority::P1, now());
             let runner = |name: &str, grace_s: u64| RemoteRunner {
@@ -925,6 +928,7 @@ mod watchdog {
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
                 db: None,
+                store: dir.path().join("runtime.db"),
             });
             // this machine's one slot is taken, so the requeued job has nowhere to go
             q.adopt("xbusy", Priority::P1, now());
@@ -979,7 +983,9 @@ mod watchdog {
                         }
                         outcomes.extend(q.on_link(ev, now()));
                         got = q.row("xspot").filter(|r| {
-                            r.waiting.as_deref().is_some_and(|w| w.contains("requeued"))
+                            r.waiting
+                                .as_deref()
+                                .is_some_and(|w| w.contains("back in the queue"))
                         });
                     }
                     if got.is_none() {
@@ -990,7 +996,7 @@ mod watchdog {
                 .await;
             assert_eq!(
                 row.waiting.as_deref(),
-                Some("requeued (infra: preempted)"),
+                Some("back in the queue: preempted"),
                 "{row:?}"
             );
             assert_eq!(row.machine, None, "{row:?}");

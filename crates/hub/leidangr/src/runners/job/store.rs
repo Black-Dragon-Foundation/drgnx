@@ -3,6 +3,8 @@
 //! result, with what it causes to the jobs that need it, in one transaction. Nothing is kept in memory: every read is a
 //! query on the store's own connection.
 
+use super::super::attempts::Attempt;
+use super::super::sync::Frozen;
 use super::phase::{End, Held, How, Job, Phase};
 use super::transition::{self, Ctx, Effect, Event};
 use serde::{Deserialize, Serialize};
@@ -192,7 +194,17 @@ impl Store {
     /// JOB enters: held for the needs not ended, ended at once when one failed, else ready. A need the store doesn't
     /// hold is refused, naming it; so is an id it holds, unless that one has ended (a build's id is its key's: a new
     /// build of it starts over).
-    pub fn submit(&mut self, mut job: Job, ctx: &Ctx) -> villa::Result<Vec<(String, Effect)>> {
+    pub fn submit(&mut self, job: Job, ctx: &Ctx) -> villa::Result<Vec<(String, Effect)>> {
+        self.enter(job, None, ctx)
+    }
+
+    /// [`Store::submit`] with the inputs frozen for it (kept in `job_input` in the same transaction).
+    pub fn enter(
+        &mut self,
+        mut job: Job,
+        inputs: Option<&Frozen>,
+        ctx: &Ctx,
+    ) -> villa::Result<Vec<(String, Effect)>> {
         if self.get(&job.id).is_some_and(|j| j.phase.ended().is_none()) {
             return Err(villa::Error::invalid(format!(
                 "job {} is in the queue already",
@@ -218,9 +230,10 @@ impl Store {
         }
         job.attempt = 0;
         job.submitted = ctx.now;
+        job.input = inputs.map(|f| f.input_key.clone());
         let mut fx = vec![];
         job.phase = if let Some((need, verdict)) = failed {
-            let text = format!("needed job {need} ended {verdict}");
+            let text = format!("needed job {need} failed");
             fx.push((
                 job.id.clone(),
                 Effect::Ended(forseti::Verdict::Infra(text.clone())),
@@ -236,12 +249,122 @@ impl Store {
             Phase::Held(Held::Needs(left))
         };
         let tx = self.c.unchecked_transaction().map_err(db)?;
-        tx.execute("delete from job_event where job = ?1", [&job.id])
+        for t in ["job_event", "job_input", "attempt"] {
+            tx.execute(&format!("delete from {t} where job = ?1"), [&job.id])
+                .map_err(db)?;
+        }
+        if let Some(f) = inputs {
+            tx.execute(
+                "insert into job_input(job, body) values (?1, ?2)",
+                (&job.id, encode(f)?),
+            )
             .map_err(db)?;
+        }
         put(&tx, &job, None, ctx.now)?;
         tx.commit().map_err(db)?;
         self.wrote(Write { put: vec![job] });
         Ok(fx)
+    }
+
+    /// JOB enters ended as END (the queue refused it at its entry: an artifact nothing says how to build): its end is
+    /// kept as any other.
+    pub fn submit_ended(&mut self, mut job: Job, end: End) -> villa::Result<Vec<(String, Effect)>> {
+        if self.get(&job.id).is_some_and(|j| j.phase.ended().is_none()) {
+            return Err(villa::Error::invalid(format!(
+                "job {} is in the queue already",
+                job.id
+            )));
+        }
+        let at = end.at;
+        let fx = vec![(job.id.clone(), Effect::Ended(end.verdict.clone()))];
+        job.attempt = 0;
+        job.submitted = at;
+        job.phase = Phase::Ended(end);
+        let tx = self.c.unchecked_transaction().map_err(db)?;
+        tx.execute("delete from job_event where job = ?1", [&job.id])
+            .map_err(db)?;
+        put(&tx, &job, None, at)?;
+        tx.commit().map_err(db)?;
+        self.wrote(Write { put: vec![job] });
+        Ok(fx)
+    }
+
+    /// Job ID's frozen inputs.
+    pub fn input(&self, id: &str) -> Option<Frozen> {
+        let body: String = self
+            .c
+            .query_row("select body from job_input where job = ?1", [id], |r| {
+                r.get(0)
+            })
+            .ok()?;
+        decode(&body).ok()
+    }
+
+    /// Job ID's data besides its phase, changed by F (a bump, a move, why it was placed): refused when F changes its
+    /// id, phase or attempt, which only [`Store::apply`] writes.
+    pub fn edit(&mut self, id: &str, f: impl FnOnce(&mut Job)) -> villa::Result<Job> {
+        let mut j = self
+            .get(id)
+            .ok_or_else(|| villa::Error::not_found(format!("no job {id}")))?;
+        let (was_id, was_phase, was_attempt) = (j.id.clone(), j.phase.clone(), j.attempt);
+        f(&mut j);
+        if j.id != was_id || j.phase != was_phase || j.attempt != was_attempt {
+            return Err(villa::Error::invalid(format!(
+                "job {id}: an edit may not change its phase"
+            )));
+        }
+        put(&self.c, &j, Some(&was_phase), 0)?;
+        self.wrote(Write {
+            put: vec![j.clone()],
+        });
+        Ok(j)
+    }
+
+    /// Keeps job JOB's attempts as the attempt protocol has them now (written through, [`super::super::attempts`]).
+    pub fn put_attempts(&mut self, job: &str, rows: &[(u32, Attempt)]) -> villa::Result<()> {
+        let tx = self.c.unchecked_transaction().map_err(db)?;
+        for (n, a) in rows {
+            tx.execute(
+                "insert or replace into attempt(job, n, body) values (?1, ?2, ?3)",
+                (job, *n, encode(a)?),
+            )
+            .map_err(db)?;
+        }
+        tx.commit().map_err(db)?;
+        Ok(())
+    }
+
+    /// Drops job JOB's attempts (the protocol forgot them).
+    pub fn drop_attempts(&mut self, job: &str) -> villa::Result<()> {
+        self.c
+            .execute("delete from attempt where job = ?1", [job])
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Every attempt kept, by job and number.
+    pub fn attempt_rows(&self) -> Vec<(String, u32, Attempt)> {
+        let read = || -> villa::Result<Vec<(String, u32, Attempt)>> {
+            let mut st = self
+                .c
+                .prepare("select job, n, body from attempt order by job, n")
+                .map_err(db)?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(db)?;
+            rows.map(|r| {
+                let (job, n, body) = r.map_err(db)?;
+                Ok((job, n.max(0) as u32, decode(&body)?))
+            })
+            .collect()
+        };
+        read().unwrap_or_default()
     }
 
     /// EV happens to job ID: its transition, and what an end causes to the jobs held for it, in one transaction. An
@@ -318,11 +441,15 @@ impl Store {
     /// Drops the jobs that ended before CUTOFF, with their history (`jobs.ended-days`).
     pub fn prune(&mut self, cutoff: u64) -> villa::Result<usize> {
         let tx = self.c.unchecked_transaction().map_err(db)?;
-        tx.execute(
-            "delete from job_event where job in (select id from job where phase = 'ended' and ended_at < ?1)",
-            [cutoff as i64],
-        )
-        .map_err(db)?;
+        for t in ["job_event", "job_input", "attempt"] {
+            tx.execute(
+                &format!(
+                    "delete from {t} where job in (select id from job where phase = 'ended' and ended_at < ?1)"
+                ),
+                [cutoff as i64],
+            )
+            .map_err(db)?;
+        }
         let n = tx
             .execute(
                 "delete from job where phase = 'ended' and ended_at < ?1",
@@ -390,10 +517,11 @@ impl Store {
         }
     }
 
-    /// The machines that hold every artifact JOB uses (their intersection); none when it uses none.
+    /// The machines that hold every artifact JOB uses (their intersection); none when it uses none the store has a row
+    /// of (an artifact made before its build was a job of the store's is the queue's artifact index's to place).
     pub fn hosts_of(&self, job: &Job) -> Option<BTreeSet<String>> {
         let mut all: Option<BTreeSet<String>> = None;
-        for k in &job.uses() {
+        for k in job.uses().iter().filter(|k| self.artifact_row(k).is_some()) {
             let here: BTreeSet<String> = match self.artifact(k) {
                 Artifact::Present(m) => [m].into(),
                 _ => BTreeSet::new(),

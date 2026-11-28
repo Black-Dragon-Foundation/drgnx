@@ -458,7 +458,7 @@ fn write_infra(dir: &Path, reason: &str) {
     );
 }
 
-/// What a queued job is started from, kept with it in the queue (`rq_job.spec`; an older hub wrote it as
+/// What a queued job is started from, kept with it in the job store (its `job` row's `pending`; an older hub wrote it as
 /// `<dir>/pending.json`, read into the queue once).
 #[derive(Serialize, Deserialize)]
 struct Pending {
@@ -812,13 +812,6 @@ fn now() -> f64 {
     crate::clock::wall_secs()
 }
 
-/// Whether job S that `runtime.db` kept comes back into the queue at a restart: META, its folder here has a meta; ENDED,
-/// it has an end. An artifact build the queue made has no folder until it runs here (none, when it runs on a runner):
-/// it comes back too, or its row and the rows of the stages that need it stay queued for ever.
-fn restorable(s: &queue::Stored, meta: bool, ended: bool) -> bool {
-    !ended && (meta || s.submit.spec.derived.build.is_some())
-}
-
 fn refusal(message: impl Into<String>) -> Refusal {
     Refusal {
         rule: Rule::Malformed,
@@ -851,6 +844,8 @@ impl Runner {
                 exec_root: root.clone(),
                 local: LocalRunner::new(hooks.admission, &root),
                 db: hooks.runtime.clone(),
+                // `<state>/hub/runtime.db`, beside `exec`: the hub migrated it before the runner opens
+                store: root.with_file_name("runtime.db"),
             });
             // jobs in slices (systemd) count what their slices use; admitting by count reads nothing
             #[cfg(target_os = "linux")]
@@ -1680,28 +1675,18 @@ impl Inner {
         }
     }
 
-    /// The queue as `runtime.db` kept it, put back after a restart: the jobs that waited (WAITING, oldest first) wait
-    /// again, and those on runners keep their attempts, detached until their runner's `hello`. A queued job an older
-    /// hub left as `pending.json` is read into the queue once (the file goes once `rq_job` holds it).
-    async fn restore(self: Arc<Self>, waiting: Vec<String>) {
-        let (stored, attempts) = match &self.hooks.runtime {
-            Some(db) => {
-                self.queue.restore_kept(queue::kept(db).await);
-                queue::stored(db).await
-            }
-            None => (vec![], vec![]),
-        };
-        let known: HashSet<String> = stored.iter().map(|s| s.submit.id.clone()).collect();
-        let open: Vec<queue::Stored> = stored
-            .into_iter()
-            .filter(|s| {
-                let id = &s.submit.id;
-                restorable(s, self.meta(id).is_some(), self.end(id).is_some())
-            })
-            .collect();
-        self.queue.restore(open, attempts, now() as u64);
+    /// The queue's restart story, read from the job store (`runtime.db`'s `job` table): the jobs that waited wait
+    /// again, those on runners keep their attempts, detached until their runner's `hello`, and those that ran here
+    /// end unless their unit was adopted (RUNNING). A queued job an older hub left as `pending.json` (WAITING, oldest
+    /// first) is entered once (the file goes once the store holds it).
+    async fn restore(self: Arc<Self>, waiting: Vec<String>, running: HashSet<String>) {
+        if let Some(db) = &self.hooks.runtime {
+            self.queue.restore_kept(queue::kept(db).await);
+        }
+        let outs = self.queue.restart(&|id| running.contains(id), now() as u64);
+        self.outcomes(outs);
         for id in waiting {
-            if known.contains(&id) {
+            if self.queue.job(&id).is_some() {
                 continue;
             }
             let dir = self.dir(&id);
@@ -3045,15 +3030,20 @@ impl Inner {
 
     async fn stop(self: Arc<Self>, id: &str) -> Result<ExecRow, Error> {
         let Some(meta) = self.meta(id) else {
-            // a job the queue made itself (an artifact's build) has no folder until it starts: queued, it leaves the
-            // queue, and the stages that wait on it end at the next tick, naming it
-            let (removed, outs) = self.queue.remove(id, now() as u64);
-            self.outcomes(outs);
-            return removed.then(|| stopped_row(id)).ok_or_else(|| no_job(id));
+            // a job the queue made itself (an artifact's build) has no folder until it starts: queued, it ends
+            // cancelled, and the stages that wait on it end at the next tick, naming it
+            let ended = self
+                .queue
+                .stop(id, "you", now() as u64)
+                .is_ok_and(|p| p.ended().is_some());
+            return ended.then(|| stopped_row(id)).ok_or_else(|| no_job(id));
         };
         if meta.queued && self.end(id).is_none() {
-            let (removed, outs) = self.queue.remove(id, now() as u64);
-            if removed || self.queue.row(id).is_none() {
+            let ended = self
+                .queue
+                .stop(id, "you", now() as u64)
+                .map_or(true, |p| p.ended().is_some());
+            if ended {
                 // still waiting in the queue: it never starts
                 crate::soft::done(
                     crate::fsio::write(self.dir(id).join("why"), "stopped"),
@@ -3064,7 +3054,7 @@ impl Inner {
             }
             // on a runner: cancelled there; its end comes back through the link (or at once when it can't be told)
             let mut events = self.events.subscribe();
-            self.outcomes(outs);
+            self.pump();
             crate::soft::done(
                 crate::clock::timeout(STOP_WAIT, async {
                     while self.end(id).is_none() {
@@ -3213,9 +3203,10 @@ impl Inner {
         // jobs that waited when the last hub ended wait again, oldest first
         waiting.sort_by(|a, b| a.0.total_cmp(&b.0));
         let me = self.clone();
+        let adopted = running.clone();
         crate::clock::spawn("exec:queue-restore", async move {
             me.clone()
-                .restore(waiting.into_iter().map(|(_, id)| id).collect())
+                .restore(waiting.into_iter().map(|(_, id)| id).collect(), adopted)
                 .await;
             me.restored.send_replace(true);
         });

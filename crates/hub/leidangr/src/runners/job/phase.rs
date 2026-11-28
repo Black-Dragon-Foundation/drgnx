@@ -45,6 +45,25 @@ pub struct Refusal {
     pub last_seen: Option<u64>,
 }
 
+impl Refusal {
+    /// The machine refuses only while the jobs it runs or holds for take its room (memory, slots, the head's
+    /// reservation, a drain, its island, threads, disk bandwidth, an output folder): each of those has its own time box,
+    /// and their ends free it, so the wait needs no limit of its own.
+    pub fn bounded_by_others(&self) -> bool {
+        self.class == Class::Transient
+            && matches!(
+                self.reason,
+                WaitReason::NoRoom { .. }
+                    | WaitReason::HeadProtection(_)
+                    | WaitReason::IslandBusy
+                    | WaitReason::DrainWaits
+                    | WaitReason::Threads
+                    | WaitReason::IoBandwidth { .. }
+                    | WaitReason::OutputBusy { .. }
+            )
+    }
+}
+
 /// Why a job that waited goes back to the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Requeue {
@@ -71,12 +90,32 @@ pub enum Why {
     New(Option<Requeue>),
     /// Behind a higher priority.
     Behind(Priority),
-    /// A whole-machine run's drain holds machine M.
+    /// A whole-machine run's drain holds machine M (the run itself waits for M to empty).
     Drain(String),
+    /// The whole-machine run's drain of machine M gave up (M didn't empty in its bound): it starts again later.
+    DrainGaveUp(String),
     /// The user's answer is pending on a card (an allow-list entry): it has no deadline.
     Card(WaitReason),
     /// Every machine, this one included, with why it refuses the job now.
     Machines(Vec<Refusal>),
+}
+
+impl Why {
+    /// The wait ends when jobs ahead of it end (a machine's room, the head's reservation, a drain): it has no deadline
+    /// (`jobs.wait-limit` bounds only a wait that may never be met: a gap, a priority ahead, a machine that never
+    /// comes, a refusal no card answers).
+    pub fn bounded_by_others(&self) -> bool {
+        match self {
+            Why::Drain(_) => true,
+            Why::Machines(each) => each.iter().any(Refusal::bounded_by_others),
+            Why::New(_) | Why::Behind(_) | Why::DrainGaveUp(_) | Why::Card(_) => false,
+        }
+    }
+
+    /// The wait has a deadline: neither a card (the user's answer) nor one the jobs ahead bound.
+    pub fn has_deadline(&self) -> bool {
+        !matches!(self, Why::Card(_)) && !self.bounded_by_others()
+    }
 }
 
 /// Who stopped a job, and when.
@@ -215,12 +254,56 @@ pub struct Job {
     pub place: Placement,
     /// What the job layer starts it from.
     pub pending: Value,
-    /// The key of its frozen inputs (`rq_input`); none: it runs here, in its worktree as it is.
+    /// The key of its frozen inputs (kept whole in `job_input`, [`super::Store::input`]); none: it runs here, in its
+    /// worktree as it is.
     pub input: Option<String>,
     /// The artifact key it builds, for a [`Kind::Build`].
     pub builds: Option<String>,
+    /// Why a `shared` runner may not get its overlay (`sync::overlay_for`), scanned once at submit.
+    #[serde(default)]
+    pub shared_why: Option<String>,
+    /// Why it was placed where its attempt runs ([`super::super::queue`]'s `why_placed`); none until placed.
+    #[serde(default)]
+    pub placed_why: Option<String>,
     pub attempt: u32,
     pub phase: Phase,
+}
+
+impl Phase {
+    /// Held or ready: not placed yet.
+    pub fn queued(&self) -> bool {
+        matches!(self, Phase::Held(_) | Phase::Ready { .. })
+    }
+
+    /// The runner an attempt of the job is on now (offered, running, detached or stopping there).
+    pub fn runner(&self) -> Option<&str> {
+        match self {
+            Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => Some(runner),
+            Phase::Running {
+                site: Site::Runner(r),
+                ..
+            }
+            | Phase::Stopping {
+                site: Site::Runner(r),
+                ..
+            } => Some(r),
+            _ => None,
+        }
+    }
+
+    /// Its attempt runs here now (running or stopping).
+    pub fn here(&self) -> bool {
+        matches!(
+            self,
+            Phase::Running {
+                site: Site::Local,
+                ..
+            } | Phase::Stopping {
+                site: Site::Local,
+                ..
+            }
+        )
+    }
 }
 
 impl Job {

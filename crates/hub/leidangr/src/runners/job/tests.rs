@@ -319,6 +319,67 @@ fn a_wait_on_machines_ends_at_its_deadline_naming_each() {
     );
 }
 
+// [D] pure (the manager's decision, 2026-11-28): a job queued behind a long one (this machine's room, held by it) has
+// no deadline: it waits past `jobs.wait-limit` and runs once the long one ends; a wait on machines that may never take
+// it gets its deadline back from then
+#[test]
+fn a_job_behind_a_long_one_waits_past_the_limit_and_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = store(dir.path());
+    s.submit(job("xlong", &[]), &ctx(100)).unwrap();
+    placed(&mut s, "xlong", Site::Local, 100);
+    s.submit(job("xq", &[]), &ctx(100)).unwrap();
+    s.apply("xq", Event::Waits(Why::Machines(vec![full()])), &ctx(101))
+        .unwrap();
+    assert!(
+        matches!(phase(&s, "xq"), Phase::Ready { deadline: None, .. }),
+        "{:?}",
+        phase(&s, "xq")
+    );
+    let late = 101 + 10 * LIMIT_S;
+    s.apply("xq", Event::Clock, &ctx(late)).unwrap();
+    assert!(
+        matches!(phase(&s, "xq"), Phase::Ready { .. }),
+        "{:?}",
+        phase(&s, "xq")
+    );
+    s.apply("xlong", Event::Verdict(Verdict::Pass), &ctx(late))
+        .unwrap();
+    placed(&mut s, "xq", Site::Local, late + 1);
+    assert!(phase(&s, "xq").here(), "{:?}", phase(&s, "xq"));
+    // a wait that may never be met counts from its own start
+    let away = refusal(
+        "r1",
+        WaitReason::DesktopUnreachable { since: 0 },
+        Class::Transient,
+    );
+    let j = job("xa", &[]);
+    let (p, _) = transition(&j, &Event::Waits(Why::Machines(vec![full()])), &ctx(200)).unwrap();
+    let waiting = super::phase::Job { phase: p, ..j };
+    let (p, _) = transition(
+        &waiting,
+        &Event::Waits(Why::Machines(vec![away])),
+        &ctx(300),
+    )
+    .unwrap();
+    assert!(
+        matches!(p, Phase::Ready { deadline: Some(d), .. } if d == 300 + LIMIT_S),
+        "{p:?}"
+    );
+}
+
+/// This machine full (its room held by jobs ahead).
+fn full() -> super::phase::Refusal {
+    refusal(
+        "local",
+        WaitReason::NoRoom {
+            need_mib: 64,
+            free_mib: 0,
+        },
+        Class::Transient,
+    )
+}
+
 // [D] pure: a card waits for the user's answer with no deadline; a denial ends the job
 #[test]
 fn a_card_waits_without_a_deadline() {

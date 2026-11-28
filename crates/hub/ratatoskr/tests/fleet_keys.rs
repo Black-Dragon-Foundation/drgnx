@@ -254,6 +254,7 @@ fn queue_r1_with(
         exec_root: dir.join("exec"),
         local: LocalRunner::new(Admission::Fixed(1), dir),
         db: None,
+        store: dir.join("runtime.db"),
     });
     q.adopt("xbusy", Priority::P1, now());
     let (mut channels, child) = serve("r1", root, prefix, hub);

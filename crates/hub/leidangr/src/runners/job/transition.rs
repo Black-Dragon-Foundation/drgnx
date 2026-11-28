@@ -17,12 +17,21 @@ pub struct Ctx {
 
 /// How long an attempt on a runner keeps its place after a hub restart, until its runner lists it again.
 pub const RESTART_GRACE_S: u64 = 600;
+/// How long a job may wait on machines that may still take it, by default (`jobs.wait-limit`): an hour.
+pub const WAIT_LIMIT_S: u64 = 3600;
+/// How long a stopped attempt's end is awaited before its job ends cancelled anyway.
+pub const STOP_WAIT_S: u64 = 30;
 
 /// What happens to a job.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// A job it needs ended so (the store sends it to every consumer in the same transaction).
     NeedEnded { job: String, verdict: Verdict },
+    /// A path it holds exclusively is held by HOLDER: it waits, holding nothing, until the holder lets go.
+    Holds {
+        path: std::path::PathBuf,
+        holder: String,
+    },
     /// The holder of a path it holds exclusively let go of it.
     HolderGone,
     /// The tick looked at it and it waits, for WHY.
@@ -69,9 +78,10 @@ pub fn wait_limit(job: &Job, ctx: &Ctx) -> u64 {
     job.spec.timeout_s.min(ctx.wait_limit_s).max(1)
 }
 
-/// A new wait of JOB at CTX's now, for WHY: a card has no deadline.
+/// A new wait of JOB at CTX's now, for WHY: a card, or a wait the jobs ahead bound, has no deadline
+/// ([`Why::has_deadline`]).
 pub fn ready(job: &Job, why: Why, ctx: &Ctx) -> Phase {
-    let deadline = (!matches!(why, Why::Card(_))).then(|| ctx.now + wait_limit(job, ctx));
+    let deadline = why.has_deadline().then(|| ctx.now + wait_limit(job, ctx));
     Phase::Ready {
         why,
         since: ctx.now,
@@ -175,7 +185,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
 
         (Phase::Held(Held::Needs(left)), Event::NeedEnded { job: need, verdict }) => {
             if !passed(verdict) {
-                let text = format!("needed job {need} ended {verdict}");
+                let text = format!("needed job {need} failed");
                 return Ok(end(
                     Verdict::Infra(text),
                     How::Need {
@@ -192,15 +202,23 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             }
         }
         (_, Event::NeedEnded { .. }) => same(),
+        (
+            Phase::Ready { .. } | Phase::Held(Held::StatePath { .. }),
+            Event::Holds { path, holder },
+        ) => Ok((
+            Phase::Held(Held::StatePath {
+                path: path.clone(),
+                holder: holder.clone(),
+            }),
+            vec![],
+        )),
         (Phase::Held(Held::StatePath { .. }), Event::HolderGone) => {
             Ok((ready(job, Why::New(None), ctx), vec![]))
         }
 
         (
             Phase::Ready {
-                why: old,
-                since,
-                deadline,
+                since, deadline, ..
             },
             Event::Waits(why),
         ) => match why {
@@ -211,7 +229,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                     How::NoMachine(each.clone()),
                 ))
             }
-            Why::Card(_) => Ok((
+            // a card waits for the user, a wait the jobs ahead bound for their ends: neither has a deadline
+            w if !w.has_deadline() => Ok((
                 Phase::Ready {
                     why: why.clone(),
                     since: *since,
@@ -219,10 +238,10 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 },
                 vec![],
             )),
-            // the deadline counts from the wait's start; a wait that leaves a card starts again
-            _ => match (old, deadline) {
-                (Why::Card(_), _) | (_, None) => Ok((ready(job, why.clone(), ctx), vec![])),
-                (_, d) => Ok((
+            // the deadline counts from the wait's start; a wait that had none (a card, the jobs ahead) starts again
+            _ => match deadline {
+                None => Ok((ready(job, why.clone(), ctx), vec![])),
+                d => Ok((
                     Phase::Ready {
                         why: why.clone(),
                         since: *since,

@@ -53,7 +53,7 @@ impl AttemptState {
         )
     }
 
-    /// The word `rq_attempt.state` keeps.
+    /// The state's word (`attempt.body`'s `state.state`).
     pub fn word(self) -> &'static str {
         match self {
             AttemptState::Offered => "offered",
@@ -166,8 +166,8 @@ pub enum Effect {
     SendCancel { runner: String, r: JobRef },
 }
 
-/// One attempt.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One attempt (as the job store's `attempt` table keeps it, written through at every step).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub runner: String,
     pub nonce: Nonce,
@@ -257,11 +257,22 @@ impl Core {
             }
             Event::Refused { runner, r } => match self.frame_ok(&runner, &r) {
                 None => out.push(ignore(&runner, &r, "refuse")),
-                // never ran, so never lost: back to the queue whatever the job is
+                // never ran, so never lost: back to the queue whatever the job is, unless it was stopped (then the
+                // refusal is its end)
                 Some(late) => {
+                    let stopped = self.jobs.get(&r.job).is_some_and(|j| j.cancelled);
                     if let Some(a) = self.get_mut(&r)
                         && a.state == AttemptState::Offered
                     {
+                        if stopped && !late {
+                            a.state = AttemptState::Finished;
+                            out.push(Effect::Verdict {
+                                job: r.job,
+                                attempt: r.attempt,
+                                result: cancelled(),
+                            });
+                            return out;
+                        }
                         a.state = AttemptState::Requeued;
                         if !late {
                             out.push(Effect::Requeue {
@@ -353,18 +364,14 @@ impl Core {
                     nonce: a.nonce,
                 };
                 match a.state {
-                    AttemptState::Running => out.push(Effect::SendCancel {
+                    // its runner holds it: told now, and its end (a `finished`, or the `refuse` of an offer not yet
+                    // admitted) is the verdict
+                    AttemptState::Running | AttemptState::Offered => out.push(Effect::SendCancel {
                         runner: a.runner.clone(),
                         r,
                     }),
-                    AttemptState::Offered | AttemptState::Detached { .. } => {
-                        // its runner may hold it: it is told when it can be, the verdict is ours now
-                        if a.state == AttemptState::Offered {
-                            out.push(Effect::SendCancel {
-                                runner: a.runner.clone(),
-                                r,
-                            });
-                        }
+                    AttemptState::Detached { .. } => {
+                        // its runner can't be heard: it is told when it can be, the verdict is ours now
                         a.state = AttemptState::Finished;
                         out.push(Effect::Verdict {
                             job: key.0,
@@ -586,6 +593,7 @@ impl Core {
         a: Attempt,
         current: bool,
         restartable: bool,
+        cancelled: bool,
     ) {
         self.attempts.insert((job.to_string(), attempt), a);
         if current {
@@ -594,10 +602,26 @@ impl Core {
                 JobRow {
                     current: attempt,
                     restartable,
-                    cancelled: false,
+                    cancelled,
                 },
             );
         }
+    }
+
+    /// Drops every attempt of JOB, open or not: its job left them (requeued or ended by the job store), so a frame
+    /// about one is ignored from now on.
+    pub fn drop_job(&mut self, job: &str) {
+        self.attempts.retain(|(j, _), _| j != job);
+        self.jobs.remove(job);
+    }
+
+    /// JOB's attempts, by number.
+    pub fn of(&self, job: &str) -> Vec<(u32, Attempt)> {
+        self.attempts
+            .iter()
+            .filter(|((j, _), _)| j == job)
+            .map(|((_, n), a)| (*n, a.clone()))
+            .collect()
     }
 
     /// Forgets JOB once its verdict is recorded and no late attempt is open.

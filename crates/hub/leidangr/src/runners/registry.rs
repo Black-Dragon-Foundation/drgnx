@@ -2008,6 +2008,7 @@ mod tests {
             exec_root: dir.path().join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir.path()),
             db: None,
+            store: dir.path().join("runtime.db"),
         });
         let fed = q.clone();
         let pump = crate::clock::spawn("test:links", async move {

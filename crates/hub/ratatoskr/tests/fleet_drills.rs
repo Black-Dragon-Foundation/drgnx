@@ -315,6 +315,7 @@ impl Drill {
             exec_root: dir.join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir),
             db: Some(db),
+            store: dir.join("runtime.db"),
         });
         q.adopt("xbusy", Priority::P1, now());
         (q, events)
@@ -774,12 +775,13 @@ impl Drill {
     }
 }
 
-/// Job ID's attempts in the `runtime.db` behind DB.
+/// Job ID's attempts in the `runtime.db` behind DB (the job store's `attempt` table).
 async fn kept(db: &urdr::Handle, id: &str) -> Vec<Kept> {
     let id = id.to_string();
     db.read(move |c| {
         let mut st = c.prepare(
-            "select attempt, nonce, state from rq_attempt where job = ?1 order by attempt",
+            "select n, json_extract(body, '$.nonce'), json_extract(body, '$.state.state') from attempt \
+             where job = ?1 order by n",
         )?;
         let rows = st
             .query_map([&id], |r| {

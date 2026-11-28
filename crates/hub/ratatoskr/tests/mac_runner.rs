@@ -138,6 +138,7 @@ impl Hub {
             exec_root: dir.join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir),
             db: None,
+            store: dir.join("runtime.db"),
         });
         let reg = Registry::new(Cfg {
             transport: Arc::new(OpensshTransport::new(&run)),

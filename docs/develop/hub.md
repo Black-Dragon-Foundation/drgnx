@@ -1116,8 +1116,8 @@ A revert takes an agent's work back to one of its steps: the files, the decision
   `acted` on, its decisions after the step that another decision depends on (`decisions/effects`' computed
   dependents), the tasks it filed and the settings it changed (txs of the session; a setting through
   `mcp:settings_change`), its commits already merged into its job's `job/<job>` branch, what the steps after it spent
-  (cost by unit and tokens), and its jobs that run or wait: the hub's own (`exec::Live`), then the runners queue's
-  queued rows and remote attempts (`runtime.db`'s `rq_job` and `rq_attempt`), each named with where it runs.
+  (cost by unit and tokens), and its jobs that run or wait: the hub's own (`exec::Live`), then the job store's live
+  jobs (`runtime.db`'s `job` table), each named with where it runs (the runner its phase names, or here).
 - **When it must become a fork** (`timeline::effects::blocked(front, dependents, sid)` → `[Blocked {decision, commit,
   session, branch}]`): a dependent commit of another session that the integration branch already holds (`git
   merge-base --is-ancestor` in the commit's trusted store; the branch is the session's `job/<job>`, or for a session
@@ -4232,7 +4232,7 @@ every provider's `key_env` (`user_env`; `Hooks::key_envs` reads the providers fr
 session's job run unsandboxed (the conformance lane) keeps a short list (`agent_plain_env`), and a sandboxed one the
 tool paths (`tool_env`). `unit::wrap` hands the spec's environment to `systemd-run --scope` (the scope's command gets
 the caller's environment) or to the plain shell (macOS, no user systemd). They travel in `ExecSpec.user` (`UserJob`, also in a queued job's
-`Pending`, kept in `rq_job`); the name is in `meta.json` and on the `ExecRow`. The unit takes `memory_max` as its `MemoryMax=`;
+`Pending`, kept in the job store's `job` row); the name is in `meta.json` and on the `ExecRow`. The unit takes `memory_max` as its `MemoryMax=`;
 `nice` is `nice -n N` in front of the command inside the logging shell (a scope takes no `Nice=`), the same line with
 and without a unit, and the form BSD's `nice` (macOS) takes too.
 
@@ -4593,9 +4593,12 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   when it was last heard from. The words are rendered from these (`job/render.rs`), never stored.
 - **The one rule** (`job/transition.rs`): `transition(job, event, ctx) -> (Phase, Vec<Effect>)` is pure. A wait on
   machines that only the user can end (every refusal `NeedsUser` or `Never`) ends the job at once as infra, naming
-  every machine with its command; a wait on machines that may still take it ends at its deadline (`since +
-  min(timeout_s, jobs.wait-limit)`, kept from the first wait), naming each with when it was last heard from; a card
-  waits for the user with no deadline. A stop works from every phase that has not ended: one with no attempt ends
+  every machine with its command; a wait that may never be met (a gap, a priority ahead, a machine that never comes, a
+  refusal no card answers) ends at its deadline (`since + min(timeout_s, jobs.wait-limit)`, kept from the first such
+  wait), naming each machine with when it was last heard from. A wait the jobs ahead bound has no deadline
+  (`Why::bounded_by_others`: a drain, or a machine refusing only for its room, the head's reservation, its island,
+  threads, disk bandwidth or an output folder): each job ahead has its own time box, and its end frees the wait. A
+  card waits for the user with no deadline. A stop works from every phase that has not ended: one with no attempt ends
   cancelled, one on a runner is `Stopping` (its cancel sent) until its end or the stop wait. A restart detaches what
   ran on runners, ends what ran here when its unit is gone, keeps a stop, and changes nothing the second time.
 - **The one writer** (`job/store.rs`): `Store::apply(id, event)` reads the job, runs the transition and writes the job,
@@ -4606,9 +4609,18 @@ store's own connection (no cache; a measurement would have to ask for a write-th
 - **Artifacts** (`job_artifact`): each key's row names its build job and where it was evicted. Where an artifact is
   is a view of its builder's phase: present where it passed (unless evicted there), building while it lives, else
   absent. A job runs only where every artifact it uses is (`Store::hosts_of`, the intersection).
+- **Inputs and attempts** (migration 21): `job_input` holds a job's frozen inputs whole, written in the transaction that
+  enters it; `attempt` holds each attempt on a runner as the attempt protocol (`runners/attempts.rs`) has it, written
+  through after every step of the protocol, so a restart gives the protocol back exactly what it had.
+- **The queue over it** (`runners/queue.rs`): placement reads the store at every tick and writes only through events
+  (`Waits`, `Placed`, `Accepted`, `Requeued`, `Verdict`, `LinkLost`, `Reattached`, `GraceEnded`, `Stop`, `Clock`); what
+  an end causes reaches the job layer as an `Outcome` at the tick (an end outside a tick waits in the queue's outbox).
+  The ended jobs older than a week leave the store once a day.
 
-Tests: `runners::job::tests` (one case per finding of the queue's review) and `runners::job::props` (proptest: the
-seven invariants over random event sequences with restarts, twice) [D].
+Tests: `runners::job::tests` (one case per finding of the queue's review, and
+`a_job_behind_a_long_one_waits_past_the_limit_and_runs`) and `runners::job::props` (proptest: the seven invariants
+over random event sequences with restarts, twice, and at the end of each sequence the eighth: with the clock past
+every bound and the jobs ahead ended, every job has ended or waits only on the user) [D].
 
 ## Runners: the queue
 
@@ -4651,12 +4663,13 @@ runner (trust, pin, features, state, the project's send mode, the `machines` cel
 runner's admission: admitted, the job starts (`Ticked.starts`; the job layer holds a `Slot` until it ends, and dropping
 it frees the room); refused, the pick is made again without this machine, so the job may still go to a runner.
 `Pick::Runner` offers it there (a new attempt, a random nonce, `Placed` into the attempt state machine, an `offer`
-frame); `Pick::Wait` writes the reason's words (`wait_text`) on the job's row. A runner's last `ready` is its budget
+frame); `Pick::Wait` is the job's `Waits(Why::Machines(…))` in the job store: every machine with its refusal, its
+class (`Transient`, `NeedsUser(command)`, `Never`) and when it was last heard from. A runner's last `ready` is its budget
 (free memory and CPU, less what the hub offered it since) and the slots and images it holds: a runner whose budget has
 no room for a job's need is passed by (`no room`), so the hub offers only what fits (§6.8.1); one that sent no `ready`
 yet is offered as before. A runner's `admit` is answered with `start`; a `refuse` puts the job back with the runner's
-reason; `started` is written to `rq_attempt` at once (`running`, so a restart never reads `offered` for a job that
-ran); `finished`, a lost link, a `hello` and a preemption go
+reason; `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
+reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
 through the attempt state machine, whose verdicts, losses and late results become `Outcome`s: the job layer writes the
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
 frames to `<id>/log` for the current attempt and `<id>/log.<n>` for a late one; a requeue moves the log aside as
@@ -4677,13 +4690,14 @@ a macOS hub's `Limits::fixed_slots(4)`, and what a probe that can't read the mac
 user's servers (`no_timebox`) bypass the queue and count in the memory the probe reads. Tests and `test-hooks` builds
 admit by count (4; `DRGNX_TEST_JOB_SLOTS=N`), so no row depends on the machine it runs on.
 
-**`runtime.db`** (migration 9): `rq_job` (the spec column holds the forseti spec, the placement, the session and the
-`Pending`), `rq_attempt`, `rq_offer`, `rq_admission`, `rq_detached` (an attempt's grace while it is detached),
-`rq_input`, `rq_history` and `rq_rows` (§7.4's columns; `rq_input.commit_sha` is §7.4's `commit`). The queue writes
-them in order on a task of its own (`Queue::flush` waits for what is queued); a restart reads them back
-(`queue::stored`, `Queue::restore`): queued jobs wait again, jobs on runners keep their attempts, detached until the
-runner's `hello` lists them, and jobs running here are adopted by the job layer, holding their room. A queued
-`pending.json` an older hub left is read into `rq_job` once, and the file removed.
+**`runtime.db`**: the jobs are the job store's (below, "Runners: the job store": `job`, `job_input`, `attempt`,
+`job_artifact`, `job_event`, migrations 20 and 21, which dropped the old `rq_job`, `rq_attempt`, `rq_offer`,
+`rq_admission`, `rq_detached` and `rq_input`); the queue keeps `rq_history` and `rq_rows` (§7.4's columns, migration
+9), written in order on a task of its own (`Queue::flush` waits for what is queued). The queue holds no job of its own:
+every look reads the store. A restart is the store's restart story (`Queue::restart`): the attempt protocol gets the
+attempts back from `attempt`, queued jobs wait again, jobs on runners keep their attempts, detached until the runner's
+`hello` lists them, and jobs running here go on only when the job layer adopted their unit (the rest end `hub
+restarted`). A queued `pending.json` an older hub left is entered once, and the file removed.
 
 Tests: `runners::queue::`, `runners::local::`, `runtime_db::`, `exec::tests::a_queued_pending_json_is_read_once` [D];
 `test/conformance/runners/*.jsonl` [B]; `tests/fleet_runners.rs` `queue::` [C] (a heavy job goes to the runner under
@@ -4785,8 +4799,8 @@ store)`: sleipnir's `capture` (the commit, its tree, the overlay against it, the
 commits its `refs/remotes/origin/*` reach, how many commits of the job's are on none of them (`not_on`), and each
 overlay file's bytes copied into the hub's blob store (`<state>/runner-store/blobs/<sha256>`, sleipnir's `Store`). A file
 that changes while it is read refuses the freeze; a worktree that can't be frozen (not git, a submodule's change)
-makes the job `local_only`, logged. The frozen inputs (`Frozen`) go in the `rq_job` spec as `inputs`, and `rq_input`
-gets the manifest by input key (`rq_job.input_key`). No new migration: both came with runtime.db 9.
+makes the job `local_only`, logged. The frozen inputs (`Frozen`) go whole in the job store's `job_input` (migration 21),
+in the transaction that enters the job, and the job's row names them by input key.
 
 **Job trust** (`job_trust(visibility, not_on_origin, keys)`): `private+keys` when the job names keys, `public` when
 `drgnx-runners-project-visibility` is `public` and every commit is on the origin, `private` otherwise. Placement gets
