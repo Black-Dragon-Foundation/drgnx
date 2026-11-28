@@ -292,6 +292,8 @@ pub struct Registry {
     cfg: Cfg,
     /// One change at a time: an `add`, `set` or `remove` of a runner never interleaves with another.
     busy: tokio::sync::Mutex<()>,
+    /// Why a runner still runs an older bundle than the hub's: its last link's copy failed, and why (by name).
+    stale: Mutex<BTreeMap<String, String>>,
 }
 
 /// What a command printed, and how it ended.
@@ -563,6 +565,7 @@ impl Registry {
         Registry {
             cfg,
             busy: tokio::sync::Mutex::new(()),
+            stale: Mutex::default(),
         }
     }
 
@@ -888,24 +891,39 @@ impl Registry {
     /// and the rest kept). None: it runs the hub's bundle already, or the hub has none for it. An error: the copy
     /// failed, and the runner keeps the bundle it has.
     async fn upgrade_bundle(&self, rec: &Record) -> Result<Option<Record>, RegError> {
-        // stub: never upgraded
-        let _rec = rec;
-        Ok(None)
+        let dir = bundle_dir_of(rec);
+        let Ok(sleipnir) = tokio::fs::read(self.cfg.bundles.join(&dir).join("sleipnir")).await
+        else {
+            return Ok(None);
+        };
+        if bundle_version(&sleipnir) == rec.bundle {
+            return Ok(None);
+        }
+        let cfg = self.base_cfg(&rec.name, &rec.host);
+        let bundle = self
+            .copy_bundle(&cfg, &rec.root, &dir, &rec.arch, dir == MAC_BUNDLE)
+            .await?;
+        let mut new = rec.clone();
+        new.bundle = bundle;
+        self.cfg.store.put(&new).await.map_err(failed)?;
+        Ok(Some(new))
     }
 
     /// Why NAME runs an older bundle than the hub's, for its row (none: it runs the hub's).
     fn stale_bundle(&self, name: &str) -> Option<String> {
-        // stub: never said
-        let _name = name;
-        None
+        saman::lock(&self.stale).get(name).cloned()
     }
 
     /// NAME given the hub's bundle now: copied and recorded, and linked again so `serve` runs from it. A failed copy
-    /// is the answer's error, and the runner keeps the bundle it has.
+    /// is the answer's error, and the runner keeps the bundle it has (and is linked again from it).
     pub async fn upgrade(&self, name: &str) -> Result<wire::Runner, RegError> {
         let _g = self.busy.lock().await;
-        // stub: refused
-        Err(refused(format!("{name}: upgrade is not there yet")))
+        let rec = self.record(name).await?;
+        let linked = self.connect(&rec).await?;
+        if let Some(why) = self.stale_bundle(name) {
+            return Err(failed(format!("{name}: {why}")));
+        }
+        self.view(&linked).await
     }
 
     /// The host's architecture and home, the bundle copied into `<root>/bin/<version>/`, and `serve`'s probe of it:
@@ -1154,12 +1172,43 @@ impl Registry {
     }
 
     /// RECORD's runner linked into the queue: `serve` started over the transport, its session the queue's
-    /// ([`Queue::dial`]: a login the user must do, or a changed host key, puts it in `needs login`).
-    pub async fn connect(&self, rec: &Record) -> Result<(), RegError> {
-        let cfg = self.serve_cfg(rec);
+    /// ([`Queue::dial`]: a login the user must do, or a changed host key, puts it in `needs login`). A runner whose
+    /// recorded bundle is not the hub's gets the hub's first ([`Registry::upgrade_bundle`]), so `serve` starts from
+    /// it; a failed copy is said in its row and it starts from the one it has. The record it was linked with.
+    pub async fn connect(&self, rec: &Record) -> Result<Record, RegError> {
         if let Some(old) = self.cfg.queue.session(&rec.name) {
             old.close().await;
         }
+        let rec = match self.upgrade_bundle(rec).await {
+            Ok(up) => {
+                saman::lock(&self.stale).remove(&rec.name);
+                match up {
+                    Some(new) => {
+                        tracing::info!(
+                            "runners: {}: bundle {} copied (was {}); serve starts from it",
+                            rec.name,
+                            new.bundle,
+                            rec.bundle
+                        );
+                        new
+                    }
+                    None => rec.clone(),
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "runners: {}: the hub's bundle was not copied: {e}",
+                    rec.name
+                );
+                saman::lock(&self.stale).insert(
+                    rec.name.clone(),
+                    format!("the hub's bundle was not copied: {e}"),
+                );
+                rec.clone()
+            }
+        };
+        let rec = &rec;
+        let cfg = self.serve_cfg(rec);
         self.cfg
             .queue
             .dial(&*self.cfg.transport, &cfg, self.remote(rec, &cfg))
@@ -1172,7 +1221,7 @@ impl Registry {
             .queue
             .settled(&rec.name, super::queue::HELLO_SETTLE)
             .await;
-        Ok(())
+        Ok(rec.clone())
     }
 
     fn remote(&self, rec: &Record, cfg: &RunnerCfg) -> RemoteRunner {
@@ -1227,7 +1276,7 @@ impl Registry {
                 }
                 let _g = self.busy.lock().await;
                 match self.connect(&rec).await {
-                    Ok(()) => tracing::info!("runners: {} is dialled again", rec.name),
+                    Ok(_) => tracing::info!("runners: {} is dialled again", rec.name),
                     Err(e) => tracing::info!("runners: {} is still out of reach: {e}", rec.name),
                 }
             }
@@ -1347,6 +1396,10 @@ impl Registry {
         }
         let speed = self.bench_run(&rec, &img).await;
         let again = self.connect(&rec).await;
+        // the link may have moved it to the hub's bundle: the record keeps that
+        if let Ok(linked) = &again {
+            rec.bundle = linked.bundle.clone();
+        }
         rec.speed = Some(speed?);
         self.cfg.store.put(&rec).await.map_err(failed)?;
         again?;
@@ -1945,7 +1998,7 @@ mod tests {
     /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES.
     fn hub_bundle(bundles: &std::path::Path, bytes: &[u8]) {
         std::fs::create_dir_all(bundles.join("x86_64")).unwrap();
-        eitri::write_in_place(&bundles.join("x86_64/sleipnir"), bytes).unwrap();
+        eitri::replace_file(&bundles.join("x86_64/sleipnir"), bytes).unwrap();
     }
 
     /// The program each `serve` the rig started ran from (its argv's first word), in order.

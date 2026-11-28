@@ -30,7 +30,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr browser install [--version V] | list   [--json]   (the agent browser: a pinned download; what sessions get)\n\
     \x20      ratatoskr machines report --machine M --ttl SECS [--json FILE|-]   (a machine's slots, from jobq)\n\
     \x20      ratatoskr runner list [--json] | add HOST --trust T [--name N] [--profile P] [--accept A] [--root DIR] [--prefix P]\n\
-    \x20          | check NAME | bench NAME | trust NAME T | unbench NAME | remove NAME [--yes] | audit   (the runners)\n\
+    \x20          | check NAME | bench NAME | upgrade NAME | trust NAME T | unbench NAME | remove NAME [--yes] | audit   (the runners)\n\
     \x20      ratatoskr packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
     \x20      ratatoskr packs sync --plan FILE [--out FILE] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
     \x20      ratatoskr packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\

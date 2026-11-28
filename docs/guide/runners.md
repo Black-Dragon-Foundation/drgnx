@@ -4,6 +4,15 @@ A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a
 `drgnx runner add HOST --trust mine` and list them with `drgnx runner list`. Your own machine runs light jobs too.
 What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
 
+## Upgrades
+
+A runner runs the hub's own build of its program (the bundle). After you upgrade the hub, the hub copies its bundle to
+each runner the next time it links it, checks every file, and starts the runner's service from it. The runner's
+trust, profile, features, island and IO limit stay as they were, and nothing needs adding again. If the copy fails
+(the runner's disk is full, say), the runner keeps running its old bundle, and `drgnx runner list` shows an
+`old bundle:` line saying why. Fix the cause, then run `drgnx runner upgrade NAME` to copy it again now. The old
+bundle's folder goes at the runner's next cleanup.
+
 ## Disk
 
 Every runner keeps its own disk in order. drgnx removes only what it made there and recorded, and never anything in

@@ -7,6 +7,7 @@
 //!                 [--accept all|heavy] [--root DIR] [--prefix P] [--allow-own-account] [--allow-admin]
 //!                 [--reserve-mib N] [--io-pct N]
 //! runner check NAME | bench NAME | unbench NAME
+//! runner upgrade NAME   (the hub's own bundle copied and `serve` started from it; every link does this too)
 //! runner trust NAME mine|my-cloud|shared
 //! runner profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS] [--io-pct N]   (applied at once)
 //! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
@@ -764,6 +765,16 @@ pub fn format_list(list: &Value) -> String {
         }
         if let Some(why) = r["no_room"].as_str() {
             for l in wrap(why, 2) {
+                out.push_str(&l);
+                out.push('\n');
+            }
+        }
+        if let Some(why) = r["stale_bundle"].as_str() {
+            let text = format!(
+                "old bundle: {why} (ratatoskr runner upgrade {})",
+                r["name"].as_str().unwrap_or("")
+            );
+            for l in wrap(&text, 2) {
                 out.push_str(&l);
                 out.push('\n');
             }

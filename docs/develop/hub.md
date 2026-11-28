@@ -4905,7 +4905,9 @@ verdict, ctx)` (a job that ran ends a run of strikes, a non-strike infra end doe
 or two within 3600 s (`BENCH_WINDOW_S`) bench it; `clear` (a pass, the user's `unbench`), `text` for the runner list
 (`benched: REASON (HH:MM, HH:MM)`, UTC).
 
-The queue counts a strike at each runner verdict (`Queue::strike_of`) and at a link lost with attempts open, and holds a
+The queue counts a strike at each runner verdict (`Queue::strike_of`) and at a link lost with attempts open (a health
+check's canary is not one: a link lost during the check drops the check unjudged and makes a fresh one due on the next
+link, `Queue::link_lost`), and holds a
 benched runner as `RunnerState::Benched`, which `forseti`'s filter keeps every job off; its `hello` doesn't put it back.
 **The check** runs every 300 s per runner (`CHECK_EVERY_S`; `Queue::check_now` makes it due), on a ready or benched one:
 a `probe` frame (its `probe-result`: the contract's missing items, `check_limits`, the free disk), a canary attempt
@@ -4959,9 +4961,16 @@ home or a top-level folder. `remove` refuses while a job is on the runner (`Queu
 `check` links a runner whose link is gone again (`Registry::connect`: the old session ended with `Session::close`, so the
 transport's three sessions are free) and makes its health check due; `set` changes trust and accept at once, a new
 profile starts `serve` again; `unbench` is `Queue::unbench`; `bench` ends the link, runs the bench, links again.
-`connect` returns once the new link has settled (`Queue::settled`: its `hello-ok` came or the link ended, at most 5 s),
-so the list an `add`, `set` or `check` answers with shows the link's state, not the `unreachable` of a dial not yet
-answered. At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
+`connect` returns once the new link has settled (`Queue::settled`: its `hello-ok` came or the link ended, at most 30 s,
+`HELLO_SETTLE`: a runner under load answered past 5 s), so the list an `add`, `set` or `check` answers with shows the
+link's state, not the `unreachable` of a dial not yet answered. **The bundle follows the hub.** Before it starts
+`serve`, `connect` compares the record's bundle with the hub's own for that runner (`<arch>/sleipnir`, or the Mac
+bundle, hashed as `add` names it) and, when they differ, copies the hub's (`Registry::copy_bundle`, the same checked
+copy as `add`'s), records it, and starts `serve` from it (`Registry::upgrade_bundle`; trust, profile, features, island
+and IO limit are the record's and stay). A failed copy is kept by name (`Registry::stale`), shown as the row's
+`stale_bundle`, and the runner is linked from the bundle it has; `runners/upgrade` (`runner upgrade NAME`) links it
+again, which tries the copy again, and answers the copy's failure as its error. The old bundle goes at the runner's
+next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
 reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
 The list's `checked` is the later of the record's (the last `runners/check`) and the queue's last passing health
 check.
