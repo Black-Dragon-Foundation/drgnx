@@ -84,7 +84,15 @@ rules are in `docs/guide/job-packs.md`, "Pass records".
 - `recordable` turns a finished run into records: a pass records every unit asked for; a red run records only the units
   whose rows all passed (`unit_rows` groups rows by the text before `::`).
 - `Records::put` refuses a record from a machine that is not the user's own; `lookup` counts a hit; `prune` drops what
-  was unused for `PRUNE_DAYS`.
+  was unused for `PRUNE_DAYS`. The queue's `record_units` records only for a `Pass` or `Red` verdict (never a timeout,
+  an out-of-memory kill, a crash, an eviction or an infra stop: their rows are half written) and returns at once when
+  any row of the merged result names a machine that is not `mine` (an earlier attempt on a shared runner).
+- The key's platform text is `toolchain|env stamp|artifact keys`, and `UnitCache::with_arch` adds the runner's
+  architecture where the hub keys a runner's listing (`units_listed`); `jobs green` keys for the hub's own
+  architecture. A gate's `UnitCache.max_age` is the smaller of the stage's `record-max-age` and the gate's `max-age`, so
+  a gate's check never skips on a record green would refuse.
+- `UnitCache::whole_key` (a stage with `key-paths` only) keys the stage as one unit over every input; `recordable`
+  adds the record `.` at that key when a passing run recorded every unit, and `gate_keys` is what green asks for.
 - `ratatoskr jobs green` (`runners::green`) asks the records about the project file's `[gate]`; the gate is read from the
   base commit like a gate's pack.
 
@@ -98,7 +106,8 @@ every unit (`forseti::passkey`), looks up the records of `mine` machines in one 
 command to run in place of the job's own (the units without a record, rendered through the stage's selector dialect), or
 `skip` when every unit has a record (nothing runs and the attempt passes without `min-ran`), or nothing when the cache is
 off for the job (the listing or the keying failed, or the stage was filtered): the runner runs the job whole and
-nothing is recorded. At the job's end the passed units are recorded (`unit_rows`, `recordable`); the unit list is kept
+nothing is recorded. A requeued attempt's remaining-rows command (`Suite::expand` of the rows still to run) is replaced
+by the unit plan's: the plan, not the row list, says what runs. At the job's end the passed units are recorded (`unit_rows`, `recordable`); the unit list is kept
 with the tree's key (`pass_units`), and `jobs green` keys the gate's stages from it. A tree no run listed has no unit
 list, so `jobs green` answers "no answer: run the check" (exit 2), never green. Jobs the hub runs in process (the local
 runner) run whole, with no records.

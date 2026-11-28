@@ -160,7 +160,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag",
+        "over", "tag", "wall",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -263,23 +263,53 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             Sub::Peaks { job, top, over_mib }
         }
         Some("check") => {
-            allowed(&["wait", "detach", "out", "fresh", "role"])?;
+            allowed(&["wait", "detach", "out", "fresh", "role", "image"])?;
             if has("wait") && has("detach") {
                 return Err(bad("--wait and --detach are opposites"));
             }
             let Some((worktree, stages)) = rest.split_first() else {
-                return Err(bad("check needs a worktree and at least one stage"));
+                return Err(bad("check needs a worktree"));
             };
             let mut tag = None;
+            let mut fresh = has("fresh");
+            let mut image = val("image");
             let mut names = vec![];
             for s in stages {
-                match s.strip_prefix("tag=") {
-                    Some(t) => tag = Some(t.to_string()),
-                    None => names.push(s.clone()),
+                // the shim's words: `tag=T`, `full=1` (every job runs again), `image=NAME`
+                if let Some(t) = s.strip_prefix("tag=") {
+                    tag = Some(t.to_string());
+                } else if let Some(f) = s.strip_prefix("full=") {
+                    match f {
+                        "1" => fresh = true,
+                        "0" => {}
+                        other => return Err(bad(format!("full= is 0 or 1, not {other:?}"))),
+                    }
+                } else if let Some(i) = s.strip_prefix("image=") {
+                    if i.is_empty() {
+                        return Err(bad("image= needs an image reference"));
+                    }
+                    image = Some(i.to_string());
+                } else {
+                    names.push(s.clone());
                 }
             }
-            if names.is_empty() {
-                return Err(bad("check needs at least one stage"));
+            if image.as_deref() == Some("") {
+                return Err(bad("--image needs an image reference"));
+            }
+            // `prune` alone prunes the pass records; `wincheck` is run on its own
+            if names.iter().any(|n| n == "prune") {
+                if names.len() > 1 || tag.is_some() || fresh || image.is_some() {
+                    return Err(bad(
+                        "prune is a command of its own: name no other stage or word",
+                    ));
+                }
+                return Ok(JobsCommand {
+                    sub: Sub::RecordsPrune,
+                    json,
+                });
+            }
+            if names.iter().any(|n| n == "wincheck") && names.len() > 1 {
+                return Err(bad("wincheck runs alone: name no other stage"));
             }
             let role = match val("role").as_deref() {
                 None | Some("author") => CheckRole::Author,
@@ -292,13 +322,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 stages: names,
                 wait: !has("detach"),
                 out: val("out").map(PathBuf::from),
-                fresh: has("fresh"),
+                fresh,
                 role,
-                image: None,
+                image,
             }
         }
         Some("run") => {
-            allowed(&["light", "machine", "mem", "feature", "image"])?;
+            allowed(&["light", "machine", "mem", "feature", "image", "wall"])?;
             if !rest.is_empty() {
                 return Err(bad("run takes its command after `--`"));
             }
@@ -312,6 +342,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 ),
                 None => None,
             };
+            let wall_min = match val("wall") {
+                Some(w) => match w.parse::<u64>() {
+                    Ok(n) if n > 0 => Some(n),
+                    _ => {
+                        return Err(bad(format!(
+                            "--wall is a number of minutes above 0, not {w:?}"
+                        )));
+                    }
+                },
+                None => None,
+            };
             let image = val("image");
             if image.is_none() {
                 return Err(bad("run needs --image NAME: it is a container job"));
@@ -320,7 +361,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 light: has("light"),
                 machine: val("machine"),
                 mem_mib,
-                wall_min: None,
+                wall_min,
                 features: vals("feature"),
                 image,
                 argv: tail.clone(),
@@ -425,9 +466,13 @@ impl JobsCommand {
                 stages,
                 fresh,
                 role,
+                image,
                 ..
             } => {
                 let mut p = json!({"worktree": absolute(cwd, worktree), "stages": stages});
+                if let Some(i) = image {
+                    p["image"] = json!(i);
+                }
                 if let Some(t) = tag {
                     p["tag"] = json!(t);
                 }
@@ -443,7 +488,7 @@ impl JobsCommand {
                 light,
                 machine,
                 mem_mib,
-                wall_min: _,
+                wall_min,
                 features,
                 image,
                 argv,
@@ -460,8 +505,12 @@ impl JobsCommand {
                 if let Some(m) = machine {
                     p["machine"] = json!(m);
                 }
+                // the scheduler's reservation (a container job's cgroup is the runner's own: `memory_max` is not for it)
                 if let Some(m) = mem_mib {
-                    p["memory_max"] = json!(format!("{m}M"));
+                    p["mem_mib"] = json!(m);
+                }
+                if let Some(w) = wall_min {
+                    p["timebox_s"] = json!(w * 60);
                 }
                 if !features.is_empty() {
                     p["features"] = json!(features);

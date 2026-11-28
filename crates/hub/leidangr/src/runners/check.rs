@@ -436,6 +436,23 @@ fn toolchain_of(cx: &mut Ctx, name: Option<&str>) -> villa::Result<Option<Tc>> {
         .find(|t| t.name == name)
         .ok_or_else(|| villa::Error::invalid(format!("the toolchain `{name}` is not declared")))?
         .clone();
+    // `--image`: the check's own image stands in for every toolchain, by digest
+    if let Some(r) = cx.req.image {
+        let Some((_, digest)) = r
+            .rsplit_once("@sha256:")
+            .filter(|(n, d)| !n.is_empty() && !d.is_empty())
+        else {
+            return Err(villa::Error::invalid(format!(
+                "--image {r}: name the image by digest, NAME@sha256:HEX"
+            )));
+        };
+        return Ok(Some(Tc {
+            image: Some(r.to_string()),
+            identity: forseti::toolchain_identity(&format!("sha256:{digest}"))?,
+            artifact: None,
+            env: tc.env.clone(),
+        }));
+    }
     Ok(Some(match &tc.image {
         ImageSrc::Ref(r) => {
             let digest = r.rsplit_once('@').map_or(r.as_str(), |(_, d)| d);
@@ -750,6 +767,16 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     } else {
         "check"
     };
+    // a gate's records must satisfy `jobs green`, which takes a record within the gate's `max-age` of the stage: the
+    // check keeps them to the same age, so a stage green finds too old runs again instead of skipping on it
+    let gate_age = (cx.req.role == forseti::Role::Gate)
+        .then(|| super::green::gate_stages(&found.pack).ok())
+        .flatten()
+        .and_then(|g| {
+            g.into_iter()
+                .find(|(s, _)| *s == w.stage)
+                .and_then(|(_, a)| a)
+        });
     let job = PackJob {
         stage: w.stage.clone(),
         check: cx.req.check.to_string(),
@@ -779,12 +806,21 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
                 &e.inputs,
                 &e.key_ignore,
                 w.select.as_deref().unwrap_or(""),
-                &format!("{toolchain}|{}", cx.facts.env_stamp),
+                // the artifacts the stage uses are in every unit's key: one that changes its steps or its inputs
+                // outside the stage's own `inputs` changes the key
+                &format!("{toolchain}|{}|{}", cx.facts.env_stamp, keys.join(",")),
                 &template,
                 w.select.is_some(),
                 cx.facts.tree_key,
                 std::sync::Arc::new(cx.facts.listing.to_vec()),
             )
+            .map(|mut u| {
+                u.max_age = match (u.max_age, gate_age) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                u
+            })
         },
     };
     Ok(Planned {

@@ -201,6 +201,16 @@ impl UnitCache {
         })
     }
 
+    /// This cache for a machine of architecture ARCH: the architecture is in every key, so a pass on one machine never
+    /// skips a unit on another (the toolchain image alone does not tell: a host stage has no image, and a tag may
+    /// resolve per platform).
+    pub fn with_arch(&self, arch: &str) -> UnitCache {
+        UnitCache {
+            platform: format!("{}\narch={arch}", self.platform),
+            ..self.clone()
+        }
+    }
+
     fn extras(&self) -> Extras {
         Extras {
             deps: self.extra_deps.clone(),
@@ -227,14 +237,34 @@ impl UnitCache {
 
     /// The key of the stage's whole-tree record (a stage with `key-paths` only): every input of the stage, claimed or
     /// not, as the key of a stage with one unit. A full run that records every unit writes it too.
-    pub fn whole_key(&self, _stage: &str) -> Option<String> {
-        None
+    pub fn whole_key(&self, stage: &str) -> Option<String> {
+        if self.key_paths.is_empty() {
+            return None;
+        }
+        let files = self.files.as_ref()?;
+        let sk = StageKey {
+            stage,
+            options: &self.options,
+            platform: &self.platform,
+            entry_hash: &self.entry_hash,
+            inputs: &self.inputs,
+            key_ignore: &self.key_ignore,
+        };
+        let extras = Extras {
+            key_paths: vec![],
+            ..self.extras()
+        };
+        passkey::unit_keys(&sk, &[], files, &extras).remove(passkey::PROJECT)
     }
 
     /// The keys `jobs green` asks for: for a stage with `key-paths` the one whole-tree record (unit `.`), never the
     /// unit records; for any other the keys of UNITS.
     pub fn gate_keys(&self, stage: &str, units: &[UnitDef]) -> Option<BTreeMap<String, String>> {
-        self.keys(stage, units)
+        match self.whole_key(stage) {
+            Some(k) => Some(BTreeMap::from([(passkey::PROJECT.to_string(), k)])),
+            None if self.key_paths.is_empty() => self.keys(stage, units),
+            None => None,
+        }
     }
 }
 
@@ -305,7 +335,7 @@ pub fn answer(
                     keys,
                     record: vec![],
                     cached,
-                    whole: None,
+                    whole: uc.whole_key(stage),
                 }),
             };
         }
@@ -358,7 +388,7 @@ pub fn answer(
             keys,
             record,
             cached,
-            whole: None,
+            whole: uc.whole_key(stage),
         }),
     }
 }
@@ -380,9 +410,20 @@ pub fn recordable(
             rows: &by_unit,
         },
     );
-    got.into_iter()
+    let mut out: Vec<(String, String, u32)> = got
+        .into_iter()
         .filter_map(|(u, n)| run.keys.get(&u).map(|k| (u, k.clone(), n)))
-        .collect()
+        .collect();
+    // a run that recorded every unit also records the whole tree, which `jobs green` asks for
+    if let Some(whole) = &run.whole
+        && passed
+        && run.record.len() == run.units.len()
+        && out.len() == run.units.len()
+    {
+        let tests = out.iter().map(|(_, _, n)| *n).sum();
+        out.push((passkey::PROJECT.to_string(), whole.clone(), tests));
+    }
+    out
 }
 
 /// A result's `rows` (`{name, verdict}` objects) as rows.

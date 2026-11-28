@@ -151,10 +151,23 @@ pub(crate) async fn green(
     let who = inner.who(&probe).await;
     let project = who.0.0.clone();
     let store = inner.root.with_file_name("runner-store");
-    let frozen = {
+    // the same overlay a check reads (`runners.jobs-overlay`): green keys what the checks keyed
+    let overlay_dir = setting(f, &cwd, "runners.jobs-overlay")
+        .await
+        .and_then(|v| v.as_str().map(PathBuf::from))
+        .filter(|d| !d.as_os_str().is_empty());
+    let (frozen, overlay_text) = {
         let (top, store) = (top.clone(), store);
-        crate::clock::blocking(move || sync::freeze(&top, &[], Default::default(), false, &store))
-            .await
+        crate::clock::blocking(move || -> villa::Result<(sync::Frozen, Option<String>)> {
+            let mut fz = sync::freeze(&top, &[], Default::default(), false, &store)?;
+            let mut overlay_text = None;
+            if let Some(dir) = overlay_dir {
+                fz.pack_overlay = sync::freeze_pack_overlay(&dir, &store)?;
+                overlay_text = crate::fsio::read_to_string(dir.join("jobs.toml")).ok();
+            }
+            Ok((fz, overlay_text))
+        })
+        .await
     }
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
@@ -172,7 +185,7 @@ pub(crate) async fn green(
     let texts = Texts {
         tree: files.text(vordr::jobs::FILE),
         base,
-        overlay: None,
+        overlay: overlay_text,
         presets_tree: vec![],
         presets_base,
     };
@@ -216,7 +229,10 @@ pub(crate) async fn green(
             .find(|pl| &pl.stage == stage)
             .and_then(|pl| pl.job.units.as_ref())
             .ok_or_else(|| no_answer(format!("the stage `{stage}` keeps no pass records")))?;
-        let units = if uc.list.is_empty() {
+        // a record is of one architecture: green asks for this machine's
+        let uc = uc.with_arch(std::env::consts::ARCH);
+        // a stage with `key-paths` is asked for its whole-tree record, which needs no unit list
+        let units = if uc.list.is_empty() || uc.whole_key(stage).is_some() {
             vec![]
         } else {
             q.unit_list(&project, forseti::Role::Gate, stage, &uc.tree_key)
@@ -227,7 +243,7 @@ pub(crate) async fn green(
                 })?
         };
         let units = uc
-            .keys(stage, &units)
+            .gate_keys(stage, &units)
             .ok_or_else(|| no_answer(format!("the keys of `{stage}` cannot be built")))?;
         stages.push(crate::runners::green::GateStage {
             stage: stage.clone(),
@@ -304,14 +320,11 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         })?;
         cwd = confined(&cwd, &wt)?;
     }
-    let words: Vec<Word> = p
+    let mut words: Vec<Word> = p
         .stages
         .iter()
         .map(|s| graph::parse_word(s.as_str()))
         .collect();
-    if words.is_empty() {
-        return Err(invalid("stages: name at least one stage or pipeline"));
-    }
     let top = cwd
         .ancestors()
         .find(|d| d.join(".git").exists())
@@ -412,6 +425,15 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 vordr::jobs::FILE
             ))
         })?;
+    // no word: the project file's default pipeline (the old `drgnx-check.sh` with no stage ran its quick one)
+    if words.is_empty() {
+        let Some(d) = &found.pack.default_pipeline else {
+            return Err(invalid(
+                "stages: name a stage or a pipeline (the project file has no `default-pipeline`)",
+            ));
+        };
+        words.push(graph::parse_word(d));
+    }
     let check = inner.new_id().replace('j', "c");
     let tree_key = frozen.input_key.clone();
     let env = format!("{}\n{}", env_stamp(), local_platform());
@@ -420,7 +442,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         role,
         fresh: p.fresh,
         words: &words,
-        image: None,
+        image: p.image.as_ref().map(|i| i.as_str()),
     };
     let allow = q.allow_list(&who.0, "image");
     // the graph reads the frozen tree and nothing else; no await while it does
