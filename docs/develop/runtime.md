@@ -1767,7 +1767,10 @@ hub's clock) without one, and started again, once, when it dies inside a request
   tokens (`Pacer::fixed`, the engine's own budget; the built-in engine keeps its stall-measured one). CTX is the
   spec's whole context (8,192) when the device's free memory and `search.vram-limit` allow it, so a longer request goes
   to the running engine: a start (process, model, self-check) cost 543 ms on an RX 7900 XTX against 22 ms for one
-  text's embed, and made one edit's tier 2 take 622 ms (Hrafn Task 33). Without the memory, CTX is the longest text
+  text's embed, and made one edit's tier 2 take 622 ms (Hrafn Task 33). The need (`engine_limits::vram_need_mib`) is
+  the weights, 300 MiB of runtime, 7/64 MiB a token of context (the KV cache) and 17/256 MiB a token of the physical
+  batch (the compute buffer), as llama.cpp b12200 reported on an RTX 2060: about 1,970 MiB for the 0.6B model at
+  8,192, so a 6 GB laptop card with 3.5 GB free takes the whole context. Without the memory, CTX is the longest text
   rounded up to 512 and a request that needs more starts the engine again with more. UB, the physical batch, is
   `engine::PHYSICAL_BATCH` (2,048 real tokens), at most CTX: at the whole context the first index of 277 chunks took
   13.9 s on the RX 7900 XTX against 7.6 s. The hub's `ubatch` (a request's budget) is the whole context, and it counts

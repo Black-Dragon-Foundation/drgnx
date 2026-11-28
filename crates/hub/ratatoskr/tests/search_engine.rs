@@ -273,8 +273,8 @@ fn a_request_past_the_spec_context_is_split_and_never_starts_past_it() {
 #[test]
 fn a_device_short_of_memory_starts_at_the_batch_context() {
     on_hub_runtime(async {
-        // the whole context needs about 3,372 MiB with no model file; 2,048 needs about 1,068
-        let r = rig_with_devices("  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 2000 MiB free)\n");
+        // the whole context needs about 1,332 MiB with no model file; 1,536 needs about 570
+        let r = rig_with_devices("  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 1200 MiB free)\n");
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
         spec.record.max_tokens = 4096;
@@ -436,19 +436,32 @@ fn a_question_behind_a_long_background_request_answers_within_its_wait() {
     });
 }
 
-/// A question never waits on a held device (a game, video memory another program took): it answers at once with the
-/// reason, and the search goes on with its other lists.
+/// A question never waits on a held device (a game, video memory another program took): while indexing waits on it, a
+/// question answers at once with the reason, and the search goes on with its other lists. It never looks at the device
+/// itself (on NVIDIA a look samples for a second): the hold's look runs for the document request only.
 #[test]
 fn a_question_on_a_held_device_answers_at_once_with_the_reason() {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     on_hub_runtime(async {
         let r = rig_with_devices(ROCM_ONE);
+        let looks = Arc::new(AtomicUsize::new(0));
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
-        spec.hold = Some(Arc::new(|_device, _own| {
+        let l = looks.clone();
+        spec.hold = Some(Arc::new(move |_device, _own| {
+            l.fetch_add(1, Ordering::SeqCst);
             Some("game (pid 9) uses the GPU".to_owned())
         }));
         let e = Arc::new(LocalEngine::new(spec));
+        let index = {
+            let e = e.clone();
+            clock::spawn("test:index-pass", async move {
+                e.embed_docs(&texts(&["a chunk"])).await
+            })
+        };
+        skuld::wait_until_async("indexing waits on the device", 30, || async { e.holding() }).await;
+        let looked = looks.load(Ordering::SeqCst);
         let q = {
             let e = e.clone();
             clock::spawn("test:question", async move {
@@ -461,6 +474,15 @@ fn a_question_on_a_held_device_answers_at_once_with_the_reason() {
         let why = q.await.unwrap().unwrap_err().0;
         assert!(why.contains("game (pid 9)"), "{why}");
         assert!(r.embeds().is_empty(), "nothing was sent: {:?}", r.embeds());
+        assert_eq!(
+            looks.load(Ordering::SeqCst),
+            looked,
+            "the question did not look itself"
+        );
+        assert!(
+            index.stop().await.is_err(),
+            "the index still waited on the device"
+        );
         e.close().await;
     });
 }

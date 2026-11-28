@@ -865,10 +865,11 @@ impl LocalEngine {
             let ids = &order[at..at + pacer.take(&lengths)];
             let batch: Vec<String> = ids.iter().map(|&i| texts[i].clone()).collect();
             // a question never waits on a held device, nor longer than QUESTION_WAIT for its answer: the search goes on
-            // with its other lists
+            // with its other lists. It reads the hold the document requests look at, and never looks itself (a look on
+            // NVIDIA is `nvidia-smi pmon`, a second's sample)
             let (turn, bound) = match question {
                 true => {
-                    if let Some(why) = self.hold_reason(ctx).await {
+                    if let Some(why) = self.holding() {
                         return Err(EmbedError(format!(
                             "{} waits, so the question has no vector: {why}",
                             self.spec.label
