@@ -335,7 +335,8 @@ or above `cpu_floor` (10 %) of one core over the minute, or new IO bytes. The ru
 progress of any kind for `stall_s` (20 min); **silent** — no output for `silent_s` (45 min), whatever the CPU (a
 livelock); **wall** — `wall_s` since the start, `wall_limit(pack max, p95)` = `min(pack max, 3 × p95)`, or the pack's
 maximum without history (the hub offers a runner the job's time box capped this way over its runs there, else
-elsewhere, `forseti::history::wall_p95_s`). A stop's verdict reason is `stuck (<rule>)`, so `forseti::classify` makes it
+elsewhere, `forseti::history::wall_p95_s`, which reads passes only: a red says nothing of how long a pass takes). A
+stop's verdict reason is `stuck (<rule>)`, so `forseti::classify` makes it
 `infra: stuck (<rule>)`: never red, never rerun; the log gets `=== stopped as stuck (<rule>, <N> min): not a test
 result`.
 
@@ -544,7 +545,9 @@ The capture refuses, naming the path:
 - anything that is neither a file nor a link.
 
 `input_key(&inputs)` is sha256 hex over the tree id, the manifest and the extras, so a rewrite with the same bytes
-keeps the key and a change of content or mode doesn't.
+keeps the key and a change of content or mode doesn't. The hub's freeze (`leidangr::runners::sync::freeze`) drops
+the lock's protected paths (`las::PROTECTED_RO`: `.claude`, `.envrc`, `mise.toml`, …) from both lists first: they reach no job, so a check's own
+`--out` folder is no input and leaves the key alone.
 
 Git runs here as everywhere in sleipnir: hardened, with no global config. The user's `core.excludesFile` is still
 honoured: it is read as data from their global config files (and the repository's) with `git config --file`, and

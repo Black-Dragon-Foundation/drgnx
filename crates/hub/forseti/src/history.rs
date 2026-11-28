@@ -186,12 +186,20 @@ pub fn expected(
 }
 
 /// The p95 of the wall time, in seconds, of the last 5 undisturbed `rows` (this machine's), else of `other` machines'
-/// × `speed_ratio`; none without history. The progress guard's wall is three of it, capped by the pack
+/// × `speed_ratio`; none without history. Only passes count: a red says nothing of how long a pass takes (a stage
+/// whose image lacks its tool fails in a second). The progress guard's wall is three of it, capped by the pack
 /// (`sleipnir::linux::progress::wall_limit`).
 pub fn wall_p95_s(rows: &[HistRow], other: &[HistRow], speed_ratio: f64) -> Option<u64> {
-    let (runs, ratio) = match last_undisturbed(rows, LAST_RUNS) {
+    let passes = |rs: &[HistRow]| -> Vec<HistRow> {
+        rs.iter()
+            .filter(|r| r.verdict == Verdict::Pass)
+            .cloned()
+            .collect()
+    };
+    let (own, other) = (passes(rows), passes(other));
+    let (runs, ratio) = match last_undisturbed(&own, LAST_RUNS) {
         own if !own.is_empty() => (own, 1.0),
-        _ => (last_undisturbed(other, LAST_RUNS), speed_ratio),
+        _ => (last_undisturbed(&other, LAST_RUNS), speed_ratio),
     };
     let mut walls: Vec<f64> = runs.iter().map(|r| r.wall_s).collect();
     if walls.is_empty() {

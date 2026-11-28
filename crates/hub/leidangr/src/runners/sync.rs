@@ -254,8 +254,11 @@ pub fn freeze(
     shared_overlay: bool,
     blobs: &Path,
 ) -> villa::Result<Frozen> {
-    let inputs = capture::capture(top, extras)
+    let mut inputs = capture::capture(top, extras)
         .map_err(|e| villa::Error::invalid(format!("the job's inputs: {e}")))?;
+    // the lock's protected paths (a check's own `--out` in `.claude/tmp`) reach no job: no input, no key
+    inputs.manifest.retain(|e| !protected(e.path()));
+    inputs.extras.retain(|e| !protected(e.path()));
     let origin = origin_of(top)?;
     let not_on_origin = not_on(top, &inputs.commit, &origin.refs)?;
     let store = sleipnir::sync::blobs::Store::open(blobs).map_err(|e| {
@@ -268,8 +271,7 @@ pub fn freeze(
         else {
             continue;
         };
-        // the lock's files are never sent, so never kept either
-        if protected(path) || store.missing(&[*sha256]).is_empty() {
+        if store.missing(&[*sha256]).is_empty() {
             continue;
         }
         let full = top.join(OsStr::from_bytes(path));
