@@ -480,12 +480,57 @@ fn stop_after(policy: Policy, ops: &[Op]) -> Result<(), String> {
     Ok(())
 }
 
+/// The cell design: after OPS and a restart, a closed or exited session is a processless cell; the restart launches
+/// nothing for it, two wakes at once launch at most one agent (none for an exited one: its wakes wait for the user),
+/// and a stop on it (no turn can run) ends it, its end's list run once.
+fn processless_after_restart(policy: Policy, ops: &[Op]) -> Result<(), String> {
+    let mut m = Model::new(policy);
+    for op in ops {
+        m.step(op.clone())?;
+    }
+    m.restart()?;
+    let closed = matches!(m.row.life, Life::Closed { .. });
+    if !closed && !matches!(m.row.life, Life::Exited { .. }) {
+        return Ok(());
+    }
+    if m.launching.is_some() || m.running.is_some() {
+        return Err(format!("a restart launched {:?}", m.row.life));
+    }
+    for job in ["a", "b"] {
+        m.apply(Event::Wake {
+            item: item("[job done]", Origin::Hub, Some(format!("wake:{job}"))),
+            job: job.into(),
+        })?;
+        m.check()?;
+    }
+    if closed != m.launching.is_some() {
+        return Err(format!(
+            "two wakes on a {} session: launching {:?}",
+            if closed { "closed" } else { "exited" },
+            m.launching
+        ));
+    }
+    if !closed {
+        m.apply(Event::Stop)?;
+        m.check()?;
+        if !m.ended() {
+            return Err(format!("a stop on a processless cell: {:?}", m.row.life));
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
     #[test]
     fn a_sessions_life_keeps_its_invariants(policy in policy(), ops in proptest::collection::vec(op(), 0..48)) {
         run(policy, &ops).map_err(TestCaseError::fail)?;
+    }
+
+    #[test]
+    fn processless_cells_after_a_restart(policy in policy(), ops in proptest::collection::vec(op(), 0..48)) {
+        processless_after_restart(policy, &ops).map_err(TestCaseError::fail)?;
     }
 
     #[test]

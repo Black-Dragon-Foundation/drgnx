@@ -10,6 +10,7 @@ use super::*;
 use runstav::methods::agents::{Grant, SessionStatus, StartParams};
 use runstav::wire::Error;
 use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
 
 async fn start(fx: &Fx) -> String {
     let p: StartParams =
@@ -274,6 +275,130 @@ fn a_kill_during_a_resume_leaves_no_process() {
         })
         .await;
         assert!(gone.is_ok(), "no agent process is left over");
+    })
+}
+
+/// How many agents the mock resumed or loaded (each a launch on a recorded conversation).
+fn resumes(fx: &Fx) -> usize {
+    fx.logged("a.log", "session/resume").len() + fx.logged("a.log", "session/load").len()
+}
+
+/// Until the mock's log says TEXT (a prompt it was given).
+async fn until_said(fx: &Fx, text: &'static str) {
+    let path = fx.dir.path().join("a.log");
+    let got = crate::clock::blocking(move || {
+        skuld::wait_until(&format!("the mock is prompted {text:?}"), 30, || {
+            crate::fsio::read_to_string(&path)
+                .unwrap_or_default()
+                .contains(text)
+                .then_some(())
+        })
+    })
+    .await;
+    assert!(got.is_ok(), "the agent was prompted {text:?}");
+}
+
+/// The cell design (T7, F1 after a restart): a closed session stays down at a restart, its cell in the hub, and two
+/// wakes at once after it launch one agent.
+#[test]
+fn two_wakes_after_a_restart_launch_one_agent() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        fx.front
+            .core
+            .agents
+            .find_process(&sid)
+            .unwrap()
+            .close_now()
+            .await;
+        let fx = fx.restart().await;
+        let agents = &fx.front.core.agents;
+        let cell = agents
+            .find_cell(&sid)
+            .expect("a closed session's cell after the restart");
+        assert!(
+            matches!(cell.life(), life::Life::Closed { .. }),
+            "{:?}",
+            cell.life()
+        );
+        assert_eq!(resumes(&fx), 0, "a restart launches no closed session");
+        let (a, b) = tokio::join!(
+            agents.wake(&fx.front, &sid, "[job a done]".into(), "wake:a".into()),
+            agents.wake(&fx.front, &sid, "[job b done]".into(), "wake:b".into())
+        );
+        assert!(a.is_ok() && b.is_ok(), "both wakes delivered: {a:?} {b:?}");
+        until_said(&fx, "job b done").await;
+        assert_eq!(resumes(&fx), 1, "one agent launched");
+    })
+}
+
+/// The cell design (T7): an exited session stays down at a restart; a send to it after the restart is delivered by
+/// one relaunch.
+#[test]
+fn a_send_to_an_exited_session_after_a_restart_is_delivered_by_one_relaunch() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        fx.front
+            .core
+            .agents
+            .send(&sid, "crash boom".into())
+            .unwrap();
+        until_status(&fx, &sid, SessionStatus::Exited).await;
+        let fx = fx.restart().await;
+        let agents = &fx.front.core.agents;
+        let cell = agents
+            .find_cell(&sid)
+            .expect("an exited session's cell after the restart");
+        assert!(
+            matches!(cell.life(), life::Life::Exited { .. }),
+            "{:?}",
+            cell.life()
+        );
+        assert_eq!(resumes(&fx), 0, "a restart launches no exited session");
+        agents
+            .send(&sid, "after the restart".into())
+            .expect("the send is taken");
+        until_said(&fx, "after the restart").await;
+        assert_eq!(resumes(&fx), 1, "one relaunch");
+    })
+}
+
+/// The cell design (T7, F5): a restart's launch that fails arms its retry on the session's cell (never a session left
+/// resuming with no one to try again).
+#[test]
+fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        // the next hub's agent cannot start: its command is not there
+        let file = fx.dir.path().join("config/settings.toml");
+        crate::fsio::write(
+            &file,
+            "agents.profiles.mock-claude = { provider = \"claude\", command = [\"/nonexistent/agent\"] }\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let fx = fx.restart().await;
+        let cell = fx
+            .front
+            .core
+            .agents
+            .find_cell(&sid)
+            .expect("the cell of the session whose launch failed");
+        assert!(
+            matches!(
+                cell.life(),
+                life::Life::Resuming {
+                    tries: 1,
+                    retry_at: Some(_),
+                    ..
+                }
+            ),
+            "{:?}",
+            cell.life()
+        );
     })
 }
 

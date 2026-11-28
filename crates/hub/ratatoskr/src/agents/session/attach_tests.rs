@@ -26,7 +26,30 @@ pub(crate) struct Fx {
 
 impl Fx {
     pub fn new() -> Fx {
-        let dir = tempfile::tempdir().unwrap();
+        let fx = Fx::at(tempfile::tempdir().unwrap());
+        fx.write_settings(None);
+        fx
+    }
+
+    /// The hub ends and a new one starts on the same folder (its settings as they are): the sessions its rows keep
+    /// come back as a restart brings them ([`crate::agents::Hub::resume_all`]).
+    pub async fn restart(self) -> Fx {
+        self.front.core.agents.shutdown().await;
+        let Fx {
+            dir,
+            front,
+            runtime,
+            _store,
+        } = self;
+        drop((front, runtime, _store));
+        let fx = Fx::at(dir);
+        fx.front.refresh_settings().await;
+        fx.front.core.agents.resume_all(&fx.front).await;
+        fx
+    }
+
+    /// A hub on DIR (made as `new` makes it, or kept from a hub before it).
+    fn at(dir: tempfile::TempDir) -> Fx {
         // the graph writer makes work.db at the current schema
         let db = dir.path().join("work.db");
         let p = |s: &str| dir.path().join(s);
@@ -50,14 +73,12 @@ impl Fx {
             "attach_tests",
         );
         front.core.agents.open_store(runtime.clone());
-        let fx = Fx {
+        Fx {
             dir,
             front,
             runtime,
             _store: store,
-        };
-        fx.write_settings(None);
-        fx
+        }
     }
 
     /// The settings file with every mock profile but WITHOUT.
