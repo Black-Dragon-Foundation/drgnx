@@ -107,15 +107,15 @@ fn a_user_edit_after_the_agents_release_is_the_users() {
         edit(
             &p,
             "**Status:** review — built",
-            "**Status:** waiting — on B2",
+            "**Status:** parked — until B2",
         );
         let who = author_of(&f.db, &p).await.unwrap();
         assert_eq!(who, Author::Unattributed);
         let s = file_seen(&f.db, &p, who).await.unwrap();
         assert!(matches!(s, State::Clean { .. }), "{s:?}");
-        assert_eq!(status(&f, &p, "1").await, "waiting");
+        assert_eq!(status(&f, &p, "1").await, "parked");
         assert!(
-            text(&p).contains("**Status:** waiting — on B2"),
+            text(&p).contains("**Status:** parked — until B2"),
             "{}",
             text(&p)
         );
@@ -156,7 +156,7 @@ fn an_untick_equal_to_an_older_render_is_held() {
         let f = fix();
         let p = adopted(&f, REL, SMALL).await;
         let old = text(&p);
-        set_status(&f, &p, "1", "blocked").await;
+        set_status(&f, &p, "1", "parked").await;
         let s = records_changed(&f.db, &p).await.unwrap();
         assert!(matches!(s, State::Clean { .. }), "{s:?}");
         assert_ne!(text(&p), old);
@@ -173,7 +173,7 @@ fn an_untick_equal_to_an_older_render_is_held() {
             "{s:?}"
         );
         assert_eq!(text(&p), old, "the bytes stay");
-        assert_eq!(status(&f, &p, "1").await, "blocked");
+        assert_eq!(status(&f, &p, "1").await, "parked");
     })
 }
 
@@ -294,7 +294,7 @@ fn a_save_raced_by_the_render_is_kept() {
     saman::block_on_current(async move {
         let f = fix();
         let p = adopted(&f, REL, SMALL).await;
-        set_status(&f, &p, "1", "blocked").await;
+        set_status(&f, &p, "1", "parked").await;
         let q = p.clone();
         on_step(&p, Step::BeforeSwap, move || {
             let q = q.clone();
@@ -306,10 +306,10 @@ fn a_save_raced_by_the_render_is_kept() {
         });
         records_changed(&f.db, &p).await.unwrap();
         assert!(body(&f, &p, "2").await.contains("- [ ] y and z"));
-        assert_eq!(status(&f, &p, "1").await, "blocked");
+        assert_eq!(status(&f, &p, "1").await, "parked");
         let t = text(&p);
         assert!(
-            t.contains("- [ ] y and z") && t.contains("**Status:** blocked"),
+            t.contains("- [ ] y and z") && t.contains("**Status:** parked"),
             "{t}"
         );
         assert!(is_clean(&now(&f, &p).await));
@@ -327,7 +327,7 @@ fn reconcile_and_a_watch_event_run_in_order() {
             f.hub.clone(),
             std::sync::Arc::new(|_: &str, _: serde_json::Value| {}),
         );
-        set_status(&f, &p, "1", "blocked").await;
+        set_status(&f, &p, "1", "parked").await;
         edit(&p, "- [ ] y", "- [ ] y and z");
         let (a, b) = tokio::join!(
             w.send(&p, Event::RecordsChanged),
@@ -345,7 +345,7 @@ fn reconcile_and_a_watch_event_run_in_order() {
         assert!(body(&f, &p, "2").await.contains("y and z"));
         let t = text(&p);
         assert!(
-            t.contains("y and z") && t.contains("**Status:** blocked"),
+            t.contains("y and z") && t.contains("**Status:** parked"),
             "{t}"
         );
     })
@@ -358,19 +358,19 @@ fn a_record_change_mid_render_is_not_reverted() {
     saman::block_on_current(async move {
         let f = fix();
         let p = adopted(&f, REL, SMALL).await;
-        set_status(&f, &p, "1", "waiting").await;
+        set_status(&f, &p, "1", "parked").await;
         let (db, id2) = (f.db.clone(), task_id(&f, &p, "2").await);
         on_step(&p, Step::RenderingCommitted, move || {
             let (db, id2) = (db.clone(), id2.clone());
             async move {
-                hub_status(db, id2, "blocked").await;
+                hub_status(db, id2, "parked").await;
                 Hook::Go
             }
         });
         records_changed(&f.db, &p).await.unwrap();
         edit(&p, "- [ ] x", "- [ ] x, fixed");
         file_seen(&f.db, &p, Author::User).await.unwrap();
-        assert_eq!(status(&f, &p, "2").await, "blocked");
+        assert_eq!(status(&f, &p, "2").await, "parked");
         assert!(body(&f, &p, "1").await.contains("x, fixed"));
         assert!(is_clean(&now(&f, &p).await));
     })
@@ -409,13 +409,13 @@ fn a_record_change_before_the_apply_is_kept() {
         on_step(&p, Step::EditStored, move || {
             let (db, id2) = (db.clone(), id2.clone());
             async move {
-                hub_status(db, id2, "blocked").await;
+                hub_status(db, id2, "parked").await;
                 Hook::Go
             }
         });
         edit(&p, "- [ ] x", "- [ ] x, fixed");
         file_seen(&f.db, &p, Author::User).await.unwrap();
-        assert_eq!(status(&f, &p, "2").await, "blocked");
+        assert_eq!(status(&f, &p, "2").await, "parked");
         assert!(body(&f, &p, "1").await.contains("x, fixed"));
         assert!(text(&p).contains("x, fixed"));
     })
@@ -530,14 +530,14 @@ fn a_crash_after_the_swap_is_not_an_edit() {
     saman::block_on_current(async move {
         let f = fix();
         let p = adopted(&f, REL, SMALL).await;
-        set_status(&f, &p, "1", "blocked").await;
+        set_status(&f, &p, "1", "parked").await;
         on_step(&p, Step::Swapped, || async { Hook::Crash });
         assert!(records_changed(&f.db, &p).await.is_err(), "a crash");
         restart(&f.db).await.unwrap();
         assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
         assert!(edits(&f.db, &p).await.unwrap().is_empty());
-        assert_eq!(status(&f, &p, "1").await, "blocked");
-        assert!(text(&p).contains("**Status:** blocked"));
+        assert_eq!(status(&f, &p, "1").await, "parked");
+        assert!(text(&p).contains("**Status:** parked"));
     })
 }
 
@@ -700,10 +700,10 @@ fn an_edit_made_while_the_hub_was_down_is_applied_at_start() {
         edit(
             &p,
             "**Status:** review — built",
-            "**Status:** waiting — on B2",
+            "**Status:** parked — until B2",
         );
         restart(&f.db).await.unwrap();
-        assert_eq!(status(&f, &p, "1").await, "waiting");
+        assert_eq!(status(&f, &p, "1").await, "parked");
         assert!(is_clean(&now(&f, &p).await));
     })
 }
@@ -731,7 +731,7 @@ fn a_record_and_a_file_change_of_one_piece_are_held() {
     saman::block_on_current(async move {
         let f = fix();
         let p = adopted(&f, REL, SMALL).await;
-        set_status(&f, &p, "1", "waiting").await;
+        set_status(&f, &p, "1", "parked").await;
         let mine = edit(&p, "- [ ] x", "- [ ] x, mine");
         let s = file_seen(&f.db, &p, Author::User).await.unwrap();
         assert!(
@@ -739,7 +739,7 @@ fn a_record_and_a_file_change_of_one_piece_are_held() {
             "{s:?}"
         );
         assert_eq!(text(&p), mine);
-        assert_eq!(status(&f, &p, "1").await, "waiting");
+        assert_eq!(status(&f, &p, "1").await, "parked");
         resolve(&f.db, &p, Resolution::Mine).await.unwrap();
         assert!(body(&f, &p, "1").await.contains("x, mine"));
     })
@@ -842,7 +842,7 @@ fn a_mirror_whose_file_became_ignored_is_detached_not_rewritten() {
         let p = adopted(&f, REL, SMALL).await;
         let before = text(&p);
         crate::fsio::write(f.root.join(".gitignore"), format!("{REL}\n")).unwrap();
-        set_status(&f, &p, "2", "blocked").await;
+        set_status(&f, &p, "2", "parked").await;
         let s = records_changed(&f.db, &p).await.unwrap();
         assert!(
             matches!(

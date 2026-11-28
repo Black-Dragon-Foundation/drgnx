@@ -149,7 +149,7 @@ fn random_sequences_keep_the_mirror_promises() {
                         r
                     }
                     4 => {
-                        let words = ["blocked", "waiting", "open"];
+                        let words = ["parked", "in-review", "open"];
                         set_status(&f, &p, "2", words[rng.below(3)]).await;
                         records_changed(&f.db, &p).await
                     }

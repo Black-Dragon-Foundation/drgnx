@@ -724,7 +724,8 @@ fn a_status_line_sets_the_status_and_an_unknown_word_is_reported() {
             async move {
                 db.read(move |c| {
                     Ok(c.query_row(
-                        "select coalesce(status, '') from entity where kind = 'task' and retired_tx is null \
+                        "select coalesce(status, '') || coalesce('/' || json_extract(data, '$.records.status_word'), '') \
+                         from entity where kind = 'task' and retired_tx is null \
                          and json_extract(data, '$.number') = ?1 and json_extract(data, '$.records.file') like '%/lines.md'",
                         [n],
                         |r| r.get::<_, String>(0),
@@ -734,7 +735,8 @@ fn a_status_line_sets_the_status_and_an_unknown_word_is_reported() {
                 .unwrap()
             }
         };
-        assert_eq!(status("1").await, "blocked");
+        // an imported wait is open, its word kept for the views (`norn::lifecycle::task::of_file`)
+        assert_eq!(status("1").await, "open/blocked");
         assert_eq!(status("2").await, "open");
         assert_eq!(status("3").await, "accepted");
         assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);

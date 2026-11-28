@@ -268,9 +268,10 @@ fn create_in_own_project_only() {
     assert_eq!(e.project, Some(fx.a));
     assert_eq!(e.status.as_deref(), Some("open"));
     assert_eq!(e.origin, Origin::Recorded);
+    // the birth (`lifecycle::task::born`) writes the state's data beside them
     assert_eq!(
-        e.data,
-        json!({"labels": ["parser"], "acceptance": "tests pass"})
+        (&e.data["labels"], &e.data["acceptance"]),
+        (&json!(["parser"]), &json!("tests pass"))
     );
     // A caller without a project writes nothing.
     let homeless = fx.agent_in("s2", None);
