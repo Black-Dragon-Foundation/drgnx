@@ -611,7 +611,7 @@ fn a_decision_mirror_is_not_imported() {
 }
 
 /// Pattern D. A `**Status:** blocked — REASON` goes to the task's lifecycle: a reason naming nothing is held with the
-/// lifecycle's refusal; one naming a task (by its id) makes the task wait on it.
+/// lifecycle's refusal; an open task's naming a task (by its id) makes it wait on that task.
 #[test]
 fn a_blocked_status_line_becomes_waiting_or_held() {
     saman::block_on_current(async move {
@@ -629,16 +629,16 @@ fn a_blocked_status_line_becomes_waiting_or_held() {
             "{s:?}"
         );
         resolve(&f.db, &p, Resolution::Record).await.unwrap();
-        // the lifecycle names a task by its id (`norn::lifecycle::task::blocked_on`)
-        let two = task_id(&f, &p, "2").await;
+        // the lifecycle names a task by its id (`norn::lifecycle::task::blocked_on`); task 2 is open, which may wait
+        let first = task_id(&f, &p, "1").await;
         edit(
             &p,
-            "**Status:** review — built",
-            &format!("**Status:** blocked — on {two}"),
+            "### Task 2: b\n\n",
+            &format!("### Task 2: b\n\n**Status:** blocked — on {first}\n\n"),
         );
         let s = file_seen(&f.db, &p, Author::User).await.unwrap();
         assert!(matches!(s, State::Clean { .. }), "{s:?}");
-        assert_eq!(status(&f, &p, "1").await, "waiting");
+        assert_eq!(status(&f, &p, "2").await, "waiting");
     })
 }
 
