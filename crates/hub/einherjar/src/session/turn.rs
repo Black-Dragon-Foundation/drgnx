@@ -303,8 +303,7 @@ impl Session {
                         st.stash = None;
                         st.step_close(now(), None);
                         // its tool calls still running ran in a process that is gone
-                        let orphaned = st.orphan_running("agent-exited");
-                        st.dirty.extend(orphaned);
+                        st.orphan_running("agent-exited");
                     }
                     self.drain_steps();
                     self.clean_up(&fx, Going::Exited).await;

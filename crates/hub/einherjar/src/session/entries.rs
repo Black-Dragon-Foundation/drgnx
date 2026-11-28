@@ -42,6 +42,7 @@ impl State {
             tool_meta: HashMap::new(),
             open: None,
             dirty: BTreeSet::new(),
+            revised: BTreeSet::new(),
             md: None,
             permissions: Vec::new(),
             usage: None,
@@ -58,18 +59,54 @@ impl State {
             .unwrap_or(self.entries.len())
             .min(self.entries.len());
         let from = self.flushed.min(to);
+        // the revisions first (each an entry the file holds that changed since), then what is new
+        let revised = std::mem::take(&mut self.revised);
         self.flushed = to;
-        self.entries[from..to]
-            .iter()
-            .enumerate()
-            .map(|(i, e)| ((from + i) as u64, e.clone()))
-            .collect()
+        let mut out: Vec<(u64, Entry)> = revised
+            .into_iter()
+            .filter_map(|i| self.entries.get(i).map(|e| (i as u64, e.clone())))
+            .collect();
+        out.extend(
+            self.entries[from..to]
+                .iter()
+                .enumerate()
+                .map(|(i, e)| ((from + i) as u64, e.clone())),
+        );
+        out
     }
 
     /// The tool calls still pending or running in the entries of a process that is gone (a restart, an exit): each
-    /// is marked orphaned, with WHY; their indexes.
-    pub(super) fn orphan_running(&mut self, _why: &str) -> Vec<usize> {
-        Vec::new()
+    /// is marked orphaned, with WHY (`hub-restarted`, `agent-exited`), and is a revision of the transcript; their
+    /// indexes.
+    pub(super) fn orphan_running(&mut self, why: &str) -> Vec<usize> {
+        let mut gone = Vec::new();
+        for (i, e) in self.entries.iter_mut().enumerate() {
+            if e.kind != EntryType::Tool {
+                continue;
+            }
+            let running = matches!(
+                ToolState::of(&e.rest),
+                ToolState::Pending | ToolState::Running
+            );
+            if running {
+                e.rest.insert("status".into(), json!(ToolState::ORPHANED));
+                e.rest.insert("orphaned".into(), json!(why));
+                gone.push(i);
+            }
+        }
+        for i in &gone {
+            self.touch(*i);
+        }
+        gone
+    }
+
+    /// Entry I changed: the editors get it at the next event, and the transcript file a revision of it when it holds
+    /// it already.
+    pub(super) fn touch(&mut self, i: usize) -> bool {
+        if i < self.flushed {
+            self.revised.insert(i);
+        }
+        self.dirty.insert(i)
     }
 
     /// The budget booked DELTA of cost; the turn running owns it.
@@ -415,7 +452,7 @@ impl State {
         let user = kind == EntryType::User;
         self.entries.push(Entry { kind, rest });
         let i = self.entries.len() - 1;
-        self.dirty.insert(i);
+        self.touch(i);
         if user {
             self.causes.user();
         } else {
@@ -452,7 +489,7 @@ impl State {
             e.rest
                 .insert("length".into(), json!(joined.chars().count()));
             e.rest.insert("text".into(), json!(joined));
-            self.dirty.insert(i);
+            self.touch(i);
             self.md_follow(kind, i);
             return;
         }
@@ -581,7 +618,7 @@ impl State {
                 self.entries[i]
                     .rest
                     .insert("messageId".into(), json!(message_id));
-                self.dirty.insert(i);
+                self.touch(i);
             } else {
                 self.open = None;
                 self.text(et, &text, Some(message_id));
@@ -591,7 +628,7 @@ impl State {
         let e = &mut self.entries[i];
         e.rest.insert("length".into(), json!(text.chars().count()));
         e.rest.insert("text".into(), json!(text));
-        self.dirty.insert(i);
+        self.touch(i);
         self.open = Some((et, i));
         // the Markdown of the replaced text is parsed anew
         self.md = None;
@@ -714,7 +751,7 @@ impl State {
                         e.rest.insert(k.into(), v);
                     }
                 }
-                self.dirty.insert(idx);
+                self.touch(idx);
                 let (title, tkind, status) = {
                     let r = &self.entries[idx].rest;
                     let s = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_string);
@@ -807,7 +844,7 @@ impl State {
                 match last {
                     Some(i) => {
                         self.entries[i].rest = rest;
-                        self.dirty.insert(i);
+                        self.touch(i);
                     }
                     None => {
                         self.push(EntryType::Plan, rest);

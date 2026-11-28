@@ -526,6 +526,11 @@ pub async fn relaunch(
         st.flushed = entries.len();
         st.entries = entries;
         st.steps_begun = st.steps_begun.max(last);
+        // a tool call that still runs in it ran in a process that is gone (an exit marks its own: this is a restart's);
+        // each is a revision of the file at the next flush
+        st.orphan_running("hub-restarted");
+        drop(st);
+        s.flush_transcript();
     }
     // the queue and the holds as the row keeps them (a restart's through its rules: a pause on a turn that is gone
     // drops with it, a wheel being taken is held), what it is told first at the queue's front (a fork's, a fresh

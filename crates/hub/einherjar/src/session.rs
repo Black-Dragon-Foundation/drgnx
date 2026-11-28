@@ -36,6 +36,7 @@ mod permission;
 mod resume;
 mod spawn;
 mod steps;
+pub mod tool;
 mod turn;
 
 pub use cleanup::Going;
@@ -80,6 +81,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use tool::ToolState;
 use turn_core::{HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
 
 /// Events about one session come at most this often.
@@ -189,6 +191,9 @@ struct State {
     open: Option<(EntryType, usize)>,
     /// Entries changed since the last event.
     dirty: BTreeSet<usize>,
+    /// Entries the transcript file holds that changed since (a tool call that ended later, a refusal, a replaced
+    /// message): appended again at the next flush, the later line for an index replacing the earlier one.
+    revised: BTreeSet<usize>,
     /// The agent message still streaming, as Markdown blocks.
     md: Option<MdMessage>,
     permissions: Vec<Pending>,
@@ -266,7 +271,6 @@ enum LiveOut {
 /// A tool call's `diff` content items: (path, oldText, newText).
 type Diffs = Vec<(String, Option<String>, String)>;
 
-/// A tool call entry's ACP status (absent: pending).
 /// The `repeat` rule's key of a tool call: its title and its input, as the agent sent them.
 fn cmd_key(title: Option<&str>, raw_input: Option<&Value>) -> String {
     format!(
@@ -276,13 +280,14 @@ fn cmd_key(title: Option<&str>, raw_input: Option<&Value>) -> String {
     )
 }
 
+/// A tool call entry's state as the presence model reads it ([`ToolState::of`]): an orphaned call has failed.
 fn call_status(rest: &Map<String, Value>) -> crate::work::presence::CallStatus {
     use crate::work::presence::CallStatus;
-    match rest.get("status").and_then(Value::as_str) {
-        Some("in_progress") => CallStatus::InProgress,
-        Some("completed") => CallStatus::Completed,
-        Some("failed") => CallStatus::Failed,
-        _ => CallStatus::Pending,
+    match ToolState::of(rest) {
+        ToolState::Running => CallStatus::InProgress,
+        ToolState::Completed => CallStatus::Completed,
+        ToolState::Failed | ToolState::Orphaned => CallStatus::Failed,
+        ToolState::Pending | ToolState::Paused | ToolState::Cancelled => CallStatus::Pending,
     }
 }
 

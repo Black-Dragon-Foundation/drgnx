@@ -545,7 +545,7 @@ impl Session {
                     "refused_by_hook".into(),
                     json!({"hook": hook, "reason": reason}),
                 );
-                st.dirty.insert(i);
+                st.touch(i);
             }
         }
         self.changed();

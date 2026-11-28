@@ -2118,11 +2118,16 @@ exists for. The edges those orders take as given are the shell's:
 ### Transcripts
 
 `<state>/hub/transcripts/<sid>.jsonl` (0600; the folder 0700): one line `{"n": INDEX, "entry": ENTRY}` per entry,
-written when a turn starts and ends and when the agent exits; a later line for an index replaces the earlier one.
+written when a turn starts and ends and when the agent exits; a later line for an index replaces the earlier one. An
+entry that changes after it was written (a tool call that ends later, a refusal by a hook, a replaced message) is
+appended again as its revision at the next write (`State::touch`, `take_flush`). A tool call's state is typed
+(`session::tool::ToolState`: pending, in progress, paused, completed, failed, cancelled, orphaned); one still pending or
+running when its process is gone is `orphaned`, with `orphaned: agent-exited` at the agent's exit or
+`hub-restarted` when a restart reads the transcript back, so it never reads as running forever. Each batch after
+the first starts on a line of its own, so a line a hub left torn when it died is skipped and never swallows the next.
 Every string goes through `runstav::secrets::looks_like_secret` first: a private key replaces the whole text, any
-other hit the word (or the line) with `[redacted: KIND]`. Beside it: `<sid>.queue.json` (the held queue and the
-pause, unredacted because the prompts are still to be sent; removed when empty) and `<sid>.meta.json` (a brainstorm's
-topic note and design document, so that a resumed brainstorm keeps its write fence).
+other hit the word (or the line) with `[redacted: KIND]`. The queue, holds and notes are the session's `asession`
+row's (the old `<sid>.queue.json`, `.wheel.json` and `.meta.json` are removed at the start).
 
 ### Past sessions (`history.db`)
 

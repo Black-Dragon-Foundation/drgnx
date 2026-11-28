@@ -91,7 +91,8 @@ impl Store {
             .create(&self.dir)
     }
 
-    /// Append ENTRIES (index, entry), redacted.
+    /// Append ENTRIES (index, entry), redacted.  A batch after the first starts on a line of its own (a blank line
+    /// between batches, which [`Store::load`] skips), so a line a hub left torn when it died never swallows the next.
     pub fn append(&self, sid: &str, entries: &[(u64, Entry)]) -> std::io::Result<()> {
         if entries.is_empty() {
             return Ok(());
@@ -100,6 +101,9 @@ impl Store {
         let mut f = eitri::open_append(&self.file(sid, "jsonl"), Some(0o600))
             .map_err(std::io::Error::from)?;
         let mut buf = String::new();
+        if f.metadata()?.len() > 0 {
+            buf.push('\n');
+        }
         for (n, e) in entries {
             let mut v = serde_json::json!({"n": n, "entry": e});
             redact_value(&mut v);
@@ -109,8 +113,9 @@ impl Store {
         f.write_all(buf.as_bytes())
     }
 
-    /// The entries written so far, in index order (a later line for an index replaces the earlier one; a line that
-    /// does not parse is skipped).
+    /// The entries written so far, in index order (a later line for an index replaces the earlier one: an entry that
+    /// changed after it was written is appended again as its revision; a line that does not parse, a torn one or a
+    /// blank one, is skipped).
     pub fn load(&self, sid: &str) -> Vec<Entry> {
         let Ok(text) = crate::fsio::read_to_string(self.file(sid, "jsonl")) else {
             return Vec::new();
