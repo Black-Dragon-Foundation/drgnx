@@ -368,7 +368,9 @@ identity of its own (below). Messages are addressed to a session's id (or its na
 | `record_decision {kind, subject, task?, paths?, reason, replaces?, seen_version}` | current inside its own task, else proposed |
 | `claim_task`, `update_task`, `complete_task` `{task, …, seen_version}` | the lease and the status; `update_task` takes `running`, `needs-input`, `in-review` (and `failed` outside a job), nothing else |
 | `task_status {job?}` | the job's tasks |
-| `work_status` | the work tracker's plans, paged: `{plans: [{id, title, path, status, tasks, steps}], next_cursor?}` (counts as `[done, all]`; `status`, `limit` 1-50 (20), `cursor`, `path_prefix`; default the plans not done) |
+| `work_status` | the work tracker's plans, paged: `{plans: [{id, title, path, status, counts, steps}], next_cursor?}` (`path` the plan's view file, `status` its own;
+`counts` its tasks by status, `{done, in_review, blocked, waiting, running, open, all}`: `done` every closed task
+(done, accepted, dropped, superseded), `waiting` also needs-input and parked; `steps` as `[done, all]`; `status`, `limit` 1-50 (20), `cursor`, `path_prefix`; default the plans not done) |
 | `escalate {subject, text, seen_version}` | a message to `user`, queued (the Work space's What needs you shows it) |
 
 A held write answers `HELD: the decision log moved on — read these changes, then retry with seen_version N.` and
