@@ -992,6 +992,8 @@ struct TaskWriteArgs {
     kind: Option<String>,
     /// link, unlink: the target
     dst: Option<String>,
+    /// link blocks: wait for a status (in-review, done…) or landed (a merge carrying src)
+    wait: Option<String>,
     /// label: to add
     add: Option<Vec<String>>,
     /// label: to remove
@@ -1071,7 +1073,18 @@ fn task_op(a: TaskWriteArgs) -> Result<TaskOp, String> {
                 need(a.kind.clone(), "kind", op)?,
                 need(a.dst.clone(), "dst", op)?,
             );
-            if op == "link" {
+            if op == "link"
+                && let Some(w) = a.wait.as_deref()
+            {
+                if kind != "blocks" {
+                    return Err(format!("wait goes with kind=blocks, not {kind}"));
+                }
+                let wait = match w {
+                    "landed" => crate::tracker::Wait::Landed,
+                    s => crate::tracker::Wait::Status(s.to_owned()),
+                };
+                TaskOp::Wait { src, dst, wait }
+            } else if op == "link" {
                 TaskOp::Link { src, kind, dst }
             } else {
                 TaskOp::Unlink { src, kind, dst }

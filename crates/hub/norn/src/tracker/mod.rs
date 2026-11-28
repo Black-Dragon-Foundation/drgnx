@@ -520,14 +520,22 @@ pub fn ready(
     Ok(out)
 }
 
-/// The readiness condition on the entity `e` at the time `?1`.
+/// The readiness condition on the entity `e` at the time `?1`.  A `blocks` link holds until its blocker closes; a wait
+/// point (the link's `data.wait`) until the blocker reaches its `status` (or closes), or, for `landed`, until a merge
+/// that carries the blocker landed (its status alone never clears it).
 fn ready_sql() -> String {
     format!(
         "(e.status = 'open' or (e.status = 'claimed' and e.lease_until <= ?1)) \
          and (e.lease_holder is null or e.lease_until is null or e.lease_until <= ?1) \
          and not exists (select 1 from link l join entity b on b.n = l.src \
-                         where l.dst = e.n and l.kind = 'blocks' and l.tx_to = {SENTINEL} \
-                         and b.retired_tx is null and coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded')) \
+                         where l.dst = e.n and l.kind = 'blocks' and l.tx_to = {SENTINEL} and b.retired_tx is null \
+                         and case coalesce(json_extract(l.data, '$.wait'), '') \
+                           when 'landed' then not exists (select 1 from entity m where m.kind = 'merge' \
+                             and m.retired_tx is null and m.status = 'landed' \
+                             and exists (select 1 from json_each(m.data, '$.tasks') t where t.value = b.id)) \
+                           when 'status' then coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') \
+                             and coalesce(b.status, '') <> coalesce(json_extract(l.data, '$.status'), '') \
+                           else coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') end) \
          and not exists (select 1 from link l join entity c on c.n = l.dst \
                          where l.src = e.n and l.kind = 'parent_of' and l.tx_to = {SENTINEL} \
                          and c.retired_tx is null and coalesce(c.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded'))"

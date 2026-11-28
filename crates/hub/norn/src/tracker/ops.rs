@@ -918,8 +918,10 @@ fn ends(
             names.join(", ")
         )));
     };
+    // an adopted file's tasks are records the file only shows: they link like tracker tasks (wait points across plans)
+    let view = |e: &Ent| e.kind == "task" && e.data["records"]["view"] == json!(true);
     let (s, full) = visible(tx, caller, src, "entity")?;
-    if is_parsed(&s) {
+    if is_parsed(&s) && !view(&s) {
         return Err(from_a_file(&s, full));
     }
     if let Some(job) = job_of(&s) {
@@ -934,7 +936,7 @@ fn ends(
     }
     let (d, full) = visible(tx, caller, dst, "entity")?;
     if lk.affects_ready {
-        if is_parsed(&d) {
+        if is_parsed(&d) && !view(&d) {
             return Err(from_a_file(&d, full));
         }
         if let Some(job) = job_of(&d) {
@@ -1015,21 +1017,8 @@ pub fn link(
     dst: &str,
 ) -> Result<TaskAnswer, WriteError> {
     let (s, d, _) = ends(tx, caller, src, kind, dst)?;
-    if kind == "blocks"
-        && let Some(path) = blocks_path(tx, s.n, d.n)?
-    {
-        let mut ids = vec![s.id.clone()];
-        for n in path {
-            ids.push(
-                entity::by_n(tx.sql(), n)?
-                    .map(|e| e.id)
-                    .unwrap_or_else(|| n.to_string()),
-            );
-        }
-        return Err(refused(format!(
-            "this would make a blocks cycle: {}",
-            ids.join(" → ")
-        )));
+    if kind == "blocks" {
+        no_cycle(tx, &s, &d)?;
     }
     let added = link::add(tx, s.n, kind, d.n, None, Origin::Recorded, None)?;
     if !added.existed {
@@ -1041,7 +1030,27 @@ pub fn link(
     Ok(done(&s, s.ver, None))
 }
 
-/// `link kind=blocks` with a wait: SRC blocks DST until WAIT (a link already there takes the new wait).
+/// Refused when S blocks D would close a `blocks` cycle (the refusal names its path).
+fn no_cycle(tx: &Tx<'_>, s: &Ent, d: &Ent) -> Result<(), WriteError> {
+    let Some(path) = blocks_path(tx, s.n, d.n)? else {
+        return Ok(());
+    };
+    let mut ids = vec![s.id.clone()];
+    for n in path {
+        ids.push(
+            entity::by_n(tx.sql(), n)?
+                .map(|e| e.id)
+                .unwrap_or_else(|| n.to_string()),
+        );
+    }
+    Err(refused(format!(
+        "this would make a blocks cycle: {}",
+        ids.join(" → ")
+    )))
+}
+
+/// `link kind=blocks` with a wait: SRC blocks DST until WAIT, in or across plans (a link already there takes the new
+/// wait).
 pub fn wait_link(
     tx: &mut Tx<'_>,
     caller: &Caller,
@@ -1049,8 +1058,29 @@ pub fn wait_link(
     dst: &str,
     wait: &super::Wait,
 ) -> Result<TaskAnswer, WriteError> {
-    let _unused = wait;
-    link(tx, caller, src, "blocks", dst)
+    let (s, d, _) = ends(tx, caller, src, "blocks", dst)?;
+    no_cycle(tx, &s, &d)?;
+    let want = wait.data();
+    let had: Option<Option<String>> = super::opt(tx.sql().query_row(
+        "select data from link where src = ?1 and kind = 'blocks' and dst = ?2 and tx_to = ?3",
+        (s.n, d.n, SENTINEL),
+        |r| r.get(0),
+    ))?;
+    let same = had
+        .as_ref()
+        .and_then(|t| t.as_deref())
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+        .is_some_and(|v| v == want);
+    if same {
+        return Ok(done(&s, s.ver, None));
+    }
+    if had.is_some() {
+        link::retire(tx, s.n, "blocks", d.n)?;
+    }
+    link::add(tx, s.n, "blocks", d.n, Some(want), Origin::Recorded, None)?;
+    notices::changed(tx, caller, &s, &["links"], None, None)?;
+    notices::changed(tx, caller, &d, &["links"], None, None)?;
+    Ok(done(&s, s.ver, None))
 }
 
 /// `unlink`: retire SRC KIND DST; a `blocks` gone tells the dependent's assignee when it is ready now.

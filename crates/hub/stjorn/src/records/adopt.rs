@@ -1,5 +1,6 @@
-//! Adoption (`docs/develop/records.md`, "Records and their views"): a plan, spec or decision record file becomes the
-//! graph's records once, and from then on the file is a view of them.  Its text is read, parsed into fields
+//! Adoption (`docs/develop/records.md`, "Records and their views"): a plan, its ledger, a spec or a decision record
+//! file becomes the graph's records once, and from then on the file is a view of them (a ledger's head and sections
+//! are notes, `data.kind = "ledger"`, each `about` the plan beside it).  Its text is read, parsed into fields
 //! (`saga::record`), its status words mapped (`review` is `in-review`), and a file with any word that maps to no
 //! status is refused whole, every problem named.  An adopted file's pieces carry `data.records.view`: the walker
 //! imports it no more, the tracker's ready query takes its tasks, the view is rendered from the records
@@ -62,9 +63,11 @@ pub(super) fn problems(kind: RecordKind, path: &Path, text: &str) -> Vec<ParsePr
         RecordKind::Specs | RecordKind::Decisions => {
             record::parse_spec(text, &shown).err().unwrap_or_default()
         }
+        // a ledger is notes (its head and sections): any text parses
+        RecordKind::Ledgers => Vec::new(),
         _ => vec![whole(
             path,
-            "only a plan, a spec or a decision record is adopted as a view".into(),
+            "only a plan, its ledger, a spec or a decision record is adopted as a view".into(),
         )],
     }
 }
@@ -114,23 +117,58 @@ pub async fn adopt(
         }
         structure::apply_text_as(db, path, kind, &text, user_meta("records/adopt")).await?;
         let live = pieces(db, path).await.map_err(villa_err)?;
+        let ledger = kind == RecordKind::Ledgers;
         let ns: Vec<i64> = live
             .iter()
-            .filter(|p| p.data["records"]["view"] != json!(true))
+            .filter(|p| {
+                p.data["records"]["view"] != json!(true)
+                    || (ledger && p.data["kind"] != json!("ledger"))
+            })
             .map(|p| p.n)
             .collect();
-        if !ns.is_empty() {
+        // a ledger's notes are about the plan beside it (`<x>.ledger.md` → `<x>.md`), when that plan is in the graph
+        let plan_head = if ledger {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let plan = path.with_file_name(name.replace(".ledger.md", ".md"));
+            pieces(db, &plan)
+                .await
+                .map_err(villa_err)?
+                .into_iter()
+                .find(|p| p.role == "head")
+                .map(|p| p.n)
+        } else {
+            None
+        };
+        let all: Vec<i64> = live.iter().map(|p| p.n).collect();
+        if !ns.is_empty() || plan_head.is_some() {
             db.write(user_meta("records/adopt"), move |tx| {
+                let mut patch = json!({"records": {"view": true}});
+                if ledger {
+                    patch["kind"] = json!("ledger");
+                }
                 for n in ns {
                     entity::update(
                         tx,
                         n,
                         None,
                         Changes {
-                            data_patch: Some(json!({"records": {"view": true}})),
+                            data_patch: Some(patch.clone()),
                             ..Default::default()
                         },
                     )?;
+                }
+                if let Some(head) = plan_head {
+                    for n in all {
+                        urdr::graph::link::add(
+                            tx,
+                            n,
+                            "about",
+                            head,
+                            None,
+                            urdr::graph::entity::Origin::Recorded,
+                            None,
+                        )?;
+                    }
                 }
                 Ok(())
             })
@@ -205,8 +243,14 @@ pub async fn is_view(db: &CoordDb, path: &Path) -> villa::Result<bool> {
 /// Why a hub-run agent may not write the file at PATH (§5.0; its ACP `fs/write_text_file`): an adopted view is written
 /// from its records only, so the answer names the tools that change them.  `None` for any other file.
 pub async fn view_refusal(db: &CoordDb, path: &Path) -> villa::Result<Option<String>> {
-    let _unused = (db, path);
-    Ok(None)
+    if !is_view(db, path).await? {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{} is a view of its records, written from them only: change a task with task_write (or plan_write), \
+         a spec or decision with records_write, and the file follows",
+        path.display()
+    )))
 }
 
 #[cfg(test)]
