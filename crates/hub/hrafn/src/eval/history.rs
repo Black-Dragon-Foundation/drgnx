@@ -48,26 +48,53 @@ pub struct HistoryReport {
 impl HistoryReport {
     /// The share of all questions that passed.
     pub fn recall(&self) -> f64 {
-        0.0
+        let (passed, asked) = self
+            .kinds
+            .values()
+            .fold((0, 0), |(p, a), (kp, ka)| (p + kp, a + ka));
+        if asked == 0 {
+            return 0.0;
+        }
+        passed as f64 / asked as f64
     }
 }
 
 /// The set at PATH.
 pub fn read_history(path: &Path) -> io::Result<Vec<HistoryQuestion>> {
-    let lines = std::io::BufReader::new(std::fs::File::open(path)?).lines();
-    drop(lines);
-    Ok(Vec::new())
+    let f = std::io::BufReader::new(std::fs::File::open(path)?);
+    f.lines()
+        .filter(|l| l.as_ref().map_or(true, |l| !l.trim().is_empty()))
+        .map(|l| serde_json::from_str(&l?).map_err(io::Error::other))
+        .collect()
 }
 
-/// Whether Q passes, given the answer's shas in order.
-pub fn passes(_q: &HistoryQuestion, _answer: &[String]) -> bool {
-    false
+/// Whether Q passes, given the answer's shas in order: `need` of its shas start one of the first [`HISTORY_K`]
+/// (an answer sha shorter than the set's matches nothing).
+pub fn passes(q: &HistoryQuestion, answer: &[String]) -> bool {
+    let top = &answer[..answer.len().min(HISTORY_K)];
+    let found = q
+        .shas
+        .iter()
+        .filter(|s| top.iter().any(|a| a.starts_with(s.as_str())))
+        .count();
+    found >= q.need
 }
 
 /// The scores of QUESTIONS, each answered by ANSWERS (by id; a question with no answer is a miss).
 pub fn score(
-    _questions: &[HistoryQuestion],
-    _answers: &BTreeMap<String, Vec<String>>,
+    questions: &[HistoryQuestion],
+    answers: &BTreeMap<String, Vec<String>>,
 ) -> HistoryReport {
-    HistoryReport::default()
+    let mut r = HistoryReport::default();
+    for q in questions {
+        let ok = answers.get(&q.id).is_some_and(|a| passes(q, a));
+        let (passed, asked) = r.kinds.entry(q.kind.clone()).or_default();
+        *asked += 1;
+        if ok {
+            *passed += 1;
+        } else {
+            r.misses.push(q.id.clone());
+        }
+    }
+    r
 }
