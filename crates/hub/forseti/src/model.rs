@@ -312,6 +312,10 @@ pub struct Derived {
     /// same ladder, guard and IO budget. It places only on a `mine` runner whose project has the `host` allow.
     #[serde(default)]
     pub host: bool,
+    /// A container job (an image, by digest or an image artifact): it runs only on a machine with podman. Placement
+    /// reads it; the hub sets it from the job's request.
+    #[serde(default)]
+    pub container: bool,
     /// The job's `/tmp` is a folder of its job folder on disk (`tmp = "disk"`), not a tmpfs.
     #[serde(default)]
     pub tmp_disk: bool,

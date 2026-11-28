@@ -62,6 +62,13 @@ it is swapping its own pages, and more time would not help. Nothing to configure
 A job's `/tmp` is a memory-backed folder by default, which counts against its memory cap. A stage that writes a lot
 there sets `tmp = "disk"`: `/tmp` is then a folder of the job's own on the runner's disk, removed with the job.
 
+## Where a stage runs
+
+A stage goes to any machine its project's send mode allows. `machine = "NAME"` pins it to the runner NAME (`machine =
+"local"`: this machine): it waits for that runner (while its health check has not passed, say) and never runs
+elsewhere. A stage in a container runs only on a machine with podman: on a hub without podman it goes to a runner, and
+with none it ends at once naming `drgnx doctor`.
+
 ## Stages on the host
 
 A stage with `host = true` runs on the runner's machine with no container (a benchmark that needs the real hardware).

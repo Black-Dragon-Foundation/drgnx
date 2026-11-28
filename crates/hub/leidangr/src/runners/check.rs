@@ -69,6 +69,16 @@ pub struct PackJob {
     pub dir: Option<String>,
     /// The stage keeps a pass record per unit ([`super::unitcache`]); none: it has no `units` listing.
     pub units: Option<super::unitcache::UnitCache>,
+    /// The stage's `machine`: a runner's name, or `local`; none: anywhere allowed ([`PackJob::pinned`]).
+    #[serde(default)]
+    pub machine: Option<String>,
+}
+
+impl PackJob {
+    /// Where the stage's `machine` pins its job: the placement's machine.
+    pub fn pinned(&self) -> super::queue::Machine {
+        super::queue::Machine::parse(self.machine.as_deref())
+    }
 }
 
 /// One job of a check, before it has an id.
@@ -807,6 +817,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         suite,
         env,
         dir: str_of(&canon, "dir"),
+        machine: str_of(&canon, "machine"),
         // a timing run measures, so it never skips
         units: if timing {
             None
@@ -1227,6 +1238,33 @@ full = ["after", "unit", "perf"]
         };
         assert_eq!(outs("py"), [("venv".to_string(), ".venv".to_string())]);
         assert!(outs("lint").is_empty());
+    }
+
+    /// [D] (w5f gate step 2: the real path's stage said `machine = "rone"` and was placed here) a stage's `machine`
+    /// pins its job to that runner, `local` to this machine; a stage without one goes anywhere allowed
+    #[test]
+    fn a_stages_machine_pins_its_job() {
+        use crate::runners::queue::Machine;
+        let text = pack_text(D).replace(
+            "[pipelines]",
+            "[[stage]]\nname = \"there\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nmachine = \"rone\"\n\n\
+             [[stage]]\nname = \"here\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nmachine = \"local\"\n\n[pipelines]",
+        );
+        let f = jobpack::discover(Role::Author, &Text(text))
+            .unwrap()
+            .unwrap();
+        let p = plan_with(
+            &f,
+            Role::Author,
+            false,
+            "stamp-a",
+            &["there", "here", "lint"],
+        )
+        .unwrap();
+        let pin = |s: &str| p.iter().find(|x| x.stage == s).unwrap().job.pinned();
+        assert_eq!(pin("there"), Machine::Runner("rone".into()));
+        assert_eq!(pin("here"), Machine::Local);
+        assert_eq!(pin("lint"), Machine::Auto);
     }
 
     /// [D] pure

@@ -602,6 +602,8 @@ impl ExecSpec {
         if let Some(pack) = &self.place.pack {
             crate::runners::check::apply(pack, &mut s);
         }
+        // placement keeps it off a machine without podman
+        s.derived.container = self.container.is_some();
         s
     }
 

@@ -896,8 +896,11 @@ fn container_spec(cwd: &Path) -> ExecSpec {
     }
 }
 
+/// [D] (w5f gate step 2: placement is the one owner of where a container job runs) a hub without podman tells its
+/// queue so at open; a container job it can place nowhere else ends there, never launched, its end naming
+/// `drgnx doctor` (`runners::queue`'s rows hold the rule itself)
 #[test]
-fn container_jobs_without_podman_are_refused_with_a_doctor_hint() {
+fn a_container_job_on_a_hub_without_podman_ends_at_placement_with_a_doctor_hint() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let r = Runner::default();
@@ -908,9 +911,24 @@ fn container_jobs_without_podman_are_refused_with_a_doctor_hint() {
                 ..hooks()
             },
         );
-        let e = r.start(container_spec(d.path())).await.unwrap_err();
-        assert!(e.message.contains("drgnx doctor"), "{}", e.message);
-        assert!(r.list(None, false).is_empty());
+        let spec = container_spec(d.path());
+        assert!(
+            spec.forseti_spec("x1", "1G", &Default::default())
+                .derived
+                .container
+        );
+        let id = r.start(spec).await.unwrap();
+        let row = r
+            .list(None, false)
+            .into_iter()
+            .find(|row| row.id == id)
+            .expect("the job's row");
+        assert!(
+            !matches!(row.status, ExecStatus::Queued | ExecStatus::Running),
+            "{row:?}"
+        );
+        assert_eq!(row.machine, None, "never launched: {row:?}");
+        assert!(format!("{row:?}").contains("drgnx doctor"), "{row:?}");
     })
 }
 

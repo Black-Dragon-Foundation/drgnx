@@ -93,7 +93,8 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// [C] A check of one stage (`true` in the runner's base image, by digest) through the CLI: the hub adds `r1` as a
-/// runner, proves it with its health check, places the stage there (this machine takes light jobs only), and the check
+/// runner, proves it with its health check, places the stage there (the fleet's hub has no podman: placement keeps the
+/// container stage off it), and the check
 /// exits 0 with `ok rc=0` in its summary and the stage's log beside it. The job store has the job ended as a pass,
 /// with a running event on the runner.
 #[test]

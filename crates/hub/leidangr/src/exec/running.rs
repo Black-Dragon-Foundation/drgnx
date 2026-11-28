@@ -56,6 +56,15 @@ impl Inner {
         self.root.with_file_name("artifacts").join(&key.0)
     }
 
+    /// This machine's podman, for a container job or an image build placed here. Placement decides where those run
+    /// (`runners::queue`: none is placed on a machine without podman), so a miss here is the hub's own fault, not the
+    /// user's: no hint.
+    fn podman(&self) -> Result<PathBuf, Refusal> {
+        self.hooks.podman.clone().ok_or_else(|| {
+            setup("no podman here, yet a container job was placed here (a hub fault)")
+        })
+    }
+
     /// Image artifact job ID of SPEC, admitted here: its pull or build (the builder `sleipnir serve` uses,
     /// `sleipnir::artifact::image::job_argv`) runs as the user's command job in the consumer's tree, with the network
     /// only when the project has `build-net` here. Its pass makes the artifact present here (the queue's end of a job
@@ -72,11 +81,7 @@ impl Inner {
             .build
             .as_ref()
             .ok_or_else(|| setup("no artifact to build"))?;
-        let podman = self
-            .hooks
-            .podman
-            .clone()
-            .ok_or_else(container::podman_missing)?;
+        let podman = self.podman()?;
         let art = self.artifact_dir(&b.key);
         for d in [dir, art.as_path()] {
             std::fs::create_dir_all(d).map_err(|e| setup(format!("{}: {e}", d.display())))?;
@@ -133,11 +138,7 @@ impl Inner {
             });
             return Ok((ImageRef::Digest(reference.clone()), reference));
         }
-        let podman = self
-            .hooks
-            .podman
-            .clone()
-            .ok_or_else(container::podman_missing)?;
+        let podman = self.podman()?;
         let iid = self
             .artifact_dir(&b.key)
             .join(sleipnir::artifact::image::IIDFILE);
@@ -166,11 +167,7 @@ impl Inner {
         keyed: Option<&KeySocket>,
     ) -> Result<(draugr::Spec, Option<net::JobNetwork>), Refusal> {
         let job = spec.container.as_ref().expect("a container job");
-        let podman = self
-            .hooks
-            .podman
-            .clone()
-            .ok_or_else(container::podman_missing)?;
+        let podman = self.podman()?;
         let mut caps = job.caps.clone();
         let owner = container::owner_tag();
         // the mount is the session's worktree, never a folder the request names; the command runs in its CWD inside

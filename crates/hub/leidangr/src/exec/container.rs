@@ -114,16 +114,6 @@ pub fn argv(
     podman::argv(req, caps, &placement(owner, slice)).map_err(|r| refuse(r.message))
 }
 
-/// The refusal for a hub that found no `podman` on its PATH at start.
-pub fn podman_missing() -> Refusal {
-    Refusal {
-        rule: Rule::Setup,
-        path: None,
-        message: "container jobs need podman on the PATH; run `drgnx doctor` for what to install"
-            .into(),
-    }
-}
-
 /// Run `podman ARGS`; kill it and say so when it outlives LIMIT.
 fn run_limited(
     shell: &ShellEnv,
@@ -401,11 +391,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(crate::settings::containers::caps(&v).net_hosts, mine);
-    }
-
-    #[test]
-    fn podman_absent_is_refused_with_a_doctor_hint() {
-        assert!(podman_missing().message.contains("drgnx doctor"));
     }
 
     /// The forwarder's port inside the job is the sandbox's proxy port.

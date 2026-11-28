@@ -630,7 +630,9 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         {
             return Err(error(ErrorCode::NotAllowed, why));
         }
-        let mut place = placement(f, c, &sp, Machine::Auto, runners).await?;
+        // the stage's `machine` pins it; the project file named it, not the user
+        let mut place = placement(f, c, &sp, job.pinned(), runners).await?;
+        place.by_user = false;
         place.suite = job.suite.clone();
         place.pack_overlay = jobpack::overlay_entry(&found, &pl.stage);
         place.needs = needs;

@@ -5828,6 +5828,12 @@ one key make one job.
   `infra: artifact KIND KEY12 failed (job J)`. A build the hub lost at a restart ends with it (the store's restart
   story), and a claim whose job never reached the store is claimed again by the next consumer. An artifact job's id is
   fixed per `(key, role)`: entering it again clears its old end, so the rebuild's end is the one that counts.
+- **Where a container job runs** is placement's decision alone (`Queue::no_podman_here`): a job whose
+  `derived.container` is set (exec sets it from the request's container) never takes this machine without podman
+  (`set_local_podman`, from exec's hooks at open); it goes to a runner (a proven one ran its canary in podman), or, when
+  none can take it, ends with `drgnx doctor` as the user's step. A user's server, never placed, is refused by the same
+  rule. Exec reads its podman path without a decision of its own. A stage's `machine` (`PackJob::pinned`) is its
+  placement's machine.
 - **Where a build runs.** A `command` artifact is built on a runner only. An `image` one is built on this machine too
   (`exec`'s `build_image`, through `sleipnir::artifact::image::job_argv`, the builder `sleipnir serve` uses) when podman
   is here and, for a build from the tree, the project has `build-net` here (`runner feature local build-net on

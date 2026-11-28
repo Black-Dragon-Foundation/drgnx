@@ -508,11 +508,26 @@ impl Queue {
         (cands, off, no_room)
     }
 
-    /// Why this machine may not take JOB, with how that ends: an artifact build it can't make (a `command` artifact's
-    /// builds on a runner; an image's needs podman here and, built from the tree, build-net granted here for the
-    /// project: the user's grant), or an artifact JOB uses that is elsewhere (no artifact moves between machines).
-    /// None: it may.
+    /// Why this machine may not run the container job SPEC: it has no podman (found at the hub's start,
+    /// [`Queue::set_local_podman`]). The one rule for it: placement keeps such a job off this machine, and a user's
+    /// server, which is never placed, is refused by it. None: it may, or SPEC is no container job.
+    pub(super) fn no_podman_here(st: &St, spec: &forseti::JobSpec) -> Option<(WaitReason, Class)> {
+        (spec.derived.container && !st.local_podman).then(|| {
+            (
+                WaitReason::Trust("container jobs need podman, none here".into()),
+                Class::NeedsUser("drgnx doctor".into()),
+            )
+        })
+    }
+
+    /// Why this machine may not take JOB, with how that ends: a container job without podman here
+    /// ([`Self::no_podman_here`]), an artifact build it can't make (a `command` artifact's builds on a runner; an
+    /// image's needs podman here and, built from the tree, build-net granted here for the project: the user's grant), or
+    /// an artifact JOB uses that is elsewhere (no artifact moves between machines). None: it may.
     fn local_refusal(st: &St, job: &Job) -> Option<(WaitReason, Class)> {
+        if let Some(r) = Self::no_podman_here(st, &job.spec) {
+            return Some(r);
+        }
         if let Some(b) = &job.spec.derived.build {
             if b.kind != "image" {
                 return Some((

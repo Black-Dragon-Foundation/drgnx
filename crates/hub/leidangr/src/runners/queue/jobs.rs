@@ -167,9 +167,15 @@ impl Queue {
     }
 
     /// The user's server S enters the job store running here at NOW ([`jb::Store::serve`]): it takes no room and is
-    /// never placed; a stop, its end and a restart are the store's, as any job's.
+    /// never placed; a stop, its end and a restart are the store's, as any job's. A container server on a machine
+    /// without podman is refused, by placement's rule ([`Self::no_podman_here`]).
     pub fn serve(&self, s: Submit, now: u64) -> villa::Result<()> {
         let mut st = self.lock();
+        if let Some((why, class)) = Self::no_podman_here(&st, &s.spec) {
+            return Err(villa::Error::invalid(jb::render::refusal(&refusal(
+                LOCAL, why, class, None,
+            ))));
+        }
         let ctx = st.ctx(now);
         let fx = st.store.serve(new_job(&s, now), &ctx)?;
         let mut out = vec![];

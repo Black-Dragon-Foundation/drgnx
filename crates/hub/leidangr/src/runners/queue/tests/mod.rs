@@ -590,6 +590,72 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
     })
 }
 
+/// A container job `x1` (any job may leave this machine) on a queue whose machine is free and has no podman.
+fn container_job_without_local_podman(dir: &std::path::Path) -> Arc<Queue> {
+    let (q, _rx) = test_queue(dir, None, false);
+    q.set_local_podman(false);
+    let mut s = job("x1", Priority::P3, 64);
+    s.spec.derived.container = true;
+    q.submit(s, 100);
+    q
+}
+
+// [D] pure (w5f gate step 2: the real path's container stage was launched on a hub without podman and refused at its
+// start): placement alone decides where a container job runs. No machine has podman (this one has none, there is no
+// runner): the job ends at once, its end naming `drgnx doctor`
+#[test]
+fn a_container_job_no_machine_has_podman_for_ends_naming_drgnx_doctor() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let q = container_job_without_local_podman(dir.path());
+        let t = q.tick(100);
+        assert!(q.row("x1").is_none(), "{:?}", q.row("x1"));
+        let why = end_of(&t, "x1").unwrap_or_default();
+        assert!(
+            why.contains("local: container jobs need podman, none here (`drgnx doctor`)"),
+            "{why}"
+        );
+    })
+}
+
+// [D] pure (w5f gate step 2): a container job on a hub without podman runs on a runner (its canary ran a container
+// there), never here, though this machine is free
+#[test]
+fn a_container_job_on_a_hub_without_podman_runs_on_a_runner() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let q = container_job_without_local_podman(dir.path());
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+    })
+}
+
+// [D] pure (w5f gate step 2: a stage's `machine = "rone"` placed it here): a job pinned to a runner waits for it while
+// its runner is unproven, never runs on this free machine, and goes there once its canary passes
+#[test]
+fn a_job_pinned_to_an_unproven_runner_waits_for_it_and_never_runs_here() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        add_unproven(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        let mut s = job("x1", Priority::P3, 64);
+        s.place.machine = Machine::Runner("r1".into());
+        q.submit(s, 100);
+        assert_eq!(placed(&q, 100), None, "not here, not yet there");
+        let waiting = q.row("x1").unwrap().waiting.unwrap_or_default();
+        assert!(
+            waiting.contains("r1: its runner's health check has not passed yet"),
+            "{waiting}"
+        );
+        check_answered(&q, "r1", "Pass", 101);
+        assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
+    })
+}
+
 // [D] pure: a Linux runner has the features its probe offered, not the job's: a `gpu` job is
 // not placed on a runner whose probe lacks it, and is once its probe offers it
 #[test]
