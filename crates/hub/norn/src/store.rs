@@ -544,6 +544,94 @@ pub(crate) mod tests {
         })
     }
 
+    /// The hub's start in its order (`ratatoskr::server::open_store`, then the front's first reads): a schema-6 file
+    /// migrated to 16 by the writer's opening rule, then the coordination store's read connection, a read pool of four
+    /// and the front's own read-only `work.db` connection (`stjorn::store::WorkDb`), each having read.  After that no
+    /// connection holds a lock a write waits on: another connection with no busy wait at all takes the write lock and
+    /// a PASSIVE checkpoint finds no reader in its way, and the first event the hub adds (a `report_test`) answers.
+    #[test]
+    fn after_a_migration_at_start_no_connection_holds_the_write_lock() {
+        saman::block_on_current(async {
+            use urdr::graph::{ReadPool, Writer, WriterOpts};
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            make(&file, 6);
+            let opts = crate::migrate7::MigrateOpts {
+                backup_dir: dir.path().join("backup"),
+                home: dir.path().join("home"),
+                config_dir: dir.path().join("config"),
+            };
+            let mut guard = urdr::graph::guard::Guard::default();
+            crate::grants::register(&mut guard);
+            let (writer, handle) = Writer::spawn(
+                &file,
+                WriterOpts {
+                    guard: Arc::new(guard),
+                    ..WriterOpts::default()
+                },
+                crate::migrate7::open_rule(opts),
+            )
+            .unwrap();
+            handle.tick().await;
+            assert!(matches!(
+                handle.status().last_open,
+                Some(OpenOutcome::Ready { schema: SCHEMA })
+            ));
+            let pool = ReadPool::open(&file, 4);
+            let db = CoordDb::with_graph(handle.clone());
+            // the front's reads at start: the schema, the migration's report, the newest event; then the tools'
+            let front = urdr::open_readonly(&file).unwrap();
+            assert_eq!(urdr::meta(&front, "schema").unwrap().as_deref(), Some("16"));
+            urdr::meta(&front, crate::migrate7::REPORT_KEY).unwrap();
+            front
+                .query_row("select coalesce(max(id), 0) from event", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap();
+            assert_eq!(jtasks(&db).await.len(), 0);
+            pool.with(|c| {
+                c.query_row("select count(*) from entity", [], |r| r.get::<_, i64>(0))
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+            // no busy wait: a lock anyone holds is an error at once, never a 5 s sleep
+            let probe = urdr::Connection::open(&file).unwrap();
+            probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+            probe
+                .execute_batch("begin immediate; rollback;")
+                .unwrap_or_else(|e| {
+                    panic!("a connection holds work.db's write lock after the start: {e}")
+                });
+            let blocked: i64 = probe
+                .query_row("pragma wal_checkpoint(passive)", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(blocked, 0, "a checkpoint met a lock");
+            drop(probe);
+            let id = crate::write::event::event_add(
+                &db,
+                hub_meta(),
+                crate::write::event::Event {
+                    at: 1.0,
+                    agent: Some("s-0000000a".into()),
+                    job: None,
+                    task: None,
+                    kind: crate::write::event::EventKind::Test,
+                    summary: "1 passed, 0 failed: before".into(),
+                    data: None,
+                    turn: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(id > 0);
+            drop(front);
+            saman::spawn_blocking("writer-shutdown", move || writer.shutdown())
+                .await
+                .unwrap();
+        })
+    }
+
     #[test]
     fn writes_never_run_on_the_callers_thread_and_carry_their_author() {
         saman::block_on_current(async {
