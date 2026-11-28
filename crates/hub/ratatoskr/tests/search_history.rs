@@ -805,3 +805,194 @@ fn history_embeds_through_a_tei_provider_the_chain_names() {
         assert!(st.missing > 0 && st.waiting.is_some(), "{st:?}");
     })
 }
+
+// ----- packs (27e, MP-30) -----
+
+/// A vector for every key the history lacks in the cache of the test model (made from the key, as tier 2 would write
+/// them).
+async fn fill(h: &History, caches: &Caches) {
+    let id = ident("main");
+    let cache = caches.get(&id).await.unwrap();
+    let dims = id.record.dims as usize;
+    let rows: Vec<([u8; 32], Vec<f32>)> = h
+        .missing(&cache, 10_000)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, k, _)| (k, (0..dims).map(|i| f32::from(k[i]) + 1.0).collect()))
+        .collect();
+    assert!(!rows.is_empty());
+    cache.put(KeyKind::Chunk, dims as u32, &rows).await.unwrap();
+}
+
+/// A repo store of one file, its vectors in the cache of the test model.
+async fn one_file_store(state: &Path, caches: &Caches) -> hrafn::CodeStore {
+    std::fs::create_dir_all(state.join("code")).unwrap();
+    let s = hrafn::CodeStore::open(&state.join("code/s.db")).unwrap();
+    let listed = vec![hrafn::Listed {
+        path: "x.el".into(),
+        blob: "blob-x".into(),
+        class: hrafn::Class::Code,
+        lang: hrafn::Lang::Elisp,
+        generated: false,
+        embed: true,
+        size: 1,
+    }];
+    hrafn::refresh(
+        &s,
+        &listed,
+        &|_: &str| Ok(b"(defun x-one () 1)\n".to_vec()),
+        &[],
+    )
+    .await
+    .unwrap();
+    let id = ident("main");
+    let c = caches.get(&id).await.unwrap();
+    hrafn::hold(&s, &c, state, 1).await.unwrap();
+    let dims = id.record.dims as usize;
+    let rows: Vec<([u8; 32], Vec<f32>)> = hrafn::missing(&s, &c, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|(k, _, _)| *k == KeyKind::Chunk)
+        .map(|(_, k, _)| (k, vec![0.25; dims]))
+        .collect();
+    c.put(KeyKind::Chunk, dims as u32, &rows).await.unwrap();
+    s
+}
+
+/// 27e. A pack holds the history's rows and vectors only when asked (`--history`): without, it has neither.
+#[test]
+fn history_is_out_of_a_pack_unless_asked() {
+    use ratatoskr::search::packs;
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let state = tempfile::tempdir().unwrap();
+        let caches = Caches::shared(state.path());
+        let r = Repo::new();
+        let c1 = r.file("a.txt", "one\n", "first words");
+        let c2 = r.file("a.txt", "two\n", "second words");
+        let (h, f) = (open_history(&r, state.path()), filter(&r));
+        h.sync(&f, T0, None).await.unwrap();
+        fill(&h, &caches).await;
+        let store = one_file_store(state.path(), &caches).await;
+        let plain = state.path().join("plain.vpack");
+        let e = packs::export(
+            &caches,
+            &store,
+            hrafn::ExportScope::AllTrees,
+            &plain,
+            1,
+            (None, None),
+        )
+        .await
+        .unwrap();
+        let (_, reader) = hrafn::read_pack(&plain).unwrap();
+        assert!(reader.history_rows().unwrap().is_empty(), "no history rows");
+        let with = state.path().join("with.vpack");
+        let w = packs::export_with(
+            &caches,
+            &store,
+            hrafn::ExportScope::AllTrees,
+            &with,
+            1,
+            (None, None),
+            Some(&h),
+        )
+        .await
+        .unwrap();
+        let (_, reader) = hrafn::read_pack(&with).unwrap();
+        let rows = reader.history_rows().unwrap();
+        let mut shas: Vec<String> = rows.iter().map(|(s, _, _)| s.clone()).collect();
+        shas.sort();
+        shas.dedup();
+        let mut want = vec![c1, c2];
+        want.sort();
+        assert_eq!(shas, want, "a row per commit");
+        assert!(w.keys > e.keys, "its vectors too: {} > {}", w.keys, e.keys);
+    })
+}
+
+/// 27e. An imported pack's history rows of a commit the clone lacks are dropped, their vectors with them; those of a
+/// commit it has are kept.
+#[test]
+fn an_imported_pack_drops_unknown_shas() {
+    use ratatoskr::search::packs;
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (sa, sb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let a_caches = Caches::shared(sa.path());
+        let r = Repo::new();
+        let shared = r.file("a.txt", "one\n", "the commit both have");
+        // the clone is made before the second commit
+        let clone = r.root.parent().unwrap().join("clone");
+        r.ok(&["clone", "-q", ".", clone.to_str().unwrap()]);
+        let only_a = r.file("a.txt", "two\n", "the commit only a has");
+        let (ha, f) = (open_history(&r, sa.path()), filter(&r));
+        ha.sync(&f, T0, None).await.unwrap();
+        fill(&ha, &a_caches).await;
+        let store = one_file_store(sa.path(), &a_caches).await;
+        let pack = sa.path().join("p.vpack");
+        packs::export_with(
+            &a_caches,
+            &store,
+            hrafn::ExportScope::AllTrees,
+            &pack,
+            1,
+            (None, None),
+            Some(&ha),
+        )
+        .await
+        .unwrap();
+        let rows = hrafn::read_pack(&pack).unwrap().1.history_rows().unwrap();
+        let of = |sha: &str| rows.iter().filter(|(s, _, _)| s == sha).count() as u64;
+        assert!(of(&shared) > 0 && of(&only_a) > 0);
+        // machine b: the clone's history, and the pack
+        let b_caches = Caches::shared(sb.path());
+        let hb = History::open(&sb.path().join("history.db"), &clone).unwrap();
+        let fb = Filter::read(&clone, &Default::default(), Arc::new(|_: &str| true)).unwrap();
+        hb.sync(&fb, T0, None).await.unwrap();
+        let got = packs::import_with(
+            &b_caches,
+            &pack,
+            &[],
+            &[&hb],
+            &[ident("main").fp],
+            false,
+            5_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (got.history_kept, got.history_dropped),
+            (of(&shared), of(&only_a))
+        );
+        // what b lacks now is none of the shared commit's, and every one of the other's
+        let cache = b_caches.get(&ident("main")).await.unwrap();
+        let lacking: Vec<String> = hb
+            .missing(&cache, 10_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, _, t)| t)
+            .collect();
+        assert!(
+            lacking.is_empty(),
+            "the shared commit's vectors came in: {lacking:?}"
+        );
+        let ka = a_caches.get(&ident("main")).await.unwrap();
+        let only_texts: Vec<[u8; 32]> = ha
+            .missing(&ka, 10_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, k, _)| k)
+            .collect();
+        assert!(only_texts.is_empty(), "a has all its vectors");
+        let a_only_keys = ha.commit_keys(&only_a).await.unwrap();
+        assert!(!a_only_keys.is_empty());
+        let has = cache.has(KeyKind::Chunk, &a_only_keys).await.unwrap();
+        assert!(
+            has.iter().all(|h| !h),
+            "the dropped commit's vectors stayed out"
+        );
+    })
+}

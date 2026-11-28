@@ -34,10 +34,18 @@ pub struct Filter {
 impl Filter {
     pub fn read(
         _repo: &Path,
-        _user: &hrafn::rules::RuleSet,
-        _allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+        user: &hrafn::rules::RuleSet,
+        allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     ) -> std::io::Result<Filter> {
-        unimplemented!()
+        Ok(Filter {
+            _rules: Arc::new(hrafn::rules::Rules::new(
+                &hrafn::rules::builtin_rules(),
+                &Default::default(),
+                user,
+                &[],
+            )),
+            _allow: allow,
+        })
     }
 }
 
@@ -182,6 +190,9 @@ impl History {
         Ok(Vec::new())
     }
     pub async fn exact_symbol(&self, _name: &str, _file: &str) -> villa::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    pub async fn commit_keys(&self, _sha: &str) -> villa::Result<Vec<[u8; 32]>> {
         Ok(Vec::new())
     }
 }

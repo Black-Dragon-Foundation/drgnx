@@ -283,6 +283,19 @@ pub async fn import(
     })
 }
 
+/// [`import`], with the history rows of the pack matched against HISTORIES. STUB.
+pub async fn import_with(
+    caches: &Caches,
+    file: &Path,
+    open: &[HeldStore<'_>],
+    _histories: &[&super::history::History],
+    known: &[Fingerprint],
+    keep_all: bool,
+    now_ms: i64,
+) -> Result<Imported, PackError> {
+    import(caches, file, open, known, keep_all, now_ms).await
+}
+
 /// Every repo store on this machine reports its live key set to CACHE: the open ones under their checkouts, the others
 /// (files under `<state>/code/`) opened for it and closed again, held with no checkout (as the first open of a cache
 /// registers them: never released as gone).

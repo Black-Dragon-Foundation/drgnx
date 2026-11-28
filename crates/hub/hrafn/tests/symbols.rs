@@ -408,6 +408,120 @@ fn a_new_parse_version_re_derives_without_re_embedding() {
     })
 }
 
+/// A plan: ATX headings of three levels, and a fenced block whose `#` line is code, not a heading.
+const MD: &str = "\
+# Plan
+
+Intro.
+
+## Task 1: one
+
+text
+```sh
+# not a heading
+```
+
+### Step a
+
+## Task 23: the real one
+
+more
+";
+
+/// `(name, kind, line_start, line_end, depth)` of each entry.
+fn shape(entries: &[hrafn::symbols::OutlineEntry]) -> Vec<(&str, &str, u32, u32, u32)> {
+    entries
+        .iter()
+        .map(|e| {
+            (
+                e.name.as_str(),
+                e.kind.as_str(),
+                e.line_start,
+                e.line_end,
+                e.depth,
+            )
+        })
+        .collect()
+}
+
+/// A markdown file's outline is its headings: each runs to the next heading of the same or a higher level, nests under
+/// the one above it by level, and a `#` line inside a fence is no heading.
+#[test]
+fn a_markdown_files_outline_is_its_headings() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        index(&s, &[("docs/plan.md", MD)]).await;
+        let o = outline(&s, View::Base, "docs/plan.md").await.unwrap();
+        assert_eq!(o.lang, "markdown");
+        assert_eq!(
+            shape(&o.entries),
+            vec![
+                ("Plan", "heading", 1, 16, 0),
+                ("Task 1: one", "heading", 5, 13, 1),
+                ("Step a", "heading", 12, 13, 2),
+                ("Task 23: the real one", "heading", 14, 16, 1),
+            ]
+        );
+        assert_eq!(o.entries[1].sig, "## Task 1: one");
+        // an editor's buffer outlines the same
+        let (_, text) = outline_text("docs/plan.md", MD).expect("markdown has headings");
+        assert_eq!(text, o.entries);
+    })
+}
+
+/// `symbols` finds a heading by its text: kind `heading`, in the docs scope.
+#[test]
+fn symbols_finds_a_heading_by_its_text() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let mut files = BASE.to_vec();
+        files.push(("docs/plan.md", MD));
+        index(&s, &files).await;
+        let mut q = f("Task 23", Match::Prefix);
+        q.scope = Scope::Docs;
+        let found = find(&s, View::Base, &q).await.unwrap();
+        let got: Vec<(&str, &str, &str, u32, u32)> = found
+            .hits
+            .iter()
+            .map(|h| {
+                (
+                    h.path.as_str(),
+                    h.name.as_str(),
+                    h.kind.as_str(),
+                    h.line_start,
+                    h.line_end,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![("docs/plan.md", "Task 23: the real one", "heading", 14, 16)]
+        );
+        let mut q = f("Step a", Match::Exact);
+        q.kinds = vec!["heading".into()];
+        let found = find(&s, View::Base, &q).await.unwrap();
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].container.as_deref(), Some("Task 1: one"));
+    })
+}
+
+/// A setext heading (a line underlined with `===` or `---`) counts too; a `---` after a blank line is a rule.
+#[test]
+fn a_setext_heading_counts_too() {
+    let text = "Title\n=====\n\nPara.\n\nPart\n----\n\ntext\n\n---\n\nafter the rule\n";
+    let (lang, entries) = outline_text("notes.md", text).expect("markdown has headings");
+    assert_eq!(lang.as_str(), "markdown");
+    assert_eq!(
+        shape(&entries),
+        vec![
+            ("Title", "heading", 1, 13, 0),
+            ("Part", "heading", 6, 13, 1),
+        ]
+    );
+}
+
 #[cfg(feature = "host")]
 mod listed {
     use super::*;

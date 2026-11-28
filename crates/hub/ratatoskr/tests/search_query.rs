@@ -240,6 +240,8 @@ fn mcp_search_answers_with_lag_line() {
         assert_eq!(
             tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
             [
+                "commit",
+                "commits",
                 "find_usages",
                 "index_list",
                 "index_status",
