@@ -8,7 +8,6 @@
 use super::engine::ENGINE_BATCH;
 use super::sources::SourceKind;
 use hrafn_embed::fingerprint::Identity;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use urdr::graph::search::{BoxFuture, EmbedError};
 
@@ -35,8 +34,64 @@ const MEASURE_MIN: usize = 4;
 struct Member {
     id: String,
     lane: Arc<dyn Lane>,
-    rate: Mutex<f64>,
-    dead: AtomicBool,
+    /// Its texts a second as measured since it was last live; none: no sample yet (new without a pin, or back from
+    /// down), and it is weighed as the measured members' mean.
+    rate: Mutex<Option<f64>>,
+    /// Its state, written by [`Member::fail`] and [`Member::live_now`] alone.
+    state: Mutex<MemberState>,
+}
+
+impl Member {
+    /// Whether it is given batches now: live, or down with its wait over (it is live again from here, its old samples
+    /// dropped: a rate measured before the failure would starve it of the batches that measure it again).
+    fn live_now(&self) -> bool {
+        let mut st = saman::lock(&self.state);
+        match &*st {
+            MemberState::Live => true,
+            MemberState::Down { until, .. } if *until <= crate::clock::now() => {
+                tracing::info!("search: the engine {} is given batches again", self.id);
+                *st = MemberState::Live;
+                *saman::lock(&self.rate) = None;
+                true
+            }
+            MemberState::Down { .. } => false,
+        }
+    }
+
+    /// It failed (WHY): left out for [`DOWN_FOR`].
+    fn fail(&self, why: &str) {
+        *saman::lock(&self.state) = MemberState::Down {
+            reason: why.to_owned(),
+            until: crate::clock::now() + DOWN_FOR,
+        };
+    }
+}
+
+/// MEMBERS' weights: each one's measured rate, or the mean of the measured ones (1 when none is measured).
+fn weights(members: &[Arc<Member>]) -> Vec<f64> {
+    let rates: Vec<Option<f64>> = members.iter().map(|m| *saman::lock(&m.rate)).collect();
+    let measured: Vec<f64> = rates.iter().flatten().copied().collect();
+    let mean = if measured.is_empty() {
+        1.0
+    } else {
+        measured.iter().sum::<f64>() / measured.len() as f64
+    };
+    rates.into_iter().map(|r| r.unwrap_or(mean)).collect()
+}
+
+/// How long a member that failed is left out before it is given batches again.
+pub const DOWN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A member's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberState {
+    /// It is given batches.
+    Live,
+    /// It failed (the reason), and is left out until UNTIL (the hub's clock).
+    Down {
+        reason: String,
+        until: tokio::time::Instant,
+    },
 }
 
 /// What the pool tells whoever keeps the rates.
@@ -95,8 +150,8 @@ impl EnginePool {
                     Arc::new(Member {
                         id,
                         lane,
-                        rate: Mutex::new(if rate > 0.0 { rate } else { 1.0 }),
-                        dead: AtomicBool::new(false),
+                        rate: Mutex::new((rate > 0.0).then_some(rate)),
+                        state: Mutex::new(MemberState::Live),
                     })
                 })
                 .collect(),
@@ -109,24 +164,36 @@ impl EnginePool {
         self.identity.clone()
     }
 
-    /// The members' ids and rates now.
+    /// The members' ids and weights now (the measured rate, or the measured members' mean).
     pub fn rates(&self) -> Vec<(String, f64)> {
+        let weights = weights(&self.members);
         self.members
             .iter()
-            .map(|m| (m.id.clone(), *saman::lock(&m.rate)))
+            .zip(weights)
+            .map(|(m, w)| (m.id.clone(), w))
             .collect()
     }
 
+    /// The members' ids and states now.
+    pub fn members(&self) -> Vec<(String, MemberState)> {
+        self.members
+            .iter()
+            .map(|m| (m.id.clone(), saman::lock(&m.state).clone()))
+            .collect()
+    }
+
+    /// The members given batches now (a down member whose wait is over comes back).
     fn alive(&self) -> Vec<Arc<Member>> {
         self.members
             .iter()
-            .filter(|m| !m.dead.load(Ordering::SeqCst))
+            .filter(|m| m.live_now())
             .cloned()
             .collect()
     }
 
     /// Vectors for TEXTS in their order: one share per live member by its rate, all at once; a member that fails is
-    /// marked dead (when another is left) and its share goes to the others.
+    /// left out for [`DOWN_FOR`] (when another is left) and its share goes to the others. A text over the model's tokens
+    /// is the text's fault, no member's: the pool answers with that error and every member stays live.
     pub async fn embed_docs(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
         if texts.is_empty() {
             return Ok(Vec::new());
@@ -138,7 +205,7 @@ impl EnginePool {
             if alive.is_empty() {
                 return Err(EmbedError("every engine of the pool failed".into()));
             }
-            let weights: Vec<f64> = alive.iter().map(|m| *saman::lock(&m.rate)).collect();
+            let weights = weights(&alive);
             let shares = split_weighted(todo.len(), &weights);
             let mut jobs = Vec::new();
             let mut at = 0;
@@ -182,7 +249,7 @@ impl EnginePool {
                             )),
                             Err(e) => e,
                         };
-                        if alive.len() == 1 {
+                        if alive.len() == 1 || super::engine::too_long(&why) {
                             return Err(why);
                         }
                         tracing::warn!(
@@ -190,7 +257,7 @@ impl EnginePool {
                             m.id,
                             why.0
                         );
-                        m.dead.store(true, Ordering::SeqCst);
+                        m.fail(&why.0);
                         last_error = Some(why);
                         retry.extend(ids);
                     }
@@ -212,8 +279,9 @@ impl EnginePool {
         let new = n as f64 / took.as_secs_f64();
         let rate = {
             let mut r = saman::lock(&m.rate);
-            *r = *r * (1.0 - NEW_WEIGHT) + new * NEW_WEIGHT;
-            *r
+            let rate = r.map_or(new, |old| old * (1.0 - NEW_WEIGHT) + new * NEW_WEIGHT);
+            *r = Some(rate);
+            rate
         };
         if let Some(f) = &self.on_rate {
             f(&m.id, rate);
@@ -229,10 +297,9 @@ impl EnginePool {
         let alive = self.alive();
         let best = alive
             .iter()
-            .max_by(|a, b| {
-                let r = |m: &Member| *saman::lock(&m.rate);
-                r(a).total_cmp(&r(b))
-            })
+            .zip(weights(&alive))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(m, _)| m)
             .ok_or_else(|| EmbedError("every engine of the pool failed".into()))?;
         best.lane.query(q, instruction).await
     }

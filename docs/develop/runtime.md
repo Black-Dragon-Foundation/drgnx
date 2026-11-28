@@ -1247,7 +1247,8 @@ checkout (or a folder in it) is the base; a linked worktree is registered under 
 its watcher events and `file-version` records carry, and `tree.key` in the store), joins the project's one watcher,
 and is seeded on first use, on the blocking pool under tier 1's lock. While it seeds the base answers ("worktree
 being indexed"). A `stale` or `unwatched` tree answers at once from its rows and starts a check (a re-diff: HEAD,
-the stat-based status, its overlay paths), at most one per `CHECK_TTL` (5 s). At most `RESIDENT_CAP` (16) trees hold
+the stat-based status, its overlay paths) at every query unless one runs (that one answers for it; a query during it
+asks for one more after it). At most `RESIDENT_CAP` (16) trees hold
 rows; the least recently used goes first (`tree.last_used` is strictly increasing). On `ENOSPC`, or past the budget
 (half of `max_user_watches`), the least recently used other tree gives its watch up and is checked at query time;
 doctor names it. Watcher events of a tree re-check its paths, its git events re-diff it, and an overflow marks every
@@ -1697,7 +1698,22 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
 
 - **The download (`muninn/src/search/`).** `download` fetches exactly a table row's files into `<cache>/models`, from
   `drgnx-search-model-mirror` or the Hugging Face host at `{base}/{repo}/resolve/{revision}/{file}`, and only with a `Consent`
-  whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`). The target of `resolve/` is a
+  whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`).
+- **The install (`muninn/src/search/install.rs`).** Each model's install is one row of that `kv`
+  (`search.install.<model>`: `Installing{started, run, by: download | import} | Installed{sha, assets} |
+  Failed{Interrupted | Download | Import} | NotInstalled{FileGone{file}}`), and its one writer is
+  `Installs::transition` (the pure `step`), under one lock per model. A `Start` while this run's install runs is
+  refused (`Refused::Running`): a second download joins it (`started: false`), an import is refused (not-allowed). The
+  run is the hub run's id, so the restart story (`at_start`, spawned by `configure`) fails only an earlier run's
+  `Installing` (`Interrupted`) and is order-independent with a download begun before it. Every reader reads the row:
+  `Search::builtin_ready`/`engine_ready` (`Installs::ready`) give a model only when its row is `Installed` and every
+  file the row describes is there at its size; a missing one moves the row to `NotInstalled{FileGone}` through the
+  same transition. `resolve` takes the row's installed engine assets, and the engine's key holds the row's version, so
+  another install is another engine. `search/model-import {model, from}` (`ratatoskr search model import MODEL FROM`)
+  goes through the same transition (`By::Import`): `install::place` checks each file's size and sum, then hard-links it
+  (same filesystem) or copies and checks it again, and renames it whole; the engine's archives are placed and unpacked
+  (`engine_install::import`). The download's progress (`have`, `total`) is the only state kept beside the row.
+  `ratatoskr doctor` runs without the hub and still reads the engine's marker. The target of `resolve/` is a
   signed URL on another host, so redirects are followed by hand: at most 3, to https only (plain http only between loopback
   addresses, for a local mirror and the test host), with no credentials in the URL. Each file is written to `<file>.part`,
   verified and renamed. A failed run keeps its parts, and the next one asks `resolve/` again and resumes with `Range`. Nothing
@@ -1742,18 +1758,42 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   start, bulk indexing waits and `doctor` offers a pack or remote GPU, the CPU within a limit, or the CPU when idle
   (`drgnx-search-no-gpu`). On battery `drgnx-search-battery-gpu` decides.
 - **Pool.** `engine_pool::EnginePool` holds one `LocalEngine` per member, hands each a share of a batch by its rate
-  (`split_weighted`, a moving average of vectors per second), and moves a dead member's share to the others; one member
-  failing alone is an error. Its `max_batch` is one engine's batch per member.
+  (`split_weighted`, a moving average of vectors per second), and moves a failed member's share to the others. A
+  member is `Live` or `Down{reason, until}` (`MemberState`; `Member::fail` and `live_now` its one writer): a failed one
+  gets no batch for `DOWN_FOR`, then gets batches again. One member failing alone is an error, and a text over the
+  model's tokens is no member's failure (the pool answers with it, every member live). Its `max_batch` is one engine's
+  batch per member. `Search::engine` resolves under one lock to its end, so concurrent first requests share one
+  resolve and one pool; the pool, or why there is none, is kept per settings, power state and installed assets, and a
+  resolve that picks the same devices keeps the pool and its engines (the power state is not the pool's key).
 - **Limits.** `engine_limits`: CPU is `-t` and `cpu.max`, memory is `memory.max`, both through `systemd-run --user
   --scope` where the user manager runs (else the thread count alone, noted in `doctor`); VRAM is checked against the
-  device's free memory and the ceiling before a start (`vram_check`, from the device's `--list-devices` line) and after
-  it (`vram_over`); the GPU busy cap rests the engine after each batch (`hrafn_embed::pace::rest_after`).
+  device's free memory and the ceiling before a start (`vram_check`) and after it (`vram_over`); the GPU busy cap rests
+  the engine after each batch (`hrafn_embed::pace::rest_after`). The device's free memory is read natively
+  (`engine_hold::free_native`: `nvidia-smi --query-gpu=memory.free` on CUDA, sysfs `mem_info_vram_total - _used` on
+  AMD), `--list-devices` only where neither answers. One read of a device is in flight at a time
+  (`engine_hold::reading`): callers that ask meanwhile take its answer, nothing is kept after it. On 2026-11-28 every
+  request started its own `--list-devices` (about 118 MB, up to 20 s), each probe's memory read as another program's,
+  the engine stayed held and the requests probed again: 87 probes, about 10 GB, when the kernel killed the session.
 
 ### The local engine
 
 `search/engine.rs` (MP-8) runs llama.cpp's `llama-server` from the installed asset as a process the hub manages, the
 way it runs the built-in model's worker: started by the first request that needs it, ended after `IDLE` (300 s, on the
 hub's clock) without one, and started again, once, when it dies inside a request.
+
+- **One owner.** Each `LocalEngine` has one task, its owner, started by its first request: it alone starts, ends,
+  restarts and refuses the process, and it alone writes the state (`EngineState`, with `held` beside it in one watch).
+  Requests are commands to it (`Embed`, `Check`, `Close`); questions go before the documents queued, and a document
+  request is sent only while no question is in flight or waiting. A caller that gives up drops only its answer: the
+  owner cancels that job's step, and no hold or counter is left behind. A start goes on when its caller goes, and a
+  close during a start ends it at once.
+- **The hold.** The owner looks at the device before each document batch (`look`): the spec's `hold` (another
+  program at work on the GPU, `engine_hold::Probe`, one look at a time, a look begun after the ask shared), then the
+  free memory against the start's baseline. The baseline is read at every start after the model loaded, and the
+  engine's own memory is the drop of the free memory at its start (`engine_hold::Ours`): the free memory with every
+  engine of ours counted back in, so neither our engines nor a restart of one reads as another program (the second
+  clue of 2026-11-28: a baseline older than the engine's own 1,748 MiB). While held, the owner looks again every
+  `HOLD_POLL`, at its own pace, not a request's.
 
 - **The start.** Through `draugr`, in a process group of its own, with an allowlisted environment (`PATH`, `HOME`,
   `XDG_RUNTIME_DIR`, the locale, and the `VK_`, `MESA_`, `RADV_`, `__NV_`, `__GLX_` and `GGML_` variables) and the
@@ -1814,16 +1854,35 @@ hub's clock) without one, and started again, once, when it dies inside a request
   with a 64 MB page cache and then puts the store's cache size back and lets the pages go: a file's references land
   all over the name index, and at the default 2 MB that index was most of what references cost tier 1 (6.7 s against
   5.4 s on a drgnx checkout, on the desktop).
-- **When tier 1 runs (`hrafn::fresh`).** `Settle` is a pure core over the watcher's events: a change under the gitdir is
-  due once `index.lock` is gone and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 100 ms
-  (`SAVE_DEBOUNCE`; a burst of saves is one refresh, of the last text). Besides the hub's driver tick, idle tier 2
-  takes a watched project's events itself every 100 ms, so a save is refreshed and embedded with no tick from outside.
-- **The dirty set (H3, `project.rs`).** The files an edit's tier-1 pass wrote (`hrafn::refresh_naming`; at most
-  `FRESH_FILES`, 32: a first build, a rebuild or a branch switch is the backlog's), and a worktree's re-checked saves.
+- **Tier 1's state is the code store's (`hrafn::state`, batch 5).** One writer, `state::apply` (a pass: the file rows,
+  chunks, symbols, references, path keys, the meta stamps and `built_from`, whole files per transaction), and the
+  watcher's marks (`mark_dirty`, `mark_due`); everything else is a query.
+  - **The dirty set** is the `dirty` table (path, cause, time, an edit stamp): a save marks its path at once, a pass
+    that writes the path removes its row in its last transaction, and a pass that fails leaves it.
+  - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since} | Failed{kind, retry_at}`. At open a
+    `Building` pass (one a kill cut) runs again at once, a failed one at its retry (30 s), and the catch-up
+    (`state::catch_up`) marks what changed while the hub was down; a second catch-up marks nothing.
+  - **The bytes read are the bytes hashed** (F8): a file whose bytes changed between the listing and the read is left as
+    it was and stays dirty.
+  - **When it runs** is the due query (`state::due`): a git change or an overflow is due once `index.lock` is gone
+    (read at need) and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 100 ms
+    (`SAVE_DEBOUNCE`; a burst of saves is one pass, of the last text). Besides the hub's driver tick, idle tier 2 takes a
+    watched project's events itself every 100 ms, so a save is refreshed and embedded with no tick from outside.
+- **Fresh (H3, `state::fresh_of`).** The files an edit wrote within `FRESH_WINDOW` (15 minutes; `file.edit_at`: an
+  edit's pass, or a worktree's re-checked saves) whose keys a cache lacks, a query per cache, so one fingerprint filled
+  leaves the others' fresh; the cause decides, never a count (a first build or a branch switch is the backlog's).
   `search/query` embeds their missing keys (`hrafn::missing_of`, nothing of the rest) before the vector list, within
   `search.fresh-ms` (150 ms by default, from Task 33's 22–58 ms a key), with a chain of its own past the battery rule; a
   request still in flight at the limit is dropped, and the lag line adds `N chunks newer than the vectors`. Tier 2
-  embeds the set before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits.
+  embeds them before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits, and
+  nothing clears them but their vectors.
+- **A key's failures (`key_state`, F6).** A batch a source fails is cut in halves until the one text it breaks on is
+  found (`SourceChain::embed_split`): the rest is filled by the same source, which stays up, and the key is recorded for
+  the cache's fingerprint (`state::skip_key`). A skipped key is not missing (`window_of`, the lag's counts and fresh
+  pass over it): a text over the model's tokens (`engine::TOO_LONG`) never comes back for that fingerprint, one the
+  source broke on comes back after 1 h, doubled after each next failure up to 24 h (`state::revive_keys`, when nothing
+  else is missing). Both halves of a cut failing before the source answered anything is the source's failure: it is
+  marked down, as before.
 - **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine stays up from its
   first request until the hub stops, holding `vram_need_mib` of its context (about 1.9 GB for the 0.6B model at
   8,192 tokens), and the engine's label says `kept warm`;
@@ -1836,7 +1895,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   worktrees: inotify driven directly on Linux and Android (mask without `IN_OPEN` and `IN_MODIFY`), `notify`'s FSEvents
   on macOS. Events are tagged with their tree (`File{tree, rel}`, `Git{tree}`, `Lock{tree, held}`, `Overflow`; the longest
   registered root wins, a ref change wakes only the trees on that branch or whose HEAD moved); only the main checkout's
-  own events arm its `Settle`, and a queue overflow marks every tree stale. It watches only what can be indexed: one non-recursive
+  own events mark its dirty set, and a queue overflow marks every tree stale. It watches only what can be indexed: one non-recursive
   watch per directory git does not ignore (one `ls-files --others --ignored --directory` at open; `target/` and
   `.claude/worktrees/` get none), a directory created later is checked with `check-ignore` and added with the files
   already in it, and of the gitdir only itself and `refs/`, never `objects/`. When the user's inotify budget is spent
@@ -1885,17 +1944,27 @@ hub's clock) without one, and started again, once, when it dies inside a request
      the next batch, and tier 2 wakes when one is due. While every source is down and none is due,
      `SourceChain::step` reads no store rows.
   A `Guarded` wrapper refuses `embed` for a source that may not be sent text, so a lookup-only source never sees one
-  whatever the chain does. `Project::add_sources` adds sources before tier 2 starts (the engine, and the remotes).
+  whatever the chain does. `Project::set_sources(sources, engine_wait)` is tier 2's sources from then on (the
+  models' embedders, the engine, the remotes) and why the engine is not among them, written together and one
+  transition: a change of embedders or of the engine never reopens the project (its sig is its base alone), and tier 2
+  with no source waits for one. `Project::add_sources` adds sources in tests.
   **Remote sources (`search/remote.rs`, MP-18).** A `vectors` provider (another machine's `ratatoskr embed serve`,
   [vector-protocol.md](vector-protocol.md)) is a `RemoteVectors` source: `Lookup` (source 2: keys only) unless its
   entry says `trusted`, then `Embed` (source 3: its `embed` asks `/v1/lookup` for the batch first and sends only the
   misses as texts). Its identity is the first fingerprint of its `/v1/info`; its certificate is pinned on first use.
   Entity vectors build no chain (MP-17).
   **The user's state (§11A, `search/manage.rs`).** `Project::pause` writes `index_state = paused` to the store's meta
-  and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Tier2::Paused`) until `resume`;
-  `stop` writes `stopped`, aborts tier 2 and publishes `Stopped`, and the next refresh that changed files (or
-  `search/index`) resumes it. The user's pause is checked before any automatic gate, so the battery's end never lifts
-  it. `Project::state()` is `RootState` (`Idle`, `Running`, `Paused(PauseWhy)`, `Stopped`), the user's reason first.
+  and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Waiting(User)`) until `resume`;
+  `stop` writes `stopped` and aborts tier 2, and the next refresh that changed files (or `search/index`) resumes it.
+  `index now` is the user's too, kept in the same row (`on now`, `paused now`): a restart, a stop or a resume keep it
+  until a pass finds nothing missing. The user's pause is checked before any automatic gate, so the battery's end
+  never lifts it. **Tier 2's state is one value** (`Inner::tier2_state`): the user's state first (`Waiting(User)`),
+  then no source (`Waiting(NoSource(engine's reason))`), then what the loop's last pass did (`Idle`, `Running`,
+  `Waiting(Typing | Battery | Load | DiskFloor | NoSource)`, `Failed{reason: Store | Cache | Down, retry_at}`). The
+  loop writes only its pass; each input's writer restates the value under the watch's lock. A failure says when it is
+  tried again (a down source's due time, else `hrafn::state::RETRY`, 30 s) and tier 2 tries it then by itself.
+  `Project::state()` is `RootState` (`Idle`, `Running`, `Paused(PauseWhy)`, `Stopped`) read from that value, the
+  user's reason first; a failure is `Paused(Failed(reason))`.
   `manage::delete_root` removes a closed root's store files and packs and drops its holds in every cache
   (`VectorCache::drop_holder`, which deletes only the keys no other holder holds).
   **Order of work (MP-14).** `missing_first(store, cache, n, order)` takes the chunks of `order`'s paths first (open
@@ -1903,7 +1972,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   at most 500 paths), then the rest in chunk order. **The built-in model's chain** (its own fingerprint, its own
   vectors) steps only in a pass where no main chain filled anything (MP-15). **Battery:** the local sources (built-in,
   local engine) wait unless `index now` or `drgnx-search-battery-engine` is on; remote sources are never held, and
-  `Tier2::Battery` shows only when a local source is all there is. `search/status` has `sources`: per fingerprint the
+  `Waiting(Battery)` shows only when a local source is all there is. `search/status` has `sources`: per fingerprint the
   chain's entries (`cache`, then each source with `answering`, `down` and why, `held` or `no text`).
 - **The query (`hrafn::query`).** Lists from the routes, fused by RRF (k = 60): an exact one-identifier query pins its
   definitions first (non-test before test, then by kind); prefix and trigram name matches from the identifier-like
@@ -2016,9 +2085,10 @@ hub's clock) without one, and started again, once, when it dies inside a request
   hex, into that fingerprint's cache file, and the old one's file stays (`search_fingerprint::swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay`).
   A server that has not answered a probe has no fingerprint and embeds nothing; the entity chain knows it as
   `unprobed:<provider>`, which no vector is ever stored under. `VectorCache::put(kind, dims, rows)` refuses a
-  row whose length is not `dims`, and tier 2 then publishes `Tier2::Failed("<label>: N dims, the fingerprint says D")` and
-  writes nothing of that batch. The hub reuses a probe for 10 s in the calls that only need the fingerprint (a query,
-  `Hub::project`'s signature, which is the joined fingerprints, so a changed probe reopens the project). A query to a
+  row whose length is not `dims`, and tier 2 then publishes `Failed{reason: Cache("<label>: N dims, the fingerprint says D"), retry_at}` and
+  writes nothing of that batch. The calls that only need the fingerprint (a query, `Hub::project`'s sources, the joined
+  fingerprints, so a changed probe is `Project::set_sources`) probe at need, one probe of a server in flight at a time:
+  a call that asks while one runs takes its answer, and nothing is kept after it (no time to live). A query to a
   server carries `Instruct: <task>\nQuery:<q>`; documents go plain. `search::prefer(builtin, servers)` works on
   fingerprints and picks the model a query uses: an answering server with at least 95 % of the live chunks covered, else
   the built-in model (unless `drgnx-search-builtin` is nil), else an answering server whatever it covers. The answers

@@ -17,7 +17,7 @@ use ratatoskr::search::history::{
     CommitsQuery, Filter, GRACE_SECS, History, Target, Treat, WIDE_KEEP,
 };
 use ratatoskr::search::manage::{PauseWhy, RootState};
-use ratatoskr::search::project::{Project, ProjectSpec, Tier2};
+use ratatoskr::search::project::{Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use std::path::{Path, PathBuf};
@@ -850,7 +850,7 @@ fn history_backfill_waits_with_the_file_index() {
         )
         .await;
         let why = "the engine is not installed".to_string();
-        p.set_engine_wait(Some(why.clone()));
+        p.set_sources(Vec::new(), Some(why.clone()));
         p.history_sync().await.unwrap();
         let st = p.history_status().await.unwrap();
         assert_eq!(st.commits, 3);
@@ -889,7 +889,7 @@ fn history_backfill_runs_on_the_cpu_the_user_chose() {
         .await;
         p.history_sync().await.unwrap();
         p.start_tier2();
-        until(&p, "held by the load", |t| *t == Tier2::Load).await;
+        until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
         assert!(p.history_status().await.unwrap().missing > 0);
         assert!(
             !cpu.texts().iter().any(|t| t.contains("add alpha")),
@@ -939,7 +939,7 @@ fn history_embeds_through_a_tei_provider_the_chain_names() {
         .await;
         none.history_sync().await.unwrap();
         none.start_tier2();
-        until(&none, "settled", |t| *t != Tier2::Stopped).await;
+        until(&none, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
         let st = none.history_status().await.unwrap();
         assert!(st.missing > 0 && st.waiting.is_some(), "{st:?}");
     })
@@ -976,6 +976,7 @@ async fn one_file_store(state: &Path, caches: &Caches) -> hrafn::CodeStore {
         generated: false,
         embed: true,
         size: 1,
+        digest: None,
     }];
     hrafn::refresh(
         &s,

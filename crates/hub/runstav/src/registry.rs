@@ -20,7 +20,7 @@ pub const PROTO_MIN: u32 = 1;
 /// The records layout: 2 is JSON (design 4.5).
 pub const RECORDS: u32 = 2;
 /// The work.db schema this code knows (the hub makes it, or migrates an older file to it at start).
-pub const SCHEMA: u32 = 18;
+pub const SCHEMA: u32 = 19;
 
 /// What a connection proved (design 4.2): `user` a valid `hello` proof, `agent` the agent socket it came in on,
 /// `service` nothing.
@@ -455,6 +455,8 @@ mod tests {
         ]);
         // one hunk staged in git's index
         want.extend(["git/stage-hunk"]);
+        // a model installed from a folder (its install row, and the files placed)
+        want.extend(["search/model-import"]);
         // a file's folds and pinned regions, as Urdr anchor records
         want.extend(["folds/save"]);
         // the Source Control view's: the index, the working tree, commits, branches, stashes and the remotes

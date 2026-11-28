@@ -9,7 +9,15 @@
 //!    count. A context that sits idle (a compositor's, a browser's) does not hold the device: the process must use at
 //!    least [`BUSY_PCT`] percent of an engine over the sample.
 //! 2. **Another program took video memory**: the device's free memory fell, since the engine started, by at least half
-//!    of what the engine needs ([`super::engine_limits::vram_need_mib`]).
+//!    of what the engine needs ([`super::engine_limits::vram_need_mib`]). The hub's own engines never count: their
+//!    memory ([`Ours`], while each lives) is counted back into both readings.
+//!
+//! The free memory is read without a GPU context where the machine allows it ([`free_native`]: `nvidia-smi
+//! --query-gpu=memory.free`, the amdgpu driver's `mem_info_vram_*`), else by the engine's `--list-devices` (a process
+//! with a GPU context of its own, about 118 MB, up to 20 s). Either way one read runs per device at a time ([`reading`]):
+//! the requests that come while it runs share its answer, and nothing is kept after it. (On 2026-11-28 a read per
+//! request, each probe's own memory read as taken, kept the engine held while 87 probes, about 10 GB, filled the
+//! laptop's memory.)
 //!
 //! The parsing is pure over text, so tests state the lists; [`Probe`] reads this machine.
 
@@ -143,15 +151,144 @@ pub fn busy_reason(names: &[String]) -> Option<String> {
     })
 }
 
+/// Reads a device's free video memory in MiB; none when this way cannot tell.
+pub type FreeFn = std::sync::Arc<dyn Fn(&str) -> Option<u64> + Send + Sync>;
+
+/// The free MiB in `nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits` output.
+pub fn parse_nvidia_free(text: &str) -> Option<u64> {
+    text.lines().next()?.trim().parse().ok()
+}
+
+/// DEVICE's free video memory in MiB without a GPU context of its own (a CUDA context costs a probe about 118 MB and
+/// takes the very memory it measures): `nvidia-smi --query-gpu=memory.free` for a CUDA device, the driver's
+/// `mem_info_vram_total` and `mem_info_vram_used` for an AMD one (ROCm, Vulkan); none when neither tells. Blocking.
+pub fn free_native(device: &str) -> Option<u64> {
+    let index: u32 = device
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .parse()
+        .ok()?;
+    if device.starts_with("CUDA") {
+        let out = crate::proc::Command::new("nvidia-smi")
+            .args([
+                "--query-gpu=memory.free",
+                "--format=csv,noheader,nounits",
+                "-i",
+                &index.to_string(),
+            ])
+            .output()
+            .ok()?;
+        return parse_nvidia_free(&String::from_utf8_lossy(&out.stdout));
+    }
+    let dir = std::path::Path::new("/sys/bus/pci/devices").join(drm_pdev(index)?);
+    let read = |f: &str| -> Option<u64> {
+        crate::fsio::read_to_string(dir.join(f))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    let (total, used) = (read("mem_info_vram_total")?, read("mem_info_vram_used")?);
+    Some(total.saturating_sub(used) / (1024 * 1024))
+}
+
+/// One read in flight: answered once, by its probe.
+type Read = std::sync::Arc<tokio::sync::watch::Sender<Option<Option<u64>>>>;
+
+/// The device reads in flight, by device: at most one probe each, whatever the number of engines and requests.
+static READINGS: std::sync::Mutex<BTreeMap<String, Read>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// The free memory of KEY's device as READ (a blocking probe) gives it. A read in flight is shared: a caller that comes
+/// while one runs waits for its answer, and none starts a second. Nothing is kept after the answer: the next read
+/// probes again (a reading belongs to its probe, never to a time). The probe runs on, for the others, when a caller
+/// gives up.
+pub async fn reading<F>(key: &str, read: F) -> Option<u64>
+where
+    F: FnOnce() -> Option<u64> + Send + 'static,
+{
+    let mut answer = {
+        let mut m = saman::lock(&READINGS);
+        match m.get(key) {
+            Some(r) => r.subscribe(),
+            None => {
+                let r: Read = std::sync::Arc::new(tokio::sync::watch::Sender::new(None));
+                let answer = r.subscribe();
+                m.insert(key.to_owned(), r.clone());
+                let key = key.to_owned();
+                drop(crate::clock::spawn_untracked(
+                    "search:vram-read",
+                    async move {
+                        let got = crate::clock::blocking(read).await.ok().flatten();
+                        // out of the table before it answers: a read asked from now on probes anew
+                        saman::lock(&READINGS).remove(&key);
+                        r.send_replace(Some(got));
+                    },
+                ));
+                answer
+            }
+        }
+    };
+    crate::clock::real(answer.wait_for(Option::is_some))
+        .await
+        .ok()
+        .and_then(|v| v.flatten())
+}
+
+/// The callers waiting on KEY's read in flight (none when none runs).
+pub fn readings_waiting(key: &str) -> usize {
+    saman::lock(&READINGS)
+        .get(key)
+        .map_or(0, |r| r.receiver_count())
+}
+
+/// The video memory of the hub's own engines, by device, in MiB: each engine's [`Ours`] adds its share while it lives.
+static OURS: std::sync::Mutex<BTreeMap<String, u64>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// The video memory of the hub's own engines on DEVICE, in MiB: the hold counts it back into the free memory, so our
+/// own engines (a second project's, a pool's) never read as another program.
+pub fn ours(device: &str) -> u64 {
+    saman::lock(&OURS).get(device).copied().unwrap_or(0)
+}
+
+/// One engine's video memory, counted as the hub's own while this lives (it lives with the engine's process).
+pub struct Ours {
+    device: String,
+    mib: u64,
+}
+
+impl Ours {
+    pub fn new(device: &str, mib: u64) -> Ours {
+        *saman::lock(&OURS).entry(device.to_owned()).or_insert(0) += mib;
+        Ours {
+            device: device.to_owned(),
+            mib,
+        }
+    }
+}
+
+impl Drop for Ours {
+    fn drop(&mut self) {
+        let mut m = saman::lock(&OURS);
+        if let Some(v) = m.get_mut(&self.device) {
+            *v = v.saturating_sub(self.mib);
+            if *v == 0 {
+                m.remove(&self.device);
+            }
+        }
+    }
+}
+
+/// Looks begun; the last look's number, device, own pids and answer.
+type Said = (u64, Option<(u64, String, Vec<i32>, Option<String>)>);
+
 /// This machine's look at the device: what a [`super::engine::EngineSpec`]'s `hold` runs.
 pub struct Probe {
     last: std::sync::Mutex<Option<(std::time::Instant, Vec<Client>)>>,
-    /// The last answer and when: a look within [`LOOK_EVERY`] of it returns it (`nvidia-smi pmon` samples for a second).
-    said: std::sync::Mutex<Option<(std::time::Instant, Option<String>)>>,
+    /// Looks begun, and the last answer with the number of the look that gave it, its device and its own pids. One
+    /// look runs at a time (`nvidia-smi pmon` samples for a second): a caller that waited for one of its device begun
+    /// after it asked takes its answer; nothing older is ever returned (no time to live).
+    said: std::sync::Mutex<Said>,
+    looking: std::sync::Mutex<()>,
 }
-
-/// The least time between two real looks at the machine.
-const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 impl Default for Probe {
     fn default() -> Self {
@@ -163,21 +300,34 @@ impl Probe {
     pub fn new() -> Probe {
         Probe {
             last: std::sync::Mutex::new(None),
-            said: std::sync::Mutex::new(None),
+            said: std::sync::Mutex::new((0, None)),
+            looking: std::sync::Mutex::new(()),
         }
     }
 
     /// The processes other than OWN that work on DEVICE (a llama.cpp device id: `CUDA0`, `ROCm0`, `Vulkan1`), as a
     /// reason; none when none does or when this machine cannot tell. Blocking.
     pub fn foreign(&self, device: &str, own: &[i32]) -> Option<String> {
-        let mut said = saman::lock(&self.said);
-        if let Some((t, r)) = said.as_ref()
-            && t.elapsed() < LOOK_EVERY
+        let asked = saman::lock(&self.said).0;
+        let _one = saman::lock(&self.looking);
         {
-            return r.clone();
+            let said = saman::lock(&self.said);
+            // a look begun after this call asked ended while it waited: its answer is as new as one of its own
+            if let Some((n, d, o, r)) = &said.1
+                && *n > asked
+                && d == device
+                && o.as_slice() == own
+            {
+                return r.clone();
+            }
         }
+        let n = {
+            let mut said = saman::lock(&self.said);
+            said.0 += 1;
+            said.0
+        };
         let r = self.look(device, own);
-        *said = Some((crate::clock::real_now(), r.clone()));
+        saman::lock(&self.said).1 = Some((n, device.to_owned(), own.to_vec(), r.clone()));
         r
     }
 
@@ -320,5 +470,24 @@ mod tests {
         assert!(vram_taken(Some(5000), None, 2000).is_none());
         // the engine's own memory is not "taken": free under the need with nothing lost since the start is fine
         assert!(vram_taken(Some(500), Some(500), 3000).is_none());
+    }
+
+    #[test]
+    fn nvidia_smi_says_the_free_memory_in_mib() {
+        assert_eq!(parse_nvidia_free("5532\n"), Some(5532));
+        assert_eq!(parse_nvidia_free("  812 \n"), Some(812));
+        assert_eq!(parse_nvidia_free("[N/A]\n"), None);
+        assert_eq!(parse_nvidia_free(""), None);
+    }
+
+    #[test]
+    fn our_engines_memory_is_counted_while_they_live() {
+        let a = Ours::new("TEST7", 300);
+        let b = Ours::new("TEST7", 200);
+        assert_eq!(ours("TEST7"), 500);
+        drop(a);
+        assert_eq!(ours("TEST7"), 200);
+        drop(b);
+        assert_eq!(ours("TEST7"), 0);
     }
 }

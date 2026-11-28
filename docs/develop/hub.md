@@ -643,8 +643,9 @@ the same directory.
 
 **The store at start.** Before it serves anything the hub opens `<data>/work.db` with the graph writer and
 `norn::migrate7`'s opening rule ([store.md](store.md#migration-from-schema-6-task-11)), and waits for its answer: a
-missing file is made at schema 18, a schema-6 one is copied to `<data>/backup/work-pre7-<unix>.db`, checked, and
-migrated in one transaction, so the first request sees schema 18. A newer file (above 18) makes the hub read-only; a
+missing file is made at the current schema (`norn::store::SCHEMA`, 19), a schema-6 one is copied to
+`<data>/backup/work-pre7-<unix>.db`, checked, and migrated in one transaction, so the first request sees the current
+schema. A newer file (above it) makes the hub read-only; a
 file below 6, or a migration that failed, leaves the writer not ready (writes answer its text) and the hub serves
 the rest. A failed migration is not tried again until the hub restarts. The coordination writer
 (`norn::store::CoordDb`) and the coordination tools' graph store run on the same file.
@@ -1243,7 +1244,7 @@ as the peer `agent:<session>` on the user's branch). Both user only; `history/hu
 
 ## The store
 
-The front serves the store (`work.db`, schema 18) itself: `graph/*` (reads and walks, history, revert, excise, grants,
+The front serves the store (`work.db`, at `norn::store::SCHEMA`) itself: `graph/*` (reads and walks, history, revert, excise, grants,
 proposed txs, read-only SQL, export, import, backup, settings, the personal-notes opt-ins) and `tasks/*` (the tracker
 for the editor), all class `user`. `cards/settle` of an `access` card makes a grant (or refuses) and of a `close`
 card closes the task (or rejects), in the settle's tx. `mcp/session` takes the session's `profile` and its tool sets (`tools: {tracker}`), and
@@ -1662,6 +1663,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/list` | user | `{}` | `{roots: [RootInfo]}` | no |
 | `search/map` | user | `{base?: boolean, budget?: natnum, focus?: [string], names?: [string], root: AbsPath, scope?: "code" \| "all"}` | `{files: [MapFile], files_total: natnum, fresh: Fresh, text: string, tokens: natnum}` | no |
 | `search/model-download` | user | `{consent: {bytes: natnum}, model: Id}` | `{started: boolean}` | yes |
+| `search/model-import` | user | `{from: AbsPath, model: Id}` | `{assets: [string], model: string, sha: string}` | yes |
 | `search/outline` | user | `{base?: boolean, docs?: boolean, path: string, root: AbsPath}` | `{entries: [OutlineEntry], fresh: Fresh, lang: string, path: string}` | no |
 | `search/pause` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/query` | user | `{base?: boolean, k?: natnum, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt}` | `QueryAnswer` | no |

@@ -165,8 +165,9 @@ fn v2_store_migrates_keeping_rows_and_vectors() {
             .unwrap();
 
         let s = CodeStore::open(&path).unwrap();
-        // (V7 adds `path_key`; V8 drops `vec`)
-        assert_eq!(s.meta_get("schema").await.unwrap().as_deref(), Some("8"));
+        // (V7 adds `path_key`; V8 drops `vec`; to the last schema)
+        let latest = hrafn::schema::MIGRATIONS.last().unwrap().0.to_string();
+        assert_eq!(s.meta_get("schema").await.unwrap(), Some(latest));
         assert!(
             rows(
                 s.handle(),

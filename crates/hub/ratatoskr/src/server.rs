@@ -1073,10 +1073,6 @@ fn embed_idle(front: &Arc<Front>) {
         "embed",
     );
     let providers = front.gate.embedders(&steps).unwrap_or_default();
-    let builtin = front
-        .search
-        .builtin()
-        .map(|b| b as Arc<dyn urdr::graph::search::Embedder>);
     let search_builtin = current.loaded.values.search_builtin;
     let (front, deny) = (
         front.clone(),
@@ -1086,6 +1082,11 @@ fn embed_idle(front: &Arc<Front>) {
             .clone(),
     );
     crate::clock::spawn("server:embed", async move {
+        let builtin = front
+            .search
+            .builtin()
+            .await
+            .map(|b| b as Arc<dyn urdr::graph::search::Embedder>);
         // a server's vectors are keyed by the fingerprint it proves: each provider states its model before the chain
         // is built, and one that does not answer stays `unprobed:<provider>` (it embeds nothing)
         for p in &providers {

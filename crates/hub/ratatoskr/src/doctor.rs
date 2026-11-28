@@ -85,12 +85,27 @@ fn engine_section(env: &Env) -> Value {
     let st = engine_setup::EngineSettings::from_values(&values);
     let machine = engine_pick::Machine::read();
     let on_battery = crate::search::power::on_battery(Path::new(crate::search::power::SYS));
+    let cache = paths::cache_dir(env);
+    // the doctor runs without the hub, so it checks what is unpacked on disk (the hub runs only what its install row
+    // names)
+    let on_disk: Vec<String> = hrafn_embed::models::ENGINES
+        .iter()
+        .filter(|a| {
+            crate::search::engine_install::installed(
+                a,
+                &crate::search::engine_install::dir_for(&cache, a),
+            )
+            .is_some()
+        })
+        .map(|a| a.id())
+        .collect();
     let r = engine_setup::resolve(
-        &paths::cache_dir(env),
+        &cache,
         &machine,
         &engine_pick::Visible::from_env(),
         &st,
         on_battery,
+        &on_disk,
     );
     let host = engine_doctor::Host::read();
     let mut assets = Vec::new();

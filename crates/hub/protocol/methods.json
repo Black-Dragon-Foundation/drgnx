@@ -42180,13 +42180,13 @@
                 ]
               },
               "downloaded": {
-                "description": "Bytes held (all of them when ready).",
+                "description": "Bytes held: the download's so far, all of them when ready.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               },
               "error": {
-                "description": "Why the last download failed.",
+                "description": "Why the last install failed, or which file is gone.",
                 "type": [
                   "string",
                   "null"
@@ -42204,7 +42204,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "`missing`, `partial`, `downloading`, `ready` or `corrupt`.",
+                "description": "Its install row's state: `missing` (never installed), `downloading`, `importing`, `ready`, `failed` or `gone`\n(installed, and a file of it is gone).",
                 "type": "string"
               }
             },
@@ -42717,7 +42717,7 @@
             "description": "Why a root's index waits.",
             "properties": {
               "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor` or `no-embedder`.",
+                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
                 "type": "string"
               },
               "text": {
@@ -43118,6 +43118,75 @@
       "classes": [
         "user"
       ],
+      "doc": "install a model from a folder on this machine (an air-gapped install): every file checked by its sum, then linked or copied; refused while an install of the model runs",
+      "name": "search/model-import",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          },
+          "Id": {
+            "description": "an id: ASCII letters, digits and ._:+- (not first), at most 128",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:+-]*$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`search/model-import`: MODEL's files from the folder FROM on this machine (the built-in model's files, or the\nengine's GGUF and this machine's engine archives as the download names them).",
+        "properties": {
+          "from": {
+            "$ref": "#/$defs/AbsPath"
+          },
+          "model": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "required": [
+          "model",
+          "from"
+        ],
+        "title": "ModelImportParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "The model installed by an import.",
+        "properties": {
+          "assets": {
+            "description": "The engine assets installed with it (none for the built-in model).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "model": {
+            "type": "string"
+          },
+          "sha": {
+            "description": "What was verified: the model's revision, or the GGUF's sum.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "sha",
+          "assets"
+        ],
+        "title": "ModelImportAnswer",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "one indexed file's definitions in file order with their lines, signatures and nesting, from the index alone; an error for a file the view does not index",
       "name": "search/outline",
       "params": {
@@ -43333,7 +43402,7 @@
             "description": "Why a root's index waits.",
             "properties": {
               "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor` or `no-embedder`.",
+                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
                 "type": "string"
               },
               "text": {
@@ -44021,7 +44090,7 @@
             "description": "Why a root's index waits.",
             "properties": {
               "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor` or `no-embedder`.",
+                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
                 "type": "string"
               },
               "text": {
@@ -45059,7 +45128,7 @@
             "description": "Why a root's index waits.",
             "properties": {
               "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor` or `no-embedder`.",
+                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
                 "type": "string"
               },
               "text": {
@@ -45126,7 +45195,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "`answering`, `down`, `held` (battery) or `no text` (a remote not allowed text).",
+                "description": "`answering`, `down`, `held` (battery, or another program uses the engine's device: `why` says which) or\n`no text` (a remote not allowed text).",
                 "type": "string"
               },
               "why": {
@@ -45165,7 +45234,7 @@
                 "type": "string"
               },
               "watched": {
-                "description": "Whether the project's watcher serves it (else a query checks it, at most every 5 s).",
+                "description": "Whether the project's watcher serves it (else every query checks it; queries at once share one check).",
                 "type": "boolean"
               },
               "worktree": {
@@ -45275,7 +45344,7 @@
             "type": "string"
           },
           "tier2": {
-            "description": "`stopped`, `idle`, `running`, `typing`, `battery`, `load`, `disk-floor`, `paused` or `failed`.",
+            "description": "Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,\n`disk-floor`, `no-source` or `failed` (tried again when due).",
             "type": "string"
           },
           "trees": {
@@ -45297,7 +45366,7 @@
                 "type": "null"
               }
             ],
-            "description": "Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor` or `no-embedder`, and its words."
+            "description": "Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` or `failed`, and\nits words."
           },
           "worker": {
             "$ref": "#/$defs/WorkerStatus"
@@ -45369,7 +45438,7 @@
             "description": "Why a root's index waits.",
             "properties": {
               "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor` or `no-embedder`.",
+                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
                 "type": "string"
               },
               "text": {
@@ -50353,5 +50422,5 @@
   "proto": 1,
   "proto_min": 1,
   "records": 2,
-  "schema": 18
+  "schema": 19
 }

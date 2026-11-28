@@ -263,6 +263,21 @@ impl Client {
         let (a, _) = self.answer(0);
         assert_eq!(a["result"]["class"], "user", "{a}");
     }
+
+    /// The model volume's built-in model installed in the hub through `search/model-import` (call ID), as a user
+    /// installs one: its files checked, then linked or copied, and its install row written. Files put into the cache by
+    /// hand are no install.
+    pub fn import_builtin(&mut self, id: u64) {
+        let volume =
+            std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume");
+        let spec = hrafn_embed::default_model();
+        self.send(
+            json!({"id": id, "method": "search/model-import", "params": {
+            "model": spec.id, "from": Path::new(&volume).join(spec.id)}}),
+        );
+        let (a, _) = self.answer(id);
+        assert_eq!(a["result"]["model"], spec.id, "the import: {a}");
+    }
 }
 
 /// `ratatoskr-mock`, in the test build's profile folder ([`skuld::profile_dir`]); built once when it is not there.

@@ -446,6 +446,15 @@ impl CodeStore {
         &self.path
     }
 
+    /// The store's generation now: it moves with every write (the store thread's changes and SQLite's `data_version`).
+    /// What is kept beside the store is keyed by it, so a write makes it a miss.
+    pub async fn generation(&self) -> Result<(u64, i64), StoreError> {
+        Ok(self
+            .handle
+            .read(|c| Ok(crate::memo::generation(c)?))
+            .await?)
+    }
+
     /// The store's name as a holder of the vector cache's keys: its file's stem (`<id>` of `<state>/code/<id>.db`).
     pub fn holder_id(&self) -> String {
         self.path

@@ -297,12 +297,30 @@ pub fn vec_put(tx: &mut Tx<'_>, n: i64, model: &str, v: &[f32]) -> Result<(), Wr
     Ok(())
 }
 
-/// Up to LIMIT live entities that have text (a title or a body) and no vector of MODEL, by `n`.
+/// Entity N at version VER is not sent to MODEL, for REASON (`entity_vec_skip`, F6): [`vec_stale`] passes over it
+/// until the entity has another version. The one write of the table (the entity round's).
+pub fn vec_skip(
+    tx: &mut Tx<'_>,
+    n: i64,
+    model: &str,
+    ver: i64,
+    reason: &str,
+) -> Result<(), WriteError> {
+    tx.sql().execute(
+        "insert or replace into entity_vec_skip(n, model, ver, reason) values (?1, ?2, ?3, ?4)",
+        params![n, model, ver, reason],
+    )?;
+    Ok(())
+}
+
+/// Up to LIMIT live entities that have text (a title or a body) and no vector of MODEL, by `n`; an entity skipped for
+/// MODEL at its current version ([`vec_skip`]) is not one.
 pub fn vec_stale(conn: &Connection, model: &str, limit: u32) -> rusqlite::Result<Vec<i64>> {
     let mut st = conn.prepare(
         "select e.n from entity e \
          where e.retired_tx is null and (e.title is not null or e.body is not null) \
            and not exists (select 1 from entity_vec v where v.n = e.n and v.model = ?1) \
+           and not exists (select 1 from entity_vec_skip k where k.n = e.n and k.model = ?1 and k.ver = e.ver) \
          order by e.n limit ?2",
     )?;
     let rows = st.query_map(params![model, i64::from(limit)], |r| r.get(0))?;

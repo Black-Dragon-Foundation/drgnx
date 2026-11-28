@@ -122,6 +122,9 @@ pub struct Listed {
     /// False under a `no-embed` rule: its chunks are written with no vectors wanted.
     pub embed: bool,
     pub size: u64,
+    /// The sha256 of the bytes the listing read (none: not known). Tier 1 stores the row only when the bytes it reads
+    /// are these: a file written between the listing and the read stays dirty for the next pass.
+    pub digest: Option<[u8; 32]>,
 }
 
 /// What the file list needs of git. Paths are relative to `root`, with `/` separators.
@@ -825,11 +828,15 @@ struct Read {
     /// A generated-file marker among its first lines.
     marked: bool,
     size: u64,
+    /// The sha256 of the bytes read.
+    digest: [u8; 32],
 }
 
 impl Read {
     fn of(path: &str, blob: String, bytes: &[u8]) -> Read {
+        use sha2::Digest;
         Read {
+            digest: sha2::Sha256::digest(bytes).into(),
             blob,
             // a `.h` is judged on its text, the others on a `#!` line at most
             lang: lang_of(
@@ -850,6 +857,7 @@ impl Read {
             embed,
             lang: self.lang,
             size: self.size,
+            digest: Some(self.digest),
             blob: self.blob,
             path,
         }

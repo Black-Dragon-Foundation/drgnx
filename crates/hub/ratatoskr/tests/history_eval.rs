@@ -48,6 +48,7 @@ fn engine() -> Arc<LocalEngine> {
         limits: ratatoskr::search::engine_limits::Limits::default(),
         systemd: None,
         hold: None,
+        free: Some(Arc::new(ratatoskr::search::engine_hold::free_native)),
         keep_warm: ratatoskr::search::engine::KeepWarm::Always,
     }))
 }

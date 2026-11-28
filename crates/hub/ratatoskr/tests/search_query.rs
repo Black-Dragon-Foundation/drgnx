@@ -134,20 +134,6 @@ fn settings(root: &Root, body: &str) {
     ratatoskr::fsio::write(dir.join("settings.toml"), format!("{body}\n")).unwrap();
 }
 
-/// The model volume's model in the hub's cache, where `Ready` is found.
-fn install_model(root: &Root) {
-    let volume =
-        std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume");
-    let models = root.dir.path().join("h/xk/drgnx/models");
-    std::fs::create_dir_all(&models).unwrap();
-    let spec = hrafn_embed::default_model();
-    std::os::unix::fs::symlink(
-        Path::new(&volume).join(spec.id),
-        hrafn_embed::cache::model_dir(&models, spec),
-    )
-    .unwrap();
-}
-
 fn ready(root: &Root, n: usize) -> (Hub, Client) {
     let mut hub = Hub::start(root, n);
     let socket = root.socket();
@@ -216,6 +202,7 @@ fn agent_class_reaches_no_search_method() {
         "search/index",
         "search/embedders",
         "search/model-download",
+        "search/model-import",
         "search/typing",
     ] {
         let method = find(m).unwrap_or_else(|| panic!("{m} is not in the registry"));
@@ -400,9 +387,9 @@ fn agents_mcp_without_search_leaves_it_out() {
 #[test]
 fn typing_method_holds_tier2() {
     let root = Root::new();
-    install_model(&root);
     let proj = project(&root, "proj");
     let (_hub, mut c) = ready(&root, 1);
+    c.import_builtin(800);
     let started = call(&mut c, 1, "search/index", json!({"root": proj}));
     assert_eq!(started["result"]["started"], true, "{started}");
     let mut id = 1;
@@ -442,7 +429,6 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
     let root = Root::new();
     // a source to hold: the default `embed` chain names only the engine, so with nothing installed tier 2 has no
     // source and ends idle before it reads the disk
-    install_model(&root);
     ratatoskr::fsio::write(
         root.dir.path().join("q/statvfs"),
         "1000000000 2199023255552\n",
@@ -450,6 +436,7 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
     .unwrap();
     let proj = project(&root, "proj");
     let (_hub, mut c) = ready(&root, 1);
+    c.import_builtin(800);
     let started = call(&mut c, 1, "search/index", json!({"root": proj}));
     assert_eq!(started["result"]["started"], true, "{started}");
     let mut id = 1;
@@ -470,7 +457,6 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
 #[test]
 fn a_query_names_the_edits_it_could_not_embed_in_time() {
     let root = Root::new();
-    install_model(&root);
     ratatoskr::fsio::write(
         root.dir.path().join("q/statvfs"),
         "1000000000 2199023255552\n",
@@ -479,6 +465,7 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
     settings(&root, "[search]\nfresh-ms = 1");
     let proj = project(&root, "proj");
     let (_hub, mut c) = ready(&root, 1);
+    c.import_builtin(800);
     let started = call(&mut c, 1, "search/index", json!({"root": proj}));
     assert_eq!(started["result"]["started"], true, "{started}");
     let mut id = 1;
@@ -526,9 +513,9 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
 #[test]
 fn tier2_is_idle_when_the_default_server_does_not_answer() {
     let root = Root::new();
-    install_model(&root);
     let proj = project(&root, "proj");
     let (_hub, mut c) = ready(&root, 1);
+    c.import_builtin(800);
     let started = call(&mut c, 1, "search/index", json!({"root": proj}));
     assert_eq!(started["result"]["started"], true, "{started}");
     let mut id = 1;
@@ -547,8 +534,8 @@ fn tier2_is_idle_when_the_default_server_does_not_answer() {
     assert_eq!(s["tier2"], "idle", "{s}");
 }
 
-/// The local engine as installed in ROOT's cache, but its `llama-server` only marks that it ran (in the file it gives
-/// back): the GGUF at its size (sparse) and the engine folder with its marker.
+/// The local engine's files in ROOT's cache, put there by hand (no install row), its `llama-server` only marking that it
+/// ran (in the file it gives back): the GGUF at its size (sparse) and the engine folder with its marker.
 fn plant_engine(root: &Root) -> PathBuf {
     use ratatoskr::search::engine_install;
     let cache = root.dir.path().join("h/xk/drgnx");
@@ -575,15 +562,15 @@ fn plant_engine(root: &Root) -> PathBuf {
     ran
 }
 
-/// Pattern C. With the shipped `embed` role (the engine) and the engine's files in place but no consent to its
-/// download, the engine is never started: tier 2 runs on the built-in model and settles idle.
+/// Pattern C. With the shipped `embed` role (the engine) and the engine's files in place but neither an install nor a
+/// consent, the engine is never started: tier 2 runs on the built-in model and settles idle.
 #[test]
 fn engine_not_started_without_consent() {
     let root = Root::new();
-    install_model(&root);
     let ran = plant_engine(&root);
     let proj = project(&root, "proj");
     let (_hub, mut c) = ready(&root, 1);
+    c.import_builtin(800);
     let started = call(&mut c, 1, "search/index", json!({"root": proj}));
     assert_eq!(started["result"]["started"], true, "{started}");
     let mut id = 1;
@@ -640,9 +627,9 @@ fn server_methods_are_gone() {
 #[test]
 fn end_to_end_builtin_top5() {
     let root = Root::new();
-    install_model(&root);
     let proj = project(&root, "proj");
     let (_hub, mut c) = ready(&root, 1);
+    c.import_builtin(800);
     assert_eq!(
         call(&mut c, 1, "search/index", json!({"root": proj}))["result"]["started"],
         true
