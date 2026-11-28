@@ -82,9 +82,11 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
      rename), and the socket is bound and made 0600.
   5. `<state>/hub/runtime.db` is opened through urdr (0600, WAL, `synchronous=FULL`; schema 2: the `proc` table the
      orphan reaper fills, and `msession`, the session sockets of
-     [Sessions and their sockets](#sessions-and-their-sockets)). A newer schema (after `update --back`) is moved aside
-     with its `-wal` and `-shm` as `runtime.db.newer-N-UNIXTIME` and a new file is made: the sessions it kept are lost
-     (their bridges fail and their editors open them again), which is accepted because installs are disposable.
+     [Sessions and their sockets](#sessions-and-their-sockets)). No migrations before launch: a file of any other
+     schema, older or newer (after `update --back`), is deleted with its `-wal` and `-shm`, never opened and no copy
+     kept, and a new file is made (`vitni::runtime_db::reset_on_mismatch`, the one function that decides it). The
+     sessions it kept are lost (their bridges fail and their editors open them again), which is accepted because
+     installs are disposable. The job store's queue and history start empty with it.
   6. The process groups `runtime.db` recorded are reaped ([The reaper](#the-reaper): a crashed run's, or the Emacs
      child an older hub ran).
   7. The session sockets whose owners still run are bound again. No child Emacs is
@@ -3739,8 +3741,8 @@ an identity from the agent: not from a tool's arguments, and never from `DRGNX_A
   `__test_owner_gone {owner}` (test hooks) closes an owner's sessions at once and answers `{closed: N}`.
 - **Across a restart.** At the stop the sockets are unbound and their connections end; rows and directories stay. At
   the next start, after the reaper, each row whose owner runs with its recorded start time is bound again at the same
-  path (a bridge redials it); the others are deleted with their directories. A newer-schema `runtime.db` that is moved
-  aside loses them (step 5 of the start order).
+  path (a bridge redials it); the others are deleted with their directories. A `runtime.db` of another schema is
+  deleted and loses them (step 5 of the start order).
 - **An outside agent's bridge (`mcp/attach`, service).** The bridge of an agent drgnx did not start connects to the
   main socket, says `hello` without a proof but with its `cwd` (it stays `service`), then
   `mcp/attach {kind}` (`AgentKind`, e.g. `claude`). The hub reads the connection's peer (`SO_PEERCRED`;

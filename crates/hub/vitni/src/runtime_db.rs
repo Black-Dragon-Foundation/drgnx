@@ -65,9 +65,10 @@
 //!   from its builder's phase); `artifacts` and `rq_wait` are dropped (the artifacts known at the switch are built
 //!   again).
 //!
-//! A file of a newer schema (left by a newer binary before an `update --back`) is moved aside, with its `-wal` and
-//! `-shm`, as `runtime.db.newer-N-UNIXTIME`, and a new one made.  From migration 2 that loses the sessions it held:
-//! their sockets do not come back after the restart, which is accepted (installs are disposable).
+//! No migrations before launch (the user, 2026-11-29): the schema changes in place, and a file of any other schema,
+//! older or newer (left by a newer binary before an `update --back`), is deleted with its `-wal` and `-shm` and a new
+//! one made, never opened and never kept aside ([`reset_on_mismatch`], the one function that decides it).  It loses the
+//! sessions it held: their sockets do not come back after the restart, which is accepted (installs are disposable).
 
 use std::path::Path;
 
@@ -253,37 +254,43 @@ pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
         migrations: MIGRATIONS,
     };
     let fail = |e: urdr::Error| villa::Error::io(format!("cannot open {}: {e}", path.display()));
-    match urdr::Store::spawn(spec()) {
-        Err(urdr::Error::NewerSchema { found, .. }) => {
-            let at = crate::clock::wall()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let aside = hub_dir.join(format!("runtime.db.newer-{found}-{at}"));
-            crate::fsio::rename(&path, &aside).map_err(|e| {
-                villa::Error::io(format!("cannot move {} aside: {e}", path.display()))
-            })?;
-            for ext in ["-wal", "-shm"] {
-                let from = hub_dir.join(format!("runtime.db{ext}"));
-                let to = hub_dir.join(format!("runtime.db.newer-{found}-{at}{ext}"));
-                match crate::fsio::rename(&from, &to) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(villa::Error::io(format!(
-                            "cannot move {} aside: {e}",
-                            from.display()
-                        )));
-                    }
-                    _ => {}
-                }
-            }
-            tracing::warn!(
-                schema = found,
-                "runtime.db is of a newer schema (a newer Ratatoskr ran here): moved aside as {}",
-                aside.display()
-            );
-            urdr::Store::spawn(spec()).map_err(fail)
-        }
-        other => other.map_err(fail),
+    reset_on_mismatch(hub_dir, &path)?;
+    urdr::Store::spawn(spec()).map_err(fail)
+}
+
+/// PATH (`runtime.db` in HUB_DIR) of a schema other than [`MIGRATIONS`]' last, older or newer, is deleted with its
+/// `-wal` and `-shm` before it is opened: no migrations before launch, the schema changes in place, and no copy is
+/// kept.  A file whose schema is not read is left for the open to judge.
+fn reset_on_mismatch(hub_dir: &Path, path: &Path) -> villa::Result<()> {
+    if !path.exists() {
+        return Ok(());
     }
+    let newest = MIGRATIONS.last().map_or(0, |m| m.0);
+    let found = urdr::open_readonly(path)
+        .ok()
+        .and_then(|c| urdr::meta(&c, "schema").ok().flatten())
+        .and_then(|s| s.parse::<u32>().ok());
+    let Some(found) = found.filter(|f| *f != newest) else {
+        return Ok(());
+    };
+    for ext in ["", "-wal", "-shm"] {
+        let file = hub_dir.join(format!("runtime.db{ext}"));
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(villa::Error::io(format!(
+                    "cannot delete {}: {e}",
+                    file.display()
+                )));
+            }
+            _ => {}
+        }
+    }
+    tracing::warn!(
+        schema = found,
+        newest,
+        "runtime.db was of another schema: deleted, a new one made (no migrations before launch)"
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -291,17 +298,25 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    /// [D] pure (a file): no migrations before launch: a file of another schema, older or newer, is deleted (no copy kept)
+    /// and a new one made at the newest.
     #[test]
-    fn a_newer_file_is_moved_aside_and_a_new_one_made() {
+    fn a_file_of_another_schema_is_deleted_and_a_new_one_made() {
+        for found in ["19", "99"] {
+            check_reset(found);
+        }
+    }
+
+    fn check_reset(found: &str) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("runtime.db");
         {
             let c = rusqlite_like(&file);
-            c.execute_batch(
+            c.execute_batch(&format!(
                 "create table meta(key text primary key, value text not null);
-                 insert into meta values ('schema', '99');
-                 create table future(x);",
-            )
+                 insert into meta values ('schema', '{found}');
+                 create table gone(x);"
+            ))
             .unwrap();
         }
         let (store, _h) = open(dir.path()).unwrap();
@@ -311,10 +326,16 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(
-            names.iter().any(|n| n.starts_with("runtime.db.newer-99-")),
-            "{names:?}"
+            names
+                .iter()
+                .all(|n| ["runtime.db", "runtime.db-wal", "runtime.db-shm"].contains(&n.as_str())),
+            "schema {found}: no copy is kept: {names:?}"
         );
         let fresh = urdr::open_readonly(&file).unwrap();
+        assert!(
+            fresh.prepare("select x from gone").is_err(),
+            "schema {found}: the old file is gone"
+        );
         let newest = MIGRATIONS.last().expect("a migration").0.to_string();
         assert_eq!(
             urdr::meta(&fresh, "schema").unwrap().as_deref(),
