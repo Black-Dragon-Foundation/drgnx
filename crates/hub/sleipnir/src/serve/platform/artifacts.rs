@@ -443,7 +443,7 @@ fn image_job(
     match &i.digest {
         Some(d) => {
             let reference = format!("{}@{d}", i.repo);
-            crate::sync::guard::check_pull(&reference, &i.allow)
+            crate::sync::guard::check_pull(&reference, i.index.as_deref(), &i.allow)
                 .map_err(|e| villa::Error::refused(e.to_string()))?;
             argv.extend(strings(
                 podman::pull_argv(&reference).map_err(|r| bad(r.message))?,

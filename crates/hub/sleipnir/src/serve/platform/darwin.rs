@@ -398,19 +398,23 @@ impl Platform for DarwinPlatform {
     /// Processes left by this hub's attempts that no longer run (the start-up sweep: under setsid, nothing like
     /// launchd's group cleanup), then attempt folders that ended and bundles no longer used (no units or containers on
     /// a Mac).
-    fn cleanup(&self, root: &Path, owner: &cleanup::Owner) {
-        // SAFETY: getpid has no failure
-        let me = unsafe { libc::getpid() };
-        let runs = |job: &str, n: u32| attempt::active(&attempts::dir(root, job, n));
-        memwatch::kill_all(&memwatch::strays(&memwatch::marked(me), &self.hub_id, runs));
-        let seen = cleanup::Seen {
-            containers: serde_json::Value::Array(vec![]),
-            units: vec![],
-            folders: attempts::scan(root, &|unit: &str| attempt::active(Path::new(unit))),
-            bundles: cleanup::bundles(root),
-            slices: None,
-        };
-        cleanup::apply(root, &cleanup::plan(owner, &seen));
+    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
+        let (hub_id, root) = (self.hub_id.clone(), root.to_path_buf());
+        let owner = cleanup::OwnerBuf::of(owner);
+        Box::new(move || {
+            // SAFETY: getpid has no failure
+            let me = unsafe { libc::getpid() };
+            let runs = |job: &str, n: u32| attempt::active(&attempts::dir(&root, job, n));
+            memwatch::kill_all(&memwatch::strays(&memwatch::marked(me), &hub_id, runs));
+            let seen = cleanup::Seen {
+                containers: serde_json::Value::Array(vec![]),
+                units: vec![],
+                folders: attempts::scan(&root, &|unit: &str| attempt::active(Path::new(unit))),
+                bundles: cleanup::bundles(&root),
+                slices: None,
+            };
+            cleanup::apply(&root, &cleanup::plan(&owner.owner(), &seen));
+        })
     }
 
     /// The kernel's memory-pressure event (no PSI on a Mac).

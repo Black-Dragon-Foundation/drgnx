@@ -34,7 +34,8 @@ fn drgnx_project_file_lints_clean() {
 }
 
 /// [D] pure (Task 31): the `build` stage compiles in two steps, so the largest crate's library and its library test
-/// never compile together under the memory cap: the libraries and binaries first at `-j 3`, then every target at `-j 2`.
+/// never compile together under the memory cap: the libraries and binaries first at `-j 12`, then every target at `-j 8`
+/// (the desktop's 24 cores; the manager, 2026-11-28).
 #[test]
 fn drgnx_build_runs_in_two_steps() {
     let p = pack();
@@ -43,12 +44,35 @@ fn drgnx_build_runs_in_two_steps() {
         run.find(needle)
             .unwrap_or_else(|| panic!("no {needle:?} in {run}"))
     };
-    let (first, second) = (at("--lib --bins -j 3"), at("--all-targets -j 2"));
+    let (first, second) = (at("--lib --bins -j 12"), at("--all-targets -j 8"));
     assert!(
         first < second,
         "the libraries and binaries come first: {run}"
     );
     assert_eq!(run.matches("cargo build").count(), 2, "{run}");
+}
+
+/// [D] pure (runners batch 2, the manager 2026-11-28): the heavy stages take the desktop's room: at most 22 GiB each
+/// (clippy, build, nextest), and nextest runs 16 test threads.
+#[test]
+fn drgnx_heavy_stages_take_the_desktops_limits() {
+    let p = pack();
+    for name in ["clippy", "build", "nextest"] {
+        let mem = format!("{:?}", p.resolve(name).unwrap().get("mem"));
+        assert!(mem.contains("22528"), "{name}: mem {mem}");
+    }
+    let run = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
+    let at = run
+        .find("--test-threads")
+        .unwrap_or_else(|| panic!("nextest: no --test-threads in {run}"));
+    let next: String = run[at + "--test-threads".len()..]
+        .chars()
+        .take(16)
+        .collect();
+    assert!(
+        next.contains("16"),
+        "nextest: --test-threads {next} in {run}"
+    );
 }
 
 /// [D] pure: the file is public, so it holds no machine's name, no path of a home folder and no address

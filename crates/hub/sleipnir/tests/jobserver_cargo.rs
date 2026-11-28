@@ -84,7 +84,7 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
     }
 
     // an empty pool: the build has its own one job and no token to take
-    let mut pool = Pool::open(&t.path().join("pool")).unwrap();
+    let mut pool = Pool::open(&t.path().join("pool"), false).unwrap();
     assert_eq!(pool.set_target(0).unwrap(), 0);
     let flags = FLAGS.replace(INSIDE, &pool.path().display().to_string());
     let mut spec = support::spec(

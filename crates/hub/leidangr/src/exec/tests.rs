@@ -2586,6 +2586,56 @@ fn paced_guard(root: &Path, more_output: bool) -> Runner {
     r
 }
 
+/// [C] (Task 33, runners batch 2) While a local job is under the guard, `jobs --once` shows the guard's reading under
+/// the local machine (read at the guard's own reading, mid-job); once the job ends, the line is gone.
+#[test]
+fn the_guard_line_shows_while_a_local_job_runs_and_goes_at_its_end() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::default();
+        let slice = idle_slice(d.path());
+        let qcell: Arc<std::sync::OnceLock<Arc<Queue>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+        let (q2, seen2) = (qcell.clone(), seen.clone());
+        r.open(
+            d.path().join("exec"),
+            Hooks {
+                guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
+                guard_read: Some(Arc::new(move |_id| {
+                    let notes = q2
+                        .get()
+                        .and_then(|q| {
+                            q.machine_block(0)
+                                .into_iter()
+                                .find(|l| l.name == queue::LOCAL)
+                        })
+                        .map(|l| l.notes)
+                        .unwrap_or_default();
+                    saman::lock(&seen2).push(notes);
+                    Box::pin(async {})
+                })),
+                ..hooks()
+            },
+        );
+        assert!(qcell.set(r.inner().unwrap().queue.clone()).is_ok());
+        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
+        ended(&r, &id).await;
+        let guard = format!("guard {id}: ");
+        let mid = saman::lock(&seen).clone();
+        assert!(
+            mid.iter().any(|n| n.iter().any(|l| l.starts_with(&guard))),
+            "the reading shows mid-job: {mid:?}"
+        );
+        let after = qcell.get().unwrap().machine_block(0);
+        let local = after.into_iter().find(|l| l.name == queue::LOCAL).unwrap();
+        assert!(
+            !local.notes.iter().any(|l| l.starts_with(&guard)),
+            "gone at the end: {:?}",
+            local.notes
+        );
+    })
+}
+
 /// [I] A job that prints is not stopped, and sees `DRGNX_JOB_DEADLINE` (epoch seconds: its start plus its time box). A
 /// job with no limits named, no container and no test suite is not guarded.  Order forced, not timed: after each
 /// reading the guard waits until the job has printed one more dot, so every reading window holds output however slow

@@ -204,8 +204,10 @@ pub trait Platform {
     /// Hands key NAME's VALUE to the job helper of the attempt in DIR. `NotFound` or `ConnectionRefused`: the helper
     /// isn't listening yet (the key waits); any other error ends the key.
     fn hand_key(&self, dir: &Path, name: &str, value: &[u8]) -> io::Result<()>;
-    /// Removes what this hub's attempts left under ROOT and on the machine (only OWNER's prefixed, labelled items).
-    fn cleanup(&self, root: &Path, owner: &cleanup::Owner);
+    /// The pass that removes what this hub's attempts left under ROOT and on the machine (only OWNER's prefixed,
+    /// labelled items), to run on a thread of its own: its `podman ps`, `systemctl` lists and removals may take
+    /// minutes on a busy machine, and the protocol loop (its pings) must not wait for them.
+    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send>;
     /// The ladder's level from the kernel's own memory-pressure event (a Mac's), when the platform has one: it sets
     /// the ladder in place of PSI, and a kill it calls for is an eviction (the user's own load, not the runner's fault).
     /// None: the ladder reads the machine (`forseti::ladder_level`).

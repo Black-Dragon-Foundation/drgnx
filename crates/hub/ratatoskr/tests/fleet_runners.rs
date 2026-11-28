@@ -272,6 +272,14 @@ async fn drive_at<T>(
             if let LinkEvent::Lost { why, .. } = &ev {
                 panic!("the link was lost waiting for {what}: {why}");
             }
+            // the session reads the skew on both ends' wall clocks: the hub's OFFSET is the runner's clock behind
+            let ev = match ev {
+                LinkEvent::Clock { runner, mut skew } => {
+                    skew.ms -= offset as i64 * 1000;
+                    LinkEvent::Clock { runner, skew }
+                }
+                ev => ev,
+            };
             outcomes.extend(q.on_link(ev, now() + offset));
         }
         outcomes.extend(q.tick(now() + offset).outcomes);
@@ -454,7 +462,7 @@ mod health {
             .await;
             assert_eq!(r1.strikes, 1, "{r1:?}");
             let last = r1.last.unwrap_or_default();
-            assert!(last.contains("clock is -5 s off the hub's"), "{last}");
+            assert!(last.contains("clock is -5.0 s off the hub's"), "{last}");
         })
     }
 }

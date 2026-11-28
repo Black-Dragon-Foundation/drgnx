@@ -393,6 +393,8 @@ enum Event {
     Guarded(Option<u64>, Vec<forseti::disk::Evicted>),
     /// The telemetry thread made a frame for the hub.
     Telemetry(Frame),
+    /// A cleanup pass on its thread ended.
+    Cleaned,
 }
 
 /// What the loop does after a frame.
@@ -446,6 +448,9 @@ pub struct Serve<W: Write> {
     last_units: Instant,
     /// The last cleanup (at start, at a job's end, or by the timer: [`CLEANUP_EVERY`]).
     last_cleanup: Instant,
+    /// A cleanup pass runs on its thread now; and another was asked for meanwhile (it runs when this one ends).
+    cleaning: bool,
+    clean_again: bool,
     /// Where a thread of this `serve` (an origin fetch) tells the loop it ended; none: such work runs in the loop.
     events: Option<mpsc::Sender<Event>>,
     /// The images the attempts it started ran in (so present here), for `ready`.
@@ -525,6 +530,7 @@ pub fn run<R: Read + Send + 'static, W: Write>(cfg: Config, input: R, output: W)
                     return 0;
                 }
             }
+            Ok(Event::Cleaned) => s.cleaned(),
             // an end without `bye` is the hub's link-lost; the attempts run on in their units
             Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
             Ok(Event::Broken(e)) => {
@@ -618,6 +624,8 @@ impl<W: Write> Serve<W> {
             last_frame: now,
             last_units: now,
             last_cleanup: now,
+            cleaning: false,
+            clean_again: false,
             events: None,
             images: BTreeSet::new(),
             heartbeat: Default::default(),
@@ -1129,7 +1137,12 @@ impl<W: Write> Serve<W> {
             return None;
         }
         if self.jobserver.is_none() {
-            match crate::linux::jobserver::Pool::open(&self.cfg.root.join("jobserver")) {
+            // jobs of a `serve` before that still run may hold its tokens
+            let alive = self
+                .live
+                .values()
+                .any(|l| l.meta.started.is_some() && l.meta.spec.derived.jobserver);
+            match crate::linux::jobserver::Pool::open(&self.cfg.root.join("jobserver"), alive) {
                 Ok(pool) => self.jobserver = Some(pool),
                 Err(e) => {
                     crate::eline!("sleipnir serve: {e}");
@@ -2301,13 +2314,28 @@ impl<W: Write> Serve<W> {
         Next::Go
     }
 
-    fn cleanup(&self) {
+    /// A cleanup pass ([`Platform::cleanup_pass`]), on a thread of its own when the loop has its events: one at a time,
+    /// and one asked for while a pass runs runs when that one ends ([`Event::Cleaned`]).
+    fn cleanup(&mut self) {
         let owner = cleanup::Owner {
             hub_id: &self.cfg.hub_id,
             prefix: &self.cfg.prefix,
             own_bundle: &self.bundle,
         };
-        self.platform.cleanup(&self.cfg.root, &owner);
+        let pass = self.platform.cleanup_pass(&self.cfg.root, &owner);
+        // stub: the pass runs in the loop
+        pass();
+        if let Some(tx) = &self.events {
+            saman::delivered(tx.send(Event::Cleaned), "cleanup end");
+        }
+    }
+
+    /// A cleanup pass ended: the one asked for meanwhile starts.
+    fn cleaned(&mut self) {
+        self.cleaning = false;
+        if std::mem::take(&mut self.clean_again) {
+            self.cleanup();
+        }
     }
 
     /// A frame from the hub: with `--watchdog`, the heartbeat the watchdog reads (`contact` at every frame, `offer` at

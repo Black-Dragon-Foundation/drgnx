@@ -412,6 +412,7 @@ params! {
     RunnersAdd(runners::AddParams),
     RunnersCheck(runners::ByName),
     RunnersBench(runners::ByName),
+    RunnersUpgrade(runners::ByName),
     RunnersSet(runners::SetParams),
     HistoryRegister(history::RegisterParams),
     HistoryBatch(history::BatchParams),

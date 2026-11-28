@@ -737,15 +737,19 @@ impl Platform for LinuxPlatform {
         .map(|_| ())
     }
 
-    fn cleanup(&self, root: &Path, owner: &cleanup::Owner) {
-        let seen = cleanup::Seen {
-            containers: cleanup::containers(&self.prefix, &self.hub_id),
-            units: cleanup::units(&self.prefix),
-            folders: attempts::scan(root, &unit::active),
-            bundles: cleanup::bundles(root),
-            slices: cleanup::slices(crate::serve::SLICE_ROOT),
-        };
-        cleanup::apply(root, &cleanup::plan(owner, &seen));
+    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
+        let (prefix, hub_id, root) = (self.prefix.clone(), self.hub_id.clone(), root.to_path_buf());
+        let owner = cleanup::OwnerBuf::of(owner);
+        Box::new(move || {
+            let seen = cleanup::Seen {
+                containers: cleanup::containers(&prefix, &hub_id),
+                units: cleanup::units(&prefix),
+                folders: attempts::scan(&root, &unit::active),
+                bundles: cleanup::bundles(&root),
+                slices: cleanup::slices(crate::serve::SLICE_ROOT),
+            };
+            cleanup::apply(&root, &cleanup::plan(&owner.owner(), &seen));
+        })
     }
 
     fn df(&self, root: &Path) -> io::Result<crate::sync::guard::Df> {

@@ -82,8 +82,6 @@ fn host_kind(
 const SHORT: Duration = Duration::from_secs(120);
 /// How long a copy, a pull or a bench may take.
 const LONG: Duration = Duration::from_secs(900);
-/// How long a new link may take to answer its `hello` before `connect` returns with it still `unreachable`.
-const SETTLE: Duration = Duration::from_secs(5);
 /// How long `serve` may take to answer a `probe` (its contract tools may take 30 s each).
 const PROBE: Duration = Duration::from_secs(150);
 
@@ -301,6 +299,20 @@ struct Out {
     code: i32,
     stdout: String,
     stderr: String,
+}
+
+/// The version a bundle is copied under: the first 16 hex of its `sleipnir`'s sha256 (`<root>/bin/<version>/`).
+fn bundle_version(sleipnir: &[u8]) -> String {
+    hex(&Sha256::digest(sleipnir))[..16].to_string()
+}
+
+/// The folder under the hub's bundles RECORD's runner takes: its architecture, or the Mac bundle.
+fn bundle_dir_of(rec: &Record) -> String {
+    if rec.os.starts_with("macos") {
+        MAC_BUNDLE.into()
+    } else {
+        rec.arch.clone()
+    }
 }
 
 /// S in single quotes, for a shell on the runner.
@@ -801,6 +813,101 @@ impl Registry {
         })
     }
 
+    /// The hub's `sleipnir` for a runner of BUNDLE_DIR (its architecture, or the Mac bundle) and ARCH, read; refused,
+    /// with how to build it, when the hub has none.
+    async fn hub_sleipnir(&self, bundle_dir: &str, arch: &str) -> Result<Vec<u8>, RegError> {
+        let mac = bundle_dir == MAC_BUNDLE;
+        tokio::fs::read(self.cfg.bundles.join(bundle_dir).join("sleipnir"))
+            .await
+            .map_err(|_| {
+                refused(if mac {
+                    format!(
+                        "no runner bundle for {MAC_BUNDLE}: build it on a Mac with `bin/drgnx build runner-bundle --target {MAC_BUNDLE}` (macOS CI builds it)"
+                    )
+                } else {
+                    format!(
+                        "no runner bundle for {arch}: build it with `bin/drgnx build runner-bundle --arch {arch}`"
+                    )
+                })
+            })
+    }
+
+    /// The hub's bundle for BUNDLE_DIR copied over CFG's sessions into `<ROOT>/bin/<version>/`, each file checked
+    /// against its sum before it takes its name: the version (a hash of its `sleipnir`, the folder's name).
+    async fn copy_bundle(
+        &self,
+        cfg: &RunnerCfg,
+        root: &str,
+        bundle_dir: &str,
+        arch: &str,
+        mac: bool,
+    ) -> Result<String, RegError> {
+        let dir = self.cfg.bundles.join(bundle_dir);
+        let sleipnir = self.hub_sleipnir(bundle_dir, arch).await?;
+        let bundle = bundle_version(&sleipnir);
+        let px = format!("drgnx-px-{arch}-linux-musl");
+        // a Mac takes no keyed jobs and no containers: its bundle is `sleipnir` alone; its root is the runner account's
+        // own, 0700, and its checksum tool is `shasum`
+        let files: &[&str] = if mac {
+            &["sleipnir"]
+        } else {
+            &["sleipnir", "drgnx-key", px.as_str()]
+        };
+        let (sum, made) = if mac {
+            (
+                "shasum -a 256 -c -",
+                format!("mkdir -p {r}; chmod 700 {r}; ", r = quote(root)),
+            )
+        } else {
+            ("sha256sum -c -", String::new())
+        };
+        for &file in files {
+            let bytes = if file == "sleipnir" {
+                sleipnir.clone()
+            } else {
+                match tokio::fs::read(dir.join(file)).await {
+                    Ok(b) => b,
+                    Err(_) => continue,
+                }
+            };
+            let sha = hex(&Sha256::digest(&bytes));
+            let script = format!(
+                "set -e; {made}d={d}; mkdir -p \"$d\"; head -c {len} > \"$d/{file}.part\"; \
+                 echo '{sha}  '\"$d/{file}.part\" | {sum} >/dev/null; chmod 755 \"$d/{file}.part\"; \
+                 mv \"$d/{file}.part\" \"$d/{file}\"",
+                d = quote(&format!("{root}/bin/{bundle}")),
+                len = bytes.len()
+            );
+            // exactly LEN bytes are read, so the copy never waits for the end of the input
+            self.sh_ok(cfg, &script, &bytes, LONG).await?;
+        }
+        Ok(bundle)
+    }
+
+    /// RECORD with the hub's own bundle, when it runs another: copied to the runner and recorded (its features, profile
+    /// and the rest kept). None: it runs the hub's bundle already, or the hub has none for it. An error: the copy
+    /// failed, and the runner keeps the bundle it has.
+    async fn upgrade_bundle(&self, rec: &Record) -> Result<Option<Record>, RegError> {
+        // stub: never upgraded
+        let _rec = rec;
+        Ok(None)
+    }
+
+    /// Why NAME runs an older bundle than the hub's, for its row (none: it runs the hub's).
+    fn stale_bundle(&self, name: &str) -> Option<String> {
+        // stub: never said
+        let _name = name;
+        None
+    }
+
+    /// NAME given the hub's bundle now: copied and recorded, and linked again so `serve` runs from it. A failed copy
+    /// is the answer's error, and the runner keeps the bundle it has.
+    pub async fn upgrade(&self, name: &str) -> Result<wire::Runner, RegError> {
+        let _g = self.busy.lock().await;
+        // stub: refused
+        Err(refused(format!("{name}: upgrade is not there yet")))
+    }
+
     /// The host's architecture and home, the bundle copied into `<root>/bin/<version>/`, and `serve`'s probe of it:
     /// a record with the facts filled in and no user choices (trust, profile) beyond the defaults and what the user
     /// allowed of the account (OWN_ACCOUNT, ADMIN: `serve`'s contract reads them).
@@ -841,55 +948,9 @@ impl Registry {
         };
         check_root(&root, &home)?;
         let prefix = prefix.unwrap_or(DEFAULT_PREFIX).to_string();
-        let dir = self.cfg.bundles.join(&bundle_dir);
-        let sleipnir = tokio::fs::read(dir.join("sleipnir")).await.map_err(|_| {
-            refused(if mac {
-                format!(
-                    "no runner bundle for {MAC_BUNDLE}: build it on a Mac with `bin/drgnx build runner-bundle --target {MAC_BUNDLE}` (macOS CI builds it)"
-                )
-            } else {
-                format!(
-                    "no runner bundle for {arch}: build it with `bin/drgnx build runner-bundle --arch {arch}`"
-                )
-            })
-        })?;
-        let bundle = hex(&Sha256::digest(&sleipnir))[..16].to_string();
-        let px = format!("drgnx-px-{arch}-linux-musl");
-        // a Mac takes no keyed jobs and no containers: its bundle is `sleipnir` alone; its root is the runner account's
-        // own, 0700, and its checksum tool is `shasum`
-        let files: &[&str] = if mac {
-            &["sleipnir"]
-        } else {
-            &["sleipnir", "drgnx-key", px.as_str()]
-        };
-        let (sum, made) = if mac {
-            (
-                "shasum -a 256 -c -",
-                format!("mkdir -p {r}; chmod 700 {r}; ", r = quote(&root)),
-            )
-        } else {
-            ("sha256sum -c -", String::new())
-        };
-        for &file in files {
-            let bytes = if file == "sleipnir" {
-                sleipnir.clone()
-            } else {
-                match tokio::fs::read(dir.join(file)).await {
-                    Ok(b) => b,
-                    Err(_) => continue,
-                }
-            };
-            let sha = hex(&Sha256::digest(&bytes));
-            let script = format!(
-                "set -e; {made}d={d}; mkdir -p \"$d\"; head -c {len} > \"$d/{file}.part\"; \
-                 echo '{sha}  '\"$d/{file}.part\" | {sum} >/dev/null; chmod 755 \"$d/{file}.part\"; \
-                 mv \"$d/{file}.part\" \"$d/{file}\"",
-                d = quote(&format!("{root}/bin/{bundle}")),
-                len = bytes.len()
-            );
-            // exactly LEN bytes are read, so the copy never waits for the end of the input
-            self.sh_ok(&cfg, &script, &bytes, LONG).await?;
-        }
+        let bundle = self
+            .copy_bundle(&cfg, &root, &bundle_dir, &arch, mac)
+            .await?;
         if mac {
             // targets and caches are not backed up (the user's own setting decides nothing else); a Mac without Time
             // Machine set up still takes the exclusion
@@ -1107,7 +1168,10 @@ impl Registry {
         self.cfg.queue.set_features(&rec.name, rec.features.clone());
         self.cfg.queue.set_enabled(&rec.name, rec.enabled.clone());
         // the caller's list shows the link's state, not the `unreachable` of a dial not yet answered
-        self.cfg.queue.settled(&rec.name, SETTLE).await;
+        self.cfg
+            .queue
+            .settled(&rec.name, super::queue::HELLO_SETTLE)
+            .await;
         Ok(())
     }
 
@@ -1228,6 +1292,7 @@ impl Registry {
                     no_room(&r.name, r.profile, r.reserve_mib, available)
                 })
                 .flatten(),
+            stale_bundle: self.stale_bundle(&r.name),
         })
     }
 
@@ -1689,6 +1754,10 @@ mod tests {
     /// ([`fake_serve`]).
     struct Budgeted {
         budget: Arc<tokio::sync::Semaphore>,
+        /// Each command it opened, in order (`serve`'s argv, or `sh -c SCRIPT`).
+        opened: Arc<Mutex<Vec<Vec<String>>>>,
+        /// What every `sh -c` prints before it fails (exit 1); none: each one passes.
+        sh_fail: Option<String>,
     }
 
     impl Transport for Budgeted {
@@ -1697,13 +1766,29 @@ mod tests {
                 let mut p = self.budget.clone().try_acquire_many_owned(3).map_err(|_| {
                     LinkError::Refused(format!("{}'s sessions are open already", r.name))
                 })?;
+                saman::lock(&self.opened).push(r.remote.control.clone());
                 let (p1, p2) = (p.split(1).unwrap(), p.split(1).unwrap());
-                let (hub_tx, serve_rx) = tokio::io::duplex(1 << 16);
-                let (serve_tx, hub_rx) = tokio::io::duplex(1 << 16);
-                drop(crate::clock::spawn(
-                    "test:serve",
-                    fake_serve(serve_rx, serve_tx),
-                ));
+                let (hub_tx, mut serve_rx) = tokio::io::duplex(1 << 16);
+                let (mut serve_tx, hub_rx) = tokio::io::duplex(1 << 16);
+                if r.remote.control.first().is_some_and(|c| c == "sh") {
+                    // a shell: it reads its input to the end, then prints its exit code as `wrapped` has it print
+                    let fail = self.sh_fail.clone();
+                    drop(crate::clock::spawn("test:sh", async move {
+                        let mut input = vec![];
+                        crate::soft::done(serve_rx.read_to_end(&mut input).await, "test sh");
+                        let text = match fail {
+                            Some(why) => format!("{why}\n{EXIT}1\n"),
+                            None => format!("\n{EXIT}0\n"),
+                        };
+                        crate::soft::done(serve_tx.write_all(text.as_bytes()).await, "test sh");
+                        crate::soft::done(serve_tx.shutdown().await, "test sh");
+                    }));
+                } else {
+                    drop(crate::clock::spawn(
+                        "test:serve",
+                        fake_serve(serve_rx, serve_tx),
+                    ));
+                }
                 let bulk = |p| {
                     Channel::new(
                         Box::new(tokio::io::sink()),
@@ -1793,12 +1878,24 @@ mod tests {
         reg: Registry,
         q: Arc<Queue>,
         rec: Record,
+        store: Arc<MemStore>,
+        opened: Arc<Mutex<Vec<Vec<String>>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
     }
 
     async fn rig() -> Rig {
+        rig_with(None, None).await
+    }
+
+    /// [`rig`] with the hub's bundle for x86_64 holding SLEIPNIR (none: no bundle), and every `sh -c` on the runner
+    /// failing with SH_FAIL.
+    async fn rig_with(sleipnir: Option<&[u8]>, sh_fail: Option<&str>) -> Rig {
         let dir = tempfile::tempdir().unwrap();
+        if let Some(bytes) = sleipnir {
+            hub_bundle(dir.path(), bytes);
+        }
+        let opened = Arc::new(Mutex::new(vec![]));
         let (q, mut links) = Queue::new(QueueCfg {
             hub_id: "h".into(),
             exec_root: dir.path().join("exec"),
@@ -1822,8 +1919,10 @@ mod tests {
         let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
+                opened: opened.clone(),
+                sh_fail: sh_fail.map(str::to_string),
             }),
-            store,
+            store: store.clone(),
             queue: q.clone(),
             hub_id: "h".into(),
             hub_boot_id: String::new(),
@@ -1836,9 +1935,112 @@ mod tests {
             reg,
             q,
             rec,
+            store,
+            opened,
             _pump: pump,
             _dir: dir,
         }
+    }
+
+    /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES.
+    fn hub_bundle(bundles: &std::path::Path, bytes: &[u8]) {
+        std::fs::create_dir_all(bundles.join("x86_64")).unwrap();
+        eitri::write_in_place(&bundles.join("x86_64/sleipnir"), bytes).unwrap();
+    }
+
+    /// The program each `serve` the rig started ran from (its argv's first word), in order.
+    fn serves(r: &Rig) -> Vec<String> {
+        saman::lock(&r.opened)
+            .iter()
+            .filter(|c| c.get(1).is_some_and(|w| w == "serve"))
+            .map(|c| c[0].clone())
+            .collect()
+    }
+
+    /// The record the store holds for r1.
+    async fn stored(r: &Rig) -> Record {
+        r.store.list().await.unwrap().remove(0)
+    }
+
+    /// r1's record with a feature allowed and an IO limit set, as the user left them, its bundle `b` (an old hub's).
+    async fn with_choices(r: &Rig) -> Record {
+        let mut rec = r.rec.clone();
+        rec.io_pct = Some(35);
+        rec.enabled = BTreeSet::from([(Feature::Render, ProjectId::from("drgnx"))]);
+        r.store.put(&rec).await.unwrap();
+        rec
+    }
+
+    // [D] (the org hub, 2026-11-28: a new hub kept the desktop on its old `sleipnir`, whose pongs carry no clock):
+    // a link to a runner whose recorded bundle is not the hub's copies the hub's bundle, records it, and starts `serve`
+    // from it, the user's features, profile and IO limit kept
+    #[test]
+    fn a_new_hub_with_an_old_bundle_record_upgrades_on_connect() {
+        saman::block_on_current(async move {
+            let r = rig_with(Some(b"the new sleipnir"), None).await;
+            let rec = with_choices(&r).await;
+            r.reg.connect(&rec).await.unwrap();
+            let v = bundle_version(b"the new sleipnir");
+            let after = stored(&r).await;
+            assert_eq!(after.bundle, v, "recorded");
+            assert_eq!(
+                (after.profile, after.io_pct, after.enabled.clone()),
+                (rec.profile, rec.io_pct, rec.enabled.clone()),
+                "the user's choices kept"
+            );
+            assert_eq!(serves(&r), vec![format!("/r/bin/{v}/sleipnir")]);
+            let copied = saman::lock(&r.opened)
+                .iter()
+                .any(|c| c[0] == "sh" && c[2].contains(&format!("/r/bin/{v}")));
+            assert!(copied, "the bundle went to its folder");
+            until_ready(&r.q).await;
+            let row = r.reg.list().await.unwrap().remove(0);
+            assert_eq!((row.state.as_str(), row.stale_bundle), ("ready", None));
+        })
+    }
+
+    // [D]: a copy that fails leaves the runner on the bundle it has, linked and running; its row says why, and the
+    // record still names the old bundle
+    #[test]
+    fn a_failed_bundle_copy_keeps_the_old_one_running_and_says_why() {
+        saman::block_on_current(async move {
+            let r = rig_with(Some(b"the new sleipnir"), Some("No space left on device")).await;
+            let rec = with_choices(&r).await;
+            r.reg.connect(&rec).await.unwrap();
+            assert_eq!(stored(&r).await.bundle, "b");
+            assert_eq!(serves(&r), vec!["/r/bin/b/sleipnir".to_string()]);
+            until_ready(&r.q).await;
+            let row = r.reg.list().await.unwrap().remove(0);
+            assert_eq!(row.state, "ready");
+            let why = row.stale_bundle.unwrap_or_default();
+            assert!(why.contains("No space left on device"), "{why}");
+        })
+    }
+
+    // [D]: `runners/upgrade` is the door for the same: the hub's bundle copied, recorded, `serve` started again from
+    // it on a linked runner, the user's choices kept
+    #[test]
+    fn runner_upgrade_moves_a_linked_runner_to_the_hubs_bundle() {
+        saman::block_on_current(async move {
+            let r = rig_with(None, None).await;
+            let rec = with_choices(&r).await;
+            r.reg.connect(&rec).await.unwrap();
+            until_ready(&r.q).await;
+            // the hub is upgraded under it: a new bundle where its was
+            hub_bundle(r._dir.path(), b"newer");
+            let row = r.reg.upgrade("r1").await;
+            assert!(row.is_ok(), "{row:?}");
+            let v = bundle_version(b"newer");
+            assert_eq!(stored(&r).await.bundle, v);
+            assert_eq!(
+                serves(&r),
+                vec![
+                    "/r/bin/b/sleipnir".to_string(),
+                    format!("/r/bin/{v}/sleipnir")
+                ]
+            );
+            assert_eq!(stored(&r).await.io_pct, Some(35));
+        })
     }
 
     /// Lets the link's tasks and the pump run until runner r1 is `ready` (a bound, never a wait on time).

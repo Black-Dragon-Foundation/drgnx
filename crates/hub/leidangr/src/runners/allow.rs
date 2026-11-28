@@ -100,8 +100,7 @@ impl Allow {
     /// Whether PROJECT may pull the image of platform digest PLATFORM, listed by the index INDEX (when the registry
     /// has one): the platform digest itself on the list, or its index.
     pub fn image_allowed(&self, project: &ProjectId, platform: &str, index: Option<&str>) -> bool {
-        self.allowed(project, "image", platform)
-            || index.is_some_and(|i| self.allowed(project, "image", i))
+        forseti::image_allowed(|e| self.allowed(project, "image", e), platform, index)
     }
 }
 
@@ -113,26 +112,49 @@ mod tests {
         ProjectId(s.into())
     }
 
+    fn dg(c: char) -> String {
+        format!("sha256:{}", c.to_string().repeat(64))
+    }
+
     // [D] pure
     #[test]
     fn another_projects_allow_list_does_not_apply() {
         let mut a = Allow::default();
-        a.set(&p("drgnx"), "image", "sha256:aa", true).unwrap();
-        assert!(a.allowed(&p("drgnx"), "image", "sha256:aa"));
-        assert!(!a.allowed(&p("other"), "image", "sha256:aa"));
-        assert!(!a.allowed(&p("drgnx"), "tool", "sha256:aa"));
+        a.set(&p("drgnx"), "image", &dg('a'), true).unwrap();
+        assert!(a.allowed(&p("drgnx"), "image", &dg('a')));
+        assert!(!a.allowed(&p("other"), "image", &dg('a')));
+        assert!(!a.allowed(&p("drgnx"), "tool", &dg('a')));
     }
 
     // [D] pure
     #[test]
     fn an_index_digest_allows_its_platforms() {
+        let (index, amd64, other) = (dg('1'), dg('2'), dg('3'));
         let mut a = Allow::default();
-        a.set(&p("drgnx"), "image", "sha256:index", true).unwrap();
-        assert!(a.image_allowed(&p("drgnx"), "sha256:amd64", Some("sha256:index")));
-        assert!(!a.image_allowed(&p("drgnx"), "sha256:amd64", Some("sha256:other")));
-        assert!(!a.image_allowed(&p("drgnx"), "sha256:amd64", None));
-        a.set(&p("drgnx"), "image", "sha256:amd64", true).unwrap();
-        assert!(a.image_allowed(&p("drgnx"), "sha256:amd64", None));
+        a.set(&p("drgnx"), "image", &index, true).unwrap();
+        assert!(a.image_allowed(&p("drgnx"), &amd64, Some(&index)));
+        assert!(!a.image_allowed(&p("drgnx"), &amd64, Some(&other)));
+        assert!(!a.image_allowed(&p("drgnx"), &amd64, None));
+        a.set(&p("drgnx"), "image", &amd64, true).unwrap();
+        assert!(a.image_allowed(&p("drgnx"), &amd64, None));
+    }
+
+    // [D] pure (runners batch 2): an `image` entry is a digest, the one format the runner reads too; a repository or a
+    // tag is refused with the format, so no list holds an entry the runner can't match
+    #[test]
+    fn an_image_entry_that_is_not_a_digest_is_refused() {
+        let mut a = Allow::default();
+        for bad in [
+            "registry.example/img",
+            "registry.example/img:45",
+            "sha256:aa",
+        ] {
+            let e = a.set(&p("drgnx"), "image", bad, true).unwrap_err();
+            assert!(e.message().contains("sha256:<64 hex>"), "{bad}: {e}");
+        }
+        assert_eq!(a, Allow::default());
+        // the other classes keep their own values
+        a.set(&p("drgnx"), "tool", "sha256:aa", true).unwrap();
     }
 
     // [D] pure

@@ -8,9 +8,9 @@
 //! first), from a base the runner already has (it never pulls one). Each row copies a fixture to a git repository of its
 //! own and registers it as `fixture-NAME`.
 //!
-//! Not covered here: `FIXTURE_RED=1` (a job's environment is the project file's, so there is no way to set it from
-//! `jobs check`), and the reused-output-folder check (rust `target`, node `node_modules`, ...), which is the fake
-//! fleet's `fleet_sync::pool_rows` over a real folder.
+//! `FIXTURE_RED=1` reaches a job through its project file (a stage's `env`), so its row edits the copy's file.
+//! Not covered here: the reused-output-folder check (rust `target`, node `node_modules`, ...), which is the fake fleet's
+//! `fleet_sync::pool_rows` over a real folder.
 
 use std::path::{Path, PathBuf};
 
@@ -141,6 +141,29 @@ fn touch(wt: &Path, file: &str, prefix: &str) {
     git(wt, &["commit", "-q", "-am", "edit"]);
 }
 
+/// Every file under DIR.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// FILE of the copy WT with FROM replaced by TO (FROM must be there), committed.
+fn edit(wt: &Path, file: &str, from: &str, to: &str) {
+    let p = wt.join(file);
+    let s = ratatoskr::fsio::read_to_string(&p).unwrap();
+    assert!(s.contains(from), "{file} has {from:?}");
+    ratatoskr::fsio::write(&p, s.replacen(from, to, 1)).unwrap();
+    git(wt, &["commit", "-q", "-am", "edit"]);
+}
+
 /// One fixture end to end: the default pipeline passes every stage; a second check of the same tree runs nothing;
 /// `jobs green` is 0 after the check and 1 after an edit, naming what is missing.
 fn end_to_end(name: &str, edit: (&str, &str)) {
@@ -215,4 +238,65 @@ fn fleet_fixture_project_end_to_end_python() {
 #[ignore = "fleet"]
 fn fleet_fixture_project_end_to_end_cmake() {
     end_to_end("cmake", ("src/one.c", "//"));
+}
+
+/// Task 37: `FIXTURE_RED=1` in the test stage's `env` makes the fixture's own red test fail: the check exits 1 with
+/// the test stage not `rc=0` while the build passes, and `jobs green` says the tree is not green.
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_red_on_request_fails_the_test_stage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = repo("go", tmp.path());
+    edit(
+        &wt,
+        ".drgnx/jobs.toml",
+        "split = \"units\"",
+        "split = \"units\"\nenv = { FIXTURE_RED = \"1\" }",
+    );
+    let (rc, text, summary) = check(&wt, "fxred");
+    assert_eq!(rc, 1, "{text}\n{summary}");
+    let line = |stage: &str| {
+        summary
+            .lines()
+            .find(|l| l.starts_with(stage))
+            .unwrap_or_else(|| panic!("no {stage} line:\n{summary}"))
+            .to_string()
+    };
+    assert!(line("build").ends_with("rc=0"), "{summary}");
+    assert!(!line("test").ends_with("rc=0"), "{summary}");
+    let (rc, text) = run(&wt, &ratatoskr(), &["jobs", "green", wt.to_str().unwrap()]);
+    assert_eq!(rc, 1, "{text}");
+}
+
+/// Task 31: the core's toolcheck fails a stage whose image lacks a tool the project file names: the go fixture on its
+/// public image alone (no `gotestsum`), the file's `tools` naming it, fails before its command runs and says which.
+#[test]
+#[ignore = "fleet"]
+fn a_missing_tool_fails_toolcheck() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = repo("go", tmp.path());
+    edit(
+        &wt,
+        ".drgnx/Containerfile",
+        "RUN GOBIN=/usr/local/bin go install gotest.tools/gotestsum@v1.13.0 && go clean -modcache -cache",
+        "",
+    );
+    edit(
+        &wt,
+        ".drgnx/jobs.toml",
+        "default-pipeline = \"all\"",
+        "default-pipeline = \"all\"\ntools = [\"gotestsum\"]",
+    );
+    let (rc, text, summary) = check(&wt, "fxtools");
+    assert_ne!(rc, 0, "{text}\n{summary}");
+    // the job's own log, wherever the check put it under its folder
+    let mut all = format!("{text}\n{summary}");
+    let out = wt.join(".claude/tmp/check/fxtools");
+    for e in walk(&out) {
+        all.push_str(&ratatoskr::fsio::read_to_string(&e).unwrap_or_default());
+    }
+    assert!(
+        all.contains("toolcheck: the image has no gotestsum"),
+        "the missing tool is named:\n{all}"
+    );
 }

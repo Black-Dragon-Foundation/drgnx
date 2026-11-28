@@ -39,6 +39,9 @@ pub const TICK: Duration = Duration::from_secs(2);
 pub const LOCAL: &str = "local";
 /// How much sooner a cloud machine must finish than the best own one (`runners-cloud-after`, phase 2).
 const CLOUD_AFTER_S: f64 = 120.0;
+/// How long `connect` waits for a new link's `hello-ok` before it returns with the link still `unreachable` (the link
+/// goes on either way): the org hub's link took 3 s for one ssh call, and `serve` starts after it.
+pub const HELLO_SETTLE: Duration = Duration::from_secs(5);
 
 /// What started a job, besides who: a request (the user's or an agent's), the splitter (F2), a plan's or gate's bulk,
 /// or the hub's own upkeep (image builds, cache warm-ups).
@@ -3870,8 +3873,9 @@ impl Queue {
         out
     }
 
-    /// Returns once runner NAME's new link has settled (its `hello-ok` came, or the link ended), or after WITHIN: a
-    /// new link is `unreachable` (since 0) from its dial until its `hello-ok` ([`Queue::set_session`]).
+    /// Returns once runner NAME's new link has settled (its `hello-ok` came, or the link ended), or after WITHIN
+    /// ([`HELLO_SETTLE`] for `connect`): a new link is `unreachable` (since 0) from its dial until its `hello-ok`
+    /// ([`Queue::set_session`]).
     pub async fn settled(&self, name: &str, within: Duration) {
         let waiting = || {
             self.lock().runners.get(name).is_some_and(|r| {
@@ -6998,6 +7002,81 @@ mod tests {
         )
     }
 
+    /// The canary of runner NAME's health check now, if it has one.
+    fn canary_of(q: &Queue, name: &str) -> Option<String> {
+        q.lock().runners[name].check.as_ref()?.canary.clone()
+    }
+
+    // [D] pure (links fed by hand; the org hub, 2026-11-28 06:22): a link lost while the health check's canary runs is
+    // no verdict on the runner: the check is dropped, never a strike or a bench, and a fresh one starts on the new
+    // link, whose pass returns the runner checked with no strikes
+    #[test]
+    fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.check_now("r1");
+            q.tick(100);
+            let first = canary_of(&q, "r1").expect("the check's canary is offered");
+            let a = current(&q, &first);
+            admitted(&q, "r1", &a, 256, 101);
+            started(&q, "r1", &a, 101);
+            lost(&q, "r1", 105);
+            // the redial: a new link a few seconds later
+            hello(&q, "r1", true, 110);
+            ready(&q, "r1", 8000, &[], &[], 110);
+            q.tick(110);
+            let second = canary_of(&q, "r1").unwrap_or_default();
+            assert_ne!(second, first, "a fresh check on the new link");
+            let probe = Frame::ProbeResult {
+                facts: Some(sleipnir::proto::Facts {
+                    disk_free_gb: 100,
+                    ..Default::default()
+                }),
+                missing: vec![],
+                limits: None,
+                features: vec![],
+                mem_available_mib: 8192,
+            };
+            frame(&q, "r1", probe, 111);
+            q.on_link(
+                LinkEvent::Clock {
+                    runner: "r1".into(),
+                    skew: health::Skew {
+                        ms: 0,
+                        within_ms: 5,
+                    },
+                },
+                111,
+            );
+            if !second.is_empty() {
+                let b = current(&q, &second);
+                admitted(&q, "r1", &b, 256, 111);
+                started(&q, "r1", &b, 111);
+                frame(
+                    &q,
+                    "r1",
+                    Frame::Finished {
+                        r: b,
+                        result: json!({"verdict": "Pass"}),
+                    },
+                    112,
+                );
+            }
+            // judged by now, the old check too had it stayed (its wait is over)
+            q.tick(112 + health::CHECK_WAIT_S);
+            let r1 = q.runner("r1").unwrap();
+            assert_eq!((r1.strikes, r1.state.as_str()), (0, "ready"), "{r1:?}");
+            assert!(
+                r1.checked.is_some(),
+                "the check on the new link passed: {r1:?}"
+            );
+        })
+    }
+
     // [D] pure (a link fed by hand, runtime.db in a folder): once its runner says `started`, the attempt is kept
     // `running` in runtime.db, not `offered`
     #[test]
@@ -7344,6 +7423,10 @@ mod tests {
             let (q, _rx) = test_queue(dir.path(), None, true);
             add(&q, "r1", 600);
             hello(&q, "r1", true, 100);
+            let (plat, idx) = (
+                format!("sha256:{}", "c".repeat(64)),
+                format!("sha256:{}", "d".repeat(64)),
+            );
             let mut s = job("x1", Priority::P3, 64);
             s.spec.project = ProjectId::from("drgnx");
             s.spec.derived.build = Some(forseti::ArtifactBuild {
@@ -7356,8 +7439,8 @@ mod tests {
                     containerfile: "Containerfile".into(),
                     context: ".".into(),
                     repo: "registry.example/img".into(),
-                    digest: Some("sha256:plat".into()),
-                    index: Some("sha256:idx".into()),
+                    digest: Some(plat.clone()),
+                    index: Some(idx.clone()),
                     allow: vec![],
                 }),
             });
@@ -7365,14 +7448,14 @@ mod tests {
             assert_eq!(placed(&q, 100), None);
             let why = q.row("x1").unwrap().waiting.unwrap();
             assert!(
-                why.contains("sha256:plat")
-                    && why.contains("drgnx jobs allow drgnx image sha256:plat"),
+                why.contains(&plat)
+                    && why.contains(&format!("drgnx jobs allow drgnx image {plat}")),
                 "{why}"
             );
-            q.set_allow(&ProjectId::from("other"), "image", "sha256:idx", true)
+            q.set_allow(&ProjectId::from("other"), "image", &idx, true)
                 .unwrap();
             assert_eq!(placed(&q, 101), None, "another project's list");
-            q.set_allow(&ProjectId::from("drgnx"), "image", "sha256:idx", true)
+            q.set_allow(&ProjectId::from("drgnx"), "image", &idx, true)
                 .unwrap();
             assert_eq!(
                 placed(&q, 102).as_deref(),
@@ -7688,6 +7771,36 @@ mod tests {
             tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(heard)),
             answer,
         )
+    }
+
+    // [D] virtual clock (the org hub, 2026-11-28 06:21: "no hello-ok within 5s; it shows unreachable" on a link where
+    // one ssh call took 3 s): a `hello-ok` 8 s after the dial still settles the link before `connect` returns
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_hello_ok_eight_seconds_after_the_dial_still_settles_the_link() {
+        crate::clock::on_virtual(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            let (_heard, _answer) = add_heard(&q, "r1");
+            let settled = crate::clock::spawn("test:settle", {
+                let q = q.clone();
+                async move {
+                    q.settled("r1", HELLO_SETTLE).await;
+                    q.runner("r1").unwrap().state
+                }
+            });
+            let feeder = crate::clock::spawn("test:hello", {
+                let q = q.clone();
+                async move {
+                    crate::clock::sleep(Duration::from_secs(8)).await;
+                    hello(&q, "r1", true, 108);
+                    ready(&q, "r1", 8000, &[], &[], 108);
+                }
+            });
+            crate::clock::advance(Duration::from_secs(40)).await;
+            feeder.await.unwrap();
+            assert_eq!(settled.await.unwrap(), "ready");
+        })
     }
 
     /// The `head` frames RUNNER was sent up to now, as JSON: read up to a `ping` sent after them (one session sends in

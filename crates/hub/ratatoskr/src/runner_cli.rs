@@ -293,7 +293,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "telemetry" => &["since", "level", "ids", "step", "json"],
         "reclaim" => &["dry-run"],
         "cloud" => &["hub", "regions", "sizes", "project", "member", "yes"],
-        "check" | "bench" | "trust" | "unbench" | "pin" => &[],
+        "check" | "bench" | "upgrade" | "trust" | "unbench" | "pin" => &[],
         other => {
             return Err(villa::Error::invalid(format!(
                 "unknown runner subcommand {other:?}"
@@ -415,6 +415,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "bench" => {
             want(1, "bench NAME")?;
             Ok(by_name("runners/bench", &words))
+        }
+        "upgrade" => {
+            want(1, "upgrade NAME")?;
+            Ok(by_name("runners/upgrade", &words))
         }
         "unbench" => {
             want(1, "unbench NAME")?;
@@ -1502,6 +1506,30 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             "● mac            mine      workstation 2048M · all"
         );
         assert_eq!(lines[2], "  mac has no room for jobs: 5376 MiB available");
+    }
+
+    // [D] pure (runners batch 2): a runner still on an older bundle than the hub's says so and why, with the way to try
+    // again; `runner upgrade NAME` is that call
+    #[test]
+    fn the_list_shows_a_stale_bundle_and_upgrade_is_its_call() {
+        let mut r = runner("desktop", "ready");
+        r["stale_bundle"] = json!("the hub's bundle was not copied: disk full");
+        let text = format_list(&json!({"runners": [r]}));
+        // wrapped to the width: read as one line
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains(
+                "old bundle: the hub's bundle was not copied: disk full (ratatoskr runner upgrade desktop)"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            p(&["upgrade", "desktop"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/upgrade",
+                params: json!({"name": "desktop"}),
+            })
+        );
     }
 
     // [D] pure

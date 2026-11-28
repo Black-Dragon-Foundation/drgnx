@@ -21,6 +21,8 @@ struct Calls {
     paused: Vec<String>,
     unpaused: Vec<String>,
     cleanups: usize,
+    /// The thread each cleanup pass ran on, by name.
+    cleanup_threads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// The island set on (its CPUs) or off, in order.
     islands: Vec<Option<String>>,
     /// Each launched attempt's environment.
@@ -180,8 +182,14 @@ impl Platform for Fake {
         self.calls.borrow_mut().islands.push(on.map(str::to_string));
         Ok(())
     }
-    fn cleanup(&self, _root: &Path, _owner: &cleanup::Owner) {
-        self.calls.borrow_mut().cleanups += 1;
+    fn cleanup_pass(&self, _root: &Path, _owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
+        let mut c = self.calls.borrow_mut();
+        c.cleanups += 1;
+        let threads = c.cleanup_threads.clone();
+        Box::new(move || {
+            let name = std::thread::current().name().unwrap_or("").to_string();
+            saman::lock(&threads).push(name);
+        })
     }
     fn pressure(&self) -> Option<Level> {
         self.pressure.get()
@@ -567,6 +575,35 @@ fn an_attempt_runs_through_the_platform() {
         "{frames:?}"
     );
     assert!(calls.borrow().cleanups >= 1);
+}
+
+// [D] (the org hub, 2026-11-28 06:10 and 06:21: the desktop's link lost for "no frame for 45 s" at load 33): the
+// cleanup pass (`podman ps`, the unit and slice lists, the removals, each up to 30 s on a busy machine) runs on a thread
+// of its own, never in the loop that sends the pings; a second pass asked for while one runs waits for its end
+#[test]
+fn the_cleanup_pass_runs_off_the_protocol_loop() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _out, calls, _up) = serve(d.path());
+    let (tx, rx) = mpsc::channel();
+    s.events = Some(tx);
+    s.cleanup();
+    s.cleanup();
+    let threads = calls.borrow().cleanup_threads.clone();
+    assert!(matches!(rx.recv().unwrap(), Event::Cleaned));
+    assert_eq!(
+        *saman::lock(&threads),
+        vec!["serve-cleanup".to_string()],
+        "one pass, on its own thread"
+    );
+    s.cleaned();
+    assert!(matches!(rx.recv().unwrap(), Event::Cleaned));
+    s.cleaned();
+    assert_eq!(
+        saman::lock(&threads).len(),
+        2,
+        "the pass asked for meanwhile ran after"
+    );
+    assert!(rx.try_recv().is_err(), "and no third");
 }
 
 /// Offers `jr()` and answers its admit, with the units command ARGV asked for before `start`.

@@ -224,6 +224,10 @@ pub struct Runner {
     /// ways out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_room: Option<String>,
+    /// Why the runner still runs an older bundle than the hub's (the copy at its last link failed, and why); absent:
+    /// it runs the hub's own. `runners/upgrade` tries again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_bundle: Option<String>,
 }
 
 /// `runners/list`'s answer, and the data of `runners-changed`.
@@ -1161,6 +1165,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "runners/bench", RunnersBench(ByName) -> Runner,
             classes: [User], writes: true,
             doc: "a runner benched again: the reference workload under the runner's caps",
+        ),
+        method!(
+            "runners/upgrade", RunnersUpgrade(ByName) -> Runner,
+            classes: [User], writes: true,
+            doc: "a runner given the hub's own bundle now (every link does this when the bundle differs): copied, recorded, and serve started again from it, its features and profile kept; a failed copy leaves the old one running and says why",
         ),
         method!(
             "runners/set", RunnersSet(SetParams) -> Runner,

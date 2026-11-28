@@ -553,8 +553,11 @@ fn bare_id(s: &str) -> &str {
     s.strip_prefix("sha256:").unwrap_or(s)
 }
 
-/// An image reference we may pull: `<repository>@sha256:<64 hex>`, its repository on the project's allow-list.
-pub fn check_pull(reference: &str, allow: &[String]) -> Result<()> {
+/// An image reference we may pull: `<repository>@sha256:<64 hex>`, its digest (or INDEX, the registry's index digest
+/// that lists it) on the project's image allow-list, the hub's own list of digests ([`forseti::image_allowed`]).
+pub fn check_pull(reference: &str, index: Option<&str>, allow: &[String]) -> Result<()> {
+    // stub: the repository is compared, the index unread
+    let _index = index;
     let bad = |why| Err(refused(reference.as_bytes(), why));
     let Some((repo, digest)) = reference.split_once("@sha256:") else {
         return bad("an image is pulled by digest only");
@@ -596,7 +599,7 @@ pub fn image_item(id: &str, reference: &str, owner: &str, now: u64) -> DiskItem 
 /// Pulls `reference` (checked by `check_pull`) and registers it as ours (`image_item`); returns podman's id. Jobs run
 /// `--pull=never`.
 pub fn pull(reg: &mut Register, reference: &str, allow: &[String], owner: &str) -> Result<String> {
-    check_pull(reference, allow)?;
+    check_pull(reference, None, allow)?;
     let out = podman(&["pull", "-q", reference], PULL_LIMIT)?;
     let id = bare_id(
         String::from_utf8_lossy(&out.stdout)
@@ -1158,29 +1161,48 @@ mod tests {
         );
     }
 
-    // [D] pure: an image artifact's pull of a repository the project's list lacks is refused, naming the list
+    // [D] pure: an image artifact's pull of a digest the project's list lacks is refused, naming the list
     #[test]
     fn a_pull_outside_the_allow_list_is_refused() {
         let d = "b".repeat(64);
         let e = check_pull(
-            &format!("evil.example/x@sha256:{d}"),
-            &["good.example/x".to_string()],
+            &format!("good.example/x@sha256:{d}"),
+            None,
+            &[format!("sha256:{}", "c".repeat(64))],
         )
         .unwrap_err();
         assert!(e.to_string().contains("allow-list"), "{e}");
         assert!(
-            check_pull(&format!("good.example/x@sha256:{d}"), &[]).is_err(),
+            check_pull(&format!("good.example/x@sha256:{d}"), None, &[]).is_err(),
             "an empty list allows nothing"
+        );
+    }
+
+    // [D] pure (runners batch 2): the runner reads the hub's own `image` list, digests, as the hub does: a pull is
+    // allowed by its digest on the list, or by the index that lists it; a list of repositories (the old runner-side
+    // format) allows nothing
+    #[test]
+    fn a_pull_is_allowed_by_its_digest_or_its_index_on_the_hubs_list() {
+        let d = "a".repeat(64);
+        let idx = format!("sha256:{}", "e".repeat(64));
+        let reference = format!("registry.example/img@sha256:{d}");
+        check_pull(&reference, None, &[format!("sha256:{d}")]).unwrap();
+        check_pull(&reference, Some(&idx), std::slice::from_ref(&idx)).unwrap();
+        assert!(check_pull(&reference, None, std::slice::from_ref(&idx)).is_err());
+        assert!(
+            check_pull(&reference, None, &["registry.example/img".to_string()]).is_err(),
+            "a repository is not an entry"
         );
     }
 
     // [D] pure
     #[test]
     fn pulls_take_digests_from_the_allow_list_only() {
-        let allow = vec!["registry.fedoraproject.org/fedora".to_string()];
         let d = "a".repeat(64);
+        let allow = vec![format!("sha256:{d}")];
         check_pull(
             &format!("registry.fedoraproject.org/fedora@sha256:{d}"),
+            None,
             &allow,
         )
         .unwrap();
@@ -1191,11 +1213,9 @@ mod tests {
                 "registry.fedoraproject.org/fedora@sha256:{}",
                 "a".repeat(63)
             ),
-            format!("docker.io/library/fedora@sha256:{d}"),
-            format!("registry.fedoraproject.org/fedora-evil@sha256:{d}"),
             format!("-registry.fedoraproject.org/fedora@sha256:{d}"),
         ] {
-            assert!(check_pull(&bad, &allow).is_err(), "{bad}");
+            assert!(check_pull(&bad, None, &allow).is_err(), "{bad}");
         }
         let i = image_item("ab12", &format!("q.io/x@sha256:{d}"), "p", 5);
         assert_eq!(

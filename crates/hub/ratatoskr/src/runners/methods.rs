@@ -406,6 +406,13 @@ pub async fn bench(f: &Front, _: &Caller, p: ByName) -> Result<Runner, Error> {
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
+pub async fn upgrade(f: &Front, _: &Caller, p: ByName) -> Result<Runner, Error> {
+    let r = reg!(f).upgrade(p.name.as_str()).await.map_err(on::map)?;
+    changed(f).await;
+    Ok(r)
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
 pub async fn set(f: &Front, _: &Caller, p: SetParams) -> Result<Runner, Error> {
     let r = reg!(f).set(p).await.map_err(on::map)?;
     changed(f).await;
@@ -692,6 +699,9 @@ mod off {
         Err(no(f))
     }
     pub async fn bench(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no(f))
+    }
+    pub async fn upgrade(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
         Err(no(f))
     }
     pub async fn set(f: &Front, _: &Caller, _: SetParams) -> Result<Runner, Error> {

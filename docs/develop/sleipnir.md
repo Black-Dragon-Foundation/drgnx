@@ -863,8 +863,9 @@ caps what drgnx keeps. Free space comes from `statvfs` (`guard::df`), never from
   goes with its checkout, git dir and build dir. An image goes with `podman image rm`, never forced; one the register
   doesn't hold (one we didn't pull) is never removed. Every outcome (`Evicted`) goes to `log`.
 
-`pull(reg, reference, allow, owner)` pulls only `<repository>@sha256:<digest>` with the repository on the project's
-allow-list (`check_pull`), and registers it as ours (`image:<id>`, named by its repository). Jobs run
+`pull(reg, reference, allow, owner)` pulls only `<repository>@sha256:<digest>` whose digest (or the index digest that
+lists it) is on the project's image allow-list, the hub's own list of digests (`check_pull`, deciding with
+`forseti::image_allowed`, as the hub does before it places), and registers it as ours (`image:<id>`, named by its repository). Jobs run
 `--pull=never`.
 
 ## The protocol (`proto`)

@@ -1006,6 +1006,7 @@ impl Front {
             | Params::RunnersAdd(_)
             | Params::RunnersCheck(_)
             | Params::RunnersBench(_)
+            | Params::RunnersUpgrade(_)
             | Params::RunnersSet(_)
             | Params::HistoryRegister(_)
             | Params::HistoryBatch(_)

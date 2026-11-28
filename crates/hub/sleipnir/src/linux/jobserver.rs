@@ -32,8 +32,12 @@ fn io(what: &str, e: rustix::io::Errno) -> villa::Error {
 }
 
 impl Pool {
-    /// The pool in DIR (made if need be): its fifo, emptied of tokens a `serve` before left, with none counted.
-    pub fn open(dir: &Path) -> villa::Result<Pool> {
+    /// The pool in DIR (made if need be): its fifo, emptied of tokens a `serve` before left. With ALIVE (jobs of a
+    /// `serve` before still run and may hold its tokens) it counts the tokens that `serve` recorded as existing less
+    /// those it found in the fifo: the ones those jobs still hold, which come back as they return them. Without, none.
+    pub fn open(dir: &Path, alive: bool) -> villa::Result<Pool> {
+        // stub: the record is not read
+        let _alive = alive;
         std::fs::create_dir_all(dir).map_err(|e| {
             villa::Error::io(format!("the jobserver: {}: {e}", dir.display())).with_source(e)
         })?;
@@ -132,7 +136,7 @@ mod tests {
     #[test]
     fn a_rise_writes_tokens_a_job_can_take() {
         let d = tempfile::tempdir().unwrap();
-        let mut pool = Pool::open(d.path()).unwrap();
+        let mut pool = Pool::open(d.path(), false).unwrap();
         let job = Client::of(&pool);
         assert_eq!(job.take(1), 0, "an empty pool has none");
         assert_eq!(pool.set_target(1).unwrap(), 1);
@@ -150,7 +154,7 @@ mod tests {
     #[test]
     fn a_fall_takes_tokens_back_only_as_they_return() {
         let d = tempfile::tempdir().unwrap();
-        let mut pool = Pool::open(d.path()).unwrap();
+        let mut pool = Pool::open(d.path(), false).unwrap();
         pool.set_target(4).unwrap();
         let job = Client::of(&pool);
         assert_eq!(job.take(2), 2, "two jobs hold a token each");
@@ -164,10 +168,31 @@ mod tests {
         job.give(1);
         assert_eq!(pool.settle().unwrap(), 1);
         assert_eq!(job.take(2), 1, "the returned token is the pool's one");
-        // a pool opened again never counts what a `serve` before left in the fifo
+        // a pool opened again, with no job of the `serve` before alive, never counts what it left in the fifo
         job.give(3);
-        let again = Pool::open(d.path()).unwrap();
+        let again = Pool::open(d.path(), false).unwrap();
         assert_eq!(again.total(), 0);
         assert_eq!(job.take(1), 0, "emptied");
+    }
+
+    /// [D] pure (a fifo in a folder) (runners batch 2): a `serve` restarted while its jobs run keeps counting the tokens
+    /// they hold, so the pool never grows past its target when they return them.
+    #[test]
+    fn the_pool_survives_a_serve_restart_while_jobs_hold_tokens() {
+        let d = tempfile::tempdir().unwrap();
+        let mut pool = Pool::open(d.path(), false).unwrap();
+        pool.set_target(4).unwrap();
+        let job = Client::of(&pool);
+        assert_eq!(job.take(3), 3, "the jobs hold three, one is in the fifo");
+        drop(pool);
+        // `serve` again, its jobs still running: the one in the fifo is drained, the three held are still counted
+        let mut again = Pool::open(d.path(), true).unwrap();
+        assert_eq!(again.total(), 3, "the tokens the jobs hold");
+        assert_eq!(again.set_target(4).unwrap(), 4);
+        assert_eq!(job.take(5), 1, "one new token, not four");
+        // the jobs return all four: the pool is over its target by none, the fifo holds four
+        job.give(4);
+        assert_eq!(again.settle().unwrap(), 4);
+        assert_eq!(job.take(9), 4, "never more than the target");
     }
 }

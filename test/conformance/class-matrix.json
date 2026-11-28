@@ -272,6 +272,7 @@
   "runners/telemetry/range": ["user"],
   "runners/telemetry/subscribe": ["user"],
   "runners/unbench": ["user"],
+  "runners/upgrade": ["user"],
   "runners/uses": ["user", "agent"],
   "runners/why": ["user", "agent"],
   "say/end": ["user"],

@@ -253,6 +253,7 @@ pub async fn serve(
         Params::RunnersAdd(p) => arm!(answer(runners::methods::add(f, c, p).await)),
         Params::RunnersCheck(p) => arm!(answer(runners::methods::check(f, c, p).await)),
         Params::RunnersBench(p) => arm!(answer(runners::methods::bench(f, c, p).await)),
+        Params::RunnersUpgrade(p) => arm!(answer(runners::methods::upgrade(f, c, p).await)),
         Params::RunnersSet(p) => arm!(answer(runners::methods::set(f, c, p).await)),
         Params::HistoryRegister(p) => arm!(answer(crate::history::wire::register(f, c, p).await)),
         Params::HistoryBatch(p) => arm!(answer(crate::history::wire::batch(f, c, p).await)),

@@ -345,9 +345,24 @@ pub struct ImageBuild {
     /// The registry's index digest that lists `digest` for the platforms (an allow-list entry of the index allows it).
     #[serde(default)]
     pub index: Option<String>,
-    /// The repositories the project's image allow-list holds: a pull is checked against them on the runner too.
+    /// The project's image allow-list as the hub holds it ([`image_entry_ok`] entries): a pull is checked against it on
+    /// the runner too ([`image_allowed`]), the same way the hub checks it before placing.
     #[serde(default)]
     pub allow: Vec<String>,
+}
+
+/// Whether ENTRY is an `image` allow-list entry: one digest, `sha256:<64 lower-case hex>` (a platform digest, or an
+/// index digest, which allows every platform it lists). The one format the hub's list holds and the runner reads.
+pub fn image_entry_ok(entry: &str) -> bool {
+    // stub: anything is taken
+    !entry.is_empty()
+}
+
+/// Whether an `image` allow-list (ON_LIST says if it holds an entry) lets a job pull the image of platform digest
+/// DIGEST, listed by index digest INDEX when the registry has one: either digest on the list. Both the hub (before it
+/// places) and the runner (before it pulls) decide with this.
+pub fn image_allowed(on_list: impl Fn(&str) -> bool, digest: &str, index: Option<&str>) -> bool {
+    on_list(digest) || index.is_some_and(&on_list)
 }
 
 #[cfg(test)]
@@ -357,6 +372,33 @@ mod tests {
 
     fn s(x: &str) -> Canon {
         Canon::Str(x.into())
+    }
+
+    // [D] pure (runners batch 2): the hub's `image` list and the runner's pull check read one format: digests. A
+    // repository, a tag, a short or upper-case digest is not an entry; a list of digests allows a platform digest on
+    // it, or the index that lists it
+    #[test]
+    fn an_image_allow_entry_is_a_digest_both_sides_read() {
+        let plat = format!("sha256:{}", "a".repeat(64));
+        let idx = format!("sha256:{}", "b".repeat(64));
+        assert!(image_entry_ok(&plat));
+        for bad in [
+            "registry.example/img".to_string(),
+            "registry.example/img:45".to_string(),
+            format!("registry.example/img@{plat}"),
+            format!("sha256:{}", "a".repeat(63)),
+            format!("sha256:{}", "A".repeat(64)),
+            "a".repeat(64),
+        ] {
+            assert!(!image_entry_ok(&bad), "{bad} was taken");
+        }
+        let list = [idx.clone()];
+        let on = |e: &str| list.iter().any(|l| l == e);
+        assert!(image_allowed(on, &plat, Some(&idx)));
+        assert!(!image_allowed(on, &plat, None));
+        let list = [plat.clone()];
+        let on = |e: &str| list.iter().any(|l| l == e);
+        assert!(image_allowed(on, &plat, None));
     }
 
     fn pl(kv: &[(&str, Canon)]) -> Canon {
