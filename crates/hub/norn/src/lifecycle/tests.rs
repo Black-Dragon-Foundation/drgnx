@@ -742,6 +742,11 @@ fn a_claim_after_expiry_runs_readiness() {
     as_(&mut fx, &hub(), |tx| task::on_start(tx, LATE)).unwrap();
     let got = fx.run(&b, TaskOp::Claim { id: t.clone() });
     assert!(got.is_err(), "a blocked task was claimed: {got:?}");
+    // the one writer itself runs it too (the tracker's op is not the only door)
+    let direct = as_(&mut fx, &b, |tx| {
+        task::transition(tx, &t, task::Event::Claim, &b)
+    });
+    assert_eq!(direct.map(|_| ()), Err(Refused::NotReady { id: t.clone() }));
 }
 
 /// C6: a status change ends the lease: an in-review task is never claimed after the lease's time.
@@ -799,6 +804,16 @@ fn an_imported_unadopted_piece_is_read_only() {
     assert_eq!(
         task::imported_not_adopted(&e),
         Some(Refused::ImportedNotAdopted {
+            file: "docs/plans/p.md".into()
+        })
+    );
+    // the one writer refuses it too, whichever door calls it
+    let direct = as_(&mut fx, &a, |tx| {
+        task::transition(tx, &t, task::Event::Claim, &a)
+    });
+    assert_eq!(
+        direct.map(|_| ()),
+        Err(Refused::ImportedNotAdopted {
             file: "docs/plans/p.md".into()
         })
     );
