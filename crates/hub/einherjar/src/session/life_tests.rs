@@ -558,7 +558,8 @@ fn a_restart_goes_on_from_each_state() {
             r.life
         );
     }
-    // a turn whose prompt never reached the agent goes back to the queue's front; a sent one is interrupted
+    // a turn whose prompt never reached the agent goes back to the queue's front; after a sent one the queue goes on
+    // (the conformance case agents/resume-after-restart: the prompt queued behind it is the next turn)
     let mut unsent = row(Life::Live { epoch: 1 });
     unsent.turn = TurnMark::Unsent;
     unsent.queue.push("first".into(), Origin::User, false);
@@ -567,11 +568,12 @@ fn a_restart_goes_on_from_each_state() {
     assert_eq!(after.queue.len(), 1);
     let mut sent = row(Life::Live { epoch: 1 });
     sent.turn = TurnMark::Sent;
+    sent.queue.push("next".into(), Origin::User, false);
     let (after, _) = restart(&sent, NOW);
     assert_eq!(after.turn, TurnMark::Idle);
     assert!(
-        after.holds.iter().any(|h| matches!(h, Hold::Error { .. })),
-        "an interrupted turn holds the queue: {:?}",
+        after.holds.is_empty(),
+        "an interrupted turn holds nothing: {:?}",
         after.holds
     );
     // the holds on a running turn drop with it; the user's stay; a wheel being taken is held

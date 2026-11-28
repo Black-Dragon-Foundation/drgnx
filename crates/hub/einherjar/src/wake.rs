@@ -82,14 +82,26 @@ pub async fn recover(front: &dyn Host) {
         return;
     };
     let known: std::collections::HashSet<String> = rows.iter().cloned().collect();
+    let drop_row = |job: String| {
+        write(front, move |c| {
+            Ok(c.execute("delete from wake where job = ?1", [job])?)
+        })
+    };
     for job in rows {
         let Some(done) = front.exec().done(&job) else {
-            write(front, move |c| {
-                Ok(c.execute("delete from wake where job = ?1", [job])?)
-            })
-            .await;
+            drop_row(job).await;
             continue;
         };
+        // a session with no process has no transcript read in: one that took this wake before the restart has it
+        // on disk (the hub went down between its transcript and the row's write)
+        if let Some(sid) = &done.session
+            && let Ok(cell) = front.agent_hub().find_cell(sid)
+            && cell.process().is_none()
+            && transcript_holds(front, sid, &job).await
+        {
+            drop_row(job).await;
+            continue;
+        }
         deliver(front, &done).await;
     }
     // a job that ended with no row on file: the hub died between its result and the row

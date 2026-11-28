@@ -163,8 +163,6 @@ pub enum ErrorKind {
     Prompt,
     /// The turn was cancelled (a pause landed, the agent cancelled it).
     Cancelled,
-    /// The hub restarted during it.
-    Interrupted,
 }
 
 /// Who asked a pause (stofn's [`HoldSource`], ordered for the set).
@@ -855,18 +853,13 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
 /// - A process that ran is gone: `Starting`, `Live` and `Waiting` resume (a new epoch); a resume waiting on its retry
 ///   is retried now under a new epoch, its tries kept, and a launch under way is launched again under its own (none
 ///   of it ran); a swap that never got its new conversation is `Closed`; `Closed`, `Exited` and `Ended` stay.
-/// - A turn whose prompt never reached the agent is at the queue's front already; one that reached it is interrupted
-///   (`Hold::Error(Interrupted)`).
+/// - A turn whose prompt never reached the agent is at the queue's front already; one that reached it is over (its
+///   running tool calls are orphaned as the transcript is read back), and the queue goes on after it.
 /// - The holds on a running turn (the pauses) drop with it; the user's stay; a wheel being taken is held.
 pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
     let mut r = row.clone();
     r.rev += 1;
     let before = std::mem::discriminant(&r.life);
-    if matches!(r.turn, TurnMark::Sent | TurnMark::Cancelling) {
-        r.holds.insert(Hold::Error {
-            kind: ErrorKind::Interrupted,
-        });
-    }
     r.turn = TurnMark::Idle;
     let taking = Hold::Wheel {
         wheel: WheelHold::Taking,

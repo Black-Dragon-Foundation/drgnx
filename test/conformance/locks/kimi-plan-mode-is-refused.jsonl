@@ -13,4 +13,4 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "mode plan"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
-{"do": "poll", "conn": "c", "json": {"id": 5, "method": "agents/list"}, "expect": {"id": 5, "result": {"sessions": {"$contains": [{"id": "$sid", "status": "exited"}]}}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "agents/list"}, "expect": {"id": 5, "result": {"sessions": []}}, "within_ms": 15000}

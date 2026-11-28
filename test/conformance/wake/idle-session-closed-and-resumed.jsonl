@@ -16,7 +16,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "waiting"}}}, "within_ms": 20000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"session/close\"", "within_ms": 15000}
-{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "waiting", "exit": "$number"}}}, "within_ms": 20000}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "agents/list"}, "expect": {"id": 3, "result": {"sessions": {"$contains": [{"id": "$sid", "status": "waiting"}]}}}, "within_ms": 20000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/gate"], "expect_code": 0}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"session/resume\"", "within_ms": 20000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "[job", "within_ms": 20000}

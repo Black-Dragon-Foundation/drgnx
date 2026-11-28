@@ -386,6 +386,10 @@ impl SessionCell {
         let status = match &row.life {
             life::Life::Exited { .. } | life::Life::Ended { .. } => SessionStatus::Exited,
             life::Life::Starting { .. } | life::Life::Resuming { .. } => SessionStatus::Starting,
+            // closed idle on its job: it still waits for it, the wake brings it back
+            life::Life::Closed {
+                why: life::CloseWhy::IdleOnJob,
+            } => SessionStatus::Waiting,
             _ => SessionStatus::Idle,
         };
         let exit = life::exit_of(&row.life);

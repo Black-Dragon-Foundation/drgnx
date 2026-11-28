@@ -19,7 +19,9 @@ use std::sync::atomic::Ordering;
 /// (log `g.log`) and `mock-codex` (log `c.log`).  Its hub records sessions in `runtime.db` and keeps transcripts and queues in `hub/`.
 pub(crate) struct Fx {
     pub dir: tempfile::TempDir,
-    pub front: Front,
+    /// In its `Arc` and bound as the sessions' hub, as the server binds it: a session's cell reaches the hub through it
+    /// (its row's writes, its end).
+    pub front: std::sync::Arc<Front>,
     pub runtime: urdr::Handle,
     _store: urdr::Store,
 }
@@ -56,12 +58,13 @@ impl Fx {
         for d in ["config", "work", "state", "home", "hub"] {
             std::fs::create_dir_all(p(d)).unwrap();
         }
-        let front = Front::new(
+        let front = std::sync::Arc::new(Front::new(
             runstav::proof::Cap::generate().unwrap(),
             dir.path().join("hub-x.sock"),
             crate::store::WorkDb::spawn(db.clone()).unwrap(),
             norn::store::CoordDb::spawn(db),
-        );
+        ));
+        front.tool_hub.bind(&front);
         let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
         front.settings.open(p("config"), runtime.clone());
         crate::soft::done(
