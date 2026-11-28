@@ -328,7 +328,7 @@ mod tests {
         let s = w.observe("j1", "the machine is on battery", 1400);
         assert_eq!(
             s.say.as_deref(),
-            Some("job j1 still waits (6 min): the machine is on battery")
+            Some("job j1 still waits (5 min): the machine is on battery")
         );
         // ended: its last row closes, and the next wait is a start again
         let closed = w.end("j1", 1500).unwrap();

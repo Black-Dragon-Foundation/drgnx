@@ -982,6 +982,7 @@ mod tests {
             min: 4096,
             max: 8192,
         };
+        j.spec.weight = crate::Weight::Heavy;
         let mut m = machine(Profile::Workstation);
         let mut lim = Limits::for_profile(Profile::Workstation, 65_536, 16);
         lim.light_only = true;
