@@ -185,10 +185,6 @@ pub fn fixed(tx: &mut Tx<'_>, test: &str, commit: &str) -> Result<String, WriteE
 /// TEST passed in RUN: a fixed flake counts a green run, and is proved at PROOF_RUNS of them.  True when it is proved
 /// now.
 pub fn passed(tx: &mut Tx<'_>, test: &str, run: &str, proof_runs: u32) -> Result<bool, WriteError> {
-    // stub (red first): a green run counts nothing yet
-    if proof_runs > 0 {
-        return Ok(false);
-    }
     let Some(e) = live(tx, test)? else {
         return Ok(false);
     };
@@ -246,8 +242,7 @@ pub fn from_run(
     changed: &[String],
 ) -> Result<Vec<String>, WriteError> {
     let mut out = Vec::new();
-    // stub (red first): no row is judged yet
-    for row in failed_rows.iter().take(0) {
+    for row in failed_rows {
         if !touched(row, changed) {
             out.push(failed(tx, row, run)?);
         }
