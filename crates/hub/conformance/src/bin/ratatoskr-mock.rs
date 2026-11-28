@@ -53,7 +53,10 @@
 //!   /v1/embeddings` (logged `{"embed": INPUTS}`; vectors as `embed` makes them). `--perturb` gives other vectors (a GGUF
 //!   whose vectors are off); `--crash-once FILE` exits inside the first embeddings request when FILE does not exist
 //!   yet, and makes it. `--list-devices` (with `--devices FILE`) prints `Available devices:` and FILE's lines, as llama.cpp
-//!   does, logs `{"list": true}` and ends: no server starts.
+//!   does, logs `{"list": true}` and ends: no server starts. An embeddings request is logged `{"arrive": INPUTS}` when it
+//!   comes. `--serial` answers them one at a time in the order they came, as one busy GPU does; with `--hold-dir DIR`,
+//!   the Nth request whose inputs all start with `slow` waits, in its turn, until `DIR/go-N` exists (a long batch the
+//!   test ends when it chooses).
 //!
 //! `llm` and `embed` end when `--parent` is gone.
 
@@ -1136,14 +1139,67 @@ fn llama_server(args: &[String]) {
         }
         return;
     }
+    let order = Arc::new(Order {
+        serial: args.iter().any(|a| a == "--serial"),
+        hold: value(&["--hold-dir"]).map(std::path::PathBuf::from),
+        ..Order::default()
+    });
     log_line(&log, &json!({"start": args}));
     let listener = TcpListener::bind(("127.0.0.1", port))
         .unwrap_or_else(|e| die(&format!("cannot listen: {e}")));
     let bound = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     eprintln!("main: server is listening on http://127.0.0.1:{bound} - starting the main loop");
     for sock in listener.incoming().flatten() {
-        let (log, crash_once) = (log.clone(), crash_once.clone());
-        std::thread::spawn(move || llama_serve(sock, dims, ctx, perturb, &crash_once, &log));
+        let (log, crash_once, order) = (log.clone(), crash_once.clone(), order.clone());
+        std::thread::spawn(move || {
+            llama_serve(sock, dims, ctx, perturb, &crash_once, &log, &order);
+        });
+    }
+}
+
+/// `--serial` and `--hold-dir` (the module's doc): the order embeddings requests are answered in.
+#[derive(Default)]
+struct Order {
+    serial: bool,
+    hold: Option<std::path::PathBuf>,
+    /// The next ticket to give and the ticket answered now.
+    tickets: Mutex<(u64, u64)>,
+    turn: std::sync::Condvar,
+    /// The held requests so far.
+    held: std::sync::atomic::AtomicU64,
+}
+
+impl Order {
+    /// Waits for this request's turn (with `--serial`), then, for a held one, for its file; the turn ends with the
+    /// returned ticket ([`Order::done`]).
+    fn wait(&self, inputs: &[String]) -> Option<u64> {
+        let ticket = self.serial.then(|| {
+            let mut t = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+            let mine = t.0;
+            t.0 += 1;
+            while t.1 != mine {
+                t = self.turn.wait(t).unwrap_or_else(|e| e.into_inner());
+            }
+            mine
+        });
+        if let Some(dir) = &self.hold
+            && !inputs.is_empty()
+            && inputs.iter().all(|t| t.starts_with("slow"))
+        {
+            let n = self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            while !dir.join(format!("go-{n}")).exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        ticket
+    }
+
+    fn done(&self, ticket: Option<u64>) {
+        if ticket.is_some() {
+            let mut t = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+            t.1 += 1;
+            self.turn.notify_all();
+        }
     }
 }
 
@@ -1155,6 +1211,7 @@ fn llama_serve(
     perturb: bool,
     crash_once: &Option<String>,
     log: &Option<Mutex<File>>,
+    order: &Order,
 ) {
     let Some(req) = read_request(&mut sock) else {
         return;
@@ -1182,6 +1239,8 @@ fn llama_serve(
                     .collect(),
                 _ => vec![],
             };
+            log_line(log, &json!({"arrive": inputs}));
+            let ticket = order.wait(&inputs);
             log_line(log, &json!({"embed": inputs}));
             if let Some(f) = crash_once
                 && !std::path::Path::new(f).exists()
@@ -1198,12 +1257,14 @@ fn llama_serve(
                 let off = embed_vector(&format!("{t}\u{1}perturbed"), dims);
                 v.iter().zip(off).map(|(a, b)| a + 0.5 * b - 0.25).collect()
             };
-            Some(json!({
+            let answer = json!({
                 "object": "list",
                 "data": inputs.iter().enumerate().map(|(i, t)| {
                     json!({"object": "embedding", "index": i, "embedding": vector(t)})
                 }).collect::<Vec<_>>(),
-            }))
+            });
+            order.done(ticket);
+            Some(answer)
         }
         _ => None,
     };

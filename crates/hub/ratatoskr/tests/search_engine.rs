@@ -132,9 +132,17 @@ impl Rig {
             .collect()
     }
 
-    /// Each embeddings request's inputs.
+    /// Each embeddings request's inputs, in the order they were answered.
     fn embeds(&self) -> Vec<Vec<String>> {
         self.lines("embed")
+            .iter()
+            .map(|a| serde_json::from_value(a.clone()).unwrap())
+            .collect()
+    }
+
+    /// Each embeddings request's inputs, in the order they came.
+    fn arrivals(&self) -> Vec<Vec<String>> {
+        self.lines("arrive")
             .iter()
             .map(|a| serde_json::from_value(a.clone()).unwrap())
             .collect()
@@ -282,6 +290,105 @@ fn a_device_short_of_memory_starts_at_the_batch_context() {
             vec![Some("512".into()), Some("1536".into())],
             "the batch's own context, then more: {starts:?}"
         );
+        e.close().await;
+    });
+}
+
+/// Hrafn batch 3's re-measure: started at `-ub 8192`, the whole context, the first index of 277 chunks took 13.9 s on
+/// the RX 7900 XTX against 7.6 s at the batch's own context. The physical batch is one request's tokens; the logical
+/// batch and the context stay whole, and a text past the physical batch goes alone (llama.cpp splits a sequence when
+/// the pooling is the last token's).
+#[test]
+fn the_physical_batch_is_one_request_not_the_whole_context() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.record.max_tokens = 4096;
+        spec.ubatch = 2048;
+        let e = LocalEngine::new(spec);
+        let long = "y".repeat(3000);
+        e.embed_docs(&[long.clone(), "a short one".into()])
+            .await
+            .unwrap();
+        let starts = r.starts();
+        assert_eq!(starts.len(), 1, "{starts:?}");
+        let args = &starts[0];
+        assert_eq!(flag_after(args, "-c").as_deref(), Some("8192"), "{args:?}");
+        assert_eq!(flag_after(args, "-b").as_deref(), Some("8192"), "{args:?}");
+        assert_eq!(
+            flag_after(args, "-ub").as_deref(),
+            Some("2048"),
+            "the physical batch is a request's tokens, not the whole context: {args:?}"
+        );
+        assert!(
+            r.embeds().iter().any(|b| *b == vec![long.clone()]),
+            "the long text went alone: {:?}",
+            r.embeds().iter().map(Vec::len).collect::<Vec<_>>()
+        );
+        e.close().await;
+    });
+}
+
+/// Hrafn batch 3 (a search on the user's hub failed for two minutes while the entity vectors' pass ran): the engine
+/// answers one request at a time, as one busy GPU does, so a question sent behind two background passes waited for
+/// both. Document requests take turns, one in flight, and none is sent while a question is: a question waits for at
+/// most the one request in flight. Forced: the mock answers in the order requests came and holds each `slow` one until
+/// the test lets it go.
+#[test]
+fn a_question_waits_for_at_most_the_one_request_in_flight() {
+    on_hub_runtime(async {
+        let r = Rig::new(&["--serial", "--hold-dir", "{dir}"]);
+        let go =
+            |n: usize| ratatoskr::fsio::write(r.dir.path().join(format!("go-{n}")), "").unwrap();
+        let slow_came = || {
+            r.arrivals()
+                .iter()
+                .filter(|b| b[0].starts_with("slow"))
+                .count()
+        };
+        let mut spec = r.spec();
+        // one text per request
+        spec.ubatch = 16;
+        let e = std::sync::Arc::new(LocalEngine::new(spec));
+        let pass = |name: &'static str, t: [&str; 2]| {
+            let (e, t) = (e.clone(), texts(&t));
+            clock::spawn(name, async move { e.embed_docs(&t).await })
+        };
+        // the entity vectors' pass, its first request in flight
+        let a = pass("test:entity-pass", ["slow a1", "slow a2"]);
+        skuld::wait_until("the first pass's request came", 30, || {
+            (slow_came() >= 1).then_some(())
+        });
+        // an index's pass: its request came behind it, or waits for its turn
+        let b = pass("test:index-pass", ["slow b1", "slow b2"]);
+        skuld::wait_until("the second pass queued", 30, || {
+            (slow_came() >= 2 || e.docs_waiting() >= 1).then_some(())
+        });
+        let question = "where is the timer";
+        let q = {
+            let e = e.clone();
+            clock::spawn("test:question", async move {
+                e.embed_query(question, None).await
+            })
+        };
+        skuld::wait_until("the question came", 30, || {
+            r.arrivals().iter().any(|b| b[0] == question).then_some(())
+        });
+        // the request in flight ends; the next held one never does until the question is answered
+        go(1);
+        skuld::wait_until(
+            "the question is answered after the one request in flight",
+            30,
+            || q.is_finished().then_some(()),
+        );
+        assert_eq!(q.await.unwrap().unwrap().len(), DIMS);
+        let served: Vec<String> = r.embeds().iter().map(|b| b[0].clone()).collect();
+        assert_eq!(served[..2], ["slow a1", question], "{served:?}");
+        for n in 2..=4 {
+            go(n);
+        }
+        assert_eq!(a.await.unwrap().unwrap().len(), 2);
+        assert_eq!(b.await.unwrap().unwrap().len(), 2);
         e.close().await;
     });
 }

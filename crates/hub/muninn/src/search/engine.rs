@@ -42,6 +42,8 @@ pub const IDLE: Duration = Duration::from_secs(300);
 pub const ENGINE_BATCH: usize = 32;
 /// The context is a multiple of this.
 const CTX_STEP: u32 = 512;
+/// The tokens of one request and the engine's physical batch (`-ub`).
+pub const UBATCH: u32 = 2048;
 /// The least cosine of the self-check's vector to its reference.
 pub const SELFCHECK_MIN: f32 = 0.99;
 /// The tokens a text gets beyond its own (the end-of-text token that last-token pooling reads, and one spare).
@@ -365,6 +367,11 @@ impl LocalEngine {
             }
             crate::clock::sleep(super::engine_hold::HOLD_POLL).await;
         }
+    }
+
+    /// The document requests that wait for their turn.
+    pub fn docs_waiting(&self) -> usize {
+        0
     }
 
     /// The running process's pid; none while none runs.
