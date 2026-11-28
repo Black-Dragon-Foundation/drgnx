@@ -451,8 +451,19 @@ mod host {
         }
 
         /// Whether DIR is the common git dir or under its `refs/` (watched for this tree when it is linked).
-        pub fn wants(&self, _dir: &Path) -> bool {
-            false
+        pub fn wants(&self, dir: &Path) -> bool {
+            self.common
+                .as_ref()
+                .is_some_and(|c| dir == c || dir.starts_with(c.join("refs")))
+        }
+
+        /// Whether DIR is in a `refs/` tree this walker watches (its gitdir's, or the common git dir's).
+        fn in_refs(&self, dir: &Path) -> bool {
+            dir.starts_with(self.gitdir.join("refs"))
+                || self
+                    .common
+                    .as_ref()
+                    .is_some_and(|c| dir.starts_with(c.join("refs")))
         }
 
         pub fn watched(&self) -> usize {
@@ -463,12 +474,12 @@ mod host {
             self.watched.contains(dir)
         }
 
-        /// Watch the root's tree and the gitdir's narrow part.
+        /// Watch the root's tree and the gitdir's narrow part, and for a linked tree the common git dir's.
         pub fn seed(&mut self) -> Result<(), AddError> {
             let root = self.root.clone();
             self.tree(&root, &mut Vec::new())?;
-            if self.gitdir.is_dir() {
-                let g = self.gitdir.clone();
+            let dirs = [Some(self.gitdir.clone()), self.common.clone()];
+            for g in dirs.into_iter().flatten().filter(|g| g.is_dir()) {
                 self.watch(&g)?;
                 let refs = g.join("refs");
                 if refs.is_dir() {
@@ -485,8 +496,8 @@ mod host {
             if self.watched.contains(dir) {
                 return Ok(files);
             }
-            if dir.starts_with(&self.gitdir) {
-                if dir.starts_with(self.gitdir.join("refs")) {
+            if dir.starts_with(&self.gitdir) || self.wants(dir) {
+                if self.in_refs(dir) {
                     self.tree(dir, &mut files)?;
                 }
             } else if dir.starts_with(&self.root) && !self.skip(dir) && !(self.check)(dir) {
@@ -534,7 +545,7 @@ mod host {
 
         /// DIR and every directory below it that is not skipped; the files met go to FILES.
         fn tree(&mut self, dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), AddError> {
-            let in_refs = dir.starts_with(self.gitdir.join("refs"));
+            let in_refs = self.in_refs(dir);
             if !in_refs && self.skip(dir) {
                 return Ok(());
             }
