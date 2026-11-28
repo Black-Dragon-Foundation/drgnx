@@ -283,7 +283,7 @@ impl TurnCore {
                 // only the user's own prompt lifts the user's holds; a peer's or a job's result queues behind them.  A
                 // job's result lifts the hub's own (the cancel of a turn that waited on it)
                 let users = item.origin == Origin::User;
-                if item.key.as_deref().is_some_and(|k| k.starts_with("RED:")) {
+                if item.key.as_deref().is_some_and(|k| k.starts_with("wake:")) {
                     self.holds.remove(&Hold::Pausing {
                         source: Source::Hub,
                     });

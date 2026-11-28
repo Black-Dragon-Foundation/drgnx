@@ -780,9 +780,13 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
                 LaunchFail::Refused { .. } => RESUME_BACKOFF.get(tries as usize - 1),
             };
             let Some(wait) = wait else {
-                // RED STUB: the old end
-                let why = format!("{why:?}");
-                return end(row, core, EndReason::ResumeFailed { tries, why }, now);
+                row.turn = TurnMark::Idle;
+                row.life = Life::LaunchFailed {
+                    why,
+                    tries,
+                    at: now,
+                };
+                return Vec::new();
             };
             let at = now + wait;
             row.life = Life::Resuming {

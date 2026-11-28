@@ -359,6 +359,8 @@ impl Model {
         self.timers.clear();
         self.launching = None;
         self.running = None;
+        // a turn not yet sent is at the queue's front again
+        self.starting = None;
         self.effects(fx, self.ended())
     }
 
@@ -723,6 +725,10 @@ fn each_send_once(policy: Policy, ops: &[Op]) -> Result<(), String> {
         }
     };
     for op in ops {
+        // an agent answers only a prompt it was sent
+        if matches!(op, Op::Answer { .. }) && m.starting.is_some() {
+            continue;
+        }
         m.step(op.clone())?;
         m.check()?;
         twice(&m)?;
