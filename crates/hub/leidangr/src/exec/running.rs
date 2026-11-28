@@ -1,0 +1,668 @@
+use super::*;
+
+impl Inner {
+    /// The `podman run` of a container job.  The container is the sandbox, so the starter's Gleipnir spec is not used;
+    /// the hub pulls the image first, the job never does.
+    /// The cgroup folder of local job ID's slice, for the progress guard: the test hook's, else its
+    /// `drgnx-job-<id>.slice` when systemd runs the jobs; none: no slice to read.
+    pub(super) fn guard_slice_dir(&self, id: &str) -> Option<PathBuf> {
+        if let Some(f) = &self.hooks.guard_slice {
+            return f(id);
+        }
+        #[cfg(target_os = "linux")]
+        if self.hooks.systemd {
+            return Some(crate::runners::local::job_slice_dir(id));
+        }
+        None
+    }
+
+    /// The progress guard over local job ID (its slice and log) under limits L: the stop, when a rule is hit; it
+    /// reads every [`pguard::period_s`].
+    pub(super) async fn guard(&self, id: &str, l: GuardLimits) -> pguard::Stop {
+        let slice = self.guard_slice_dir(id);
+        let logs = vec![self.dir(id).join("log")];
+        let t0 = crate::clock::now();
+        let period = Duration::from_secs(pguard::period_s(&l));
+        let mut last = pguard::read(
+            Duration::ZERO,
+            slice.as_deref(),
+            &logs,
+            &pguard::Reading::default(),
+        );
+        let mut t = pguard::Tracker::new(last);
+        loop {
+            crate::clock::sleep(period).await;
+            let at = crate::clock::now() - t0;
+            last = pguard::read(at, slice.as_deref(), &logs, &last);
+            if let Some(s) = t.see(last, &l) {
+                return s;
+            }
+            let v = t.view(&l);
+            self.queue.set_guard_line(
+                id,
+                Some(crate::runners::waits::guard_line(
+                    id, v.silent_s, v.cpu_pct, v.left_s,
+                )),
+            );
+            if let Some(h) = &self.hooks.guard_read {
+                h(id).await;
+            }
+        }
+    }
+
+    /// The folder of this machine's image artifact KEY: the build's dnf cache and the image ID it wrote (kept per key,
+    /// not in the job's folder, which is pruned).
+    fn artifact_dir(&self, key: &forseti::ArtifactKey) -> PathBuf {
+        self.root.with_file_name("artifacts").join(&key.0)
+    }
+
+    /// Image artifact job ID of SPEC, admitted here: its pull or build (the builder `sleipnir serve` uses,
+    /// `sleipnir::artifact::image::job_argv`) runs as the user's command job in the consumer's tree, with the network
+    /// only when the project has `build-net` here. Its pass makes the artifact present here (the queue's end of a job
+    /// that ran here).
+    pub(super) async fn build_image(
+        self: Arc<Self>,
+        id: &str,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+        slot: queue::Slot,
+    ) -> Result<(), Refusal> {
+        let b = spec
+            .derived
+            .build
+            .as_ref()
+            .ok_or_else(|| setup("no artifact to build"))?;
+        let podman = self
+            .hooks
+            .podman
+            .clone()
+            .ok_or_else(container::podman_missing)?;
+        let art = self.artifact_dir(&b.key);
+        for d in [dir, art.as_path()] {
+            std::fs::create_dir_all(d).map_err(|e| setup(format!("{}: {e}", d.display())))?;
+        }
+        let mut ra = container::placement(&container::owner_tag(), None);
+        if self
+            .queue
+            .local_feature(&spec.project, sleipnir::linux::podman::Feature::BuildNet)
+        {
+            ra.allowed.push(sleipnir::linux::podman::Feature::BuildNet);
+        }
+        let mut argv = vec![podman.display().to_string()];
+        argv.extend(
+            sleipnir::artifact::image::job_argv(b, &spec.tree, &art, &ra)
+                .map_err(|e| setup(e.message()))?,
+        );
+        let timebox = match spec.timeout_s {
+            0 => Duration::from_secs(3600),
+            t => Duration::from_secs(t),
+        };
+        let job = ExecSpec {
+            starter: Starter::User,
+            cwd: spec.tree.clone(),
+            worktree: Some(spec.tree.clone()),
+            argv,
+            timebox,
+            kind: CheckKind::Other,
+            container: None,
+            user: UserJob {
+                name: Some(format!("artifact {}", b.name)),
+                ..UserJob::default()
+            },
+            place: Placement::default(),
+        };
+        self.launch(id, dir, job, Some(slot)).await
+    }
+
+    /// The image a local job runs in for its artifact B (made here by [`Inner::build_image`]), and the reference its
+    /// pull check and relay name: a pulled one by its digest (added to CAPS' list, as the recipe's allow-list let it
+    /// be pulled), a built one by the ID its build wrote, only when the image carries the key's label.
+    fn artifact_image(
+        &self,
+        b: &forseti::ArtifactBuild,
+        caps: &mut container::Caps,
+    ) -> Result<(sleipnir::linux::podman::ImageRef, String), Refusal> {
+        use sleipnir::linux::podman::{ContainerImage, ImageRef};
+        if let Some(i) = &b.image
+            && let Some(d) = &i.digest
+        {
+            let reference = format!("{}@{d}", i.repo);
+            caps.images.push(ContainerImage {
+                name: b.name.clone(),
+                image: reference.clone(),
+            });
+            return Ok((ImageRef::Digest(reference.clone()), reference));
+        }
+        let podman = self
+            .hooks
+            .podman
+            .clone()
+            .ok_or_else(container::podman_missing)?;
+        let iid = self
+            .artifact_dir(&b.key)
+            .join(sleipnir::artifact::image::IIDFILE);
+        let id = sleipnir::artifact::image::built_id(&iid).map_err(|e| {
+            setup(format!(
+                "the image of artifact {} is not built here: {e}",
+                b.name
+            ))
+        })?;
+        let label = container::label_of(&self.hooks.shell_env, &podman, &id)?;
+        Ok((
+            ImageRef::Id {
+                id: id.clone(),
+                key: b.key.clone(),
+                label,
+            },
+            id,
+        ))
+    }
+
+    async fn container_spec(
+        &self,
+        id: &str,
+        dir: &Path,
+        spec: &ExecSpec,
+        keyed: Option<&KeySocket>,
+    ) -> Result<(draugr::Spec, Option<net::JobNetwork>), Refusal> {
+        let job = spec.container.as_ref().expect("a container job");
+        let podman = self
+            .hooks
+            .podman
+            .clone()
+            .ok_or_else(container::podman_missing)?;
+        let mut caps = job.caps.clone();
+        let owner = container::owner_tag();
+        // the mount is the session's worktree, never a folder the request names; the command runs in its CWD inside
+        let worktree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
+        let subdir = spec
+            .cwd
+            .strip_prefix(&worktree)
+            .map(Path::to_path_buf)
+            .map_err(|_| refusal("the job's folder is outside its worktree"))?;
+        // a stage's toolchain artifact is the image this machine made for its key; any other job's is the allow-list's
+        let (image, reference) = match &job.artifact {
+            Some(b) => self.artifact_image(b, &mut caps)?,
+            None => (
+                job.image.as_str().into(),
+                container::resolve(&caps, &job.image)?.to_string(),
+            ),
+        };
+        let req = container::ContainerReq {
+            features: vec![],
+            image,
+            argv: spec.argv.clone(),
+            worktree,
+            subdir,
+            job: id.to_string(),
+            net: job.net.is_some(),
+            // each key in the variable of its name, as for a command job
+            keys: keyed.map(|k| container::KeyMounts {
+                helper: k.bin.clone(),
+                vars: spec
+                    .place
+                    .keys
+                    .iter()
+                    .map(|n| (n.clone(), n.clone()))
+                    .collect(),
+            }),
+            // a stage writes its tree in its own layer, as on a runner: the worktree stays as it was, so its key holds
+            // (`finish` removes the layer); any other container job writes its session's worktree
+            runner: match &job.artifact {
+                Some(_) => Some(container::RunnerMounts {
+                    writes_tree: false,
+                    overlay: Some(
+                        sleipnir::linux::overlay::make(dir, LAYER)
+                            .map_err(|e| setup(format!("the stage's layer: {e}")))?,
+                    ),
+                    outputs: vec![],
+                    caches: vec![],
+                    git_ro: None,
+                    jobserver: None,
+                    uses: vec![],
+                    out: None,
+                    env: vec![],
+                }),
+                None => None,
+            },
+        };
+        let p = podman.clone();
+        let shell = self.hooks.shell_env.clone();
+        // A granted network, or keys, is this job's relay: its sidecar (joined with the host checks and the image pull)
+        // and its proxy (for keys alone, with no host allowed), started before the job; a keyed job's key streams are
+        // answered from the hub's keys.  One that cannot be given refuses the job.
+        let mut relay = None;
+        if job.net.is_some() || keyed.is_some() {
+            let n = job.net;
+            let px_dir = self
+                .hooks
+                .px_dir
+                .clone()
+                .ok_or_else(|| setup("the relay's binaries were not found next to the hub"))?;
+            let (mut jn, job_net) = net::prepare_net(
+                id,
+                &shell,
+                &podman,
+                &px_dir,
+                &owner,
+                n,
+                &caps.net_hosts,
+                &caps.pins,
+                &reference,
+                &dir.join("log"),
+                net::job_web(self.hooks.nevers.as_ref()),
+                keyed.map(|k| {
+                    Arc::new(keys::Source(k.keys.clone())) as Arc<dyn ferja::owner::KeySource>
+                }),
+            )
+            .await?;
+            caps.proxy = Some(job_net);
+            // a session's job asks for a host port on a card; the session's grants apply live
+            if let (Some(_), Starter::Session(sid), Some(cards), Some(events)) =
+                (n, &spec.starter, &self.hooks.cards, jn.take_events())
+            {
+                let task = cards(id.to_string(), sid.clone(), jn.web().clone(), events).await;
+                jn.set_asker(task);
+            }
+            relay = Some(jn);
+        } else {
+            // caps podman cannot enforce refuse the job: a container without its limits is never run
+            crate::clock::blocking(move || {
+                container::check_limits(&shell, &p, Duration::from_secs(30))?;
+                container::ensure_image(&shell, &p, &reference, container::PULL_TIMEOUT)
+            })
+            .await
+            .map_err(|e| setup(format!("pulling the image: {e}")))??;
+        }
+        // the container runs in the job's slice beside its scope, so the slice holds all the job uses
+        let slice = self.hooks.systemd.then(|| unit::job_slice_name(id));
+        let args = match container::argv(&req, &caps, &owner, slice.as_deref()) {
+            Ok(a) => a,
+            Err(e) => {
+                if let Some(r) = relay {
+                    r.end().await;
+                }
+                return Err(e);
+            }
+        };
+        Ok((
+            draugr::Spec {
+                program: podman,
+                args,
+                env: container::podman_env(&self.hooks.shell_env),
+                cwd: Some(spec.cwd.clone()),
+                stdin_null: true,
+                pass_fds: vec![],
+                new_session: false,
+            },
+            relay,
+        ))
+    }
+
+    /// Job ID's key socket (in DIR, or its session's folder), answered from the hub's keys, and `drgnx-key`.
+    fn key_socket(&self, id: &str, dir: &Path, spec: &ExecSpec) -> Result<KeySocket, Refusal> {
+        let bin = self
+            .hooks
+            .key_bin
+            .clone()
+            .filter(|b| b.is_file())
+            .ok_or_else(|| {
+                setup("drgnx-key was not found next to the hub: a keyed job can't get its keys")
+            })?;
+        let env = self.hooks.shell_env.paths_env();
+        let session = match &spec.starter {
+            Starter::Session(s) => Some(s.as_str()),
+            // a sealed job has no agent session: its key socket goes in the job's dir, as a user job's
+            Starter::User | Starter::Sealed(_) => None,
+        };
+        let path = keys::socket_path(&env, session, dir, id)
+            .ok_or_else(|| setup("the job's key socket has no path within a socket's length"))?;
+        if let Some(sid) = session {
+            runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
+                .map_err(|e| setup(format!("the session's folder: {e}")))?;
+        }
+        let jk = keys::JobKeys::new(
+            id,
+            spec.place.keys.clone(),
+            self.queue.keys().clone(),
+            dir,
+            sleipnir::keyline::KEY_WAIT,
+        );
+        let socket = keys::serve(&path, jk.clone())
+            .map_err(|e| setup(format!("the job's key socket {}: {e}", path.display())))?;
+        Ok(KeySocket {
+            socket: Some(socket),
+            keys: jk,
+            bin,
+        })
+    }
+
+    /// Container job ID's keys, answered through its sidecar, and its own copy (in DIR: the container relabels what it
+    /// mounts) of the static `drgnx-key` next to the hub.
+    fn container_keys(&self, id: &str, dir: &Path, spec: &ExecSpec) -> Result<KeySocket, Refusal> {
+        let from = self
+            .hooks
+            .px_dir
+            .as_deref()
+            .map(|d| d.join(keys::static_key_name(net::podman_arch())))
+            .filter(|b| b.is_file())
+            .ok_or_else(|| {
+                setup("the static drgnx-key was not found next to the hub: a keyed container job can't get its keys")
+            })?;
+        let bin = dir.join("drgnx-key");
+        // the container runs this copy: its write descriptor kept out of the hub's other forks (hlaup)
+        hlaup::copy(&from, &bin)
+            .map_err(|e| setup(format!("drgnx-key for the job ({}): {e}", from.display())))?;
+        Ok(KeySocket {
+            socket: None,
+            keys: keys::JobKeys::new(
+                id,
+                spec.place.keys.clone(),
+                self.queue.keys().clone(),
+                dir,
+                sleipnir::keyline::KEY_WAIT,
+            ),
+            bin,
+        })
+    }
+
+    pub(super) async fn launch(
+        self: Arc<Self>,
+        id: &str,
+        dir: &Path,
+        mut spec: ExecSpec,
+        permit: Option<queue::Slot>,
+    ) -> Result<(), Refusal> {
+        // a suite whose rows a runner may split runs here whole
+        spec.argv = local_argv(&spec.argv, spec.place.suite.as_ref());
+        let name = self.hooks.systemd.then(|| unit::unit_name(id));
+        let mut relay = None;
+        // a keyed command job asks the hub for its keys on a socket of its own, through drgnx-key in front of it; a
+        // keyed container job asks its sidecar, through its copy of drgnx-key as the entrypoint
+        let keyed = if spec.place.keys.is_empty() {
+            None
+        } else if spec.container.is_some() {
+            Some(self.container_keys(id, dir, &spec)?)
+        } else {
+            let k = self.key_socket(id, dir, &spec)?;
+            spec.argv = keys::wrapped_argv(&k.bin, &spec.place.keys, &spec.argv);
+            Some(k)
+        };
+        let key_env = keyed.as_ref().and_then(|k| k.socket.as_ref()).map(|s| {
+            (
+                "DRGNX_KEY_SOCK".to_string(),
+                s.path().to_string_lossy().into_owned(),
+            )
+        });
+        let (inner, status) = match &spec.starter {
+            _ if spec.container.is_some() => {
+                let (s, r) = self.container_spec(id, dir, &spec, keyed.as_ref()).await?;
+                relay = r;
+                (s, None)
+            }
+            // the conformance lane has no sandbox for a job: its jobs run as the user's do
+            Starter::Session(_) | Starter::Sealed(_) if unsandboxed_for_tests(&self.hooks) => (
+                plain_spec(&spec, agent_plain_env(&self.hooks.shell_env)),
+                None,
+            ),
+            // a sealed job's label keys its sandbox's folders as a session's id does
+            Starter::Session(sid) | Starter::Sealed(sid) => {
+                let worktree = spec
+                    .worktree
+                    .clone()
+                    .ok_or_else(|| refusal("a session's job needs its worktree"))?;
+                // the lock's protected files stay read-only for a job as for the session itself
+                // the variables the start named (a sealed rerun's test selector; a session's job names none),
+                // then the key socket's, last, so a named variable never redirects it
+                let mut env = tool_env(&self.hooks.shell_env);
+                env.extend(spec.user.env.iter().cloned());
+                env.extend(key_env.clone());
+                let plan = LaunchPlan {
+                    argv: spec.argv.iter().map(OsString::from).collect(),
+                    env,
+                    session_meta: None,
+                    protected_ro: crate::agents::lock::PROTECTED_RO
+                        .iter()
+                        .map(|p| worktree.join(p))
+                        .collect(),
+                    login_dir: None,
+                    enforced: Enforced::Yes,
+                    gateway: false,
+                    trace: None,
+                    ro_files: Vec::new(),
+                    gateway_url_env: Vec::new(),
+                };
+                // the protected files the launch makes empty to pin them go at the job's end (`finish`), before its
+                // tree's key is read again: they were never the agent's
+                crate::sandbox::note_missing(&dir.join(STUBS), &worktree, &plan.protected_ro)
+                    .map_err(|e| setup(format!("the job's stub list: {e}")))?;
+                // a keyed job reads drgnx-key (the file alone) and reaches its key socket (the path alone)
+                let shape = SessionShape {
+                    sid: sid.clone(),
+                    cwd: spec.cwd.clone(),
+                    write: vec![worktree],
+                    read: keyed.iter().map(|k| k.bin.clone()).collect(),
+                    net: NetCell::ProviderAndPackages,
+                    sockets: keyed
+                        .iter()
+                        .filter_map(|k| k.socket.as_ref())
+                        .map(|s| s.path().to_path_buf())
+                        .collect(),
+                    browser: None,
+                };
+                let l = launch::launch(&self.hooks.shell_env.paths_env(), &plan, &shape).await?;
+                (l.spec, l.status)
+            }
+            Starter::User => (
+                plain_spec(
+                    &spec,
+                    user_env(self.hooks.shell_env.vars_os(), &(self.hooks.key_envs)()),
+                ),
+                None,
+            ),
+        };
+        let mut inner = inner;
+        for (k, v) in &spec.user.env {
+            inner.env.retain(|(n, _)| n != k.as_str());
+            inner.env.push((k.into(), v.into()));
+        }
+        // a sandboxed session's job got it in its plan; the others' environment is this one
+        if status.is_none()
+            && let Some((k, v)) = &key_env
+        {
+            inner.env.push((k.into(), v.into()));
+        }
+        let memory = spec
+            .user
+            .memory_max
+            .as_deref()
+            .unwrap_or(self.hooks.memory.as_str());
+        // the job's deadline, so a harness can dump its state before its time box ends (design §5.7); a container
+        // job's podman passes it in
+        if status.is_none()
+            && let Some(t) = spec.time_box()
+        {
+            let deadline = (now() + t.as_secs_f64()).ceil() as u64;
+            inner.env.push((
+                sleipnir::linux::podman::DEADLINE_ENV.into(),
+                deadline.to_string().into(),
+            ));
+        }
+        let wrap = if keyed.is_some() {
+            unit::wrap_to_hub
+        } else {
+            unit::wrap
+        };
+        // the job's slice holds its scope and its containers: its limit is the job's, whatever runs in it
+        let slice = unit::job_slice_name(id);
+        #[cfg(target_os = "linux")]
+        if name.is_some() {
+            let (s, m) = (slice.clone(), memory.to_string());
+            let set = crate::clock::blocking(move || {
+                sleipnir::linux::slices::set(&s, &[("MemoryMax", m)])
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
+            if let Err(e) = set {
+                tracing::warn!(
+                    "job {id}: its slice's memory limit not set ({e}); its scope's holds"
+                );
+            }
+        }
+        let wrapped = wrap(
+            inner,
+            dir,
+            name.as_deref().map(|n| (n, memory, slice.as_str())),
+            spec.user.nice,
+            &self.hooks.shell_env,
+        );
+        let mut child = match draugr::spawn_pinned(wrapped).await {
+            Ok(c) => c,
+            Err(e) => {
+                if let Some(r) = relay {
+                    r.end().await;
+                }
+                return Err(setup(format!("starting the job: {e}")));
+            }
+        };
+        let pid = child.id();
+        // a keyed job's output reaches its log only through the hub's redactor
+        let keyed = keyed.map(|k| {
+            let out = child.take_stdout().expect("the job's stdout");
+            let pump = crate::clock::spawn(
+                "exec:key-log",
+                keys::pump(out, dir.join("log"), k.keys.redactor()),
+            );
+            Keyed {
+                _socket: k.socket,
+                pump,
+            }
+        });
+        // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).
+        if let Some(fd) = status {
+            let log = dir.join("log");
+            let read = crate::clock::blocking(move || {
+                gleipnir::read_status(
+                    fd,
+                    &|| {
+                        crate::fsio::read_to_string(&log)
+                            .map(|t| t.lines().next().unwrap_or("").to_string())
+                            .unwrap_or_default()
+                    },
+                    Duration::from_secs(20),
+                )
+            })
+            .await
+            .map_err(|e| setup(format!("reading the sandbox status: {e}")))?;
+            if let Err(e) = read {
+                let _group_ended =
+                    draugr::kill_group(pid, Duration::from_secs(1), &draugr::RealSignaller).await;
+                return Err(e);
+            }
+        }
+        let start_time = match start_time_or_refuse(draugr::start_time(pid), pid) {
+            Ok(t) => t,
+            Err(e) => {
+                let _group_ended =
+                    draugr::kill_group(pid, Duration::from_secs(1), &draugr::RealSignaller).await;
+                return Err(e);
+            }
+        };
+        let started = now();
+        let mut meta = Meta {
+            id: id.to_string(),
+            session: spec.starter.session(),
+            kind: spec.kind.name().to_string(),
+            argv: spec.argv.clone(),
+            cwd: spec.cwd.display().to_string(),
+            started,
+            timebox_s: spec.time_box().map(|t| t.as_secs_f64().ceil() as u64),
+            deadline: spec.time_box().map(|t| started + t.as_secs_f64()),
+            unit: name,
+            pid: Some(pid),
+            start_time: Some(start_time),
+            entity: None,
+            image: spec.container.as_ref().map(|c| c.image.clone()),
+            name: spec.user.name.clone(),
+            queued: false,
+            machine: Some(queue::LOCAL.into()),
+            priority: Some(spec.priority().number()),
+            relay: relay.as_ref().map(|r| r.sidecar_name().to_string()),
+            keyed: keyed.is_some(),
+        };
+        self.save_meta(&meta)?;
+        meta.entity = self.record_start(&meta).await;
+        self.save_meta(&meta)?;
+        let me = self.clone();
+        let id = id.to_string();
+        // counted as running before the starter hears of its id
+        self.live.add(&id, meta.session.clone());
+        self.live
+            .describe(&id, meta.name.as_deref(), &meta.argv, meta.started);
+        self.watch_progress(&id, &spec.argv);
+        // a networked job's relay answers for as long as the job runs; a graceful hub stop ends it through `nets`
+        let relay = relay.map(|net| {
+            let (tx, stop) = tokio::sync::oneshot::channel();
+            saman::lock(&self.nets).insert(id.clone(), tx);
+            Net { net, stop }
+        });
+        let guard = guard_of(&spec);
+        crate::clock::spawn("exec:watch", async move {
+            // a real wait (the child's end): a test's barrier waits for a job that ends, and names one that does not;
+            // an advance does not wait for it (the job's time box may be what ends it)
+            crate::clock::real_long(me.clone().watch(&id, Some(child), relay, keyed, guard)).await;
+            drop(permit);
+            me.pump();
+        });
+        Ok(())
+    }
+
+    /// Job ID's progress file, when ARGV names one and an editor listens: looked at every [`progress::EVERY`] while
+    /// the job runs (its end looks once more, before `exec-done`).
+    fn watch_progress(self: &Arc<Self>, id: &str, argv: &[String]) {
+        let Some(file) = progress::file_of(argv) else {
+            return;
+        };
+        if self.hooks.editors.is_none() {
+            return;
+        }
+        saman::lock(&self.progress).insert(id.to_owned(), (file, progress::Watch::default()));
+        let me = self.clone();
+        let id = id.to_owned();
+        crate::clock::spawn("exec:progress", async move {
+            while me.live.has(&id) && me.look_progress(&id, false) {
+                crate::clock::sleep(progress::EVERY).await;
+            }
+            // a job that left the table without its end (lost) takes its watch with it
+            saman::lock(&me.progress).remove(&id);
+        });
+    }
+
+    /// One look at job ID's progress: what changed goes to the editors as `exec-progress`. LAST: the job ended, its
+    /// watch goes. False when the job has no watch (any more).
+    pub(super) fn look_progress(&self, id: &str, last: bool) -> bool {
+        let mut all = saman::lock(&self.progress);
+        let Some((file, watch)) = all.get_mut(id) else {
+            return false;
+        };
+        let mut events = watch.look(
+            id,
+            progress::read(file),
+            progress::read(&progress::plan_of(file)),
+        );
+        for e in &mut events {
+            e["file"] = json!(file.display().to_string());
+        }
+        if last {
+            all.remove(id);
+        }
+        drop(all);
+        if let Some(ed) = &self.hooks.editors {
+            for e in events {
+                ed.broadcast("exec-progress", e);
+            }
+        }
+        !last
+    }
+}
