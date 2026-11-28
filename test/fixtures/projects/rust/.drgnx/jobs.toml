@@ -1,9 +1,8 @@
 jobs = 1
 project = "fixture-rust"
 
-# The image digests of these fixtures are placeholders until the desktop's registry pins the real ones.
 [toolchains.rust]
-image = "docker.io/library/rust:1.95@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+image = "docker.io/library/rust:1.95@sha256:443dd9a3260cf23c22fc05051dd5661dd7b4028d3d25dbaffab6563b63c3539c"
 
 [[stage]]
 name = "build"

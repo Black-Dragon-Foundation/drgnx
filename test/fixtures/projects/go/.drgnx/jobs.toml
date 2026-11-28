@@ -1,9 +1,8 @@
 jobs = 1
 project = "fixture-go"
 
-# The image digests of these fixtures are placeholders until the desktop's registry pins the real ones.
 [toolchains.go]
-image = "docker.io/library/golang:1.24@sha256:0000000000000000000000000000000000000000000000000000000000000003"
+image = "docker.io/library/golang:1.24@sha256:46fdd02b6cbcd624a4087ea298e4c8505e5d400c4ee5181e4dd06e2297d647ae"
 
 [[stage]]
 name = "build"
