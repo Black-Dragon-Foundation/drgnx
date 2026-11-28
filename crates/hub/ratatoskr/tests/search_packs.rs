@@ -33,6 +33,7 @@ fn el(path: &str) -> Listed {
         embed: true,
         size: 1,
         digest: None,
+        parsed: true,
     }
 }
 

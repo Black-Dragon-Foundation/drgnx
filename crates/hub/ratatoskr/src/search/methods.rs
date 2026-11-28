@@ -245,7 +245,31 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         notice: a.notice.clone(),
         lag_line: format!("{note}{}", a.lag_line()),
         view,
+        epoch: 0,
+        complete: false,
+        exact: Vec::new(),
+        moved: Vec::new(),
     }
+}
+
+/// EX, the exact group, put into OUT: its hits, its epoch, and whether it is complete (never while OF's worktree is
+/// seeding: the base answered).
+fn put_exact(out: &mut w::QueryAnswer, ex: hrafn::exact::ExactAnswer, of: &ViewOf) {
+    let seeding = of.state.is_some_and(|s| s.seeding());
+    out.epoch = ex.epoch;
+    out.complete = ex.complete && !seeding;
+    out.exact = ex
+        .hits
+        .into_iter()
+        .map(|h| w::ExactHit {
+            path: h.path,
+            line: h.line,
+            start: h.range.start as u64,
+            end: h.range.end as u64,
+            text: h.text,
+        })
+        .collect();
+    out.moved = ex.moved;
 }
 
 /// A path or glob an agent names: relative to the root and inside it (no leading `/`, no `..` part), 1 to 500
@@ -899,18 +923,123 @@ impl Hub {
         }
     }
 
-    /// The answer to a question about ROOT's code (the MCP tool's and `search/query`'s), from ROOT's view (a linked
-    /// worktree's rows over the base), or from the base with BASE.
-    pub async fn query(
+    /// The answer to Q about its root's code (the MCP tool's and `search/query`'s), from the root's view (a linked
+    /// worktree's rows over the base), or from the base with `base`. The planner (one-engine design §3): `text`,
+    /// `regex` and `pattern` are the exact group alone, complete over one snapshot; `auto` and `name` put the exact
+    /// group (the text as it is; as a whole word for `name`) before the ranked hits; `meaning` is the ranked hits
+    /// alone. Every answer carries the epoch it was read at, and is complete only when its exact group is the view's
+    /// whole answer (a seeding worktree's is not).
+    pub async fn query(&self, front: &Front, q: &w::QueryParams) -> Result<w::QueryAnswer, Error> {
+        let mode = q.mode.unwrap_or_default();
+        let (p, of) = self
+            .view_of(front, Path::new(q.root.as_str()), q.base == Some(true))
+            .await?;
+        if matches!(
+            mode,
+            w::QueryMode::Text | w::QueryMode::Regex | w::QueryMode::Pattern
+        ) {
+            let ex = self.exact_group(front, &p, &of, q, mode).await?;
+            let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
+            let a = hrafn::Answer {
+                hits: Vec::new(),
+                lag,
+                model: None,
+                notice: None,
+            };
+            let mut out = wire_answer(&a, wire_view(&of, &a));
+            put_exact(&mut out, ex, &of);
+            return Ok(out);
+        }
+        let mut out = self.ranked(front, q, &p, &of).await?;
+        if mode == w::QueryMode::Meaning {
+            out.epoch = p.store().epoch().await.map_err(internal)?;
+        } else {
+            let ex = self.exact_group(front, &p, &of, q, mode).await?;
+            put_exact(&mut out, ex, &of);
+        }
+        Ok(out)
+    }
+
+    /// Q's exact group in MODE over the snapshot of OF's view, read under OF's root: the text as it is (`auto`,
+    /// `text`), as a whole word (`name`), a regular expression (`regex`, across lines when it has a `\n`) or a
+    /// structural pattern in `lang` (`pattern`). The wire's caller is an agent's admission: a secret-looking name is
+    /// never answered, `include_ignored` or not (`hrafn::files::visible_name`).
+    async fn exact_group(
         &self,
         front: &Front,
-        root: &Path,
-        text: &str,
-        scope: Scope,
-        k: u32,
-        base: bool,
+        p: &Arc<Project>,
+        of: &ViewOf,
+        q: &w::QueryParams,
+        mode: w::QueryMode,
+    ) -> Result<hrafn::exact::ExactAnswer, Error> {
+        use hrafn::exact::{Case, ExactError, ExactQuery};
+        let text = q.text.as_str().to_string();
+        let eq = ExactQuery {
+            regex: mode == w::QueryMode::Regex,
+            case: match q.case {
+                None | Some(w::QueryCase::Smart) => Case::Smart,
+                Some(w::QueryCase::Sensitive) => Case::Sensitive,
+                Some(w::QueryCase::Insensitive) => Case::Insensitive,
+            },
+            word: q.word == Some(true) || mode == w::QueryMode::Name,
+            multiline: mode == w::QueryMode::Regex && text.contains("\\n"),
+            include_ignored: q.include_ignored == Some(true),
+            caller: hrafn::files::Caller::Agent,
+            pattern: text.clone(),
+            ..ExactQuery::default()
+        };
+        let pattern = if mode == w::QueryMode::Pattern {
+            let name = q.lang.as_deref().unwrap_or("");
+            let lang = hrafn::Lang::parse(name);
+            if lang == hrafn::Lang::Text {
+                return Err(error(
+                    ErrorCode::InvalidParams,
+                    format!("a pattern names its language (rust, python, …); not {name:?}"),
+                    Some("lang"),
+                ));
+            }
+            Some(
+                hrafn::structural::Pattern::new(lang, &text, None)
+                    .map_err(|e| error(ErrorCode::InvalidParams, e, Some("text")))?,
+            )
+        } else {
+            None
+        };
+        // plain git never runs where a sandboxed agent worked: such a tree gets the gix door
+        let touched = of.worktree.is_some()
+            && front
+                .core
+                .runs
+                .git()
+                .is_touched(Path::new(q.root.as_str()))
+                .await
+                .unwrap_or(true);
+        let snap = p.store().snapshot(of.view).await.map_err(internal)?;
+        let root = of.root.clone();
+        let found = crate::clock::blocking(move || {
+            let door = hrafn::door::door(hrafn::DoorKind::for_tree(touched));
+            match &pattern {
+                Some(pat) => hrafn::exact::scan_pattern(&snap, &root, door.as_ref(), pat, &eq),
+                None => hrafn::exact::scan(&snap, &root, door.as_ref(), &eq),
+            }
+        })
+        .await
+        .map_err(internal)?;
+        found.map_err(|e| match e {
+            ExactError::Pattern(e) => error(ErrorCode::InvalidParams, e, Some("text")),
+            e => internal(e),
+        })
+    }
+
+    /// The ranked hits of Q over OF's view of P (names, keywords, paths and vectors fused).
+    async fn ranked(
+        &self,
+        front: &Front,
+        q: &w::QueryParams,
+        p: &Arc<Project>,
+        of: &ViewOf,
     ) -> Result<w::QueryAnswer, Error> {
-        let (p, of) = self.view_of(front, root, base).await?;
+        let (text, scope, k) = (q.text.as_str(), scope_of(q.scope), q.k.unwrap_or(10));
         let builtin = if Self::builtin_on(front) {
             self.builtin().await
         } else {
@@ -1072,7 +1201,7 @@ impl Hub {
         if a.model.is_none() {
             a.notice = notice.or(a.notice);
         }
-        let view = wire_view(&of, &a);
+        let view = wire_view(of, &a);
         let mut out = wire_answer(&a, view);
         if newer > 0 {
             out.lag_line
@@ -1362,17 +1491,47 @@ impl Hub {
         let (p, of) = self
             .view_of(front, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
+        // a page goes on where the one before it ended, at the epoch that one was read at: `<epoch>:<offset>`
+        let epoch = p.store().epoch().await.map_err(internal)?;
+        let bad_cursor = |why: &str| error(ErrorCode::InvalidParams, why, Some("cursor"));
+        let from = match &a.cursor {
+            None => 0,
+            Some(_) if !one => return Err(bad_cursor("a cursor pages one name")),
+            Some(c) => match c
+                .split_once(':')
+                .map(|(e, o)| (e.parse::<u64>(), o.parse::<usize>()))
+            {
+                Some((Ok(e), Ok(o))) if e == epoch => o,
+                Some((Ok(_), Ok(_))) => {
+                    return Err(bad_cursor(
+                        "the index moved since this cursor's page: ask again from the first page",
+                    ));
+                }
+                _ => return Err(bad_cursor("not a cursor this method gave")),
+            },
+        };
+        let page = a.k.unwrap_or(20) as usize;
+        let mut next = None;
         let mut groups = Vec::new();
         for name in asked {
-            let u = hrafn::map::usages(
+            let mut u = hrafn::map::usages(
                 p.store(),
                 of.view,
                 &name,
                 a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
-                a.k.unwrap_or(20) as usize,
+                from + page + 1,
             )
             .await
             .map_err(symbols_error)?;
+            if one {
+                let rest: Vec<_> = u.usages.drain(..).skip(from).collect();
+                if rest.len() > page {
+                    next = Some(format!("{epoch}:{}", from + page));
+                }
+                u.usages = rest.into_iter().take(page).collect();
+            } else {
+                u.usages.truncate(page);
+            }
             groups.push(w::UsagesOfName {
                 name,
                 defined: u.defined.into_iter().map(wire_hit).collect(),
@@ -1398,6 +1557,7 @@ impl Hub {
                 usages: g.usages,
                 by_name: None,
                 fresh,
+                next,
             });
         }
         Ok(w::UsagesAnswer {
@@ -1405,6 +1565,7 @@ impl Hub {
             usages: groups.iter().flat_map(|g| g.usages.clone()).collect(),
             by_name: Some(groups),
             fresh,
+            next: None,
         })
     }
 
@@ -2777,21 +2938,7 @@ pub async fn serve(
 ) -> Result<Result<Value, Error>, Box<Params>> {
     let hub = &front.search;
     Ok(match p {
-        Params::SearchQuery(q) => {
-            let scope = scope_of(q.scope);
-            let k = q.k.unwrap_or(10);
-            let base = q.base == Some(true);
-            hub.query(
-                front,
-                Path::new(q.root.as_str()),
-                q.text.as_str(),
-                scope,
-                k,
-                base,
-            )
-            .await
-            .map(|a| json!(a))
-        }
+        Params::SearchQuery(q) => hub.query(front, &q).await.map(|a| json!(a)),
         Params::SearchStatus(r) => hub
             .status(front, Path::new(r.root.as_str()))
             .await

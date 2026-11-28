@@ -58,8 +58,9 @@ pub fn embed_text_and_key(chunk: &Chunk) -> (&str, [u8; 32]) {
 /// Bump it when what a parse derives besides the chunks changes (a symbol's lines or signature, a new language, the
 /// references): tier 1 parses every stored file again, and the chunks keep their content keys, so no vector changes.
 /// Only ever up, never back to a number used before: a store stamped with it by another parse would not parse again
-/// (7 was a reverted parse's before the references'). 9: markdown headings are symbols.
-pub const PARSE_VERSION: u32 = 9;
+/// (7 was a reverted parse's before the references'). 9: markdown headings are symbols. 10: every segment of a Rust
+/// path is a reference.
+pub const PARSE_VERSION: u32 = 10;
 
 /// The text of a chunk's FTS columns. `symbols` is raw: the store encodes it (`encode_symbol`) on write.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -85,13 +85,17 @@ pub struct SymbolHit {
     pub container: Option<String>,
     /// `code`, `test` or `docs`.
     pub class: String,
+    /// The blob of the file version it was read from (an edit set's base).
+    pub blob: String,
 }
 
-/// A find's answer: which match answered (never `Auto`), and the definitions.
+/// A find's answer: which match answered (never `Auto`), and the definitions, all read at one epoch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub matched: Match,
     pub hits: Vec<SymbolHit>,
+    /// The store's epoch the answer was read at ([`crate::snapshot`]).
+    pub epoch: u64,
 }
 
 /// One row of an outline; `depth` counts the definitions around it.
@@ -112,6 +116,10 @@ pub struct Outline {
     pub path: String,
     pub lang: String,
     pub entries: Vec<OutlineEntry>,
+    /// The blob of the file version the entries are of.
+    pub blob: String,
+    /// The store's epoch the outline was read at.
+    pub epoch: u64,
 }
 
 #[derive(Debug)]
@@ -358,9 +366,14 @@ pub async fn find(store: &CodeStore, view: View, f: &Find) -> Result<Found, Symb
                     doc1: r.doc1,
                     container,
                     class: r.class,
+                    blob: r.blob,
                 });
             }
-            Ok(Found { matched, hits })
+            Ok(Found {
+                matched,
+                hits,
+                epoch: crate::snapshot::read_epoch(c)?,
+            })
         })
         .await?;
     Ok(found)
@@ -452,7 +465,8 @@ pub fn outline_text(path: &str, text: &str) -> Option<(crate::Lang, Vec<OutlineE
     Some((lang, nest(all)))
 }
 
-/// PATH's definitions in VIEW, in file order, each with the number of definitions around it.
+/// PATH's definitions in VIEW, in file order, each with the number of definitions around it. A file listed unparsed
+/// (a dot path, a secret name, a big or marked-generated file) is not indexed here.
 pub async fn outline(store: &CodeStore, view: View, path: &str) -> Result<Outline, SymbolsError> {
     let path = path.to_string();
     let v = view.tree();
@@ -461,7 +475,7 @@ pub async fn outline(store: &CodeStore, view: View, path: &str) -> Result<Outlin
         .read(move |c| {
             let file: Option<(String, String)> = {
                 let mut q = c.prepare(
-                    "select f.lang, f.blob from file f where f.path = ?1 and f.blob is not null
+                    "select f.lang, f.blob from file f where f.path = ?1 and f.blob is not null and f.parsed = 1
                        and f.tree = (select max(o.tree) from file o where o.tree in (0, ?2) and o.path = ?1)",
                 )?;
                 let mut it = q.query(params![path, v])?;
@@ -477,6 +491,8 @@ pub async fn outline(store: &CodeStore, view: View, path: &str) -> Result<Outlin
                 entries: entries(c, &path, &blob)?,
                 path: path.clone(),
                 lang,
+                epoch: crate::snapshot::read_epoch(c)?,
+                blob,
             }))
         })
         .await?;

@@ -45,7 +45,28 @@ A `search` of three words or more lists first the chunks that hold them as writt
 strings and tests included. Data files (JSON, TOML, YAML) are searched as text; a file over 1 MiB is not indexed, so
 a generated file that large (the wire's `methods.json`) is found through its source (`runstav`'s types).
 
-In Rust, `find_usages` counts a call through a path (`tools::names()`), a call inside a macro (`assert!(f())`), a
+## Every match: the modes
+
+`search` takes `mode`:
+
+- `auto` (the default): every line that holds the text as written comes first, as `path:line: text` in path and line
+  order, then the ranked hits.
+- `text` and `regex` (the regex crate's syntax; a `\n` in it lets a match span lines): every match and nothing else.
+  The list is complete: every file of the snapshot was searched, a file over 1 MiB, a generated one and a data file
+  included. A file changed after the index read it is named, not searched.
+- `name`: the text as a whole word, then the ranked hits. `pattern`: a structural pattern (`$A` metavariables) in the
+  language `lang` names (`rust`, `python`, …).
+- `meaning`: the ranked hits alone.
+
+`case` is `smart` by default (any case unless the text has an upper-case letter), or `sensitive`, or `insensitive`;
+`word: true` matches whole words only. `include_ignored: true` searches dot paths (`.github/`) and gitignored files too;
+a file whose name looks like a key or a secret (`*.pem`, `.env`, `id_rsa`) is never in an agent's answer.
+
+`find_usages` pages: `k` is the page size, and an answer with more says `next`, a cursor for the next page. A cursor
+is of the index as it was; once a file changed, it is refused, and the first page is asked again.
+
+In Rust, every segment of a path is a use: `Params::Variant` in a pattern, an expression or a type uses both names.
+`find_usages` also counts a call through a path (`tools::names()`), a call inside a macro (`assert!(f())`), a
 constant or static used as a value (an upper-case name), a function passed as a value (`Some(on_hold)`, `on_hold as Callback`), a struct
 field (read, set in a literal, matched in a pattern), and a type (a parameter, a return type, a literal, a generic
 argument, or a path's qualifier such as `TreeSpec` in `TreeSpec::main()` or `KeepWarm` in `engine::KeepWarm::Always`); `symbols` lists a struct's named fields as

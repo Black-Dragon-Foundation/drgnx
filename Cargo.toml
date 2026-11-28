@@ -39,6 +39,11 @@ serde_path_to_error = "0.1"
 regex = "1.13"
 # the minimap density scan's line search (already in the lock through regex)
 memchr = "2.8"
+# Hrafn's exact search (one-engine design §4): ripgrep's own matcher and line searcher as libraries, in process (no child
+# `rg`, no output parsing); linear-time regex-automata underneath, the same engine as `regex`
+grep-regex = "0.1"
+grep-searcher = { version = "0.1", default-features = false }
+grep-matcher = "0.1"
 serde_ignored = "0.1"
 hmac = "0.13"
 sha2 = "0.11"

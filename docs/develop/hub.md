@@ -1666,7 +1666,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/model-import` | user | `{from: AbsPath, model: Id}` | `{assets: [string], model: string, sha: string}` | yes |
 | `search/outline` | user | `{base?: boolean, docs?: boolean, path: string, root: AbsPath}` | `{entries: [OutlineEntry], fresh: Fresh, lang: string, path: string}` | no |
 | `search/pause` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
-| `search/query` | user | `{base?: boolean, k?: natnum, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt}` | `QueryAnswer` | no |
+| `search/query` | user | `{base?: boolean, case?: "sensitive" \| "smart" \| "insensitive", include_ignored?: boolean, k?: natnum, lang?: string, mode?: "auto" \| "text" \| "regex" \| "name" \| "pattern" \| "meaning", root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt, word?: boolean}` | `QueryAnswer` | no |
 | `search/recent` | user | `{root: AbsPath}` | `{recent: [SearchSpec]}` | no |
 | `search/resume` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/saved/delete` | user | `{name: string, root: AbsPath}` | `boolean` | yes |
@@ -1679,7 +1679,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/symbol-at` | user | `{file: string, line: natnum, root: AbsPath}` | `{name?: string}` | no |
 | `search/symbols` | user | `{base?: boolean, k?: natnum, kind?: [string], match?: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", name?: string, names?: [string], path?: string, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{by_name?: [SymbolsOfName], fresh: Fresh, matched: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", symbols: [SymbolHit]}` | no |
 | `search/typing` | user | `{}` | `{}` | no |
-| `search/usages` | user | `{base?: boolean, k?: natnum, name?: string, names?: [string], root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{by_name?: [UsagesOfName], defined: [SymbolHit], fresh: Fresh, usages: [Usage]}` | no |
+| `search/usages` | user | `{base?: boolean, cursor?: string, k?: natnum, name?: string, names?: [string], root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{by_name?: [UsagesOfName], defined: [SymbolHit], fresh: Fresh, next?: string, usages: [Usage]}` | no |
 | `search/why` | user | `{path: string, root: AbsPath}` | `{layer: "builtin" \| "repo" \| "user", list: "include" \| "ignore" \| "no-embed" \| "default", rule?: string, verdict: "index" \| "no-embed" \| "ignored"}` | no |
 | `settings/confirm` | user | `{error?: string, ok: boolean, tx: natnum}` | `{state: "accepted" \| "reverted" \| "blocked"}` | yes |
 | `settings/explained` | user | `{req: natnum, settings: [JsonObject]}` | `boolean` | no |

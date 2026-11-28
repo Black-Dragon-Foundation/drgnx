@@ -121,6 +121,17 @@
         name: (identifier) @name
         (#match? @name "^[A-Z]"))) @reference.type
 
+; every segment of a path is a use, called or not: `Params::Variant` in a pattern, an expression or a type position
+; uses both names, `a::b::C` each of its three (`self`, `super` and `crate` are nodes of their own, never a name)
+(scoped_identifier
+    name: (identifier) @name) @reference.path
+
+(scoped_identifier
+    path: (identifier) @name) @reference.path
+
+(scoped_type_identifier
+    path: (identifier) @name) @reference.path
+
 ; implementations
 
 (impl_item
