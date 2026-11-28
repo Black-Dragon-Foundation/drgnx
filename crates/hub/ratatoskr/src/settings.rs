@@ -13,8 +13,8 @@ pub const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 /// and tells the problem, as at start). The task ends with the front.
 pub fn watch(front: &std::sync::Arc<crate::front::Front>) {
     let weak = std::sync::Arc::downgrade(front);
-    // outside the virtual clock's tracking: it looks at files the hub does not write
-    crate::clock::spawn_untracked("settings:watch", async move {
+    // its notices go to the editors, so it is a tracked task like any that writes to a client
+    crate::clock::spawn("settings:watch", async move {
         let mut tick = crate::clock::real_interval(WATCH_EVERY);
         loop {
             tick.tick().await;
