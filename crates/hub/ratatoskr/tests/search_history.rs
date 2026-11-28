@@ -850,7 +850,7 @@ fn history_backfill_waits_with_the_file_index() {
         )
         .await;
         let why = "the engine is not installed".to_string();
-        p.set_engine_wait(Some(why.clone()));
+        p.set_sources(Vec::new(), Some(why.clone()));
         p.history_sync().await.unwrap();
         let st = p.history_status().await.unwrap();
         assert_eq!(st.commits, 3);

@@ -8,7 +8,6 @@
 use super::engine::ENGINE_BATCH;
 use super::sources::SourceKind;
 use hrafn_embed::fingerprint::Identity;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use urdr::graph::search::{BoxFuture, EmbedError};
 
@@ -36,7 +35,32 @@ struct Member {
     id: String,
     lane: Arc<dyn Lane>,
     rate: Mutex<f64>,
-    dead: AtomicBool,
+    /// Its state, written by [`Member::fail`] and [`Member::live_now`] alone.
+    state: Mutex<MemberState>,
+}
+
+impl Member {
+    /// Whether it is given batches now: live, or down with its wait over (it is live again from here).
+    fn live_now(&self) -> bool {
+        let mut st = saman::lock(&self.state);
+        match &*st {
+            MemberState::Live => true,
+            MemberState::Down { until, .. } if *until <= crate::clock::now() => {
+                tracing::info!("search: the engine {} is given batches again", self.id);
+                *st = MemberState::Live;
+                true
+            }
+            MemberState::Down { .. } => false,
+        }
+    }
+
+    /// It failed (WHY): left out for [`DOWN_FOR`].
+    fn fail(&self, why: &str) {
+        *saman::lock(&self.state) = MemberState::Down {
+            reason: why.to_owned(),
+            until: crate::clock::now() + DOWN_FOR,
+        };
+    }
 }
 
 /// How long a member that failed is left out before it is given batches again.
@@ -111,7 +135,7 @@ impl EnginePool {
                         id,
                         lane,
                         rate: Mutex::new(if rate > 0.0 { rate } else { 1.0 }),
-                        dead: AtomicBool::new(false),
+                        state: Mutex::new(MemberState::Live),
                     })
                 })
                 .collect(),
@@ -136,20 +160,22 @@ impl EnginePool {
     pub fn members(&self) -> Vec<(String, MemberState)> {
         self.members
             .iter()
-            .map(|m| (m.id.clone(), MemberState::Live))
+            .map(|m| (m.id.clone(), saman::lock(&m.state).clone()))
             .collect()
     }
 
+    /// The members given batches now (a down member whose wait is over comes back).
     fn alive(&self) -> Vec<Arc<Member>> {
         self.members
             .iter()
-            .filter(|m| !m.dead.load(Ordering::SeqCst))
+            .filter(|m| m.live_now())
             .cloned()
             .collect()
     }
 
     /// Vectors for TEXTS in their order: one share per live member by its rate, all at once; a member that fails is
-    /// marked dead (when another is left) and its share goes to the others.
+    /// left out for [`DOWN_FOR`] (when another is left) and its share goes to the others. A text over the model's tokens
+    /// is the text's fault, no member's: the pool answers with that error and every member stays live.
     pub async fn embed_docs(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
         if texts.is_empty() {
             return Ok(Vec::new());
@@ -205,7 +231,7 @@ impl EnginePool {
                             )),
                             Err(e) => e,
                         };
-                        if alive.len() == 1 {
+                        if alive.len() == 1 || super::engine::too_long(&why) {
                             return Err(why);
                         }
                         tracing::warn!(
@@ -213,7 +239,7 @@ impl EnginePool {
                             m.id,
                             why.0
                         );
-                        m.dead.store(true, Ordering::SeqCst);
+                        m.fail(&why.0);
                         last_error = Some(why);
                         retry.extend(ids);
                     }

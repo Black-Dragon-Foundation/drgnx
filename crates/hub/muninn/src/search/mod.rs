@@ -130,6 +130,14 @@ pub trait DocEmbedder: Send + Sync {
     }
 }
 
+/// The local engine as last resolved: the key it was resolved for (the settings, the power state, the installed assets),
+/// the device set its pool runs on, and the pool or why there is none.
+struct HeldEngine {
+    key: String,
+    devices: String,
+    got: Result<Arc<engine_pool::EnginePool>, String>,
+}
+
 /// The hub's Hrafn state that is not one project's: the built-in model's worker and the local engine, each shared by
 /// every project and by the entity embedder.
 pub struct Search {
@@ -137,8 +145,8 @@ pub struct Search {
     models: PathBuf,
     exe: PathBuf,
     builtin: Mutex<Option<Arc<worker::WorkerEmbedder>>>,
-    /// The pool and the key of the settings it was built for.
-    engine: Mutex<Option<(String, Arc<engine_pool::EnginePool>)>>,
+    /// The engine as last resolved, under the one lock every resolve holds.
+    engine: tokio::sync::Mutex<Option<HeldEngine>>,
     machine: std::sync::OnceLock<engine_pick::Machine>,
     /// The usable GPUs beyond the chosen one at the last resolve (the one-time notice offers them).
     extra: Mutex<Vec<engine_pick::EngineDevice>>,
@@ -151,7 +159,7 @@ impl Search {
             models: models_root(env),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
             builtin: Mutex::new(None),
-            engine: Mutex::new(None),
+            engine: tokio::sync::Mutex::new(None),
             machine: std::sync::OnceLock::new(),
             extra: Mutex::new(Vec::new()),
             offer: engine_notice::Offer::new(),
@@ -175,7 +183,8 @@ impl Search {
 
     /// The local engine pool, once CONSENTED (the user consented to the download) and its GGUF and the assets the
     /// settings name are in the cache; never a download. Otherwise why not, and a chain that names it falls through.
-    /// It resolves the devices when the settings, the power state or the assets changed, and keeps the pool until then.
+    /// It resolves the devices when the settings, the power state or the installed assets changed (one resolve at a
+    /// time), and keeps the pool, or why there is none, until then; a resolve that picks the same devices keeps the pool.
     pub async fn engine(
         &self,
         consented: bool,
@@ -195,14 +204,24 @@ impl Search {
         if !engine_install::gguf_ready(&self.models, gguf) {
             return Err(not_installed());
         }
-        let key = settings.key(on_battery);
+        // one resolve at a time, under the lock to the end: concurrent first requests share one resolve (each lists every
+        // installed asset's devices, a process with a GPU context) and one pool
+        let mut held = self.engine.lock().await;
+        // what the choice depends on: the settings, the power state and which assets are installed (a stat each)
+        let installed: String = hrafn_embed::models::ENGINES
+            .iter()
+            .map(
+                |a| match engine_install::installed(a, &engine_install::dir_for(&cache, a)) {
+                    Some(_) => '1',
+                    None => '0',
+                },
+            )
+            .collect();
+        let key = format!("{}|{on_battery}|{installed}", settings.key());
+        if let Some(h) = held.as_ref()
+            && h.key == key
         {
-            let held = saman::lock(&self.engine);
-            if let Some((k, pool)) = held.as_ref()
-                && *k == key
-            {
-                return Ok(pool.clone());
-            }
+            return h.got.clone().map_err(EmbedError);
         }
         let machine = self.machine();
         let (c, st) = (cache.clone(), settings.clone());
@@ -236,11 +255,42 @@ impl Search {
                 (vec![(*asset, "none".to_string())], notes.clone())
             }
             engine_pick::Plan::Wait { .. } => {
-                return Err(EmbedError(resolved.plan.wait_text().unwrap_or_default()));
+                // kept for this key: no request resolves again until the settings, the power or the assets change
+                let why = resolved.plan.wait_text().unwrap_or_default();
+                let devices = held.as_ref().map(|h| h.devices.clone()).unwrap_or_default();
+                *held = Some(HeldEngine {
+                    key,
+                    devices,
+                    got: Err(why.clone()),
+                });
+                return Err(EmbedError(why));
             }
         };
         for n in notes {
             tracing::info!("search: {n}");
+        }
+        // one pool per device set: another key that picks the same devices (the power state moved, the plan did not)
+        // keeps the pool and its engines
+        let devices = format!(
+            "{}|{}",
+            settings.key(),
+            members
+                .iter()
+                .map(|(a, d)| format!("{}@{d}", a.id()))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        if let Some(h) = held.as_ref()
+            && h.devices == devices
+            && let Ok(pool) = &h.got
+        {
+            let pool = pool.clone();
+            *held = Some(HeldEngine {
+                key,
+                devices,
+                got: Ok(pool.clone()),
+            });
+            return Ok(pool);
         }
         let ncpu_systemd = engine_systemd();
         let pin = Arc::new(Mutex::new((
@@ -285,17 +335,21 @@ impl Search {
         }
         let identity = identity.ok_or_else(not_installed)?;
         let on_rate: engine_pool::OnRate = Box::new(move |id, rate| {
-            let mut held = saman::lock(&pin);
-            let old = held.0.rates.insert(id.to_owned(), rate);
+            let mut p = saman::lock(&pin);
+            let old = p.0.rates.insert(id.to_owned(), rate);
             // kept when it moved by a fifth, not at every batch
             if old.is_none_or(|o| (o - rate).abs() > o * 0.2)
-                && let Err(e) = held.0.save(&held.1)
+                && let Err(e) = p.0.save(&p.1)
             {
                 tracing::warn!("search: the engine's rates were not saved: {e}");
             }
         });
         let pool = Arc::new(engine_pool::EnginePool::new(lanes, identity, Some(on_rate)));
-        *saman::lock(&self.engine) = Some((key, pool.clone()));
+        *held = Some(HeldEngine {
+            key,
+            devices,
+            got: Ok(pool.clone()),
+        });
         Ok(pool)
     }
 

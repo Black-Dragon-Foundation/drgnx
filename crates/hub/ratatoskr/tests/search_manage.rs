@@ -533,13 +533,13 @@ fn a_waiting_engine_is_the_pause_reason() {
         .await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
         let why = "on battery: bulk indexing waits for AC".to_string();
-        p.set_engine_wait(Some(why.clone()));
+        p.set_sources(Vec::new(), Some(why.clone()));
         let st = p.state();
         assert_eq!(st, RootState::Paused(PauseWhy::Engine(why.clone())));
         let w = st.why().unwrap();
         assert_eq!(w.name(), "engine");
         assert_eq!(w.text(), format!("waits for the engine: {why}"));
-        p.set_engine_wait(None);
+        p.set_sources(Vec::new(), None);
         assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
     })
 }

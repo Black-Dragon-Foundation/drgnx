@@ -60,12 +60,9 @@ impl EngineSettings {
         s
     }
 
-    /// What the engine's choice depends on, as a key: a different one builds the pool again.
-    pub fn key(&self, on_battery: bool) -> String {
-        format!(
-            "{:?}|{:?}|{:?}|{on_battery}",
-            self.cfg, self.limits, self.keep_warm
-        )
+    /// What the engines depend on of the settings, as a key: a different one builds the pool again.
+    pub fn key(&self) -> String {
+        format!("{:?}|{:?}|{:?}", self.cfg, self.limits, self.keep_warm)
     }
 }
 
@@ -212,6 +209,6 @@ mod tests {
         v.search_engine_keep_warm = Some("on-demand".into());
         let cold = EngineSettings::from_values(&v);
         assert_eq!(cold.keep_warm, KeepWarm::OnDemand);
-        assert_ne!(warm.key(false), cold.key(false));
+        assert_ne!(warm.key(), cold.key());
     }
 }

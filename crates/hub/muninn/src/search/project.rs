@@ -864,12 +864,17 @@ impl Project {
     /// Tier 2's sources are SOURCES from now on, and WAIT why the engine is not among them (none: it is, or the chain
     /// names none): one transition, the project and tier 2 kept (a change of embedders or of the engine reopened the
     /// project and cut tier 2 off mid-batch).
-    pub fn set_sources(&self, _sources: Vec<Arc<dyn Source>>, _wait: Option<String>) {}
-
-    /// Why the local engine waits (the `embed` chain names it and it is no source now), or None; `state` says it
-    /// when no other source can fill vectors.
-    pub fn set_engine_wait(&self, why: Option<String>) {
-        *saman::lock(&self.inner.engine_wait) = why;
+    /// WAIT is why the local engine waits (the `embed` chain names it and it is no source now); `state` says it when no
+    /// other source can fill vectors. The next pass builds its chains from SOURCES (a fingerprint's chain keeps its
+    /// backoff); a pass in flight finishes with the sources it took.
+    pub fn set_sources(&self, sources: Vec<Arc<dyn Source>>, wait: Option<String>) {
+        {
+            // the one writer of both, under the sources' lock: a reader never sees the one without the other
+            let mut s = saman::lock(&self.inner.sources);
+            *s = sources;
+            *saman::lock(&self.inner.engine_wait) = wait;
+        }
+        self.inner.wake.notify_one();
     }
 
     /// `search.battery-engine` as it is now: the local sources run on battery. Applies at the next pass.
@@ -2128,9 +2133,10 @@ impl Inner {
     }
 
     async fn tier2(self: Arc<Self>) {
-        if self.sources().is_empty() {
+        // no source yet: tier 2 waits for one ([`Project::set_sources`] wakes it)
+        while self.sources().is_empty() {
             self.publish(Tier2::Idle);
-            return;
+            self.wake.notified().await;
         }
         let mut slots: Vec<Slot> = Vec::new();
         loop {

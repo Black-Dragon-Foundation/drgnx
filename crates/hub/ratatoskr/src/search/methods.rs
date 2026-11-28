@@ -60,8 +60,11 @@ struct Download {
 
 struct Open {
     project: Arc<Project>,
-    /// The models that fill it: a different set is another project.
+    /// Its base checkout: another base is another project.
     sig: String,
+    /// What its sources are (the models' fingerprints and the engine's wait): another set is a transition of the same
+    /// project ([`Project::set_sources`]), never a reopen.
+    sources: String,
     _watch: Arc<hrafn::ProjectWatch>,
     /// Keeps the entry of `Hub::watches` alive as long as the project is open.
     _watch_state: Arc<Mutex<hrafn::WatchState>>,
@@ -616,6 +619,39 @@ impl Hub {
         Ok(cfg)
     }
 
+    /// Tier 2's sources: the EMBEDDERS, then the `vectors` providers REMOTES (another machine's `embed serve`).
+    fn sources_of(
+        &self,
+        front: &Front,
+        embedders: Vec<Arc<dyn DocEmbedder>>,
+        remotes: Vec<(String, String, Option<String>, bool)>,
+    ) -> Vec<Arc<dyn super::sources::Source>> {
+        let db = front.gate.runtime_db();
+        let docs = embedders.into_iter().map(|e| {
+            Arc::new(super::sources::DocSource::new(e)) as Arc<dyn super::sources::Source>
+        });
+        let remote = remotes.into_iter().map(|(id, url, token, trusted)| {
+            let pins: Arc<dyn super::remote::Pins> = match &db {
+                Some(db) => Arc::new(super::remote::KvPins {
+                    db: db.clone(),
+                    key: super::remote::pin_key(&id),
+                }),
+                None => Arc::new(super::remote::MemPins::default()),
+            };
+            Arc::new(super::remote::RemoteVectors::new(
+                super::remote::RemoteSpec {
+                    id,
+                    url,
+                    token,
+                    trusted,
+                    pins,
+                    ledger: Some(front.gate.ledger()),
+                },
+            )) as Arc<dyn super::sources::Source>
+        });
+        docs.chain(remote).collect()
+    }
+
     /// The open project whose id is ID, without opening one (a reader of its watcher, `search/files`). None when it is
     /// not open, or while another call holds the list.
     pub fn opened(&self, id: &str) -> Option<Arc<Project>> {
@@ -646,7 +682,7 @@ impl Hub {
         let mut fingerprints: Vec<String> = Vec::new();
         // the local engine first, when the role names it and it may run (it knows its fingerprint without a start)
         if let Some((_, e)) = self.engine(front).await {
-            fingerprints.push(format!("engine:{}", e.identity().fp.hex()));
+            fingerprints.push(e.identity().fp.hex());
             embedders.push(e);
         }
         for (i, s) in self.servers(front).into_iter().enumerate() {
@@ -673,21 +709,31 @@ impl Hub {
         // with the global settings or off; nothing is opened, the next call asks git again
         let unread = |e: String| internal(format!("search: {e}"));
         let base = Self::base_for(front, &real).await.map_err(unread)?;
-        // another base is another project too: it is opened again (and its base rebuilt)
-        let sig = fingerprints
-            .into_iter()
-            .chain(base.iter().map(|b| format!("base={}", b.display())))
+        // another base is another project: it is opened again (and its base rebuilt). Other sources are the same
+        // project's: one transition, tier 2 kept
+        let sig = base
+            .iter()
+            .map(|b| format!("base={}", b.display()))
             .collect::<Vec<_>>()
             .join(",");
+        let wait = saman::lock(&self.engine_wait).clone();
+        let sources_sig = format!(
+            "{}|{}",
+            fingerprints.join(","),
+            wait.as_deref().unwrap_or_default()
+        );
         let mut open = self.projects.lock().await;
         // `search.battery-engine` as it is now: a change counts from the next pass of tier 2
         let battery_engine = front.settings.current().loaded.values.search_battery_engine;
-        if let Some(o) = open.get(&id)
+        if let Some(o) = open.get_mut(&id)
             && o.sig == sig
         {
             o.project.set_battery_engine(battery_engine);
-            o.project
-                .set_engine_wait(saman::lock(&self.engine_wait).clone());
+            if o.sources != sources_sig {
+                o.project
+                    .set_sources(self.sources_of(front, embedders, remotes), wait);
+                o.sources = sources_sig;
+            }
             return Ok(o.project.clone());
         }
         let config = self
@@ -701,7 +747,8 @@ impl Hub {
                 home: dirs.home.clone(),
                 config_dir: dirs.config.clone(),
                 config,
-                embedders,
+                // its sources come with the transition below, as every change of them does
+                embedders: Vec::new(),
                 power_root: power::root(),
                 base,
                 #[cfg(feature = "test-hooks")]
@@ -710,31 +757,7 @@ impl Hub {
             .await
             .map_err(project_error)?,
         );
-        let db = front.gate.runtime_db();
-        project.add_sources(
-            remotes
-                .into_iter()
-                .map(|(id, url, token, trusted)| {
-                    let pins: Arc<dyn super::remote::Pins> = match &db {
-                        Some(db) => Arc::new(super::remote::KvPins {
-                            db: db.clone(),
-                            key: super::remote::pin_key(&id),
-                        }),
-                        None => Arc::new(super::remote::MemPins::default()),
-                    };
-                    Arc::new(super::remote::RemoteVectors::new(
-                        super::remote::RemoteSpec {
-                            id,
-                            url,
-                            token,
-                            trusted,
-                            pins,
-                            ledger: Some(front.gate.ledger()),
-                        },
-                    )) as Arc<dyn super::sources::Source>
-                })
-                .collect(),
-        );
+        project.set_sources(self.sources_of(front, embedders, remotes), wait);
         let common = real.join(".git");
         let watch = Arc::new(hrafn::ProjectWatch::new(move || {
             hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
@@ -774,7 +797,6 @@ impl Hub {
             rows.push((real.clone(), Arc::downgrade(&state)));
         }
         project.set_battery_engine(battery_engine);
-        project.set_engine_wait(saman::lock(&self.engine_wait).clone());
         project.start_tier2();
         let weak = Arc::downgrade(&project);
         clock::spawn("search:driver", async move {
@@ -792,6 +814,7 @@ impl Hub {
             Open {
                 project: project.clone(),
                 sig,
+                sources: sources_sig,
                 _watch: watch,
                 _watch_state: state,
             },
