@@ -1,9 +1,15 @@
 //! The code store: files, chunks, FTS columns, symbols and the content keys of chunks and paths in one SQLite file,
 //! opened through `urdr` (one owning thread, WAL, migrations as data). The vectors of those keys are in the machine-wide
 //! vector cache (`cache.rs`), which the store's connection attaches read-only as `vc`.
+//!
+//! Every write of the corpus goes through [`CodeStore::apply`] (`snapshot.rs`, the one writer). [`CodeStore::handle`]
+//! is for reads: its closures run with `query_only` set, so a read that tries to write fails. The methods below that
+//! write (`put_file`, `write_file`, `tree_mark`, …) are shapes of one [`Change`] each.
 
-use crate::schema::{MIGRATIONS, encode_symbol};
-use rusqlite::{Connection, params};
+use crate::schema::MIGRATIONS;
+use crate::snapshot::{Change, Content, Outcome};
+use crate::tree::View;
+use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -65,10 +71,14 @@ pub struct FileRow {
     pub generated: bool,
     pub size: u64,
     pub indexed_at: i64,
+    /// Whether the content is parsed (chunks, symbols, references, vectors): false for a visible text file over
+    /// [`crate::files::MAX_FILE_BYTES`] or one `.gitattributes` marks generated or vendored, which has a row and no
+    /// content, for the exact modes alone.
+    pub parsed: bool,
 }
 
-/// A chunk to write. `symbols` is the raw symbol text: it is encoded (see [`encode_symbol`]) on its way into the FTS
-/// column. `key` is [`chunk_key`] of `embed_text`.
+/// A chunk to write. `symbols` is the raw symbol text: it is encoded (see [`crate::encode_symbol`]) on its way into the
+/// FTS column. `key` is [`chunk_key`] of `embed_text`.
 #[derive(Clone, Debug)]
 pub struct ChunkIn {
     pub start: u32,
@@ -84,7 +94,7 @@ pub struct ChunkIn {
     pub body: String,
 }
 
-/// A symbol to write; `chunk` is an index into the chunks of the same `replace_file` call.
+/// A symbol to write; `chunk` is an index into the chunks of the same content.
 #[derive(Clone, Debug, Default)]
 pub struct SymbolIn {
     pub name: String,
@@ -175,169 +185,6 @@ pub fn path_key(path: &str) -> [u8; 32] {
     KeyKind::Path.key(&path_text(path))
 }
 
-/// TREE's blob of PATH: none when TREE has no row, `Some(None)` for a tombstone.
-pub(crate) fn row_blob(
-    c: &Connection,
-    tree: i64,
-    path: &str,
-) -> urdr::Result<Option<Option<String>>> {
-    let mut st = c.prepare("select blob from file where tree = ?1 and path = ?2")?;
-    let mut rows = st.query(params![tree, path])?;
-    Ok(match rows.next()? {
-        Some(r) => Some(r.get(0)?),
-        None => None,
-    })
-}
-
-/// The reference sweep of one pair: `(path, blob)`'s chunks (their FTS rows and symbols go by trigger) and references
-/// are deleted when no `file` row names the pair any more. Whether they went.
-pub(crate) fn sweep(c: &Connection, path: &str, blob: &str) -> urdr::Result<bool> {
-    let named: bool = c
-        .prepare("select exists(select 1 from file where path = ?1 and blob = ?2)")?
-        .query_row(params![path, blob], |r| r.get(0))?;
-    if named {
-        return Ok(false);
-    }
-    c.prepare("delete from chunk where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
-    c.prepare("delete from ref where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
-    Ok(true)
-}
-
-/// Every pair no `file` row names, swept at once (after a bulk delete of rows).
-pub(crate) fn sweep_all(c: &Connection) -> urdr::Result<()> {
-    c.execute(
-        "delete from chunk where not exists
-           (select 1 from file f where f.path = chunk.path and f.blob = chunk.blob)",
-        [],
-    )?;
-    c.execute(
-        "delete from ref where not exists
-           (select 1 from file f where f.path = ref.path and f.blob = ref.blob)",
-        [],
-    )?;
-    Ok(())
-}
-
-/// `(path, blob)`'s chunk ids, in order (empty: the pair has no content stored).
-pub(crate) fn content_ids(c: &Connection, path: &str, blob: &str) -> urdr::Result<Vec<i64>> {
-    let mut st = c.prepare("select id from chunk where path = ?1 and blob = ?2 order by id")?;
-    let ids = st
-        .query_map(params![path, blob], |r| r.get(0))?
-        .collect::<Result<Vec<i64>, _>>()?;
-    Ok(ids)
-}
-
-/// TREE's row of a file, inside the caller's transaction; the pair the row named before is swept.
-pub(crate) fn write_file_row(c: &Connection, tree: i64, f: &FileRow) -> urdr::Result<()> {
-    let old = row_blob(c, tree, &f.path)?.flatten();
-    c.prepare(
-        "insert or replace into file(tree, path, blob, class, lang, generated, size, indexed_at)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-    )?
-    .execute(params![
-        tree,
-        f.path,
-        f.blob,
-        f.class,
-        f.lang,
-        f.generated,
-        f.size as i64,
-        f.indexed_at
-    ])?;
-    if let Some(o) = old.filter(|o| Some(o) != f.blob.as_ref()) {
-        sweep(c, &f.path, &o)?;
-    }
-    Ok(())
-}
-
-/// TREE's row of PATH removed, inside the caller's transaction, and its pair swept.
-pub(crate) fn remove_file_row(c: &Connection, tree: i64, path: &str) -> urdr::Result<()> {
-    let old = row_blob(c, tree, path)?.flatten();
-    c.prepare("delete from file where tree = ?1 and path = ?2")?
-        .execute(params![tree, path])?;
-    if let Some(o) = old {
-        sweep(c, path, &o)?;
-    }
-    Ok(())
-}
-
-/// `(path, blob)`'s chunks, FTS rows, symbols and references in place of what the pair had, inside the caller's
-/// transaction. The new chunk ids, in order.
-pub(crate) fn write_chunks(
-    c: &Connection,
-    path: &str,
-    blob: &str,
-    chunks: &[ChunkIn],
-    symbols: &[SymbolIn],
-    refs: &[RefIn],
-) -> urdr::Result<Vec<i64>> {
-    c.prepare("delete from chunk where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
-    c.prepare("delete from ref where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
-    let mut insert =
-        c.prepare("insert into ref(path, blob, name, n, lines) values (?1, ?2, ?3, ?4, ?5)")?;
-    for r in refs {
-        let lines: Vec<String> = r.lines.iter().map(u32::to_string).collect();
-        insert.execute(params![path, blob, r.name, r.n, lines.join(" ")])?;
-    }
-    let mut ids = Vec::with_capacity(chunks.len());
-    let mut chunk_insert = c.prepare(
-        "insert into chunk(path, blob, start, end, line_start, line_end, symbol, key, embed, embed_text)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-    )?;
-    let mut fts_insert = c.prepare(
-        "insert into chunk_fts(rowid, path, symbols, doc, body) values (?1, ?2, ?3, ?4, ?5)",
-    )?;
-    for ch in chunks {
-        chunk_insert.execute(params![
-            path,
-            blob,
-            ch.start,
-            ch.end,
-            ch.line_start,
-            ch.line_end,
-            ch.symbol,
-            ch.key.as_slice(),
-            ch.embed,
-            ch.embed_text
-        ])?;
-        let id = c.last_insert_rowid();
-        fts_insert.execute(params![
-            id,
-            path,
-            encode_symbol(&ch.symbols),
-            ch.doc,
-            ch.body
-        ])?;
-        ids.push(id);
-    }
-    let mut symbol_insert = c.prepare(
-        "insert into symbol(name, kind, path, blob, start, end, chunk, definer, doc1, line_start, line_end, sig)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-    )?;
-    for s in symbols {
-        let chunk = ids.get(s.chunk).copied().ok_or(urdr::Error::Aborted)?;
-        symbol_insert.execute(params![
-            s.name,
-            s.kind,
-            path,
-            blob,
-            s.start,
-            s.end,
-            chunk,
-            s.definer,
-            s.doc1,
-            s.line_start,
-            s.line_end,
-            s.sig
-        ])?;
-    }
-    Ok(ids)
-}
-
 impl FileRow {
     /// A worktree's tombstone of PATH.
     pub fn tombstone(path: &str) -> FileRow {
@@ -349,45 +196,40 @@ impl FileRow {
             generated: false,
             size: 0,
             indexed_at: 0,
+            parsed: true,
         }
     }
-}
-
-/// TREE's row of a file and, unless its pair already has content (shared with another row; FORCE rewrites it, after
-/// a chunker change), the pair's chunks and symbols from BUILT. The pair's chunk ids; none, with nothing written, when
-/// the pair has no content and BUILT is none (the caller reads and chunks it, then writes again). A tombstone writes
-/// its row only.
-pub(crate) fn write_version(
-    c: &Connection,
-    tree: i64,
-    f: &FileRow,
-    built: Option<(&[ChunkIn], &[SymbolIn], &[RefIn])>,
-    force: bool,
-) -> urdr::Result<Option<Vec<i64>>> {
-    let Some(blob) = f.blob.as_deref() else {
-        write_file_row(c, tree, f)?;
-        return Ok(Some(vec![]));
-    };
-    let have = content_ids(c, &f.path, blob)?;
-    if !have.is_empty() && !force {
-        write_file_row(c, tree, f)?;
-        return Ok(Some(have));
-    }
-    let Some((chunks, symbols, refs)) = built else {
-        return Ok(None);
-    };
-    write_file_row(c, tree, f)?;
-    write_chunks(c, &f.path, blob, chunks, symbols, refs).map(Some)
 }
 
 /// The vector cache the store's connection has attached as `vc` (none yet), shared with the closures that run on the
 /// store thread.
 pub(crate) type Attached = Arc<Mutex<Option<PathBuf>>>;
 
+/// The store's reads: closures on the store thread with `query_only` set for their length, so none can write.
+#[derive(Clone)]
+pub struct Reader(Handle);
+
+impl Reader {
+    /// Run F on the store thread with the connection, read-only.
+    #[track_caller]
+    pub fn read<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> urdr::Result<R> + Send + 'static,
+    ) -> impl std::future::Future<Output = urdr::Result<R>> + Send {
+        self.0.read(move |c| {
+            c.execute_batch("pragma query_only = 1")?;
+            let out = f(c);
+            c.execute_batch("pragma query_only = 0")?;
+            out
+        })
+    }
+}
+
 pub struct CodeStore {
     store: Option<Store>,
-    handle: Handle,
+    reader: Reader,
     memo: crate::memo::Shared,
+    kept: crate::snapshot::Kept,
     path: PathBuf,
     attached: Attached,
 }
@@ -434,8 +276,9 @@ impl CodeStore {
         })?;
         Ok(CodeStore {
             store: Some(store),
-            handle,
+            reader: Reader(handle),
             memo: Default::default(),
+            kept: Default::default(),
             path: path.to_path_buf(),
             attached: Default::default(),
         })
@@ -450,7 +293,7 @@ impl CodeStore {
     /// What is kept beside the store is keyed by it, so a write makes it a miss.
     pub async fn generation(&self) -> Result<(u64, i64), StoreError> {
         Ok(self
-            .handle
+            .reader
             .read(|c| Ok(crate::memo::generation(c)?))
             .await?)
     }
@@ -473,7 +316,7 @@ impl CodeStore {
     ) -> Result<R, StoreError> {
         let (attached, path) = (self.attached.clone(), path.to_path_buf());
         Ok(self
-            .handle
+            .reader
             .read(move |c| {
                 ensure_vc(c, &attached, &path)?;
                 f(c)
@@ -486,9 +329,20 @@ impl CodeStore {
         self.attached.clone()
     }
 
-    /// The `urdr` handle, for reads and writes this API does not cover yet (closures run on the store thread).
-    pub fn handle(&self) -> &Handle {
-        &self.handle
+    /// The store's reads (closures on the store thread, read-only).
+    pub fn handle(&self) -> &Reader {
+        &self.reader
+    }
+
+    /// The store thread's writes: the one writer's (`snapshot.rs`, the corpus) and tier 1's own rows (`state.rs`:
+    /// `dirty`, `key_state`, the pass's state). Nothing else writes.
+    pub(crate) fn writer(&self) -> &Handle {
+        &self.reader.0
+    }
+
+    /// The snapshots kept beside the store, by view, each at its epoch.
+    pub(crate) fn kept(&self) -> crate::snapshot::Kept {
+        self.kept.clone()
     }
 
     /// What queries keep between two changes of the store (`memo.rs`).
@@ -496,13 +350,23 @@ impl CodeStore {
         self.memo.clone()
     }
 
-    /// Insert or replace a file's base row (the content the row named before is swept when nothing else names it).
+    /// Insert or replace a file's base row (its content must be stored: a row of a parsed file without content is
+    /// refused). The content the row named before is swept when nothing else names it.
     pub async fn put_file(&self, f: FileRow) -> Result<(), StoreError> {
-        Ok(self.handle.write(move |c| write_file_row(c, 0, &f)).await?)
+        self.apply(vec![Change::Put {
+            view: View::Base,
+            row: f,
+            content: None,
+            force: false,
+            edit_at: None,
+        }])
+        .await?
+        .outcomes()
+        .map(drop)
     }
 
-    /// Replace everything stored for `(path, blob)`'s chunks and symbols in one transaction. Returns the new chunk
-    /// ids, in order.
+    /// Replace everything stored for the base row of PATH's content BLOB: its row (from the one there, or a code row)
+    /// and its chunks and symbols, in one transaction. Returns the new chunk ids, in order.
     pub async fn replace_chunks(
         &self,
         path: &str,
@@ -510,50 +374,79 @@ impl CodeStore {
         chunks: Vec<ChunkIn>,
         symbols: Vec<SymbolIn>,
     ) -> Result<Vec<i64>, StoreError> {
-        let (path, blob) = (path.to_string(), blob.to_string());
-        Ok(self
-            .handle
-            .write(move |c| write_chunks(c, &path, &blob, &chunks, &symbols, &[]))
-            .await?)
+        let p = path.to_string();
+        let row = self
+            .reader
+            .read(move |c| {
+                Ok(c.query_row(
+                    "select class, lang, generated, size, indexed_at, parsed from file where tree = 0 and path = ?1",
+                    [&p],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)? != 0,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, i64>(4)?,
+                        ))
+                    },
+                )
+                .ok())
+            })
+            .await?;
+        let (class, lang, generated, size, indexed_at) =
+            row.unwrap_or_else(|| ("code".into(), "text".into(), false, 0, 0));
+        let row = FileRow {
+            path: path.to_string(),
+            blob: Some(blob.to_string()),
+            class,
+            lang,
+            generated,
+            size: size.try_into().unwrap_or(0),
+            indexed_at,
+            parsed: true,
+        };
+        let out = self
+            .apply(vec![Change::Put {
+                view: View::Base,
+                row,
+                content: Some(Content {
+                    chunks,
+                    symbols,
+                    refs: Vec::new(),
+                }),
+                force: true,
+                edit_at: None,
+            }])
+            .await?
+            .outcomes()?;
+        Ok(chunks_of(out))
     }
 
     /// Remove a file's base row, with its chunks, FTS rows and symbols unless a worktree's row still names them.
     pub async fn delete_file(&self, path: &str) -> Result<(), StoreError> {
-        let path = path.to_string();
-        Ok(self
-            .handle
-            .write(move |c| remove_file_row(c, 0, &path))
-            .await?)
+        self.apply(vec![Change::Remove {
+            view: View::Base,
+            path: path.to_string(),
+        }])
+        .await?
+        .outcomes()
+        .map(drop)
     }
 
     pub async fn meta_get(&self, key: &str) -> Result<Option<String>, StoreError> {
         let key = key.to_string();
-        Ok(self.handle.read(move |c| urdr::meta(c, &key)).await?)
+        Ok(self.reader.read(move |c| urdr::meta(c, &key)).await?)
     }
 
     pub async fn meta_set(&self, key: &str, value: &str) -> Result<(), StoreError> {
-        let (key, value) = (key.to_string(), value.to_string());
-        Ok(self
-            .handle
-            .write(move |c| {
-                c.execute(
-                    "insert or replace into meta(key, value) values (?1, ?2)",
-                    [&key, &value],
-                )?;
-                Ok(())
-            })
-            .await?)
-    }
-
-    /// `VACUUM`. Chunk ids are `INTEGER PRIMARY KEY` rowids, so they survive, and so does the FTS rowid link.
-    pub async fn vacuum(&self) -> Result<(), StoreError> {
-        Ok(self
-            .handle
-            .read(|c| {
-                c.execute_batch("vacuum")?;
-                Ok(())
-            })
-            .await?)
+        self.apply(vec![Change::Meta {
+            key: key.to_string(),
+            value: value.to_string(),
+        }])
+        .await?
+        .outcomes()
+        .map(drop)
     }
 
     /// Stop the store thread and close the connection. Blocking: not for an async worker.
@@ -562,4 +455,14 @@ impl CodeStore {
             s.shutdown();
         }
     }
+}
+
+/// The chunk ids of a one-change batch's `Put`.
+pub(crate) fn chunks_of(out: Vec<Outcome>) -> Vec<i64> {
+    out.into_iter()
+        .find_map(|o| match o {
+            Outcome::Chunks(ids) => Some(ids),
+            _ => None,
+        })
+        .unwrap_or_default()
 }

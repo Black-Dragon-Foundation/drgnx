@@ -100,6 +100,7 @@ fn listed(path: String, text: &str) -> Listed {
         embed: true,
         size: text.len() as u64,
         digest: None,
+        parsed: true,
     }
 }
 
@@ -505,6 +506,7 @@ fn worktree_search_p95() {
                 generated: false,
                 size: text.len() as u64,
                 indexed_at: 1,
+                parsed: true,
             };
             store
                 .write_file(hrafn::View::Tree(t), row, chunks, symbols)
@@ -606,6 +608,7 @@ fn tier1_of_a_checkout_and_one_saved_file() {
                     embed: true,
                     size: b.len() as u64,
                     digest: None,
+                    parsed: true,
                 }
             })
             .collect();

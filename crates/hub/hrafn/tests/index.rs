@@ -27,6 +27,7 @@ fn el(path: &str, blob: &str) -> Listed {
         embed: true,
         size: 1,
         digest: None,
+        parsed: true,
     }
 }
 
@@ -788,12 +789,10 @@ fn an_index_of_the_old_chunker_is_chunked_again() {
         let right = line_starts(&s, "a.el").await;
         assert!(!right.is_empty());
         // the old chunker's rows: the same chunks, each first line one too early, under its version number
-        s.handle()
-            .write(|c| {
-                c.execute("update chunk set line_start = line_start - 1", [])?;
-                Ok(())
-            })
-            .await
+        // an old store's rows, written from outside the hub (the store's own writer never writes these)
+        rusqlite::Connection::open(s.path())
+            .unwrap()
+            .execute_batch("update chunk set line_start = line_start - 1")
             .unwrap();
         s.meta_set("chunker_version", "1").await.unwrap();
         assert_ne!(line_starts(&s, "a.el").await, right);

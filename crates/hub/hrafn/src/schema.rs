@@ -95,7 +95,37 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
     (7, V7),
     (8, V8),
     (9, V9),
+    (10, V10),
 ];
+
+/// SQL for a new random (version 4) UUID, lower-case hex in its 8-4-4-4-12 groups.
+macro_rules! new_instance {
+    () => {
+        "lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-'
+          || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))"
+    };
+}
+pub(crate) use new_instance;
+
+/// Schema v10 (Hrafn h6, the snapshot owner and one admission; `snapshot.rs`):
+///
+/// - `file.parsed`: 0 for a visible text file whose content is not parsed (over the parse cap, or generated or vendored
+///   by `.gitattributes`): it has a row, for the exact modes, and no chunks, symbols or references.
+/// - `tree.why`: the reason of every state but `live` (`tree::TreeState`). The rows there get the reason a restart
+///   gives them: a seeding tree seeds again, the others were stale or unwatched for reasons no row kept.
+/// - `meta` `instance`: a UUID made when the store is made (here) and again when it is rebuilt (`Change::Reset`), so a
+///   reader's `(store, instance, epoch)` cursor can tell a rebuilt store from one that moved on.
+const V10: &str = concat!(
+    "
+alter table file add column parsed integer not null default 1;
+alter table tree add column why text;
+update tree set why = case state
+  when 'seeding' then 'again' when 'stale' then 'reopened' when 'unwatched' then 'not-watched' else null end;
+insert or replace into meta(key, value) values ('instance', ",
+    new_instance!(),
+    ");
+"
+);
 
 /// Schema v9 (Hrafn batch 5, one owner per state; `state.rs`): tier 1's state is the store's.
 ///

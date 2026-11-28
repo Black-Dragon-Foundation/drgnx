@@ -21,6 +21,36 @@ pub enum Scope {
     All,
 }
 
+/// How a query reads its text (Hrafn one-engine design §3, "The planner").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryMode {
+    /// Every mode that applies: the exact hits of the text first (a complete group), then the ranked ones.
+    #[default]
+    Auto,
+    /// The text as it is: every match, complete.
+    Text,
+    /// A regular expression (the regex crate's syntax): every match, complete.
+    Regex,
+    /// A name: its definitions, then the text's exact hits as a whole word.
+    Name,
+    /// A structural pattern (`$A` metavariables) in the language `lang` names: every match.
+    Pattern,
+    /// Ranked by meaning alone (names, keywords and vectors fused).
+    Meaning,
+}
+
+/// How case counts in an exact mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryCase {
+    /// Any case unless the text has an upper-case letter (the default).
+    Smart,
+    Sensitive,
+    /// Unicode simple case folding.
+    Insensitive,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct QueryParams {
     /// The project's root: any checkout of it.
@@ -29,12 +59,41 @@ pub struct QueryParams {
     /// Default `code`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
-    /// How many hits, 1 to 100; default 10.
+    /// How many ranked hits, 1 to 100; default 10. The exact group is complete up to 10 000 hits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k: Option<u32>,
     /// True: answer from the base (the main checkout's rows) even when `root` is a linked worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
+    /// Default `auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<QueryMode>,
+    /// Default `smart`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case: Option<QueryCase>,
+    /// Whole words only (the exact modes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<bool>,
+    /// Ignored files too: gitignored files and dot paths. A secret-looking file is never answered on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_ignored: Option<bool>,
+    /// `pattern`'s language, as a file's language is named (`rust`, `python`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+}
+
+/// One exact match.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExactHit {
+    pub path: String,
+    /// Its first line, from 1.
+    pub line: u32,
+    /// Its bytes in the file: `start` to `end`.
+    pub start: u64,
+    pub end: u64,
+    /// Its first line, without the line end.
+    pub text: String,
 }
 
 /// Which view answered: the base, or a linked worktree's rows over it.
@@ -99,6 +158,17 @@ pub struct QueryAnswer {
     /// The line that ends a text answer, e.g. "vectors: 12 files behind (…); keyword and symbol results are current".
     pub lag_line: String,
     pub view: QueryView,
+    /// The snapshot every part of the answer was read from (the store's epoch; it only moves up).
+    pub epoch: u64,
+    /// The exact group is the view's whole answer: every visible text file searched to its end, nothing cut by the
+    /// limit, no file moved since the snapshot, and the view's own rows applied (a seeding worktree is not).
+    pub complete: bool,
+    /// The exact hits (`text`, `regex`, `name`, `pattern`, and first in `auto`), by path then line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exact: Vec<ExactHit>,
+    /// The files whose bytes changed after the snapshot: not searched.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1464,11 +1534,15 @@ pub struct UsagesParams {
     /// Default `all`; tests are ranked after code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
-    /// 1 to 100; default 20.
+    /// The page size, 1 to 100; default 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
+    /// The `next` of the page before: the page after it, read at the same epoch. A cursor of an older epoch is
+    /// refused (`invalid-params`, `cursor`): ask again from the first page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// One file's use of the name.
@@ -1498,6 +1572,9 @@ pub struct UsagesAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_name: Option<Vec<UsagesOfName>>,
     pub fresh: Fresh,
+    /// The cursor of the next page (one NAME only); none: this was the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 /// Where one of `search/usages`' NAMES is defined and used.
@@ -1698,7 +1775,7 @@ pub struct ExplorerStarted {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 pub enum FindQuery {
-    /// Text or a regular expression (`hrafn::grep`).
+    /// Text or a regular expression (`hrafn::exact`).
     Text {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

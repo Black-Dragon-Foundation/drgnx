@@ -495,7 +495,7 @@ fn crash_mid_seed_reseeds() {
             repo,
             allow,
         };
-        assert_eq!(f.state().await, TreeState::Seeding);
+        assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));
         overlay::seed(&f.cx(&GitCli)).await.unwrap();
         assert_eq!(f.state().await, TreeState::Live);
         f.at_invariant().await.unwrap();

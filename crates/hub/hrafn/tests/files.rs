@@ -314,6 +314,7 @@ fn listed(path: &str, class: Class, size: u64) -> Listed {
         embed: true,
         size,
         digest: None,
+        parsed: true,
     }
 }
 

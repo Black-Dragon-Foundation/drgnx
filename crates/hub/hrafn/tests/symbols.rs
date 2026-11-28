@@ -55,6 +55,7 @@ fn listed(path: &str, text: &str) -> Listed {
         embed: true,
         size: text.len() as u64,
         digest: None,
+        parsed: true,
     }
 }
 
@@ -102,6 +103,7 @@ async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
         generated: false,
         size: text.len() as u64,
         indexed_at: 1,
+        parsed: true,
     };
     s.write_file(View::Tree(tree), row, chunks, symbols)
         .await
@@ -380,19 +382,13 @@ fn a_new_parse_version_re_derives_without_re_embedding() {
             }
         };
         let before = keys(&s).await;
-        s.handle()
-            .write(|c| {
-                c.execute(
-                    "update symbol set line_start = 0, line_end = 0, sig = ''",
-                    [],
-                )?;
-                c.execute(
-                    "update meta set value = '0' where key = 'parse_version'",
-                    [],
-                )?;
-                Ok(())
-            })
-            .await
+        // an old store's rows, written from outside the hub (the store's own writer never writes these)
+        rusqlite::Connection::open(s.path())
+            .unwrap()
+            .execute_batch(
+                "update symbol set line_start = 0, line_end = 0, sig = '';
+                 update meta set value = '0' where key = 'parse_version'",
+            )
             .unwrap();
         index(&s, BASE).await;
         assert_eq!(keys(&s).await, before);

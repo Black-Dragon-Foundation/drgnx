@@ -77,6 +77,7 @@ impl Model {
                 embed: true,
                 size: 1,
                 digest: None,
+                parsed: true,
             })
             .collect()
     }
@@ -231,6 +232,185 @@ async fn run(events: Vec<Ev>) {
     assert_eq!(state::catch_up(&s, &m.listed(), m.now).await.unwrap(), 0);
 }
 
+/// One event for the snapshot owner (Hrafn h6 T1): the base's events above, a worktree's own writes, and restarts.
+#[derive(Clone, Debug)]
+enum Sev {
+    Base(Ev),
+    /// The worktree writes file I at its next version.
+    TreePut(usize),
+    /// The worktree deletes file I (a tombstone hides the base's).
+    TreeHide(usize),
+    /// The worktree's row of file I goes (the base's shows again).
+    TreeUnput(usize),
+    /// The worktree is dropped, then registered again (seeding, no rows).
+    TreeDrop,
+    /// The watcher lost events: the tree is stale.
+    TreeLost,
+}
+
+fn sev() -> impl Strategy<Value = Sev> {
+    prop_oneof![
+        6 => ev().prop_map(Sev::Base),
+        3 => (0..NAMES.len()).prop_map(Sev::TreePut),
+        1 => (0..NAMES.len()).prop_map(Sev::TreeHide),
+        1 => (0..NAMES.len()).prop_map(Sev::TreeUnput),
+        1 => Just(Sev::TreeDrop),
+        1 => Just(Sev::TreeLost),
+    ]
+}
+
+fn tree_row(path: &str, blob: Option<String>) -> hrafn::FileRow {
+    hrafn::FileRow {
+        path: path.into(),
+        blob,
+        class: "code".into(),
+        lang: "elisp".into(),
+        generated: false,
+        size: 1,
+        indexed_at: 1,
+        parsed: true,
+    }
+}
+
+async fn open_tree(s: &CodeStore) -> hrafn::TreeId {
+    s.tree_open("wt", "/wt", "/wt/.git", hrafn::DoorKind::Cli)
+        .await
+        .unwrap()
+}
+
+/// What a view's snapshot must hold: path to blob.
+fn of(snap: &hrafn::Snapshot) -> BTreeMap<String, String> {
+    snap.files()
+        .map(|(p, e)| (p.to_string(), e.blob.clone()))
+        .collect()
+}
+
+async fn run_snapshots(events: Vec<Sev>) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.db");
+    let mut s = open(&db);
+    let mut m = Model {
+        tree: BTreeMap::new(),
+        next: 0,
+        now: T0,
+    };
+    for n in NAMES {
+        m.bump(n);
+    }
+    apply(&s, &m, Cause::Startup).await;
+    let mut t = open_tree(&s).await;
+    // the worktree's own rows: path to blob, None a tombstone
+    let mut own: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut last = s.epoch().await.unwrap();
+    assert!(last > 0, "the first pass published");
+    for e in events {
+        let (before_base, before_tree) = (
+            of(&s.snapshot(hrafn::View::Base).await.unwrap()),
+            of(&s.snapshot(hrafn::View::Tree(t)).await.unwrap()),
+        );
+        match e {
+            Sev::Base(Ev::Restart) | Sev::Base(Ev::Cut(_)) => {
+                // a restart of either kind: the trees are reopened (the hub's open does it), the base caught up
+                drop(s);
+                s = open(&db);
+                s.trees_reopened().await.unwrap();
+                state::catch_up(&s, &m.listed(), m.now).await.unwrap();
+            }
+            Sev::Base(Ev::Edit(i)) => {
+                m.bump(NAMES[i]);
+                state::mark_dirty(&s, &[NAMES[i].to_string()], Cause::Edit, m.now)
+                    .await
+                    .unwrap();
+            }
+            Sev::Base(Ev::Delete(i)) => {
+                m.tree.remove(NAMES[i]);
+                state::mark_dirty(&s, &[NAMES[i].to_string()], Cause::Edit, m.now)
+                    .await
+                    .unwrap();
+            }
+            Sev::Base(Ev::Git) => {
+                let present: Vec<String> = m.tree.keys().cloned().collect();
+                for p in present {
+                    m.bump(&p);
+                }
+                state::mark_due(&s, Cause::Git, m.now).await.unwrap();
+            }
+            Sev::Base(Ev::Tick(ms)) => {
+                m.now += i64::from(ms);
+                run_due(&s, &m).await;
+            }
+            Sev::TreePut(i) => {
+                m.next += 1;
+                let blob = format!("wt:{}@{}", NAMES[i], m.next);
+                s.write_file(
+                    hrafn::View::Tree(t),
+                    tree_row(NAMES[i], Some(blob.clone())),
+                    vec![],
+                    vec![],
+                )
+                .await
+                .unwrap();
+                own.insert(NAMES[i].to_string(), Some(blob));
+            }
+            Sev::TreeHide(i) => {
+                s.write_file(
+                    hrafn::View::Tree(t),
+                    hrafn::FileRow::tombstone(NAMES[i]),
+                    vec![],
+                    vec![],
+                )
+                .await
+                .unwrap();
+                own.insert(NAMES[i].to_string(), None);
+            }
+            Sev::TreeUnput(i) => {
+                s.remove_file(hrafn::View::Tree(t), NAMES[i]).await.unwrap();
+                own.remove(NAMES[i]);
+            }
+            Sev::TreeDrop => {
+                s.tree_drop(t).await.unwrap();
+                t = open_tree(&s).await;
+                own.clear();
+            }
+            Sev::TreeLost => {
+                s.tree_mark(t, hrafn::TreeState::Stale(hrafn::StaleWhy::LostEvents))
+                    .await
+                    .unwrap();
+            }
+        }
+        // the epoch is durable and monotonic, and is the snapshot's
+        let epoch = s.epoch().await.unwrap();
+        assert!(epoch >= last, "the epoch went back: {last} -> {epoch}");
+        let base = s.snapshot(hrafn::View::Base).await.unwrap();
+        let tree = s.snapshot(hrafn::View::Tree(t)).await.unwrap();
+        assert_eq!(base.epoch, epoch);
+        assert_eq!(tree.epoch, epoch);
+        // the base's snapshot is its rows; the tree's is the base under the tree's own rows
+        let rows = rows(&s).await;
+        assert_eq!(of(&base), rows, "the base's snapshot is the store");
+        let mut want = rows.clone();
+        for (p, b) in &own {
+            match b {
+                Some(b) => want.insert(p.clone(), b.clone()),
+                None => want.remove(p),
+            };
+        }
+        assert_eq!(of(&tree), want, "the tree's snapshot is base + its rows");
+        if of(&base) != before_base || of(&tree) != before_tree {
+            assert!(epoch > last, "a published change moves the epoch");
+        }
+        // every state but live carries its reason, and a reopened tree is never live
+        for r in s.trees().await.unwrap() {
+            assert!(
+                r.state == hrafn::TreeState::Live || r.state.why().is_some(),
+                "{:?} has no reason",
+                r.state
+            );
+        }
+        last = epoch;
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -238,5 +418,13 @@ proptest! {
     #[test]
     fn tier1_ends_where_the_tree_is(events in proptest::collection::vec(ev(), 1..40)) {
         saman::block_on_current(run(events));
+    }
+
+    /// Property (h6 T1): whatever the order of base and worktree writes, drops and restarts, each view's snapshot is
+    /// the store at the store's epoch, the epoch never goes back (a restart included) and moves with every published
+    /// change, and no tree is in a state without its reason.
+    #[test]
+    fn snapshots_are_the_store_at_its_epoch(events in proptest::collection::vec(sev(), 1..40)) {
+        saman::block_on_current(run_snapshots(events));
     }
 }

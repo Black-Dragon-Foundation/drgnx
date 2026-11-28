@@ -125,6 +125,9 @@ pub struct Listed {
     /// The sha256 of the bytes the listing read (none: not known). Tier 1 stores the row only when the bytes it reads
     /// are these: a file written between the listing and the read stays dirty for the next pass.
     pub digest: Option<[u8; 32]>,
+    /// Whether its content is parsed (symbols, chunks, vectors). False for a visible text file over
+    /// [`MAX_FILE_BYTES`] or one `.gitattributes` marks generated or vendored: it is listed for the exact modes alone.
+    pub parsed: bool,
 }
 
 /// What the file list needs of git. Paths are relative to `root`, with `/` separators.
@@ -514,6 +517,24 @@ pub(crate) fn dot_path(path: &str) -> bool {
     path.split('/').any(|c| c.starts_with('.'))
 }
 
+/// Who asks a query: the user, from the editor's own UI, or an agent (the MCP tools, a job, the CLI an agent runs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Caller {
+    User,
+    #[default]
+    Agent,
+}
+
+/// The one admission's rule on a path's name, the same for every mode (one-engine design §3a.1, §3a.2): a dot path is
+/// out unless the query includes ignored files; a secret-looking name is out for an agent whatever it asks, and for the
+/// user unless the query includes ignored files.
+pub fn visible_name(path: &str, include_ignored: bool, caller: Caller) -> bool {
+    if sensitive_name(path) {
+        return include_ignored && caller == Caller::User;
+    }
+    include_ignored || !dot_path(path)
+}
+
 const CREDENTIAL_CODE_EXTS: [&str; 12] = [
     ".el", ".elc", ".py", ".js", ".ts", ".rb", ".rs", ".go", ".c", ".h", ".md", ".org",
 ];
@@ -860,6 +881,7 @@ impl Read {
             digest: Some(self.digest),
             blob: self.blob,
             path,
+            parsed: true,
         }
     }
 }

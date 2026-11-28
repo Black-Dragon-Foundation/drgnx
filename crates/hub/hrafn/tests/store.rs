@@ -32,6 +32,7 @@ fn file(path: &str) -> FileRow {
         generated: false,
         size: 3,
         indexed_at: 1,
+        parsed: true,
     }
 }
 
@@ -224,12 +225,10 @@ fn vacuum_keeps_chunk_ids() {
             .await
             .unwrap();
         let first = ids[0];
-        s.handle()
-            .write(move |c| {
-                c.execute("delete from chunk where id = ?1", [first])?;
-                Ok(())
-            })
-            .await
+        // a row gone from outside the hub, to leave a hole for the vacuum
+        rusqlite::Connection::open(s.path())
+            .unwrap()
+            .execute("delete from chunk where id = ?1", [first])
             .unwrap();
         s.vacuum().await.unwrap();
         let left: Vec<i64> = s

@@ -34,6 +34,7 @@ fn el(path: &str, blob: &str) -> Listed {
         embed: true,
         size: 1,
         digest: None,
+        parsed: true,
     }
 }
 

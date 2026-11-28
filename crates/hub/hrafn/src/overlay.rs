@@ -17,10 +17,11 @@
 //!   `hash-object`, which hashes a link's target content, and gix, which hashes the target's name, are never asked
 //!   for a link, and the two doors cannot disagree on one.
 //! - **Fail safe.** A blob the door marks uncertain (a conversion attribute in a touched tree) always gets its row.
-//! - **Writes** go in batches of [`BATCH`] paths, one transaction each; content is chunked only for pairs not stored
-//!   yet. A seed marks the tree `seeding` first and `live` in its final transaction, with `head`, `seeded_from` and
-//!   `branch`; a seed cut short leaves it `seeding`, and the next seed starts over, keeping the rows (every one is a
-//!   candidate again). Every step is idempotent: an equal blob writes nothing.
+//! - **Writes** are one batch of the one writer (`snapshot.rs`) per seed, re-diff or re-check, so the view moves from
+//!   one published snapshot to the next with nothing between; content is chunked only for pairs not stored yet. A seed
+//!   marks the tree `seeding` first and `live` in the same batch as its rows, with `head`, `seeded_from` and `branch`;
+//!   a seed cut short leaves it `seeding`, and the next seed starts over, keeping the rows (every one is a candidate
+//!   again). Every step is idempotent: an equal blob writes nothing.
 //!
 //! Reading, hashing and chunking run in the caller's task, as tier 1's do; only the batch writes are store jobs.
 
@@ -28,14 +29,11 @@ use crate::door::{Blob, TreeGit};
 use crate::files::{Config, listed, read_admitted};
 use crate::index::{Built, META_BUILT_FROM, build, known_blobs, row_of};
 use crate::rules::{RuleSet, Rules, Verdict, builtin_rules};
-use crate::store::{CodeStore, FileRow, StoreError, content_ids, remove_file_row, write_version};
-use crate::tree::{TreeId, TreeState};
-use rusqlite::params;
+use crate::snapshot::{Applied, Change, Content, content_ids};
+use crate::store::{CodeStore, FileRow, StoreError};
+use crate::tree::{SeedWhy, TreeId, TreeState, View};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
-
-/// Paths written per transaction.
-pub const BATCH: usize = 64;
 
 /// Times a file read for a hash is hashed and read again while it keeps changing under the hash.
 const HASH_ROUNDS: usize = 3;
@@ -71,9 +69,22 @@ pub struct Seed {
     pub chunked: u32,
 }
 
-/// Seed T against the base: mark it `seeding`, write its rows, then mark it `live`.
+/// Seed T against the base: mark it `seeding` (asked again, unless it was never seeded), write its rows, then mark it
+/// `live`.
 pub async fn seed(cx: &Cx<'_>) -> Result<Seed, StoreError> {
-    cx.store.tree_mark(cx.tree, TreeState::Seeding).await?;
+    let t = cx.tree;
+    let state = cx
+        .store
+        .trees()
+        .await?
+        .into_iter()
+        .find(|r| r.id == t)
+        .map(|r| r.state);
+    if !matches!(state, Some(TreeState::Seeding(_))) {
+        cx.store
+            .tree_mark(t, TreeState::Seeding(SeedWhy::Again))
+            .await?;
+    }
     diff(cx, None).await
 }
 
@@ -254,118 +265,114 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
     });
     want.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut batches = want.into_iter().peekable();
-    while batches.peek().is_some() {
-        let batch: Vec<(String, Want)> = batches.by_ref().take(BATCH).collect();
-        let pairs: Vec<(String, String)> = batch
+    // the whole diff is one batch of the one writer, published at once with the tree's `live` (a seed or re-diff)
+    let pairs: Vec<(String, String)> = want
+        .iter()
+        .filter_map(|(p, w)| match w {
+            Want::Row { blob, .. } => Some((p.clone(), blob.clone())),
+            _ => None,
+        })
+        .collect();
+    let stored: HashSet<String> = cx
+        .store
+        .handle()
+        .read(move |c| {
+            let mut s = HashSet::new();
+            for (p, b) in pairs {
+                if !content_ids(c, &p, &b)?.is_empty() {
+                    s.insert(p);
+                }
+            }
+            Ok(s)
+        })
+        .await?;
+    let view = View::Tree(cx.tree);
+    let mut writes: Vec<Write> = Vec::with_capacity(want.len());
+    for (p, w) in want {
+        writes.push(match w {
+            Want::None => {
+                out.dropped += 1;
+                Write::Drop(p)
+            }
+            Want::Tombstone => {
+                out.rows += 1;
+                out.tombstones += 1;
+                Write::Row(FileRow::tombstone(&p), None)
+            }
+            Want::Row { blob, bytes } => {
+                out.rows += 1;
+                let l = listed(p.clone(), blob, &bytes, facts[&p]);
+                if stored.contains(&p) {
+                    Write::Row(row_of(&l), Some(bytes))
+                } else {
+                    out.chunked += 1;
+                    Write::Built(build(&l, &bytes))
+                }
+            }
+        });
+    }
+    let seeded = only.is_none().then(|| Change::TreeSeeded {
+        tree: cx.tree,
+        head: head.id.clone(),
+        branch: head.symref.clone(),
+        seeded_from: built_from,
+    });
+    // a stored pair swept since it was looked up refuses the batch: it is chunked from the bytes kept for it, and the
+    // batch is applied again (each round chunks more, so this ends)
+    loop {
+        let mut changes: Vec<Change> = writes
             .iter()
-            .filter_map(|(p, w)| match w {
-                Want::Row { blob, .. } => Some((p.clone(), blob.clone())),
-                _ => None,
+            .map(|w| match w {
+                Write::Drop(p) => Change::Remove {
+                    view,
+                    path: p.clone(),
+                },
+                Write::Built(b) => Change::Put {
+                    view,
+                    row: b.row.clone(),
+                    content: Some(Content {
+                        chunks: b.chunks.clone(),
+                        symbols: b.symbols.clone(),
+                        refs: b.refs.clone(),
+                    }),
+                    force: false,
+                    edit_at: None,
+                },
+                Write::Row(row, _) => Change::Put {
+                    view,
+                    row: row.clone(),
+                    content: None,
+                    force: false,
+                    edit_at: None,
+                },
             })
             .collect();
-        let stored: HashSet<String> = cx
-            .store
-            .handle()
-            .read(move |c| {
-                let mut s = HashSet::new();
-                for (p, b) in pairs {
-                    if !content_ids(c, &p, &b)?.is_empty() {
-                        s.insert(p);
-                    }
-                }
-                Ok(s)
-            })
-            .await?;
-        let mut writes: Vec<Write> = Vec::with_capacity(batch.len());
-        for (p, w) in batch {
-            writes.push(match w {
-                Want::None => {
-                    out.dropped += 1;
-                    Write::Drop(p)
-                }
-                Want::Tombstone => {
-                    out.rows += 1;
-                    out.tombstones += 1;
-                    Write::Row(FileRow::tombstone(&p), None)
-                }
-                Want::Row { blob, bytes } => {
-                    out.rows += 1;
-                    let l = listed(p.clone(), blob, &bytes, facts[&p]);
-                    if stored.contains(&p) {
-                        Write::Row(row_of(&l), Some(bytes))
-                    } else {
-                        out.chunked += 1;
-                        Write::Built(build(&l, &bytes))
-                    }
-                }
-            });
-        }
-        // a stored pair swept meanwhile is chunked from the bytes kept for it, and written again
-        loop {
-            let missed = cx
-                .store
-                .handle()
-                .write(move |c| {
-                    let mut missed = Vec::new();
-                    for w in writes {
-                        match w {
-                            Write::Drop(p) => remove_file_row(c, t, &p)?,
-                            Write::Built(b) => {
-                                write_version(
-                                    c,
-                                    t,
-                                    &b.row,
-                                    Some((&b.chunks, &b.symbols, &b.refs)),
-                                    false,
-                                )?;
-                            }
-                            Write::Row(row, bytes) => {
-                                if write_version(c, t, &row, None, false)?.is_none() {
-                                    missed.push((row, bytes));
-                                }
-                            }
-                        }
-                    }
-                    Ok(missed)
-                })
-                .await?;
-            if missed.is_empty() {
-                break;
+        changes.extend(seeded.clone());
+        let missed = match cx.store.apply(changes).await? {
+            Applied::Published { .. } => break,
+            Applied::NeedsContent(missed) => missed,
+        };
+        let missed: HashSet<String> = missed.into_iter().collect();
+        for w in &mut writes {
+            if let Write::Row(row, bytes) = w
+                && missed.contains(&row.path)
+            {
+                out.chunked += 1;
+                let bytes = bytes.take().unwrap_or_default();
+                let l = listed(
+                    row.path.clone(),
+                    row.blob.clone().unwrap_or_default(),
+                    &bytes,
+                    !row.generated,
+                );
+                *w = Write::Built(build(&l, &bytes));
             }
-            writes = missed
-                .into_iter()
-                .map(|(row, bytes)| {
-                    out.chunked += 1;
-                    let l = listed(
-                        row.path.clone(),
-                        row.blob.clone().unwrap_or_default(),
-                        bytes.as_deref().unwrap_or_default(),
-                        !row.generated,
-                    );
-                    Write::Built(build(&l, bytes.as_deref().unwrap_or_default()))
-                })
-                .collect();
         }
-    }
-
-    if only.is_none() {
-        let (h, branch) = (head.id.clone(), head.symref.clone());
-        cx.store
-            .handle()
-            .write(move |c| {
-                c.execute(
-                    "update tree set head = ?2, branch = ?3, seeded_from = ?4, state = 'live' where id = ?1",
-                    params![t, h, branch, built_from],
-                )?;
-                Ok(())
-            })
-            .await?;
     }
     Ok(out)
 }
 
-/// One write of a batch.
+/// One write of a diff.
 enum Write {
     Drop(String),
     /// A row whose content is stored (or a tombstone, with no bytes); the bytes, in case it was swept meanwhile.

@@ -51,13 +51,8 @@ pub fn not_for_mcp(method: &str) -> String {
 
 /// Where a question goes: the hub itself, or (for `search mcp`) the hub's socket.
 pub trait Backend: Send + Sync {
-    fn query<'a>(
-        &'a self,
-        root: &'a Path,
-        text: &'a str,
-        scope: Option<w::Scope>,
-        k: Option<u32>,
-    ) -> BoxFuture<'a, Result<w::QueryAnswer, String>>;
+    /// `search/query` with P, whose root is the pinned root or a worktree of it.
+    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>>;
 
     /// A structural question: the hub method METHOD (`search/symbols`, `search/outline`, `search/map`,
     /// `search/usages`) with PARAMS, which name the
@@ -129,26 +124,10 @@ impl Backend for HubBackend {
         Box::pin(self.structural(method, params))
     }
 
-    fn query<'a>(
-        &'a self,
-        root: &'a Path,
-        text: &'a str,
-        scope: Option<w::Scope>,
-        k: Option<u32>,
-    ) -> BoxFuture<'a, Result<w::QueryAnswer, String>> {
+    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>> {
         Box::pin(async move {
             let front = self.0.upgrade().ok_or("the hub is ending")?;
-            let scope = match scope {
-                Some(w::Scope::Tests) => hrafn::Scope::Tests,
-                Some(w::Scope::Docs) => hrafn::Scope::Docs,
-                Some(w::Scope::All) => hrafn::Scope::All,
-                _ => hrafn::Scope::Code,
-            };
-            front
-                .search
-                .query(&front, root, text, scope, k.unwrap_or(10), false)
-                .await
-                .map_err(|e| e.message)
+            front.search.query(&front, &p).await.map_err(|e| e.message)
         })
     }
 }
@@ -169,6 +148,16 @@ struct Args {
     k: Option<u32>,
     #[serde(default)]
     worktree: Option<String>,
+    #[serde(default)]
+    mode: Option<w::QueryMode>,
+    #[serde(default)]
+    case: Option<w::QueryCase>,
+    #[serde(default)]
+    word: Option<bool>,
+    #[serde(default)]
+    include_ignored: Option<bool>,
+    #[serde(default)]
+    lang: Option<String>,
 }
 
 /// The `search` tool's scopes: the index's, and `history` (the project's commits, `search/commits`).
@@ -286,6 +275,14 @@ fn decode(args: &Value) -> Result<Args, ArgsError> {
     Ok(a)
 }
 
+/// V without its null fields (an argument not given is a field not sent).
+fn strip_nulls(mut v: Value) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        o.retain(|_, x| !x.is_null());
+    }
+    v
+}
+
 /// The tool's text answer.
 pub fn render(a: &w::QueryAnswer) -> String {
     let mut out = String::new();
@@ -336,7 +333,12 @@ impl Tool<SearchCtx> for Search {
             "properties": {
                 "query": {"type": "string", "description": "a question, or the name of a function, macro or variable"},
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all", "history"], "description": "which files; code by default (tests rank below it); history: the commits"},
-                "k": {"type": "integer", "minimum": 1, "maximum": 50, "description": "how many results; 10 by default"},
+                "k": {"type": "integer", "minimum": 1, "maximum": 50, "description": "how many ranked results; 10 by default (exact hits are all listed)"},
+                "mode": {"type": "string", "enum": ["auto", "text", "regex", "name", "pattern", "meaning"], "description": "auto (default): every exact hit first, then ranked results; text or regex: every match, complete; name: definitions then the name's exact hits; pattern: a structural pattern ($A metavariables) in `lang`; meaning: ranked only"},
+                "case": {"type": "string", "enum": ["smart", "sensitive", "insensitive"], "description": "exact modes: smart by default (any case unless the query has an upper-case letter)"},
+                "word": {"type": "boolean", "description": "exact modes: whole words only"},
+                "include_ignored": {"type": "boolean", "description": "also gitignored files and dot paths (secret-looking files never)"},
+                "lang": {"type": "string", "maxLength": 40, "description": "pattern mode's language: rust, python, typescript, …"},
                 "worktree": worktree_schema()
             },
             "required": ["query"],
@@ -362,11 +364,22 @@ impl Tool<SearchCtx> for Search {
                 let params = json!({"root": root, "query": a.query, "k": a.k});
                 return commits_call(ctx, params).await;
             }
-            match ctx
-                .backend
-                .query(&root, &a.query, a.scope.and_then(ToolScope::files), a.k)
-                .await
-            {
+            let params = json!({
+                "root": root,
+                "text": a.query,
+                "scope": a.scope.and_then(ToolScope::files),
+                "k": a.k,
+                "mode": a.mode,
+                "case": a.case,
+                "word": a.word,
+                "include_ignored": a.include_ignored,
+                "lang": a.lang,
+            });
+            let params: w::QueryParams = match serde_json::from_value(strip_nulls(params)) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::Err(e.to_string()),
+            };
+            match ctx.backend.query(params).await {
                 Ok(answer) => ToolResult::Ok {
                     text: render(&answer),
                     structured: serde_json::to_value(&answer).ok(),

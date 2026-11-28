@@ -245,6 +245,10 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         notice: a.notice.clone(),
         lag_line: format!("{note}{}", a.lag_line()),
         view,
+        epoch: 0,
+        complete: false,
+        exact: Vec::new(),
+        moved: Vec::new(),
     }
 }
 
@@ -899,17 +903,16 @@ impl Hub {
         }
     }
 
-    /// The answer to a question about ROOT's code (the MCP tool's and `search/query`'s), from ROOT's view (a linked
-    /// worktree's rows over the base), or from the base with BASE.
-    pub async fn query(
-        &self,
-        front: &Front,
-        root: &Path,
-        text: &str,
-        scope: Scope,
-        k: u32,
-        base: bool,
-    ) -> Result<w::QueryAnswer, Error> {
+    /// The answer to Q about its root's code (the MCP tool's and `search/query`'s), from the root's view (a linked
+    /// worktree's rows over the base), or from the base with `base`.
+    pub async fn query(&self, front: &Front, q: &w::QueryParams) -> Result<w::QueryAnswer, Error> {
+        let (root, text, scope, k, base) = (
+            Path::new(q.root.as_str()),
+            q.text.as_str(),
+            scope_of(q.scope),
+            q.k.unwrap_or(10),
+            q.base == Some(true),
+        );
         let (p, of) = self.view_of(front, root, base).await?;
         let builtin = if Self::builtin_on(front) {
             self.builtin().await
@@ -1398,6 +1401,7 @@ impl Hub {
                 usages: g.usages,
                 by_name: None,
                 fresh,
+                next: None,
             });
         }
         Ok(w::UsagesAnswer {
@@ -1405,6 +1409,7 @@ impl Hub {
             usages: groups.iter().flat_map(|g| g.usages.clone()).collect(),
             by_name: Some(groups),
             fresh,
+            next: None,
         })
     }
 
@@ -2777,21 +2782,7 @@ pub async fn serve(
 ) -> Result<Result<Value, Error>, Box<Params>> {
     let hub = &front.search;
     Ok(match p {
-        Params::SearchQuery(q) => {
-            let scope = scope_of(q.scope);
-            let k = q.k.unwrap_or(10);
-            let base = q.base == Some(true);
-            hub.query(
-                front,
-                Path::new(q.root.as_str()),
-                q.text.as_str(),
-                scope,
-                k,
-                base,
-            )
-            .await
-            .map(|a| json!(a))
-        }
+        Params::SearchQuery(q) => hub.query(front, &q).await.map(|a| json!(a)),
         Params::SearchStatus(r) => hub
             .status(front, Path::new(r.root.as_str()))
             .await

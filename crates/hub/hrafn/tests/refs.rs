@@ -105,6 +105,27 @@ fn each_language_gives_its_references() {
 }
 
 /// A name used on many lines keeps its count and its first 8 lines.
+/// Pattern D (h6 T4). Every segment of a Rust path is a use, called or not: `Params::SearchModelDownload` uses both
+/// names, in a pattern, an expression and a type position, and `a::b::Gamma` its tail as well as its head.
+#[test]
+fn every_segment_of_a_rust_path_is_a_use() {
+    let rust = refs(
+        "src/a.rs",
+        Lang::Rust,
+        "fn a(p: Params) -> u8 {\n    match p {\n        Params::SearchModelDownload => 1,\n        _ => 0,\n    }\n}\n\
+         fn b() {\n    let _x = Params::Other;\n    let _y: top::mid::Gamma = make();\n}\n",
+    );
+    for want in ["Params", "SearchModelDownload", "Other", "Gamma", "make"] {
+        assert!(
+            rust.contains_key(want),
+            "{want} missing: {:?}",
+            names(&rust)
+        );
+    }
+    assert_eq!(rust["SearchModelDownload"].lines, vec![3]);
+    assert_eq!(rust["Params"].lines, vec![1, 3, 8]);
+}
+
 #[test]
 fn a_reference_keeps_its_first_eight_lines() {
     let mut text = String::from("fn a() {\n");
@@ -126,6 +147,7 @@ fn row(path: &str, blob: &str) -> FileRow {
         generated: false,
         size: 1,
         indexed_at: 1,
+        parsed: true,
     }
 }
 
@@ -234,6 +256,7 @@ fn tier1_writes_references_and_the_reset_clears_them() {
             embed: true,
             size: text.len() as u64,
             digest: None,
+            parsed: true,
         }];
         let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
         refresh(&s, &l, &read, &[]).await.unwrap();
@@ -278,6 +301,7 @@ fn tier1_gives_back_its_page_cache() {
             embed: true,
             size: text.len() as u64,
             digest: None,
+            parsed: true,
         }];
         let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
         refresh(&s, &l, &read, &[]).await.unwrap();
@@ -302,19 +326,17 @@ fn a_store_from_the_parse_before_references_gains_them() {
             embed: true,
             size: text.len() as u64,
             digest: None,
+            parsed: true,
         }];
         let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
         refresh(&s, &l, &read, &[]).await.unwrap();
-        s.handle()
-            .write(|c| {
-                c.execute("delete from ref", [])?;
-                c.execute(
-                    "update meta set value = '7' where key = 'parse_version'",
-                    [],
-                )?;
-                Ok(())
-            })
-            .await
+        // an old store's rows, written from outside the hub (the store's own writer never writes these)
+        rusqlite::Connection::open(s.path())
+            .unwrap()
+            .execute_batch(
+                "delete from ref;
+                 update meta set value = '7' where key = 'parse_version'",
+            )
             .unwrap();
         refresh(&s, &l, &read, &[]).await.unwrap();
         assert_eq!(

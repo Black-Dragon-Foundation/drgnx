@@ -1014,7 +1014,10 @@ fn watch_budget_unwatches_lru_tree() {
         assert!(tree_live(&p, &b).await.watched, "the new tree is watched");
         let la = tree_live(&p, &a).await;
         assert!(!la.watched);
-        assert_eq!(la.state, hrafn::TreeState::Unwatched);
+        assert_eq!(
+            la.state,
+            hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Evicted)
+        );
         edit(&trees[0], "core/f2.el", "after-unwatch-fn");
         p.view_for(&trees[0], false).await.unwrap();
         p.settle_trees().await;
@@ -1036,13 +1039,14 @@ fn query_check_is_stat_bound_and_coalesced() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let (_f, p, trees) = with_trees(1).await;
         let key = seeded(&p, &trees[0]).await;
-        assert_eq!(tree_live(&p, &key).await.state, hrafn::TreeState::Unwatched);
+        let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
+        assert_eq!(tree_live(&p, &key).await.state, not_watched);
         let before = tree_live(&p, &key).await.checks;
         edit(&trees[0], "core/f1.el", "dirty-fn");
         for _ in 0..3 {
             let v = p.view_for(&trees[0], false).await.unwrap();
             assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
-            assert_eq!(v.state, Some(hrafn::TreeState::Unwatched));
+            assert_eq!(v.state, Some(not_watched));
         }
         p.settle_trees().await;
         let l = tree_live(&p, &key).await;
@@ -1133,9 +1137,10 @@ fn restart_rechecks_stale_tree() {
         let p = Project::open(project_spec(&f, vec![], Path::new("/nonexistent")))
             .await
             .unwrap();
-        assert_eq!(tree_live(&p, &key).await.state, hrafn::TreeState::Stale);
+        let reopened = hrafn::TreeState::Stale(hrafn::StaleWhy::Reopened);
+        assert_eq!(tree_live(&p, &key).await.state, reopened);
         let v = p.view_for(&trees[0], false).await.unwrap();
-        assert_eq!(v.state, Some(hrafn::TreeState::Stale));
+        assert_eq!(v.state, Some(reopened));
         p.settle_trees().await;
         assert_eq!(
             tree_rows(&p, &key)

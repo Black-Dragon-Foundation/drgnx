@@ -85,13 +85,17 @@ pub struct SymbolHit {
     pub container: Option<String>,
     /// `code`, `test` or `docs`.
     pub class: String,
+    /// The blob of the file version it was read from (an edit set's base).
+    pub blob: String,
 }
 
-/// A find's answer: which match answered (never `Auto`), and the definitions.
+/// A find's answer: which match answered (never `Auto`), and the definitions, all read at one epoch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub matched: Match,
     pub hits: Vec<SymbolHit>,
+    /// The store's epoch the answer was read at ([`crate::snapshot`]).
+    pub epoch: u64,
 }
 
 /// One row of an outline; `depth` counts the definitions around it.
@@ -112,6 +116,10 @@ pub struct Outline {
     pub path: String,
     pub lang: String,
     pub entries: Vec<OutlineEntry>,
+    /// The blob of the file version the entries are of.
+    pub blob: String,
+    /// The store's epoch the outline was read at.
+    pub epoch: u64,
 }
 
 #[derive(Debug)]
@@ -358,9 +366,14 @@ pub async fn find(store: &CodeStore, view: View, f: &Find) -> Result<Found, Symb
                     doc1: r.doc1,
                     container,
                     class: r.class,
+                    blob: String::new(),
                 });
             }
-            Ok(Found { matched, hits })
+            Ok(Found {
+                matched,
+                hits,
+                epoch: 0,
+            })
         })
         .await?;
     Ok(found)
@@ -477,6 +490,8 @@ pub async fn outline(store: &CodeStore, view: View, path: &str) -> Result<Outlin
                 entries: entries(c, &path, &blob)?,
                 path: path.clone(),
                 lang,
+                blob: String::new(),
+                epoch: 0,
             }))
         })
         .await?;

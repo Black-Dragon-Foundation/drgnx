@@ -1034,6 +1034,7 @@ async fn one_file_store(state: &Path, caches: &Caches) -> hrafn::CodeStore {
         embed: true,
         size: 1,
         digest: None,
+        parsed: true,
     }];
     hrafn::refresh(
         &s,

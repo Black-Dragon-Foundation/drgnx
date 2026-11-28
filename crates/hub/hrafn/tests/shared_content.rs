@@ -46,6 +46,7 @@ fn row(path: &str, blob: &str) -> FileRow {
         generated: false,
         size: 3,
         indexed_at: 1,
+        parsed: true,
     }
 }
 
@@ -57,31 +58,32 @@ async fn count(s: &CodeStore, sql: &str) -> i64 {
         .unwrap()
 }
 
-async fn rows(s: &urdr::Handle, sql: &'static str) -> Vec<Vec<String>> {
-    s.read(move |c| {
-        let mut st = c.prepare(sql)?;
-        let n = st.column_count();
-        let out = st
-            .query_map([], |r| {
-                (0..n)
-                    .map(|i| {
-                        Ok(match r.get_ref(i)? {
-                            rusqlite::types::ValueRef::Null => "NULL".to_string(),
-                            rusqlite::types::ValueRef::Integer(v) => v.to_string(),
-                            rusqlite::types::ValueRef::Real(v) => v.to_string(),
-                            rusqlite::types::ValueRef::Text(t) => {
-                                String::from_utf8_lossy(t).into_owned()
-                            }
-                            rusqlite::types::ValueRef::Blob(b) => format!("{b:?}"),
-                        })
+/// SQL's rows as text.
+fn table(c: &rusqlite::Connection, sql: &str) -> urdr::Result<Vec<Vec<String>>> {
+    let mut st = c.prepare(sql)?;
+    let n = st.column_count();
+    let out = st
+        .query_map([], |r| {
+            (0..n)
+                .map(|i| {
+                    Ok(match r.get_ref(i)? {
+                        rusqlite::types::ValueRef::Null => "NULL".to_string(),
+                        rusqlite::types::ValueRef::Integer(v) => v.to_string(),
+                        rusqlite::types::ValueRef::Real(v) => v.to_string(),
+                        rusqlite::types::ValueRef::Text(t) => {
+                            String::from_utf8_lossy(t).into_owned()
+                        }
+                        rusqlite::types::ValueRef::Blob(b) => format!("{b:?}"),
                     })
-                    .collect::<Result<Vec<_>, rusqlite::Error>>()
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(out)
-    })
-    .await
-    .unwrap()
+                })
+                .collect::<Result<Vec<_>, rusqlite::Error>>()
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(out)
+}
+
+async fn rows(s: &hrafn::store::Reader, sql: &'static str) -> Vec<Vec<String>> {
+    s.read(move |c| table(c, sql)).await.unwrap()
 }
 
 /// What the migration must keep: chunk ids with their paths, symbol ids with their names and chunks, the FTS hits of
@@ -156,7 +158,7 @@ fn v2_store_migrates_keeping_rows_and_vectors() {
         .unwrap();
         let mut before = Vec::new();
         for q in KEPT {
-            before.push(rows(&h, q).await);
+            before.push(h.read(move |c| table(c, q)).await.unwrap());
         }
         // shutdown blocks: off the runtime's thread
         saman::spawn_thread("hrafn-test-shutdown", move || store.shutdown())

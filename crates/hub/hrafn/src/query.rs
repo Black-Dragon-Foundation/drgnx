@@ -1033,6 +1033,7 @@ mod tests {
             generated: false,
             size: 1,
             indexed_at: 1,
+            parsed: true,
         }
     }
 
