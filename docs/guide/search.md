@@ -155,6 +155,9 @@ our own engines that uses at least 10 percent of the GPU (NVIDIA: `nvidia-smi pm
 `/proc`), and free video memory under what the engine needs. A program that only holds a context open and does nothing
 (a compositor) does not hold the GPU.
 
+A search never waits for the GPU: while the engine is held, or busy for more than a second with indexing, the answer
+comes from the keyword, symbol and path lists, and it says why it has no vectors.
+
 The CPU and memory limits are held by a systemd user scope where your user manager runs; without one, `doctor` says the
 limit rests on the engine's thread count alone.
 

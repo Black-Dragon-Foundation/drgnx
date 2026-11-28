@@ -1776,8 +1776,11 @@ hub's clock) without one, and started again, once, when it dies inside a request
   back in the caller's order, normalised.
 - **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
   tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question is being
-  embedded, so a question waits for at most the one document request in flight. A search on a hub whose entity pass
-  and index shared the engine failed for two minutes before this.
+  embedded, so a question waits for at most the one document request in flight. Its own request is answered within
+  `engine::QUESTION_WAIT` (1 s, on the hub's clock) or is an error, and a question on a held device (below) is not
+  sent: the search answers with its keyword, symbol and path lists, and the lag line names the engine. Before this a
+  search on the user's hub timed out three times in a row (the start of the engine is not bounded by it: a start has
+  its own wait, and with `keep-warm = always` it happens once).
 - **The self-check.** After each start the engine embeds the reference text of
   `hrafn-embed/data/qwen3-embedding-0.6b.selfcheck.json` and compares it with the stored F16 reference vector
   (Transformers on the safetensors in float16 on the CPU, last-token pooling, normalised; the text is a typical chunk of

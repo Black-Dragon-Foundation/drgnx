@@ -15,7 +15,9 @@
 //!   2,048 a request (fewer requests, the same physical batch).
 //! - **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
 //!   tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question's is: a
-//!   question waits for at most the one document request in flight, never for a queue of them.
+//!   question waits for at most the one document request in flight, never for a queue of them, and for its answer at
+//!   most [`QUESTION_WAIT`] on the hub's clock; a question on a held device is not sent. Either way it is an error that
+//!   says why, and the search answers with its other lists.
 //! - It never truncates. A text's tokens are bounded by its bytes (a token is at least one byte) plus the special
 //!   tokens; a text whose bound passes the fingerprint's `max_tokens` is counted by the engine (`/tokenize`), and one
 //!   over the limit is an error back to the caller (the chunker splits long chunks): no embeddings request is sent.
@@ -782,11 +784,29 @@ impl LocalEngine {
     }
 
     /// One batch, its process started first: a process that dies inside it is started again and the batch sent again,
-    /// once.
-    async fn batch(&self, ctx: u32, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+    /// once. With a BOUND (a question's), the request is answered within it on the hub's clock or is an error; a start
+    /// is not bounded by it (a start has its own wait).
+    async fn batch(
+        &self,
+        ctx: u32,
+        texts: &[String],
+        bound: Option<Duration>,
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
         for attempt in 0..2 {
             let port = self.ensure(ctx).await?;
-            match self.post_embeddings(port, texts).await {
+            let answer = match bound {
+                None => self.post_embeddings(port, texts).await,
+                Some(d) => crate::clock::timeout(d, self.post_embeddings(port, texts))
+                    .await
+                    .map_err(|_| {
+                        EmbedError(format!(
+                            "{} did not answer the question within {} ms (busy with another request)",
+                            self.spec.label,
+                            d.as_millis()
+                        ))
+                    })?,
+            };
+            match answer {
                 Ok(v) => return Ok(v),
                 Err(Fail::Answered(e)) => return Err(EmbedError(e)),
                 Err(Fail::Broke(e)) => {
@@ -844,13 +864,25 @@ impl LocalEngine {
             let lengths: Vec<usize> = order[at..].iter().map(|&i| tokens[i]).collect();
             let ids = &order[at..at + pacer.take(&lengths)];
             let batch: Vec<String> = ids.iter().map(|&i| texts[i].clone()).collect();
-            self.wait_while_held(ctx).await;
-            let turn = match question {
-                true => None,
-                false => Some(self.doc_turn().await),
+            // a question never waits on a held device, nor longer than QUESTION_WAIT for its answer: the search goes on
+            // with its other lists
+            let (turn, bound) = match question {
+                true => {
+                    if let Some(why) = self.hold_reason(ctx).await {
+                        return Err(EmbedError(format!(
+                            "{} waits, so the question has no vector: {why}",
+                            self.spec.label
+                        )));
+                    }
+                    (None, Some(QUESTION_WAIT))
+                }
+                false => {
+                    self.wait_while_held(ctx).await;
+                    (Some(self.doc_turn().await), None)
+                }
             };
             let begun = crate::clock::real_now();
-            for (&i, v) in ids.iter().zip(self.batch(ctx, &batch).await?) {
+            for (&i, v) in ids.iter().zip(self.batch(ctx, &batch, bound).await?) {
                 out[i] = v;
             }
             drop(turn);
