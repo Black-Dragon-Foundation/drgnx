@@ -31,6 +31,7 @@ pub mod row;
 pub mod safety;
 pub mod sim;
 pub mod split;
+pub mod toolcheck;
 
 #[cfg(test)]
 mod testkit;

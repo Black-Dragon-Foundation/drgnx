@@ -607,6 +607,71 @@ mod tests {
         }
     }
 
+    /// [D] tmpfs root. A runner-placed stage whose image lacks a tool its project file names ends before its command,
+    /// saying which, even when its command is the one a units plan put in place of the pack's (w5f step 9, and v8's
+    /// item 3: the plan's template had no toolcheck, so the runner ran `gotestsum` and failed with no reason).
+    #[test]
+    fn a_runner_stage_whose_image_lacks_a_tool_ends_with_the_toolcheck() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dir, src) = (
+            t.path().join("runner"),
+            t.path().join("job"),
+            t.path().join("src"),
+        );
+        for d in [&root, &dir, &src] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut spec = crate::serve::tests_spec();
+        spec.derived.tools = vec!["gotestsum".into()];
+        // the units plan's command, in place of the pack's
+        spec.command = vec!["gotestsum".into(), "--".into(), "./one".into()];
+        let grant = Grant {
+            cores: 1,
+            mem_cap_mib: 256,
+            reserve_mib: 128,
+        };
+        let plan = prepare(
+            &root,
+            &dir,
+            &src,
+            &spec,
+            &grant,
+            &Attempt {
+                id: "t.1",
+                pooled: &[],
+            },
+            &RunnerArgs::local("0000aaaa"),
+        )
+        .unwrap();
+        let Plan::Run(r) = plan else {
+            panic!("a container job")
+        };
+        // what the image runs, run here (no gotestsum on this path either)
+        let ran = crate::tool::limited(
+            Path::new("/bin/sh"),
+            &[
+                vec!["-c".to_string(), "exec \"$@\"".into(), "image".into()],
+                r.argv.clone(),
+            ]
+            .concat(),
+            &[],
+            std::time::Duration::from_secs(30),
+        );
+        let said = match ran {
+            Ok(o) => format!(
+                "{:?} {}",
+                o.status.code(),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            said.contains("Some(127)") && said.contains("toolcheck: the image has no gotestsum"),
+            "{:?}: {said}",
+            r.argv
+        );
+    }
+
     fn decl(name: &str) -> OutputDecl {
         OutputDecl {
             name: name.into(),

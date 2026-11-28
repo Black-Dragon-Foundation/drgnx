@@ -438,6 +438,22 @@ mod tests {
         assert_ne!(history_key(&s), k);
     }
 
+    /// [D] pure (w5f step 9: the other fixtures' fast `test` passes boxed go's test at 3 s): two projects with the same
+    /// suite, or the same command, keep their own histories, so one project's runs never size another's time box.
+    #[test]
+    fn two_projects_with_one_suite_keep_their_own_history() {
+        let of = |project: &str, suite: Option<&str>| {
+            let mut s = spec("j");
+            s.project = crate::ProjectId(project.into());
+            s.suite = suite.map(String::from);
+            s.command = vec!["make".into(), "test".into()];
+            history_key(&s)
+        };
+        assert_ne!(of("pgo", Some("test")), of("prust", Some("test")));
+        assert_ne!(of("pgo", None), of("prust", None));
+        assert_eq!(of("pgo", Some("test")), of("pgo", Some("test")));
+    }
+
     fn keyed(dialect: Option<&str>, sel: Option<&str>) -> String {
         let mut s = spec("j");
         s.suite = Some("tests".into());

@@ -316,6 +316,10 @@ pub struct Derived {
     /// reads it; the hub sets it from the job's request.
     #[serde(default)]
     pub container: bool,
+    /// The programs the job's image must have (its pack's and its stage's `tools`): the executor looks each up in the
+    /// job's own image before its command starts, wherever the job runs ([`crate::toolcheck::argv`]).
+    #[serde(default)]
+    pub tools: Vec<String>,
     /// The job's `/tmp` is a folder of its job folder on disk (`tmp = "disk"`), not a tmpfs.
     #[serde(default)]
     pub tmp_disk: bool,
