@@ -244,6 +244,48 @@ fn moved(
     })
 }
 
+/// Whether a record's piece E (a plan's head or a task) may be written: refused while its file is only imported,
+/// not adopted ([`task::imported_not_adopted`]).
+pub fn piece_writable(e: &Ent) -> Result<(), WriteError> {
+    match task::imported_not_adopted(e) {
+        Some(r) => Err(r.into()),
+        None => Ok(()),
+    }
+}
+
+/// `plans/write`'s change of a plan's task E, as the tx's writer: STATUS (with REASON) through the task's lifecycle
+/// ([`task::write`]; `blocked` is the plan's `**Status:** blocked — REASON`) with CHANGES in the same write, else
+/// CHANGES alone.  CHANGES never hold the status.  Refused for a task of a file only imported.
+pub fn write_plan_task(
+    tx: &mut Tx<'_>,
+    e: &Ent,
+    status: Option<&str>,
+    reason: Option<&str>,
+    changes: Changes,
+) -> Result<(), WriteError> {
+    task::writable(e)?;
+    let caller = crate::lifecycle::caller_of(tx);
+    let event = match status {
+        Some(s) if e.status.as_deref() == Some(s) => None,
+        Some("blocked") => Some(task::Event::Blocked {
+            reason: reason.unwrap_or_default().to_owned(),
+        }),
+        Some(s) => status_event(tx, e, s)?,
+        None => None,
+    };
+    match event {
+        Some(ev) => {
+            moved(tx, e, ev, &caller, changes)?;
+            status_changed(tx, &caller, e)?;
+        }
+        None if changes != Changes::default() => {
+            entity::update(tx, e.n, None, changes)?;
+        }
+        None => {}
+    }
+    Ok(())
+}
+
 /// TEXT (cut to [`super::TEXT_MAX`]) as an event's reason; FALLBACK when it is empty.
 fn reason(text: &str, fallback: &str) -> Result<Reason, WriteError> {
     let cut = runstav::text::cut(text, super::TEXT_MAX).0;
