@@ -369,6 +369,20 @@ pub async fn run(args: ServeArgs) -> Exit {
             Err(e) => tracing::warn!("matrix cards of an earlier hub not withdrawn: {e:?}"),
         }
     }
+    // the lifecycles' bounds (task leases and waits, merges, fixed flakes, grants): fired now, from the store, and
+    // again on the hub's timer
+    lifecycle_bounds(&front).await;
+    {
+        let weak = Arc::downgrade(&front);
+        crate::clock::spawn("lifecycle:bounds", async move {
+            loop {
+                crate::clock::sleep(std::time::Duration::from_secs(norn::lifecycle::TICK_SECS))
+                    .await;
+                let Some(front) = weak.upgrade() else { return };
+                lifecycle_bounds(&front).await;
+            }
+        });
+    }
     // the sessions recorded before this start: resumed (their profiles are in the settings now), queues delivered
     // (in the background: a slow agent never delays serving)
     // The jobs a hub before this one left running are watched again first (a session resumed then knows it waits),
@@ -685,6 +699,42 @@ async fn reap_recorded(db: &urdr::Handle) -> villa::Result<()> {
         .await
         .map_err(|e| villa::Error::invalid(format!("cannot clear runtime.db's processes: {e}")))?;
     Ok(())
+}
+
+/// The lifecycles' bounds that passed fire (`norn::lifecycle::on_start`), read from the store; a pass with nothing due
+/// writes nothing.
+async fn lifecycle_bounds(front: &Front) {
+    let at = crate::clock::wall_secs();
+    let due = front
+        .writer
+        .db
+        .read(move |c| Ok(norn::lifecycle::due(c, at)?))
+        .await;
+    match due {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            tracing::warn!("the lifecycles' bounds were not read: {e:?}");
+            return;
+        }
+    }
+    let caller = crate::dispatch::Caller {
+        class: runstav::registry::Class::Service,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    };
+    match front
+        .writer
+        .write(&caller, "lifecycle/bounds", move |tx| {
+            Ok(norn::lifecycle::on_start(tx, at).map_err(urdr::graph::WriteError::from)?)
+        })
+        .await
+    {
+        Ok(n) if n > 0 => tracing::info!("{n} lifecycle bounds fired"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("the lifecycles' bounds did not fire: {e:?}"),
+    }
 }
 
 /// How often, in real time, the hub's end says which store thread is still stopping.

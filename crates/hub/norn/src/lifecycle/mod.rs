@@ -25,6 +25,35 @@ use urdr::graph::WriteError;
 
 use crate::scope::Caller;
 
+/// How often the hub fires the stored bounds ([`on_start`] again on its timer).
+pub const TICK_SECS: u64 = 60;
+
+/// At the hub's start and on its timer, read from the store only: every kind's bounds that passed by NOW fire (task
+/// leases and waits, merges' gate bound, fixed flakes' proof bound, grants' expiry). Running it twice changes nothing.
+/// How many moved. A card's pending follow-up is the settling door's to finish (its own start-up pass).
+pub fn on_start(tx: &mut urdr::graph::Tx<'_>, now: f64) -> Result<usize, Refused> {
+    Ok(task::on_start(tx, now)?
+        + merge::on_start(tx, now, merge::TIMEOUT_SECS)?
+        + flake::on_start(tx, now, flake::PROOF_SECS)?
+        + grant::on_start(tx, now)?)
+}
+
+/// Whether [`on_start`] has anything to move at NOW (a read: a tick with nothing due writes nothing).
+pub fn due(conn: &urdr::Connection, now: f64) -> Result<bool, urdr::SqliteError> {
+    conn.query_row(
+        "select exists(select 1 from entity where retired_tx is null and ( \
+           (kind = 'task' and json_extract(data, '$.job') is null and status in ('claimed', 'running') \
+            and lease_until is not null and lease_until <= ?1) \
+           or (kind = 'task' and json_extract(data, '$.job') is null and status = 'waiting' \
+            and json_extract(data, '$.state.until') <= ?1) \
+           or (kind = 'merge' and status in ('gating', 'ready') and json_extract(data, '$.state.since') + ?2 <= ?1) \
+           or (kind = 'flake' and status = 'fixed' and json_extract(data, '$.state.since') + ?3 <= ?1) \
+           or (kind = 'grant' and status = 'active' and json_extract(data, '$.expires') <= ?1)))",
+        (now, merge::TIMEOUT_SECS, flake::PROOF_SECS),
+        |r| r.get(0),
+    )
+}
+
 /// One row of a kind's exit table: from the state FROM, the event EVENT may lead to one of TO.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit {
