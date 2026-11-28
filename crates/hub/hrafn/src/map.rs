@@ -249,7 +249,15 @@ pub async fn repo_map(store: &CodeStore, view: View, ask: &MapAsk) -> Result<Rep
         .await?)
 }
 
-/// Where NAME is used in VIEW: the definitions first (exact), then at most K places in SCOPE.
+/// `Q::name` of a path NAME (`TreeSpec::main`, `a::b::c` as `b::c`): its last segment and the one before it.
+fn qualified(name: &str) -> Option<(&str, &str)> {
+    let (path, last) = name.rsplit_once("::")?;
+    let q = path.rsplit("::").next().unwrap_or(path);
+    (!q.is_empty() && !last.is_empty()).then_some((q, last))
+}
+
+/// Where NAME is used in VIEW: the definitions first (exact), then at most K places in SCOPE. A path `Type::name` is
+/// the definitions of `name` inside `Type` (an impl, a trait, a module) and the uses written through that path.
 pub async fn usages(
     store: &CodeStore,
     view: View,
@@ -257,22 +265,48 @@ pub async fn usages(
     scope: Scope,
     k: usize,
 ) -> Result<Usages, SymbolsError> {
-    let defined = find(
+    let path = qualified(name);
+    let found = find(
         store,
         view,
         &Find {
-            name: name.to_string(),
+            name: path.map_or(name, |(_, n)| n).to_string(),
             mode: Match::Exact,
             kinds: Vec::new(),
             glob: None,
             scope: Scope::All,
-            k: 20,
+            // a common last segment (`main`, `new`) has many definitions; the path keeps its own
+            k: if path.is_some() { 200 } else { 20 },
         },
     )
     .await?
     .hits;
+    let defined = match path {
+        None => found,
+        Some((q, _)) => found
+            .into_iter()
+            .filter(|h| {
+                // inside `impl Q`, `trait Q` or `mod Q`, or at the top of Q's own file (`q.rs`, `q/mod.rs`)
+                let file = std::path::Path::new(&h.path);
+                let stem = match file.file_stem().and_then(|s| s.to_str()) {
+                    Some("mod") => file
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .and_then(|s| s.to_str()),
+                    s => s,
+                };
+                h.container.as_deref().map_or(stem == Some(q), |c| {
+                    c.split('<').next().map(str::trim) == Some(q)
+                })
+            })
+            .take(20)
+            .collect(),
+    };
     let memo = store.memo();
-    let name = name.to_string();
+    let name = match path {
+        Some((q, n)) => format!("{q}::{n}"),
+        None => name.to_string(),
+    };
     let usages = store
         .handle()
         .read(move |c| {

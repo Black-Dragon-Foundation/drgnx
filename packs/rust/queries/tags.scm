@@ -90,6 +90,16 @@
     name: (identifier) @name
     (#match? @name "^[A-Z][A-Z0-9_]+$")) @reference.constant
 
+; types: a type named as a type (a parameter, a return type, a struct literal, a generic argument, a bound; its own
+; definition's name is inside the definition, which the usages leave out), and a capitalised path qualifier
+; (`TreeSpec::main()`, `Kind::Rust`)
+(type_identifier) @name @reference.type
+
+(scoped_identifier
+    path: (identifier) @name
+    (#match? @name "^[A-Z]")
+    (#not-eq? @name "Self")) @reference.type
+
 ; implementations
 
 (impl_item

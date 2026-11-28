@@ -38,11 +38,20 @@ otherwise. `match=regex` with `^(a|b|c)$` works too, as one list of hits.
 A `search` that is one identifier or setting key as written (it holds `-`, `_`, `:`, `/` or `.`, such as
 `drgnx-agents-browser-memory-high` or `search.fresh-ms`) lists the chunks that hold it literally right after its
 definitions: a key in a string or in a data file is found first even where it is no symbol, code before tests. A word
-on its own (`timer`) ranks as before.
+on its own (`timer`) ranks as before. A call as written (`TreeSpec::main(`) finds its callers the same way.
+
+A `search` of three words or more lists first the chunks that hold them as written, in any case: a log line
+(`work.db is open`), an error text, or a test row's name in a table of rows. Every line of a file is in some chunk,
+strings and tests included. Data files (JSON, TOML, YAML) are searched as text; a file over 1 MiB is not indexed, so
+a generated file that large (the wire's `methods.json`) is found through its source (`runstav`'s types).
 
 In Rust, `find_usages` counts a call through a path (`tools::names()`), a call inside a macro (`assert!(f())`), a
-constant or static used as a value (an upper-case name), and a struct field (read, set in a literal, matched in a
-pattern); `symbols` lists a struct's named fields as kind `field`. A method call is one use.
+constant or static used as a value (an upper-case name), a struct field (read, set in a literal, matched in a
+pattern), and a type (a parameter, a return type, a literal, a generic argument, or a path's qualifier such as
+`TreeSpec` in `TreeSpec::main()`); `symbols` lists a struct's named fields as kind `field`. A method call is one use.
+`find_usages name="TreeSpec::main"` gives `main`'s definition inside `TreeSpec` (an impl, a trait or a module) and only
+the uses written through that path, not every `main`; `flakes::on_hold` gives the one at the top of `flakes.rs` (or
+`flakes/mod.rs`).
 
 ## Asking about the history
 
