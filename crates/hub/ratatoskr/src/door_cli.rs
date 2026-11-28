@@ -11,6 +11,9 @@
 //!   plan file; `done` ticks the task's steps too, so the file and the graph agree.
 //! - `records status [PATH]` lists the record view files and their conflicts, `records conflict ID` shows a conflicted
 //!   record's file text and graph version, `records resolve ID --keep file|graph` keeps one (`records/status|conflict|resolve`).
+//! - `records adopt PATH... [--root ORG] [--dry-run]` adopts plans, specs and decision records as views of their records
+//!   (`records/adopt`; exit 1 when a file was refused, each problem named), `records views` lists them, `records claim
+//!   PATH... [--agent ID]` claims the views a shell command is about to change (`records/claim`, the org hook's).
 //!
 //! A status is any word of the tracker's status set: this side checks only its shape, and the hub names the set when it
 //! refuses one, so a new status needs no change here.
@@ -40,7 +43,10 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr plan status PLAN TASK STATUS [--reason TEXT] [--json]\n\
     \x20      ratatoskr records status [PATH] [--json]\n\
     \x20      ratatoskr records conflict ID [--json]\n\
-    \x20      ratatoskr records resolve ID --keep file|graph [--json]";
+    \x20      ratatoskr records resolve ID --keep file|graph [--json]\n\
+    \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--json]\n\
+    \x20      ratatoskr records views [--json]\n\
+    \x20      ratatoskr records claim PATH... [--agent ID] [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DoorCommand {
@@ -109,6 +115,26 @@ pub enum Sub {
         id: String,
         keep: String,
     },
+    /// Plans, specs and decision records adopted as views of their records (`records/adopt`).
+    RecordsAdopt {
+        root: String,
+        paths: Vec<String>,
+        dry_run: bool,
+    },
+    /// The adopted views (`records/views`).
+    RecordsViews,
+    /// View files a shell command is about to change, claimed (`records/claim`).
+    RecordsClaim {
+        paths: Vec<String>,
+        agent: Option<String>,
+    },
+}
+
+/// P as an absolute path (from the folder the command runs in), with `.` and `..` left to the hub.
+fn absolute(p: &str) -> villa::Result<String> {
+    std::path::absolute(p)
+        .map(|a| a.to_string_lossy().into_owned())
+        .map_err(|e| villa::Error::invalid(format!("{p}: {e}")))
 }
 
 /// A status word, as the registry's `Status` type takes it (lowercase letters and `-`, a letter first, at most 32).
@@ -160,9 +186,18 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
     let mut keep: Option<String> = None;
     let mut opts: Vec<(String, String)> = Vec::new();
     let mut history = false;
+    let mut dry_run = false;
+    let (mut root, mut agent): (Option<String>, Option<String>) = (None, None);
     while let Some(arg) = p.next().map_err(e)? {
         match arg {
             Long("json") => json = true,
+            Long("dry-run") if group == "records" => dry_run = true,
+            Long("root") if group == "records" => {
+                root = Some(p.value().map_err(e)?.string().map_err(e)?)
+            }
+            Long("agent") if group == "records" => {
+                agent = Some(p.value().map_err(e)?.string().map_err(e)?)
+            }
             Long(name) if group == "task" && TASK_OPTS.contains(&name) => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
@@ -236,6 +271,22 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             path: Some((*path).into()),
         },
         ("records", ["conflict", id]) => Sub::RecordsConflict { id: (*id).into() },
+        ("records", ["adopt", paths @ ..]) if !paths.is_empty() => Sub::RecordsAdopt {
+            root: absolute(root.take().as_deref().unwrap_or("."))?,
+            paths: paths
+                .iter()
+                .map(|p| absolute(p))
+                .collect::<villa::Result<_>>()?,
+            dry_run: std::mem::take(&mut dry_run),
+        },
+        ("records", ["views"]) => Sub::RecordsViews,
+        ("records", ["claim", paths @ ..]) if !paths.is_empty() => Sub::RecordsClaim {
+            paths: paths
+                .iter()
+                .map(|p| absolute(p))
+                .collect::<villa::Result<_>>()?,
+            agent: agent.take(),
+        },
         ("records", ["resolve", id]) => match keep.take().as_deref() {
             Some(k @ ("file" | "graph")) => Sub::RecordsResolve {
                 id: (*id).into(),
@@ -255,6 +306,14 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
     };
     if keep.is_some() {
         return Err(villa::Error::invalid("--keep goes with records resolve"));
+    }
+    if dry_run || root.is_some() {
+        return Err(villa::Error::invalid(
+            "--dry-run and --root go with records adopt",
+        ));
+    }
+    if agent.is_some() {
+        return Err(villa::Error::invalid("--agent goes with records claim"));
     }
     if let Some((name, _)) = opts.first() {
         return Err(villa::Error::invalid(format!(
@@ -510,6 +569,62 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             );
             Ok((t, a, true))
         }
+        Sub::RecordsAdopt {
+            root,
+            paths,
+            dry_run,
+        } => {
+            let a = hub(
+                "records/adopt",
+                json!({"root": root, "paths": paths, "dry_run": dry_run}),
+            )?;
+            let mut out = String::new();
+            for f in a["adopted"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    "{}{}  {} pieces\n",
+                    if *dry_run { "would adopt " } else { "adopted " },
+                    f["path"].as_str().unwrap_or("?"),
+                    f["pieces"]
+                ));
+            }
+            let problems: Vec<&Value> = a["problems"].as_array().into_iter().flatten().collect();
+            for p in &problems {
+                out.push_str(&format!(
+                    "{}:{}: {}{}\n",
+                    p["file"].as_str().unwrap_or("?"),
+                    p["line"],
+                    p["task"]
+                        .as_str()
+                        .map(|t| format!("task {t}: "))
+                        .unwrap_or_default(),
+                    p["message"].as_str().unwrap_or("")
+                ));
+            }
+            Ok((out, a.clone(), problems.is_empty()))
+        }
+        Sub::RecordsViews => {
+            let a = hub("records/views", json!({}))?;
+            let mut out = String::new();
+            for v in a["views"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    "{}  {}\n",
+                    v["path"].as_str().unwrap_or("?"),
+                    v["entity"].as_str().unwrap_or("?")
+                ));
+            }
+            if out.is_empty() {
+                out.push_str("no adopted views\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::RecordsClaim { paths, agent } => {
+            let mut p = json!({"paths": paths});
+            if let Some(a) = agent {
+                p["agent"] = json!(a);
+            }
+            let a = hub("records/claim", p)?;
+            Ok((format!("claimed {} views\n", a["views"]), a, true))
+        }
     }
 }
 
@@ -652,6 +767,54 @@ mod tests {
             execute(sub, &mut hub)
         };
         (r, seen)
+    }
+
+    #[test]
+    fn records_adopt_views_and_claim_call_the_hubs_methods() {
+        let c = p(
+            "records",
+            &["adopt", "/o/docs/plans/a.md", "--root", "/o", "--dry-run"],
+        )
+        .unwrap();
+        let problem =
+            json!({"file": "/o/docs/plans/a.md", "task": "3", "line": 9, "message": "wibble"});
+        let (r, seen) = run_fake(
+            &c.sub,
+            vec![Ok(
+                json!({"dry_run": true, "adopted": [], "problems": [problem]}),
+            )],
+        );
+        assert_eq!(
+            seen,
+            [(
+                "records/adopt".into(),
+                json!({"root": "/o", "paths": ["/o/docs/plans/a.md"], "dry_run": true})
+            )]
+        );
+        let (text, _, ok) = r.unwrap();
+        // a refused file exits non-zero and is named with its task, line and word
+        assert!(!ok);
+        assert!(
+            text.contains("/o/docs/plans/a.md:9: task 3: wibble"),
+            "{text}"
+        );
+        let c = p(
+            "records",
+            &["claim", "/o/docs/plans/a.md", "--agent", "ext:claude:1"],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"views": 1}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/claim".into(),
+                json!({"paths": ["/o/docs/plans/a.md"], "agent": "ext:claude:1"})
+            )]
+        );
+        assert!(r.unwrap().2);
+        assert_eq!(p("records", &["views"]).unwrap().sub, Sub::RecordsViews);
+        assert!(p("records", &["status", "--dry-run"]).is_err());
+        assert!(p("records", &["adopt"]).is_err());
     }
 
     #[test]

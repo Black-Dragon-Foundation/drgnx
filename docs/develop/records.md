@@ -178,6 +178,43 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
 - **Never committed.** The hub runs no git on view files. The files stay modified in the work tree; committing them
   is the user's.
 
+## Records and their views
+
+An **adopted** plan, spec or decision record is no longer merged with its file: its records are the source, and the
+file is their view (`stjorn::records::{adopt, render, watch}`).
+
+- **Adopting, once.** `records/adopt {root, paths, dry_run?}` (the user; `ratatoskr records adopt PATH… [--root ORG]
+  [--dry-run]`) parses each file into records (statuses through `saga::status::adopt_status`: `review` becomes
+  `in-review`, every synonym is mapped) and marks every piece `data.records.view = true`. A file with a word that maps
+  to no status is not adopted: the report names the file, the task, the line and the word, and the CLI exits 1. A
+  file the personal-notes rule denies is refused unread. `records/views` (`ratatoskr records views [--json]`) lists the
+  views: `{views: [{path, entity, last_render}]}`.
+- **After adoption** the walker (`records/import`, `import_core`) reads the file no more (its row is `0/0`), and a
+  missing view is never forgotten (`forget_gone`): it is written again from its records.
+- **Rendering.** After a change to a view's records the file is written again from them (`render::render_view`):
+  the graph's statuses into the pieces' text, the pieces in order, an atomic replace, and only when the bytes differ.
+  Each render's digest is kept, newest first (32), with each piece's version and text digest (`kv`
+  `records-rendered:PATH`).
+- **Who edits a view.** The user, by hand; agents never (they use `task_write`, `plans/write`, `records/write`). The
+  watcher (`records::watch_views`, a 2 s poll of the views' size and mtime, the caller of `Views::on_change`) reads a
+  changed view and, in order (`watch::on_view_changed`):
+  1. bytes of the last render are the hub's own; bytes of an earlier render are a git checkout, and the current
+     render is written back;
+  2. a file claimed within 120 s (`records/claim {paths, agent?}`, or `report_edit` with `claim: true`, an `edit` event
+     with `claim: true`) was changed by an agent's command: not applied, a `rule` note on the head, then the render;
+  3. a text that does not parse (an unknown status word, a task heading removed) is refused: a `rule` note names every
+     problem, and the render is written back;
+  4. a piece the edit changed whose record moved since the last render keeps the record: the file's text becomes a
+     `records-conflict` note on the piece;
+  5. the rest is applied in the user's class, and every task whose status changed runs the tracker's notices (closing a
+     blocker sends now-ready).
+  A deleted view is written again (a `rule` note; tasks are set to dropped, never deleted). At the hub's start
+  `records::follow` reconciles every view against its last render first, so an edit made while the hub was down is
+  applied then.
+- **Outside agents.** A harness hook reads `ratatoskr records views --json` to refuse an agent's file edit of a view
+  (naming the tool to use), and claims the views a shell command names with `ratatoskr records claim PATH…` before it
+  runs.
+
 ## The seam: text to structure
 
 `ratatoskr::records::structure` is the step from a record file's text to the graph's structure, with no file I/O and

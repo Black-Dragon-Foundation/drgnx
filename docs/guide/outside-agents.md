@@ -76,6 +76,8 @@ ratatoskr plan status plan:aa-00002 3 done # set a task of a plan; done also tic
 ratatoskr records status                   # the record view files and their conflicts
 ratatoskr records conflict spec:aa-00004   # a conflicted record: the file's text and the graph's
 ratatoskr records resolve spec:aa-00004 --keep file   # keep the file's text (or `graph`: write the graph's back)
+ratatoskr records adopt docs/plans/x.md --dry-run   # adopt a plan, spec or decision as a view of its records (once)
+ratatoskr records views                    # the adopted views: edit them by hand; agents change the records by tools
 ratatoskr graph settings only-user-closes on          # "only I close my tasks" (no argument shows it)
 ```
 
