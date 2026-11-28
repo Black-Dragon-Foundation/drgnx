@@ -82,6 +82,8 @@ fn host_kind(
 const SHORT: Duration = Duration::from_secs(120);
 /// How long a copy, a pull or a bench may take.
 const LONG: Duration = Duration::from_secs(900);
+/// How long a new link may take to answer its `hello` before `connect` returns with it still `unreachable`.
+const SETTLE: Duration = Duration::from_secs(5);
 /// How long `serve` may take to answer a `probe` (its contract tools may take 30 s each).
 const PROBE: Duration = Duration::from_secs(150);
 
@@ -1104,6 +1106,8 @@ impl Registry {
         // what it offered at its last probe, until its next health check reads them again
         self.cfg.queue.set_features(&rec.name, rec.features.clone());
         self.cfg.queue.set_enabled(&rec.name, rec.enabled.clone());
+        // the caller's list shows the link's state, not the `unreachable` of a dial not yet answered
+        self.cfg.queue.settled(&rec.name, SETTLE).await;
         Ok(())
     }
 

@@ -4953,9 +4953,13 @@ home or a top-level folder. `remove` refuses while a job is on the runner (`Queu
 
 `check` links a runner whose link is gone again (`Registry::connect`: the old session ended with `Session::close`, so the
 transport's three sessions are free) and makes its health check due; `set` changes trust and accept at once, a new
-profile starts `serve` again; `unbench` is `Queue::unbench`; `bench` ends the link, runs the bench, links again. At the
-hub's start every record is linked in the background (`runners::methods::start`); one that can't be reached stays
-recorded and shows `not connected`. **Nothing redials a lost link by itself yet**: `runners/check` does it.
+profile starts `serve` again; `unbench` is `Queue::unbench`; `bench` ends the link, runs the bench, links again.
+`connect` returns once the new link has settled (`Queue::settled`: its `hello-ok` came or the link ended, at most 5 s),
+so the list an `add`, `set` or `check` answers with shows the link's state, not the `unreachable` of a dial not yet
+answered. At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
+reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
+The list's `checked` is the later of the record's (the last `runners/check`) and the queue's last passing health
+check.
 
 `runners/list` and the others are the user's alone (`runstav::methods::runners`); each change sends `runners-changed`
 with the whole list and gives the runner names to the machine registry (`work::machines::set_runners`), which lists them

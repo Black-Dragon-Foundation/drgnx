@@ -1207,6 +1207,8 @@ pub struct Queue {
     links: mpsc::UnboundedSender<LinkEvent>,
     /// Told when a job enters the queue, so an idle tick loop wakes.
     wake: tokio::sync::Notify,
+    /// Told at every link event, so a caller waiting for a new link to settle ([`Queue::settled`]) looks again.
+    heard: tokio::sync::Notify,
     /// The job keys the hub holds, and their audit.
     keys: Arc<Keys>,
     /// The logs of keyed attempts, redacted as they are written (by attempt).
@@ -1491,6 +1493,7 @@ impl Queue {
             db,
             links,
             wake: tokio::sync::Notify::new(),
+            heard: tokio::sync::Notify::new(),
             keys: Arc::default(),
             redact: Mutex::default(),
             local_use: Mutex::default(),
@@ -3851,7 +3854,34 @@ impl Queue {
                 self.frame(&mut st, &runner, frame, now, &mut out)
             }
         }
+        drop(st);
+        self.heard.notify_waiters();
         out
+    }
+
+    /// Returns once runner NAME's new link has settled (its `hello-ok` came, or the link ended), or after WITHIN: a
+    /// new link is `unreachable` (since 0) from its dial until its `hello-ok` ([`Queue::set_session`]).
+    pub async fn settled(&self, name: &str, within: Duration) {
+        let waiting = || {
+            self.lock().runners.get(name).is_some_and(|r| {
+                matches!(r.state, RunnerState::Unreachable { since: 0 }) && !r.session.ended()
+            })
+        };
+        let settle = async {
+            loop {
+                let heard = self.heard.notified();
+                let mut heard = std::pin::pin!(heard);
+                // registered before the look, so an event between the two is not missed
+                heard.as_mut().enable();
+                if !waiting() {
+                    return;
+                }
+                heard.await;
+            }
+        };
+        if crate::clock::timeout(within, settle).await.is_err() {
+            tracing::info!("runners: {name}: no hello-ok within {within:?}; it shows unreachable");
+        }
     }
 
     fn link_lost(&self, st: &mut St, runner: &str, now: u64, out: &mut Vec<Outcome>) {
