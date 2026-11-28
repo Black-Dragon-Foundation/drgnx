@@ -726,6 +726,16 @@ pub fn render_why(w: &Why) -> String {
     out
 }
 
+/// Each stage of STATE that has ended (no longer queued or running) and not yet in WRITTEN: its log copied to
+/// `OUT/<stage>.log` now, so a red stage's log is there while the check goes on (and if it is stopped).
+fn write_ended_logs(
+    _state: &CheckState,
+    _out: &Path,
+    _written: &mut Vec<String>,
+) -> villa::Result<()> {
+    Ok(())
+}
+
 fn state_verdict(state: &str) -> Verdict {
     if state.starts_with("pass") {
         Verdict::Pass
@@ -924,6 +934,8 @@ fn follow_check(
     let mut told: Vec<String> = vec![];
     // when each waiting job was last said, for the five-minute repeat
     let mut heard: Vec<(String, u64)> = vec![];
+    // the stages whose logs are in OUT already
+    let mut logs_written: Vec<String> = vec![];
     let state: CheckState = loop {
         let s: CheckState = decode(call(
             client,
@@ -992,6 +1004,7 @@ fn follow_check(
                 said.push(line);
             }
         }
+        write_ended_logs(&s, out, &mut logs_written)?;
         if s.done {
             break s;
         }
@@ -1574,6 +1587,28 @@ mod tests {
                 .collect(),
             ended: None,
         }
+    }
+
+    /// [D] (the org hub's step 9: the rust build was red in 27 s while the lint waited, and `--out` stayed empty) a stage's
+    /// log reaches OUT once the stage ends, before the check does; a stage still queued or running has none yet
+    #[test]
+    fn a_red_stages_log_is_in_out_while_the_check_goes_on() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("build-log");
+        crate::fsio::write(&log, "error: failed to write /work/Cargo.lock\n").unwrap();
+        let mut s = state(&[("build", "fail", Some("101")), ("lint", "queued", None)]);
+        s.done = false;
+        s.stages[0].log = Some(log.display().to_string());
+        s.stages[1].log = Some(log.display().to_string());
+        let out = d.path().join("out");
+        let mut written = vec![];
+        write_ended_logs(&s, &out, &mut written).unwrap();
+        let got = crate::fsio::read_to_string(out.join("build.log")).unwrap_or_default();
+        assert!(got.contains("Cargo.lock"), "the red stage's log: {got:?}");
+        assert!(
+            !out.join("lint.log").exists(),
+            "a queued stage has no log yet"
+        );
     }
 
     /// [D] pure

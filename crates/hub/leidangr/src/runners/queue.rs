@@ -7242,6 +7242,51 @@ mod tests {
         })
     }
 
+    // [D] pure (the org hub's step 9, a third time: the rust fixture's lint, a light stage, waited 20 minutes "its
+    // artifact rust-image is on desktop, not here" with the desktop idle): a stage whose artifact was made on a runner goes
+    // to that runner whatever its class, though the project sends only heavy jobs and the runner accepts only heavy ones
+    #[test]
+    fn a_light_stage_goes_to_the_runner_its_artifact_is_on() {
+        saman::block_on_current(async move {
+            let (mut s, _) = image_consumer("lint", 'h');
+            s.spec.weight = forseti::Weight::Light;
+            s.place.send = SendMode::Heavy;
+            let mut row = present(&"h".repeat(64), "image", "r1", 1 << 30);
+            row.use_ = "toolchain".into();
+            let (_d, q) = with_artifacts(vec![row]);
+            q.add_runner(
+                RemoteRunner {
+                    accept: Accept::Heavy,
+                    ..remote("r1", 600)
+                },
+                Session::start("r1", idle(), q.route(), q.link_events()),
+            );
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit(s, 100);
+            q.tick(101);
+            let row = q.row("lint").unwrap();
+            assert_eq!(row.machine.as_deref(), Some("r1"), "{:?}", row.waiting);
+        })
+    }
+
+    // [D] pure: a stage whose artifact was made on a runner that is gone can run nowhere (no artifact moves): it ends at
+    // once, saying so, instead of waiting for a runner that never comes back
+    #[test]
+    fn a_stage_whose_artifacts_runner_is_gone_ends_at_once() {
+        let (s, _) = image_consumer("use", 'i');
+        let mut row = present(&"i".repeat(64), "image", "gone", 1 << 30);
+        row.use_ = "toolchain".into();
+        let (_d, q) = with_artifacts(vec![row]);
+        q.submit(s, 100);
+        let t = q.tick(100);
+        let end = end_of(&t, "use").unwrap_or_default();
+        assert!(
+            end.contains("gone") && end.contains("ci"),
+            "it ends at once, saying why: {end:?}"
+        );
+    }
+
     use super::super::transport::{Channel, Channels, LinkError, Login, Transport};
 
     fn idle() -> Channels {

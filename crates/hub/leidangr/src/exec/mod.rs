@@ -810,6 +810,12 @@ fn now() -> f64 {
     crate::clock::wall_secs()
 }
 
+/// Whether job S that `runtime.db` kept comes back into the queue at a restart: META, its folder here has a meta; ENDED,
+/// it has an end.
+fn restorable(_s: &queue::Stored, meta: bool, ended: bool) -> bool {
+    meta && !ended
+}
+
 fn refusal(message: impl Into<String>) -> Refusal {
     Refusal {
         rule: Rule::Malformed,
@@ -1685,7 +1691,10 @@ impl Inner {
         let known: HashSet<String> = stored.iter().map(|s| s.submit.id.clone()).collect();
         let open: Vec<queue::Stored> = stored
             .into_iter()
-            .filter(|s| self.meta(&s.submit.id).is_some() && self.end(&s.submit.id).is_none())
+            .filter(|s| {
+                let id = &s.submit.id;
+                restorable(s, self.meta(id).is_some(), self.end(id).is_some())
+            })
             .collect();
         self.queue.restore(open, attempts, now() as u64);
         for id in waiting {

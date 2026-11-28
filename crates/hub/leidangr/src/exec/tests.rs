@@ -1836,6 +1836,54 @@ fn a_read_after_a_restart_waits_for_the_queue_to_be_put_back() {
     });
 }
 
+/// [D] (the org hub's step 9: an image build the queue made had no folder, so a restart left it out and its row and its
+/// stages' rows stayed queued forever) an artifact build kept in `runtime.db` comes back at a restart though it has no
+/// folder (the queue makes it; nothing writes a meta for it until it runs here); a job with an end, or a job of no build
+/// with no folder, does not
+#[test]
+fn a_queue_made_build_comes_back_at_a_restart() {
+    let stored = |build: bool| {
+        let mut spec = crate::runners::queue::blank_spec("artx");
+        if build {
+            spec.derived.build = Some(forseti::ArtifactBuild {
+                kind: "image".into(),
+                key: forseti::ArtifactKey("a".repeat(64)),
+                name: "ci".into(),
+                steps: vec![],
+                keep: None,
+                image: None,
+            });
+        }
+        crate::runners::queue::Stored {
+            submit: crate::runners::queue::Submit {
+                id: "artx".into(),
+                session: None,
+                own: forseti::Priority::P3,
+                spec,
+                place: Default::default(),
+                pending: serde_json::Value::Null,
+                inputs: None,
+            },
+            submitted: 1,
+            state: "queued".into(),
+            attempt: 0,
+        }
+    };
+    assert!(
+        restorable(&stored(true), false, false),
+        "a build with no folder"
+    );
+    assert!(!restorable(&stored(true), true, true), "a build that ended");
+    assert!(
+        !restorable(&stored(false), false, false),
+        "no build, no folder"
+    );
+    assert!(
+        restorable(&stored(false), true, false),
+        "a job with its folder"
+    );
+}
+
 /// A hub with no folder of jobs has nothing to put back: a read does not wait for it.
 #[test]
 fn a_hub_with_no_jobs_folder_is_restored_at_once() {
