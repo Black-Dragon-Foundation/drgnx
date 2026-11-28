@@ -9,7 +9,15 @@
 //!    count. A context that sits idle (a compositor's, a browser's) does not hold the device: the process must use at
 //!    least [`BUSY_PCT`] percent of an engine over the sample.
 //! 2. **Another program took video memory**: the device's free memory fell, since the engine started, by at least half
-//!    of what the engine needs ([`super::engine_limits::vram_need_mib`]).
+//!    of what the engine needs ([`super::engine_limits::vram_need_mib`]). The hub's own engines never count: their
+//!    memory ([`Ours`], while each lives) is counted back into both readings.
+//!
+//! The free memory is read without a GPU context where the machine allows it ([`free_native`]: `nvidia-smi
+//! --query-gpu=memory.free`, the amdgpu driver's `mem_info_vram_*`), else by the engine's `--list-devices` (a process
+//! with a GPU context of its own, about 118 MB, up to 20 s). Either way one read runs per device at a time ([`reading`]):
+//! the requests that come while it runs share its answer, and nothing is kept after it. (On 2026-11-28 a read per
+//! request, each probe's own memory read as taken, kept the engine held while 87 probes, about 10 GB, filled the
+//! laptop's memory.)
 //!
 //! The parsing is pure over text, so tests state the lists; [`Probe`] reads this machine.
 
@@ -183,25 +191,65 @@ pub fn free_native(device: &str) -> Option<u64> {
     Some(total.saturating_sub(used) / (1024 * 1024))
 }
 
-/// The free-memory read of KEY's device: READ, run on a blocking thread.
-pub async fn reading<F>(_key: &str, read: F) -> Option<u64>
+/// One read in flight: answered once, by its probe.
+type Read = std::sync::Arc<tokio::sync::watch::Sender<Option<Option<u64>>>>;
+
+/// The device reads in flight, by device: at most one probe each, whatever the number of engines and requests.
+static READINGS: std::sync::Mutex<BTreeMap<String, Read>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// The free memory of KEY's device as READ (a blocking probe) gives it. A read in flight is shared: a caller that comes
+/// while one runs waits for its answer, and none starts a second. Nothing is kept after the answer: the next read
+/// probes again (a reading belongs to its probe, never to a time). The probe runs on, for the others, when a caller
+/// gives up.
+pub async fn reading<F>(key: &str, read: F) -> Option<u64>
 where
     F: FnOnce() -> Option<u64> + Send + 'static,
 {
-    crate::clock::blocking(read).await.ok().flatten()
+    let mut answer = {
+        let mut m = saman::lock(&READINGS);
+        match m.get(key) {
+            Some(r) => r.subscribe(),
+            None => {
+                let r: Read = std::sync::Arc::new(tokio::sync::watch::Sender::new(None));
+                let answer = r.subscribe();
+                m.insert(key.to_owned(), r.clone());
+                let key = key.to_owned();
+                drop(crate::clock::spawn_untracked(
+                    "search:vram-read",
+                    async move {
+                        let got = crate::clock::blocking(read).await.ok().flatten();
+                        // out of the table before it answers: a read asked from now on probes anew
+                        saman::lock(&READINGS).remove(&key);
+                        r.send_replace(Some(got));
+                    },
+                ));
+                answer
+            }
+        }
+    };
+    crate::clock::real(answer.wait_for(Option::is_some))
+        .await
+        .ok()
+        .and_then(|v| v.flatten())
 }
 
-/// The callers waiting on KEY's read in flight.
-pub fn readings_waiting(_key: &str) -> usize {
-    0
+/// The callers waiting on KEY's read in flight (none when none runs).
+pub fn readings_waiting(key: &str) -> usize {
+    saman::lock(&READINGS)
+        .get(key)
+        .map_or(0, |r| r.receiver_count())
 }
 
-/// The video memory of the hub's own engines on DEVICE, in MiB.
-pub fn ours(_device: &str) -> u64 {
-    0
+/// The video memory of the hub's own engines, by device, in MiB: each engine's [`Ours`] adds its share while it lives.
+static OURS: std::sync::Mutex<BTreeMap<String, u64>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// The video memory of the hub's own engines on DEVICE, in MiB: the hold counts it back into the free memory, so our
+/// own engines (a second project's, a pool's) never read as another program.
+pub fn ours(device: &str) -> u64 {
+    saman::lock(&OURS).get(device).copied().unwrap_or(0)
 }
 
-/// One engine's video memory, counted as the hub's own while this lives.
+/// One engine's video memory, counted as the hub's own while this lives (it lives with the engine's process).
 pub struct Ours {
     device: String,
     mib: u64,
@@ -209,6 +257,7 @@ pub struct Ours {
 
 impl Ours {
     pub fn new(device: &str, mib: u64) -> Ours {
+        *saman::lock(&OURS).entry(device.to_owned()).or_insert(0) += mib;
         Ours {
             device: device.to_owned(),
             mib,
@@ -218,7 +267,13 @@ impl Ours {
 
 impl Drop for Ours {
     fn drop(&mut self) {
-        tracing::trace!("search: {} MiB of ours on {} goes", self.mib, self.device);
+        let mut m = saman::lock(&OURS);
+        if let Some(v) = m.get_mut(&self.device) {
+            *v = v.saturating_sub(self.mib);
+            if *v == 0 {
+                m.remove(&self.device);
+            }
+        }
     }
 }
 
@@ -399,5 +454,24 @@ mod tests {
         assert!(vram_taken(Some(5000), None, 2000).is_none());
         // the engine's own memory is not "taken": free under the need with nothing lost since the start is fine
         assert!(vram_taken(Some(500), Some(500), 3000).is_none());
+    }
+
+    #[test]
+    fn nvidia_smi_says_the_free_memory_in_mib() {
+        assert_eq!(parse_nvidia_free("5532\n"), Some(5532));
+        assert_eq!(parse_nvidia_free("  812 \n"), Some(812));
+        assert_eq!(parse_nvidia_free("[N/A]\n"), None);
+        assert_eq!(parse_nvidia_free(""), None);
+    }
+
+    #[test]
+    fn our_engines_memory_is_counted_while_they_live() {
+        let a = Ours::new("TEST7", 300);
+        let b = Ours::new("TEST7", 200);
+        assert_eq!(ours("TEST7"), 500);
+        drop(a);
+        assert_eq!(ours("TEST7"), 200);
+        drop(b);
+        assert_eq!(ours("TEST7"), 0);
     }
 }
