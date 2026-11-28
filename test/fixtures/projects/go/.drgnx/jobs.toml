@@ -2,8 +2,16 @@ jobs = 1
 project = "fixture-go"
 default-pipeline = "all"
 
+# the toolchain is the image .drgnx/Containerfile builds (FROM the pinned public image, plus gotestsum)
 [toolchains.go]
-image = "docker.io/library/golang:1.24@sha256:46fdd02b6cbcd624a4087ea298e4c8505e5d400c4ee5181e4dd06e2297d647ae"
+image = { artifact = "go-image" }
+
+[[artifact]]
+name = "go-image"
+kind = "image"
+dir = ".drgnx"
+path = ".drgnx/Containerfile"
+inputs = [".drgnx/Containerfile"]
 
 [[stage]]
 name = "build"
@@ -16,7 +24,7 @@ inputs = ["go.mod", "**/*.go"]
 name = "test"
 preset = "go"
 toolchain = "go"
-run = ["go", "test", "./..."]
+run = ["gotestsum", "--junitfile", "junit.xml", "--", "./..."]
 inputs = ["go.mod", "**/*.go"]
 needs = ["build"]
 split = "units"

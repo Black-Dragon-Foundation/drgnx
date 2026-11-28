@@ -2,8 +2,16 @@ jobs = 1
 project = "fixture-rust"
 default-pipeline = "all"
 
+# the toolchain is the image .drgnx/Containerfile builds (FROM the pinned public image, plus the tools the stages call)
 [toolchains.rust]
-image = "docker.io/library/rust:1.95@sha256:443dd9a3260cf23c22fc05051dd5661dd7b4028d3d25dbaffab6563b63c3539c"
+image = { artifact = "rust-image" }
+
+[[artifact]]
+name = "rust-image"
+kind = "image"
+dir = ".drgnx"
+path = ".drgnx/Containerfile"
+inputs = [".drgnx/Containerfile"]
 
 [[stage]]
 name = "build"

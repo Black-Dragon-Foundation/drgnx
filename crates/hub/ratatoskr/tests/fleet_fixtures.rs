@@ -2,8 +2,10 @@
 //! the CLI against a hub that has a runner for each fixture's image (the org hub, Task 23). They run only there
 //! (`#[ignore = "fleet"]`): the `fleet` test binary (`--features fleet`) with `--ignored --test-threads=1 --exact
 //! fleet_fixtures::…`, as the user whose hub it is, from the tree's root, with `DRGNX_FIXTURE_RATATOSKR` naming that
-//! hub's own `ratatoskr` and the hub's environment set. A runner never pulls a stage's image: each fixture's toolchain
-//! image (its `.drgnx/jobs.toml`) must be on the runner first. Each row copies a fixture to a git repository of its
+//! hub's own `ratatoskr` and the hub's environment set. Each fixture's toolchain is an `image` artifact
+//! (`.drgnx/Containerfile`, FROM a pinned public image plus the tools its stages call): the runner builds it with
+//! `build-net`, which the user allows for each fixture's project (`fleet_fixture_projects_registered` registers them
+//! first), from a base the runner already has (it never pulls one). Each row copies a fixture to a git repository of its
 //! own and registers it as `fixture-NAME`.
 //!
 //! Not covered here: `FIXTURE_RED=1` (a job's environment is the project file's, so there is no way to set it from
@@ -163,6 +165,26 @@ fn end_to_end(name: &str, edit: (&str, &str)) {
     let (rc, text) = green(&wt);
     assert_eq!(rc, 1, "{name}: green after an edit: {text}");
     assert!(text.contains("MISSING"), "{name}: {text}");
+}
+
+/// The five fixtures registered, and nothing run: each one's toolchain is an `image` artifact the runner builds with
+/// `build-net`, which the user allows per project id (`runner feature NAME build-net on --project ID`, USER-STEPS step
+/// 9). `ratatoskr jobs project list` then shows their ids (`ID  fixture-NAME  (no origin)`).
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_projects_registered() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["rust", "node", "go", "python", "cmake"] {
+        repo(name, tmp.path());
+    }
+    let (rc, text) = run(tmp.path(), &ratatoskr(), &["jobs", "project", "list"]);
+    assert_eq!(rc, 0, "jobs project list: {text}");
+    for name in ["rust", "node", "go", "python", "cmake"] {
+        assert!(
+            text.contains(&format!("  fixture-{name}  ")),
+            "fixture-{name} is registered:\n{text}"
+        );
+    }
 }
 
 #[test]

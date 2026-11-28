@@ -2,8 +2,16 @@ jobs = 1
 project = "fixture-cmake"
 default-pipeline = "all"
 
+# the toolchain is the image .drgnx/Containerfile builds (FROM the pinned public image, plus cmake, ctest and ninja)
 [toolchains.gcc]
-image = "docker.io/library/gcc:14@sha256:f375269b730513536aa99b37f5386a39592e45e6e3fa7d29de3aa4d7610290b1"
+image = { artifact = "gcc-image" }
+
+[[artifact]]
+name = "gcc-image"
+kind = "image"
+dir = ".drgnx"
+path = ".drgnx/Containerfile"
+inputs = [".drgnx/Containerfile"]
 
 [[stage]]
 name = "build"

@@ -1,0 +1,4 @@
+# The fixture's toolchain, an `image` artifact (jobs.toml): the pinned public Python image and the test and lint tools
+# the stages call, which it lacks. Built by the runner with `build-net` once per change of this file.
+FROM docker.io/library/python:3.13@sha256:7bbedc0f4346517a3ffed570b0d71c8be5391920b23d1692767fd657f73542f3
+RUN pip install --no-cache-dir pytest==8.3.4 pyflakes==3.2.0

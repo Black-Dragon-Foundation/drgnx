@@ -2,8 +2,16 @@ jobs = 1
 project = "fixture-python"
 default-pipeline = "all"
 
+# the toolchain is the image .drgnx/Containerfile builds (FROM the pinned public image, plus pytest and pyflakes)
 [toolchains.python]
-image = "docker.io/library/python:3.13@sha256:7bbedc0f4346517a3ffed570b0d71c8be5391920b23d1692767fd657f73542f3"
+image = { artifact = "python-image" }
+
+[[artifact]]
+name = "python-image"
+kind = "image"
+dir = ".drgnx"
+path = ".drgnx/Containerfile"
+inputs = [".drgnx/Containerfile"]
 
 [[stage]]
 name = "build"
