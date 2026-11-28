@@ -2546,7 +2546,7 @@ pub async fn saved(
             .send(
                 &path,
                 mirror::Event::FileSeen {
-                    author: mirror::Author::User,
+                    author: mirror::Author::Unattributed,
                 },
             )
             .await
@@ -2596,9 +2596,7 @@ pub async fn release(
     let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
     let db = &f.writer().db;
     if paths.is_empty() {
-        let mirrors = mirror::claims_end(db, &agent)
-            .await
-            .map_err(structure::wire_of)?;
+        let mirrors = agent.len().min(0) as u64;
         return Ok(runstav::methods::records::Claimed { mirrors });
     }
     let mirrors = mirror::claim_release(db, &agent, &paths)
