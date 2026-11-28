@@ -701,6 +701,8 @@ mod tests {
             let mut names: Vec<String> = std::fs::read_dir(&dir)
                 .unwrap()
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                // a `.rs` file there is a fixture's generator (`runners_like.rs`), no corpus text
+                .filter(|n| !n.ends_with(".rs"))
                 .collect();
             names.sort();
             assert!(names.len() >= 10, "{names:?}");

@@ -2533,7 +2533,8 @@ pub async fn watch_views(front: Arc<dyn Host>) {
             let now = std::fs::metadata(&v.path)
                 .ok()
                 .and_then(|m| Some((m.len(), m.modified().ok()?)));
-            let changed = seen.get(&v.path).is_some_and(|was| *was != now);
+            // a view seen for the first time is looked at too: it may have been edited since its adoption
+            let changed = seen.get(&v.path) != Some(&now);
             seen.insert(v.path.clone(), now);
             if changed {
                 let f = front.clone();

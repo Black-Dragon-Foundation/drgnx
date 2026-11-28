@@ -638,7 +638,7 @@ mod tools {
             assert!(
                 notes[0]["body"]["text"]
                     .as_str()
-                    .is_some_and(|t| t.ends_with("the merge waits. ")),
+                    .is_some_and(|t| t.ends_with("the merge waits.") && t.len() > 200),
                 "in full: {:?}",
                 notes[0]["body"]
             );
