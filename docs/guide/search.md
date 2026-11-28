@@ -46,9 +46,9 @@ strings and tests included. Data files (JSON, TOML, YAML) are searched as text; 
 a generated file that large (the wire's `methods.json`) is found through its source (`runstav`'s types).
 
 In Rust, `find_usages` counts a call through a path (`tools::names()`), a call inside a macro (`assert!(f())`), a
-constant or static used as a value (an upper-case name), a function passed as a value (`Some(on_hold)`), a struct
+constant or static used as a value (an upper-case name), a function passed as a value (`Some(on_hold)`, `on_hold as Callback`), a struct
 field (read, set in a literal, matched in a pattern), and a type (a parameter, a return type, a literal, a generic
-argument, or a path's qualifier such as `TreeSpec` in `TreeSpec::main()`); `symbols` lists a struct's named fields as
+argument, or a path's qualifier such as `TreeSpec` in `TreeSpec::main()` or `KeepWarm` in `engine::KeepWarm::Always`); `symbols` lists a struct's named fields as
 kind `field`. A method call is one use; a name used inside its own definition (a recursive call, a method that calls
 `Self::` of the same name) is not. `find_usages name="TreeSpec::main"` gives `main`'s definition inside `TreeSpec` (an
 impl, a trait or a module, also one written `impl crate::x::TreeSpec`) and only the uses written through that path,

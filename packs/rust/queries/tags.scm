@@ -69,9 +69,13 @@
     .
     (token_tree)) @reference.call
 
-; a function passed as a value: a lone name among a call's arguments (`Some(on_hold)`, a callback)
+; a function passed as a value: a lone name among a call's arguments (`Some(on_hold)`, a callback) or cast
+; (`on_hold as Callback`)
 (arguments
     (identifier) @name) @reference.call
+
+(type_cast_expression
+    value: (identifier) @name) @reference.call
 
 ; fields: read, set in a struct literal (also as its shorthand), matched in a pattern
 (field_expression
@@ -103,6 +107,12 @@
     path: (identifier) @name
     (#match? @name "^[A-Z]")
     (#not-eq? @name "Self")) @reference.type
+
+; a capitalised qualifier reached through modules (`engine::KeepWarm::Always`, `sources::DocSource::new`)
+(scoped_identifier
+    path: (scoped_identifier
+        name: (identifier) @name
+        (#match? @name "^[A-Z]"))) @reference.type
 
 ; implementations
 

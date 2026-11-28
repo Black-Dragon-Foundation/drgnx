@@ -340,8 +340,12 @@ fn usages_through_assignments_nested_fields_and_path_calls_in_closures() {
             ),
         ];
         index(&s, &owned(&files)).await;
+        // every line a place names (a file's place lists its first eight)
         let lines = |u: &hrafn::map::Usages| -> Vec<(String, u32)> {
-            u.usages.iter().map(|x| (x.path.clone(), x.line)).collect()
+            u.usages
+                .iter()
+                .flat_map(|x| x.lines.iter().map(|l| (x.path.clone(), *l)))
+                .collect()
         };
         let u = usages(&s, View::Base, "ubatch", Scope::All, 20)
             .await
