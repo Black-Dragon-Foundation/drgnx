@@ -87,7 +87,7 @@ fn engine() -> Arc<LocalEngine> {
         record: (gguf.record)(EMBED_TEXT_VERSION),
         label: format!("the engine ({} on the row's device)", gguf.id),
         ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
-        ubatch: hrafn_embed::models::QWEN3_MAX_TOKENS,
+        ubatch: ratatoskr::search::engine::UBATCH,
         idle: ratatoskr::search::engine::IDLE,
         selfcheck: gguf
             .selfcheck()

@@ -1757,7 +1757,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
 
 - **The start.** Through `draugr`, in a process group of its own, with an allowlisted environment (`PATH`, `HOME`,
   `XDG_RUNTIME_DIR`, the locale, and the `VK_`, `MESA_`, `RADV_`, `__NV_`, `__GLX_` and `GGML_` variables) and the
-  release's folder as `LD_LIBRARY_PATH`: `llama-server -m GGUF --embedding --pooling last -c CTX -b CTX -ub CTX -ngl 999
+  release's folder as `LD_LIBRARY_PATH`: `llama-server -m GGUF --embedding --pooling last -c CTX -b CTX -ub UB -ngl 999
   --host 127.0.0.1 --port 0 --no-webui`. The port is read from its log line (`… listening on http://127.0.0.1:PORT …`, or
   the older `… port: PORT …`), and the start waits for `/health` to answer 200 (its model loaded), at most 120 s.
 - **Never cut.** A text's tokens are at most its bytes plus two (the end-of-text token that last-token pooling reads,
@@ -1768,8 +1768,14 @@ hub's clock) without one, and started again, once, when it dies inside a request
   spec's whole context (8,192) when the device's free memory and `search.vram-limit` allow it, so a longer request goes
   to the running engine: a start (process, model, self-check) cost 543 ms on an RX 7900 XTX against 22 ms for one
   text's embed, and made one edit's tier 2 take 622 ms (Hrafn Task 33). Without the memory, CTX is the longest text
-  rounded up to 512 and a request that needs more starts the engine again with more. Vectors come back in the caller's
-  order, normalised.
+  rounded up to 512 and a request that needs more starts the engine again with more. UB, the physical batch, is one
+  request's tokens (`engine::UBATCH`, 2,048), at most CTX: at the whole context the first index of 277 chunks took
+  13.9 s on the RX 7900 XTX against 7.6 s. A longer text goes alone, and llama.cpp splits it over physical batches
+  (last-token pooling allows that). Vectors come back in the caller's order, normalised.
+- **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
+  tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question is being
+  embedded, so a question waits for at most the one document request in flight. A search on a hub whose entity pass
+  and index shared the engine failed for two minutes before this.
 - **The self-check.** After each start the engine embeds the reference text of
   `hrafn-embed/data/qwen3-embedding-0.6b.selfcheck.json` and compares it with the stored F16 reference vector
   (Transformers on the safetensors in float16 on the CPU, last-token pooling, normalised; the text is a typical chunk of

@@ -3,12 +3,17 @@
 //! `search.engine.keep-warm = "always"` ([`KeepWarm::Always`]) it stays up from its first request until the hub stops.
 //!
 //! - It is started through `draugr` in a process group of its own, with an allowlisted environment, as `llama-server -m
-//!   GGUF --embedding --pooling last -c CTX -b CTX -ub CTX -ngl 999 --host 127.0.0.1 --port 0 --no-webui`: a free port
+//!   GGUF --embedding --pooling last -c CTX -b CTX -ub UB -ngl 999 --host 127.0.0.1 --port 0 --no-webui`: a free port
 //!   on the loopback, read from its log line, and the whole model on the GPU. CTX is the spec's `ctx` when the
 //!   device's free memory and `search.vram-limit` allow it, so a longer request later goes to the running process (a
 //!   start costs the process, the model and the self-check: 543 ms on an RX 7900 XTX, against 22 ms for one text's
 //!   embed). Else it is the longest text of the request rounded up to 512, and a request that needs more starts it again
-//!   with more.
+//!   with more. UB, the physical batch, is the spec's `ubatch` (one request's tokens, [`UBATCH`]), at most CTX: a physical
+//!   batch of the whole context made the first index 1.8 times slower (13.9 s against 7.6 s for 277 chunks on the RX
+//!   7900 XTX). A longer text goes alone, and llama.cpp splits it over physical batches (last-token pooling allows it).
+//! - **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
+//!   tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question's is: a
+//!   question waits for at most the one document request in flight, never for a queue of them.
 //! - It never truncates. A text's tokens are bounded by its bytes (a token is at least one byte) plus the special
 //!   tokens; a text whose bound passes the fingerprint's `max_tokens` is counted by the engine (`/tokenize`), and one
 //!   over the limit is an error back to the caller (the chunker splits long chunks): no embeddings request is sent.
@@ -42,7 +47,8 @@ pub const IDLE: Duration = Duration::from_secs(300);
 pub const ENGINE_BATCH: usize = 32;
 /// The context is a multiple of this.
 const CTX_STEP: u32 = 512;
-/// The tokens of one request and the engine's physical batch (`-ub`).
+/// The tokens of one request and the engine's physical batch (`-ub`): small enough that a question behind one request
+/// waits little, large enough for a batch of typical chunks (the module's doc).
 pub const UBATCH: u32 = 2048;
 /// The least cosine of the self-check's vector to its reference.
 pub const SELFCHECK_MIN: f32 = 0.99;
@@ -161,6 +167,28 @@ struct Shared {
     free_seen: Mutex<Option<(tokio::time::Instant, Option<u64>)>>,
     /// The device's free memory just after the engine started (with the engine's own memory taken), when known.
     free_baseline: Mutex<Option<u64>>,
+    /// Held by the one document request in flight (the module's doc, "Questions first").
+    doc_turn: tokio::sync::Mutex<()>,
+    /// The questions being embedded now: no document request is sent while it is above 0.
+    questions: tokio::sync::watch::Sender<usize>,
+    /// The document requests waiting for their turn.
+    docs_waiting: AtomicUsize,
+}
+
+/// A question being embedded: document requests wait until it ends.
+struct Question<'a>(&'a Shared);
+
+impl<'a> Question<'a> {
+    fn new(s: &'a Shared) -> Question<'a> {
+        s.questions.send_modify(|n| *n += 1);
+        Question(s)
+    }
+}
+
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        self.0.questions.send_modify(|n| *n -= 1);
+    }
 }
 
 impl Shared {
@@ -300,6 +328,9 @@ impl LocalEngine {
                 held: Mutex::new(None),
                 free_seen: Mutex::new(None),
                 free_baseline: Mutex::new(None),
+                doc_turn: tokio::sync::Mutex::new(()),
+                questions: tokio::sync::watch::Sender::new(0),
+                docs_waiting: AtomicUsize::new(0),
             }),
             identity,
         }
@@ -371,7 +402,23 @@ impl LocalEngine {
 
     /// The document requests that wait for their turn.
     pub fn docs_waiting(&self) -> usize {
-        0
+        self.shared.docs_waiting.load(Ordering::SeqCst)
+    }
+
+    /// A document request's turn: the one in flight has ended and no question is being embedded. Held until the request
+    /// is answered.
+    async fn doc_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let s = &self.shared;
+        s.docs_waiting.fetch_add(1, Ordering::SeqCst);
+        let turn = s.doc_turn.lock().await;
+        let mut questions = s.questions.subscribe();
+        // the sender lives in Shared, beside this receiver: the wait ends only by a count of 0
+        crate::soft::done(
+            questions.wait_for(|n| *n == 0).await.map(drop),
+            "questions wait_for",
+        );
+        s.docs_waiting.fetch_sub(1, Ordering::SeqCst);
+        turn
     }
 
     /// The running process's pid; none while none runs.
@@ -460,6 +507,7 @@ impl LocalEngine {
             need
         };
         let ctx_arg = ctx.to_string();
+        let ub_arg = s.ubatch.min(ctx).to_string();
         let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
         let threads = s.limits.threads(ncpu).map(|t| t.to_string());
         let mut args: Vec<OsString> = [
@@ -473,7 +521,7 @@ impl LocalEngine {
             OsStr::new("-b"),
             OsStr::new(&ctx_arg),
             OsStr::new("-ub"),
-            OsStr::new(&ctx_arg),
+            OsStr::new(&ub_arg),
             OsStr::new("--host"),
             OsStr::new("127.0.0.1"),
             OsStr::new("--port"),
@@ -751,11 +799,18 @@ impl LocalEngine {
         Err(EmbedError("the engine died twice in one request".into()))
     }
 
-    /// Vectors for TEXTS, in their order (the module's doc: never truncated, shortest first, one restart).
+    /// Vectors for TEXTS, in their order (the module's doc: never truncated, shortest first, one restart); each request
+    /// in its turn, after the questions.
     pub async fn embed_docs(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+        self.embed(texts, false).await
+    }
+
+    /// TEXTS' vectors; a QUESTION's request is sent at once, a document request in its turn ([`Self::doc_turn`]).
+    async fn embed(&self, texts: &[String], question: bool) -> Result<Vec<Vec<f32>>, EmbedError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
+        let _question = question.then(|| Question::new(&self.shared));
         let _busy = Busy::new(&self.shared);
         let max = self.spec.record.max_tokens as usize;
         let fits = |n: usize| round_ctx(n, self.spec.ctx);
@@ -785,10 +840,15 @@ impl LocalEngine {
             let ids = &order[at..at + pacer.take(&lengths)];
             let batch: Vec<String> = ids.iter().map(|&i| texts[i].clone()).collect();
             self.wait_while_held(ctx).await;
+            let turn = match question {
+                true => None,
+                false => Some(self.doc_turn().await),
+            };
             let begun = crate::clock::real_now();
             for (&i, v) in ids.iter().zip(self.batch(ctx, &batch).await?) {
                 out[i] = v;
             }
+            drop(turn);
             // the GPU busy cap: the engine rests so that busy over busy plus rest is the user's percent
             if let Some(cap) = self.spec.limits.gpu_busy {
                 crate::clock::sleep(hrafn_embed::pace::rest_after(begun.elapsed(), cap)).await;
@@ -809,7 +869,7 @@ impl LocalEngine {
             Some(i) => format!("Instruct: {i}\nQuery:{q}"),
             None => q.to_owned(),
         };
-        let mut v = self.embed_docs(&[text]).await?;
+        let mut v = self.embed(&[text], true).await?;
         v.pop()
             .ok_or_else(|| EmbedError("the engine answered no vector".into()))
     }
