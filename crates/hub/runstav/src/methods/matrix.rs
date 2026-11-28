@@ -11,8 +11,9 @@ use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// A row of the matrix: one thing an agent may do.  `unsandboxed` and `user.private` are Never in every column of
-/// every preset and no override changes them; `browser.private` is at most Ask, whatever a layer says.
+/// A row of the matrix: one thing an agent may do.  `unsandboxed`, `user.private` and `accept-level.change` are Never
+/// in every column of every preset and no override changes them; `browser.private` is at most Ask, whatever a layer
+/// says.
 ///
 /// The browser rows: `browser` is the in-sandbox browser itself (its relay ports, its host and the CDP endpoint; its
 /// network only the session's own local servers), `browser.web` lets that browser reach any public site on ports 80
