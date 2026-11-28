@@ -107,15 +107,15 @@ fn a_user_edit_after_the_agents_release_is_the_users() {
         edit(
             &p,
             "**Status:** review — built",
-            "**Status:** parked — until B2",
+            "**Status:** open — until B2",
         );
         let who = author_of(&f.db, &p).await.unwrap();
         assert_eq!(who, Author::Unattributed);
         let s = file_seen(&f.db, &p, who).await.unwrap();
         assert!(matches!(s, State::Clean { .. }), "{s:?}");
-        assert_eq!(status(&f, &p, "1").await, "parked");
+        assert_eq!(status(&f, &p, "1").await, "open");
         assert!(
-            text(&p).contains("**Status:** parked — until B2"),
+            text(&p).contains("**Status:** open — until B2"),
             "{}",
             text(&p)
         );
@@ -700,10 +700,10 @@ fn an_edit_made_while_the_hub_was_down_is_applied_at_start() {
         edit(
             &p,
             "**Status:** review — built",
-            "**Status:** parked — until B2",
+            "**Status:** open — until B2",
         );
         restart(&f.db).await.unwrap();
-        assert_eq!(status(&f, &p, "1").await, "parked");
+        assert_eq!(status(&f, &p, "1").await, "open");
         assert!(is_clean(&now(&f, &p).await));
     })
 }

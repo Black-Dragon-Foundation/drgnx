@@ -5,8 +5,8 @@
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/plans/drgnx/p.md"]}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"dry_run": false, "adopted": [{"path": "$ROOT/org/docs/plans/drgnx/p.md"}]}}}
-{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** done — merged\n\n- [ ] x\n"}
-{"do": "poll", "conn": "c", "json": {"id": 2, "method": "graph/sql", "params": {"sql": "select status from entity where kind = 'task' and json_extract(data, '$.number') = '1' and retired_tx is null", "params": []}}, "expect": {"id": 2, "result": {"rows": [["done"]]}}, "within_ms": 15000, "every_ms": 300}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** open — needs rework\n\n- [ ] x\n"}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "graph/sql", "params": {"sql": "select status from entity where kind = 'task' and json_extract(data, '$.number') = '1' and retired_tx is null", "params": []}}, "expect": {"id": 2, "result": {"rows": [["open"]]}}, "within_ms": 15000, "every_ms": 300}
 {"do": "sql_expect", "sql": "select count(*) from event where kind = 'task' and json_extract(data, '$.op') = 'file'", "rows": [[2]]}
-{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "**Status:** done — merged\n"}
+{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "**Status:** open — needs rework\n"}
 {"do": "poll", "conn": "c", "json": {"id": 3, "method": "records/mirrors", "params": {}}, "expect": {"id": 3, "result": {"mirrors": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "state": "clean"}]}}, "within_ms": 15000, "every_ms": 300}
