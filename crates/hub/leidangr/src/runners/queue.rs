@@ -3664,6 +3664,9 @@ impl Queue {
             && !st.runners.contains_key(&on)
         {
             format!("runner {on}, where its artifact is, is gone")
+        } else if not_allowed(&st.allow, &job).is_some() {
+            // an image not on the project's allow-list waits with its card: answering it places the job
+            return None;
         } else {
             let each = Self::runner_refusals(st, &job, j);
             if each.is_empty() {

@@ -5736,9 +5736,10 @@ use's `build` spec, and the consumer needs it). Two submits of one key make one 
 - **A restart** brings back an artifact build the queue made though it has no job folder (`exec::restorable`: no end,
   and a folder or a `derived.build`); without it the build's row and its stages' rows stayed queued for ever.
 - **Only the user can place it**: refused here (`local_refusal`) and by every runner for a reason only the user ends
-  (`lasting`: trust, the OS, a feature, a bench, a login, the send mode, the matrix, the allow-list), or with no runner,
-  a job ends at once (`nowhere`), naming each machine with the command that ends its refusal (`runners_say`: a bench
-  with `runner unbench NAME`). A runner unreachable or never heard from (no features known yet) keeps it waiting, and
+  (`lasting`: trust, the OS, a feature, a bench, a login, the send mode, the matrix), or with no runner, a job ends at
+  once (`nowhere`), naming each machine with the command that ends its refusal (`runners_say`: a bench with `runner
+  unbench NAME`). An image not on the project's allow-list is the exception: it waits with its card, and answering the
+  card places it. A runner unreachable or never heard from (no features known yet) keeps it waiting, and
   the wait names every machine (`runner_refusals`), never only this one.
 - **`exec/stop` of a job the queue made** (an artifact's build, no folder yet) takes it out of the queue
   (`Queue::remove`) and answers a `stopped` row; the stages waiting on it end at the next tick.
