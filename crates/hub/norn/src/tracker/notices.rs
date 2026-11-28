@@ -125,7 +125,53 @@ pub fn on_status_changed(
     if super::CLOSED.contains(&new) && !super::CLOSED.contains(&old) {
         now_ready(tx, by, task)?;
     }
+    if old != new {
+        // the wait points that waited for this status
+        let deps: Vec<i64> = {
+            let mut st = tx.sql().prepare(
+                "select dst from link where src = ?1 and kind = 'blocks' and tx_to = ?2 \
+                 and json_extract(data, '$.wait') = 'status' and json_extract(data, '$.status') = ?3 order by dst",
+            )?;
+            st.query_map((task, SENTINEL, new), |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        let cleared = Cleared::Status {
+            status: new.to_owned(),
+        };
+        for d in deps {
+            if is_ready(tx.sql(), d, tx.at())? {
+                wait_cleared(tx, by, task, d, &cleared)?;
+            }
+        }
+    }
     Ok(())
+}
+
+/// The outside agents the user bound as managers that are attached now: for each manager binding the user's txs
+/// wrote, the most recently seen `ext:` agent of its kind whose folder is the binding's root or under it.
+fn managers(conn: &Connection) -> Result<Vec<String>, urdr::SqliteError> {
+    let mut out: Vec<String> = Vec::new();
+    for b in crate::bindings::list(conn)? {
+        if b.role != crate::matrix::Role::Manager
+            || crate::bindings::role_for(conn, &b.kind, &b.root)?
+                != Some(crate::matrix::Role::Manager)
+        {
+            continue;
+        }
+        let root = b.root.to_string_lossy().trim_end_matches('/').to_owned();
+        let id: Option<String> = super::opt(conn.query_row(
+            "select id from agent where id like 'ext:%' and kind = ?1 \
+             and (cwd = ?2 or substr(cwd, 1, length(?2) + 1) = ?2 || '/') order by seen desc limit 1",
+            (&b.kind, &root),
+            |r| r.get(0),
+        ))?;
+        if let Some(id) = id
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 /// What cleared a wait point.
@@ -151,8 +197,30 @@ pub fn wait_cleared(
     waiting: i64,
     cleared: &Cleared,
 ) -> Result<Vec<String>, WriteError> {
-    let _unused = (tx.at(), by, blocker, waiting, cleared);
-    Ok(Vec::new())
+    let (Some(b), Some(w)) = (
+        entity::by_n(tx.sql(), blocker)?,
+        entity::by_n(tx.sql(), waiting)?,
+    ) else {
+        return Ok(Vec::new());
+    };
+    let what = match cleared {
+        Cleared::Status { status } => format!("is now {status}"),
+        Cleared::Landed { target, sha } => format!("landed in {target} at {sha}"),
+    };
+    let says = format!("{} {what}; {} is ready", b.id, w.id);
+    let mut who = managers(tx.sql())?;
+    if let Some(a) = &w.assignee
+        && !who.contains(a)
+    {
+        who.push(a.clone());
+    }
+    who.retain(|r| !r.is_empty() && *r != by.actor && r != "user");
+    for r in &who {
+        tell(tx, by, &w, r, &["ready"], None, Some(&says))?;
+    }
+    // what wakes a hub-run manager: its digest lists this note
+    super::ops::add_note(tx, &w, WAIT_CLEARED, &says)?;
+    Ok(who)
 }
 
 #[cfg(test)]
