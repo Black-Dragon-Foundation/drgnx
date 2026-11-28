@@ -1328,6 +1328,9 @@ full = ["after", "unit", "perf"]
         assert_eq!(g[0].job.units.as_ref().unwrap().max_age, Some(86400));
         let a = plan_with(&f, Role::Author, false, "s", &["lint"]).unwrap();
         assert_eq!(a[0].job.units.as_ref().unwrap().max_age, None);
+        // a gate stage's run makes the whole-tree record green asks for; an author's never does
+        assert!(g[0].job.units.as_ref().unwrap().whole_if_missing);
+        assert!(!a[0].job.units.as_ref().unwrap().whole_if_missing);
     }
 
     /// [D] pure
