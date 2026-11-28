@@ -33,6 +33,17 @@ kind `heading` by their text, so `symbols name="Task 23" match=prefix scope=docs
 the order given, and one with no definition says `not found`. For `symbols` the match is exact unless `match` says
 otherwise. `match=regex` with `^(a|b|c)$` works too, as one list of hits.
 
+## Exact names, keys and fields
+
+A `search` that is one identifier or setting key as written (it holds `-`, `_`, `:`, `/` or `.`, such as
+`drgnx-agents-browser-memory-high` or `search.fresh-ms`) lists the chunks that hold it literally right after its
+definitions: a key in a string or in a data file is found first even where it is no symbol, code before tests. A word
+on its own (`timer`) ranks as before.
+
+In Rust, `find_usages` counts a call through a path (`tools::names()`), a call inside a macro (`assert!(f())`), a
+constant or static used as a value (an upper-case name), and a struct field (read, set in a literal, matched in a
+pattern); `symbols` lists a struct's named fields as kind `field`. A method call is one use.
+
 ## Asking about the history
 
 Hrafn also indexes a project's commits: their messages, the lines they changed, and which definitions each one added,

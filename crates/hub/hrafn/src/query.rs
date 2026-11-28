@@ -235,7 +235,16 @@ pub(crate) fn kind_rank(kind: &str) -> u8 {
 #[derive(Default)]
 struct Lists {
     pinned: Vec<i64>,
+    /// The query as written, when it is one identifier or key (it holds `-`, `_`, `:`, `/` or `.`), and the chunks whose
+    /// words hold it as a phrase: the ones whose text holds it literally rank after the definitions, before the rest.
+    exact: Option<(String, Vec<i64>)>,
     ranked: Vec<(&'static str, Vec<i64>)>,
+}
+
+/// One token that names something exactly: a letter, and one of `- _ : / .`.
+fn exact_like(t: &str) -> bool {
+    t.chars().any(char::is_alphabetic)
+        && t.chars().any(|c| matches!(c, '-' | '_' | ':' | '/' | '.'))
 }
 
 fn ids(c: &Connection, sql: &str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<i64>> {
@@ -671,6 +680,14 @@ fn lists(
     let whole = tokens.len() == 1;
     if whole {
         out.pinned = pinned(c, &tokens[0], view)?;
+        let p = parts(&tokens[0]);
+        if exact_like(&tokens[0]) && !p.is_empty() {
+            let m = format!("{{doc body}} : {}", quoted(&p.join(" ")));
+            // a MATCH the engine cannot read is no list
+            if let Ok(found) = keywords(c, &m, view) {
+                out.exact = Some((tokens[0].clone(), found));
+            }
+        }
     }
     let mut named = Vec::new();
     for t in tokens.iter().filter(|t| identifier_like(t, whole)) {
@@ -856,6 +873,35 @@ pub async fn search(
                     .is_some_and(|m| m.class == "test" || m.generated)
                 {
                     *s *= DEMOTE;
+                }
+            }
+            // the chunks that hold the identifier as written: after the definitions, code before tests and generated
+            // files, each in the keyword ranking's order
+            if let Some((literal, ids)) = &l.exact {
+                let mut exact: Vec<i64> = Vec::new();
+                for id in ids {
+                    if l.pinned.contains(id) || exact.contains(id) {
+                        continue;
+                    }
+                    if !metas.contains_key(id)
+                        && let Some(m) = meta(c, *id, view)?
+                    {
+                        metas.insert(*id, m);
+                    }
+                    if metas.get(id).is_some_and(|m| {
+                        scope.admits(&m.class) && body(&m.embed_text).contains(literal.as_str())
+                    }) {
+                        exact.push(*id);
+                    }
+                }
+                exact.sort_by_key(|id| {
+                    let m = &metas[id];
+                    m.class == "test" || m.generated
+                });
+                rest.retain(|(id, ..)| !exact.contains(id));
+                for id in exact {
+                    routes.entry(id).or_default().insert(0, "exact");
+                    order.push((id, score.get(&id).copied().unwrap_or(0.0) + 0.5, true));
                 }
             }
             rest.sort_by(|a, b| {
