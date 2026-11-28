@@ -26,6 +26,7 @@ pub mod history;
 pub mod hub;
 pub mod jobs;
 pub mod jobs_q;
+pub mod lanes;
 pub mod matrix;
 pub mod mcp;
 pub mod notebook;
@@ -35,6 +36,7 @@ pub mod pair;
 pub mod past;
 pub mod plans;
 pub mod plugins;
+pub mod queue;
 pub mod records;
 pub mod runners;
 pub mod say;
@@ -275,8 +277,17 @@ params! {
     RecordsRead(records::RecordRead),
     RecordsForgetRoot(records::ForgetRootParams),
     RecordsAdopt(records::AdoptParams),
-    RecordsViews(Empty),
+    RecordsMirrors(Empty),
+    RecordsSaved(records::SavedParams),
     RecordsClaim(records::ClaimParams),
+    RecordsRelease(records::ClaimParams),
+    RecordsEdited(records::EditedParams),
+    QueueList(Empty),
+    QueueWrite(queue::QueueWrite),
+    LanesList(lanes::LaneList),
+    LanesBrief(lanes::LaneId),
+    FlakesList(Empty),
+    FlakesWrite(lanes::FlakeWrite),
     OutsideBind(outside::BindParams),
     OutsideUnbind(outside::UnbindParams),
     OutsideBindings(Empty),
@@ -374,6 +385,7 @@ params! {
     SearchEmbedders(Empty),
     SearchEmbedRetry(Empty),
     SearchModelDownload(search::DownloadParams),
+    SearchModelImport(search::ModelImportParams),
     SearchTyping(Empty),
     GitStage(scm::Paths),
     GitUnstage(scm::Paths),
@@ -511,6 +523,8 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(forecast::methods());
     v.extend(say::methods());
     v.extend(records::methods());
+    v.extend(queue::methods());
+    v.extend(lanes::methods());
     v.extend(comments::methods());
     v.extend(past::methods());
     v.extend(work::methods());

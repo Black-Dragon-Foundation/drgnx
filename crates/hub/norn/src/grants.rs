@@ -1,7 +1,10 @@
-//! Grants (Task 10; storage §5.5, §12.2 answers 1–2): only the user writes them, checked in urdr's write path
-//! ([`register`] puts norn's rules into the [`Guard`]: kind `grant` and `kv` keys `setting:*` need `Class::User`).
+//! Grants (Task 10; storage §5.5, §12.2 answers 1–2): only the user makes and revokes them, checked in urdr's write
+//! path ([`register`] puts norn's rules into the [`Guard`]: kind `grant` is the user's, and the `hub` actor may
+//! write a stored grant (its timer expires and retires them), never make one; `kv` keys `setting:*` need
+//! `Class::User`).
 //!
-//! A grant is an entity of kind `grant` (id `grant:<8 base36>`, no project), `status` `active` or `revoked`, `data`
+//! A grant is an entity of kind `grant` (id `grant:<8 base36>`, no project), `status` its lifecycle's word (`active`,
+//! `spent`, `revoked`, `expired`: [`crate::lifecycle::grant`], the one writer of it; an expired grant is retired), `data`
 //! `{"who": {"project": N} | {"profile": NAME} | {"session": SID}, "what": {"project": N} | "*" | {"task": N} |
 //! "options:global" | "options:project", "access": "read" | "edit-user-tasks" | "options", "names"?: [GLOB],
 //! "expires"?: unix seconds}`. An `options` grant (Urdr Task 10b; unified-settings design §13) lets agents write
@@ -26,7 +29,7 @@ use sha1::{Digest, Sha1};
 use urdr::Connection;
 use urdr::graph::entity::{self, Changes, EntityNew, Origin};
 use urdr::graph::guard::{self, Guard};
-use urdr::graph::{Class, Tx, WriteError};
+use urdr::graph::{Class, Tx, TxMeta, WriteError};
 
 use crate::project::base36;
 use crate::scope::{self, Caller};
@@ -475,7 +478,7 @@ pub struct Grant {
     /// A `task-write` grant's operations ([`op_ok`]).
     pub ops: Option<Vec<String>>,
     pub expires: Option<f64>,
-    /// `active` or `revoked`.
+    /// Its lifecycle's word: `active`, `spent`, `revoked` (an expired grant is retired, never live).
     pub status: String,
     /// A settings card's "Allow once" ([`create_options_once`]): the card whose change alone it covers.
     pub card: Option<i64>,
@@ -505,7 +508,7 @@ pub struct Filter {
 /// Put norn's class rules into GUARD: entities of kind `grant` and `kv` keys `privacy:*` are the user's; entities of kind `option` are the user's, or an agent's under a matching `options` grant
 /// ([`crate::options::rule`]).
 pub fn register(guard: &mut Guard) {
-    guard::register(guard, "grant", Class::User, GRANTS_ARE_THE_USERS);
+    guard::register_rule(guard, "grant", grant_rule);
     guard::register(guard, "run", Class::System, RUNS_ARE_THE_HUBS);
     guard::register_rule(guard, "option", crate::options::rule);
     crate::privacy::register(guard);
@@ -694,7 +697,7 @@ fn create_with(
     expires: Option<f64>,
 ) -> Result<Grant, WriteError> {
     let Extras { names, ops, card } = extras;
-    guard::check(tx.guard(), tx.meta(), "grant")?;
+    user_only(tx)?;
     if !fits(access, &what) {
         return Err(refused(match access {
             Access::Read => "a read grant opens a project or every project (*)",
@@ -938,26 +941,62 @@ pub fn matrix_grants_for(
         .collect())
 }
 
-/// Set grant ID `revoked`; false when there was no active one. The guard refuses any class but `User`, found or not.
+/// Set grant ID `revoked` ([`crate::lifecycle::grant::transition`]); false when there was no active one. Refused for
+/// any class but `User`, found or not.
 pub fn revoke(tx: &mut Tx<'_>, id: &str) -> Result<bool, WriteError> {
-    guard::check(tx.guard(), tx.meta(), "grant")?;
-    let Some(e) = entity::by_id(tx.sql(), id)? else {
-        return Ok(false);
-    };
-    if e.kind != "grant" || e.retired_tx.is_some() || e.status.as_deref() != Some("active") {
+    user_only(tx)?;
+    let active = entity::by_id(tx.sql(), id)?.is_some_and(|e| {
+        e.kind == "grant" && e.retired_tx.is_none() && e.status.as_deref() == Some("active")
+    });
+    if !active {
         return Ok(false);
     }
-    entity::update(
-        tx,
-        e.n,
-        None,
-        Changes {
-            status: Some(Some("revoked".into())),
-            ..Changes::default()
-        },
-    )?;
-    scope::grants_changed(tx.sql());
+    let caller = crate::lifecycle::caller_of(tx);
+    crate::lifecycle::grant::transition(tx, id, crate::lifecycle::grant::Event::Revoke, &caller)?;
     Ok(true)
+}
+
+/// Active grant ID covered the one change of CARD it was made for (a settings card's "Allow once"): it is spent
+/// ([`crate::lifecycle::grant::transition`]). False when it was no active grant. The user's or the hub's.
+pub fn spend(tx: &mut Tx<'_>, id: &str, card: i64) -> Result<bool, WriteError> {
+    let active = entity::by_id(tx.sql(), id)?.is_some_and(|e| {
+        e.kind == "grant" && e.retired_tx.is_none() && e.status.as_deref() == Some("active")
+    });
+    if !active {
+        return Ok(false);
+    }
+    let caller = crate::lifecycle::caller_of(tx);
+    crate::lifecycle::grant::transition(
+        tx,
+        id,
+        crate::lifecycle::grant::Event::Spend { card },
+        &caller,
+    )?;
+    Ok(true)
+}
+
+/// Making, editing and revoking a grant is the user's alone.
+fn user_only(tx: &Tx<'_>) -> Result<(), WriteError> {
+    if tx.meta().class != Class::User {
+        return Err(refused(GRANTS_ARE_THE_USERS));
+    }
+    Ok(())
+}
+
+/// The guard's rule for kind `grant`: the user's, and the hub's own moves of a stored grant's lifecycle (its timer
+/// expires and retires them: a write by the `hub` actor to a grant that exists, never a create); never an agent's,
+/// an outside agent's, an import's or a scan's.
+fn grant_rule(
+    _: &Connection,
+    meta: &TxMeta,
+    _: f64,
+    target: urdr::graph::guard::Target<'_>,
+) -> Result<(), WriteError> {
+    match meta.class {
+        Class::User => Ok(()),
+        Class::System if meta.actor == "hub" && target.origin.is_none() => Ok(()),
+        _ => Err(refused(GRANTS_ARE_THE_USERS)),
+    }
 }
 
 /// The grants CALLER may see that match FILTER (an agent or ext caller: only grants whose `who` is its own; the
@@ -1110,7 +1149,7 @@ pub fn edit(
     ops: Option<Vec<String>>,
     expires: Option<Option<f64>>,
 ) -> Result<bool, WriteError> {
-    guard::check(tx.guard(), tx.meta(), "grant")?;
+    user_only(tx)?;
     let Some(e) = entity::by_id(tx.sql(), id)? else {
         return Ok(false);
     };
@@ -1632,7 +1671,11 @@ mod tests {
                     op(&mut tx, *origin, i)
                     // Dropped: rolled back, so every case starts from the same rows.
                 };
-                if meta.class == Class::User {
+                // the hub's own timer moves a stored grant's lifecycle (expires, retires it): the store lets the
+                // `hub` actor write a grant that exists, never make one
+                let hub_move =
+                    *who == "hub" && matches!(*what, "entity::update" | "entity::retire");
+                if meta.class == Class::User || hub_move {
                     assert_eq!(got, Ok(()), "{who}: {what}");
                 } else {
                     assert_eq!(
@@ -1650,7 +1693,8 @@ mod tests {
         );
 
         // Kind `option` (Urdr Task 10b): the user writes any well-formed id; an agent only under a matching
-        // `options` grant, never a deny-listed name; every other class never.
+        // `options` grant, never a deny-listed name; an outside agent only under its card's own grant; every other
+        // class never.
         let (pa, pb) = (bare(&conn, a), bare(&conn, b));
         let ids = [
             "option:global:fill-column".to_string(),
@@ -1878,11 +1922,12 @@ mod tests {
                 new_at("option:global:agents.hook-rules".into(), None),
                 Err(options::DENIED),
             ),
+            // an outside agent is checked as an agent, but only its card's own grant covers it (work tracking §5.11)
             (
                 "an outside agent with a grant",
                 ext,
                 new_at(ids[0].clone(), None),
-                Err(options::SETTINGS_ARE_THE_USERS),
+                Err(options::NO_GRANT),
             ),
             (
                 "the hub",
@@ -2026,7 +2071,7 @@ mod tests {
                 "an outside agent's tx with the scan's tool",
                 ext_scan,
                 parsed_at(format!("option:shared/{pa}:fill-column"), Some(a)),
-                Err(options::SETTINGS_ARE_THE_USERS),
+                Err(options::NO_GRANT),
             ),
             (
                 "control: put-parsed, its shared id",
@@ -2583,6 +2628,8 @@ mod tests {
         let may = |conn: &Connection, c: &Caller, t: i64, ops: &[&str]| {
             may_write_task(conn, c, t, ops, NOW).unwrap()
         };
+        // "only I close my tasks" off: unset is on (fail closed), which makes status.done grants inert
+        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(false)));
         // no grant: nothing, for any op
         assert!(!may(&conn, &me, t1, &["note"]));
         assert!(may(&conn, &Caller::user(), tb, &["status.done"]));
@@ -2634,6 +2681,7 @@ mod tests {
         let mine = list(&conn, &me, &Filter::default(), NOW).unwrap();
         assert_eq!(mine.len(), 2, "{mine:?}");
         assert!(mine.iter().all(|g| g.access == Access::TaskWrite));
+        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(None));
     }
 
     #[test]
@@ -2754,6 +2802,9 @@ mod tests {
             What::Project(a),
             &["status.done", "note"],
         );
+        // unset is on (fail closed): the grant counts only while the setting is off
+        assert!(!may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
+        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(false)));
         assert!(may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
         crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(true)));
         assert!(!may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());

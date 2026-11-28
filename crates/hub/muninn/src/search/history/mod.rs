@@ -472,15 +472,14 @@ impl History {
     }
 
     /// The history's live key set reported to CACHE (the diff against what it last held there), the checkout its root.
+    /// Sent even with no change: a report makes the holder live and refreshed again (one released while its checkout
+    /// was away holds its keys again).
     pub async fn hold(&self, cache: &VectorCache, now_ms: i64) -> villa::Result<()> {
         let live = self.read(store::all_keys).await?;
         let io = |e: hrafn::StoreError| villa::Error::io(format!("history: {e}"));
         let held = cache.held(&self.holder, store::KIND).await.map_err(io)?;
         let added: Vec<[u8; 32]> = live.difference(&held).copied().collect();
         let removed: Vec<[u8; 32]> = held.difference(&live).copied().collect();
-        if added.is_empty() && removed.is_empty() && !held.is_empty() {
-            return Ok(());
-        }
         cache
             .hold(
                 &self.holder,
@@ -514,7 +513,8 @@ impl History {
         query::commit(self, sha, query).await
     }
 
-    /// The commits after SINCE (a sha the history has) that touched the target, newest first.
+    /// The commits after SINCE (a sha the history has: its descendants, by the parents, not by date) that touched the
+    /// target, newest first.
     pub async fn changed_since(&self, t: Target<'_>, since: &str) -> villa::Result<Vec<String>> {
         query::changed_since(self, t, since).await
     }

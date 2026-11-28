@@ -69,6 +69,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.plugins` | no | what an agent runs: the plugins in its hooks |
 | `agents.hook-rules` | no | what an agent runs: hook rules |
 | `agents.hook-rules-off` | no | switches off your hook rules |
+| `agents.hook-exempt` | yes | a project's own logs and scratch files |
 | `runners.send` | no | sends jobs to other machines |
 | `runners.heavy` | no | decides which jobs leave the machine |
 | `runners.image` | no | the image a runner uses |
@@ -83,6 +84,8 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `recordings.root` | no | a folder outside the project |
 | `records.adopt` | yes | a team's choice about its own record files |
 | `work.only-user-closes` | no | decides who may close your tasks |
+| `work.integration-branches` | yes | a team's choice of the branches its merges land in |
+| `work.flake-proof-runs` | yes | how many green runs prove a flake fixed |
 | `sandbox.proxy-pinned-addresses` | no | what the sandbox's proxies reach |
 | `search.model-mirror` | no | where models are downloaded from |
 | `search.builtin` | yes | whether the built-in model embeds the project |
@@ -92,7 +95,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `search.cache-cap` | no | a resource limit of the machine |
 | `search.battery-engine`, `search.gpus`, `search.battery-gpu`, `search.no-gpu` | no | a machine's power or GPU choice |
 | `search.gpus-noticed` | no | what you answered |
-| `search.cpu-limit`, `search.memory-limit`, `search.vram-limit`, `search.gpu-busy` | no | a resource limit of the machine |
+| `search.cpu-limit`, `search.memory-limit`, `search.vram-limit`, `search.gpu-busy`, `search.engine.keep-warm`, `search.fresh-ms` | no | a resource limit of the machine |
 | `search.ignore-rules` | no | whether dot paths and secret-looking names are left out of the index |
 
 An editor override of one of the "no" keys is not applied at once either: the hub holds it and asks you first.
@@ -136,6 +139,14 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   ratatoskr graph settings only-user-closes on
   ratatoskr graph settings only-user-closes off --project ~/work/app
   ```
+
+- **`work.integration-branches`** (default `["rel/0.1.0", "main"]`): the branches a merge of the merge queue lands in.
+  When a repository's refs move, a queued merge whose head is in one of them is marked landed, and the tasks waiting
+  for it to land are ready (`ratatoskr queue list` shows the queue). A plan's ledger branch counts as merged once it is
+  in one of them.
+
+- **`work.flake-proof-runs`** (default `3`): how many green runs after `ratatoskr flake fixed TEST COMMIT` prove a
+  flake fixed. A failure before then opens it again.
 
 - **`records.adopt`** (default `true`): whether a folder's record files (plans, specs, notes) are adopted. It is turned
   off for a folder by `records/forget-root`, which writes it to that folder's project-local file; it comes back on with

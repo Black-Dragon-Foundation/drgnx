@@ -1,0 +1,109 @@
+//! The mirrors' OS watch: a hand edit of a mirror reaches its records from the OS's word alone, with no poll.
+//! test-pattern: D (a temp org folder and work.db, the real OS watch on its folder).
+
+use super::*;
+use std::sync::Mutex;
+use stjorn::records::fixture::fix;
+
+const PLAN: &str = "# W\n\n### Task 1: a\n\n- [ ] x\n";
+
+async fn title(db: &norn::store::CoordDb) -> String {
+    db.read(|c| {
+        Ok(c.query_row(
+            "select title from entity where kind = 'task' and retired_tx is null",
+            [],
+            |r| r.get::<_, String>(0),
+        )?)
+    })
+    .await
+    .unwrap()
+}
+
+/// M1: a hand edit of a mirror is seen through the OS watch on its folder and applied: no poll, no timer.
+#[test]
+fn a_mirror_edit_is_seen_without_a_poll() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = f.root.join("docs/plans/x/w.md");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        crate::fsio::write(&p, PLAN).unwrap();
+        let r =
+            stjorn::records::adopt::adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
+                .await
+                .unwrap();
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let h = heard.clone();
+        let worker = Worker::start(
+            f.db.clone(),
+            f.hub.clone(),
+            Arc::new(move |name: &str, body| saman::lock(&h).push((name.to_owned(), body))),
+        );
+        let mut watch = Watch::start().unwrap();
+        watch.set(std::slice::from_ref(&p));
+        crate::fsio::write(&p, PLAN.replace("Task 1: a", "Task 1: renamed")).unwrap();
+        // each word of the OS is taken as it comes, until the edit's
+        while !title(&f.db).await.contains("renamed") {
+            let seen = watch.next().await.expect("the watch is open");
+            on_seen(&worker, &mut watch, seen).await;
+        }
+        assert!(
+            saman::lock(&heard)
+                .iter()
+                .any(|(n, b)| n == "mirror-state" && b["path"] == p.to_string_lossy().as_ref()),
+            "the move was broadcast"
+        );
+    })
+}
+
+/// The hooks' list follows the mirror rows: a mirror adopted outside the worker (`records/adopt`) is listed at the next
+/// follow, and gone from it once it is forgotten.
+#[test]
+fn the_hooks_list_follows_the_mirror_rows() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = f.root.join("docs/plans/x/w.md");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        crate::fsio::write(&p, PLAN).unwrap();
+        let worker = Worker::start(f.db.clone(), f.hub.clone(), Arc::new(|_: &str, _| {}));
+        let list = || -> Vec<String> {
+            let text = crate::fsio::read_to_string(stjorn::records::worker::list_file(&f.hub))
+                .unwrap_or_default();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            v["mirrors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str().map(str::to_owned))
+                .collect()
+        };
+        let mut watch = Watch::start().unwrap();
+        watch.follow(&worker).await;
+        assert!(list().is_empty(), "no mirror yet: {:?}", list());
+        stjorn::records::adopt::adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
+            .await
+            .unwrap();
+        watch.follow(&worker).await;
+        assert_eq!(list(), [p.to_string_lossy()]);
+        mirror::forget(&f.db, &p, mirror::DetachWhy::Forgot)
+            .await
+            .unwrap();
+        watch.follow(&worker).await;
+        assert!(list().is_empty(), "forgotten: {:?}", list());
+    })
+}
+
+/// A rescan names every mirror; a file event names only the mirrors among its paths (a swap file is none).
+#[test]
+fn a_rescan_names_every_mirror_and_an_event_only_its_own() {
+    let (a, b) = (PathBuf::from("/o/docs/a.md"), PathBuf::from("/o/docs/b.md"));
+    let live = [a.clone(), b.clone()];
+    assert_eq!(hits(Seen::Rescan, &live), live);
+    assert_eq!(
+        hits(
+            Seen::Files(vec![PathBuf::from("/o/docs/.a.md.mirror-swap"), b.clone()]),
+            &live
+        ),
+        [b]
+    );
+}

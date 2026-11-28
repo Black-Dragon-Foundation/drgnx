@@ -19,6 +19,7 @@ pub mod engine_pool;
 pub mod engine_setup;
 pub mod history;
 pub mod host;
+pub mod install;
 pub mod manage;
 pub mod packs;
 pub mod power;
@@ -34,7 +35,7 @@ pub use download::{Consent, DownloadError, download, download_gguf};
 
 use bifrost::Uri;
 use hrafn::Lag;
-use hrafn_embed::cache::{ModelState, model_dir, state};
+use hrafn_embed::cache::model_dir;
 use hrafn_embed::fingerprint::{Fingerprint, Identity, builtin_record};
 use hrafn_embed::{MODELS, ModelSpec, default_model};
 use runstav::paths::{Env, cache_dir};
@@ -130,15 +131,25 @@ pub trait DocEmbedder: Send + Sync {
     }
 }
 
+/// The local engine as last resolved: the key it was resolved for (the settings, the power state, the install row's
+/// version), the device set its pool runs on, and the pool or why there is none.
+struct HeldEngine {
+    key: String,
+    devices: String,
+    got: Result<Arc<engine_pool::EnginePool>, String>,
+}
+
 /// The hub's Hrafn state that is not one project's: the built-in model's worker and the local engine, each shared by
 /// every project and by the entity embedder.
 pub struct Search {
     /// `<cache>/models`.
     models: PathBuf,
     exe: PathBuf,
+    /// The models' installs: whether a model may be used is its row's.
+    installs: Arc<install::Installs>,
     builtin: Mutex<Option<Arc<worker::WorkerEmbedder>>>,
-    /// The pool and the key of the settings it was built for.
-    engine: Mutex<Option<(String, Arc<engine_pool::EnginePool>)>>,
+    /// The engine as last resolved, under the one lock every resolve holds.
+    engine: tokio::sync::Mutex<Option<HeldEngine>>,
     machine: std::sync::OnceLock<engine_pick::Machine>,
     /// The usable GPUs beyond the chosen one at the last resolve (the one-time notice offers them).
     extra: Mutex<Vec<engine_pick::EngineDevice>>,
@@ -146,16 +157,48 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn new(env: &Env) -> Search {
+    /// Hrafn's hub state for ENV, its installs' rows in RUNTIME.
+    pub fn new(env: &Env, runtime: urdr::Handle) -> Search {
         Search {
             models: models_root(env),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
+            installs: Arc::new(install::Installs::new(runtime)),
             builtin: Mutex::new(None),
-            engine: Mutex::new(None),
+            engine: tokio::sync::Mutex::new(None),
             machine: std::sync::OnceLock::new(),
             extra: Mutex::new(Vec::new()),
             offer: engine_notice::Offer::new(),
         }
+    }
+
+    /// The installs' owner.
+    pub fn installs(&self) -> &Arc<install::Installs> {
+        &self.installs
+    }
+
+    /// `<cache>/models`.
+    pub fn models(&self) -> &std::path::Path {
+        &self.models
+    }
+
+    /// The engine's GGUF as installed: its row's, with every file it describes there.
+    pub async fn engine_ready(&self) -> Option<install::Ready> {
+        let cache = self.models.parent()?.to_path_buf();
+        let models = self.models.clone();
+        self.installs
+            .ready(hrafn_embed::default_gguf().id, |assets| {
+                engine_files(&models, &cache, assets)
+            })
+            .await
+    }
+
+    /// The built-in model as installed: its row's, with every file it describes there.
+    pub async fn builtin_ready(&self) -> Option<install::Ready> {
+        let spec = default_model();
+        let dir = model_dir(&self.models, spec);
+        self.installs
+            .ready(spec.id, |_| model_files(spec, &dir))
+            .await
     }
 
     /// The usable GPUs beyond the chosen one, as the last resolve found them.
@@ -173,9 +216,11 @@ impl Search {
         self.machine.get_or_init(engine_pick::Machine::read).clone()
     }
 
-    /// The local engine pool, once CONSENTED (the user consented to the download) and its GGUF and the assets the
-    /// settings name are in the cache; never a download. Otherwise why not, and a chain that names it falls through.
-    /// It resolves the devices when the settings, the power state or the assets changed, and keeps the pool until then.
+    /// The local engine pool, once CONSENTED (the user consented to the download) and its install row says the GGUF and
+    /// its assets are installed (with their files there); never a download. Otherwise why not, and a chain that names it
+    /// falls through. It resolves the devices when the settings, the power state or the install row changed (one resolve
+    /// at a time), and keeps the pool, or why there is none, until then; a resolve that picks the same devices keeps the
+    /// pool.
     pub async fn engine(
         &self,
         consented: bool,
@@ -192,20 +237,19 @@ impl Search {
             .parent()
             .ok_or_else(not_installed)?
             .to_path_buf();
-        if !engine_install::gguf_ready(&self.models, gguf) {
-            return Err(not_installed());
-        }
-        let key = settings.key(on_battery);
+        let ready = self.engine_ready().await.ok_or_else(not_installed)?;
+        // one resolve at a time, under the lock to the end: concurrent first requests share one resolve (each lists every
+        // installed asset's devices, a process with a GPU context) and one pool
+        let mut held = self.engine.lock().await;
+        // what the choice depends on: the settings, the power state and the install row (its version)
+        let key = format!("{}|{on_battery}|{}", settings.key(), ready.version);
+        if let Some(h) = held.as_ref()
+            && h.key == key
         {
-            let held = saman::lock(&self.engine);
-            if let Some((k, pool)) = held.as_ref()
-                && *k == key
-            {
-                return Ok(pool.clone());
-            }
+            return h.got.clone().map_err(EmbedError);
         }
         let machine = self.machine();
-        let (c, st) = (cache.clone(), settings.clone());
+        let (c, st, assets) = (cache.clone(), settings.clone(), ready.assets.clone());
         let resolved = crate::clock::blocking(move || {
             engine_setup::resolve(
                 &c,
@@ -213,6 +257,7 @@ impl Search {
                 &engine_pick::Visible::from_env(),
                 &st,
                 on_battery,
+                &assets,
             )
         })
         .await
@@ -235,10 +280,43 @@ impl Search {
             engine_pick::Plan::Cpu { asset, notes, .. } => {
                 (vec![(*asset, "none".to_string())], notes.clone())
             }
-            engine_pick::Plan::Wait { why, .. } => return Err(EmbedError(why.clone())),
+            engine_pick::Plan::Wait { .. } => {
+                // kept for this key: no request resolves again until the settings, the power or the assets change
+                let why = resolved.plan.wait_text().unwrap_or_default();
+                let devices = held.as_ref().map(|h| h.devices.clone()).unwrap_or_default();
+                *held = Some(HeldEngine {
+                    key,
+                    devices,
+                    got: Err(why.clone()),
+                });
+                return Err(EmbedError(why));
+            }
         };
         for n in notes {
             tracing::info!("search: {n}");
+        }
+        // one pool per device set: another key that picks the same devices (the power state moved, the plan did not)
+        // keeps the pool and its engines
+        let devices = format!(
+            "{}|{}",
+            settings.key(),
+            members
+                .iter()
+                .map(|(a, d)| format!("{}@{d}", a.id()))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        if let Some(h) = held.as_ref()
+            && h.devices == devices
+            && let Ok(pool) = &h.got
+        {
+            let pool = pool.clone();
+            *held = Some(HeldEngine {
+                key,
+                devices,
+                got: Ok(pool.clone()),
+            });
+            return Ok(pool);
         }
         let ncpu_systemd = engine_systemd();
         let pin = Arc::new(Mutex::new((
@@ -248,15 +326,25 @@ impl Search {
         let mut lanes: Vec<(String, Arc<dyn engine_pool::Lane>, f64)> = Vec::new();
         let mut identity = None;
         for (asset, device) in members {
-            let exe = engine_install::installed(asset, &engine_install::dir_for(&cache, asset))
+            let exe = resolved
+                .assets
+                .iter()
+                .find(|s| s.asset == asset)
+                .and_then(|s| s.exe.clone())
                 .ok_or_else(not_installed)?;
             let engine = Arc::new(engine::LocalEngine::new(engine::EngineSpec {
                 exe,
                 gguf: engine_install::gguf_path(&self.models, gguf),
                 record: (gguf.record)(EMBED_TEXT_VERSION),
-                label: format!("the engine ({} on {device})", gguf.id),
+                // the status line names a warm engine: it holds its video memory between requests
+                label: match settings.keep_warm {
+                    engine::KeepWarm::Always => {
+                        format!("the engine ({} on {device}, kept warm)", gguf.id)
+                    }
+                    engine::KeepWarm::OnDemand => format!("the engine ({} on {device})", gguf.id),
+                },
                 ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
-                ubatch: hrafn_embed::models::QWEN3_MAX_TOKENS,
+                ubatch: engine::DOC_REQUEST_TOKENS,
                 idle: engine::IDLE,
                 selfcheck: gguf
                     .selfcheck()
@@ -268,6 +356,8 @@ impl Search {
                     let probe = Arc::new(engine_hold::Probe::new());
                     Arc::new(move |d: &str, own: &[i32]| probe.foreign(d, own))
                 }),
+                free: Some(Arc::new(engine_hold::free_native)),
+                keep_warm: settings.keep_warm,
             }));
             identity.get_or_insert_with(|| engine.identity());
             let rate = resolved.pin.rates.get(&device).copied().unwrap_or(0.0);
@@ -275,28 +365,30 @@ impl Search {
         }
         let identity = identity.ok_or_else(not_installed)?;
         let on_rate: engine_pool::OnRate = Box::new(move |id, rate| {
-            let mut held = saman::lock(&pin);
-            let old = held.0.rates.insert(id.to_owned(), rate);
+            let mut p = saman::lock(&pin);
+            let old = p.0.rates.insert(id.to_owned(), rate);
             // kept when it moved by a fifth, not at every batch
             if old.is_none_or(|o| (o - rate).abs() > o * 0.2)
-                && let Err(e) = held.0.save(&held.1)
+                && let Err(e) = p.0.save(&p.1)
             {
                 tracing::warn!("search: the engine's rates were not saved: {e}");
             }
         });
         let pool = Arc::new(engine_pool::EnginePool::new(lanes, identity, Some(on_rate)));
-        *saman::lock(&self.engine) = Some((key, pool.clone()));
+        *held = Some(HeldEngine {
+            key,
+            devices,
+            got: Ok(pool.clone()),
+        });
         Ok(pool)
     }
 
-    /// The built-in model's worker, once the model is `Ready` in the cache (never before, and never a download); none
-    /// while it is missing, partial or corrupt.
-    pub fn builtin(&self) -> Option<Arc<worker::WorkerEmbedder>> {
+    /// The built-in model's worker, once its install row says it is installed (and its files are there); never a
+    /// download. None while it is not.
+    pub async fn builtin(&self) -> Option<Arc<worker::WorkerEmbedder>> {
         let spec = default_model();
         let dir = model_dir(&self.models, spec);
-        if state(spec, &dir) != ModelState::Ready {
-            return None;
-        }
+        self.builtin_ready().await?;
         let mut held = saman::lock(&self.builtin);
         Some(
             held.get_or_insert_with(|| {
@@ -367,6 +459,41 @@ pub async fn store_engine_consent(db: &urdr::Handle, consent: &Consent) {
         Ok(text) => crate::gateway::kv_set(db, KV_ENGINE_CONSENT, &text).await,
         Err(e) => tracing::warn!("the engine's consent does not encode: {e}"),
     }
+}
+
+/// The files an `Installed` row of the built-in model SPEC describes, in DIR, at their sizes.
+pub fn model_files(spec: &ModelSpec, dir: &std::path::Path) -> Vec<install::Described> {
+    spec.files
+        .iter()
+        .map(|f| (dir.join(f.name), Some(f.bytes)))
+        .collect()
+}
+
+/// An engine asset by its id.
+pub fn engine_asset(id: &str) -> Option<&'static hrafn_embed::EngineAsset> {
+    hrafn_embed::models::ENGINES.iter().find(|a| a.id() == id)
+}
+
+/// The files an `Installed` row of the engine's GGUF describes: the GGUF at its size under MODELS, and each of ASSETS'
+/// `llama-server` under CACHE.
+pub fn engine_files(
+    models: &std::path::Path,
+    cache: &std::path::Path,
+    assets: &[String],
+) -> Vec<install::Described> {
+    let gguf = hrafn_embed::default_gguf();
+    let mut files = vec![(engine_install::gguf_path(models, gguf), Some(gguf.bytes))];
+    for id in assets {
+        match engine_asset(id) {
+            Some(a) => files.push((
+                engine_install::exe_path(a, &engine_install::dir_for(cache, a)),
+                None,
+            )),
+            // an asset this build does not pin: its row describes nothing this hub can run
+            None => files.push((cache.join("engines").join(id), None)),
+        }
+    }
+    files
 }
 
 /// A row of the model table, or `test-tiny` in a test-hooks build.

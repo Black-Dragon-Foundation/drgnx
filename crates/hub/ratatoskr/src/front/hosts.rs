@@ -60,7 +60,7 @@ impl Host for Front {
     fn manager(&self) -> &stjorn::manager::Managers {
         &self.core.manager
     }
-    fn records(&self) -> &stjorn::records::Views {
+    fn records(&self) -> &stjorn::records::Mirrors {
         &self.core.records
     }
     fn plugins(&self) -> &stjorn::plugins::Plugins {

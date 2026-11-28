@@ -88,6 +88,26 @@ pub fn board_column(status: &str) -> Column {
     }
 }
 
+/// What a wait point waits for (a `blocks` link's `data`: `{wait: "status", status}` or `{wait: "landed"}`; a
+/// `blocks` link without it waits for its blocker to close).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// The blocker reaches this status (or closes).
+    Status(String),
+    /// A merge carrying the blocker lands (`write::merges`); its status alone never clears it.
+    Landed,
+}
+
+impl Wait {
+    /// The link's `data`.
+    pub fn data(&self) -> serde_json::Value {
+        match self {
+            Wait::Status(s) => json!({"wait": "status", "status": s}),
+            Wait::Landed => json!({"wait": "landed"}),
+        }
+    }
+}
+
 /// One tracker operation (`task_write`'s ops; `tasks/write`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskOp {
@@ -149,6 +169,12 @@ pub enum TaskOp {
         kind: LinkName,
         dst: String,
     },
+    /// A wait point: SRC `blocks` DST until WAIT (in or across plans; `task_write op=link kind=blocks wait=…`).
+    Wait {
+        src: String,
+        dst: String,
+        wait: Wait,
+    },
     Note {
         id: String,
         text: String,
@@ -183,7 +209,7 @@ impl TaskOp {
             TaskOp::Reassign { .. } => "reassign",
             TaskOp::Split { .. } => "split",
             TaskOp::Complete { .. } => "complete",
-            TaskOp::Link { .. } => "link",
+            TaskOp::Link { .. } | TaskOp::Wait { .. } => "link",
             TaskOp::Unlink { .. } => "unlink",
             TaskOp::Label { .. } => "label",
             TaskOp::Note { .. } => "note",
@@ -195,7 +221,9 @@ impl TaskOp {
     fn subject(&self) -> Option<&str> {
         match self {
             TaskOp::Create { .. } => None,
-            TaskOp::Link { src, .. } | TaskOp::Unlink { src, .. } => Some(src),
+            TaskOp::Link { src, .. } | TaskOp::Unlink { src, .. } | TaskOp::Wait { src, .. } => {
+                Some(src)
+            }
             TaskOp::Update { id, .. }
             | TaskOp::Claim { id }
             | TaskOp::Heartbeat { id, .. }
@@ -319,6 +347,7 @@ pub fn op(tx: &mut Tx<'_>, caller: &Caller, op: TaskOp) -> Result<TaskAnswer, Wr
             ops::complete(tx, caller, &id, lease, note.as_deref())?
         }
         TaskOp::Link { src, kind, dst } => ops::link(tx, caller, &src, &kind, &dst)?,
+        TaskOp::Wait { src, dst, wait } => ops::wait_link(tx, caller, &src, &dst, &wait)?,
         TaskOp::Unlink { src, kind, dst } => ops::unlink(tx, caller, &src, &kind, &dst)?,
         TaskOp::Label { id, add, remove } => ops::label(tx, caller, &id, &add, &remove)?,
         TaskOp::Note { id, text } => ops::note(tx, caller, &id, &text)?,
@@ -423,7 +452,7 @@ pub fn accept_close(
 
 /// The op's `event` (kind `task`; `event.task` is the entity id, so excise blanks it with the task), through the one
 /// event writer.
-fn task_event(
+pub(crate) fn task_event(
     tx: &mut Tx<'_>,
     caller: &Caller,
     summary: &str,
@@ -451,9 +480,9 @@ fn task_event(
 }
 
 /// The ready tasks in SCOPE with all of LABELS (computed over `link_in`, never stored): open tracker tasks and tasks of
-/// an adopted view (`data.records.view`: the records are the source, the file their view), or claimed
-/// ones whose lease ran out) with no open `blocks` into them, no open `parent_of` child and no live lease, by
-/// priority then age, at most LIMIT.
+/// an adopted mirror (`data.records.mirror`: the records are the source, the file their mirror), or held ones whose
+/// lease ran out, with no open `blocks` into them, no open `parent_of` child and no live lease
+/// ([`crate::lifecycle::task::ready`]), by priority then age, at most LIMIT.
 pub fn ready(
     conn: &Connection,
     scope: &StoreScope,
@@ -470,12 +499,12 @@ pub fn ready(
     };
     let sql = format!(
         "select e.n from entity e where e.kind = 'task' and e.retired_tx is null \
-         and (e.origin = 'recorded' or json_extract(e.data, '$.records.view') = 1) \
+         and (e.origin = 'recorded' or json_extract(e.data, '$.records.mirror') = 1) \
          and json_extract(e.data, '$.job') is null{within} and {} \
          and not exists (select 1 from json_each(?2) w \
                          where w.value not in (select value from json_each(e.data, '$.labels'))) \
          order by coalesce(e.priority, 1000000), e.n limit ?3",
-        ready_sql()
+        crate::lifecycle::task::ready_sql()
     );
     let mut stmt = conn.prepare(&sql)?;
     let ns: Vec<i64> = stmt
@@ -491,30 +520,9 @@ pub fn ready(
     Ok(out)
 }
 
-/// The readiness condition on the entity `e` at the time `?1`.
-fn ready_sql() -> String {
-    format!(
-        "(e.status = 'open' or (e.status = 'claimed' and e.lease_until <= ?1)) \
-         and (e.lease_holder is null or e.lease_until is null or e.lease_until <= ?1) \
-         and not exists (select 1 from link l join entity b on b.n = l.src \
-                         where l.dst = e.n and l.kind = 'blocks' and l.tx_to = {SENTINEL} \
-                         and b.retired_tx is null and coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded')) \
-         and not exists (select 1 from link l join entity c on c.n = l.dst \
-                         where l.src = e.n and l.kind = 'parent_of' and l.tx_to = {SENTINEL} \
-                         and c.retired_tx is null and coalesce(c.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded'))"
-    )
-}
-
-/// Whether entity N is ready at NOW.
+/// Whether entity N is ready at NOW ([`crate::lifecycle::task::ready`], the one readiness fn).
 pub(crate) fn is_ready(conn: &Connection, n: i64, now: f64) -> Result<bool, urdr::SqliteError> {
-    conn.query_row(
-        &format!(
-            "select exists (select 1 from entity e where e.n = ?2 and {})",
-            ready_sql()
-        ),
-        (now, n),
-        |r| r.get(0),
-    )
+    crate::lifecycle::task::ready(conn, n, now)
 }
 
 fn now_secs() -> f64 {
@@ -590,7 +598,8 @@ type OnlyUserCloses = std::sync::Arc<dyn Fn(Option<&std::path::Path>) -> bool + 
 static ONLY_USER_CLOSES: std::sync::Mutex<Option<OnlyUserCloses>> = std::sync::Mutex::new(None);
 
 /// Where the answer to "does only the user close tasks?" comes from: the hub's settings, by the project's folder.
-/// Until the hub sets it (and in a process that never does) the answer is no.
+/// Until the hub sets it (and in a process that never does) the answer is yes: an unknown setting fails closed, so an
+/// agent's done is a proposal to the user, never a close.
 pub fn set_only_user_closes_source(
     f: impl Fn(Option<&std::path::Path>) -> bool + Send + Sync + 'static,
 ) {
@@ -623,7 +632,7 @@ pub(crate) fn only_user_closes(
         None => None,
     };
     let source = saman::lock(&ONLY_USER_CLOSES).clone();
-    Ok(source.is_some_and(|f| f(folder.as_deref())))
+    Ok(source.is_none_or(|f| f(folder.as_deref())))
 }
 
 /// Whether E's lease is held and not run out at NOW.
@@ -700,6 +709,9 @@ pub(crate) fn writable_task(
             _ => return Err(err),
         },
     };
+    if let Some(r) = crate::lifecycle::task::imported_not_adopted(&e) {
+        return Err(r.into());
+    }
     if is_parsed(&e) {
         return Err(from_a_file(&e, full));
     }
@@ -812,4 +824,4 @@ pub(crate) fn labels_of(e: &Ent) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

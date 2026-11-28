@@ -42,9 +42,38 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   refuses that call for the same window, so a no given by mistake is undone by waiting: after the window the
   agent's retry makes a new card you can answer again.
 - It never marks a task done (unless you gave it a `status.done` write grant, below), approves a record, pushes,
-  merges, starts or steers agents, spends, or changes settings, whatever the matrix says for its role.
+  merges, starts or steers agents, or spends, whatever the matrix says for its role.
+- It never changes a setting by itself. Its `settings_change` makes a card ("ext:claude:… asks to set fill-column to
+  100") with the setting, the old and new value, the scope and its reason; nothing changes until you answer with
+  `ratatoskr card settle CARD once` (the change goes to the editor as the agent's, which you can undo) or `refuse`.
+  Every change asks again: no grant of yours lets one through without a card. Security settings (the deny-list) are
+  refused outright, with no card.
+- Only an agent you bound as `manager` records your decisions (`record_decision` with `origin: needs-user` and your
+  words quoted as a source); they stay proposed until you accept them, and each becomes a file under
+  `docs/decisions/<repo>/` that search finds.
 - It never runs drgnx jobs: you start those, and drgnx's own agents run them.
 - Its decisions are always proposals, and each names where it comes from.
+- It reads the merge queue with `queue_read`; only an agent you bound as `manager` changes it with `queue_write` (add
+  a merge of a repository, its home folder's unless it names `repo`; order, gating, ready with a green run on the
+  merge's head, refuse with a reason). You see and change the same queue with
+  `ratatoskr queue list|add [--repo DIR]|order|refuse`. A merge queued again after it landed is a new one; a merge
+  whose branch is gone, whose target is not one of `work.integration-branches`, or that waits a day after its gate
+  is refused, with the reason shown. drgnx marks a merge landed itself when its head is in one of
+  `work.integration-branches`, and a task waiting for it (`task_write op=link kind=blocks wait=landed`) becomes ready;
+  the manager and the waiting task's assignee are told. No agent is started by it.
+- It keeps its lane of a plan with `lane_write` (its branch, worktree and base; its current task, next step, last run
+  and waits) and reads the lanes with `lane_read`: `lane_read plan=PLAN` lists them, `lane_read lane=LANE` answers
+  the lane's resume brief, everything an agent picking the lane up needs first. drgnx keeps each lane's head and
+  uncommitted count current itself. You see the same with `ratatoskr lane list|brief`.
+- It reads the flake register with `flake_read`: the tests that failed where their branch changed nothing. You own
+  and fix them with `ratatoskr flake own|fixed`, or end one with `ratatoskr flake wontfix TEST REASON`. A fix is
+  proved only by passing runs whose tree has the fix commit.
+- `graph_read op=overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
+  repository) will collide: the paths both touch, now or in tasks to come, each `trivial` or a `conflict`.
+- An adopted plan or spec file is a mirror of its records: drgnx's own agents get their file write refused with the
+  tools to use (`task_write`, `plan_write`, `records_write`). An outside agent's shell command that changes a mirror
+  is held with its bytes (its harness hook claims the file before the command and releases it after), so the file is
+  never rendered over until you answer.
 - Every change it makes is its own entry in the history, so `ratatoskr graph revert --tx N` undoes it.
 
 An agent can ask what the grants you made let it do: its tool `my_grants` lists the active grants that apply to it (its
@@ -73,11 +102,12 @@ ratatoskr task ready --project aa          # the tasks nothing blocks and nobody
 ratatoskr task show task:aa-00001 [--history]   # one task: its fields, links and notes (and every version)
 ratatoskr task status task:aa-00001 done   # set a task's status (a status the tracker knows)
 ratatoskr plan status plan:aa-00002 3 done # set a task of a plan; done also ticks its steps in the file
-ratatoskr records status                   # the record view files and their conflicts
+ratatoskr records status                   # the record files and their conflicts
 ratatoskr records conflict spec:aa-00004   # a conflicted record: the file's text and the graph's
 ratatoskr records resolve spec:aa-00004 --keep file   # keep the file's text (or `graph`: write the graph's back)
-ratatoskr records adopt docs/plans/x.md --dry-run   # adopt a plan, spec or decision as a view of its records (once)
-ratatoskr records views                    # the adopted views: edit them by hand; agents change the records by tools
+ratatoskr records adopt docs/plans/x.md --dry-run   # adopt a plan, spec or decision as a mirror of its records (once)
+ratatoskr records mirrors                  # the mirrors and their states: edit them by hand; agents change the records by tools
+ratatoskr records release --agent ID       # end every claim an agent's session still holds (its hook does this at the end)
 ratatoskr graph settings only-user-closes on          # "only I close my tasks" (no argument shows it)
 ```
 

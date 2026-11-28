@@ -2,11 +2,12 @@
 //! reference graphs (`graph.rs`). Kept for
 //! one store generation (the store thread's own changes and other connections' commits), so a query between two index
 //! writes reads neither again. At 100,000 chunks the lag probes were 38 ms and the scan of the vectors 28 ms of each
-//! query.
+//! query. The vectors' sign bits outlive a generation: a change is followed (new keys looked up, new vectors appended),
+//! never read whole again.
 
 use crate::tree::View;
 use rusqlite::Connection;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The counts of a view's lag that need a pass over the store.
@@ -19,19 +20,64 @@ pub(crate) struct Counts {
 }
 
 /// A model's vectors of one size: each key, and its sign bits (`BYTES` a vector, in the keys' order). About 32 bytes
-/// plus a bit a dimension per vector: 8 MB for 100,000 vectors of 384 dimensions.
+/// plus a bit a dimension per vector: 8 MB for 100,000 vectors of 384 dimensions. They are read whole once; after that
+/// a change is followed, not read again (Hrafn Task 37): the store's keys that came are looked up and those that went
+/// are dropped (`ours`), and the cache's vectors written since (`last_used` past `mark`) are appended.
 pub(crate) struct Signs {
     pub model: String,
     pub dims: usize,
     pub bytes: usize,
     pub keys: Vec<[u8; 32]>,
     pub bits: Vec<u8>,
+    /// The store's embeddable keys as of the last read.
+    pub ours: HashSet<[u8; 32]>,
+    /// The keys held here (those of `keys`).
+    pub have: HashSet<[u8; 32]>,
+    /// The cache's highest `last_used` read.
+    pub mark: i64,
 }
 
 impl Signs {
     pub fn get(&self, i: usize) -> &[u8] {
         &self.bits[i * self.bytes..(i + 1) * self.bytes]
     }
+
+    /// KEY's sign bits (BITS, `bytes` of them) added at the end.
+    pub fn push(&mut self, key: [u8; 32], bits: &[u8]) {
+        if self.have.insert(key) {
+            self.keys.push(key);
+            self.bits.extend_from_slice(&bits[..self.bytes]);
+        }
+    }
+
+    /// The keys that are no longer the store's dropped (the rest keep their order).
+    pub fn keep_ours(&mut self) {
+        if self.have.iter().all(|k| self.ours.contains(k)) {
+            return;
+        }
+        let (keys, bits) = (
+            std::mem::take(&mut self.keys),
+            std::mem::take(&mut self.bits),
+        );
+        self.have.clear();
+        for (i, key) in keys.into_iter().enumerate() {
+            if self.ours.contains(&key) {
+                self.have.insert(key);
+                self.keys.push(key);
+                self.bits
+                    .extend_from_slice(&bits[i * self.bytes..(i + 1) * self.bytes]);
+            }
+        }
+    }
+}
+
+/// What moved since the sign bits were last brought up to date.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Behind {
+    /// The store was written: its keys may have come or gone.
+    pub store: bool,
+    /// The cache's writer committed: vectors may have come.
+    pub cache: bool,
 }
 
 #[derive(Default)]
@@ -41,24 +87,34 @@ pub(crate) struct Memo {
     vectors: Option<Option<(String, i64)>>,
     pub lag: HashMap<(Option<String>, View), Counts>,
     pub signs: Option<Signs>,
+    /// What the sign bits have not followed yet.
+    pub behind: Behind,
+    /// How often the sign bits were read whole (every vector of the cache): [`crate::query::sign_loads`].
+    pub sign_loads: u64,
     pub graphs: crate::graph::Graphs,
 }
 
 impl Memo {
-    /// The memo as of the store's state now: emptied when anything was written since it was filled. What reads the
-    /// vectors (the lag, the sign bits) goes too when another cache is attached or the cache's writer committed; the
-    /// graphs, which read no vector, stay then.
+    /// The memo as of the store's state now: emptied when anything was written since it was filled. The lag goes too
+    /// when another cache is attached or the cache's writer committed; the graphs, which read no vector, stay then. The
+    /// sign bits are kept and marked [`Behind`] (the query follows the change), unless another cache file is attached.
     pub fn at(&mut self, c: &Connection) -> rusqlite::Result<&mut Memo> {
         let now = Some(generation(c)?);
         let vectors = Some(attached(c)?);
         if self.generation != now {
             self.lag.clear();
-            self.signs = None;
             self.graphs.clear();
+            self.behind.store = true;
             self.generation = now;
-        } else if self.vectors != vectors {
+        }
+        if self.vectors != vectors {
             self.lag.clear();
-            self.signs = None;
+            let file = |v: &Option<Option<(String, i64)>>| v.clone().flatten().map(|(f, _)| f);
+            if file(&self.vectors) == file(&vectors) {
+                self.behind.cache = true;
+            } else {
+                self.signs = None;
+            }
         }
         self.vectors = vectors;
         Ok(self)
@@ -67,7 +123,7 @@ impl Memo {
 
 /// The store's generation: the changes this connection made (every write runs on the store thread's one connection) and
 /// SQLite's `data_version`, which moves when another connection commits.
-fn generation(c: &Connection) -> rusqlite::Result<(u64, i64)> {
+pub(crate) fn generation(c: &Connection) -> rusqlite::Result<(u64, i64)> {
     Ok((
         c.total_changes(),
         c.query_row("pragma data_version", [], |r| r.get(0))?,

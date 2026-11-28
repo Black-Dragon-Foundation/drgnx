@@ -115,11 +115,14 @@ pub fn wrap(
     )
 }
 
-/// The VRAM a start of the engine needs, in MiB: the weights, the runtime's own, the KV cache and the compute buffer
-/// (each a rough per-token figure of the 0.6B embedding model; the check after the start compares it with the device).
+/// The VRAM a start of the engine needs, in MiB: the weights, the runtime's own, the KV cache (7/64 MiB a token of
+/// the context) and the compute buffer (17/256 MiB a token of the physical batch, [`super::engine::PHYSICAL_BATCH`] at
+/// most). The figures are the 0.6B embedding model's in llama.cpp b12200 on an RTX 2060: 896 MiB of KV at 8,192, and
+/// a compute buffer of 136 MiB at `-ub 2048` (544 at 8,192). The check after the start compares it with the device.
 pub fn vram_need_mib(gguf_bytes: u64, ctx: u32) -> u64 {
     const RUNTIME: u64 = 300;
-    gguf_bytes.div_ceil(1 << 20) + RUNTIME + u64::from(ctx) * 3 / 8
+    let ub = ctx.min(super::engine::PHYSICAL_BATCH);
+    gguf_bytes.div_ceil(1 << 20) + RUNTIME + u64::from(ctx) * 7 / 64 + u64::from(ub) * 17 / 256
 }
 
 /// Whether NEED MiB may start on a device with FREE MiB (unknown: not checked) under the user's CEILING.

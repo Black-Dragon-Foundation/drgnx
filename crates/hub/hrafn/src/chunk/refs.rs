@@ -3,14 +3,17 @@
 //! - **tree-sitter languages** run the pack's `queries/tags.scm` and keep the matches with a `@reference.*` capture,
 //!   whose `@name` is the name: the grammar's own tags query for Rust, Python, JavaScript, Go and Java; TypeScript's
 //!   (types, `new`) with the calls added; small ones of our own for C (calls; its query has definitions only) and
-//!   shell (commands; bash ships none).
+//!   shell (commands; bash ships none). Rust's adds calls through a path or inside a macro's tokens, fields (read, set,
+//!   matched), upper-case constants and types (named as a type, or as a capitalised path's qualifier). A name node two
+//!   patterns match counts once. A Rust name reached through a path counts a second time as `Q::name`, Q the path's
+//!   last segment ([`qualifier`]).
 //! - **Emacs Lisp** takes the symbol atoms of each top-level form, minus the name the form defines, keywords, `&`
 //!   markers, `t`, `nil` and the special forms and core macros ([`LISP_SKIP`]).
 //! - Org, Markdown and text have none. A name shorter than 2 characters is dropped.
 
 use super::definers;
 use super::ts::Kind;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 use tree_sitter::{CaptureQuantifier, Node, Query, QueryCursor, StreamingIterator, Tree};
 
@@ -158,6 +161,8 @@ pub(super) fn of_tree_with(q: &Query, tree: &Tree, text: &str) -> Vec<Ref> {
         .map(|c| c.starts_with("reference"))
         .collect();
     let mut tally = Tally::default();
+    // a name node that two patterns match (a method call is also a field expression) is one use
+    let mut seen: HashSet<usize> = HashSet::new();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(q, tree.root_node(), text.as_bytes());
     while let Some(m) = matches.next() {
@@ -165,12 +170,36 @@ pub(super) fn of_tree_with(q: &Query, tree: &Tree, text: &str) -> Vec<Ref> {
             continue;
         }
         for c in m.captures().iter().filter(|c| c.index == name_ix) {
+            if !seen.insert(c.node.id()) {
+                continue;
+            }
             if let Ok(name) = c.node.utf8_text(text.as_bytes()) {
                 tally.add(name, line_of(c.node));
+                if let Some(q) = qualifier(c.node, text) {
+                    tally.add(&format!("{q}::{name}"), line_of(c.node));
+                }
             }
         }
     }
     tally.done()
+}
+
+/// The last segment of the path a name node N is reached through, when N is the name of a Rust path
+/// (`TreeSpec::main`, `crate::flakes::on_hold`: `TreeSpec`, `flakes`): the qualified name `Q::name` is a reference of
+/// its own, which `find_usages` asks for by `Type::name`. `self`, `Self`, `super` and `crate` qualify nothing.
+fn qualifier<'t>(n: Node, text: &'t str) -> Option<&'t str> {
+    let parent = n.parent()?;
+    if parent.kind() != "scoped_identifier" || parent.child_by_field_name("name")? != n {
+        return None;
+    }
+    let path = parent.child_by_field_name("path")?;
+    let last = match path.kind() {
+        "identifier" => path,
+        "scoped_identifier" => path.child_by_field_name("name")?,
+        _ => return None,
+    };
+    let q = last.utf8_text(text.as_bytes()).ok()?;
+    (!matches!(q, "self" | "Self" | "super" | "crate")).then_some(q)
 }
 
 /// The references of an Emacs Lisp file: TREE is its parse of TEXT.

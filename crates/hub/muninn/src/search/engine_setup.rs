@@ -2,7 +2,8 @@
 //! devices they list, and the [`Plan`] that follows. One function ([`resolve`]) serves the engine's start, `doctor` and
 //! the download's consent, so they never disagree about the pinned device.
 
-use super::engine_install::{dir_for, installed};
+use super::engine::KeepWarm;
+use super::engine_install::{dir_for, exe_path};
 use super::engine_limits::Limits;
 use super::engine_pick::{
     self, BatteryGpu, Config, EngineDevice, GpuSet, Machine, NoGpu, Pin, Plan, VendorPick, Visible,
@@ -16,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub struct EngineSettings {
     pub cfg: Config,
     pub limits: Limits,
+    /// `search.engine.keep-warm` (default `always`).
+    pub keep_warm: KeepWarm,
     /// A setting whose value is refused: it is named in `doctor`, and its default holds.
     pub errors: Vec<String>,
 }
@@ -50,12 +53,16 @@ impl EngineSettings {
         };
         s.cfg = cfg;
         s.limits = limits;
+        s.keep_warm = match v.search_engine_keep_warm.as_deref() {
+            Some("on-demand") => KeepWarm::OnDemand,
+            _ => KeepWarm::Always,
+        };
         s
     }
 
-    /// What the engine's choice depends on, as a key: a different one builds the pool again.
-    pub fn key(&self, on_battery: bool) -> String {
-        format!("{:?}|{:?}|{on_battery}", self.cfg, self.limits)
+    /// What the engines depend on of the settings, as a key: a different one builds the pool again.
+    pub fn key(&self) -> String {
+        format!("{:?}|{:?}|{:?}", self.cfg, self.limits, self.keep_warm)
     }
 }
 
@@ -78,13 +85,15 @@ pub struct Resolved {
     pub pin_path: PathBuf,
 }
 
-/// Resolves the engine for CACHE (the hub's cache folder). It runs each installed asset's `--list-devices`.
+/// Resolves the engine for CACHE (the hub's cache folder), INSTALLED the assets the engine's install row names (their
+/// ids). It runs each installed asset's `--list-devices`.
 pub fn resolve(
     cache: &Path,
     machine: &Machine,
     vis: &Visible,
     st: &EngineSettings,
     on_battery: bool,
+    installed: &[String],
 ) -> Resolved {
     let picks = engine_pick::vendor_picks(machine, vis);
     // every vendor's asset is listed (a settings change to "all" needs no second look), the download takes the chosen ones
@@ -97,7 +106,9 @@ pub fn resolve(
         wanted.push(a);
     }
     for asset in wanted {
-        let exe = installed(asset, &dir_for(cache, asset));
+        let exe = installed
+            .contains(&asset.id())
+            .then(|| exe_path(asset, &dir_for(cache, asset)));
         let devices = exe
             .as_deref()
             .map(|e| engine_pick::parse_devices(&super::engine_doctor::list_devices(e)));
@@ -127,6 +138,7 @@ pub fn resolve(
             (NoGpu::Cpu | NoGpu::CpuIdle, Some(s)) if s.exe.is_none() => Plan::Wait {
                 why: format!("the CPU engine is not installed: {}", s.asset.id()),
                 options: Vec::new(),
+                notes: Vec::new(),
             },
             _ => engine_pick::plan(&picks, &st.cfg, &listed, &pin.rates, on_battery),
         }
@@ -185,4 +197,22 @@ pub fn consent_text(model: &str, given: u64, items: &[(String, u64)]) -> (u64, S
         total.div_ceil(1 << 20)
     ));
     (total, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `search.engine.keep-warm` reaches the engine's settings: `on-demand` lets the idle timer end it, anything else
+    /// (unset included) keeps it warm, and the pool's key tells the two apart.
+    #[test]
+    fn keep_warm_comes_from_the_setting() {
+        let mut v = Values::default();
+        let warm = EngineSettings::from_values(&v);
+        assert_eq!(warm.keep_warm, KeepWarm::Always);
+        v.search_engine_keep_warm = Some("on-demand".into());
+        let cold = EngineSettings::from_values(&v);
+        assert_eq!(cold.keep_warm, KeepWarm::OnDemand);
+        assert_ne!(warm.key(), cold.key());
+    }
 }

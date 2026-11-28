@@ -29,6 +29,14 @@ pub struct Listed {
     ends: Mutex<HashMap<String, Vec<(Class, String)>>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Listed {
+    /// The groups TREE needs, as a listing of it would have found them (a test's gate runs no listing).
+    pub fn seed(&self, tree: &str, groups: Vec<Check>) {
+        saman::lock(&self.by_tree).insert(tree.to_owned(), groups);
+    }
+}
+
 /// What the groups say about a batch.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Gate {
@@ -324,6 +332,10 @@ pub async fn gate(
     // a row that failed, then passed on the same tree holds the batch: flakes are fixed at the cause
     let flakes = vordr::gates::flake_holds(pack, &evidence);
     if !flakes.is_empty() {
+        // each held row is a flake in the register
+        if let Err(err) = crate::flakes::on_hold(&front.writer().db, &flakes, &key).await {
+            tracing::warn!("the flake register: {err}");
+        }
         let why = format!("flaky rows in the batch's groups: {}", flakes.join(", "));
         follow(
             front,

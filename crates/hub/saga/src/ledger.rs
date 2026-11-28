@@ -47,6 +47,114 @@ pub fn render(doc: &LedgerDoc) -> String {
     out
 }
 
+/// One file a ledger's moved-file map moved: `from` to `to` in WAVE (the `## Wave …` section it is under; empty
+/// outside one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    pub from: String,
+    pub to: String,
+    pub wave: String,
+}
+
+/// The files TEXT's moved-file maps move: in every bullet that starts with `Moved` (and the bullets under it), each
+/// run of backticked paths before `->` or `→` goes to the backticked path after it (a folder, ending in `/`, keeps
+/// each file's name).  A span with a brace or `::` in it is no path and is skipped.
+pub fn moves(text: &str) -> Vec<Moved> {
+    let mut out = Vec::new();
+    let mut wave = String::new();
+    // the bullets: (indent, text joined over its continuation lines)
+    let mut bullets: Vec<(usize, String, String)> = Vec::new();
+    for line in text.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let t = line.trim();
+        if let Some(h) = t.strip_prefix("## ") {
+            wave = h
+                .strip_prefix("Wave ")
+                .map(|w| {
+                    let end = [" —", " –", " (", ":"]
+                        .iter()
+                        .filter_map(|m| w.find(m))
+                        .min()
+                        .unwrap_or(w.len());
+                    format!("Wave {}", w[..end].trim())
+                })
+                .unwrap_or_default();
+            continue;
+        }
+        if let Some(b) = t.strip_prefix("- ") {
+            bullets.push((indent, b.to_owned(), wave.clone()));
+        } else if !t.is_empty()
+            && indent > 0
+            && let Some(last) = bullets.last_mut()
+        {
+            last.1.push(' ');
+            last.1.push_str(t);
+        } else if t.is_empty() {
+            // a blank line ends the bullet list's continuation
+            bullets.push((0, String::new(), wave.clone()));
+        }
+    }
+    let mut moved_at: Option<usize> = None;
+    for (indent, b, w) in &bullets {
+        if moved_at.is_some_and(|m| *indent <= m) || b.is_empty() {
+            moved_at = None;
+        }
+        if b.starts_with("Moved") {
+            moved_at = Some(*indent);
+        }
+        if moved_at.is_some() {
+            out.extend(moves_in(b, w));
+        }
+    }
+    out
+}
+
+/// The moves one bullet's text B names.
+fn moves_in(b: &str, wave: &str) -> Vec<Moved> {
+    // the backticked spans and the text between them
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while let Some(s) = b[at..].find('`') {
+        let start = at + s + 1;
+        let Some(e) = b[start..].find('`') else { break };
+        spans.push((start, start + e));
+        at = start + e + 1;
+    }
+    let text = |i: usize| &b[spans[i].0..spans[i].1];
+    let gap = |i: usize| &b[spans[i - 1].1 + 1..spans[i].0 - 1];
+    let path = |s: &str| !s.is_empty() && !s.contains(['{', '}', ' ']) && !s.contains("::");
+    let mut out = Vec::new();
+    for i in 1..spans.len() {
+        if !matches!(gap(i).trim(), "->" | "→") || !path(text(i)) {
+            continue;
+        }
+        let to = text(i);
+        let mut group = Vec::new();
+        let mut j = i - 1;
+        loop {
+            let from = text(j);
+            if path(from) {
+                let to = if to.ends_with('/') {
+                    format!("{to}{}", from.rsplit('/').next().unwrap_or(from))
+                } else {
+                    to.to_owned()
+                };
+                group.push(Moved {
+                    from: from.to_owned(),
+                    to,
+                    wave: wave.to_owned(),
+                });
+            }
+            if j == 0 || !matches!(gap(j).trim(), "," | "and" | ", and") {
+                break;
+            }
+            j -= 1;
+        }
+        out.extend(group.into_iter().rev());
+    }
+    out
+}
+
 /// A line of a ledger that says tasks are done: `Task 7: complete (commits a1b2c3d..e4f5a6b, tests: ...)`,
 /// `Task 3-5: complete (commit 1234567 ...)`, `Task 22b: complete`.
 #[derive(Debug, Clone, PartialEq, Eq)]

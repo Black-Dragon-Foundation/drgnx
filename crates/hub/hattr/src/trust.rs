@@ -145,6 +145,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         D,
         "switches off the user's hook rules",
     ),
+    (
+        "agents.hook-exempt",
+        A,
+        "a project's own logs and scratch files",
+    ),
     ("runners.send", D, "sends jobs to other machines"),
     ("runners.heavy", D, "decides which jobs leave the machine"),
     ("runners.image", D, "the image a runner uses"),
@@ -175,6 +180,16 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "work.only-user-closes",
         D,
         "decides who may close the user's tasks",
+    ),
+    (
+        "work.integration-branches",
+        A,
+        "a team's choice of the branches its merges land in",
+    ),
+    (
+        "work.flake-proof-runs",
+        A,
+        "how many green runs prove a flake fixed",
     ),
     (
         "sandbox.proxy-pinned-addresses",
@@ -208,6 +223,12 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
     ("search.memory-limit", D, "a resource limit of the machine"),
     ("search.vram-limit", D, "a resource limit of the machine"),
     ("search.gpu-busy", D, "a resource limit of the machine"),
+    (
+        "search.engine.keep-warm",
+        D,
+        "a resource limit of the machine",
+    ),
+    ("search.fresh-ms", D, "a resource limit of the machine"),
     (
         "search.ignore-rules",
         D,

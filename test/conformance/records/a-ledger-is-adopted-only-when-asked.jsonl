@@ -1,0 +1,9 @@
+{"scenario": "records/a-ledger-is-adopted-only-when-asked", "requires": ["v1", "test-hooks"], "doc": "records/adopt refuses a *.ledger.md by its name (ledgers are not adopted until the user turns that on) and adopts it with ledgers: true."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.ledger.md", "text": "# P — ledger\n\n## Builder\n\nStarted.\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/plans/drgnx/p.ledger.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"dry_run": false, "adopted": [], "problems": [{"file": "$ROOT/org/docs/plans/drgnx/p.ledger.md", "line": 1}]}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/plans/drgnx/p.ledger.md"], "ledgers": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"dry_run": false, "adopted": [{"path": "$ROOT/org/docs/plans/drgnx/p.ledger.md"}], "problems": []}}}

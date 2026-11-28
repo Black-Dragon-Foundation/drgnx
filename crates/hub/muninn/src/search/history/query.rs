@@ -61,11 +61,33 @@ fn score(row: &hrafn::QuantRow, v: &[f32]) -> f64 {
     dot * row.scale
 }
 
-/// The commits that touched PATH, newest first, through its renames: `(sha, path it had there)`.
+/// COMMITS (`(sha, time)`) newest first: by time; in one second, a commit before its parents ([`store::depths`]);
+/// then by sha.
+async fn newest_first(h: &History, commits: Vec<(String, i64)>) -> villa::Result<Vec<String>> {
+    let probe = commits.clone();
+    let depth = h.read(move |c| store::depths(c, &probe)).await?;
+    let d = |s: &str| depth.get(s).copied().unwrap_or(0);
+    let mut v = commits;
+    v.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| d(&b.0).cmp(&d(&a.0)))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    Ok(v.into_iter().map(|(s, _)| s).collect())
+}
+
+/// Every commit, newest first ([`newest_first`]).
+async fn all_newest_first(h: &History) -> villa::Result<Vec<String>> {
+    let all = h.read(store::all_commits).await?;
+    newest_first(h, all.into_iter().map(|(s, t, _)| (s, t)).collect()).await
+}
+
+/// The commits that touched PATH, newest first, through its renames: `(sha, path it had there)`. An old path's
+/// commits are the rename's ancestors (by the parents: a date says nothing after a rebase).
 async fn by_path(h: &History, path: &str) -> villa::Result<Vec<(String, String)>> {
     let mut out: Vec<(String, String, i64)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let mut todo: Vec<(String, i64)> = vec![(path.to_string(), i64::MAX)];
+    let mut todo: Vec<(String, Option<HashSet<String>>)> = vec![(path.to_string(), None)];
     let mut followed: HashSet<String> = HashSet::new();
     while let Some((p, before)) = todo.pop() {
         if !followed.insert(p.clone()) {
@@ -73,17 +95,25 @@ async fn by_path(h: &History, path: &str) -> villa::Result<Vec<(String, String)>
         }
         let q = p.clone();
         for (sha, time, old) in h.read(move |c| store::touching(c, &q)).await? {
-            if time > before || !seen.insert(sha.clone()) {
+            if before.as_ref().is_some_and(|b| !b.contains(&sha)) || !seen.insert(sha.clone()) {
                 continue;
             }
             if let Some(old) = old {
-                todo.push((old, time));
+                let s = sha.clone();
+                todo.push((old, Some(h.read(move |c| store::ancestors(c, &s)).await?)));
             }
             out.push((sha, p.clone(), time));
         }
     }
-    out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-    Ok(out.into_iter().map(|(s, p, _)| (s, p)).collect())
+    let order = newest_first(h, out.iter().map(|(s, _, t)| (s.clone(), *t)).collect()).await?;
+    let mut path_of: HashMap<String, String> = out.into_iter().map(|(s, p, _)| (s, p)).collect();
+    Ok(order
+        .into_iter()
+        .filter_map(|s| {
+            let p = path_of.remove(&s)?;
+            Some((s, p))
+        })
+        .collect())
 }
 
 pub(super) async fn commits(
@@ -113,14 +143,17 @@ pub(super) async fn commits(
         let n = name.clone();
         let life = h.read(move |c| store::symbol_life(c, &n)).await?;
         let mut seen = HashSet::new();
-        let mut life_order = Vec::new();
-        for (sha, _, path, ch) in life {
+        let mut timed = Vec::new();
+        for (sha, time, path, ch) in life {
             if seen.insert(sha.clone()) {
                 change.insert(sha.clone(), ch);
                 path_of.entry(sha.clone()).or_insert(path);
-                life_order.push(sha);
+                timed.push((sha, time));
             }
         }
+        // oldest first: the newest-first order turned round
+        let mut life_order = newest_first(h, timed).await?;
+        life_order.reverse();
         narrow(&mut allowed, life_order.iter().cloned().collect());
         order = life_order;
     }
@@ -220,21 +253,21 @@ pub(super) async fn commits(
     } else if !order.is_empty() || allowed.is_some() {
         order.iter().map(|s| (s.clone(), 0.0)).collect()
     } else {
-        h.read(store::all_commits)
+        all_newest_first(h)
             .await?
             .into_iter()
-            .map(|(s, _, _)| (s, 0.0))
+            .map(|s| (s, 0.0))
             .collect()
     };
     if let Some(a) = &allowed {
         list.retain(|(s, _)| a.contains(s));
         if !ranked && q.path.is_none() && q.symbol.is_none() {
             // `only` alone: newest first
-            let all = h.read(store::all_commits).await?;
-            list = all
+            list = all_newest_first(h)
+                .await?
                 .into_iter()
-                .filter(|(s, _, _)| a.contains(s))
-                .map(|(s, _, _)| (s, 0.0))
+                .filter(|s| a.contains(s))
+                .map(|s| (s, 0.0))
                 .collect();
         }
     }
@@ -353,7 +386,10 @@ pub(super) async fn changed_since(
             "sha: the history has no commit {since}"
         )));
     };
-    let after = |time: i64, sha: &str| time > base.time && sha != base.sha;
+    // after the base: its descendants, by the parents (a rebase keeps author dates, so a time says nothing)
+    let b = base.sha.clone();
+    let later = h.read(move |c| store::descendants(c, &b)).await?;
+    let after = |_: i64, sha: &str| later.contains(sha);
     let mut out: Vec<(i64, String)> = Vec::new();
     match t {
         Target::Path(p) => {
@@ -373,7 +409,7 @@ pub(super) async fn changed_since(
             }
         }
     }
-    out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    out.dedup_by(|a, b| a.1 == b.1);
-    Ok(out.into_iter().map(|(_, s)| s).collect())
+    let mut seen = HashSet::new();
+    out.retain(|(_, s)| seen.insert(s.clone()));
+    newest_first(h, out.into_iter().map(|(t, s)| (s, t)).collect()).await
 }

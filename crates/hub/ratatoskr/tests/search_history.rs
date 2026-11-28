@@ -17,7 +17,7 @@ use ratatoskr::search::history::{
     CommitsQuery, Filter, GRACE_SECS, History, Target, Treat, WIDE_KEEP,
 };
 use ratatoskr::search::manage::{PauseWhy, RootState};
-use ratatoskr::search::project::{Project, ProjectSpec, Tier2};
+use ratatoskr::search::project::{Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use std::path::{Path, PathBuf};
@@ -65,6 +65,11 @@ impl Repo {
     /// `git ARGS` in the repo; whether it succeeded.
     fn git(&self, args: &[&str]) -> bool {
         let at = EPOCH + 60 * self.n.fetch_add(1, Ordering::SeqCst) as u64;
+        self.git_at(at, args)
+    }
+
+    /// `git ARGS` in the repo with its dates at AT (seconds); whether it succeeded.
+    fn git_at(&self, at: u64, args: &[&str]) -> bool {
         let when = format!("{at} +0000");
         let st = ratatoskr::proc::Command::new("git")
             .arg("-C")
@@ -533,6 +538,71 @@ fn history_hits_the_commit_that_changed_a_phrase() {
     })
 }
 
+/// Commits made in one second keep their order: newest first means a commit before its parents (by path, and the
+/// plain listing), a symbol's life lists a parent before its child, and `changed_since` lists the ones after the
+/// given commit in that second. Six commits make an order by sha all but sure to differ.
+#[test]
+fn commits_of_one_second_keep_their_order() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let state = tempfile::tempdir().unwrap();
+        let r = Repo::new();
+        let shas: Vec<String> = (0..6)
+            .map(|n| {
+                r.write("a.rs", &format!("pub fn target() -> i32 {{\n    {n}\n}}\n"));
+                assert!(r.git_at(EPOCH, &["add", "-A"]));
+                assert!(r.git_at(EPOCH, &["commit", "-q", "-m", &format!("target {n}")]));
+                r.head()
+            })
+            .collect();
+        let newest: Vec<String> = shas.iter().rev().cloned().collect();
+        let (h, f) = (open_history(&r, state.path()), filter(&r));
+        h.sync(&f, T0, None).await.unwrap();
+        let listed = |q: CommitsQuery| {
+            let h = &h;
+            async move {
+                h.commits(&q, None)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|c| c.sha)
+                    .collect::<Vec<String>>()
+            }
+        };
+        let by_path = CommitsQuery {
+            path: Some("a.rs".into()),
+            k: 10,
+            ..CommitsQuery::default()
+        };
+        assert_eq!(listed(by_path).await, newest, "by path, newest first");
+        let all = CommitsQuery {
+            k: 10,
+            ..CommitsQuery::default()
+        };
+        assert_eq!(listed(all).await, newest, "the plain listing, newest first");
+        let life = CommitsQuery {
+            symbol: Some("target".into()),
+            k: 10,
+            ..CommitsQuery::default()
+        };
+        assert_eq!(listed(life).await, shas, "a symbol's life, oldest first");
+        let after: Vec<String> = newest[..3].to_vec();
+        assert_eq!(
+            h.changed_since(Target::Path("a.rs"), &shas[2])
+                .await
+                .unwrap(),
+            after,
+            "after the third commit, by path"
+        );
+        assert_eq!(
+            h.changed_since(Target::Symbol("target"), &shas[2])
+                .await
+                .unwrap(),
+            after,
+            "after the third commit, by symbol"
+        );
+    })
+}
+
 /// 27d. What changed after a commit, for a path and for a symbol.
 #[test]
 fn changed_since_answers_for_a_path_and_a_symbol() {
@@ -555,6 +625,70 @@ fn changed_since_answers_for_a_path_and_a_symbol() {
         assert!(since(Target::Path("b.txt"), &c2).await.is_empty());
         assert!(since(Target::Path("a.rs"), &c3).await.is_empty());
         assert!(since(Target::Symbol("target"), &c3).await.is_empty());
+    })
+}
+
+/// Task 25's review. "After" is the commits that descend from the given one, whatever their dates say: a rebase keeps
+/// a commit's author date, so a child can be dated before its parent. `changed_since` lists the child dated earlier
+/// and not the parent dated later; a path's history through a move keeps the old path's commit dated after the move.
+#[test]
+fn changed_since_and_a_move_follow_the_parents_not_the_dates() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let state = tempfile::tempdir().unwrap();
+        let r = Repo::new();
+        let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
+        let commit_at = |at: u64, message: &str| {
+            assert!(r.git_at(at, &["add", "-A"]));
+            assert!(r.git_at(at, &["commit", "-q", "-m", message]));
+            r.head()
+        };
+        r.write("a.rs", &text(1));
+        commit_at(EPOCH + 1200, "add target, dated last");
+        r.write("b.txt", "notes\n");
+        let base = commit_at(EPOCH + 600, "notes");
+        r.write("a.rs", &text(2));
+        let child = commit_at(EPOCH + 60, "change target, dated first");
+        r.write("c.rs", "pub fn other() {}\n");
+        commit_at(EPOCH + 1300, "add c");
+        assert!(r.git_at(EPOCH + 1310, &["mv", "c.rs", "d.rs"]));
+        commit_at(EPOCH + 30, "move c to d, dated before c was added");
+        let (h, f) = (open_history(&r, state.path()), filter(&r));
+        h.sync(&f, T0, None).await.unwrap();
+        assert_eq!(
+            h.changed_since(Target::Path("a.rs"), &base).await.unwrap(),
+            vec![child.clone()],
+            "the child dated before the base, not the parent dated after it"
+        );
+        assert_eq!(
+            h.changed_since(Target::Symbol("target"), &base)
+                .await
+                .unwrap(),
+            vec![child.clone()]
+        );
+        assert!(
+            h.changed_since(Target::Path("a.rs"), &child)
+                .await
+                .unwrap()
+                .is_empty(),
+            "nothing descends from the last change of a.rs that touches it"
+        );
+        let by_path = h
+            .commits(
+                &CommitsQuery {
+                    path: Some("d.rs".into()),
+                    k: 20,
+                    ..CommitsQuery::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let shas: Vec<&str> = by_path.iter().map(|c| c.subject.as_str()).collect();
+        assert!(shas.contains(&"add c"), "through the move: {shas:?}");
+        assert!(
+            shas.contains(&"move c to d, dated before c was added"),
+            "{shas:?}"
+        );
     })
 }
 
@@ -716,7 +850,7 @@ fn history_backfill_waits_with_the_file_index() {
         )
         .await;
         let why = "the engine is not installed".to_string();
-        p.set_engine_wait(Some(why.clone()));
+        p.set_sources(Vec::new(), Some(why.clone()));
         p.history_sync().await.unwrap();
         let st = p.history_status().await.unwrap();
         assert_eq!(st.commits, 3);
@@ -755,7 +889,7 @@ fn history_backfill_runs_on_the_cpu_the_user_chose() {
         .await;
         p.history_sync().await.unwrap();
         p.start_tier2();
-        until(&p, "held by the load", |t| *t == Tier2::Load).await;
+        until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
         assert!(p.history_status().await.unwrap().missing > 0);
         assert!(
             !cpu.texts().iter().any(|t| t.contains("add alpha")),
@@ -805,7 +939,7 @@ fn history_embeds_through_a_tei_provider_the_chain_names() {
         .await;
         none.history_sync().await.unwrap();
         none.start_tier2();
-        until(&none, "settled", |t| *t != Tier2::Stopped).await;
+        until(&none, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
         let st = none.history_status().await.unwrap();
         assert!(st.missing > 0 && st.waiting.is_some(), "{st:?}");
     })
@@ -842,6 +976,7 @@ async fn one_file_store(state: &Path, caches: &Caches) -> hrafn::CodeStore {
         generated: false,
         embed: true,
         size: 1,
+        digest: None,
     }];
     hrafn::refresh(
         &s,
@@ -998,6 +1133,65 @@ fn an_imported_pack_drops_unknown_shas() {
         assert!(
             has.iter().all(|h| !h),
             "the dropped commit's vectors stayed out"
+        );
+    })
+}
+
+/// Task 25's review. A history whose checkout was away long enough to be released holds its keys again at its next
+/// report, though its key set did not change: a report always refreshes the holder.
+#[test]
+fn a_released_history_holds_its_keys_again_at_its_next_report() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let state = tempfile::tempdir().unwrap();
+        let caches = Caches::shared(state.path());
+        let r = Repo::new();
+        let c1 = r.file("a.txt", "one\n", "first words");
+        let (h, f) = (open_history(&r, state.path()), filter(&r));
+        h.sync(&f, T0, None).await.unwrap();
+        fill(&h, &caches).await;
+        let cache = caches.get(&ident("main")).await.unwrap();
+        let keys = h.commit_keys(&c1).await.unwrap();
+        assert!(!keys.is_empty());
+        h.hold(&cache, 1_000).await.unwrap();
+        assert!(
+            cache
+                .referenced(KeyKind::Chunk, &keys)
+                .await
+                .unwrap()
+                .iter()
+                .all(|x| *x)
+        );
+        // the checkout is away: released
+        let away = r.root.with_extension("away");
+        let mv = |from: &Path, to: &Path| {
+            let st = ratatoskr::proc::Command::new("mv")
+                .arg(from)
+                .arg(to)
+                .status()
+                .unwrap();
+            assert!(st.success(), "mv {from:?} {to:?}");
+        };
+        mv(&r.root, &away);
+        assert_eq!(cache.release_gone(10_000, Duration::ZERO).await.unwrap(), 1);
+        assert!(
+            cache
+                .referenced(KeyKind::Chunk, &keys)
+                .await
+                .unwrap()
+                .iter()
+                .all(|x| !*x)
+        );
+        // back, and the next report holds the same keys again
+        mv(&away, &r.root);
+        h.hold(&cache, 20_000).await.unwrap();
+        assert!(
+            cache
+                .referenced(KeyKind::Chunk, &keys)
+                .await
+                .unwrap()
+                .iter()
+                .all(|x| *x),
+            "held again"
         );
     })
 }

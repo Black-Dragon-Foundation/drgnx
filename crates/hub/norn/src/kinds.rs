@@ -66,6 +66,16 @@ pub const ENTITY_KINDS: &[&str] = &[
     "run",
     // B1: id `stream:<n>`, data `{store_id, branch?, task?}`
     "stream",
+    // work tracking §5.3: one branch the manager means to land, in the merge queue (`crate::write::merges`)
+    "merge",
+    // work tracking §5.4: a file a ledger's moved-file map moved (`stjorn::records::moves`)
+    "move",
+    // work tracking §5.5: one builder's lane of a plan (`crate::write::lanes`)
+    "lane",
+    // work tracking §5.6: a test that failed where nothing touched it (`crate::write::flakes`)
+    "flake",
+    // work tracking §5.10: a review of a spec or plan, `data {of, by, findings, settled}`, linked `reviews` to it
+    "review",
 ];
 
 const ANY: &[&str] = &["*"];
@@ -120,7 +130,8 @@ pub const LINKS: &[LinkKind] = &[
     ),
     link("works_on", &["session"], TASK, false),
     link("run_by", &["session"], &["agent"], false),
-    link("touched", &["session"], &["file"], false),
+    // a session's edits, and a lane's or task's (work tracking §5.7: `report_edit`, `records/edited`)
+    link("touched", &["session", "lane", "task"], &["file"], false),
     link("authored", &["session"], &["commit"], false),
     link("decided", &["session"], &["decision"], false),
     link("about", &["decision", "note"], ANY, false),
@@ -165,6 +176,8 @@ pub const LINKS: &[LinkKind] = &[
     // a run is for a task, a commit or a plan; a stream follows a task
     link("ran_for", &["run"], &["task", "commit", "plan"], false),
     link("stream_of", &["stream"], TASK, false),
+    // a spec moves to proposed with a review linked to it (work tracking §5.10)
+    link("reviews", &["review"], &["spec", "plan"], false),
 ];
 
 /// Whether KIND is one of [`ENTITY_KINDS`].
@@ -233,7 +246,12 @@ mod tests {
                 "anchor",
                 "binding",
                 "run",
-                "stream"
+                "stream",
+                "merge",
+                "move",
+                "lane",
+                "flake",
+                "review"
             ]
         );
         let rows: Vec<(&str, Vec<&str>, Vec<&str>, bool)> = LINKS
@@ -279,7 +297,12 @@ mod tests {
             ),
             ("works_on", vec!["session"], vec!["task"], false),
             ("run_by", vec!["session"], vec!["agent"], false),
-            ("touched", vec!["session"], vec!["file"], false),
+            (
+                "touched",
+                vec!["session", "lane", "task"],
+                vec!["file"],
+                false,
+            ),
             ("authored", vec!["session"], vec!["commit"], false),
             ("decided", vec!["session"], vec!["decision"], false),
             ("about", vec!["decision", "note"], vec!["*"], false),
@@ -324,6 +347,7 @@ mod tests {
                 false,
             ),
             ("stream_of", vec!["stream"], vec!["task"], false),
+            ("reviews", vec!["review"], vec!["spec", "plan"], false),
         ];
         assert_eq!(rows, expect);
         // Every named end is an entity kind, and only the two readiness links affect ready.

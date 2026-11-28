@@ -21,8 +21,8 @@ use urdr::graph::{OpenOutcome, Writer, WriterHandle, WriterOpts};
 use urdr::graph::{TxMeta, WriteError};
 use urdr::{Handle, Mode, Store, StoreSpec};
 
-/// The schema the store writes (schema 16).
-pub const SCHEMA: u32 = crate::migrate16::SCHEMA;
+/// The schema the store writes: the last step's.
+pub const SCHEMA: u32 = crate::migrate19::SCHEMA;
 
 /// What a read closure sees: the connection (read-only).
 pub type Tx = urdr::Connection;
@@ -342,9 +342,30 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    /// A fresh in-memory database as the opening rule leaves it (schema 16) for a writer's unit tests (`tx_of`
+    /// A fresh in-memory database as the opening rule leaves it ([`SCHEMA`]) for a writer's unit tests (`tx_of`
     /// makes the transaction).  The name is from schema 7.
     pub(crate) fn db7() -> urdr::Connection {
+        let mut c = db18();
+        assert!(crate::migrate19::upgrade(&mut c).unwrap());
+        c
+    }
+
+    /// A fresh in-memory database at schema 18, before the entity vectors' skips.
+    pub(crate) fn db18() -> urdr::Connection {
+        let mut c = db17();
+        assert!(crate::migrate18::upgrade(&mut c).unwrap());
+        c
+    }
+
+    /// A fresh in-memory database at schema 17, before the record mirrors' rows.
+    pub(crate) fn db17() -> urdr::Connection {
+        let mut c = db16();
+        assert!(crate::migrate17::upgrade(&mut c).unwrap());
+        c
+    }
+
+    /// A fresh in-memory database at schema 16, before the lifecycles' rows.
+    pub(crate) fn db16() -> urdr::Connection {
         let mut c = db14();
         assert!(crate::migrate15::upgrade(&mut c).unwrap());
         assert!(crate::migrate16::upgrade(&mut c).unwrap());
@@ -534,13 +555,104 @@ pub(crate) mod tests {
                 })
                 .await
                 .unwrap();
-            assert_eq!(kv, "16");
+            assert_eq!(kv, SCHEMA.to_string());
             let other = dir.path().join("other").join("work.db");
             std::fs::create_dir_all(other.parent().unwrap()).unwrap();
             make(&other, 6);
             let db = CoordDb::spawn(&other);
             assert_eq!(jtasks(&db).await.len(), 0);
             db.write(hub_meta(), |_| Ok(())).await.unwrap();
+        })
+    }
+
+    /// The hub's start in its order (`ratatoskr::server::open_store`, then the front's first reads): a schema-6 file
+    /// migrated to [`SCHEMA`] by the writer's opening rule, then the coordination store's read connection, a read pool of four
+    /// and the front's own read-only `work.db` connection (`stjorn::store::WorkDb`), each having read.  After that no
+    /// connection holds a lock a write waits on: another connection with no busy wait at all takes the write lock and
+    /// a PASSIVE checkpoint finds no reader in its way, and the first event the hub adds (a `report_test`) answers.
+    #[test]
+    fn after_a_migration_at_start_no_connection_holds_the_write_lock() {
+        saman::block_on_current(async {
+            use urdr::graph::{ReadPool, Writer, WriterOpts};
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            make(&file, 6);
+            let opts = crate::migrate7::MigrateOpts {
+                backup_dir: dir.path().join("backup"),
+                home: dir.path().join("home"),
+                config_dir: dir.path().join("config"),
+            };
+            let mut guard = urdr::graph::guard::Guard::default();
+            crate::grants::register(&mut guard);
+            let (writer, handle) = Writer::spawn(
+                &file,
+                WriterOpts {
+                    guard: Arc::new(guard),
+                    ..WriterOpts::default()
+                },
+                crate::migrate7::open_rule(opts),
+            )
+            .unwrap();
+            handle.tick().await;
+            assert!(matches!(
+                handle.status().last_open,
+                Some(OpenOutcome::Ready { schema: SCHEMA })
+            ));
+            let pool = ReadPool::open(&file, 4);
+            let db = CoordDb::with_graph(handle.clone());
+            // the front's reads at start: the schema, the migration's report, the newest event; then the tools'
+            let front = urdr::open_readonly(&file).unwrap();
+            assert_eq!(
+                urdr::meta(&front, "schema").unwrap(),
+                Some(SCHEMA.to_string())
+            );
+            urdr::meta(&front, crate::migrate7::REPORT_KEY).unwrap();
+            front
+                .query_row("select coalesce(max(id), 0) from event", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap();
+            assert_eq!(jtasks(&db).await.len(), 0);
+            pool.with(|c| {
+                c.query_row("select count(*) from entity", [], |r| r.get::<_, i64>(0))
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+            // no busy wait: a lock anyone holds is an error at once, never a 5 s sleep
+            let probe = urdr::Connection::open(&file).unwrap();
+            probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+            probe
+                .execute_batch("begin immediate; rollback;")
+                .unwrap_or_else(|e| {
+                    panic!("a connection holds work.db's write lock after the start: {e}")
+                });
+            let blocked: i64 = probe
+                .query_row("pragma wal_checkpoint(passive)", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(blocked, 0, "a checkpoint met a lock");
+            drop(probe);
+            let id = crate::write::event::event_add(
+                &db,
+                hub_meta(),
+                crate::write::event::Event {
+                    at: 1.0,
+                    agent: Some("s-0000000a".into()),
+                    job: None,
+                    task: None,
+                    kind: crate::write::event::EventKind::Test,
+                    summary: "1 passed, 0 failed: before".into(),
+                    data: None,
+                    turn: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(id > 0);
+            drop(front);
+            saman::spawn_blocking("writer-shutdown", move || writer.shutdown())
+                .await
+                .unwrap();
         })
     }
 

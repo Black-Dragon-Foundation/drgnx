@@ -254,24 +254,34 @@ pub fn digest(
     let upto: i64 = conn.query_row("select coalesce(max(id), 0) from tx", [], |r| r.get(0))?;
     let mut lines: Vec<String> = Vec::new();
     let mut st = conn.prepare(
-        "select e.kind, e.id, coalesce(e.title, ''), coalesce(e.status, '') from entity e \
+        "select e.kind, e.id, coalesce(e.title, ''), coalesce(e.status, ''), coalesce(e.body, '') from entity e \
          join tx t on t.id = e.updated_tx \
-         where e.updated_tx > ?1 and e.updated_tx <= ?2 and e.kind in ('report', 'task', 'exec') \
+         where e.updated_tx > ?1 and e.updated_tx <= ?2 and (e.kind in ('report', 'task', 'exec') \
+           or (e.kind = 'note' and json_extract(e.data, '$.kind') = ?4)) \
          and coalesce(t.session, '') not like '%' || ?3 || '%' order by e.updated_tx limit 60",
     )?;
-    let rows = st.query_map((since_tx, upto, skip), |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-        ))
-    })?;
+    let rows = st.query_map(
+        (since_tx, upto, skip, norn::tracker::notices::WAIT_CLEARED),
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        },
+    )?;
     for r in rows {
-        let (kind, id, title, status) = r?;
+        let (kind, id, title, status, body) = r?;
         let what = match kind.as_str() {
             "report" => "report",
             "exec" => "job",
+            // a cleared wait point (`norn::tracker::notices::wait_cleared`) wakes the manager with its text
+            "note" => {
+                lines.push(format!("wait cleared: {body}"));
+                continue;
+            }
             _ => "task",
         };
         lines.push(format!("{what} {id}: {title} {status}").trim().to_owned());
@@ -579,7 +589,6 @@ async fn say_rotated(f: &dyn Host, role: Role, card: i64, ok: bool) {
     let set = norn::write::cards::CardSet {
         title: Some(title.to_owned()),
         data: None,
-        state: None,
     };
     let at = now();
     let r = f

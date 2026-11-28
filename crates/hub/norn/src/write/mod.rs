@@ -14,8 +14,11 @@ pub mod decisions;
 pub mod event;
 pub mod evidence;
 pub mod exec;
+pub mod flakes;
 pub mod huddles;
 pub mod jobs;
+pub mod lanes;
+pub mod merges;
 pub mod messages;
 pub mod meta;
 pub mod notes;
@@ -28,6 +31,7 @@ pub mod runners;
 pub mod spend;
 pub mod steps;
 pub mod tasks;
+pub mod touched;
 pub mod work;
 
 /// A coordination writer's error as the graph writer's.

@@ -1352,6 +1352,114 @@ fn work_status_shows_the_plans_view_path() {
     })
 }
 
+/// A plan `plan:p` with open tasks `task:/p#N` of the given estimates (days) and `blocks` links (blocker, blocked) by
+/// task index.
+async fn world_with_estimates(estimates: &[f64], blocks: &[(usize, usize)]) -> World {
+    let w = World::new(&[]);
+    let mut stmts = vec![
+        "insert into node values ('plan:p', 'plan', 'Plan p', 'docs/plans/p.md', 1, 'open', null, 0, 'f', null, 1.0)"
+            .to_owned(),
+    ];
+    for (i, e) in estimates.iter().enumerate() {
+        stmts.push(format!(
+            "insert into node values ('task:p#{i}', 'task', 'Task {i}', null, {i}, 'open', 'plan:p', {i}, 'f', \
+             '{{\"estimate_days\": {e}}}', 1.0)"
+        ));
+    }
+    for (a, b) in blocks {
+        stmts.push(format!(
+            "insert into edge values ('task:p#{a}', 'task:p#{b}', 'blocks', 'recorded', 'recorded')"
+        ));
+    }
+    let refs: Vec<&str> = stmts.iter().map(String::as_str).collect();
+    w.put_scanned(Scanned::of(&refs)).await;
+    w
+}
+
+/// [work tracking §5.9] A task's actual is the time a lane was working on it plus its runs' time: half a day of a lane
+/// `working` on task 0 (then idle, which counts nothing) and a quarter-day run for it make 0.75 days.
+#[test]
+fn actual_days_sum_working_time_and_runs() {
+    saman::block_on_current(async {
+        let w = world_with_estimates(&[1.0], &[]).await;
+        let system = || urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "test");
+        let put = |state: norn::write::lanes::LaneState| norn::write::lanes::LanePut {
+            plan: "plan:p".into(),
+            name: "A".into(),
+            agent: Some("a1".into()),
+            branch: Some("task/a".into()),
+            worktree: Some("/w/a".into()),
+            base: Some("rel".into()),
+            current: Some("task:/p#0".into()),
+            state: Some(state),
+            ..Default::default()
+        };
+        let p = put(norn::write::lanes::LaneState::Working);
+        let lane =
+            w.db.write(system(), move |tx| Ok(norn::write::lanes::put(tx, p)?))
+                .await
+                .unwrap();
+        let p = put(norn::write::lanes::LaneState::Idle);
+        w.db.write(system(), move |tx| Ok(norn::write::lanes::put(tx, p)?))
+            .await
+            .unwrap();
+        w.db.write(system(), |tx| {
+            use urdr::graph::entity::{self, EntityNew, Origin};
+            let run = entity::create(
+                tx,
+                EntityNew {
+                    id: "run:r1".into(),
+                    kind: "run".into(),
+                    project: None,
+                    title: Some("gate".into()),
+                    status: Some("passed".into()),
+                    body: None,
+                    priority: None,
+                    assignee: None,
+                    data: json!({"started": 20_000.0, "ended": 41_600.0, "verdict": "passed"}),
+                    origin: Origin::Recorded,
+                    source: None,
+                },
+            )?;
+            let task = entity::by_id(tx.sql(), "task:/p#0")?.unwrap();
+            urdr::graph::link::add(tx, run.n, "ran_for", task.n, None, Origin::Recorded, None)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        // the lane worked from 10 000 s to 53 200 s (half a day), then idled
+        w.conn()
+            .execute_batch(&format!(
+                "update tx set at = 10000 where id = (select h.tx_from from entity_hist h join entity e on e.n = h.n \
+                 where e.id = '{lane}' and h.ver = 1);
+                 update tx set at = 53200 where id = (select updated_tx from entity where id = '{lane}');"
+            ))
+            .unwrap();
+        w.at(100_000.0);
+        let got = work_status(&w, json!({})).await;
+        let row = &got["plans"][0];
+        assert_eq!(row["estimate_days"], 1.0, "{row}");
+        assert_eq!(row["actual_days"], 0.75, "{row}");
+    })
+}
+
+/// [work tracking §5.9] The critical path is the longest chain of open tasks through `blocks`, blocker first, by
+/// forecast: 0 (2 days) blocks 2 (3 days), 1 (1 day) blocks 3 (1 day), so the path is 0 then 2, of 7 days left.
+#[test]
+fn the_critical_path_follows_blocks_by_forecast() {
+    saman::block_on_current(async {
+        let w = world_with_estimates(&[2.0, 1.0, 3.0, 1.0], &[(0, 2), (1, 3)]).await;
+        let got = work_status(&w, json!({})).await;
+        let row = &got["plans"][0];
+        assert_eq!(
+            row["critical_path"],
+            json!(["task:/p#0", "task:/p#2"]),
+            "{row}"
+        );
+        assert_eq!(row["forecast_days"], 7.0, "{row}");
+    })
+}
+
 #[test]
 fn a_plan_without_a_path_is_null() {
     saman::block_on_current(async {
@@ -1538,7 +1646,8 @@ fn record_decision_of_a_bound_outside_agent_is_proposed_with_sources() {
             &coord,
             &me,
             "record_decision",
-            with(json!({"origin": "needs-user", "sources": src})),
+            // a worker's own decision comes from its brief (`needs-user` is the manager's: work tracking §5.8)
+            with(json!({"origin": "from-brief", "sources": src})),
         )
         .await;
         assert!(!error, "{text}");
@@ -1594,6 +1703,72 @@ fn record_decision_of_a_bound_outside_agent_is_proposed_with_sources() {
                 me.id().unwrap()
             )]
         );
+        assert_eq!(w.count("select count(*) from decision"), 1);
+    })
+}
+
+/// A decision's arguments: the user's words as its source (`said`) besides ORIGIN.
+fn users_decision(origin: &str) -> Value {
+    json!({"kind": "build", "subject": "one worktree per plan", "reason": "the user said so",
+           "seen_version": 0, "origin": origin,
+           "sources": [{"said": "one worktree per plan, kept for its whole life"}]})
+}
+
+/// [work tracking §5.8] The manager records what the user decided (`origin: needs-user`, the user's words its source):
+/// proposed, with the words kept; without the user's words it is refused.
+#[test]
+fn the_manager_records_a_users_decision_as_proposed() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let hub = GateHub::new(Ok(()));
+        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+        let me = bound(w.dir.path(), norn::matrix::Role::Manager);
+        let (error, text) = call_on(
+            &coord,
+            &me,
+            "record_decision",
+            json!({"kind": "build", "subject": "s", "reason": "r", "seen_version": 0,
+                   "origin": "needs-user", "sources": [{"path": "docs/x.md"}]}),
+        )
+        .await;
+        assert!(error && text.contains("the user's words"), "{text}");
+        let (error, text) =
+            call_on(&coord, &me, "record_decision", users_decision("needs-user")).await;
+        assert!(!error, "{text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["status"],
+            "proposed"
+        );
+        assert_eq!(
+            w.text(
+                "select json_extract(data, '$.sources[0].said') from entity where kind = 'decision'"
+            ),
+            Some("one worktree per plan, kept for its whole life".into())
+        );
+        assert_eq!(
+            w.text("select json_extract(data, '$.origin') from entity where kind = 'decision'"),
+            Some("needs-user".into())
+        );
+    })
+}
+
+/// [work tracking §5.8] Only the manager records the user's decisions: a bound worker's `needs-user` is refused and
+/// writes nothing, its `from-brief` still records.
+#[test]
+fn a_worker_cannot_record_needs_user() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let hub = GateHub::new(Ok(()));
+        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+        let me = bound(w.dir.path(), norn::matrix::Role::Worker);
+        let (error, text) =
+            call_on(&coord, &me, "record_decision", users_decision("needs-user")).await;
+        assert!(error && text.contains("only the manager"), "{text}");
+        assert_eq!(w.count("select count(*) from decision"), 0);
+        assert!(hub.calls().is_empty(), "{:?}", hub.calls());
+        let (error, text) =
+            call_on(&coord, &me, "record_decision", users_decision("from-brief")).await;
+        assert!(!error, "{text}");
         assert_eq!(w.count("select count(*) from decision"), 1);
     })
 }

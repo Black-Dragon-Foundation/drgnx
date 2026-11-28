@@ -1152,6 +1152,119 @@ mod tools {
         })
     }
 
+    /// Agent A1 working in HOME, its project registered, a plan `plan:p` there and A1's lane of it (worktree HOME):
+    /// (the agent, the lane's id).
+    async fn agent_with_a_lane(w: &World, home: &Path) -> (Identity, String) {
+        let a = w.agent("a1", home);
+        create(w, &a, "registers the project").await;
+        let p = w.project_n(home);
+        let wt = home.to_string_lossy().into_owned();
+        let lane = w
+            .user_write(move |tx| {
+                entity::create(
+                    tx,
+                    EntityNew {
+                        id: "plan:p".into(),
+                        kind: "plan".into(),
+                        project: Some(p),
+                        title: Some("P".into()),
+                        status: None,
+                        body: None,
+                        priority: None,
+                        assignee: None,
+                        data: json!({}),
+                        origin: Origin::Recorded,
+                        source: None,
+                    },
+                )?;
+                Ok(norn::write::lanes::put(
+                    tx,
+                    norn::write::lanes::LanePut {
+                        plan: "plan:p".into(),
+                        name: "A".into(),
+                        agent: Some("a1".into()),
+                        branch: Some("task/a".into()),
+                        worktree: Some(wt),
+                        base: Some("rel".into()),
+                        ..Default::default()
+                    },
+                )?)
+            })
+            .await;
+        (a, lane)
+    }
+
+    /// [work tracking §5.7] `report_edit` keeps the tool that made the edit and links the reporter's lane to each file
+    /// (`touched`); a word that is no tool is refused.
+    #[test]
+    fn report_edit_records_the_tool_and_touched_links() {
+        saman::block_on_current(async {
+            let w = World::new().await;
+            let h = w.place("pa");
+            let (a, lane) = agent_with_a_lane(&w, &h).await;
+            let r = w
+                .call(
+                    &a,
+                    "report_edit",
+                    json!({"paths": ["src/x.rs", "src/y.rs"], "tool": "script"}),
+                )
+                .await;
+            assert!(!r.err, "{}", r.text);
+            assert_eq!(
+                w.count(
+                    "select count(*) from event where kind = 'edit' and json_extract(data, '$.tool') = 'script'"
+                ),
+                1
+            );
+            let linked = |file: &str| {
+                w.count(&format!(
+                    "select count(*) from link l join entity s on s.n = l.src join entity f on f.n = l.dst \
+                     where l.kind = 'touched' and l.tx_to = {} and s.id = '{lane}' and f.id = '{file}' \
+                     and f.kind = 'file'",
+                    urdr::graph::schema::SENTINEL
+                ))
+            };
+            assert_eq!(linked("file:src/x.rs"), 1);
+            assert_eq!(linked("file:src/y.rs"), 1);
+            let bad = w
+                .call(
+                    &a,
+                    "report_edit",
+                    json!({"paths": ["a.rs"], "tool": "magic"}),
+                )
+                .await;
+            assert!(bad.err, "{}", bad.text);
+        })
+    }
+
+    /// [work tracking §5.7] `who_touched` answers from the reports: the lane that reported the edit and its agent.
+    #[test]
+    fn who_touched_answers_from_reports() {
+        saman::block_on_current(async {
+            let w = World::new().await;
+            let h = w.place("pa");
+            let (a, lane) = agent_with_a_lane(&w, &h).await;
+            let r = w
+                .call(
+                    &a,
+                    "report_edit",
+                    json!({"paths": ["src/x.rs"], "tool": "edit"}),
+                )
+                .await;
+            assert!(!r.err, "{}", r.text);
+            let got = w
+                .call(
+                    &a,
+                    "graph_read",
+                    json!({"op": "who_touched", "path": "src/x.rs"}),
+                )
+                .await;
+            assert_eq!(got.structured["state"], "current", "{}", got.text);
+            assert_eq!(got.structured["touched"][0]["session"], lane.as_str());
+            assert_eq!(got.structured["touched"][0]["agent"], "a1");
+        })
+    }
+
     #[test]
     fn neighbors_and_path_say_truncated_and_hidden() {
         saman::block_on_current(async {

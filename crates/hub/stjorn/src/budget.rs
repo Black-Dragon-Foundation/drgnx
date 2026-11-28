@@ -1351,7 +1351,6 @@ pub async fn raise(f: &dyn Host, c: &Caller, p: BudgetRaiseParams) -> Result<Bud
                 let set = norn::write::cards::CardSet {
                     title: None,
                     data: Some(data),
-                    state: None,
                 };
                 norn::write::cards::card_set(tx, cid, set, now())?;
             }

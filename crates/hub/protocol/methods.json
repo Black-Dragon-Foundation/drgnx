@@ -3015,6 +3015,37 @@
       "data": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
+        "description": "The `mirror-state` event: a mirror moved (one per move).",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why a held mirror waits (`agent-wrote`, `parse`, `piece-conflict`, `looks-like-checkout`, `needs-confirm`,\n`read-only`, `blocked`); none otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`rendering`, `clean`, `applying`, `held` or `detached`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "state"
+        ],
+        "title": "MirrorState",
+        "type": "object"
+      },
+      "doc": "a mirror moved: its path, its state (rendering, clean, applying, held, detached) and, when held, why; one per move, the file never committed",
+      "name": "mirror-state"
+    },
+    {
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
         "description": "A message for the user from the hub itself (the notices' shape).",
         "properties": {
           "actions": {
@@ -3312,32 +3343,6 @@
       },
       "doc": "a plugin's state changed (installed, approved, changed on disk, disabled, broken or removed): its name and new state",
       "name": "plugin"
-    },
-    {
-      "data": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "description": "The `records-conflict` event: records of a file both its file and the graph changed, newly flagged.",
-        "properties": {
-          "ids": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "path"
-        ],
-        "title": "RecordsConflict",
-        "type": "object"
-      },
-      "doc": "records both their file and the graph changed: the file keeps its text, Records: Resolve Conflict",
-      "name": "records-conflict"
     },
     {
       "data": {
@@ -5616,48 +5621,6 @@
       },
       "doc": "what changed in one (view, display class) of a hub-fed view, to its connection only: a reset first and after every new env epoch, then ops against the version base; every patch names the hub's instance id and the editor's epoch",
       "name": "view-patch"
-    },
-    {
-      "data": {
-        "$defs": {
-          "RecordKind": {
-            "description": "A kind of record file.",
-            "enum": [
-              "specs",
-              "plans",
-              "ledgers",
-              "deferred",
-              "build-board",
-              "board",
-              "decisions"
-            ],
-            "type": "string"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "description": "The `view-written` event.",
-        "properties": {
-          "hash": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/$defs/RecordKind"
-          },
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "path",
-          "kind",
-          "hash"
-        ],
-        "title": "ViewWritten",
-        "type": "object"
-      },
-      "doc": "the hub wrote a record view file (never committed)",
-      "name": "view-written"
     },
     {
       "data": {
@@ -19391,6 +19354,196 @@
       "classes": [
         "user"
       ],
+      "doc": "the flake register: tests that failed where nothing touched them, with their runs, owner and state",
+      "name": "flakes/list",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "FlakeRow": {
+            "description": "One flake of the register.",
+            "properties": {
+              "commit": {
+                "description": "Fixed or proved: the commit of the fix.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "count": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "first_run": {
+                "type": "string"
+              },
+              "greens": {
+                "description": "Green runs with the fix in their tree since it was fixed.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "last_run": {
+                "type": "string"
+              },
+              "owner": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "Won't fix: why.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`open`, `owned`, `fixed`, `proved` or `wontfix`.",
+                "type": "string"
+              },
+              "test": {
+                "description": "The test's row name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "test",
+              "first_run",
+              "last_run",
+              "count",
+              "state",
+              "greens"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "flakes": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/FlakeRow"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Flakes",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the flake register changed: own a flake, mark it fixed at a commit (proved by green runs with the fix), or won't fix with a reason",
+      "name": "flakes/write",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A change to the flake register.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The flake of TEST is OWNER's to fix.",
+            "properties": {
+              "op": {
+                "const": "own",
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "test": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "test",
+              "owner"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The flake of TEST was fixed at COMMIT: its proof runs start (green runs whose tree has COMMIT).",
+            "properties": {
+              "commit": {
+                "type": "string"
+              },
+              "op": {
+                "const": "fixed",
+                "type": "string"
+              },
+              "test": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "test",
+              "commit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The flake of TEST will not be fixed, for REASON (never empty): it ends.",
+            "properties": {
+              "op": {
+                "const": "wontfix",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "test": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "test",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "FlakeWrite"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "FlakeWritten",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "Emacs-era, re-decide at B1: the folds and pinned regions kept for a file (asked when it opens): the editor matches each to its text by kind and first-line hash within 50 lines",
       "name": "folds/load",
       "params": {
@@ -31338,6 +31491,186 @@
       "classes": [
         "user"
       ],
+      "doc": "a lane's resume brief: plan and wave, branch and worktree, last run, task and next step, waits, notes, owned paths",
+      "name": "lanes/brief",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`lanes/brief`'s params.",
+        "properties": {
+          "lane": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lane"
+        ],
+        "title": "LaneId",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "brief": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "brief"
+        ],
+        "title": "LaneBrief",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the lanes (of a plan, or all): branch, worktree, head, uncommitted count, task, next step, state",
+      "name": "lanes/list",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`lanes/list`'s params: the plan whose lanes (none: every lane).",
+        "properties": {
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "LaneList",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "LaneRow": {
+            "description": "One lane.",
+            "properties": {
+              "agent": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "current": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "head": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "last_run": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "next_step": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owns": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "plan": {
+                "description": "The plan's head entity.",
+                "type": "string"
+              },
+              "reason": {
+                "description": "What a waiting lane waits on, why it is paused or why it closed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`working`, `waiting`, `paused`, `idle` or `closed`.",
+                "type": "string"
+              },
+              "uncommitted": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "waits_for": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "worktree": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "plan",
+              "name",
+              "branch",
+              "worktree",
+              "base",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "lanes": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/LaneRow"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Lanes",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "the machines the hub knows: local, and those reported and not yet expired",
       "name": "machines/list",
       "params": {
@@ -35797,6 +36130,280 @@
       "classes": [
         "user"
       ],
+      "doc": "the merge queue: the open merges in order with their tasks and waits, then the landed and refused ones",
+      "name": "queue/list",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "MergeRow": {
+            "additionalProperties": false,
+            "description": "One merge of the queue.",
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "gate_run": {
+                "description": "The run gating it, or the green run that made it ready.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "head": {
+                "description": "The head it is at, while open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "position": {
+                "description": "1 is next (the open ones; a closed one keeps its last).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "description": "Refused: why.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "repo": {
+                "description": "The repository's common git dir (a merge is of one repository).",
+                "type": "string"
+              },
+              "sha": {
+                "description": "Landed: the target's head when it was seen there.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`queued`, `gating`, `ready`, `landed` or `refused`.",
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              },
+              "tasks": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "waits_for": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "repo",
+              "branch",
+              "target",
+              "state",
+              "position"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "merges": {
+            "default": [],
+            "description": "The open merges in position order, then the landed and refused ones, latest first.",
+            "items": {
+              "$ref": "#/$defs/MergeRow"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Queue",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the merge queue changed: add a merge, order, gating, ready (refused without a green run on the merge's head) or refuse",
+      "name": "queue/write",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A change to the queue.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A merge of BRANCH at HEAD into TARGET at the queue's end, in the repository REPO (a folder of it): a new\ngeneration when the pair's last merge landed or was refused; refused at once when TARGET is not an\nintegration branch.",
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "head": {
+                "type": "string"
+              },
+              "op": {
+                "const": "add",
+                "type": "string"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              },
+              "tasks": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "waits_for": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "op",
+              "repo",
+              "branch",
+              "head",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The merge moves to POSITION (1 is next).",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "order",
+                "type": "string"
+              },
+              "position": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "op",
+              "id",
+              "position"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The merge's gate RUN is running on its head (a queued merge only).",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "gating",
+                "type": "string"
+              },
+              "run": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "id",
+              "run"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The merge is ready: RUN is a green run on its head (refused otherwise).",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "ready",
+                "type": "string"
+              },
+              "run": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "id",
+              "run"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The merge leaves the queue for REASON (never empty); the tasks waiting on it are told.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "refuse",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "id",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "QueueWrite"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The merge written.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "QueueWritten",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "plans, specs and decision records adopted once: the records become the source and each file their view (a file with a status word that maps to none is refused, every problem named)",
       "name": "records/adopt",
       "params": {
@@ -35812,6 +36419,13 @@
         "properties": {
           "dry_run": {
             "description": "Read and report, write nothing.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "ledgers": {
+            "description": "Adopt `*.ledger.md` files too (refused by name otherwise, until the user turns ledgers on).",
             "type": [
               "boolean",
               "null"
@@ -35927,7 +36541,7 @@
       "classes": [
         "user"
       ],
-      "doc": "view files a shell command is about to change, claimed for 120 s: the watcher does not apply that change (a rule note, then the render)",
+      "doc": "mirror files a shell command is about to change, claimed until its release (records/release), the agent's session end or a hub restart, never by time: a change seen while the claim is open is the agent's and held with its bytes",
       "name": "records/claim",
       "params": {
         "$defs": {
@@ -35939,41 +36553,41 @@
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "`records/claim` and `records/release`: the files a command is about to change, or has changed, and who runs it.",
         "properties": {
           "agent": {
-            "description": "Who runs the command (an agent's id), for the note.",
+            "description": "Who runs the command (an agent's id): a claim and its release name the same one.",
             "type": [
               "string",
               "null"
             ]
           },
           "paths": {
-            "description": "The view files a command is about to change.",
+            "default": [],
+            "description": "The mirror files a command is about to change (claim), or changed (release; none: the agent's session ended,\nand all its claims end).",
             "items": {
               "$ref": "#/$defs/AbsPath"
             },
             "type": "array"
           }
         },
-        "required": [
-          "paths"
-        ],
         "title": "ClaimParams",
         "type": "object"
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
+        "description": "A claim opened or released: it lasts until its release, the agent's session end or a hub restart, never by time.",
         "properties": {
-          "views": {
-            "description": "How many of the paths are views (the others are no one's).",
+          "mirrors": {
+            "description": "How many of the paths are mirrors whose claim was opened (claim) or ended (release); the others are no one's.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
           }
         },
         "required": [
-          "views"
+          "mirrors"
         ],
         "title": "Claimed",
         "type": "object"
@@ -36041,6 +36655,125 @@
         "type": "object"
       },
       "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "files an outside agent's tool changed (a hook's report): an edit event with the tool, touched links from the lane whose worktree holds each file, and an optional rule note on that lane",
+      "name": "records/edited",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          },
+          "EditTool": {
+            "description": "What made an edit (`report_edit`'s `tool`, `records/edited`).",
+            "oneOf": [
+              {
+                "const": "edit",
+                "description": "An editor tool changed part of a file.",
+                "type": "string"
+              },
+              {
+                "const": "write",
+                "description": "A file written whole.",
+                "type": "string"
+              },
+              {
+                "const": "shell",
+                "description": "A shell command.",
+                "type": "string"
+              },
+              {
+                "const": "script",
+                "description": "A script (`sed -i`, `perl -i`, a program that rewrites files).",
+                "type": "string"
+              },
+              {
+                "const": "formatter",
+                "description": "A formatter (`cargo fmt`).",
+                "type": "string"
+              },
+              {
+                "const": "generator",
+                "description": "A registered generator (`methods.json`, the settings reference).",
+                "type": "string"
+              }
+            ]
+          },
+          "Text": {
+            "description": "a text: at most 64 KiB (65536 characters)",
+            "maxLength": 65536,
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "Who made the edit (an agent's id), for the event.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Text"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A rule note on the lane of the paths (a shell command changed a source file)."
+          },
+          "paths": {
+            "description": "The files a tool changed (each under a lane's worktree to be linked to it).",
+            "items": {
+              "$ref": "#/$defs/AbsPath"
+            },
+            "type": "array"
+          },
+          "tool": {
+            "$ref": "#/$defs/EditTool"
+          }
+        },
+        "required": [
+          "paths",
+          "tool"
+        ],
+        "title": "EditedParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "noted": {
+            "description": "The lane the note went on.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "touched": {
+            "description": "How many of the paths were linked to a lane (`touched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "touched"
+        ],
+        "title": "Edited",
+        "type": "object"
+      },
+      "writes": true
     },
     {
       "classes": [
@@ -36265,6 +36998,73 @@
       "classes": [
         "user"
       ],
+      "doc": "every mirror from its row: the file, the entity it shows, its state (rendering, clean, applying, held, detached), why a held one waits, the digest of its last render",
+      "name": "records/mirrors",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "MirrorRow": {
+            "additionalProperties": false,
+            "description": "One mirror, from its row: its file, the entity it shows (none once detached), its state, why it waits when held,\nand the digest of its last render when it is clean.",
+            "properties": {
+              "entity": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_render": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`rendering`, `clean`, `applying`, `held` or `detached`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "mirrors": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MirrorRow"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Mirrors",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "a spec or decision record: its head, sections with keys, links and version",
       "name": "records/read",
       "params": {
@@ -36404,6 +37204,63 @@
       "classes": [
         "user"
       ],
+      "doc": "a shell command on mirror files ended: its claims end, and a change it made that the hub has not seen yet is seen as the agent's; with no paths the agent's session ended and all its claims end",
+      "name": "records/release",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "`records/claim` and `records/release`: the files a command is about to change, or has changed, and who runs it.",
+        "properties": {
+          "agent": {
+            "description": "Who runs the command (an agent's id): a claim and its release name the same one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paths": {
+            "default": [],
+            "description": "The mirror files a command is about to change (claim), or changed (release; none: the agent's session ended,\nand all its claims end).",
+            "items": {
+              "$ref": "#/$defs/AbsPath"
+            },
+            "type": "array"
+          }
+        },
+        "title": "ClaimParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "A claim opened or released: it lasts until its release, the agent's session end or a hub restart, never by time.",
+        "properties": {
+          "mirrors": {
+            "description": "How many of the paths are mirrors whose claim was opened (claim) or ended (release); the others are no one's.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mirrors"
+        ],
+        "title": "Claimed",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "a conflicted record resolved: the file's text becomes the record's, or the graph's version is written back to the file",
       "name": "records/resolve",
       "params": {
@@ -36485,6 +37342,93 @@
           "path"
         ],
         "title": "Resolved",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "mirror files the user saved by hand: each change is the user's (applied, or held only for a text that does not parse, a conflict or a checkout), answered with the mirrors' rows after it",
+      "name": "records/saved",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`records/saved`: mirror files the user saved by hand (the editor's save, the user's own command).",
+        "properties": {
+          "paths": {
+            "items": {
+              "$ref": "#/$defs/AbsPath"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "title": "SavedParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "MirrorRow": {
+            "additionalProperties": false,
+            "description": "One mirror, from its row: its file, the entity it shows (none once detached), its state, why it waits when held,\nand the digest of its last render when it is clean.",
+            "properties": {
+              "entity": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_render": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`rendering`, `clean`, `applying`, `held` or `detached`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "mirrors": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MirrorRow"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Mirrors",
         "type": "object"
       },
       "writes": true
@@ -36637,60 +37581,6 @@
           }
         },
         "title": "Views",
-        "type": "object"
-      },
-      "writes": false
-    },
-    {
-      "classes": [
-        "user"
-      ],
-      "doc": "the adopted views: each file, the entity it shows, the digest of its last render",
-      "name": "records/views",
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
-        "title": "Empty",
-        "type": "object"
-      },
-      "result": {
-        "$defs": {
-          "AdoptedView": {
-            "additionalProperties": false,
-            "description": "One adopted view: its file, the entity it shows and the digest of its last render.",
-            "properties": {
-              "entity": {
-                "type": "string"
-              },
-              "last_render": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "path": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "path",
-              "entity"
-            ],
-            "type": "object"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "views": {
-            "default": [],
-            "items": {
-              "$ref": "#/$defs/AdoptedView"
-            },
-            "type": "array"
-          }
-        },
-        "title": "AdoptedViews",
         "type": "object"
       },
       "writes": false
@@ -41565,13 +42455,13 @@
                 ]
               },
               "downloaded": {
-                "description": "Bytes held (all of them when ready).",
+                "description": "Bytes held: the download's so far, all of them when ready.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               },
               "error": {
-                "description": "Why the last download failed.",
+                "description": "Why the last install failed, or which file is gone.",
                 "type": [
                   "string",
                   "null"
@@ -41589,7 +42479,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "`missing`, `partial`, `downloading`, `ready` or `corrupt`.",
+                "description": "Its install row's state: `missing` (never installed), `downloading`, `importing`, `ready`, `failed` or `gone`\n(installed, and a file of it is gone).",
                 "type": "string"
               }
             },
@@ -42102,7 +42992,7 @@
             "description": "Why a root's index waits.",
             "properties": {
               "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor` or `no-embedder`.",
+                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
                 "type": "string"
               },
               "text": {
@@ -42503,6 +43393,75 @@
       "classes": [
         "user"
       ],
+      "doc": "install a model from a folder on this machine (an air-gapped install): every file checked by its sum, then linked or copied; refused while an install of the model runs",
+      "name": "search/model-import",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          },
+          "Id": {
+            "description": "an id: ASCII letters, digits and ._:+- (not first), at most 128",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:+-]*$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`search/model-import`: MODEL's files from the folder FROM on this machine (the built-in model's files, or the\nengine's GGUF and this machine's engine archives as the download names them).",
+        "properties": {
+          "from": {
+            "$ref": "#/$defs/AbsPath"
+          },
+          "model": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "required": [
+          "model",
+          "from"
+        ],
+        "title": "ModelImportParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "The model installed by an import.",
+        "properties": {
+          "assets": {
+            "description": "The engine assets installed with it (none for the built-in model).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "model": {
+            "type": "string"
+          },
+          "sha": {
+            "description": "What was verified: the model's revision, or the GGUF's sum.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "sha",
+          "assets"
+        ],
+        "title": "ModelImportAnswer",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "one indexed file's definitions in file order with their lines, signatures and nesting, from the index alone; an error for a file the view does not index",
       "name": "search/outline",
       "params": {
@@ -42718,7 +43677,7 @@
             "description": "Why a root's index waits.",
             "properties": {
               "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor` or `no-embedder`.",
+                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
                 "type": "string"
               },
               "text": {
@@ -43406,7 +44365,7 @@
             "description": "Why a root's index waits.",
             "properties": {
               "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor` or `no-embedder`.",
+                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
                 "type": "string"
               },
               "text": {
@@ -44444,7 +45403,7 @@
             "description": "Why a root's index waits.",
             "properties": {
               "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor` or `no-embedder`.",
+                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
                 "type": "string"
               },
               "text": {
@@ -44511,7 +45470,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "`answering`, `down`, `held` (battery) or `no text` (a remote not allowed text).",
+                "description": "`answering`, `down`, `held` (battery, or another program uses the engine's device: `why` says which) or\n`no text` (a remote not allowed text).",
                 "type": "string"
               },
               "why": {
@@ -44550,7 +45509,7 @@
                 "type": "string"
               },
               "watched": {
-                "description": "Whether the project's watcher serves it (else a query checks it, at most every 5 s).",
+                "description": "Whether the project's watcher serves it (else every query checks it; queries at once share one check).",
                 "type": "boolean"
               },
               "worktree": {
@@ -44660,7 +45619,7 @@
             "type": "string"
           },
           "tier2": {
-            "description": "`stopped`, `idle`, `running`, `typing`, `battery`, `load`, `disk-floor`, `paused` or `failed`.",
+            "description": "Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,\n`disk-floor`, `no-source` or `failed` (tried again when due).",
             "type": "string"
           },
           "trees": {
@@ -44682,7 +45641,7 @@
                 "type": "null"
               }
             ],
-            "description": "Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor` or `no-embedder`, and its words."
+            "description": "Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` or `failed`, and\nits words."
           },
           "worker": {
             "$ref": "#/$defs/WorkerStatus"
@@ -44754,7 +45713,7 @@
             "description": "Why a root's index waits.",
             "properties": {
               "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor` or `no-embedder`.",
+                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
                 "type": "string"
               },
               "text": {
@@ -49431,7 +50390,7 @@
           },
           "ConclusionSource": {
             "additionalProperties": false,
-            "description": "What a conclusion rests on: a file with optional lines, or a page.",
+            "description": "What a conclusion rests on: a file with optional lines, a page, or the user's words.",
             "properties": {
               "lines": {
                 "description": "First and last line, 1-based.",
@@ -49448,6 +50407,13 @@
                 ]
               },
               "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "said": {
+                "description": "The user's words, quoted (a decision of the user's).",
                 "type": [
                   "string",
                   "null"
@@ -49731,5 +50697,5 @@
   "proto": 1,
   "proto_min": 1,
   "records": 2,
-  "schema": 16
+  "schema": 19
 }

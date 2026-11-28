@@ -643,8 +643,9 @@ the same directory.
 
 **The store at start.** Before it serves anything the hub opens `<data>/work.db` with the graph writer and
 `norn::migrate7`'s opening rule ([store.md](store.md#migration-from-schema-6-task-11)), and waits for its answer: a
-missing file is made at schema 16, a schema-6 one is copied to `<data>/backup/work-pre7-<unix>.db`, checked, and
-migrated in one transaction, so the first request sees schema 16. A newer file (above 16) makes the hub read-only; a
+missing file is made at the current schema (`norn::store::SCHEMA`, 19), a schema-6 one is copied to
+`<data>/backup/work-pre7-<unix>.db`, checked, and migrated in one transaction, so the first request sees the current
+schema. A newer file (above it) makes the hub read-only; a
 file below 6, or a migration that failed, leaves the writer not ready (writes answer its text) and the hub serves
 the rest. A failed migration is not tried again until the hub restarts. The coordination writer
 (`norn::store::CoordDb`) and the coordination tools' graph store run on the same file.
@@ -751,7 +752,10 @@ implementation. `card list|settle` (`graph/sql` over the `card` table; `cards/se
 `plans/write` with `base_version`; `done` sends every step ticked so the file and the graph agree). The CLI checks only
 the shape of a status word; the tracker's `STATUSES` is the one set and the hub names it when it refuses a word. A task
 of an imported or scanned plan file is read-only to `tasks/write` (`norn::tracker::is_parsed`: the file's view owns its
-status, "this comes from FILE"); `plans/write` is its only door. The outside bridge serves `plans/get|write` and
+status, "this comes from FILE"). `plans/write` writes an adopted plan's tasks through the task lifecycle
+(`norn::tracker::ops::write_plan_task`: the status as its event, `blocked` as the plan's `blocked — REASON`), its
+`blocks` through the tracker's link writer (`ops::write_plan_blocks`: kept links stay, a cycle is refused, the notices
+go out), and refuses a plan or task of a file only imported until it is adopted. The outside bridge serves `plans/get|write` and
 `records/read|write` only (`outside::outside_methods()`); the test `outside::tests` pins that `cards/settle`, `messages/send`,
 `tasks/write`, `graph/put-parsed|grants|settings|excise|revert` and `job/approve` are refused to it.
 
@@ -1241,7 +1245,7 @@ as the peer `agent:<session>` on the user's branch). Both user only; `history/hu
 
 ## The store
 
-The front serves the store (`work.db`, schema 16) itself: `graph/*` (reads and walks, history, revert, excise, grants,
+The front serves the store (`work.db`, at `norn::store::SCHEMA`) itself: `graph/*` (reads and walks, history, revert, excise, grants,
 proposed txs, read-only SQL, export, import, backup, settings, the personal-notes opt-ins) and `tasks/*` (the tracker
 for the editor), all class `user`. `cards/settle` of an `access` card makes a grant (or refuses) and of a `close`
 card closes the task (or rejects), in the settle's tx. `mcp/session` takes the session's `profile` and its tool sets (`tools: {tracker}`), and
@@ -1463,6 +1467,8 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `extensions/modules` | user | `{modules: [{doc?: string, flags?: [string], name: string, packages?: [string], state: "on" \| "off" \| "needs-package" \| "failed", summaries?: [[string]]}]}` | `{}` | no |
 | `extensions/recommended` | user | `{ids: [string], version: natnum}` | `{}` | no |
 | `extensions/search` | user, agent | `{filters?: {archive?: string, bundled?: boolean, disabled?: boolean, enabled?: boolean, ids?: [string], installed?: boolean, keyword?: string, kind?: "package" \| "plugin" \| "module" \| "pack", packs?: boolean, plugins?: boolean, recommended?: natnum, unsigned?: boolean, updates?: boolean}, limit?: natnum, offset?: natnum, query?: string, sort?: "name" \| "downloads" \| "installed" \| "relevance" \| "updated"}` | `{rows: [Row], total: natnum}` | no |
+| `flakes/list` | user | `{}` | `{flakes?: [FlakeRow]}` | no |
+| `flakes/write` | user | `{op: "own", owner: string, test: string} \| {commit: string, op: "fixed", test: string} \| {op: "wontfix", reason: string, test: string}` | `{id: string}` | yes |
 | `folds/load` | user | `{path: string, worktree: string}` | `{anchors: [Anchor]}` | no |
 | `folds/save` | user | `{anchors?: [{end: natnum, fold_kind?: string, hash: string, kind: "fold" \| "pin", name?: string, open?: boolean, start: natnum}], path: string, worktree: string}` | `boolean` | yes |
 | `forecast/accuracy` | user | `{profile?: Text, role?: Text}` | `{rows?: [AccuracyRow]}` | no |
@@ -1557,6 +1563,8 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/retire` | user | `{paths: [AbsPath]}` | `{released: natnum}` | no |
 | `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine], waiters?: [WaiterLine]}` | no |
 | `jobs/why` | user, agent | `{id: Id}` | `{steps?: [WhyStep]}` | no |
+| `lanes/brief` | user | `{lane: string}` | `{brief: string}` | no |
+| `lanes/list` | user | `{plan?: string}` | `{lanes?: [LaneRow]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
 | `machines/move` | user | `{machine: string, target: string}` | `{card?: string, moved: boolean, said: string}` | yes |
 | `machines/report` | user | `{machine: string, slots?: [{holder?: string, id: string, kind: string}], ttl: number}` | `{local: boolean, machine: string, slots?: [Slot]}` | no |
@@ -1600,15 +1608,20 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `plugins/disable` | user | `{name: string}` | `PluginRow` | yes |
 | `plugins/list` | user | `{}` | `{plugins?: [PluginRow]}` | no |
 | `presence/set` | user | `{away: boolean}` | `boolean` | no |
-| `records/adopt` | user | `{dry_run?: boolean, paths: [AbsPath], root: AbsPath}` | `{adopted?: [AdoptedFile], dry_run: boolean, problems?: [AdoptProblem]}` | yes |
-| `records/claim` | user | `{agent?: string, paths: [AbsPath]}` | `{views: natnum}` | yes |
+| `queue/list` | user | `{}` | `{merges?: [MergeRow]}` | no |
+| `queue/write` | user | `{branch: string, head: string, op: "add", repo: string, target: string, tasks?: [string], waits_for?: [string]} \| {id: string, op: "order", position: natnum} \| {id: string, op: "gating", run: string} \| {id: string, op: "ready", run: string} \| {id: string, op: "refuse", reason: string}` | `{id: string}` | yes |
+| `records/adopt` | user | `{dry_run?: boolean, ledgers?: boolean, paths: [AbsPath], root: AbsPath}` | `{adopted?: [AdoptedFile], dry_run: boolean, problems?: [AdoptProblem]}` | yes |
+| `records/claim` | user | `{agent?: string, paths?: [AbsPath]}` | `{mirrors: natnum}` | yes |
 | `records/conflict` | user | `{id: Id}` | `{at: number, file: string, graph: string, id: string, path: string}` | no |
+| `records/edited` | user | `{agent?: string, note?: Text, paths: [AbsPath], tool: "edit" \| "write" \| "shell" \| "script" \| "formatter" \| "generator"}` | `{noted?: string, touched: natnum}` | yes |
 | `records/forget-root` | user | `{root: AbsPath}` | `{files: natnum, pieces: natnum}` | yes |
 | `records/import` | user | `{adopt?: boolean, dry_run?: boolean, only?: "specs" \| "plans" \| "ledgers" \| "deferred" \| "build-board" \| "board" \| "decisions", path?: AbsPath, root: AbsPath}` | `{backup?: string, dry_run: boolean, files?: [ImportedFile], warnings?: [string]}` | yes |
+| `records/mirrors` | user | `{}` | `{mirrors?: [MirrorRow]}` | no |
 | `records/read` | user | `{record: string}` | `RecordView` | no |
+| `records/release` | user | `{agent?: string, paths?: [AbsPath]}` | `{mirrors: natnum}` | yes |
 | `records/resolve` | user | `{id: Id, keep: "file" \| "graph"}` | `{id: string, keep: "file" \| "graph", path: string}` | yes |
+| `records/saved` | user | `{paths: [AbsPath]}` | `{mirrors?: [MirrorRow]}` | yes |
 | `records/status` | user | `{path?: AbsPath}` | `{skipped?: [Skipped], views?: [ViewStatus]}` | no |
-| `records/views` | user | `{}` | `{views?: [AdoptedView]}` | no |
 | `records/write` | user | `{base_version: natnum, kind: "spec" \| "decision", path?: string, project?: string, record?: string, remove?: [string], sections?: [{after?: string, body: Text, heading: string, key?: string}], status?: Status, title?: string}` | `{path: string, record: string, sections?: [SectionId], tx: natnum, version: natnum}` | yes |
 | `reports/get` | user | `{id?: string, task?: string}` | `{reports?: [Report]}` | no |
 | `restart` | user | `{}` | `boolean` | no |
@@ -1652,6 +1665,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/list` | user | `{}` | `{roots: [RootInfo]}` | no |
 | `search/map` | user | `{base?: boolean, budget?: natnum, focus?: [string], names?: [string], root: AbsPath, scope?: "code" \| "all"}` | `{files: [MapFile], files_total: natnum, fresh: Fresh, text: string, tokens: natnum}` | no |
 | `search/model-download` | user | `{consent: {bytes: natnum}, model: Id}` | `{started: boolean}` | yes |
+| `search/model-import` | user | `{from: AbsPath, model: Id}` | `{assets: [string], model: string, sha: string}` | yes |
 | `search/outline` | user | `{base?: boolean, docs?: boolean, path: string, root: AbsPath}` | `{entries: [OutlineEntry], fresh: Fresh, lang: string, path: string}` | no |
 | `search/pause` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/query` | user | `{base?: boolean, k?: natnum, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt}` | `QueryAnswer` | no |
@@ -1804,9 +1818,8 @@ result is (`event(NAME).check`):
 | `agent-buffer` | the buffer views (to the view's connection only) | `{view, version, base, doc_version?, approximate?, agents: [{session, ordinal?, handle?, mode, line?, line_end?, col?, source, live?, projected?, step_title?, plan_entry?}], gutter: [{session, kind, start, end, projected?, help}]}`: a watched buffer's frame, at most once per view per 50 ms ("The buffer view") |
 | `agent-follow` | the follow feed (to the view's connection only) | `{view, session, file?, worktree, line?, col?, mode: listed \| read \| pending \| write \| edit, step_title?, plan_entry?, why_source: plan_entry \| step_title, changed?}`: where the followed session is now, at most once per 200 ms ("The follow feed") |
 | `supervisor` | the supervisor | `{rule, session?, exec?, task?, card?, text}` |
-| `view-written` | records | `{path, kind, hash}`: a record file written (never committed) |
+| `mirror-state` | records (the mirrors' worker, `records/resolve`, `records/release`, `records/saved`) | `{path, state: rendering \| clean \| applying \| held \| detached, reason?}`: a mirror moved, one per move; `reason` says why a held one waits (`agent-wrote`, `parse`, `piece-conflict`, `looks-like-checkout`, `needs-confirm`, `read-only`, `blocked`); the file is never committed |
 | `records-notice` | records | `{root, files, backup?}`: a project's record files were adopted (once per file); none is rewritten before |
-| `records-conflict` | records | `{path, ids}`: records both their file and the graph changed, newly flagged (Records: Resolve Conflict) |
 | `agent-wheel` | sessions | `{id, state: held \| free}`: the user's hold on a session's wheel; `held` once the turn the take stopped has ended and its step snapshot is taken (coordination.md, "Take the wheel") |
 | `wheel-save` | sessions (a give) | `{req, id, worktree}`: the editor saves its buffers in the session's worktree and answers `agents/wheel/saved {req, unsaved}` |
 | `pair-apply` | the pair door (to the editor that has the file) | `{write, session, ordinal, file, version?, floor?, edits: [{kind: replace, old, new} \| {kind: lines, line, delete, text}], ttl_ms}`: applied whole or refused whole, answered by `pair/answer` ([Pair mode](#pair-mode)) |

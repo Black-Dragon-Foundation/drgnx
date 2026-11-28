@@ -384,16 +384,17 @@ fn wrong_dims_are_refused_on_write() {
         let mut rx = f.project.status();
         let why = tokio::time::timeout(
             std::time::Duration::from_secs(60),
-            rx.wait_for(|s| matches!(s.tier2, Tier2::Failed(_))),
+            rx.wait_for(|s| matches!(s.tier2, Tier2::Failed { .. })),
         )
         .await
         .expect("tier 2 never failed")
         .unwrap()
         .tier2
         .clone();
-        let Tier2::Failed(why) = why else {
+        let Tier2::Failed { reason, .. } = why else {
             unreachable!()
         };
+        let why = reason.detail();
         assert!(
             why.contains("5 dims") && why.contains("the fingerprint says 8"),
             "{why}"

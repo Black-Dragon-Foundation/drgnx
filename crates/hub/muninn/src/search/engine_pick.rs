@@ -85,6 +85,9 @@ pub struct Machine {
     pub gpus: Vec<HostGpu>,
     /// The NVIDIA driver's major version (`580`), when `nvidia-smi` says.
     pub nvidia_driver: Option<u32>,
+    /// `nvidia-smi` ran but failed: the first line it printed (`Failed to initialize NVML: Driver/library version
+    /// mismatch`). None when it answered, or when there is no `nvidia-smi` at all.
+    pub nvidia_error: Option<String>,
     /// `/dev/kfd` exists.
     pub kfd: bool,
 }
@@ -136,6 +139,9 @@ pub struct VendorPick {
     pub asset: &'static EngineAsset,
     /// Why this is the portable build and not the vendor's own (none when it is the vendor's).
     pub fallback: Option<String>,
+    /// The vendor's build is the right one but cannot run now, and why (a driver that does not answer): the plan waits
+    /// for it rather than run a slower build.
+    pub wait: Option<String>,
     /// The best of the vendor's GPUs by [`speed_rank`].
     pub best: (bool, u64),
 }
@@ -182,11 +188,14 @@ pub fn vendor_picks(m: &Machine, vis: &Visible) -> Vec<VendorPick> {
             continue;
         };
         let portable = engine_for(&m.os, &m.arch);
-        let (asset, fallback) = match vendor {
-            Vendor::Apple => (engine_of(&m.os, &m.arch, "metal", 0), None),
-            Vendor::Nvidia => nvidia_asset(m),
-            Vendor::Amd => amd_asset(m, &mine),
-            _ => (portable, None),
+        let ((asset, fallback), wait) = match vendor {
+            Vendor::Apple => ((engine_of(&m.os, &m.arch, "metal", 0), None), None),
+            Vendor::Nvidia => match nvidia_waits(m) {
+                Some((asset, why)) => ((asset, None), Some(why)),
+                None => (nvidia_asset(m), None),
+            },
+            Vendor::Amd => (amd_asset(m, &mine), None),
+            _ => ((portable, None), None),
         };
         let Some(asset) = asset.or(portable) else {
             continue;
@@ -196,11 +205,29 @@ pub fn vendor_picks(m: &Machine, vis: &Visible) -> Vec<VendorPick> {
             gpus: mine.len(),
             asset,
             fallback,
+            wait,
             best,
         });
     }
     picks.sort_by_key(|p| std::cmp::Reverse(p.best));
     picks
+}
+
+/// An NVIDIA driver that is there but does not answer (`nvidia-smi` runs and fails: most often a driver updated without
+/// a reboot): the CUDA build is still the one to run, so the plan waits for it (the newest CUDA build of the machine)
+/// rather than drop to Vulkan.
+fn nvidia_waits(m: &Machine) -> Option<(Option<&'static EngineAsset>, String)> {
+    let failed = m.nvidia_error.as_deref()?;
+    if m.os != "linux" || m.nvidia_driver.is_some() {
+        return None;
+    }
+    let cuda = engine_of(&m.os, &m.arch, "cuda", u32::MAX)?;
+    Some((
+        Some(cuda),
+        format!(
+            "the NVIDIA driver does not answer (nvidia-smi: {failed}): after a driver update, reboot"
+        ),
+    ))
 }
 
 fn nvidia_asset(m: &Machine) -> (Option<&'static EngineAsset>, Option<String>) {
@@ -292,8 +319,9 @@ impl Machine {
                 .ok()
                 .map(|s| s.trim().to_owned())
         };
-        let smi = nvidia_smi();
+        let (smi, smi_error) = nvidia_smi();
         m.nvidia_driver = smi.first().and_then(|r| r.driver);
+        m.nvidia_error = smi_error;
         let (mut nv, mut amd) = (0, 0);
         let gfx = kfd_gfx(sys);
         for c in cards {
@@ -345,7 +373,9 @@ struct SmiRow {
     driver: Option<u32>,
 }
 
-fn nvidia_smi() -> Vec<SmiRow> {
+/// `nvidia-smi`'s rows, and its failure when it ran but did not answer ([`smi_failure`]); no rows and no failure when
+/// there is no `nvidia-smi`.
+fn nvidia_smi() -> (Vec<SmiRow>, Option<String>) {
     let out = crate::proc::Command::new("nvidia-smi")
         .args([
             "--query-gpu=name,memory.total,driver_version",
@@ -353,8 +383,16 @@ fn nvidia_smi() -> Vec<SmiRow> {
         ])
         .stdin(std::process::Stdio::null())
         .output();
-    let Ok(out) = out else { return Vec::new() };
-    String::from_utf8_lossy(&out.stdout)
+    let Ok(out) = out else {
+        return (Vec::new(), None);
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let failed = smi_failure(
+        out.status.success(),
+        &stdout,
+        &String::from_utf8_lossy(&out.stderr),
+    );
+    let rows = stdout
         .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split(',').map(str::trim).collect();
@@ -364,7 +402,8 @@ fn nvidia_smi() -> Vec<SmiRow> {
                 driver: f[2].split('.').next().and_then(|d| d.parse().ok()),
             })
         })
-        .collect()
+        .collect();
+    (rows, failed)
 }
 
 /// The compute capability (`8.9` as `(8, 9)`) of each NVIDIA card, in `nvidia-smi` order, none for a card whose row does not
@@ -622,8 +661,13 @@ pub enum Plan {
         idle_only: bool,
         notes: Vec<String>,
     },
-    /// Nothing runs: bulk indexing waits, and why.
-    Wait { why: String, options: Vec<String> },
+    /// Nothing runs: bulk indexing waits, and why. NOTES are what the plan saw on the way (a vendor on Vulkan, and
+    /// why).
+    Wait {
+        why: String,
+        options: Vec<String>,
+        notes: Vec<String>,
+    },
 }
 
 impl Plan {
@@ -651,9 +695,40 @@ impl Plan {
                 "mode": if *idle_only { "cpu-idle" } else { "cpu" },
                 "asset": asset.id(), "notes": notes,
             }),
-            Plan::Wait { why, options } => json!({"mode": "wait", "why": why, "options": options}),
+            Plan::Wait {
+                why,
+                options,
+                notes,
+            } => json!({"mode": "wait", "why": why, "options": options, "notes": notes}),
         }
     }
+
+    /// A waiting plan's reason as the status says it, with its notes; none when the plan runs.
+    pub fn wait_text(&self) -> Option<String> {
+        match self {
+            Plan::Wait { why, notes, .. } if notes.is_empty() => Some(why.clone()),
+            Plan::Wait { why, notes, .. } => Some(format!("{why} ({})", notes.join("; "))),
+            _ => None,
+        }
+    }
+}
+
+/// The first line a failing `nvidia-smi` printed (stdout, else stderr), when it failed (OK false).
+pub fn smi_failure(ok: bool, stdout: &str, stderr: &str) -> Option<String> {
+    if ok {
+        return None;
+    }
+    let first = |t: &str| {
+        t.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_owned)
+    };
+    Some(
+        first(stdout)
+            .or_else(|| first(stderr))
+            .unwrap_or_else(|| "it failed".into()),
+    )
 }
 
 /// The options a machine with no usable GPU is offered, as the doctor and the status word them.
@@ -692,7 +767,12 @@ pub fn plan(
         .collect();
     let mut all: Vec<Member> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
+    let mut waits: Vec<String> = Vec::new();
     for p in picks {
+        if let Some(w) = &p.wait {
+            waits.push(format!("{}: {w}", p.vendor.name()));
+            continue;
+        }
         match listed(p.asset) {
             None => missing.push(p.asset.id()),
             Some(devs) => all.extend(
@@ -706,6 +786,13 @@ pub fn plan(
         }
     }
     if all.is_empty() {
+        if !waits.is_empty() {
+            return Plan::Wait {
+                why: waits.join("; "),
+                options: Vec::new(),
+                notes,
+            };
+        }
         if !missing.is_empty() {
             return Plan::Wait {
                 why: format!(
@@ -713,10 +800,13 @@ pub fn plan(
                     missing.join(", ")
                 ),
                 options: Vec::new(),
+                notes,
             };
         }
         return no_gpu_plan(cfg, notes);
     }
+    // another vendor runs meanwhile: the wait is a note
+    notes.extend(waits);
     let measured = all
         .iter()
         .all(|m| rates.contains_key(&m.device.id) && rates[&m.device.id] > 0.0);
@@ -757,6 +847,7 @@ pub fn plan(
                 return Plan::Wait {
                     why: "on battery: bulk indexing waits for AC (search.battery-gpu: \"igpu\" or \"dgpu\" runs on battery)".into(),
                     options: Vec::new(),
+                    notes,
                 };
             }
             BatteryGpu::Integrated => {
@@ -770,6 +861,7 @@ pub fn plan(
                     return Plan::Wait {
                         why: "on battery with no integrated GPU: bulk indexing waits for AC".into(),
                         options: Vec::new(),
+                        notes,
                     };
                 }
             }
@@ -804,10 +896,12 @@ fn no_gpu_plan(cfg: &Config, mut notes: Vec<String>) -> Plan {
         (NoGpu::Pack, _) => Plan::Wait {
             why: "no usable GPU: vectors come from a pack or a remote GPU (search.no-gpu is \"pack\")".into(),
             options: Vec::new(),
+            notes,
         },
         _ => Plan::Wait {
             why: "no usable GPU: bulk indexing waits for your choice".into(),
             options: no_gpu_options(),
+            notes,
         },
     }
 }

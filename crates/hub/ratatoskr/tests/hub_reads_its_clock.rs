@@ -189,6 +189,16 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     ),
     ("einherjar/lib.rs", 1, "the hub's shutdown"),
     (
+        "muninn/search/engine.rs",
+        1,
+        "a local engine's owner: it answers its callers through their channels, never a client",
+    ),
+    (
+        "muninn/search/engine_hold.rs",
+        1,
+        "a device's one free-memory read: its answer goes to the readers' watch, never a client",
+    ),
+    (
         "starf/work/trace/shell.rs",
         1,
         "a session's trace socket: the accept loop; what a step opened goes out from its blocking thread",

@@ -10,7 +10,7 @@
 
 use hrafn::KeyKind;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(super) const MIGRATIONS: &[(u32, &str)] = &[(
     1,
@@ -388,6 +388,111 @@ pub(super) fn hunk(c: &Connection, id: i64) -> rusqlite::Result<Option<HunkRow>>
         hunk_row,
     )
     .optional()
+}
+
+/// The depth of each of COMMITS (`(sha, time)`) among the commits of its own second: 0 for a commit with no parent of
+/// that second, else one more than its deepest parent of that second. A commit is deeper than its parents, so within
+/// one second the depth orders commits as they were made (a time alone ties: git dates to the second). Only the commits
+/// that share their time with another of COMMITS are walked.
+pub(super) fn depths(
+    c: &Connection,
+    commits: &[(String, i64)],
+) -> rusqlite::Result<HashMap<String, u32>> {
+    let mut count: HashMap<i64, usize> = HashMap::new();
+    for (_, t) in commits {
+        *count.entry(*t).or_default() += 1;
+    }
+    let mut st = c.prepare("select parents, time from commits where sha = ?1")?;
+    // sha → (parents, time), read once each
+    let mut rows: HashMap<String, Option<(Vec<String>, i64)>> = HashMap::new();
+    let mut row = |s: &str| -> rusqlite::Result<Option<(Vec<String>, i64)>> {
+        if let Some(r) = rows.get(s) {
+            return Ok(r.clone());
+        }
+        let r = st
+            .query_row([s], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .optional()?
+            .map(|(p, t)| (p.split_whitespace().map(str::to_string).collect(), t));
+        rows.insert(s.to_string(), r.clone());
+        Ok(r)
+    };
+    let mut depth: HashMap<String, u32> = HashMap::new();
+    for (sha, t) in commits {
+        if count[t] < 2 || depth.contains_key(sha) {
+            continue;
+        }
+        // an explicit stack: one second can hold a long run of commits (a rebase, a script)
+        let mut stack = vec![sha.clone()];
+        while let Some(s) = stack.last().cloned() {
+            if depth.contains_key(&s) {
+                stack.pop();
+                continue;
+            }
+            let mut same = Vec::new();
+            for p in row(&s)?.map(|(p, _)| p).unwrap_or_default() {
+                if row(&p)?.is_some_and(|(_, pt)| pt == *t) {
+                    same.push(p);
+                }
+            }
+            let pending: Vec<String> = same
+                .iter()
+                .filter(|p| !depth.contains_key(*p))
+                .cloned()
+                .collect();
+            if pending.is_empty() {
+                let d = same.iter().map(|p| depth[p] + 1).max().unwrap_or(0);
+                depth.insert(s, d);
+                stack.pop();
+            } else {
+                stack.extend(pending);
+            }
+        }
+    }
+    Ok(depth)
+}
+
+/// Every commit's parents: `sha → parents`.
+fn parent_map(c: &Connection) -> rusqlite::Result<HashMap<String, Vec<String>>> {
+    let mut st = c.prepare("select sha, parents from commits")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    rows.map(|r| r.map(|(s, p)| (s, p.split_whitespace().map(str::to_string).collect())))
+        .collect()
+}
+
+/// The commits that descend from BASE (BASE not among them), by the parents the history holds: what came after it,
+/// whatever the dates say (a rebase keeps a commit's author date).
+pub(super) fn descendants(c: &Connection, base: &str) -> rusqlite::Result<HashSet<String>> {
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    for (sha, parents) in parent_map(c)? {
+        for p in parents {
+            children.entry(p).or_default().push(sha.clone());
+        }
+    }
+    let mut out = HashSet::new();
+    let mut todo = vec![base.to_string()];
+    while let Some(s) = todo.pop() {
+        for k in children.get(&s).into_iter().flatten() {
+            if out.insert(k.clone()) {
+                todo.push(k.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The ancestors of SHA (SHA not among them), by the parents the history holds.
+pub(super) fn ancestors(c: &Connection, sha: &str) -> rusqlite::Result<HashSet<String>> {
+    let parents = parent_map(c)?;
+    let mut out = HashSet::new();
+    let mut todo = vec![sha.to_string()];
+    while let Some(s) = todo.pop() {
+        for p in parents.get(&s).into_iter().flatten() {
+            if out.insert(p.clone()) {
+                todo.push(p.clone());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The commits that touched PATH (at it, or renamed from it), newest first: `(sha, time, old_path of a rename to it)`.

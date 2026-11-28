@@ -676,6 +676,10 @@ struct ReportEditArgs {
     summary: Option<String>,
     /// Paths are views a command changed: not applied
     claim: Option<bool>,
+    /// What made the edit: edit, write, shell, script, formatter or generator
+    // listed as a string: the words are in the description, and another word is refused when the call is read
+    #[schemars(with = "Option<String>")]
+    tool: Option<runstav::methods::records::EditTool>,
 }
 
 /// `split-string` with OMIT-NULLS and TRIM `[ \t\r]+`.
@@ -796,6 +800,9 @@ async fn report_edit(
             if args.claim == Some(true) {
                 d["claim"] = json!(true);
             }
+            if let Some(t) = args.tool {
+                d["tool"] = json!(t.word());
+            }
             d
         }),
         turn: false,
@@ -803,6 +810,7 @@ async fn report_edit(
     let id = event_add_best_effort(coord.db(), who.tx_meta("mcp:report_edit"), e)
         .await
         .map_err(err)?;
+    touched(coord, me, &root, &paths).await?;
     seen(coord, who, me).await?;
     coord.hub().notify();
     Ok(match id {
@@ -813,6 +821,26 @@ async fn report_edit(
         }),
         None => json_text(&BUSY),
     })
+}
+
+/// The `touched` links of ME's edit of PATHS (relative to ROOT): from ME's lane (the one whose worktree holds ROOT),
+/// written by the hub (the guard keeps links of hub records the hub's).  No lane: no links.
+async fn touched(coord: &Coord, me: &str, root: &str, paths: &[String]) -> Result<(), String> {
+    let (me, root, paths) = (me.to_owned(), PathBuf::from(root), paths.to_vec());
+    coord
+        .db()
+        .write(
+            urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "mcp:report_edit"),
+            move |tx| {
+                if let Some(lane) = crate::write::touched::lane_for(tx.sql(), Some(&me), &root)? {
+                    let files: Vec<PathBuf> = paths.iter().map(|p| root.join(p)).collect();
+                    crate::write::touched::record(tx, &lane, &files)?;
+                }
+                Ok(())
+            },
+        )
+        .await
+        .map_err(err)
 }
 
 // ---- report_test ----

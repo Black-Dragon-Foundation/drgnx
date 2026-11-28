@@ -1,11 +1,11 @@
-//! The file watcher behind a trait: what the shell feeds [`crate::fresh::Settle`], and what the edit history reads.
+//! The file watcher behind a trait: what marks tier 1's dirty set ([`crate::state`]), and what the edit history reads.
 //!
 //! One watcher instance serves a project and all its trees (the main checkout and its worktrees). Events carry the
 //! key of the tree they belong to ([`Router`] decides: the longest registered root wins, so a nested worktree's file
 //! goes to the worktree, never to main). On Linux and Android the backend is `inotify` driven directly with a mask of
 //! our own (`InotifyWatch`: no `IN_OPEN`, no `IN_MODIFY`), one non-recursive watch per directory git does not ignore
 //! (the [`Walker`]); on macOS it is `notify`'s FSEvents (`NotifyWatch`, one `paths_mut` batch per change). The quiet
-//! period and the wait for the lock are the settle core's, not the watcher's.
+//! period and the wait for the lock are the due query's (`state::due`), not the watcher's.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -24,21 +24,9 @@ pub enum WatchEvent {
     Lock { tree: String, held: bool },
     /// The kernel queue overflowed (or the backend lost events): every tree of the instance is stale.
     Overflow,
-}
-
-impl WatchEvent {
-    /// What this event means for the main checkout's tier 1. Events of other trees wake nothing there (a save in a
-    /// worktree must not cost main a full listing); an overflow re-lists.
-    pub fn main_fresh(&self) -> Option<crate::fresh::Fresh> {
-        use crate::fresh::Fresh;
-        match self {
-            WatchEvent::File { tree, rel } if tree == MAIN_TREE => Some(Fresh::Save(rel.clone())),
-            WatchEvent::Git { tree } if tree == MAIN_TREE => Some(Fresh::Git),
-            WatchEvent::Lock { tree, held } if tree == MAIN_TREE => Some(Fresh::Lock(*held)),
-            WatchEvent::Overflow => Some(Fresh::Git),
-            _ => None,
-        }
-    }
+    /// The branch BRANCH, one the watcher was asked to watch itself ([`Watch::watch_ref`]), moved: whatever tree is
+    /// on it, or none (a merge made in a worktree the hub does not watch).
+    Ref { branch: String },
 }
 
 /// A tree the watcher serves. The tree list is an input: the hub passes it in.
@@ -105,6 +93,8 @@ pub trait Watch: Send + Sync {
     }
     /// Stop serving a tree.
     fn remove_tree(&self, _key: &str) {}
+    /// Watch the branch BRANCH's ref itself: each move of it is a [`WatchEvent::Ref`].
+    fn watch_ref(&self, _branch: &str) {}
 }
 
 /// The project's one watcher: the instance is made on the first tree and every later tree joins it.
@@ -144,6 +134,13 @@ impl ProjectWatch {
             .add_tree(spec)
     }
 
+    /// Watch the branch BRANCH's ref itself ([`Watch::watch_ref`]).
+    pub fn watch_ref(&self, branch: &str) {
+        if let Ok(i) = self.instance() {
+            i.watch_ref(branch);
+        }
+    }
+
     pub fn remove_tree(&self, key: &str) {
         if let Ok(i) = self.instance() {
             i.remove_tree(key);
@@ -170,6 +167,9 @@ impl Watch for ProjectWatch {
     fn remove_tree(&self, key: &str) {
         ProjectWatch::remove_tree(self, key);
     }
+    fn watch_ref(&self, branch: &str) {
+        ProjectWatch::watch_ref(self, branch);
+    }
 }
 
 /// Tags a changed path with its tree and decides which trees a git change concerns.
@@ -178,6 +178,21 @@ pub struct Router {
     common: PathBuf,
     /// Each tree and the HEAD commit this router last saw for it.
     trees: Vec<(TreeSpec, Option<String>)>,
+    /// The branches watched by their ref ([`Router::watch_ref`]) and the commit last seen for each.
+    refs: Vec<(String, Option<String>)>,
+}
+
+/// The commit the ref REF (`refs/heads/X`) of COMMON points at, loose or packed.
+fn ref_commit(common: &Path, r: &str) -> Option<String> {
+    if let Ok(s) = eitri::read_string(&common.join(r), crate::proc::TEXT_CAP) {
+        return Some(s.trim().to_string());
+    }
+    let packed =
+        eitri::read_string(&common.join("packed-refs"), crate::proc::PACKED_REFS_CAP).ok()?;
+    packed.lines().find_map(|l| {
+        let (sha, name) = l.split_once(' ')?;
+        (name == r).then(|| sha.to_string())
+    })
 }
 
 /// The branch HEAD of GITDIR names (`refs/heads/X` gives `X`); none when detached.
@@ -195,15 +210,7 @@ fn head_commit(common: &Path, gitdir: &Path) -> Option<String> {
     let Some(r) = h.strip_prefix("ref: ") else {
         return Some(h.to_string());
     };
-    if let Ok(s) = eitri::read_string(&common.join(r), crate::proc::TEXT_CAP) {
-        return Some(s.trim().to_string());
-    }
-    let packed =
-        eitri::read_string(&common.join("packed-refs"), crate::proc::PACKED_REFS_CAP).ok()?;
-    packed.lines().find_map(|l| {
-        let (sha, name) = l.split_once(' ')?;
-        (name == r).then(|| sha.to_string())
-    })
+    ref_commit(common, r)
 }
 
 impl Router {
@@ -211,7 +218,15 @@ impl Router {
         Router {
             common: common.to_path_buf(),
             trees: Vec::new(),
+            refs: Vec::new(),
         }
+    }
+
+    /// Watch BRANCH by its ref: each move of it is a [`WatchEvent::Ref`], whichever tree is on it (or none).
+    pub fn watch_ref(&mut self, branch: &str) {
+        self.refs.retain(|(b, _)| b != branch);
+        let seen = ref_commit(&self.common, &format!("refs/heads/{branch}"));
+        self.refs.push((branch.to_owned(), seen));
     }
 
     pub fn add(&mut self, spec: TreeSpec) {
@@ -337,6 +352,17 @@ impl Router {
                 });
             }
         }
+        // the branches watched by their ref: the one that moved, or each of them (packed-refs, any ref)
+        for (b, seen) in &mut self.refs {
+            if branch.is_some_and(|m| m != b.as_str()) {
+                continue;
+            }
+            let now = ref_commit(&common, &format!("refs/heads/{b}"));
+            if now != *seen {
+                *seen = now;
+                out.push(WatchEvent::Ref { branch: b.clone() });
+            }
+        }
         out
     }
 }
@@ -372,6 +398,9 @@ mod host {
         /// Whether git ignores a directory that appeared since (checked by path).
         check: Box<dyn Fn(&Path) -> bool + Send>,
         watched: HashSet<PathBuf>,
+        /// The repository's common git dir when it is not the gitdir (a linked worktree's): its own narrow part
+        /// (`packed-refs`) and its `refs/` tree are watched too, so a branch that moves in another tree is seen.
+        common: Option<PathBuf>,
     }
 
     impl<A: Adder> Walker<A> {
@@ -393,7 +422,33 @@ mod host {
                     .collect(),
                 check,
                 watched: HashSet::new(),
+                common: None,
             }
+        }
+
+        /// The repository's common git dir COMMON (a linked worktree's gitdir is `COMMON/worktrees/NAME`); the same
+        /// as the gitdir changes nothing.
+        pub fn with_common(mut self, common: &Path) -> Walker<A> {
+            if common != self.gitdir {
+                self.common = Some(common.to_path_buf());
+            }
+            self
+        }
+
+        /// Whether DIR is the common git dir or under its `refs/` (watched for this tree when it is linked).
+        pub fn wants(&self, dir: &Path) -> bool {
+            self.common
+                .as_ref()
+                .is_some_and(|c| dir == c || dir.starts_with(c.join("refs")))
+        }
+
+        /// Whether DIR is in a `refs/` tree this walker watches (its gitdir's, or the common git dir's).
+        fn in_refs(&self, dir: &Path) -> bool {
+            dir.starts_with(self.gitdir.join("refs"))
+                || self
+                    .common
+                    .as_ref()
+                    .is_some_and(|c| dir.starts_with(c.join("refs")))
         }
 
         pub fn watched(&self) -> usize {
@@ -404,12 +459,12 @@ mod host {
             self.watched.contains(dir)
         }
 
-        /// Watch the root's tree and the gitdir's narrow part.
+        /// Watch the root's tree and the gitdir's narrow part, and for a linked tree the common git dir's.
         pub fn seed(&mut self) -> Result<(), AddError> {
             let root = self.root.clone();
             self.tree(&root, &mut Vec::new())?;
-            if self.gitdir.is_dir() {
-                let g = self.gitdir.clone();
+            let dirs = [Some(self.gitdir.clone()), self.common.clone()];
+            for g in dirs.into_iter().flatten().filter(|g| g.is_dir()) {
                 self.watch(&g)?;
                 let refs = g.join("refs");
                 if refs.is_dir() {
@@ -426,8 +481,8 @@ mod host {
             if self.watched.contains(dir) {
                 return Ok(files);
             }
-            if dir.starts_with(&self.gitdir) {
-                if dir.starts_with(self.gitdir.join("refs")) {
+            if dir.starts_with(&self.gitdir) || self.wants(dir) {
+                if self.in_refs(dir) {
                     self.tree(dir, &mut files)?;
                 }
             } else if dir.starts_with(&self.root) && !self.skip(dir) && !(self.check)(dir) {
@@ -475,7 +530,7 @@ mod host {
 
         /// DIR and every directory below it that is not skipped; the files met go to FILES.
         fn tree(&mut self, dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), AddError> {
-            let in_refs = dir.starts_with(self.gitdir.join("refs"));
+            let in_refs = self.in_refs(dir);
             if !in_refs && self.skip(dir) {
                 return Ok(());
             }
@@ -732,13 +787,15 @@ mod inotify_backend {
                     .ok()
                     .is_some_and(|rel| crate::files::is_ignored_dir(&root, rel))
             });
+            let common = lock(&self.shared.router).common.clone();
             let mut walker = Walker::new(
                 Hook(self.shared.clone(), spec.key.clone()),
                 &spec.root,
                 &spec.gitdir,
                 &ignored,
                 check,
-            );
+            )
+            .with_common(&common);
             let seeded = walker.seed();
             let failed = settle(&mut walker, seeded.clone());
             let mut trees = lock(&self.shared.trees);
@@ -756,6 +813,10 @@ mod inotify_backend {
             }
             self.shared.refresh_state(&trees);
             seeded
+        }
+
+        fn watch_ref(&self, branch: &str) {
+            lock(&self.shared.router).watch_ref(branch);
         }
 
         fn remove_tree(&self, key: &str) {
@@ -824,9 +885,26 @@ mod inotify_backend {
     }
 
     /// A directory appeared: the tree that owns it (the one with the longest matching root) watches it, and the
-    /// files already inside are reported as written.
+    /// files already inside are reported as written.  A new directory under the common git dir's `refs/` is every
+    /// linked tree's that watches the common refs.
     fn created(s: &Shared, dir: &Path) {
         let mut trees = lock(&s.trees);
+        for t in trees.iter_mut().filter(|t| t.walker.wants(dir)) {
+            match t.walker.created(dir) {
+                Ok(files) => {
+                    let mut router = lock(&s.router);
+                    for f in files {
+                        for e in router.route(&f) {
+                            saman::delivered(s.tx.send(e), "watch event");
+                        }
+                    }
+                }
+                Err(e) => {
+                    t.walker.clear();
+                    s.unwatch(&t.spec.key, e.to_string());
+                }
+            }
+        }
         let best = trees
             .iter_mut()
             .filter(|t| dir.starts_with(&t.spec.root) || dir.starts_with(&t.spec.gitdir))
@@ -944,6 +1022,11 @@ mod macos {
                 saman::lock(&self.router),
             );
             ig.extend(skip.iter().map(|d| spec.root.join(d)));
+            // a linked tree's branch moves in the common git dir: its `packed-refs` (the dir itself) and `refs/`
+            let common = r.common.clone();
+            let linked = common != spec.gitdir
+                && !common.starts_with(&spec.root)
+                && !common.starts_with(&spec.gitdir);
             let mut paths = w.paths_mut();
             let added = paths
                 .add(&spec.root, RecursiveMode::Recursive)
@@ -954,6 +1037,17 @@ mod macos {
                         paths.add(&spec.gitdir, RecursiveMode::Recursive)
                     }
                 })
+                .and_then(|()| {
+                    if linked {
+                        paths
+                            .add(&common, RecursiveMode::NonRecursive)
+                            .and_then(|()| {
+                                paths.add(&common.join("refs"), RecursiveMode::Recursive)
+                            })
+                    } else {
+                        Ok(())
+                    }
+                })
                 .and_then(|()| paths.commit());
             added.map_err(|e| AddError::Other(format!("{}: {e}", spec.root.display())))?;
             r.add(spec);
@@ -962,6 +1056,10 @@ mod macos {
 
         fn remove_tree(&self, key: &str) {
             saman::lock(&self.router).remove(key);
+        }
+
+        fn watch_ref(&self, branch: &str) {
+            saman::lock(&self.router).watch_ref(branch);
         }
     }
 }
@@ -1077,6 +1175,62 @@ mod tests {
         assert!(!f.names(root).contains(&"target/other".to_string()));
     }
 
+    /// [work tracking, ref watcher] A linked worktree's walker watches the common git dir's `packed-refs` (the dir
+    /// itself) and its `refs/` tree, never its objects: a branch another tree moves is seen by a hub that watches only
+    /// the linked one, and a branch made later gets its watch too.
+    #[test]
+    fn a_linked_tree_watches_the_common_refs() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path();
+        mk(
+            base,
+            &[
+                "main/.git/objects/ab",
+                "main/.git/refs/heads/task",
+                "main/.git/worktrees/wt/logs",
+                "wt/src",
+            ],
+        );
+        let common = base.join("main/.git");
+        let root = base.join("wt");
+        let f = Fake::new(1000);
+        let mut w = Walker::new(
+            f.clone(),
+            &root,
+            &common.join("worktrees/wt"),
+            &[],
+            Box::new(|_| false),
+        )
+        .with_common(&common);
+        w.seed().unwrap();
+        let names = f.names(base);
+        for want in [
+            "wt",
+            "wt/src",
+            "main/.git/worktrees/wt",
+            "main/.git",
+            "main/.git/refs",
+            "main/.git/refs/heads",
+            "main/.git/refs/heads/task",
+        ] {
+            assert!(
+                names.contains(&want.to_string()),
+                "{want:?} missing in {names:?}"
+            );
+        }
+        assert!(
+            !names.iter().any(|n| n.starts_with("main/.git/objects")),
+            "{names:?}"
+        );
+        mk(base, &["main/.git/refs/heads/new"]);
+        assert!(w.wants(&common.join("refs/heads/new")));
+        w.created(&common.join("refs/heads/new")).unwrap();
+        assert!(
+            f.names(base)
+                .contains(&"main/.git/refs/heads/new".to_string())
+        );
+    }
+
     #[test]
     fn gitdir_objects_unwatched() {
         let t = tempfile::tempdir().unwrap();
@@ -1169,7 +1323,6 @@ mod tests {
 #[cfg(test)]
 mod route_tests {
     use super::*;
-    use crate::fresh::Fresh;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn w(p: &Path, s: &str) {
@@ -1214,10 +1367,15 @@ mod route_tests {
                 rel: "a.rs".into()
             }]
         );
-        // main's settle is not armed by it, and is by main's own file
-        assert_eq!(ev[0].main_fresh(), None);
+        // main's own file is main's (its save marks main's dirty set)
         let own = r.route(&t.path().join("src/b.rs"));
-        assert_eq!(own[0].main_fresh(), Some(Fresh::Save("src/b.rs".into())));
+        assert_eq!(
+            own,
+            [WatchEvent::File {
+                tree: MAIN_TREE.into(),
+                rel: "src/b.rs".into()
+            }]
+        );
         // the gitdir inside main's root is not a file of main
         assert!(r.route(&t.path().join(".git/objects/ab")).is_empty());
     }
@@ -1267,6 +1425,36 @@ mod route_tests {
             "# pack-refs\neee refs/heads/main\n",
         );
         assert_eq!(r.route(&common.join("packed-refs")), [git(MAIN_TREE)]);
+    }
+
+    // pattern: D
+    /// A branch watched by its ref moves with no watched tree on it (a merge made in a worktree the hub does not
+    /// watch): a `Ref` event, once per move; a branch not watched so gives nothing.
+    #[test]
+    fn a_watched_ref_that_moves_with_no_tree_on_it_is_a_ref_event() {
+        let t = tempfile::tempdir().unwrap();
+        let (common, mut r) = layout(t.path());
+        w(&common.join("refs/heads/rel/0.1.0"), "aaa\n");
+        w(&common.join("refs/heads/other"), "aaa\n");
+        r.watch_ref("rel/0.1.0");
+        let moved = WatchEvent::Ref {
+            branch: "rel/0.1.0".into(),
+        };
+        w(&common.join("refs/heads/rel/0.1.0"), "fff\n");
+        assert_eq!(
+            r.route(&common.join("refs/heads/rel/0.1.0")),
+            std::slice::from_ref(&moved)
+        );
+        assert!(r.route(&common.join("refs/heads/rel/0.1.0")).is_empty());
+        w(&common.join("refs/heads/other"), "fff\n");
+        assert!(r.route(&common.join("refs/heads/other")).is_empty());
+        // packed: the watched branch moved there
+        std::fs::remove_file(common.join("refs/heads/rel/0.1.0")).unwrap();
+        w(
+            &common.join("packed-refs"),
+            "# pack-refs\n111 refs/heads/rel/0.1.0\n",
+        );
+        assert_eq!(r.route(&common.join("packed-refs")), [moved]);
     }
 
     struct Counting {
@@ -1323,10 +1511,6 @@ mod inotify_tests {
         assert_eq!(
             classify(EventMask::Q_OVERFLOW, None, None),
             Some(Raw::Overflow)
-        );
-        assert_eq!(
-            WatchEvent::Overflow.main_fresh(),
-            Some(crate::fresh::Fresh::Git)
         );
         // entries are classified by what they are
         let d = Path::new("/r");

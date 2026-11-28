@@ -11,6 +11,10 @@
 //!   ([`crate::chain::Chain`], the entity embedder's backoff: 1, 5 and 30 minutes, then 6 hours, per source) and the
 //!   **same** batch goes to the next. While every source is down and none is due, [`SourceChain::step`] reads no store
 //!   rows.
+//! - **A batch that fails is cut in halves** (F6) until the one text the source breaks on is found: the source fills the
+//!   rest and stays up, and the key comes back from [`SourceChain::take_skipped`] for the store's `key_state`
+//!   (`hrafn::state::skip_key`), where it is not missing again until its retry (never, for a text over the model's
+//!   tokens). [`SourceChain::step`] records them itself.
 //! - **A pass** ([`run_pass`]) steps the main fingerprints' chains; the built-in model's chain (its own fingerprint, so
 //!   its own vectors) steps only when no main chain had work (MP-15). On battery the local sources (the built-in model,
 //!   the local engine) wait unless `index now` or `search.battery-engine` says otherwise, and on a busy machine
@@ -19,6 +23,7 @@
 use super::DocEmbedder;
 use super::project::REQUEST_KEYS;
 use crate::chain::{Chain, Change, Health};
+use hrafn::state::SkipReason;
 use hrafn::{CodeStore, KeyKind, QuantRow, StoreError, VectorCache};
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use std::collections::HashSet;
@@ -181,7 +186,22 @@ pub struct SourceChain {
     cursor: i64,
     /// The next window, read while the last one was in the source's hands, so the engine never waits on the store.
     ahead: Option<Vec<Item>>,
+    /// The keys a source refused alone since the last [`take_skipped`](Self::take_skipped), and why.
+    skipped: Vec<(KeyKind, [u8; 32], SkipReason)>,
 }
+
+/// Why a source's failure on one text is: over the model's tokens when its error says so, else the text broke it.
+fn reason_of(why: &str) -> SkipReason {
+    if why.starts_with(super::engine::TOO_LONG) {
+        SkipReason::TooLong
+    } else {
+        SkipReason::Poison
+    }
+}
+
+/// What a source did with a batch, split when it failed: the vectors of the items it answered (by their place in the
+/// batch) and the items it refused alone, with why.
+type Split = (Vec<(usize, Vec<f32>)>, Vec<(usize, SkipReason)>);
 
 impl SourceChain {
     pub fn new(fp: Fingerprint, sources: Vec<Arc<dyn Source>>) -> SourceChain {
@@ -194,6 +214,7 @@ impl SourceChain {
             why: None,
             cursor: 0,
             ahead: None,
+            skipped: Vec::new(),
         };
         c.sync(sources);
         c
@@ -229,6 +250,62 @@ impl SourceChain {
     /// Why the last fill ended with keys left.
     pub fn why(&self) -> Option<&str> {
         self.why.as_deref()
+    }
+
+    /// The keys the fills since the last call found a source refusing alone (to record as skipped, by whoever holds
+    /// the store), and why.
+    pub fn take_skipped(&mut self) -> Vec<(KeyKind, [u8; 32], SkipReason)> {
+        std::mem::take(&mut self.skipped)
+    }
+
+    /// BATCH to S, cut in halves while it fails (F6): one text a source breaks on is that text's failure, and the others
+    /// are filled by the same source. The source has failed (an error, the caller marks it down) when both halves of a
+    /// cut fail before it answered anything in this batch, unless each half's error says a text is over the model's
+    /// tokens (that is never the source's failure). A down source is asked three times, not once.
+    async fn embed_split(&self, s: &Arc<dyn Source>, batch: &[Item]) -> Result<Split, String> {
+        let first = match s.embed(batch, self.overriding).await {
+            Ok(v) if v.len() == batch.len() => {
+                return Ok((v.into_iter().enumerate().collect(), Vec::new()));
+            }
+            Ok(v) => return Err(format!("{} vectors for {} texts", v.len(), batch.len())),
+            Err(e) => e.0,
+        };
+        if batch.len() == 1 {
+            return match reason_of(&first) {
+                SkipReason::TooLong => Ok((Vec::new(), vec![(0, SkipReason::TooLong)])),
+                _ => Err(first),
+            };
+        }
+        let (mut good, mut bad) = (Vec::new(), Vec::new());
+        let mut answered = false;
+        let mut pending: Vec<(usize, usize, String)> = vec![(0, batch.len(), first.clone())];
+        while let Some((a, b, why)) = pending.pop() {
+            if b - a == 1 {
+                bad.push((a, reason_of(&why)));
+                continue;
+            }
+            let mid = a + (b - a) / 2;
+            let mut failed = Vec::new();
+            for (x, y) in [(a, mid), (mid, b)] {
+                match s.embed(&batch[x..y], self.overriding).await {
+                    Ok(v) if v.len() == y - x => {
+                        answered = true;
+                        good.extend(v.into_iter().enumerate().map(|(i, v)| (x + i, v)));
+                    }
+                    Ok(v) => return Err(format!("{} vectors for {} texts", v.len(), y - x)),
+                    Err(e) => failed.push((x, y, e.0)),
+                }
+            }
+            let texts = failed
+                .iter()
+                .all(|(_, _, w)| reason_of(w) == SkipReason::TooLong);
+            if failed.len() == 2 && !answered && !texts {
+                return Err(first);
+            }
+            pending.extend(failed);
+        }
+        good.sort_by_key(|(i, _)| *i);
+        Ok((good, bad))
     }
 
     /// The most keys a request to the chain's embedders carries.
@@ -325,11 +402,13 @@ impl SourceChain {
         }
     }
 
-    fn outcome(batch: &[Item], left: &[Item], from: String) -> FillOutcome {
+    /// What a fill of BATCH did, LEFT its keys not filled and REFUSED the chunk keys a source refused alone (out of LEFT,
+    /// not filled).
+    fn outcome(batch: &[Item], left: &[Item], refused: usize, from: String) -> FillOutcome {
         let chunks = |v: &[Item]| v.iter().filter(|(k, _, _)| *k == KeyKind::Chunk).count();
         if left.len() < batch.len() {
             FillOutcome::Filled {
-                n: chunks(batch) - chunks(left),
+                n: (chunks(batch) - chunks(left)).saturating_sub(refused),
                 from,
             }
         } else if left.is_empty() {
@@ -345,6 +424,7 @@ impl SourceChain {
         self.why = None;
         let mut left: Vec<Item> = batch.to_vec();
         let mut from = String::new();
+        let mut refused = 0usize;
         let keys_of = |left: &[Item], kind: KeyKind| -> Vec<[u8; 32]> {
             left.iter()
                 .filter(|(k, _, _)| *k == kind)
@@ -372,7 +452,7 @@ impl SourceChain {
                 }
                 Err(e) => {
                     self.why = Some(e.to_string());
-                    return Self::outcome(batch, &left, from);
+                    return Self::outcome(batch, &left, refused, from);
                 }
             }
         }
@@ -404,7 +484,7 @@ impl SourceChain {
                         }
                         if let Err(e) = cache.put_quantized(kind, &found).await {
                             self.why = Some(e.to_string());
-                            return Self::outcome(batch, &left, from);
+                            return Self::outcome(batch, &left, refused, from);
                         }
                         let got: HashSet<[u8; 32]> = found.iter().map(|r| r.key).collect();
                         left.retain(|(k, key, _)| !(*k == kind && got.contains(key)));
@@ -447,20 +527,19 @@ impl SourceChain {
             };
             while !left.is_empty() {
                 let n = left.len().min(s.max_batch().max(1));
-                match s.embed(&left[..n], self.overriding).await {
-                    Ok(vectors) if vectors.len() == n => {
+                match self.embed_split(&s, &left[..n]).await {
+                    Ok((vectors, refusals)) => {
                         // the fingerprint says how long a vector is: another length writes nothing of the batch
-                        if let Some(v) = vectors.iter().find(|v| v.len() != dims) {
+                        if let Some((_, v)) = vectors.iter().find(|(_, v)| v.len() != dims) {
                             let why = format!("{} dims, the fingerprint says {dims}", v.len());
                             self.failed(s.id(), why, now);
                             continue 'embedders;
                         }
                         for kind in [KeyKind::Chunk, KeyKind::Path] {
-                            let rows: Vec<([u8; 32], Vec<f32>)> = left[..n]
+                            let rows: Vec<([u8; 32], Vec<f32>)> = vectors
                                 .iter()
-                                .zip(&vectors)
-                                .filter(|((k, _, _), _)| *k == kind)
-                                .map(|((_, key, _), v)| (*key, v.clone()))
+                                .filter(|(i, _)| left[*i].0 == kind)
+                                .map(|(i, v)| (left[*i].1, v.clone()))
                                 .collect();
                             if rows.is_empty() {
                                 continue;
@@ -468,26 +547,48 @@ impl SourceChain {
                             if let Err(e) = cache.put(kind, dims as u32, &rows).await {
                                 // the cache failed, not the source: nothing is marked down
                                 self.why = Some(e.to_string());
-                                return Self::outcome(batch, &left, from);
+                                return Self::outcome(batch, &left, refused, from);
                             }
                         }
+                        refused += refusals
+                            .iter()
+                            .filter(|(i, _)| left[*i].0 == KeyKind::Chunk)
+                            .count();
+                        self.skipped.extend(
+                            refusals
+                                .iter()
+                                .map(|(i, why)| (left[*i].0, left[*i].1, *why)),
+                        );
+                        if !vectors.is_empty() {
+                            from = s.id().to_owned();
+                        }
                         left.drain(..n);
-                        from = s.id().to_owned();
                         self.answered(s.id());
                     }
-                    Ok(vectors) => {
-                        let why = format!("{} vectors for {n} texts", vectors.len());
+                    Err(why) => {
                         self.failed(s.id(), why, now);
-                        continue 'embedders;
-                    }
-                    Err(e) => {
-                        self.failed(s.id(), e.0, now);
                         continue 'embedders;
                     }
                 }
             }
         }
-        Self::outcome(batch, &left, from)
+        Self::outcome(batch, &left, refused, from)
+    }
+
+    /// Fills a fresh edit's BATCH (Hrafn Task 36) as [`fill`](Self::fill) does, past the battery rule: an edit's few keys
+    /// go on battery too (the local sources are asked as for `index now`); only the backlog waits. The chain's gates are
+    /// as before after it; a caller that may drop the fill midway uses a chain of its own.
+    pub async fn fill_fresh(
+        &mut self,
+        cache: &VectorCache,
+        batch: &[Item],
+        now: Instant,
+    ) -> FillOutcome {
+        let was = self.overriding;
+        self.overriding = true;
+        let out = self.fill(cache, batch, now).await;
+        self.overriding = was;
+        out
     }
 
     /// One step: while no source can take a batch, no store row is read (AllDown); else the next keys the CACHE lacks
@@ -524,17 +625,20 @@ impl SourceChain {
         let keys = match self.ahead.take() {
             Some(keys) if !keys.is_empty() => keys,
             _ => {
-                let w = window(store, cache, limit, order, self.cursor).await?;
+                let mut w = window(store, cache, limit, order, self.cursor).await?;
                 if w.items.is_empty() && self.cursor > 0 {
                     // the end of the store from the cursor on: what is left behind it (a vector dropped, a failed fill)
                     self.cursor = 0;
-                    let w = window(store, cache, limit, order, 0).await?;
-                    self.cursor = w.last_id.unwrap_or(0);
-                    w.items
-                } else {
-                    self.cursor = w.last_id.unwrap_or(self.cursor);
-                    w.items
+                    w = window(store, cache, limit, order, 0).await?;
                 }
+                // nothing else is missing: the skips whose retry has come are missing again
+                if w.items.is_empty()
+                    && hrafn::state::revive_keys(store, cache.fp_hex(), wall_ms()).await? > 0
+                {
+                    w = window(store, cache, limit, order, 0).await?;
+                }
+                self.cursor = w.last_id.unwrap_or(self.cursor);
+                w.items
             }
         };
         if keys.is_empty() {
@@ -547,6 +651,8 @@ impl SourceChain {
             self.fill(cache, &keys, now),
             window(store, cache, limit, order, cursor)
         );
+        // (the refused keys are out of the next window too: it skips this batch's keys)
+        self.record_skipped(store, cache).await?;
         match (&out, next) {
             (FillOutcome::Filled { .. }, Ok(next)) => {
                 let taken: HashSet<(KeyKind, [u8; 32])> =
@@ -566,11 +672,30 @@ impl SourceChain {
         Ok(out)
     }
 
+    /// The keys a source refused alone since the last call are the store's to keep (`key_state`, for CACHE's
+    /// fingerprint): every fill's caller that holds the store calls this after it.
+    pub async fn record_skipped(
+        &mut self,
+        store: &CodeStore,
+        cache: &VectorCache,
+    ) -> Result<(), StoreError> {
+        let at = wall_ms();
+        for (kind, key, why) in self.take_skipped() {
+            hrafn::state::skip_key(store, cache.fp_hex(), kind, key, why, at).await?;
+        }
+        Ok(())
+    }
+
     /// The next read starts at the first chunk again.
     fn restart(&mut self) {
         self.cursor = 0;
         self.ahead = None;
     }
+}
+
+/// The hub's wall clock in milliseconds (the times of `key_state`).
+fn wall_ms() -> i64 {
+    (crate::clock::wall_secs() * 1000.0) as i64
 }
 
 /// The window of keys the cache lacks after chunk id AFTER (the chunks of ORDER's paths first).

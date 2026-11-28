@@ -151,11 +151,13 @@ pub struct StatusAnswer {
     /// Where each fingerprint's vectors come from here: its chain of sources as the last pass of tier 2 left it.
     pub sources: Vec<ChainStatus>,
     pub worker: WorkerStatus,
-    /// `stopped`, `idle`, `running`, `typing`, `battery`, `load`, `disk-floor`, `paused` or `failed`.
+    /// Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,
+    /// `disk-floor`, `no-source` or `failed` (tried again when due).
     pub tier2: String,
     /// The root's state as the user sees it: `idle`, `running`, `paused` or `stopped` (Hrafn redesign §11A).
     pub state: String,
-    /// Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor` or `no-embedder`, and its words.
+    /// Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` or `failed`, and
+    /// its words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<PauseReason>,
     /// Vectors tier 2 wrote since the hub opened the project.
@@ -182,7 +184,8 @@ pub struct SourceEntry {
     pub id: String,
     /// `cache`, `lookup`, `embed`, `engine` or `builtin`.
     pub kind: String,
-    /// `answering`, `down`, `held` (battery) or `no text` (a remote not allowed text).
+    /// `answering`, `down`, `held` (battery, or another program uses the engine's device: `why` says which) or
+    /// `no text` (a remote not allowed text).
     pub state: String,
     /// Why it is down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -201,7 +204,7 @@ pub struct TreeInfo {
     /// The git door: `cli`, or `gix` for a tree an agent's sandbox touched.
     pub door: String,
     pub differing_files: u32,
-    /// Whether the project's watcher serves it (else a query checks it, at most every 5 s).
+    /// Whether the project's watcher serves it (else every query checks it; queries at once share one check).
     pub watched: bool,
 }
 
@@ -236,7 +239,8 @@ pub struct ModelCount {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PauseReason {
-    /// `user`, `battery`, `load`, `disk-floor` or `no-embedder`.
+    /// `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the
+    /// last pass's failure, tried again when due).
     pub name: String,
     pub text: String,
 }
@@ -397,13 +401,14 @@ pub struct BuiltinInfo {
     pub fingerprint: String,
     /// The model as the user reads it.
     pub label: String,
-    /// `missing`, `partial`, `downloading`, `ready` or `corrupt`.
+    /// Its install row's state: `missing` (never installed), `downloading`, `importing`, `ready`, `failed` or `gone`
+    /// (installed, and a file of it is gone).
     pub state: String,
     /// What the download is, in bytes.
     pub bytes: u64,
-    /// Bytes held (all of them when ready).
+    /// Bytes held: the download's so far, all of them when ready.
     pub downloaded: u64,
-    /// Why the last download failed.
+    /// Why the last install failed, or which file is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -470,6 +475,26 @@ pub struct ConsentParam {
 pub struct DownloadParams {
     pub model: Id,
     pub consent: ConsentParam,
+}
+
+/// `search/model-import`: MODEL's files from the folder FROM on this machine (the built-in model's files, or the
+/// engine's GGUF and this machine's engine archives as the download names them).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelImportParams {
+    pub model: Id,
+    pub from: AbsPath,
+}
+
+/// The model installed by an import.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelImportAnswer {
+    pub model: String,
+    /// What was verified: the model's revision, or the GGUF's sum.
+    pub sha: String,
+    /// The engine assets installed with it (none for the built-in model).
+    pub assets: Vec<String>,
 }
 
 /// Which files a text search and the ranked file query look in (the setting `search.ignore-rules`).
@@ -1858,6 +1883,13 @@ pub struct ExportParams {
     pub history: Option<bool>,
 }
 
+impl ExportParams {
+    /// Whether the pack takes the history: only when the caller asked (`history: true`).
+    pub fn wants_history(&self) -> bool {
+        self.history == Some(true)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportAnswer {
@@ -1928,6 +1960,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "search/model-download", SearchModelDownload(DownloadParams) -> Started,
             classes: [User], writes: true,
             doc: "download the built-in model after the user agreed to its size; nothing downloads without this consent",
+        ),
+        method!(
+            "search/model-import", SearchModelImport(ModelImportParams) -> ModelImportAnswer,
+            classes: [User], writes: true,
+            doc: "install a model from a folder on this machine (an air-gapped install): every file checked by its sum, then linked or copied; refused while an install of the model runs",
         ),
         method!(
             "search/symbol-at", SearchSymbolAt(SymbolAtParams) -> SymbolAt,
@@ -2084,5 +2121,18 @@ mod tests {
         assert_eq!(wire["token"], "tok-0123456789");
         let back: ServeToken = serde_json::from_value(wire).unwrap();
         assert_eq!(back.token.expose(), "tok-0123456789");
+    }
+
+    /// `search/export` as the wire sends it: the history goes into a pack only when the call says `history: true`.
+    #[test]
+    fn export_takes_the_history_only_when_asked() {
+        let of = |v: serde_json::Value| -> bool {
+            serde_json::from_value::<ExportParams>(v)
+                .unwrap()
+                .wants_history()
+        };
+        assert!(!of(serde_json::json!({"root": "/r"})), "absent: no history");
+        assert!(!of(serde_json::json!({"root": "/r", "history": false})));
+        assert!(of(serde_json::json!({"root": "/r", "history": true})));
     }
 }

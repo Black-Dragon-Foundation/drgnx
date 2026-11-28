@@ -1,18 +1,17 @@
 //! The seam from a record file's text to the graph's structure (`docs/develop/records.md`, "The seam: text to
 //! structure"): no file I/O and no three-way merge.  [`apply_text`] makes the graph hold a file's text, as one
 //! transaction of the caller; [`render`] is the graph's text of a file; [`pieces`] lists what the graph has of it.
-//! The file sync ([`super::Views::sync`]) and the importer call it for the graph side; records in the stream log
-//! call it on each take of a document.
+//! The one-way read of an imported file ([`super::Mirrors::sync`]) and the importer call it for the graph side;
+//! records in the stream log call it on each take of a document.
 
-use super::{Piece, RecordKind, data_of, kind_in, meta, now, parse_of};
+use super::{Piece, RecordKind, data_of, kind_in, parse_of};
 use crate::coord::fail;
 use norn::store::{CoordDb, CoordError, WTx};
 use runstav::wire::{Error, ErrorCode};
 use saga::import::{self, GraphOp};
-use saga::merge::{self, Act as MergeAct, Merged};
+use saga::user_only::same_user_only;
 use saga::view::{self, ViewModel};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -56,7 +55,7 @@ pub(super) fn villa_of(e: Error) -> villa::Error {
 }
 
 /// The seam's error as a method's.
-pub(super) fn wire_of(e: villa::Error) -> Error {
+pub(crate) fn wire_of(e: villa::Error) -> Error {
     let code = match e.kind() {
         villa::Kind::Refused => ErrorCode::NotAllowed,
         villa::Kind::Invalid | villa::Kind::NotFound => ErrorCode::InvalidParams,
@@ -96,7 +95,7 @@ pub async fn pieces(db: &CoordDb, file: &Path) -> villa::Result<Vec<PieceRef>> {
 
 /// TEXT as the graph's pieces of FILE: `saga` parses it, the pieces the graph knows by an older id keep it (by their
 /// text), then the acts (new, changed, retired, links, seq) go in one transaction as META's actor.  A field only the
-/// user may set (`saga::merge::USER_ONLY_FIELDS`), changed by an agent or an extension, is refused per piece and
+/// user may set (`saga::user_only::USER_ONLY_FIELDS`), changed by an agent or an extension, is refused per piece and
 /// never applied.  The file's kind is the graph's, else its path's.
 pub async fn apply_text(
     db: &CoordDb,
@@ -163,16 +162,16 @@ pub(super) async fn apply_text_as(
 ) -> villa::Result<Applied> {
     let live = super::pieces(db, file).await.map_err(villa_of)?;
     let ops = ops_of(kind, file, text, &live)?;
-    // an adopted file's pieces keep their mark (`records.view`), new ones get it
-    let view = live
+    // a mirror's pieces keep its mark (`records.mirror`), new ones get it
+    let mirror = live
         .iter()
-        .any(|p| p.data["records"]["view"] == json!(true));
+        .any(|p| p.data["records"]["mirror"] == json!(true));
     let data: Vec<Value> = ops
         .iter()
         .map(|o| {
             let mut d = data_of(o, file, kind);
-            if view {
-                d["records"]["view"] = json!(true);
+            if mirror {
+                d["records"]["mirror"] = json!(true);
             }
             d
         })
@@ -251,12 +250,12 @@ fn screen(
     let (mut keep, mut refused) = (Vec::new(), Vec::new());
     for a in acts {
         let (id, same) = match &a {
-            Act::Create(i) => (ops[*i].id.clone(), merge::same_user_only("", &ops[*i].body)),
+            Act::Create(i) => (ops[*i].id.clone(), same_user_only("", &ops[*i].body)),
             Act::Update(n, i) => (
                 ops[*i].id.clone(),
-                merge::same_user_only(&body_of(*n)?, &ops[*i].body),
+                same_user_only(&body_of(*n)?, &ops[*i].body),
             ),
-            Act::Retire(n, id) => (id.clone(), merge::same_user_only(&body_of(*n)?, "")),
+            Act::Retire(n, id) => (id.clone(), same_user_only(&body_of(*n)?, "")),
         };
         if same {
             keep.push(a);
@@ -356,7 +355,7 @@ pub(super) fn diff(
                 let same = e.title == op.title
                     && e.status == op.status
                     && e.body.as_deref() == Some(op.body.as_str())
-                    && e.data == data[i];
+                    && patch_is_noop(&e.data, &data[i]);
                 if !same {
                     acts.push(Act::Update(e.n, i));
                 }
@@ -377,6 +376,20 @@ pub(super) fn diff(
         }
     }
     Ok(acts)
+}
+
+/// Whether PATCH, a merge patch (RFC 7396, as [`changes_of`] writes a piece's data), leaves TARGET as it is: the keys
+/// other writers keep on a piece (a ledger's marks) are not the file's, so they never make its piece changed.
+fn patch_is_noop(target: &Value, patch: &Value) -> bool {
+    let Value::Object(p) = patch else {
+        return target == patch;
+    };
+    p.iter().all(|(k, v)| match (target.get(k), v) {
+        (None, Value::Null) => true,
+        (None, _) => false,
+        (Some(t), Value::Object(_)) if t.is_object() => patch_is_noop(t, v),
+        (Some(t), v) => t == v,
+    })
 }
 
 fn changes_of(op: &GraphOp, data: &Value) -> Changes {
@@ -458,127 +471,6 @@ pub(super) fn apply_acts(
     Ok(done)
 }
 
-/// The graph side of a three-way merge of the file at PATH: M's acts (the file's changes, the flags) and the pieces'
-/// new order, in one transaction as the hub.  How many acts it took.
-pub(super) async fn apply_merged(
-    db: &CoordDb,
-    path: &Path,
-    kind: RecordKind,
-    ops: &[GraphOp],
-    m: &Merged,
-    live: &[Piece],
-) -> Result<u64, Error> {
-    let seqs: HashMap<&str, Option<u64>> = live.iter().map(|p| (p.id.as_str(), p.seq())).collect();
-    let reorder: Vec<(String, usize)> = m
-        .order
-        .iter()
-        .enumerate()
-        .filter(|(i, id)| seqs.get(id.as_str()).is_some_and(|s| *s != Some(*i as u64)))
-        .map(|(i, id)| (id.clone(), i))
-        .collect();
-    if m.acts.is_empty() && reorder.is_empty() {
-        return Ok(0);
-    }
-    let n = m.acts.len() as u64;
-    let (acts, order, ops, file) = (
-        m.acts.clone(),
-        m.order.clone(),
-        ops.to_vec(),
-        path.to_path_buf(),
-    );
-    db.write(meta(), move |tx| {
-        let at = |id: &str, op: &GraphOp| -> GraphOp {
-            let mut op = op.clone();
-            op.id = id.to_owned();
-            if let Some(i) = order.iter().position(|x| x == id) {
-                op.seq = i as u32;
-            }
-            op
-        };
-        for a in &acts {
-            match a {
-                MergeAct::Update { id, op } => {
-                    let op = at(id, op);
-                    if let Some(e) = entity::by_id(tx.sql(), id)? {
-                        entity::update(tx, e.n, None, changes_of(&op, &data_of(&op, &file, kind)))?;
-                    }
-                }
-                MergeAct::Create(op) => {
-                    let op = at(&op.id, op);
-                    let data = data_of(&op, &file, kind);
-                    match entity::by_id(tx.sql(), &op.id)? {
-                        Some(e) => {
-                            if e.retired_tx.is_some() {
-                                entity::unretire(tx, e.n)?;
-                            }
-                            entity::update(tx, e.n, None, changes_of(&op, &data))?;
-                        }
-                        None => {
-                            entity::create(
-                                tx,
-                                EntityNew {
-                                    id: op.id.clone(),
-                                    kind: op.kind.into(),
-                                    project: None,
-                                    title: op.title.clone(),
-                                    status: op.status.clone(),
-                                    body: Some(op.body.clone()),
-                                    priority: None,
-                                    assignee: None,
-                                    data,
-                                    origin: Origin::Imported,
-                                    source: Some(op.source.clone()),
-                                },
-                            )?;
-                        }
-                    }
-                }
-                MergeAct::Retire { id } => {
-                    if let Some(e) = entity::by_id(tx.sql(), id)?
-                        && e.retired_tx.is_none()
-                    {
-                        entity::retire(tx, e.n)?;
-                    }
-                }
-                MergeAct::Conflict { id, file: text } => {
-                    if let Some(e) = entity::by_id(tx.sql(), id)? {
-                        entity::update(
-                            tx,
-                            e.n,
-                            None,
-                            Changes {
-                                data_patch: Some(
-                                    json!({"records": {"conflict": {"file": text, "at": now()}}}),
-                                ),
-                                ..Default::default()
-                            },
-                        )?;
-                    }
-                }
-            }
-        }
-        for (id, i) in &reorder {
-            if let Some(e) = entity::by_id(tx.sql(), id)? {
-                entity::update(
-                    tx,
-                    e.n,
-                    None,
-                    Changes {
-                        data_patch: Some(json!({"records": {"seq": i}})),
-                        ..Default::default()
-                    },
-                )?;
-            }
-        }
-        let placed: Vec<GraphOp> = ops.iter().map(|o| at(&o.id, o)).collect();
-        link_structure(tx, &placed)?;
-        Ok(())
-    })
-    .await
-    .map_err(fail)?;
-    Ok(n)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::tests::Fix;
@@ -607,13 +499,13 @@ mod tests {
         let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
         let settings = std::sync::Arc::new(hattr::Settings::new());
         settings.open(config.clone(), runtime);
-        let views = super::super::Views::default();
-        views.bind_settings(settings.clone());
+        let mirrors = super::super::Mirrors::default();
+        mirrors.bind_settings(settings.clone());
         let f = Fix {
             hub: dir.path().join("hub"),
             root,
             db: CoordDb::spawn(dir.path().join("work.db")),
-            views,
+            mirrors,
             deny: DenyList::load(&dir.path().join("home"), &config),
             settings,
             _store,

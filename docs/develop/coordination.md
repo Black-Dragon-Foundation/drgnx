@@ -317,6 +317,36 @@ commits, and the caller answers with the kept answer.
 - **Secrets:** a title, body, acceptance, label or note that looks like a credential (`runstav::secrets`) is
   refused with the rule's name.
 
+### The lifecycles (`crates/hub/norn/src/lifecycle`)
+
+Every entity with a lifecycle (task, merge, lane, flake, grant, card) has one state type, one store and one writer:
+`<kind>::transition(tx, id, event, caller)`, checked against the kind's exit table and the caller's class, in the
+caller's tx. The store is the row: its `status` (a card's `state` column) is the state's word and `data.state` its
+typed fields; nothing else holds the state, and a row no state reads is reported by name and refused for writes
+(`Refused::Corrupt`), never read as a fallback. Every open state has a stored bound or waits only on the user: the
+hub fires the bounds at its start and every minute (`lifecycle::on_start`: task leases and waits, a gating or ready
+merge's 24 h, a fixed flake's 14 days of no proving run, a grant's expiry; an expired grant is stored, then
+retired). A refusal is typed (`Refused`), so a door can say it.
+
+- **Tasks:** `open`, `claimed`, `running`, `in-review`, `needs-input {card}`, `waiting {on, until}`, `done`,
+  `accepted`, `dropped {why}`, `parked` (the user's), `superseded {by}`. Every change of state clears the lease. A
+  closed task opens again only by the user's reopen. `**Status:** blocked — REASON` maps to a wait: on a task or a
+  merge it is `waiting`, on the user `needs-input`; one that names neither is refused. Readiness is one function
+  over the `blocks` links. A piece of a record file that was imported but not adopted is read-only
+  (`Refused::ImportedNotAdopted`, naming `records adopt`).
+- **Cards:** `open`, `settled {choice, follow_up}` and `withdrawn {why}`. A settle whose follow-up runs after its tx
+  (a settings card's allowed change; a job card's action) settles `pending`, and the result is its own event: done,
+  or failed with why, which waits on the user again (settle it again, or withdraw it). An ask, an acceptance level,
+  a proposed close and an access card are settled by the user only (the user's connection; never the hub's own tx or
+  an agent). `card_set` changes a card's title and data and
+  never its state.
+- Merges, lanes and flakes: [records.md](records.md), "Overlap, lanes and flakes" and "Wait points and the merge
+  queue". Grants: [store.md](store.md), "Scope and grants".
+
+Each kind has a property test over random events with restarts (`lifecycle/tests.rs`): every non-terminal state has
+a reason, everything ends or waits only on the user with a bound, stop works from every state, and a restart changes
+nothing twice.
+
 ### Leases
 
 `claim` takes a ready task (or one whose lease ran out): status `claimed`, assignee and holder the caller, 15
@@ -368,7 +398,7 @@ identity of its own (below). Messages are addressed to a session's id (or its na
 | `record_decision {kind, subject, task?, paths?, reason, replaces?, seen_version}` | current inside its own task, else proposed |
 | `claim_task`, `update_task`, `complete_task` `{task, …, seen_version}` | the lease and the status; `update_task` takes `running`, `needs-input`, `in-review` (and `failed` outside a job), nothing else |
 | `task_status {job?}` | the job's tasks |
-| `work_status` | the work tracker's plans, paged: `{plans: [{id, title, path, status, counts, steps}], next_cursor?}` (`path` the plan's view file, `status` its own;
+| `work_status` | the work tracker's plans, paged: `{plans: [{id, title, path, status, counts, steps, estimate_days?, actual_days?, forecast_days?, critical_path?}], next_cursor?}` (the last four from the tasks' estimates and actuals: [records.md](records.md), "Estimates and actuals"; `path` the plan's view file, `status` its own;
 `counts` its tasks by status, `{done, in_review, blocked, waiting, running, open, all}`: `done` every closed task
 (done, accepted, dropped, superseded), `waiting` also needs-input and parked; `steps` as `[done, all]`; `status`, `limit` 1-50 (20), `cursor`, `path_prefix`; default the plans not done) |
 | `escalate {subject, text, seen_version}` | a message to `user`, queued (the Work space's What needs you shows it) |
@@ -384,7 +414,7 @@ reports what it does with four more tools. Their events feed the Work space:
 | Tool | Does |
 |---|---|
 | `hello {name?, cwd?, branch?, plan?, task?}` | registers the agent (an `agent` row): kind, name, cwd, worktree (`git rev-parse --show-toplevel` of the cwd), branch (given, else the cwd's), plan, task, pid. `base` is `git rev-parse HEAD` of the cwd at its first hello, kept by later ones (taken again only when the agent shows up in another worktree). A first hello writes a `start` event. Answers `{agent, version, cwd, worktree, base}` (the identity and the decision log's version), and a `note` when the identity is a fallback |
-| `report_edit {paths, summary?, claim?}` | an `edit` event, data `{root, paths: [RELATIVE…], more?: N, claim?: true}`. With `claim: true` the paths are views a command changed: the view watcher does not apply that change within 120 s ([records.md](records.md), "Who edits a view"). `paths` is best an array of strings. A string takes one path per line; only a string with no newline is split on commas (so a name with a comma needs the array or lines). At most 1,000 paths; more are refused before any is looked at. Each must lie inside the agent's worktree (else its cwd), or the whole report is refused and nothing is written |
+| `report_edit {paths, summary?, claim?, tool?}` | an `edit` event, data `{root, paths: [RELATIVE…], more?: N, claim?: true, tool?}`; `tool` is what made the edit (`edit`, `write`, `shell`, `script`, `formatter`, `generator`). The hub then links the reporter's lane (the one its agent holds, whose worktree holds the root), and the task the lane works on, to each file: `touched` → `file:<path relative to the lane's worktree>` (made in the lane's project when new; a file touched again gets a new link, so `graph_read who_touched` lists the newest edit first, a lane's agent from its `data.agent`). The org's edit hook reports the same through `records/edited` ([records.md](records.md), "Edit provenance"). With `claim: true` the paths are views a command changed: the view watcher does not apply that change within 120 s ([records.md](records.md), "Who edits a view"). `paths` is best an array of strings. A string takes one path per line; only a string with no newline is split on commas (so a name with a comma needs the array or lines). At most 1,000 paths; more are refused before any is looked at. Each must lie inside the agent's worktree (else its cwd), or the whole report is refused and nothing is written |
 | `report_test {command, passed?, failed?, summary?}` | a `test` event, data `{command, passed?, failed?}`. The counts must be whole numbers, 0 or more. With no summary, the summary is `N passed, M failed: COMMAND` |
 | `ask_user {question, options?, task?}` | a message to `user` starting `[escalation]`, sent as a question, so its event is a `question` and it is open until answered. Options are an array of strings (best; `items` declared) or one per line, at most 20; an option holding a `\|` (the separator drgnx writes them with) is refused. Any line of the question starting `Options:` is dropped: that line is drgnx's to write. For one of drgnx's agents, a task it holds (`task`, else its session's) goes to `needs-input`. The answer comes back as a message (`read_inbox`) |
 
@@ -463,7 +493,18 @@ root, role}`; the guard keeps the kind the user's, and `bindings::role_for` coun
   (`outside::own_record`).
 - **`record_decision`** of a bound agent takes no `task`, must name its sources and an origin of `from-brief` or
   `needs-user`, replaces only a decision it recorded itself, and asks the matrix's `graph.change` on its own record
-  (`Hub::gate`); its decision is always proposed.
+  (`Hub::gate`); its decision is always proposed. `needs-user` (a decision the user made) is the manager's alone (a
+  bound `manager`; anyone else is refused, nothing written) and quotes the user's words among its sources
+  (`{"said": "…"}`, at most 2,000 bytes). Decisions are rendered as views under the org folder's
+  `docs/decisions/<repo>/NNNN-<slug>.md` ([records.md](records.md), "Decisions as views").
+- **`settings_change`** of an outside agent is always a card the user answers (work tracking §5.11): the change is
+  checked as an agent's (the deny-list and the security settings first, refused with no card; then the scope), but no
+  grant covers it except the "Allow once" grant its own card makes (`options::may_write_keyed`: a grant without a card
+  never counts for class `ext`). The card's data says `class: ext`, the setting, its value, the value it has now
+  (`old`, null when the store never set it), the scope and the agent's reason, and offers `once` or `refuse`; `session`
+  is refused at the settle, so no grant outlives the card. `once` proposes the change to the editor as the agent's
+  (actor and session its `ext:…` id, class `ext`), as any agent's allowed change is; `refuse` changes nothing. The
+  agent hears either in its inbox.
 - An id that is its pid alone (`ext:KIND:PID`, no start time) owns no record, so a later process given that pid
   inherits nothing; `outside/bind` refuses a binding entity another writer made (it would never count).
 - Two bridges of one process share an id: the latest attach still connected is the one the table answers (its folder

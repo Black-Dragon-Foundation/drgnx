@@ -147,6 +147,7 @@ fn once_gpus_is_all_the_hub_has_no_extra_gpus_to_offer() {
     let plan = ratatoskr::search::engine_pick::Plan::Wait {
         why: String::new(),
         options: Vec::new(),
+        notes: Vec::new(),
     };
     assert!(more_gpus(&plan, &st.cfg).is_empty());
 }

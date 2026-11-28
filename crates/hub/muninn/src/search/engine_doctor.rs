@@ -290,6 +290,15 @@ pub fn section_lines(v: &Value) -> String {
     if !set.is_empty() {
         out.push_str(&format!("\nengine: limits: {}", set.join(", ")));
     }
+    match v["keep_warm"].as_str() {
+        Some("always") => out.push_str(
+            "\nengine: kept warm (search.engine.keep-warm \"always\"): up from its first request, holding its video memory (about 1.9 GB for the 0.6B model at 8,192 tokens)",
+        ),
+        Some(m) => out.push_str(&format!(
+            "\nengine: started on demand (search.engine.keep-warm \"{m}\"): ended after five idle minutes"
+        )),
+        None => {}
+    }
     for e in strings(&v["settings_errors"]) {
         out.push_str(&format!("\nengine: setting refused: {e}"));
     }

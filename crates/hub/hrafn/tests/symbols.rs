@@ -54,6 +54,7 @@ fn listed(path: &str, text: &str) -> Listed {
         generated: false,
         embed: true,
         size: text.len() as u64,
+        digest: None,
     }
 }
 
@@ -327,12 +328,13 @@ fn outline_is_in_file_order_with_nesting() {
             vec![
                 ("make_widget", "function", 2, 4, 0),
                 ("Widget", "struct", 6, 8, 0),
+                ("n", "field", 7, 7, 1),
                 ("Widget", "impl", 10, 15, 0),
                 ("size", "method", 12, 14, 1),
             ]
         );
-        assert_eq!(o.entries[3].doc1.as_deref(), Some("The size."));
-        assert_eq!(o.entries[3].sig, "pub fn size(&self) -> u32");
+        assert_eq!(o.entries[4].doc1.as_deref(), Some("The size."));
+        assert_eq!(o.entries[4].sig, "pub fn size(&self) -> u32");
         assert!(matches!(
             outline(&s, View::Base, "src/none.rs").await,
             Err(SymbolsError::NotIndexed)
@@ -352,7 +354,7 @@ fn a_text_outlines_as_the_indexed_file() {
         let edited = format!("{RS}\nfn later() {{}}\n");
         let (_, more) = outline_text("src/a.rs", &edited).unwrap();
         assert_eq!(more.len(), entries.len() + 1);
-        assert_eq!((more[4].name.as_str(), more[4].depth), ("later", 0));
+        assert_eq!((more[5].name.as_str(), more[5].depth), ("later", 0));
         assert!(outline_text("notes.txt", "just words\n").is_none());
     })
 }

@@ -10,8 +10,9 @@
 //! writes any; an agent only under an active `options` grant whose `who` is its project, profile or session, whose
 //! `what` covers the id's scope (`options:global`, or `options:project` for its own project's private and shared
 //! ids), whose `names` match, and never a name of [`deny`]; the tracker scan (`graph/put-parsed`, unified-settings
-//! Task 24) only the shared ids of the repository's own project, made parsed ([`scan_may_write`]). Every other class
-//! (ext, the hub, imports) is refused.
+//! Task 24) only the shared ids of the repository's own project, made parsed ([`scan_may_write`]); an outside agent
+//! (class ext) as an agent, but only under the "Allow once" grant of the card that asked for exactly that change
+//! (work tracking §5.11). Every other class (the hub, imports) is refused.
 
 use std::fmt;
 
@@ -246,6 +247,8 @@ pub mod deny {
         "search.battery-gpu",
         "search.cache-cap",
         "search.cpu-limit",
+        "search.engine.keep-warm",
+        "search.fresh-ms",
         "search.gpu-busy",
         "search.gpus",
         "search.gpus-noticed",
@@ -363,7 +366,8 @@ pub fn card_req(card: i64) -> String {
 }
 
 /// [`may_write`] for a tx with request key REQ: a grant bound to a card covers it only when REQ is [`card_req`] of
-/// that card.
+/// that card.  An outside agent (class `ext`, work tracking §5.11) is checked as an agent, but only a card's own
+/// "Allow once" grant covers its write: no other grant does, so each change of its asks the user on a card.
 fn may_write_keyed(
     conn: &Connection,
     caller: &Caller,
@@ -373,11 +377,13 @@ fn may_write_keyed(
 ) -> Result<(), WriteError> {
     let id = parse_id(target.id)
         .map_err(|e| WriteError::Refused(format!("not an option id ({e}): {}", target.id)))?;
-    match caller.class {
+    let outside = match caller.class {
         Class::User => return Ok(()),
-        Class::Agent => {}
-        Class::Ext | Class::System => return Err(refused(SETTINGS_ARE_THE_USERS)),
-    }
+        Class::Agent => false,
+        Class::Ext => true,
+        Class::System => return Err(refused(SETTINGS_ARE_THE_USERS)),
+    };
+    // the security settings first: refused outright, so no card ever asks for one
     if deny::is_denied(&id.var) {
         return Err(refused(DENIED));
     }
@@ -412,7 +418,10 @@ fn may_write_keyed(
             && g.who.matches(caller)
             && g.what == want
             && g.names_match(&id.var)
-            && g.card.is_none_or(|c| req == Some(card_req(c).as_str()))
+            && match g.card {
+                Some(c) => req == Some(card_req(c).as_str()),
+                None => !outside,
+            }
     });
     if granted {
         Ok(())

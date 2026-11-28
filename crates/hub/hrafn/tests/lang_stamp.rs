@@ -28,6 +28,7 @@ fn listed(path: &str, text: &str) -> Listed {
         generated: false,
         embed: true,
         size: text.len() as u64,
+        digest: None,
     }
 }
 

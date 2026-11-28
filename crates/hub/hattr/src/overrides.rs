@@ -202,6 +202,8 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "recordings.root" => values.recordings_root = de(v)?,
         "records.adopt" => values.records_adopt = de(v)?,
         "work.only-user-closes" => values.work_only_user_closes = de(v)?,
+        "work.integration-branches" => values.work_integration_branches = de(v)?,
+        "work.flake-proof-runs" => values.work_flake_proof_runs = de(v)?,
         "sandbox.proxy-pinned-addresses" => {
             let Alist(pairs) = de::<Alist<std::net::IpAddr>>(v)?;
             values.sandbox_proxy_pins = pairs;
@@ -225,6 +227,17 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "search.memory-limit" => values.search_memory_limit = de(v)?,
         "search.vram-limit" => values.search_vram_limit = de(v)?,
         "search.gpu-busy" => values.search_gpu_busy = de(v)?,
+        "search.engine.keep-warm" => {
+            // null: not set (the engine stays warm)
+            let s: Option<String> = de(v)?;
+            if s.as_deref()
+                .is_some_and(|s| !["always", "on-demand"].contains(&s))
+            {
+                return Err(refused("", "\"always\" or \"on-demand\""));
+            }
+            values.search_engine_keep_warm = s;
+        }
+        "search.fresh-ms" => values.search_fresh_ms = de(v)?,
         "search.ignore-rules" => {
             let s: String = de(v)?;
             if !["index", "real"].contains(&s.as_str()) {
@@ -238,6 +251,7 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
                 super::hook_rules(v).map_err(|(path, message)| refused(path, message))?;
         }
         "agents.hook-rules-off" => values.agents_hook_rules_off = de(v)?,
+        "agents.hook-exempt" => values.agents_hook_exempt = de(v)?,
         "agents.browser-program" => {
             let p = de(v)?;
             super::check_browser_program(&p).map_err(|m| refused("", m.message()))?;
@@ -372,6 +386,8 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "recordings.root" => json!(values.recordings_root),
         "records.adopt" => json!(values.records_adopt),
         "work.only-user-closes" => json!(values.work_only_user_closes),
+        "work.integration-branches" => json!(values.work_integration_branches),
+        "work.flake-proof-runs" => json!(values.work_flake_proof_runs),
         "sandbox.proxy-pinned-addresses" => object(
             values
                 .sandbox_proxy_pins
@@ -398,6 +414,8 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "search.memory-limit" => json!(values.search_memory_limit),
         "search.vram-limit" => json!(values.search_vram_limit),
         "search.gpu-busy" => json!(values.search_gpu_busy),
+        "search.engine.keep-warm" => json!(values.search_engine_keep_warm),
+        "search.fresh-ms" => json!(values.search_fresh_ms),
         "search.ignore-rules" => json!(values.search_ignore_rules),
         "agents.plugins" => json!(values.agents_plugins),
         "agents.hook-rules" => match &values.agents_hook_rules {
@@ -405,6 +423,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
             rules => rules.clone(),
         },
         "agents.hook-rules-off" => json!(values.agents_hook_rules_off),
+        "agents.hook-exempt" => json!(values.agents_hook_exempt),
         "agents.browser-program" => json!(values.agents_browser_program),
         "agents.browser-local-ports" => json!(values.agents_browser_local_ports),
         "agents.browser-deny-hosts" => json!(values.agents_browser_deny_hosts),
@@ -449,11 +468,14 @@ pub const PER_PROJECT: &[&str] = &[
     "search.rules",
     "search.off",
     "search.base",
+    "work.integration-branches",
     // the user's own per-project plugin choice and hook rules: the Lisp declares them `:scope project :workspace never`,
     // and only the user's private workspace file holds a project's value
     "agents.plugins",
     "agents.hook-rules",
     "agents.hook-rules-off",
+    // a project's own logs and scratch files
+    "agents.hook-exempt",
 ];
 
 /// The first override of LIST that cannot be one: its index and why (a name not in [`RUNTIME_NAMES`], one not in
@@ -746,7 +768,9 @@ mod tests {
                             "search.base",
                             "agents.plugins",
                             "agents.hook-rules",
-                            "agents.hook-rules-off"
+                            "agents.hook-rules-off",
+                            "agents.hook-exempt",
+                            "work.integration-branches"
                         ]
                         .contains(&name),
                     "{name}"

@@ -94,11 +94,15 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// arguments (174 bytes over the old figure); 17,365 when `task_write` named the states accepted, superseded and parked
 /// and a plan task took a status `reason` (user doors, Task 3b: 70 bytes); 17,686 when `my_grants` joined the tracker
 /// set (hub flakes: 321 bytes); 17,810 when `task_read get` read a note by its id, `work_status` named its counts and
-/// `report_edit` took `claim` (work tracking, Tasks 0, 5 and 7: 124 bytes).
-const BUDGET_BYTES: usize = 17_810;
+/// `report_edit` took `claim` (work tracking, Tasks 0, 5 and 7: 124 bytes); 17,945 when `task_write`'s link took
+/// `wait` (work tracking, Task 8: 135 bytes); 18,071 when `graph_read` took `op=overlap` (Task 13: 126 bytes); 18,622
+/// when `report_edit` took `tool` (listed as a string) and the sources of `record_decision` and the notes took the
+/// user's words (Tasks 16 and 17: 551 bytes, measured in run wt-w3-mut).
+const BUDGET_BYTES: usize = 18_622;
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
-/// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7).
-const BUDGET_BYTES_16: usize = 10_171;
+/// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7);
+/// 10,489 when `report_edit` took `tool` and the sources the user's words (Tasks 16 and 17: 318 bytes, measured).
+const BUDGET_BYTES_16: usize = 10_489;
 /// The four job tools (agent system part 1, Task 15) on top of the 18; the whole list stays under 40,000 bytes.
 const BUDGET_JOBS: usize = 6_000;
 /// The three tools the rest of part 1 added for every worker (Task 21): `report_submit`, `plan_read`, `plan_write`.
@@ -132,8 +136,10 @@ const _: () = assert!(
 );
 
 /// What a bound outside agent's list adds to every outside agent's (`records::outside_tools`: the plan and record
-/// tools, MP-3).
-const BUDGET_OUTSIDE: usize = 4_900;
+/// tools, MP-3).  6,083 since `queue_read` and `queue_write` joined it (work tracking, Task 9: 1,183 bytes over 4,900);
+/// 7,559 since `lane_read`, `lane_write` and `flake_read` did (Tasks 14 and 15: 1,476 bytes more); 8,069 since the
+/// lifecycles (w5: `queue_write`'s `repo`, `lane_write`'s states and `reason`, 510 bytes more).
+const BUDGET_OUTSIDE: usize = 8_069;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",

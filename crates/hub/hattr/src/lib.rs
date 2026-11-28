@@ -313,6 +313,16 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "Whether only the user closes tasks: an agent's `done` is proposed to the user (per project in the project-local file).",
     ),
     setting(
+        "work.integration-branches",
+        L,
+        "The branches a merge of the queue lands in (the ref watcher, a ledger's merged branch; per project).",
+    ),
+    setting(
+        "work.flake-proof-runs",
+        S,
+        "How many green runs of a flake's test after its fix prove it fixed (the flake register).",
+    ),
+    setting(
         "sandbox.proxy-pinned-addresses",
         L,
         "Names the proxies resolve to a fixed address.",
@@ -389,6 +399,16 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How busy the GPU may be while the engine embeds, in percent.",
     ),
     setting(
+        "search.engine.keep-warm",
+        S,
+        "Whether the local engine stays up between requests: always or on-demand.",
+    ),
+    setting(
+        "search.fresh-ms",
+        S,
+        "How long a query may embed the edits newer than the vectors, in ms.",
+    ),
+    setting(
         "search.ignore-rules",
         S,
         "Which files Quick Open and Find list: index or real.",
@@ -403,6 +423,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "agents.hook-rules-off",
         S,
         "The ids of hook rules a project switches off.",
+    ),
+    setting(
+        "agents.hook-exempt",
+        S,
+        "The paths the search-and-edit hook never refuses, as globs.",
     ),
 ];
 
@@ -523,6 +548,10 @@ pub struct RuntimeValues {
     pub records_adopt: bool,
     /// Whether only the user closes tasks (an agent's `done` is proposed to the user).
     pub work_only_user_closes: bool,
+    /// The branches a merge of the queue lands in (per project).
+    pub work_integration_branches: Vec<String>,
+    /// How many green runs after a fix prove a flake fixed.
+    pub work_flake_proof_runs: u32,
     pub sandbox_proxy_pins: ProxyPins,
     /// Where models come from instead of the Hugging Face host.
     pub search_model_mirror: Option<String>,
@@ -554,6 +583,11 @@ pub struct RuntimeValues {
     pub search_vram_limit: Option<u64>,
     /// `search.gpu-busy`: How busy the GPU may be while the engine embeds, in percent (batches are paced).
     pub search_gpu_busy: Option<u32>,
+    /// `search.engine.keep-warm`: Whether the local engine stays up between requests: `always` or `on-demand` (it ends
+    /// after five idle minutes). None: `always` (a start is 0.5 to 1.7 s, a warm question 8 to 12 ms: Hrafn Task 33).
+    pub search_engine_keep_warm: Option<String>,
+    /// `search.fresh-ms`: How long a query may embed the edits newer than the vectors, in ms (none: 150; 0: none).
+    pub search_fresh_ms: Option<u64>,
     /// Which files Quick Open, Find and the text search list: `index` (the index's filters) or `real`
     /// (the rows that listed them are switched off: `view/REPLACED.md`).
     pub search_ignore_rules: String,
@@ -565,6 +599,9 @@ pub struct RuntimeValues {
     pub agents_hook_rules: Value,
     /// The ids of rules a project switches off (`agents.hook-rules-off`).
     pub agents_hook_rules_off: Vec<String>,
+    /// The paths `ratatoskr agents hook pre-bash` allows whatever a command does with them (`agents.hook-exempt`):
+    /// globs over absolute paths (docs/guide/agents.md, "The hook").
+    pub agents_hook_exempt: Vec<String>,
 }
 
 /// A hook rule list as the settings hold it, checked by `norn::hooks::parse_rules` (a rule's keys may be written with

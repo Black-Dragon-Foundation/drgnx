@@ -3,6 +3,8 @@
 //! process of its own is a `[[test]]` of its own in Cargo.toml, with the reason there, and is named in `APART`; the
 //! timing, sandbox and fleet files are modules of three more binaries (`tests/groups/<name>.rs`), also in `APART`.
 
+mod agents_hook;
+mod agents_setup;
 mod debug_lsp_command;
 mod embed_serve;
 mod gated;
@@ -24,6 +26,7 @@ mod search_packs;
 mod search_prefer;
 mod search_query;
 mod search_sources;
+mod search_state;
 mod search_tei_support;
 mod search_tools;
 mod server;
@@ -44,6 +47,8 @@ const APART: &[&str] = &[
     "fleet_registry",
     "fleet_runners",
     "fleet_sync",
+    "fresh_timing",
+    "history_eval",
     "hrafn_parse_sandbox",
     "launch_sandboxed",
     "mac_runner",
@@ -52,6 +57,7 @@ const APART: &[&str] = &[
     "sandbox_inner",
     "sandbox_run",
     "search_engine",
+    "search_fresh",
     "search_index",
     "term_scope",
     "timing",

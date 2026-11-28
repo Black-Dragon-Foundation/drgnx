@@ -11,9 +11,20 @@
 //!   plan file; `done` ticks the task's steps too, so the file and the graph agree.
 //! - `records status [PATH]` lists the record view files and their conflicts, `records conflict ID` shows a conflicted
 //!   record's file text and graph version, `records resolve ID --keep file|graph` keeps one (`records/status|conflict|resolve`).
-//! - `records adopt PATH... [--root ORG] [--dry-run]` adopts plans, specs and decision records as views of their records
-//!   (`records/adopt`; exit 1 when a file was refused, each problem named), `records views` lists them, `records claim
-//!   PATH... [--agent ID]` claims the views a shell command is about to change (`records/claim`, the org hook's).
+//! - `records adopt PATH... [--root ORG] [--dry-run] [--ledgers]` adopts plans, specs and decision records as mirrors
+//!   of their records (`records/adopt`; exit 1 when a file was refused, each problem named; a `*.ledger.md` only with
+//!   `--ledgers`), `records mirrors` lists them with their states (`records/mirrors`), `records claim
+//!   PATH... [--agent ID]` claims the mirrors a shell command is about to change (`records/claim`, the org hook's,
+//!   before the command) and `records release PATH... [--agent ID]` ends the claim after it (`records/release`; with
+//!   no path and `--agent ID`, the agent's session ended: all its claims), and
+//!   `records edited PATH... --tool T [--agent ID] [--note TEXT]` reports files an edit changed with the tool that made
+//!   it (`records/edited`, the edit hook's: `touched` links from the lane that holds them, the note on that lane).
+//! - `queue list` shows the merge queue, `queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]...`,
+//!   `queue order MERGE POSITION` and `queue refuse MERGE REASON` change it (`queue/list`, `queue/write`).
+//! - `lane list [--plan PLAN]` shows the lanes and `lane brief LANE` one lane's resume brief (`lanes/list`,
+//!   `lanes/brief`).
+//! - `flake list` shows the flake register, `flake own TEST OWNER` and `flake fixed TEST COMMIT` change it
+//!   (`flakes/list`, `flakes/write`).
 //!
 //! A status is any word of the tracker's status set: this side checks only its shape, and the hub names the set when it
 //! refuses one, so a new status needs no change here.
@@ -44,9 +55,22 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr records status [PATH] [--json]\n\
     \x20      ratatoskr records conflict ID [--json]\n\
     \x20      ratatoskr records resolve ID --keep file|graph [--json]\n\
-    \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--json]\n\
-    \x20      ratatoskr records views [--json]\n\
-    \x20      ratatoskr records claim PATH... [--agent ID] [--json]";
+    \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--ledgers] [--json]\n\
+    \x20      ratatoskr records mirrors [--json]\n\
+    \x20      ratatoskr records claim PATH... [--agent ID] [--json]\n\
+    \x20      ratatoskr records release PATH... [--agent ID] [--json]\n\
+    \x20      ratatoskr records release --agent ID [--json]\n\
+    \x20      ratatoskr records edited PATH... --tool edit|write|shell|script|formatter|generator [--agent ID] [--note TEXT] [--json]\n\
+    \x20      ratatoskr queue list [--json]\n\
+    \x20      ratatoskr queue add BRANCH HEAD TARGET [--repo DIR] [--task ID]... [--waits-for MERGE]... [--json]\n\
+    \x20      ratatoskr queue order MERGE POSITION [--json]\n\
+    \x20      ratatoskr queue refuse MERGE REASON [--json]\n\
+    \x20      ratatoskr lane list [--plan PLAN] [--json]\n\
+    \x20      ratatoskr lane brief LANE [--json]\n\
+    \x20      ratatoskr flake list [--json]\n\
+    \x20      ratatoskr flake own TEST OWNER [--json]\n\
+    \x20      ratatoskr flake fixed TEST COMMIT [--json]\n\
+    \x20      ratatoskr flake wontfix TEST REASON [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DoorCommand {
@@ -120,13 +144,71 @@ pub enum Sub {
         root: String,
         paths: Vec<String>,
         dry_run: bool,
+        /// `*.ledger.md` files adopted too (`--ledgers`).
+        ledgers: bool,
     },
-    /// The adopted views (`records/views`).
-    RecordsViews,
-    /// View files a shell command is about to change, claimed (`records/claim`).
+    /// The mirrors and their states (`records/mirrors`).
+    RecordsMirrors,
+    /// Mirror files a shell command is about to change, claimed (`records/claim`); or, after it ran, released
+    /// (`records/release`).
     RecordsClaim {
         paths: Vec<String>,
         agent: Option<String>,
+        release: bool,
+    },
+    /// Files an edit changed, reported with the tool that made it (`records/edited`, the org's edit hook).
+    RecordsEdited {
+        paths: Vec<String>,
+        tool: String,
+        agent: Option<String>,
+        note: Option<String>,
+    },
+    /// The merge queue (`queue/list`).
+    QueueList,
+    /// A merge at the queue's end (`queue/write add`), in the repository of REPO (`--repo`, else the folder the
+    /// command runs in).
+    QueueAdd {
+        repo: String,
+        branch: String,
+        head: String,
+        target: String,
+        tasks: Vec<String>,
+        waits_for: Vec<String>,
+    },
+    /// A merge moved to POSITION (`queue/write order`).
+    QueueOrder {
+        id: String,
+        position: u64,
+    },
+    /// A merge taken out of the queue (`queue/write refuse`).
+    QueueRefuse {
+        id: String,
+        reason: String,
+    },
+    /// The lanes, of a plan or all (`lanes/list`).
+    LaneList {
+        plan: Option<String>,
+    },
+    /// A lane's resume brief (`lanes/brief`).
+    LaneBrief {
+        lane: String,
+    },
+    /// The flake register (`flakes/list`).
+    FlakeList,
+    /// A flake owned (`flakes/write own`).
+    FlakeOwn {
+        test: String,
+        owner: String,
+    },
+    /// A flake fixed at a commit (`flakes/write fixed`).
+    FlakeFixed {
+        test: String,
+        commit: String,
+    },
+    /// A flake that will not be fixed, with why (`flakes/write wontfix`).
+    FlakeWontfix {
+        test: String,
+        reason: String,
     },
 }
 
@@ -186,18 +268,29 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
     let mut keep: Option<String> = None;
     let mut opts: Vec<(String, String)> = Vec::new();
     let mut history = false;
-    let mut dry_run = false;
+    let (mut dry_run, mut ledgers) = (false, false);
     let (mut root, mut agent): (Option<String>, Option<String>) = (None, None);
     while let Some(arg) = p.next().map_err(e)? {
         match arg {
             Long("json") => json = true,
             Long("dry-run") if group == "records" => dry_run = true,
+            Long("ledgers") if group == "records" => ledgers = true,
             Long("root") if group == "records" => {
                 root = Some(p.value().map_err(e)?.string().map_err(e)?)
             }
             Long("agent") if group == "records" => {
                 agent = Some(p.value().map_err(e)?.string().map_err(e)?)
             }
+            Long(name @ ("tool" | "note")) if group == "records" => {
+                opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
+            }
+            Long(name @ ("task" | "waits-for" | "repo")) if group == "queue" => {
+                opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
+            }
+            Long("plan") if group == "lane" => opts.push((
+                "plan".to_owned(),
+                p.value().map_err(e)?.string().map_err(e)?,
+            )),
             Long(name) if group == "task" && TASK_OPTS.contains(&name) => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
@@ -278,14 +371,72 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
                 .map(|p| absolute(p))
                 .collect::<villa::Result<_>>()?,
             dry_run: std::mem::take(&mut dry_run),
+            ledgers: std::mem::take(&mut ledgers),
         },
-        ("records", ["views"]) => Sub::RecordsViews,
-        ("records", ["claim", paths @ ..]) if !paths.is_empty() => Sub::RecordsClaim {
+        ("records", ["mirrors"]) => Sub::RecordsMirrors,
+        // a release with no path is the session's end: the agent's every claim, so it names the agent
+        ("records", ["release"]) => Sub::RecordsClaim {
+            paths: Vec::new(),
+            agent: Some(agent.take().ok_or_else(|| {
+                villa::Error::invalid("records release with no path needs --agent")
+            })?),
+            release: true,
+        },
+        ("records", [word @ ("claim" | "release"), paths @ ..]) if !paths.is_empty() => {
+            Sub::RecordsClaim {
+                paths: paths
+                    .iter()
+                    .map(|p| absolute(p))
+                    .collect::<villa::Result<_>>()?,
+                agent: agent.take(),
+                release: *word == "release",
+            }
+        }
+        ("records", ["edited", paths @ ..]) if !paths.is_empty() => Sub::RecordsEdited {
             paths: paths
                 .iter()
                 .map(|p| absolute(p))
                 .collect::<villa::Result<_>>()?,
+            tool: take_opt(&mut opts, "tool")
+                .ok_or_else(|| villa::Error::invalid("records edited needs --tool"))?,
             agent: agent.take(),
+            note: take_opt(&mut opts, "note"),
+        },
+        ("queue", ["list"]) => Sub::QueueList,
+        ("queue", ["add", branch, head, target]) => Sub::QueueAdd {
+            repo: absolute(&take_opt(&mut opts, "repo").unwrap_or_else(|| ".".into()))?,
+            branch: (*branch).into(),
+            head: (*head).into(),
+            target: (*target).into(),
+            tasks: take_all(&mut opts, "task"),
+            waits_for: take_all(&mut opts, "waits-for"),
+        },
+        ("queue", ["order", id, position]) => Sub::QueueOrder {
+            id: (*id).into(),
+            position: whole(position, "a position")?,
+        },
+        ("queue", ["refuse", id, reason]) => Sub::QueueRefuse {
+            id: (*id).into(),
+            reason: (*reason).into(),
+        },
+        ("lane", ["list"]) => Sub::LaneList {
+            plan: take_opt(&mut opts, "plan"),
+        },
+        ("lane", ["brief", lane]) => Sub::LaneBrief {
+            lane: (*lane).into(),
+        },
+        ("flake", ["list"]) => Sub::FlakeList,
+        ("flake", ["own", test, owner]) => Sub::FlakeOwn {
+            test: (*test).into(),
+            owner: (*owner).into(),
+        },
+        ("flake", ["fixed", test, commit]) => Sub::FlakeFixed {
+            test: (*test).into(),
+            commit: (*commit).into(),
+        },
+        ("flake", ["wontfix", test, reason]) => Sub::FlakeWontfix {
+            test: (*test).into(),
+            reason: (*reason).into(),
         },
         ("records", ["resolve", id]) => match keep.take().as_deref() {
             Some(k @ ("file" | "graph")) => Sub::RecordsResolve {
@@ -307,13 +458,15 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
     if keep.is_some() {
         return Err(villa::Error::invalid("--keep goes with records resolve"));
     }
-    if dry_run || root.is_some() {
+    if dry_run || ledgers || root.is_some() {
         return Err(villa::Error::invalid(
-            "--dry-run and --root go with records adopt",
+            "--dry-run, --ledgers and --root go with records adopt",
         ));
     }
     if agent.is_some() {
-        return Err(villa::Error::invalid("--agent goes with records claim"));
+        return Err(villa::Error::invalid(
+            "--agent goes with records claim and records edited",
+        ));
     }
     if let Some((name, _)) = opts.first() {
         return Err(villa::Error::invalid(format!(
@@ -573,11 +726,13 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             root,
             paths,
             dry_run,
+            ledgers,
         } => {
-            let a = hub(
-                "records/adopt",
-                json!({"root": root, "paths": paths, "dry_run": dry_run}),
-            )?;
+            let mut params = json!({"root": root, "paths": paths, "dry_run": dry_run});
+            if *ledgers {
+                params["ledgers"] = json!(true);
+            }
+            let a = hub("records/adopt", params)?;
             let mut out = String::new();
             for f in a["adopted"].as_array().into_iter().flatten() {
                 out.push_str(&format!(
@@ -602,28 +757,214 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             }
             Ok((out, a.clone(), problems.is_empty()))
         }
-        Sub::RecordsViews => {
-            let a = hub("records/views", json!({}))?;
+        Sub::RecordsMirrors => {
+            let a = hub("records/mirrors", json!({}))?;
             let mut out = String::new();
-            for v in a["views"].as_array().into_iter().flatten() {
+            for v in a["mirrors"].as_array().into_iter().flatten() {
+                let state = match v["reason"].as_str() {
+                    Some(r) => format!("{} ({r})", v["state"].as_str().unwrap_or("?")),
+                    None => v["state"].as_str().unwrap_or("?").to_owned(),
+                };
                 out.push_str(&format!(
-                    "{}  {}\n",
+                    "{}  {state}  {}\n",
                     v["path"].as_str().unwrap_or("?"),
-                    v["entity"].as_str().unwrap_or("?")
+                    v["entity"].as_str().unwrap_or("-")
                 ));
             }
             if out.is_empty() {
-                out.push_str("no adopted views\n");
+                out.push_str("no mirrors\n");
             }
             Ok((out, a, true))
         }
-        Sub::RecordsClaim { paths, agent } => {
+        Sub::RecordsClaim {
+            paths,
+            agent,
+            release,
+        } => {
             let mut p = json!({"paths": paths});
             if let Some(a) = agent {
                 p["agent"] = json!(a);
             }
-            let a = hub("records/claim", p)?;
-            Ok((format!("claimed {} views\n", a["views"]), a, true))
+            let (method, did) = if *release {
+                ("records/release", "released")
+            } else {
+                ("records/claim", "claimed")
+            };
+            let a = hub(method, p)?;
+            Ok((format!("{did} {} mirrors\n", a["mirrors"]), a, true))
+        }
+        Sub::RecordsEdited {
+            paths,
+            tool,
+            agent,
+            note,
+        } => {
+            let mut p = json!({"paths": paths, "tool": tool});
+            if let Some(a) = agent {
+                p["agent"] = json!(a);
+            }
+            if let Some(n) = note {
+                p["note"] = json!(n);
+            }
+            let a = hub("records/edited", p)?;
+            Ok((format!("reported {} files\n", a["touched"]), a, true))
+        }
+        Sub::QueueList => {
+            let a = hub("queue/list", json!({}))?;
+            let mut out = String::new();
+            for m in a["merges"].as_array().into_iter().flatten() {
+                let word = |k: &str| m[k].as_str().unwrap_or("");
+                let list = |k: &str| {
+                    m[k].as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                };
+                out.push_str(&format!(
+                    "{}  {}  {}  {} → {}  {}",
+                    m["position"],
+                    word("state"),
+                    word("id"),
+                    word("branch"),
+                    word("target"),
+                    word("head")
+                ));
+                for (k, label) in [("tasks", "tasks"), ("waits_for", "waits for")] {
+                    let l = list(k);
+                    if !l.is_empty() {
+                        out.push_str(&format!("  {label} {l}"));
+                    }
+                }
+                if let Some(r) = m["reason"].as_str() {
+                    out.push_str(&format!("  ({r})"));
+                }
+                out.push('\n');
+            }
+            if out.is_empty() {
+                out.push_str("the merge queue is empty\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::QueueAdd {
+            repo,
+            branch,
+            head,
+            target,
+            tasks,
+            waits_for,
+        } => {
+            let a = hub(
+                "queue/write",
+                json!({"op": "add", "repo": repo, "branch": branch, "head": head, "target": target,
+                       "tasks": tasks, "waits_for": waits_for}),
+            )?;
+            let t = format!(
+                "queued {} ({branch} into {target})\n",
+                a["id"].as_str().unwrap_or("?")
+            );
+            Ok((t, a, true))
+        }
+        Sub::QueueOrder { id, position } => {
+            let a = hub(
+                "queue/write",
+                json!({"op": "order", "id": id, "position": position}),
+            )?;
+            Ok((format!("{id}: position {position}\n"), a, true))
+        }
+        Sub::QueueRefuse { id, reason } => {
+            let a = hub(
+                "queue/write",
+                json!({"op": "refuse", "id": id, "reason": reason}),
+            )?;
+            Ok((format!("{id}: refused ({reason})\n"), a, true))
+        }
+        Sub::LaneList { plan } => {
+            let a = hub(
+                "lanes/list",
+                plan.as_ref()
+                    .map_or_else(|| json!({}), |p| json!({"plan": p})),
+            )?;
+            let mut out = String::new();
+            for l in a["lanes"].as_array().into_iter().flatten() {
+                let word = |k: &str| l[k].as_str().unwrap_or("");
+                out.push_str(&format!(
+                    "{}  {}  {}  {}  {}  {}",
+                    word("id"),
+                    word("name"),
+                    word("state"),
+                    word("branch"),
+                    word("worktree"),
+                    l["head"].as_str().unwrap_or("-")
+                ));
+                if let Some(n) = l["uncommitted"].as_u64().filter(|n| *n > 0) {
+                    out.push_str(&format!("  +{n} uncommitted"));
+                }
+                if let Some(s) = l["next_step"].as_str() {
+                    out.push_str(&format!("  next: {s}"));
+                }
+                out.push('\n');
+            }
+            if out.is_empty() {
+                out.push_str("no lanes\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::LaneBrief { lane } => {
+            let a = hub("lanes/brief", json!({"lane": lane}))?;
+            let mut t = a["brief"].as_str().unwrap_or("").to_owned();
+            if !t.ends_with('\n') {
+                t.push('\n');
+            }
+            Ok((t, a, true))
+        }
+        Sub::FlakeList => {
+            let a = hub("flakes/list", json!({}))?;
+            let mut out = String::new();
+            for f in a["flakes"].as_array().into_iter().flatten() {
+                let word = |k: &str| f[k].as_str().unwrap_or("");
+                out.push_str(&format!(
+                    "{}  {}  {}x  {}  last {}",
+                    word("state"),
+                    word("test"),
+                    f["count"],
+                    f["owner"].as_str().unwrap_or("no owner"),
+                    word("last_run")
+                ));
+                if let Some(c) = f["commit"].as_str() {
+                    out.push_str(&format!("  fixed at {c}, {} green", f["greens"]));
+                }
+                if let Some(r) = f["reason"].as_str() {
+                    out.push_str(&format!("  won't fix: {r}"));
+                }
+                out.push('\n');
+            }
+            if out.is_empty() {
+                out.push_str("no flakes\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::FlakeOwn { test, owner } => {
+            let a = hub(
+                "flakes/write",
+                json!({"op": "own", "test": test, "owner": owner}),
+            )?;
+            Ok((format!("{test}: owned by {owner}\n"), a, true))
+        }
+        Sub::FlakeFixed { test, commit } => {
+            let a = hub(
+                "flakes/write",
+                json!({"op": "fixed", "test": test, "commit": commit}),
+            )?;
+            Ok((format!("{test}: fixed at {commit}\n"), a, true))
+        }
+        Sub::FlakeWontfix { test, reason } => {
+            let a = hub(
+                "flakes/write",
+                json!({"op": "wontfix", "test": test, "reason": reason}),
+            )?;
+            Ok((format!("{test}: won't fix ({reason})\n"), a, true))
         }
     }
 }
@@ -770,7 +1111,85 @@ mod tests {
     }
 
     #[test]
-    fn records_adopt_views_and_claim_call_the_hubs_methods() {
+    fn queue_commands_call_the_hubs_methods() {
+        let c = p(
+            "queue",
+            &[
+                "add",
+                "task/a",
+                "abc",
+                "rel/0.1.0",
+                "--task",
+                "task:x",
+                "--waits-for",
+                "merge:1",
+                "--repo",
+                "/w/repo",
+            ],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"id": "merge:2"}))]);
+        assert_eq!(
+            seen,
+            [(
+                "queue/write".into(),
+                json!({"op": "add", "repo": "/w/repo", "branch": "task/a", "head": "abc", "target": "rel/0.1.0",
+                       "tasks": ["task:x"], "waits_for": ["merge:1"]})
+            )]
+        );
+        assert!(r.unwrap().0.contains("queued merge:2"));
+        let c = p("queue", &["list"]).unwrap();
+        let row = json!({"id": "merge:2", "branch": "task/a", "head": "abc", "target": "rel/0.1.0",
+                         "state": "queued", "position": 1, "tasks": ["task:x"], "waits_for": []});
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"merges": [row]}))]);
+        assert_eq!(seen, [("queue/list".into(), json!({}))]);
+        let text = r.unwrap().0;
+        assert!(
+            text.contains("1  queued  merge:2  task/a → rel/0.1.0  abc  tasks task:x"),
+            "{text}"
+        );
+        let c = p("queue", &["order", "merge:2", "1"]).unwrap();
+        let (_, seen) = run_fake(&c.sub, vec![Ok(json!({"id": "merge:2"}))]);
+        assert_eq!(
+            seen[0].1,
+            json!({"op": "order", "id": "merge:2", "position": 1})
+        );
+        let c = p("queue", &["refuse", "merge:2", "conflicts"]).unwrap();
+        let (_, seen) = run_fake(&c.sub, vec![Ok(json!({"id": "merge:2"}))]);
+        assert_eq!(
+            seen[0].1,
+            json!({"op": "refuse", "id": "merge:2", "reason": "conflicts"})
+        );
+        assert!(p("queue", &["order", "merge:2", "first"]).is_err());
+        assert!(p("records", &["views", "--task", "x"]).is_err());
+    }
+
+    #[test]
+    fn records_adopt_ledgers_asks_the_hub_for_ledgers() {
+        let c = p(
+            "records",
+            &[
+                "adopt",
+                "/o/docs/plans/a.ledger.md",
+                "--root",
+                "/o",
+                "--ledgers",
+            ],
+        )
+        .unwrap();
+        let (_, seen) = run_fake(
+            &c.sub,
+            vec![Ok(json!({"dry_run": false, "adopted": [], "problems": []}))],
+        );
+        assert_eq!(
+            seen[0].1,
+            json!({"root": "/o", "paths": ["/o/docs/plans/a.ledger.md"], "dry_run": false, "ledgers": true})
+        );
+        assert!(p("records", &["views", "--ledgers"]).is_err());
+    }
+
+    #[test]
+    fn records_adopt_mirrors_claim_and_release_call_the_hubs_methods() {
         let c = p(
             "records",
             &["adopt", "/o/docs/plans/a.md", "--root", "/o", "--dry-run"],
@@ -803,7 +1222,7 @@ mod tests {
             &["claim", "/o/docs/plans/a.md", "--agent", "ext:claude:1"],
         )
         .unwrap();
-        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"views": 1}))]);
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"mirrors": 1}))]);
         assert_eq!(
             seen,
             [(
@@ -812,9 +1231,85 @@ mod tests {
             )]
         );
         assert!(r.unwrap().2);
-        assert_eq!(p("records", &["views"]).unwrap().sub, Sub::RecordsViews);
+        // the release after the command names the same agent
+        let c = p(
+            "records",
+            &["release", "/o/docs/plans/a.md", "--agent", "ext:claude:1"],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"mirrors": 1}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/release".into(),
+                json!({"paths": ["/o/docs/plans/a.md"], "agent": "ext:claude:1"})
+            )]
+        );
+        assert!(r.unwrap().0.contains("released 1 mirrors"));
+        // the session's end: no path, every claim of the agent; it must name the agent
+        let c = p("records", &["release", "--agent", "ext:claude:1"]).unwrap();
+        let (_, seen) = run_fake(&c.sub, vec![Ok(json!({"mirrors": 2}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/release".into(),
+                json!({"paths": [], "agent": "ext:claude:1"})
+            )]
+        );
+        assert!(p("records", &["release"]).is_err());
+        assert_eq!(p("records", &["mirrors"]).unwrap().sub, Sub::RecordsMirrors);
+        let (r, seen) = run_fake(
+            &Sub::RecordsMirrors,
+            vec![Ok(json!({"mirrors": [
+                {"path": "/o/docs/plans/a.md", "entity": "plan:rec-a", "state": "held", "reason": "agent-wrote"},
+                {"path": "/o/docs/plans/b.md", "entity": "plan:rec-b", "state": "clean"}]}))],
+        );
+        assert_eq!(seen, [("records/mirrors".into(), json!({}))]);
+        let text = r.unwrap().0;
+        assert!(
+            text.contains("/o/docs/plans/a.md  held (agent-wrote)  plan:rec-a"),
+            "{text}"
+        );
+        assert!(
+            text.contains("/o/docs/plans/b.md  clean  plan:rec-b"),
+            "{text}"
+        );
         assert!(p("records", &["status", "--dry-run"]).is_err());
         assert!(p("records", &["adopt"]).is_err());
+    }
+
+    /// [work tracking §5.7] `records edited` reports the files and the tool (with the agent and a rule note when
+    /// given) through `records/edited`; it needs a tool and a file, and `--tool`/`--note` go with it alone.
+    #[test]
+    fn records_edited_reports_the_tool_and_the_note() {
+        let c = p(
+            "records",
+            &[
+                "edited",
+                "/o/src/a.rs",
+                "--tool",
+                "script",
+                "--agent",
+                "claude:s1",
+                "--note",
+                "edit source with the Edit tool",
+            ],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"touched": 1}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/edited".into(),
+                json!({"paths": ["/o/src/a.rs"], "tool": "script", "agent": "claude:s1",
+                       "note": "edit source with the Edit tool"})
+            )]
+        );
+        assert!(r.unwrap().2);
+        assert!(p("records", &["edited", "/o/a.rs"]).is_err());
+        assert!(p("records", &["edited", "--tool", "edit"]).is_err());
+        assert!(p("records", &["views", "--tool", "edit"]).is_err());
+        assert!(p("records", &["views", "--note", "x"]).is_err());
     }
 
     #[test]

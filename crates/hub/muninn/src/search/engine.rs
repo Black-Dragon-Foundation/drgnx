@@ -1,35 +1,66 @@
 //! The local engine (MP-8): `llama-server` of a pinned llama.cpp release ([`super::engine_install`]), a process the hub
-//! starts when a request needs it and ends after [`IDLE`] without one, like the built-in model's worker.
+//! starts when a request needs it and ends after [`IDLE`] without one, like the built-in model's worker; with
+//! `search.engine.keep-warm = "always"` ([`KeepWarm::Always`]) it stays up from its first request until the hub stops.
 //!
+//! - **One owner.** Each engine is one task (its owner) that holds the process, the refusal, the queue and the hold;
+//!   callers send it requests and read its state ([`EngineState`], written by the owner alone). A caller that gives up
+//!   drops only its own answer: what the engine holds stays the owner's, so a hold, a start or a count is never left
+//!   behind by a dropped request. A close ends a start in flight at once, and an engine dropped mid-start leaves no
+//!   process: the process is killed when what holds it is dropped.
 //! - It is started through `draugr` in a process group of its own, with an allowlisted environment, as `llama-server -m
-//!   GGUF --embedding --pooling last -c CTX -b CTX -ub CTX -ngl 999 --host 127.0.0.1 --port 0 --no-webui`: a free port
-//!   on the loopback, read from its log line, and the whole model on the GPU. CTX is the longest text of the request
-//!   rounded up to 512 (never past the spec's `ctx`); a request that needs more starts it again with more.
+//!   GGUF --embedding --pooling last -c CTX -b CTX -ub UB -ngl 999 --host 127.0.0.1 --port 0 --no-webui`: a free port
+//!   on the loopback, read from its log line, and the whole model on the GPU. CTX is the spec's `ctx` when the
+//!   device's free memory and `search.vram-limit` allow it, so a longer request later goes to the running process (a
+//!   start costs the process, the model and the self-check: 543 ms on an RX 7900 XTX, against 22 ms for one text's
+//!   embed). Else it is the longest text of the request rounded up to 512, and a request that needs more starts it again
+//!   with more. UB, the physical batch, is [`PHYSICAL_BATCH`] real tokens, at most CTX: a physical batch of the whole
+//!   context made the first index 1.8 times slower (13.9 s against 7.6 s for 277 chunks on the RX 7900 XTX). A request
+//!   longer than UB, or one long text, is split over physical batches by llama.cpp (last-token pooling allows it). The
+//!   hub's requests hold up to [`DOC_REQUEST_TOKENS`] (one physical batch, a token counted per byte), so a question
+//!   waits for at most about one physical batch, not four: on a slow GPU a request of the whole context can pass
+//!   [`QUESTION_WAIT`]. A first index costs about the same either way (an RTX 2060 Max-Q: 22.7 s at 2,048 a request,
+//!   23.5 s at 8,192; the RX 7900 XTX: 7.2 s against 6.2 s).
+//! - **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
+//!   tier 2, the entity vectors' pass) take turns in the owner's queue, one in flight, and none is sent while a
+//!   question's is: a question is sent at once and waits for at most the one document request in flight. Its caller
+//!   waits at most [`QUESTION_WAIT`] on the hub's clock in every state (a start, a self-check, a busy engine); a
+//!   question on a held device is not sent. Either way it is an error that says why, and the search answers with its
+//!   other lists.
+//! - **The hold** ([`super::engine_hold`]): before each document batch the owner looks at the device; while it is held
+//!   it says why and looks again every [`HOLD_POLL`](super::engine_hold::HOLD_POLL), in its own loop. The device's free
+//!   memory is read by one probe at a time across the hub (concurrent readers share its answer, nothing is kept after
+//!   it), without a GPU context where the machine allows it, and the hub's own engines never count as another program.
 //! - It never truncates. A text's tokens are bounded by its bytes (a token is at least one byte) plus the special
 //!   tokens; a text whose bound passes the fingerprint's `max_tokens` is counted by the engine (`/tokenize`), and one
-//!   over the limit is an error back to the caller (the chunker splits long chunks): no embeddings request is sent.
+//!   over the limit is an error that starts with [`TOO_LONG`] (the chunker splits long chunks; the source skips the
+//!   key): no embeddings request is sent. The engine's own over-context answer is the same error.
 //! - A request's texts are sent shortest first ([`by_length`]), in batches of at most `ubatch` tokens
 //!   ([`Pacer::fixed`]); the vectors come back in the caller's order, L2-normalised.
-//! - A process that dies inside a request is started again and the request sent again, once.
+//! - A process that dies inside a batch is started again and the batch sent again, once.
 //! - After each start, the self-check: the reference text's vector must have a cosine of at least [`SELFCHECK_MIN`] to
-//!   the stored F16 reference, or the engine is refused (its process ended) and embeds nothing more: a GGUF or a build
-//!   whose vectors are off never writes a vector.
+//!   the stored F16 reference, or the engine is refused (its process ended) for [`REFUSED_RETRY`], and then tried
+//!   again: a GGUF or a build whose vectors are off never writes a vector.
 //! - Backend: the asset's own (Vulkan on Linux and Windows, Metal on macOS). With several Vulkan devices ggml takes its
 //!   own default (the dedicated GPUs, else the first integrated one); a `GGML_VK_VISIBLE_DEVICES` of the user's is
 //!   passed on.
 
+use super::engine_hold::{self, HOLD_POLL};
 use super::engine_limits::{self, Limits};
 use super::sources::SourceKind;
 use hrafn_embed::fingerprint::{FingerprintRecord, Identity};
 use hrafn_embed::pace::{Pacer, by_length};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot, watch};
 use urdr::graph::search::{BoxFuture, EmbedError, Embedder};
 
 /// How long the engine runs without a request before it is ended.
@@ -38,6 +69,10 @@ pub const IDLE: Duration = Duration::from_secs(300);
 pub const ENGINE_BATCH: usize = 32;
 /// The context is a multiple of this.
 const CTX_STEP: u32 = 512;
+/// The engine's physical batch (`-ub`), in real tokens (the module's doc).
+pub const PHYSICAL_BATCH: u32 = 2048;
+/// The tokens of one document request of the hub's (the spec's `ubatch`; the module's doc): one physical batch.
+pub const DOC_REQUEST_TOKENS: u32 = PHYSICAL_BATCH;
 /// The least cosine of the self-check's vector to its reference.
 pub const SELFCHECK_MIN: f32 = 0.99;
 /// The tokens a text gets beyond its own (the end-of-text token that last-token pooling reads, and one spare).
@@ -46,6 +81,9 @@ const SPECIAL_TOKENS: usize = 2;
 const START_WAIT: Duration = Duration::from_secs(120);
 /// How often a start looks for the port line and the loaded model.
 const START_POLL: Duration = Duration::from_millis(20);
+/// How long a question's caller waits, on the hub's clock, before the question is answered with an error (the
+/// module's doc, "Questions first").
+pub const QUESTION_WAIT: Duration = Duration::from_secs(1);
 /// How long one request may take.
 const REQUEST_WAIT: Duration = Duration::from_secs(600);
 /// After a request broke off, how long the process has to be seen gone before the break counts as the engine's answer.
@@ -61,6 +99,63 @@ const ENV: &[&str] = &[
 const ENV_PREFIXES: &[&str] = &[
     "VK_", "MESA_", "GGML_", "RADV_", "__NV_", "__GLX_", "CUDA_", "HIP_", "HSA_", "ROCR_", "ROCM_",
 ];
+
+/// How long a refused engine waits before it is started again (its settings changing makes a new engine at once).
+pub const REFUSED_RETRY: Duration = Duration::from_secs(600);
+/// The words an error over a text past the model's tokens starts with: the text is skipped, the engine is not down
+/// ([`too_long`]).
+pub const TOO_LONG: &str = "a text over the model's tokens";
+
+/// Whether E says a text is over the model's tokens (a key to skip, not an engine to mark down).
+pub fn too_long(e: &EmbedError) -> bool {
+    e.0.starts_with(TOO_LONG)
+}
+
+/// llama-server's answers to a request over its context or its physical batch (`exceed_context_size_error`, and the
+/// older "input is too large"): the texts' fault, not the engine's.
+fn over_context(body: &str) -> bool {
+    body.contains("exceed_context_size")
+        || body.contains("exceeds the available context size")
+        || body.contains("input is too large")
+}
+
+/// The engine's state, one value its owner task writes ([`LocalEngine::state`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum EngineState {
+    /// No process; the next request starts one.
+    Absent,
+    /// A process was spawned (its pid, once known) and its port and model are awaited.
+    Starting { pid: Option<i32> },
+    /// The process answers; its self-check runs.
+    SelfChecking { pid: i32 },
+    /// It embeds. HELD: why it waits (another program on its device), looked at when a document request needs it.
+    Ready {
+        pid: i32,
+        port: u16,
+        ctx: u32,
+        held: Option<String>,
+    },
+    /// Its process is being ended.
+    Draining,
+    /// It may not run, and why, until RETRY_AT (the hub's clock) or its settings change.
+    Refused {
+        reason: Refusal,
+        retry_at: tokio::time::Instant,
+    },
+}
+
+/// Why the engine is refused.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusal {
+    /// Its self-check's vector is off (the cosine to the reference, under [`SELFCHECK_MIN`]).
+    Cosine(f32),
+    /// It did not start or did not answer its self-check.
+    NoAnswer(String),
+    /// Its executable or model is not there.
+    NotInstalled(String),
+    /// Its device has not the video memory its context needs, or the user's limit is under it.
+    Device(String),
+}
 
 /// The text and the reference vector of the engine's self-check (`hrafn-embed/data/*.selfcheck.json`).
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -84,7 +179,8 @@ pub struct EngineSpec {
     pub label: String,
     /// The largest context it is started with.
     pub ctx: u32,
-    /// The tokens of one request (one batch of texts).
+    /// The tokens of one request (one batch of texts), a token counted per byte; the hub's is the whole context (the
+    /// module's doc). Not the engine's physical batch, which is [`PHYSICAL_BATCH`].
     pub ubatch: u32,
     pub idle: Duration,
     /// None: no check (a test's engine).
@@ -98,69 +194,190 @@ pub struct EngineSpec {
     pub systemd: Option<PathBuf>,
     /// The look for another program on the device (a game, a training job); none: not looked for.
     pub hold: Option<HoldFn>,
+    /// The read of the device's free video memory without a GPU context ([`engine_hold::free_native`] on this
+    /// machine); none, or a read that cannot tell: the engine's own `--list-devices`.
+    pub free: Option<engine_hold::FreeFn>,
+    /// Whether it stays up between requests (`search.engine.keep-warm`).
+    pub keep_warm: KeepWarm,
 }
 
-/// A running engine.
+/// `search.engine.keep-warm`: whether the engine stays up between requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeepWarm {
+    /// Up from its first request until the hub stops (a question's vector in milliseconds, not a start's half second;
+    /// it holds its video memory: [`super::engine_limits::vram_need_mib`] of its context, about 1.9 GB for the 0.6B
+    /// model at 8,192 tokens). The default: Task 33 measured a start at 543 ms
+    /// (RX 7900 XTX) and 1.7 s (RTX 2060), past a fresh query's whole time limit.
+    #[default]
+    Always,
+    /// Started when a request needs it and ended after [`EngineSpec::idle`] without one.
+    OnDemand,
+}
+
+impl KeepWarm {
+    /// The setting's value: `always` or `on-demand`.
+    pub fn name(self) -> &'static str {
+        match self {
+            KeepWarm::Always => "always",
+            KeepWarm::OnDemand => "on-demand",
+        }
+    }
+}
+
+/// A running engine's process: killed when this is dropped, unless [`end`] ended it.
 struct Running {
     port: u16,
     pid: i32,
     ctx: u32,
     dead: Arc<AtomicBool>,
     /// Turns true once the process has exited and was reaped.
-    reaped: tokio::sync::watch::Receiver<bool>,
+    reaped: watch::Receiver<bool>,
+    /// The device's free memory just after the start with every engine of ours counted back in ([`free_of_ours`]):
+    /// what the hold measures another program's grab against.
+    baseline: Option<u64>,
+    /// Its video memory counted as the hub's own while it lives.
+    _ours: Option<engine_hold::Ours>,
+    armed: bool,
 }
 
-#[derive(Default)]
-struct State {
-    running: Option<Running>,
-    /// Why the engine is refused (its self-check failed): it embeds nothing more.
-    refused: Option<String>,
-    /// The last self-check's cosine.
-    checked: Option<f32>,
-}
-
-/// What the idle timer and the requests share.
-struct Shared {
-    state: tokio::sync::Mutex<State>,
-    pid: Mutex<Option<i32>>,
-    last_use: Mutex<tokio::time::Instant>,
-    busy: AtomicUsize,
-    /// Why the engine waits now (a program uses the GPU, or its video memory is short); none while it works.
-    held: Mutex<Option<String>>,
-    /// The device's free video memory as last asked, and when.
-    free_seen: Mutex<Option<(tokio::time::Instant, Option<u64>)>>,
-    /// The device's free memory just after the engine started (with the engine's own memory taken), when known.
-    free_baseline: Mutex<Option<u64>>,
-}
-
-impl Shared {
-    fn touch(&self) {
-        *saman::lock(&self.last_use) = crate::clock::now();
-    }
-
-    fn set_pid(&self, was: Option<i32>, now: Option<i32>) {
-        let mut p = saman::lock(&self.pid);
-        if was.is_none() || *p == was {
-            *p = now;
+impl Drop for Running {
+    fn drop(&mut self) {
+        if self.armed {
+            // SAFETY: kill(2) on the engine's own process group (draugr made it the leader of a new one); its exit task
+            // reaps it
+            unsafe { libc::kill(-self.pid, libc::SIGKILL) };
         }
     }
 }
 
-/// A request in flight: it keeps the idle timer away, and its end counts as the engine's last use.
-struct Busy<'a>(&'a Shared);
+/// Ends R's process group and waits until it was reaped.
+async fn end(mut r: Running) {
+    // SAFETY: kill(2) on the engine's own process group (draugr made the engine the leader of a new one)
+    unsafe { libc::kill(-r.pid, libc::SIGKILL) };
+    r.armed = false;
+    crate::soft::done(
+        crate::clock::real(r.reaped.wait_for(|done| *done)).await,
+        "crate::clock::real",
+    );
+}
 
-impl<'a> Busy<'a> {
-    fn new(s: &'a Shared) -> Busy<'a> {
-        s.busy.fetch_add(1, Ordering::SeqCst);
-        Busy(s)
+/// A refusal in force: why, in words and typed, and until when.
+struct Refused {
+    reason: Refusal,
+    why: String,
+    retry_at: tokio::time::Instant,
+}
+
+/// What callers read, written by the owner alone.
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    state: EngineState,
+    /// Why the engine waits now (a program uses the GPU, or its video memory is short); none while it works.
+    held: Option<String>,
+}
+
+/// What the engine's handle and its owner share: the owner writes both.
+struct Shared {
+    seen: watch::Sender<Seen>,
+    /// The document requests waiting for their turn (the owner's queue, read by [`LocalEngine::docs_waiting`]).
+    docs: Mutex<VecDeque<Job>>,
+}
+
+/// A request to the owner.
+enum Cmd {
+    Embed {
+        texts: Vec<String>,
+        question: bool,
+        reply: oneshot::Sender<Result<Vec<Vec<f32>>, EmbedError>>,
+    },
+    /// The self-check's cosine, the engine started for it.
+    Check {
+        reply: oneshot::Sender<Result<f32, EmbedError>>,
+    },
+    Close {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+/// Where a job's answer goes.
+enum Answer {
+    Vectors(oneshot::Sender<Result<Vec<Vec<f32>>, EmbedError>>),
+    Cosine(oneshot::Sender<Result<f32, EmbedError>>),
+}
+
+impl Answer {
+    fn is_closed(&self) -> bool {
+        match self {
+            Answer::Vectors(t) => t.is_closed(),
+            Answer::Cosine(t) => t.is_closed(),
+        }
+    }
+
+    async fn closed(&mut self) {
+        match self {
+            Answer::Vectors(t) => t.closed().await,
+            Answer::Cosine(t) => t.closed().await,
+        }
+    }
+
+    fn fail(self, e: EmbedError) {
+        // a caller that gave up has no answer to get
+        match self {
+            Answer::Vectors(t) => drop(t.send(Err(e))),
+            Answer::Cosine(t) => drop(t.send(Err(e))),
+        }
     }
 }
 
-impl Drop for Busy<'_> {
-    fn drop(&mut self) {
-        self.0.touch();
-        self.0.busy.fetch_sub(1, Ordering::SeqCst);
+/// One request in the owner's hands.
+struct Job {
+    texts: Vec<String>,
+    question: bool,
+    answer: Answer,
+    /// Each text's tokens: a bound from its bytes until the engine counted it.
+    tokens: Vec<usize>,
+    counted: Vec<bool>,
+    /// The batches' order and the context they need, once every text is known to fit.
+    order: Option<(Vec<usize>, u32)>,
+    pacer: Pacer,
+    /// The texts sent so far, in `order`.
+    at: usize,
+    out: Vec<Vec<f32>>,
+    /// The device was looked at for the batch at `at` and is free.
+    looked: bool,
+    /// The device is held: the next step waits a poll interval.
+    waits: bool,
+    /// The batch at `at` was sent again after its process died.
+    restarted: bool,
+}
+
+impl Job {
+    fn new(texts: Vec<String>, question: bool, answer: Answer, ubatch: u32) -> Job {
+        let n = texts.len();
+        Job {
+            tokens: texts.iter().map(|t| t.len() + SPECIAL_TOKENS).collect(),
+            counted: vec![false; n],
+            out: vec![Vec::new(); n],
+            texts,
+            question,
+            answer,
+            order: None,
+            pacer: Pacer::fixed(ubatch as usize),
+            at: 0,
+            looked: false,
+            waits: false,
+            restarted: false,
+        }
     }
+}
+
+/// The hub's handle on its llama.cpp engine (the module's doc).
+pub struct LocalEngine {
+    spec: Arc<EngineSpec>,
+    shared: Arc<Shared>,
+    identity: Identity,
+    /// The owner's queue; the owner starts with the first request.
+    cmds: OnceLock<mpsc::UnboundedSender<Cmd>>,
 }
 
 /// How a request failed.
@@ -250,98 +467,1034 @@ async fn http(
         .unwrap_or_else(|_| Err("the engine did not answer in time".into()))
 }
 
-/// The hub's handle on its llama.cpp engine (the module's doc).
-pub struct LocalEngine {
-    spec: EngineSpec,
+/// The vectors of TEXTS from the engine on PORT, in one request, normalised.
+async fn post_embeddings(port: u16, texts: &[String]) -> Result<Vec<Vec<f32>>, Fail> {
+    let (status, body) = http(
+        port,
+        "POST",
+        "/v1/embeddings",
+        Some(&json!({"input": texts})),
+    )
+    .await
+    .map_err(Fail::Broke)?;
+    if status != 200 {
+        let text = String::from_utf8_lossy(&body);
+        let said: String = text.chars().take(200).collect();
+        if over_context(&text) {
+            return Err(Fail::Answered(format!(
+                "{TOO_LONG}: the engine answered {status}: {said}"
+            )));
+        }
+        return Err(Fail::Answered(format!(
+            "the engine answered {status}: {said}"
+        )));
+    }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        index: usize,
+        embedding: Vec<f32>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        data: Vec<Row>,
+    }
+    let a: Reply = serde_json::from_slice(&body)
+        .map_err(|e| Fail::Answered(format!("the engine answered what is not vectors: {e}")))?;
+    if a.data.len() != texts.len() {
+        return Err(Fail::Answered(format!(
+            "the engine answered {} vectors for {} texts",
+            a.data.len(),
+            texts.len()
+        )));
+    }
+    let mut out = vec![Vec::new(); texts.len()];
+    for row in a.data {
+        let slot = out.get_mut(row.index).ok_or_else(|| {
+            Fail::Answered(format!(
+                "the engine answered a vector for text {}",
+                row.index
+            ))
+        })?;
+        *slot = normalise(row.embedding);
+    }
+    Ok(out)
+}
+
+/// The tokens of TEXT as the engine on PORT counts them, with the special tokens.
+async fn count(port: u16, text: String) -> Result<usize, EmbedError> {
+    let (status, body) = http(port, "POST", "/tokenize", Some(&json!({"content": text})))
+        .await
+        .map_err(EmbedError)?;
+    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    match (status, v["tokens"].as_array()) {
+        (200, Some(t)) => Ok(t.len() + SPECIAL_TOKENS),
+        _ => Err(EmbedError(format!(
+            "the engine did not count a text's tokens (it answered {status})"
+        ))),
+    }
+}
+
+/// The model's size in bytes (0 when the file is not there: a test's engine).
+fn gguf_bytes(spec: &EngineSpec) -> u64 {
+    std::fs::metadata(&spec.gguf).map_or(0, |m| m.len())
+}
+
+/// DEVICE's free memory in MiB: the spec's own read, else as the engine lists it (`--list-devices`); none when neither
+/// says. One read at a time across the hub ([`engine_hold::reading`]).
+async fn device_free(spec: &EngineSpec, device: &str) -> Option<u64> {
+    let (exe, native, d) = (spec.exe.clone(), spec.free.clone(), device.to_owned());
+    engine_hold::reading(device, move || {
+        if let Some(read) = native
+            && let Some(free) = read(&d)
+        {
+            return Some(free);
+        }
+        let text = super::engine_doctor::list_devices(&exe);
+        super::engine_pick::parse_devices(&text)
+            .into_iter()
+            .find(|x| x.id == d)
+            .and_then(|x| x.free_mib)
+    })
+    .await
+}
+
+/// FREE with the video memory of every engine of ours on DEVICE counted back in: what the device would have free if the
+/// hub ran none, so our own engines never read as another program.
+fn free_of_ours(device: &str, free: Option<u64>) -> Option<u64> {
+    free.map(|f| f + engine_hold::ours(device))
+}
+
+/// Why DEVICE is held at this look: another program uses it, or its free video memory fell by half the engine's need
+/// at CTX since the engine started (PID and BASELINE, when it runs).
+async fn look(
+    spec: Arc<EngineSpec>,
+    device: String,
+    running: Option<(i32, Option<u64>)>,
+    ctx: u32,
+) -> Option<String> {
+    if let Some(look) = spec.hold.clone() {
+        let own: Vec<i32> = running.map(|(p, _)| p).into_iter().collect();
+        let d = device.clone();
+        if let Ok(Some(why)) = crate::clock::blocking(move || look(&d, &own)).await {
+            return Some(why);
+        }
+    }
+    // before the engine runs, a start that does not fit is refused with the numbers (`start`); the signal is for the
+    // memory another program takes while it runs
+    let (_, baseline) = running?;
+    let free = free_of_ours(&device, device_free(&spec, &device).await);
+    let need = engine_limits::vram_need_mib(gguf_bytes(&spec), ctx);
+    engine_hold::vram_taken(baseline, free, need)
+}
+
+/// What a start tells its owner as it goes, with the start's number (a word of a start that was dropped is not read).
+enum Progress {
+    Spawned(u64, i32, watch::Receiver<bool>),
+    Checking(u64, i32),
+}
+
+/// Why a start gave no engine: with a refusal when its self-check failed.
+struct StartFail {
+    refusal: Option<Refusal>,
+    why: String,
+}
+
+/// The process OLD ended, then a new one with a context of at least NEED, its port read and its model loaded, and its
+/// self-check passed (its cosine). It takes the spec's whole context when the device's free memory (and
+/// `search.vram-limit`) allow it, so a longer batch later is sent to it instead of costing a start; else NEED's.
+/// Dropped midway, it leaves no process.
+async fn start(
+    s: Arc<EngineSpec>,
+    old: Option<Running>,
+    need: u32,
+    progress: mpsc::UnboundedSender<Progress>,
+    n: u64,
+) -> Result<(Running, Option<f32>), StartFail> {
+    let fail = |why: String| StartFail { refusal: None, why };
+    if let Some(r) = old {
+        end(r).await;
+    }
+    // the video memory is checked before the start: the device's free memory against what the context needs
+    let gpu = s.device.as_deref().filter(|d| *d != "none");
+    let before = match gpu {
+        Some(d) => device_free(&s, d).await,
+        None => None,
+    };
+    let full = s.ctx.max(need);
+    let fits = |ctx: u32| {
+        let mib = engine_limits::vram_need_mib(gguf_bytes(&s), ctx);
+        engine_limits::vram_check(mib, before, s.limits.vram_mib)
+    };
+    let ctx = if gpu.is_none() || fits(full).is_ok() {
+        full
+    } else {
+        fits(need).map_err(|e| fail(e.to_string()))?;
+        need
+    };
+    let ctx_arg = ctx.to_string();
+    let ub_arg = PHYSICAL_BATCH.min(ctx).to_string();
+    let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+    let threads = s.limits.threads(ncpu).map(|t| t.to_string());
+    let mut args: Vec<OsString> = [
+        OsStr::new("-m"),
+        s.gguf.as_os_str(),
+        OsStr::new("--embedding"),
+        OsStr::new("--pooling"),
+        OsStr::new("last"),
+        OsStr::new("-c"),
+        OsStr::new(&ctx_arg),
+        OsStr::new("-b"),
+        OsStr::new(&ctx_arg),
+        OsStr::new("-ub"),
+        OsStr::new(&ub_arg),
+        OsStr::new("--host"),
+        OsStr::new("127.0.0.1"),
+        OsStr::new("--port"),
+        OsStr::new("0"),
+        OsStr::new("--no-webui"),
+    ]
+    .iter()
+    .map(|a| a.to_os_string())
+    .collect();
+    match s.device.as_deref() {
+        Some("none") => args.extend(["--device", "none", "-ngl", "0"].map(OsString::from)),
+        Some(d) => {
+            args.extend(["--device", d, "--split-mode", "none", "-ngl", "999"].map(OsString::from))
+        }
+        None => args.extend(["-ngl", "999"].map(OsString::from)),
+    }
+    if let Some(t) = &threads {
+        args.extend(["-t", t.as_str()].map(OsString::from));
+    }
+    let (program, args, enforced) =
+        engine_limits::wrap(&s.limits, ncpu, s.systemd.clone(), s.exe.clone(), args);
+    for n in &enforced.notes {
+        tracing::warn!("search: {n}");
+    }
+    let folder = s.exe.parent().map(PathBuf::from).unwrap_or_default();
+    let spawn = draugr::Spec {
+        program,
+        args,
+        // the release's libraries sit beside its server, and its runtime archive's in a folder next to its own
+        env: draugr::env::build(
+            ENV,
+            ENV_PREFIXES,
+            &[(
+                "LD_LIBRARY_PATH",
+                super::engine_doctor::lib_path(&s.exe).as_os_str(),
+            )],
+        ),
+        cwd: Some(folder),
+        stdin_null: true,
+        pass_fds: Vec::new(),
+        new_session: false,
+    };
+    let mut child = draugr::spawn(spawn)
+        .await
+        .map_err(|e| fail(format!("the engine did not start: {e}")))?;
+    let pid = child.id();
+    let tail = child.stderr();
+    let dead = Arc::new(AtomicBool::new(false));
+    let (reaped_tx, reaped) = watch::channel(false);
+    let gone = dead.clone();
+    // its exit marks it dead, so the next request starts another
+    crate::clock::spawn("search:engine-exit", async move {
+        let status = child.wait().await;
+        gone.store(true, Ordering::SeqCst);
+        tracing::debug!("search: the engine (pid {pid}) exited: {status:?}");
+        crate::soft::done(reaped_tx.send(true), "reaped_tx send");
+    });
+    // from here the process is this value's: a start dropped midway kills it
+    let mut r = Running {
+        port: 0,
+        pid,
+        ctx,
+        dead,
+        reaped: reaped.clone(),
+        baseline: None,
+        _ours: None,
+        armed: true,
+    };
+    crate::soft::done(
+        progress.send(Progress::Spawned(n, pid, reaped)),
+        "progress send",
+    );
+    let waited = crate::clock::real(async {
+        let begun = crate::clock::real_now();
+        let mut tick = crate::clock::real_interval(START_POLL);
+        let mut port = None;
+        loop {
+            tick.tick().await;
+            if r.dead.load(Ordering::SeqCst) {
+                return Err(format!(
+                    "the engine exited while it started: {}",
+                    tail.get()
+                ));
+            }
+            if begun.elapsed() > START_WAIT {
+                return Err(format!(
+                    "the engine did not start within {} s: {}",
+                    START_WAIT.as_secs(),
+                    tail.get()
+                ));
+            }
+            if port.is_none() {
+                port = port_in(&tail.get());
+            }
+            if let Some(p) = port
+                && matches!(http(p, "GET", "/health", None).await, Ok((200, _)))
+            {
+                return Ok(p);
+            }
+        }
+    })
+    .await;
+    r.port = match waited {
+        Ok(p) => p,
+        Err(why) => {
+            end(r).await;
+            return Err(fail(why));
+        }
+    };
+    if let Some(d) = gpu {
+        let after = device_free(&s, d).await;
+        if let Some(why) = engine_limits::vram_over(before, after, s.limits.vram_mib) {
+            end(r).await;
+            return Err(fail(why));
+        }
+        // its own memory is the hub's from now on, as the device's free memory fell at its start (the estimate when
+        // either read says nothing): the baseline is this start's, taken after the model loaded, with every engine of
+        // ours counted back in, so neither this engine nor a restart of it reads as another program
+        let own = match (before, after) {
+            (Some(b), Some(a)) => b.saturating_sub(a),
+            _ => engine_limits::vram_need_mib(gguf_bytes(&s), ctx),
+        };
+        r._ours = Some(engine_hold::Ours::new(d, own));
+        r.baseline = free_of_ours(d, after);
+    }
+    let mut checked = None;
+    if let Some(check) = &s.selfcheck {
+        crate::soft::done(progress.send(Progress::Checking(n, pid)), "progress send");
+        let refused = match post_embeddings(r.port, std::slice::from_ref(&check.text)).await {
+            Ok(mut v) => {
+                let c = cosine(&v.remove(0), &check.vector);
+                checked = Some(c);
+                (c < SELFCHECK_MIN).then(|| {
+                    (
+                        Refusal::Cosine(c),
+                        format!(
+                            "the engine's self-check: its vector has a cosine of {c:.4} to the reference, under \
+                             {SELFCHECK_MIN}; the engine is not used for {} minutes",
+                            REFUSED_RETRY.as_secs() / 60
+                        ),
+                    )
+                })
+            }
+            Err(e) => {
+                let e = e.text();
+                Some((
+                    Refusal::NoAnswer(e.clone()),
+                    format!("the engine's self-check did not answer: {e}"),
+                ))
+            }
+        };
+        if let Some((reason, why)) = refused {
+            end(r).await;
+            return Err(StartFail {
+                refusal: Some(reason),
+                why,
+            });
+        }
+    }
+    tracing::info!(
+        "search: the engine started (pid {pid}, port {}, context {ctx}, device {})",
+        r.port,
+        s.device.as_deref().unwrap_or("default")
+    );
+    Ok((r, checked))
+}
+
+/// What one step of a job came to.
+enum Step {
+    Counted(usize, Result<usize, EmbedError>),
+    /// The device as looked at: why it is held, or none.
+    Looked(Option<String>),
+    /// A poll interval of a held device passed.
+    Waited,
+    /// A batch (the texts at IDS): its vectors, or how it failed and whether its process died.
+    Batch(Vec<usize>, Result<Vec<Vec<f32>>, Fail>, bool),
+}
+
+type StepFuture = Pin<Box<dyn Future<Output = Step> + Send>>;
+type StartFuture = Pin<Box<dyn Future<Output = Result<(Running, Option<f32>), StartFail>> + Send>>;
+
+/// A job's next move.
+enum Next {
+    Step(StepFuture),
+    /// It needs an engine with a context of at least this.
+    Engine(u32),
+    Done(Result<(), EmbedError>),
+}
+
+/// What the owner's loop woke for.
+enum Woke {
+    Cmd(Option<Cmd>),
+    Started(Result<(Running, Option<f32>), StartFail>),
+    Doc(Step),
+    Ask(Step),
+    DocGone,
+    AskGone,
+    Progress(Progress),
+    Idle,
+}
+
+/// The work in flight: at most one start, one document job (and its step) and one question (and its step).
+#[derive(Default)]
+struct Slots {
+    start: Option<StartFuture>,
+    doc: Option<Job>,
+    doc_step: Option<StepFuture>,
+    ask: Option<Job>,
+    ask_step: Option<StepFuture>,
+}
+
+async fn run_of<T>(f: &mut Option<Pin<Box<dyn Future<Output = T> + Send>>>) -> T {
+    match f {
+        Some(f) => f.as_mut().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn gone(j: &mut Option<Job>) {
+    match j {
+        Some(j) => j.answer.closed().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn idle_for(d: Option<Duration>) {
+    match d {
+        Some(d) => crate::clock::sleep(d).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The engine's one owner (the module's doc): the only writer of its state.
+struct Owner {
+    spec: Arc<EngineSpec>,
     shared: Arc<Shared>,
-    identity: Identity,
+    running: Option<Running>,
+    refused: Option<Refused>,
+    /// The last self-check's cosine.
+    checked: Option<f32>,
+    /// The questions (and self-checks) waiting: they go before any document request.
+    questions: VecDeque<Job>,
+    /// The process of the start in flight, once spawned: a close waits until it was reaped.
+    starting: Option<watch::Receiver<bool>>,
+    /// The starts begun: the number of the one in flight.
+    starts: u64,
+    last_use: tokio::time::Instant,
+}
+
+impl Owner {
+    fn publish(&self, f: impl FnOnce(&mut Seen)) {
+        self.shared.seen.send_if_modified(|s| {
+            let was = s.clone();
+            f(s);
+            let moved = *s != was;
+            if moved && s.state != was.state {
+                tracing::debug!("search: the engine is {:?} (was {:?})", s.state, was.state);
+            }
+            moved
+        });
+    }
+
+    /// The one writer of the engine's state.
+    fn transition(&self, to: EngineState) {
+        self.publish(|s| s.state = to);
+    }
+
+    fn set_held(&self, why: Option<String>) {
+        self.publish(|s| s.held = why);
+    }
+
+    fn held(&self) -> Option<String> {
+        self.shared.seen.borrow().held.clone()
+    }
+
+    /// The running engine's port when it is alive with a context of at least CTX.
+    fn port_for(&self, ctx: u32) -> Option<u16> {
+        self.running
+            .as_ref()
+            .filter(|r| !r.dead.load(Ordering::SeqCst) && r.ctx >= ctx)
+            .map(|r| r.port)
+    }
+
+    async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
+        let (ptx, mut prx) = mpsc::unbounded_channel();
+        let mut w = Slots::default();
+        loop {
+            self.schedule(&mut w, &ptx);
+            let idle = self.idle_wait(&w);
+            let woke = tokio::select! {
+                c = cmds.recv() => Woke::Cmd(c),
+                s = run_of(&mut w.start) => Woke::Started(s),
+                s = run_of(&mut w.doc_step) => Woke::Doc(s),
+                s = run_of(&mut w.ask_step) => Woke::Ask(s),
+                () = gone(&mut w.doc) => Woke::DocGone,
+                () = gone(&mut w.ask) => Woke::AskGone,
+                Some(p) = prx.recv() => Woke::Progress(p),
+                () = idle_for(idle) => Woke::Idle,
+            };
+            match woke {
+                // the handle was dropped: what the owner holds goes with it (a process is killed as it drops)
+                Woke::Cmd(None) => return,
+                Woke::Cmd(Some(Cmd::Embed {
+                    texts,
+                    question,
+                    reply,
+                })) => {
+                    let job = Job::new(texts, question, Answer::Vectors(reply), self.spec.ubatch);
+                    if question {
+                        self.questions.push_back(job);
+                    } else {
+                        saman::lock(&self.shared.docs).push_back(job);
+                    }
+                }
+                Woke::Cmd(Some(Cmd::Check { reply })) => {
+                    let job = Job::new(Vec::new(), true, Answer::Cosine(reply), self.spec.ubatch);
+                    self.questions.push_back(job);
+                }
+                Woke::Cmd(Some(Cmd::Close { reply })) => {
+                    // the start's process may have been spawned with its word not read yet: a close waits for it too
+                    while let Ok(p) = prx.try_recv() {
+                        self.progressed(p, &w);
+                    }
+                    self.close(&mut w).await;
+                    crate::soft::done(reply.send(()), "close reply");
+                }
+                Woke::Started(s) => {
+                    w.start = None;
+                    self.started(s, &mut w);
+                }
+                Woke::Doc(s) => {
+                    w.doc_step = None;
+                    self.stepped(&mut w.doc, s);
+                }
+                Woke::Ask(s) => {
+                    w.ask_step = None;
+                    self.stepped(&mut w.ask, s);
+                }
+                Woke::DocGone => {
+                    // its caller gave up: its step and its hold go with it
+                    w.doc = None;
+                    w.doc_step = None;
+                    self.set_held(None);
+                }
+                Woke::AskGone => {
+                    w.ask = None;
+                    w.ask_step = None;
+                }
+                Woke::Progress(p) => self.progressed(p, &w),
+                Woke::Idle => {
+                    if let Some(r) = self.running.take() {
+                        tracing::info!(
+                            "search: the engine (pid {}) ends after {} s without a request",
+                            r.pid,
+                            self.spec.idle.as_secs()
+                        );
+                        self.transition(EngineState::Draining);
+                        end(r).await;
+                        self.transition(EngineState::Absent);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A word of the start in flight (one of a start that ended is not read).
+    fn progressed(&mut self, p: Progress, w: &Slots) {
+        let current = |n: u64| w.start.is_some() && n == self.starts;
+        match p {
+            Progress::Spawned(n, pid, reaped) if current(n) => {
+                self.starting = Some(reaped);
+                self.transition(EngineState::Starting { pid: Some(pid) });
+            }
+            Progress::Checking(n, pid) if current(n) => {
+                self.transition(EngineState::SelfChecking { pid });
+            }
+            _ => {}
+        }
+    }
+
+    /// How long until an on-demand engine with nothing to do ends; none while it works or stays warm.
+    fn idle_wait(&self, w: &Slots) -> Option<Duration> {
+        let quiet = w.start.is_none()
+            && w.doc.is_none()
+            && w.ask.is_none()
+            && self.questions.is_empty()
+            && saman::lock(&self.shared.docs).is_empty();
+        (self.spec.keep_warm == KeepWarm::OnDemand && self.running.is_some() && quiet).then(|| {
+            (self.last_use + self.spec.idle).saturating_duration_since(crate::clock::now())
+        })
+    }
+
+    /// Ends everything in flight (a start at once) and the process; the requests have their error. A refusal stays.
+    async fn close(&mut self, w: &mut Slots) {
+        let closed = || EmbedError(format!("{} was closed", self.spec.label));
+        w.start = None;
+        w.doc_step = None;
+        w.ask_step = None;
+        for j in [w.doc.take(), w.ask.take()].into_iter().flatten() {
+            j.answer.fail(closed());
+        }
+        for j in self.questions.drain(..) {
+            j.answer.fail(closed());
+        }
+        let docs: Vec<Job> = saman::lock(&self.shared.docs).drain(..).collect();
+        for j in docs {
+            j.answer.fail(closed());
+        }
+        self.set_held(None);
+        if let Some(mut reaped) = self.starting.take() {
+            // the start's process was killed as its future dropped
+            self.transition(EngineState::Draining);
+            crate::soft::done(
+                crate::clock::real(reaped.wait_for(|d| *d)).await.map(drop),
+                "reaped wait",
+            );
+        }
+        if let Some(r) = self.running.take() {
+            self.transition(EngineState::Draining);
+            end(r).await;
+        }
+        self.settle_state();
+    }
+
+    /// The state with no process: refused while a refusal is in force, else absent.
+    fn settle_state(&self) {
+        match &self.refused {
+            Some(r) => self.transition(EngineState::Refused {
+                reason: r.reason.clone(),
+                retry_at: r.retry_at,
+            }),
+            None => self.transition(EngineState::Absent),
+        }
+    }
+
+    fn started(&mut self, s: Result<(Running, Option<f32>), StartFail>, w: &mut Slots) {
+        self.starting = None;
+        match s {
+            Ok((r, checked)) => {
+                self.checked = checked;
+                self.last_use = crate::clock::now();
+                self.transition(EngineState::Ready {
+                    pid: r.pid,
+                    port: r.port,
+                    ctx: r.ctx,
+                    held: None,
+                });
+                self.running = Some(r);
+            }
+            Err(f) => {
+                tracing::warn!("search: {}", f.why);
+                if let Some(reason) = f.refusal {
+                    self.refused = Some(Refused {
+                        reason,
+                        why: f.why.clone(),
+                        retry_at: crate::clock::now() + REFUSED_RETRY,
+                    });
+                }
+                self.settle_state();
+                // every request that waited on the engine has the start's error
+                for j in [w.doc.take(), w.ask.take()].into_iter().flatten() {
+                    j.answer.fail(EmbedError(f.why.clone()));
+                }
+                w.doc_step = None;
+                w.ask_step = None;
+                for j in self.questions.drain(..) {
+                    j.answer.fail(EmbedError(f.why.clone()));
+                }
+                let docs: Vec<Job> = saman::lock(&self.shared.docs).drain(..).collect();
+                for j in docs {
+                    j.answer.fail(EmbedError(f.why.clone()));
+                }
+            }
+        }
+    }
+
+    /// Fills the free slots until nothing more can move: a waiting question first, then the next document request
+    /// while no question is in flight or waiting, and a start when a job needs one and no request is in flight.
+    fn schedule(&mut self, w: &mut Slots, ptx: &mpsc::UnboundedSender<Progress>) {
+        // the hold is the waiting document request's: one whose caller gave up leaves none, even when its going is
+        // read after the next command (the select's order)
+        if self.held().is_some() && !w.doc.as_ref().is_some_and(|d| !d.answer.is_closed()) {
+            w.doc = None;
+            w.doc_step = None;
+            self.set_held(None);
+        }
+        loop {
+            if w.start.is_some() {
+                return;
+            }
+            let mut moved = false;
+            if w.ask.is_none() {
+                while let Some(q) = self.questions.pop_front() {
+                    if q.answer.is_closed() {
+                        continue;
+                    }
+                    if !q.texts.is_empty()
+                        && let Some(why) = self.held()
+                    {
+                        q.answer.fail(EmbedError(format!(
+                            "{} waits, so the question has no vector: {why}",
+                            self.spec.label
+                        )));
+                        continue;
+                    }
+                    w.ask = Some(q);
+                    break;
+                }
+            }
+            if w.ask_step.is_none()
+                && let Some(mut job) = w.ask.take()
+            {
+                match self.next(&mut job) {
+                    Next::Step(f) => {
+                        w.ask_step = Some(f);
+                        w.ask = Some(job);
+                    }
+                    Next::Done(r) => {
+                        self.finish(job, r);
+                        moved = true;
+                    }
+                    Next::Engine(ctx) => {
+                        w.ask = Some(job);
+                        if w.doc_step.is_none() {
+                            self.begin_start(w, ctx, ptx);
+                            return;
+                        }
+                    }
+                }
+            }
+            if w.doc.is_none() && w.ask.is_none() && self.questions.is_empty() {
+                let mut docs = saman::lock(&self.shared.docs);
+                while let Some(j) = docs.pop_front() {
+                    if !j.answer.is_closed() {
+                        w.doc = Some(j);
+                        break;
+                    }
+                }
+            }
+            if w.doc_step.is_none()
+                && w.ask.is_none()
+                && let Some(mut job) = w.doc.take()
+            {
+                match self.next(&mut job) {
+                    Next::Step(f) => {
+                        w.doc_step = Some(f);
+                        w.doc = Some(job);
+                    }
+                    Next::Done(r) => {
+                        self.finish(job, r);
+                        moved = true;
+                    }
+                    Next::Engine(ctx) => {
+                        w.doc = Some(job);
+                        self.begin_start(w, ctx, ptx);
+                        return;
+                    }
+                }
+            }
+            if !moved {
+                return;
+            }
+        }
+    }
+
+    /// A start with a context of at least CTX; a process that is dead or too small is ended first.
+    fn begin_start(&mut self, w: &mut Slots, ctx: u32, ptx: &mpsc::UnboundedSender<Progress>) {
+        let old = self.running.take();
+        self.transition(match old {
+            Some(_) => EngineState::Draining,
+            None => EngineState::Starting { pid: None },
+        });
+        self.starts += 1;
+        w.start = Some(Box::pin(start(
+            self.spec.clone(),
+            old,
+            ctx,
+            ptx.clone(),
+            self.starts,
+        )));
+    }
+
+    /// JOB's next step, or its end.
+    fn next(&mut self, job: &mut Job) -> Next {
+        if let Some(r) = &self.refused {
+            if crate::clock::now() < r.retry_at {
+                return Next::Done(Err(EmbedError(r.why.clone())));
+            }
+            self.refused = None;
+            self.transition(EngineState::Absent);
+        }
+        let s = &self.spec;
+        let max = s.record.max_tokens as usize;
+        let fits = |n: usize| round_ctx(n, s.ctx);
+        if matches!(job.answer, Answer::Cosine(_)) {
+            return match self.port_for(1) {
+                Some(_) => Next::Done(Ok(())),
+                None => Next::Engine(1),
+            };
+        }
+        if job.texts.is_empty() {
+            return Next::Done(Ok(()));
+        }
+        if let Some(i) = (0..job.texts.len()).find(|&i| job.tokens[i] > max && !job.counted[i]) {
+            let known = job.tokens.iter().copied().filter(|&n| n <= max).max();
+            let ctx = fits(known.unwrap_or(1));
+            return match self.port_for(ctx) {
+                Some(port) => {
+                    let text = job.texts[i].clone();
+                    Next::Step(Box::pin(async move {
+                        Step::Counted(i, count(port, text).await)
+                    }))
+                }
+                None => Next::Engine(ctx),
+            };
+        }
+        if job.order.is_none() {
+            let ctx = fits(job.tokens.iter().copied().max().unwrap_or(1));
+            job.order = Some((by_length(&job.tokens), ctx));
+        }
+        let (order, ctx) = job.order.clone().unwrap_or_default();
+        if job.at >= order.len() {
+            return Next::Done(Ok(()));
+        }
+        // a document request looks at the device before each batch; a question never does (a look on NVIDIA is
+        // `nvidia-smi pmon`, a second's sample)
+        if !job.question
+            && let Some(device) = s.device.clone().filter(|d| d != "none")
+        {
+            if job.waits {
+                return Next::Step(Box::pin(async {
+                    crate::clock::sleep(HOLD_POLL).await;
+                    Step::Waited
+                }));
+            }
+            if !job.looked {
+                let running = self
+                    .running
+                    .as_ref()
+                    .filter(|r| !r.dead.load(Ordering::SeqCst))
+                    .map(|r| (r.pid, r.baseline));
+                let s = s.clone();
+                return Next::Step(Box::pin(async move {
+                    Step::Looked(look(s, device, running, ctx).await)
+                }));
+            }
+        }
+        let Some(port) = self.port_for(ctx) else {
+            return Next::Engine(ctx);
+        };
+        let lengths: Vec<usize> = order[job.at..].iter().map(|&i| job.tokens[i]).collect();
+        let ids: Vec<usize> = order[job.at..job.at + job.pacer.take(&lengths)].to_vec();
+        let batch: Vec<String> = ids.iter().map(|&i| job.texts[i].clone()).collect();
+        let reaped = self.running.as_ref().map(|r| r.reaped.clone());
+        let cap = s.limits.gpu_busy;
+        Next::Step(Box::pin(async move {
+            let begun = crate::clock::real_now();
+            let got = post_embeddings(port, &batch).await;
+            let died = match (&got, reaped) {
+                (Err(Fail::Broke(_)), Some(mut reaped)) => crate::clock::timeout(
+                    REAP_WAIT,
+                    crate::clock::real(async move { reaped.wait_for(|d| *d).await.is_ok() }),
+                )
+                .await
+                .unwrap_or(false),
+                (Err(Fail::Broke(_)), None) => true,
+                _ => false,
+            };
+            // the GPU busy cap: the engine rests so that busy over busy plus rest is the user's percent
+            if got.is_ok()
+                && let Some(cap) = cap
+            {
+                crate::clock::sleep(hrafn_embed::pace::rest_after(begun.elapsed(), cap)).await;
+            }
+            Step::Batch(ids, got, died)
+        }))
+    }
+
+    /// What a step of the job in SLOT came to.
+    fn stepped(&mut self, slot: &mut Option<Job>, step: Step) {
+        let Some(mut job) = slot.take() else {
+            return;
+        };
+        let max = self.spec.record.max_tokens;
+        match step {
+            Step::Counted(i, Ok(n)) => {
+                job.tokens[i] = n;
+                job.counted[i] = true;
+                if n > max as usize {
+                    return self.finish(
+                        job,
+                        Err(EmbedError(format!(
+                            "{TOO_LONG}: a text of {n} tokens is over the model's {max} tokens: the engine never cuts \
+                             one (the chunker splits it)"
+                        ))),
+                    );
+                }
+            }
+            Step::Counted(_, Err(e)) => return self.finish(job, Err(e)),
+            Step::Looked(None) => {
+                job.looked = true;
+                self.set_held(None);
+            }
+            Step::Looked(Some(why)) => {
+                tracing::info!("search: {} waits: {why}", self.spec.label);
+                job.waits = true;
+                self.set_held(Some(why));
+            }
+            Step::Waited => job.waits = false,
+            Step::Batch(ids, Ok(v), _) => {
+                for (&i, v) in ids.iter().zip(v) {
+                    job.out[i] = v;
+                }
+                job.at += ids.len();
+                job.looked = false;
+                job.restarted = false;
+                self.last_use = crate::clock::now();
+            }
+            Step::Batch(_, Err(Fail::Answered(e)), _) => {
+                return self.finish(job, Err(EmbedError(e)));
+            }
+            Step::Batch(_, Err(Fail::Broke(e)), false) => {
+                return self.finish(job, Err(EmbedError(e)));
+            }
+            Step::Batch(_, Err(Fail::Broke(e)), true) => {
+                if let Some(r) = self.running.take() {
+                    drop(r);
+                    self.transition(EngineState::Absent);
+                }
+                if job.restarted {
+                    return self.finish(
+                        job,
+                        Err(EmbedError("the engine died twice in one request".into())),
+                    );
+                }
+                tracing::warn!("search: the engine died in a request; starting it again: {e}");
+                job.restarted = true;
+            }
+        }
+        *slot = Some(job);
+    }
+
+    /// JOB answered: its vectors (or cosine), or R's error.
+    fn finish(&mut self, job: Job, r: Result<(), EmbedError>) {
+        self.last_use = crate::clock::now();
+        match (job.answer, r) {
+            (a, Err(e)) => a.fail(e),
+            (Answer::Vectors(t), Ok(())) => drop(t.send(Ok(job.out))),
+            (Answer::Cosine(t), Ok(())) => drop(
+                t.send(
+                    self.checked
+                        .ok_or_else(|| EmbedError("the engine has no self-check".into())),
+                ),
+            ),
+        }
+    }
+}
+
+/// The state's word in an error (a question that waited on it).
+fn state_word(s: &EngineState) -> &'static str {
+    match s {
+        EngineState::Absent => "absent",
+        EngineState::Starting { .. } => "starting",
+        EngineState::SelfChecking { .. } => "checking itself",
+        EngineState::Ready { .. } => "busy with another request",
+        EngineState::Draining => "ending",
+        EngineState::Refused { .. } => "refused",
+    }
 }
 
 impl LocalEngine {
     pub fn new(spec: EngineSpec) -> LocalEngine {
         let identity = Identity::new(spec.record.clone(), spec.label.as_str());
         LocalEngine {
-            spec,
+            spec: Arc::new(spec),
             shared: Arc::new(Shared {
-                state: tokio::sync::Mutex::new(State::default()),
-                pid: Mutex::new(None),
-                last_use: Mutex::new(crate::clock::now()),
-                busy: AtomicUsize::new(0),
-                held: Mutex::new(None),
-                free_seen: Mutex::new(None),
-                free_baseline: Mutex::new(None),
+                seen: watch::Sender::new(Seen {
+                    state: EngineState::Absent,
+                    held: None,
+                }),
+                docs: Mutex::new(VecDeque::new()),
             }),
             identity,
+            cmds: OnceLock::new(),
         }
+    }
+
+    /// The owner's queue: the owner is started with the first request, on the runtime it comes from.
+    fn send(&self, cmd: Cmd) {
+        let tx = self.cmds.get_or_init(|| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let owner = Owner {
+                spec: self.spec.clone(),
+                shared: self.shared.clone(),
+                running: None,
+                refused: None,
+                checked: None,
+                questions: VecDeque::new(),
+                starting: None,
+                starts: 0,
+                last_use: crate::clock::now(),
+            };
+            // untracked: its start waits on the process in real time, and an advance of the hub's clock must not wait
+            // for it (each caller waits on its own answer)
+            drop(crate::clock::spawn_untracked(
+                "search:engine",
+                owner.run(rx),
+            ));
+            tx
+        });
+        // the owner ends only when this handle drops
+        crate::soft::done(tx.send(cmd).map_err(|_| "the owner ended"), "engine send");
     }
 
     /// Why the engine waits now: another program uses the GPU, or the video memory is short. None while it works.
     pub fn holding(&self) -> Option<String> {
-        saman::lock(&self.shared.held).clone()
+        self.shared.seen.borrow().held.clone()
     }
 
-    fn set_held(&self, why: Option<String>) {
-        *saman::lock(&self.shared.held) = why;
+    /// The document requests that wait for their turn (one whose caller gave up is not counted).
+    pub fn docs_waiting(&self) -> usize {
+        saman::lock(&self.shared.docs)
+            .iter()
+            .filter(|j| !j.answer.is_closed())
+            .count()
     }
 
-    /// Why the device is held at this look: another program uses it, or its free video memory is under the engine's
-    /// need at context CTX.
-    async fn hold_reason(&self, ctx: u32) -> Option<String> {
-        let device = self.spec.device.clone().filter(|d| d != "none")?;
-        if let Some(look) = self.spec.hold.clone() {
-            let own: Vec<i32> = self.pid().into_iter().collect();
-            let d = device.clone();
-            if let Ok(Some(why)) = crate::clock::blocking(move || look(&d, &own)).await {
-                return Some(why);
-            }
-        }
-        // before the engine runs, a start that does not fit is refused with the numbers (`start`); the signal is for the
-        // memory another program takes while it runs
-        self.pid()?;
-        // the device list is a process of its own (it loads the backends): asked once in a poll interval
-        let cached = *saman::lock(&self.shared.free_seen);
-        let free = match cached {
-            Some((at, free))
-                if crate::clock::now().saturating_duration_since(at)
-                    < super::engine_hold::HOLD_POLL =>
-            {
-                free
-            }
-            _ => {
-                let free = self.device_free(&device).await;
-                *saman::lock(&self.shared.free_seen) = Some((crate::clock::now(), free));
-                free
-            }
-        };
-        let need = engine_limits::vram_need_mib(self.gguf_bytes(), ctx);
-        let baseline = *saman::lock(&self.shared.free_baseline);
-        super::engine_hold::vram_taken(baseline, free, need)
-    }
-
-    /// Returns when nothing holds the device; while something does, says why in [`holding`](Self::holding) and looks
-    /// again every [`HOLD_POLL`](super::engine_hold::HOLD_POLL) on the hub's clock.
-    async fn wait_while_held(&self, ctx: u32) {
-        loop {
-            let why = self.hold_reason(ctx).await;
-            let held = why.is_some();
-            if held {
-                tracing::info!(
-                    "search: {} waits: {}",
-                    self.spec.label,
-                    why.as_deref().unwrap_or_default()
-                );
-            }
-            self.set_held(why);
-            if !held {
-                return;
-            }
-            crate::clock::sleep(super::engine_hold::HOLD_POLL).await;
+    /// The engine's state now (its `Ready`'s hold is the device's, as the last document request looked at it).
+    pub fn state(&self) -> EngineState {
+        let seen = self.shared.seen.borrow().clone();
+        match seen.state {
+            EngineState::Ready { pid, port, ctx, .. } => EngineState::Ready {
+                pid,
+                port,
+                ctx,
+                held: seen.held,
+            },
+            other => other,
         }
     }
 
     /// The running process's pid; none while none runs.
     pub fn pid(&self) -> Option<i32> {
-        *saman::lock(&self.shared.pid)
+        match self.shared.seen.borrow().state {
+            EngineState::Starting { pid } => pid,
+            EngineState::SelfChecking { pid } | EngineState::Ready { pid, .. } => Some(pid),
+            _ => None,
+        }
     }
 
     /// The fingerprint of its vectors, which it knows without a start.
@@ -349,412 +1502,32 @@ impl LocalEngine {
         self.identity.clone()
     }
 
-    /// The process with a context of at least CTX: the running one, or a new one whose self-check passed.
-    async fn ensure(&self, ctx: u32) -> Result<u16, EmbedError> {
-        let mut st = self.shared.state.lock().await;
-        if let Some(why) = &st.refused {
-            return Err(EmbedError(why.clone()));
-        }
-        if st
-            .running
-            .as_ref()
-            .is_some_and(|r| r.dead.load(Ordering::SeqCst) || r.ctx < ctx)
-            && let Some(r) = st.running.take()
-        {
-            end(&self.shared, r).await;
-        }
-        if let Some(r) = &st.running {
-            return Ok(r.port);
-        }
-        let r = self.start(ctx).await?;
-        let port = r.port;
-        self.shared.set_pid(None, Some(r.pid));
-        st.running = Some(r);
-        if let Some(check) = &self.spec.selfcheck {
-            let refused = match self
-                .post_embeddings(port, std::slice::from_ref(&check.text))
-                .await
-            {
-                Ok(mut v) => {
-                    let c = cosine(&v.remove(0), &check.vector);
-                    st.checked = Some(c);
-                    (c < SELFCHECK_MIN).then(|| {
-                        format!(
-                            "the engine's self-check: its vector has a cosine of {c:.4} to the reference, under \
-                             {SELFCHECK_MIN}; the engine is not used"
-                        )
-                    })
-                }
-                Err(e) => Some(format!(
-                    "the engine's self-check did not answer: {}",
-                    e.text()
-                )),
-            };
-            if let Some(why) = refused {
-                tracing::warn!("search: {why}");
-                st.refused = Some(why.clone());
-                if let Some(r) = st.running.take() {
-                    end(&self.shared, r).await;
-                }
-                return Err(EmbedError(why));
-            }
-        }
-        Ok(port)
+    /// The owner's answer, or why there is none.
+    async fn answer<T>(
+        &self,
+        rx: oneshot::Receiver<Result<T, EmbedError>>,
+    ) -> Result<T, EmbedError> {
+        rx.await
+            .unwrap_or_else(|_| Err(EmbedError(format!("{} has ended", self.spec.label))))
     }
 
-    /// A new process with context CTX, its port read and its model loaded, and its idle timer started.
-    async fn start(&self, ctx: u32) -> Result<Running, EmbedError> {
-        let s = &self.spec;
-        let ctx_arg = ctx.to_string();
-        // the video memory is checked before the start: the device's free memory against what this context needs
-        let gpu = s.device.as_deref().filter(|d| *d != "none");
-        let before = match gpu {
-            Some(d) => self.device_free(d).await,
-            None => None,
-        };
-        if gpu.is_some() {
-            let need = engine_limits::vram_need_mib(self.gguf_bytes(), ctx);
-            engine_limits::vram_check(need, before, s.limits.vram_mib)
-                .map_err(|e| EmbedError(e.to_string()))?;
-        }
-        let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
-        let threads = s.limits.threads(ncpu).map(|t| t.to_string());
-        let mut args: Vec<OsString> = [
-            OsStr::new("-m"),
-            s.gguf.as_os_str(),
-            OsStr::new("--embedding"),
-            OsStr::new("--pooling"),
-            OsStr::new("last"),
-            OsStr::new("-c"),
-            OsStr::new(&ctx_arg),
-            OsStr::new("-b"),
-            OsStr::new(&ctx_arg),
-            OsStr::new("-ub"),
-            OsStr::new(&ctx_arg),
-            OsStr::new("--host"),
-            OsStr::new("127.0.0.1"),
-            OsStr::new("--port"),
-            OsStr::new("0"),
-            OsStr::new("--no-webui"),
-        ]
-        .iter()
-        .map(|a| a.to_os_string())
-        .collect();
-        match s.device.as_deref() {
-            Some("none") => args.extend(["--device", "none", "-ngl", "0"].map(OsString::from)),
-            Some(d) => args
-                .extend(["--device", d, "--split-mode", "none", "-ngl", "999"].map(OsString::from)),
-            None => args.extend(["-ngl", "999"].map(OsString::from)),
-        }
-        if let Some(t) = &threads {
-            args.extend(["-t", t.as_str()].map(OsString::from));
-        }
-        let (program, args, enforced) =
-            engine_limits::wrap(&s.limits, ncpu, s.systemd.clone(), s.exe.clone(), args);
-        for n in &enforced.notes {
-            tracing::warn!("search: {n}");
-        }
-        let folder = s.exe.parent().map(PathBuf::from).unwrap_or_default();
-        let spec = draugr::Spec {
-            program,
-            args,
-            // the release's libraries sit beside its server, and its runtime archive's in a folder next to its own
-            env: draugr::env::build(
-                ENV,
-                ENV_PREFIXES,
-                &[(
-                    "LD_LIBRARY_PATH",
-                    super::engine_doctor::lib_path(&s.exe).as_os_str(),
-                )],
-            ),
-            cwd: Some(folder),
-            stdin_null: true,
-            pass_fds: Vec::new(),
-            new_session: false,
-        };
-        let mut child = draugr::spawn(spec)
-            .await
-            .map_err(|e| EmbedError(format!("the engine did not start: {e}")))?;
-        let pid = child.id();
-        let tail = child.stderr();
-        let dead = Arc::new(AtomicBool::new(false));
-        let (reaped_tx, reaped) = tokio::sync::watch::channel(false);
-        let gone = dead.clone();
-        // its exit marks it dead, so the next request starts another
-        crate::clock::spawn("search:engine-exit", async move {
-            let status = child.wait().await;
-            gone.store(true, Ordering::SeqCst);
-            tracing::debug!("search: the engine (pid {pid}) exited: {status:?}");
-            crate::soft::done(reaped_tx.send(true), "reaped_tx send");
-        });
-        let r = Running {
-            port: 0,
-            pid,
-            ctx,
-            dead,
-            reaped,
-        };
-        let waited = crate::clock::real(async {
-            let begun = crate::clock::real_now();
-            let mut tick = crate::clock::real_interval(START_POLL);
-            let mut port = None;
-            loop {
-                tick.tick().await;
-                if r.dead.load(Ordering::SeqCst) {
-                    return Err(format!(
-                        "the engine exited while it started: {}",
-                        tail.get()
-                    ));
-                }
-                if begun.elapsed() > START_WAIT {
-                    return Err(format!(
-                        "the engine did not start within {} s: {}",
-                        START_WAIT.as_secs(),
-                        tail.get()
-                    ));
-                }
-                if port.is_none() {
-                    port = port_in(&tail.get());
-                }
-                if let Some(p) = port
-                    && matches!(http(p, "GET", "/health", None).await, Ok((200, _)))
-                {
-                    return Ok(p);
-                }
-            }
-        })
-        .await;
-        let port = match waited {
-            Ok(p) => p,
-            Err(why) => {
-                end(&self.shared, r).await;
-                return Err(EmbedError(why));
-            }
-        };
-        if let Some(d) = gpu {
-            let after = self.device_free(d).await;
-            if let Some(why) = engine_limits::vram_over(before, after, s.limits.vram_mib) {
-                end(&self.shared, Running { port, ..r }).await;
-                return Err(EmbedError(why));
-            }
-            // the free memory with this engine in it: what the hold measures another program's grab against
-            *saman::lock(&self.shared.free_baseline) = after;
-        }
-        tracing::info!(
-            "search: the engine started (pid {pid}, port {port}, context {ctx}, device {})",
-            s.device.as_deref().unwrap_or("default")
-        );
-        self.shared.touch();
-        self.idle_timer(pid);
-        Ok(Running { port, ..r })
-    }
-
-    /// The model's size in bytes (0 when the file is not there: a test's engine).
-    fn gguf_bytes(&self) -> u64 {
-        std::fs::metadata(&self.spec.gguf).map_or(0, |m| m.len())
-    }
-
-    /// DEVICE's free memory in MiB, as the engine lists it (`--list-devices`); none when it does not say.
-    async fn device_free(&self, device: &str) -> Option<u64> {
-        let exe = self.spec.exe.clone();
-        let text = crate::clock::blocking(move || super::engine_doctor::list_devices(&exe))
-            .await
-            .ok()?;
-        super::engine_pick::parse_devices(&text)
-            .into_iter()
-            .find(|d| d.id == device)
-            .and_then(|d| d.free_mib)
-    }
-
-    /// Ends process PID once it has had no request for the spec's idle time, on the hub's clock.
-    fn idle_timer(&self, pid: i32) {
-        let (shared, idle) = (Arc::downgrade(&self.shared), self.spec.idle);
-        crate::clock::spawn("search:engine-idle", async move {
-            loop {
-                let wait = {
-                    let Some(s) = shared.upgrade() else { return };
-                    if s.busy.load(Ordering::SeqCst) > 0 {
-                        idle
-                    } else {
-                        let last = *saman::lock(&s.last_use);
-                        (last + idle).saturating_duration_since(crate::clock::now())
-                    }
-                };
-                if !wait.is_zero() {
-                    crate::clock::sleep(wait).await;
-                    continue;
-                }
-                let Some(s) = shared.upgrade() else { return };
-                let mut st = s.state.lock().await;
-                if !st.running.as_ref().is_some_and(|r| r.pid == pid) {
-                    return; // another process, or none: its own timer runs
-                }
-                if let Some(r) = st.running.take() {
-                    tracing::info!(
-                        "search: the engine (pid {pid}) ends after {} s without a request",
-                        idle.as_secs()
-                    );
-                    end(&s, r).await;
-                }
-                return;
-            }
-        });
-    }
-
-    /// The vectors of TEXTS from the engine on PORT, in one request, normalised.
-    async fn post_embeddings(&self, port: u16, texts: &[String]) -> Result<Vec<Vec<f32>>, Fail> {
-        let (status, body) = http(
-            port,
-            "POST",
-            "/v1/embeddings",
-            Some(&json!({"input": texts})),
-        )
-        .await
-        .map_err(Fail::Broke)?;
-        if status != 200 {
-            return Err(Fail::Answered(format!(
-                "the engine answered {status}: {}",
-                String::from_utf8_lossy(&body)
-                    .chars()
-                    .take(200)
-                    .collect::<String>()
-            )));
-        }
-        #[derive(serde::Deserialize)]
-        struct Row {
-            index: usize,
-            embedding: Vec<f32>,
-        }
-        #[derive(serde::Deserialize)]
-        struct Answer {
-            data: Vec<Row>,
-        }
-        let a: Answer = serde_json::from_slice(&body)
-            .map_err(|e| Fail::Answered(format!("the engine answered what is not vectors: {e}")))?;
-        if a.data.len() != texts.len() {
-            return Err(Fail::Answered(format!(
-                "the engine answered {} vectors for {} texts",
-                a.data.len(),
-                texts.len()
-            )));
-        }
-        let mut out = vec![Vec::new(); texts.len()];
-        for row in a.data {
-            let slot = out.get_mut(row.index).ok_or_else(|| {
-                Fail::Answered(format!(
-                    "the engine answered a vector for text {}",
-                    row.index
-                ))
-            })?;
-            *slot = normalise(row.embedding);
-        }
-        Ok(out)
-    }
-
-    /// The tokens of TEXT as the engine on PORT counts them, with the special tokens.
-    async fn count(&self, port: u16, text: &str) -> Result<usize, EmbedError> {
-        let (status, body) = http(port, "POST", "/tokenize", Some(&json!({"content": text})))
-            .await
-            .map_err(EmbedError)?;
-        let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        match (status, v["tokens"].as_array()) {
-            (200, Some(t)) => Ok(t.len() + SPECIAL_TOKENS),
-            _ => Err(EmbedError(format!(
-                "the engine did not count a text's tokens (it answered {status})"
-            ))),
-        }
-    }
-
-    /// Whether the process on PORT is gone (reaped within [`REAP_WAIT`]), after a request to it broke off.
-    async fn died(&self, port: u16) -> bool {
-        let reaped = {
-            let st = self.shared.state.lock().await;
-            match &st.running {
-                Some(r) if r.port == port => r.reaped.clone(),
-                _ => return true,
-            }
-        };
-        let mut reaped = reaped;
-        crate::clock::timeout(
-            REAP_WAIT,
-            crate::clock::real(async move { reaped.wait_for(|d| *d).await.is_ok() }),
-        )
-        .await
-        .unwrap_or(false)
-    }
-
-    /// One batch, its process started first: a process that dies inside it is started again and the batch sent again,
-    /// once.
-    async fn batch(&self, ctx: u32, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
-        for attempt in 0..2 {
-            let port = self.ensure(ctx).await?;
-            match self.post_embeddings(port, texts).await {
-                Ok(v) => return Ok(v),
-                Err(Fail::Answered(e)) => return Err(EmbedError(e)),
-                Err(Fail::Broke(e)) => {
-                    if !self.died(port).await {
-                        return Err(EmbedError(e));
-                    }
-                    if attempt == 0 {
-                        tracing::warn!(
-                            "search: the engine died in a request; starting it again: {e}"
-                        );
-                    }
-                }
-            }
-        }
-        Err(EmbedError("the engine died twice in one request".into()))
-    }
-
-    /// Vectors for TEXTS, in their order (the module's doc: never truncated, shortest first, one restart).
+    /// Vectors for TEXTS, in their order (the module's doc: never truncated, shortest first, one restart), in their
+    /// turn after the questions.
     pub async fn embed_docs(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        let _busy = Busy::new(&self.shared);
-        let max = self.spec.record.max_tokens as usize;
-        let fits = |n: usize| round_ctx(n, self.spec.ctx);
-        let mut tokens: Vec<usize> = texts.iter().map(|t| t.len() + SPECIAL_TOKENS).collect();
-        for i in 0..texts.len() {
-            if tokens[i] <= max {
-                continue;
-            }
-            let known = tokens.iter().copied().filter(|&n| n <= max).max();
-            let port = self.ensure(fits(known.unwrap_or(1))).await?;
-            tokens[i] = self.count(port, &texts[i]).await?;
-            if tokens[i] > max {
-                return Err(EmbedError(format!(
-                    "a text of {} tokens is over the model's {max} tokens: the engine never cuts one (the chunker \
-                     splits it)",
-                    tokens[i]
-                )));
-            }
-        }
-        let ctx = fits(tokens.iter().copied().max().unwrap_or(1));
-        let order = by_length(&tokens);
-        let mut pacer = Pacer::fixed(self.spec.ubatch as usize);
-        let mut out = vec![Vec::new(); texts.len()];
-        let mut at = 0;
-        while at < order.len() {
-            let lengths: Vec<usize> = order[at..].iter().map(|&i| tokens[i]).collect();
-            let ids = &order[at..at + pacer.take(&lengths)];
-            let batch: Vec<String> = ids.iter().map(|&i| texts[i].clone()).collect();
-            self.wait_while_held(ctx).await;
-            let begun = crate::clock::real_now();
-            for (&i, v) in ids.iter().zip(self.batch(ctx, &batch).await?) {
-                out[i] = v;
-            }
-            // the GPU busy cap: the engine rests so that busy over busy plus rest is the user's percent
-            if let Some(cap) = self.spec.limits.gpu_busy {
-                crate::clock::sleep(hrafn_embed::pace::rest_after(begun.elapsed(), cap)).await;
-            }
-            at += ids.len();
-        }
-        Ok(out)
+        let (reply, rx) = oneshot::channel();
+        self.send(Cmd::Embed {
+            texts: texts.to_vec(),
+            question: false,
+            reply,
+        });
+        self.answer(rx).await
     }
 
     /// The vector of query Q: with an INSTRUCTION, `Instruct: <instruction>\nQuery:<q>` (the Qwen3 embedding models'
-    /// query form); documents go plain.
+    /// query form); documents go plain. Answered within [`QUESTION_WAIT`] in every state, or an error that says why.
     pub async fn embed_query(
         &self,
         q: &str,
@@ -764,44 +1537,51 @@ impl LocalEngine {
             Some(i) => format!("Instruct: {i}\nQuery:{q}"),
             None => q.to_owned(),
         };
-        let mut v = self.embed_docs(&[text]).await?;
+        let (reply, rx) = oneshot::channel();
+        self.send(Cmd::Embed {
+            texts: vec![text],
+            question: true,
+            reply,
+        });
+        let mut v = crate::clock::timeout(QUESTION_WAIT, self.answer(rx))
+            .await
+            .map_err(|_| {
+                EmbedError(format!(
+                    "{} did not answer the question within {} ms ({})",
+                    self.spec.label,
+                    QUESTION_WAIT.as_millis(),
+                    state_word(&self.shared.seen.borrow().state)
+                ))
+            })??;
         v.pop()
             .ok_or_else(|| EmbedError("the engine answered no vector".into()))
     }
 
     /// The self-check's cosine: the engine started (or running) and its check passed; an error says why it was refused.
     pub async fn selfcheck(&self) -> Result<f32, EmbedError> {
-        let _busy = Busy::new(&self.shared);
-        self.ensure(1).await?;
-        let st = self.shared.state.lock().await;
-        st.checked
-            .ok_or_else(|| EmbedError("the engine has no self-check".into()))
+        let (reply, rx) = oneshot::channel();
+        self.send(Cmd::Check { reply });
+        self.answer(rx).await
     }
 
-    /// Ends the process, if one runs.
+    /// Ends the process, if one runs, also one that is starting (at once: F3c). A refusal stays: it ends at its
+    /// `retry_at`.
     pub async fn close(&self) {
-        let mut st = self.shared.state.lock().await;
-        if let Some(r) = st.running.take() {
-            end(&self.shared, r).await;
+        let Some(tx) = self.cmds.get() else {
+            return; // never asked: nothing runs
+        };
+        let (reply, rx) = oneshot::channel();
+        if tx.send(Cmd::Close { reply }).is_ok() {
+            crate::soft::done(rx.await, "engine close");
         }
     }
-}
-
-/// Ends R's process group and waits until it was reaped.
-async fn end(shared: &Shared, mut r: Running) {
-    // SAFETY: kill(2) on the engine's own process group (draugr made the engine the leader of a new one)
-    unsafe { libc::kill(-r.pid, libc::SIGKILL) };
-    crate::soft::done(
-        crate::clock::real(r.reaped.wait_for(|done| *done)).await,
-        "crate::clock::real",
-    );
-    shared.set_pid(Some(r.pid), None);
 }
 
 impl Drop for LocalEngine {
     fn drop(&mut self) {
         if let Some(pid) = self.pid() {
-            // SAFETY: kill(2) on the engine's own process group; its exit task reaps it
+            // SAFETY: kill(2) on the engine's own process group; its exit task reaps it (the owner, its queue gone, drops
+            // what it holds too)
             unsafe { libc::kill(-pid, libc::SIGKILL) };
         }
     }
@@ -904,5 +1684,16 @@ mod tests {
         assert_eq!(round_ctx(512, 8192), 512);
         assert_eq!(round_ctx(513, 8192), 1024);
         assert_eq!(round_ctx(9000, 8192), 8192);
+    }
+
+    #[test]
+    fn the_engines_over_context_answer_is_a_text_over_the_tokens() {
+        assert!(over_context(
+            r#"{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error"}}"#
+        ));
+        assert!(over_context(
+            r#"{"error":{"message":"input is too large to process. increase the physical batch size"}}"#
+        ));
+        assert!(!over_context(r#"{"error":{"message":"loading model"}}"#));
     }
 }

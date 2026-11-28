@@ -85,12 +85,27 @@ fn engine_section(env: &Env) -> Value {
     let st = engine_setup::EngineSettings::from_values(&values);
     let machine = engine_pick::Machine::read();
     let on_battery = crate::search::power::on_battery(Path::new(crate::search::power::SYS));
+    let cache = paths::cache_dir(env);
+    // the doctor runs without the hub, so it checks what is unpacked on disk (the hub runs only what its install row
+    // names)
+    let on_disk: Vec<String> = hrafn_embed::models::ENGINES
+        .iter()
+        .filter(|a| {
+            crate::search::engine_install::installed(
+                a,
+                &crate::search::engine_install::dir_for(&cache, a),
+            )
+            .is_some()
+        })
+        .map(|a| a.id())
+        .collect();
     let r = engine_setup::resolve(
-        &paths::cache_dir(env),
+        &cache,
         &machine,
         &engine_pick::Visible::from_env(),
         &st,
         on_battery,
+        &on_disk,
     );
     let host = engine_doctor::Host::read();
     let mut assets = Vec::new();
@@ -133,6 +148,7 @@ fn engine_section(env: &Env) -> Value {
         "vram_mib": st.limits.vram_mib, "gpu_busy": st.limits.gpu_busy,
         "cgroup": st.limits.cpu_percent.is_some() || st.limits.memory_mib.is_some(),
     });
+    v["keep_warm"] = json!(st.keep_warm.name());
     v["settings_errors"] = json!(st.errors);
     v
 }
@@ -205,6 +221,12 @@ pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Chec
         ),
         "packs": packs_section(env),
         "debug_adapters": debug_adapters_section(env),
+        // the agent kit in your user files and in the folder doctor runs in (`ratatoskr agents setup`)
+        "agents": crate::agents_kit::setup::report(
+            Path::new(env.home().unwrap_or("/")),
+            std::env::current_dir().ok().as_deref(),
+            binary,
+        ),
     });
     if let Some(r) = running {
         v["running"] = json!({"pid": r.pid, "commit": r.commit});
@@ -960,6 +982,9 @@ fn text(v: &Value, sandbox: &Check) -> String {
     out.push_str(&watch_lines(&v["watch"]));
     out.push_str(&pack_lines(&v["packs"]));
     out.push_str(&debug_adapter_lines(&v["debug_adapters"]));
+    for l in v["agents"].as_array().into_iter().flatten() {
+        out.push_str(&format!("\n{}", t(l)));
+    }
     out
 }
 
@@ -1079,6 +1104,12 @@ mod tests {
         assert_eq!(v["sqlite_wal_fixed"], true);
         assert!(text(&v, &working()).contains("WAL-reset bug fixed"));
         assert_eq!(v["job_agents"], JOB_AGENTS);
+        // the agent kit: nothing set up in the empty home, so the hint
+        assert!(
+            text(&v, &working()).contains("ratatoskr agents setup"),
+            "{}",
+            v["agents"]
+        );
         // which way a file the hub writes and runs is kept from ETXTBSY: the probe's answer, in both forms
         assert_eq!(v["exe_mode"], hlaup::mode().name());
         assert!(text(&v, &working()).contains("files run after writing: "));

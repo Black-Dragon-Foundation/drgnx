@@ -18,6 +18,10 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
 
 - `eitri::rename_dir(from, to)` moves a directory, and `eitri::rename_file(from, to)` a file too large to rewrite (both
   parents opened with `open_path`; a link as `from`, even to a directory, is refused; both parents are synced).
+- `eitri::exchange(a, b)` swaps two regular files in one step (Linux `renameat2(RENAME_EXCHANGE)`, macOS
+  `renameatx_np(RENAME_SWAP)`): a writer that swaps its new bytes in finds the bytes it displaced at its temporary
+  name, so a save that raced it is never lost (the hub's record mirrors). A link on either side is refused, a missing
+  file is an error, and where the call is missing `Unsupported` names it: there is no rename fallback.
 - `eitri::create_new(abs, mode)` makes an empty file with exactly `mode` for another program to fill (a database):
   `true` when made, `false` when the name was taken (not touched, a link not followed).
 - `eitri::open_lock(abs, mode)` opens (making it with `mode` when absent, never truncating) the regular file a lock is

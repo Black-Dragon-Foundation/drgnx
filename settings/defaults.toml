@@ -271,6 +271,7 @@ browser-memory-high = 75
 plugins = []
 hook-rules = []
 hook-rules-off = []
+hook-exempt = [".claude/tmp", ".git", "*.log", "logs", "log", "*.output"]
 
 [agents.model-prices.claude-fable-5-1]
 in = 10
@@ -335,6 +336,8 @@ adopt = true
 
 [work]
 only-user-closes = false
+integration-branches = ["rel/0.1.0", "main"]
+flake-proof-runs = 3
 
 [sandbox]
 proxy-pinned-addresses = {}

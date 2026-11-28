@@ -518,13 +518,17 @@ fn conv_rows(
                                 Some([a, z]) => format!("{path}:{a}–{z}"),
                                 None => path.clone(),
                             },
-                            act(
+                            Some(act(
                                 "block-source",
                                 vec![json!(path), json!(lines.map(|l| l[0]))],
-                            ),
+                            )),
                         ),
                         super::blocks::Source::Url { url } => {
-                            (url.clone(), act("block-source", vec![json!(url)]))
+                            (url.clone(), Some(act("block-source", vec![json!(url)])))
+                        }
+                        // the user's words open nothing
+                        super::blocks::Source::Said { said } => {
+                            (format!("“{}”", one_line(said, 40)), None)
                         }
                     };
                     kit::expand(
@@ -536,7 +540,7 @@ fn conv_rows(
                             fill: Default::default(),
                             icon: None,
                             state: State::Rest,
-                            action: Some(a),
+                            action: a,
                         },
                     );
                     b.push(" ", None);

@@ -20,7 +20,7 @@ pub const PROTO_MIN: u32 = 1;
 /// The records layout: 2 is JSON (design 4.5).
 pub const RECORDS: u32 = 2;
 /// The work.db schema this code knows (the hub makes it, or migrates an older file to it at start).
-pub const SCHEMA: u32 = 16;
+pub const SCHEMA: u32 = 19;
 
 /// What a connection proved (design 4.2): `user` a valid `hello` proof, `agent` the agent socket it came in on,
 /// `service` nothing.
@@ -456,6 +456,8 @@ mod tests {
         ]);
         // one hunk staged in git's index
         want.extend(["git/stage-hunk"]);
+        // a model installed from a folder (its install row, and the files placed)
+        want.extend(["search/model-import"]);
         // a file's folds and pinned regions, as Urdr anchor records
         want.extend(["folds/save"]);
         // the Source Control view's: the index, the working tree, commits, branches, stashes and the remotes
@@ -518,7 +520,7 @@ mod tests {
     ];
 
     /// The agent core's methods that write (agent system part 1, Task 0), besides `agents/*` and `job/*`.
-    const CORE_WRITES: [&str; 20] = [
+    const CORE_WRITES: [&str; 25] = [
         "agents/move",
         "agents/role",
         "exec/bump",
@@ -537,6 +539,14 @@ mod tests {
         "records/forget-root",
         "records/adopt",
         "records/claim",
+        "records/release",
+        "records/saved",
+        // a hook's report of an outside agent's edits (work tracking §5.7)
+        "records/edited",
+        // the merge queue (work tracking §5.3)
+        "queue/write",
+        // the flake register (work tracking §5.6)
+        "flakes/write",
         // the user's bindings of outside agents
         "outside/bind",
         "outside/unbind",
@@ -777,6 +787,8 @@ mod tests {
                 "graph/proposed",
                 "graph/settings",
                 "plans/write",
+                "queue/write",
+                "flakes/write",
                 "reports/get",
             ]
             .contains(&m.name)

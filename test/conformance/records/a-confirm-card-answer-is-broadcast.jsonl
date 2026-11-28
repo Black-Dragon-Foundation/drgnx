@@ -1,0 +1,18 @@
+{"scenario": "records/a-confirm-card-answer-is-broadcast", "requires": ["v1", "test-hooks"], "doc": "the user's answer to a mirror's confirm card (cards/settle, mine) is the mirror's resolve: the card settles, the edit is applied, and the move is broadcast as a mirror-state (clean) like every other exit of the hold."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/plans/drgnx/p.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"dry_run": false, "adopted": [{"path": "$ROOT/org/docs/plans/drgnx/p.md"}]}}}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** done — merged\n\n- [ ] x\n"}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "records/mirrors", "params": {}}, "expect": {"id": 2, "result": {"mirrors": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "state": "held", "reason": "needs-confirm"}]}}, "within_ms": 15000, "every_ms": 300}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "graph/sql", "params": {"sql": "select id from card where kind = 'mirror-confirm' and state = 'open'", "params": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"rows": [["$capture:card"]]}}}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "cards/settle", "params": {"card": "$card", "choice": "mine"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"settled": true}}, "within_ms": 15000}
+{"do": "expect", "conn": "e", "json": {"event": "mirror-state", "data": {"path": "$ROOT/org/docs/plans/drgnx/p.md", "state": "clean"}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 6, "method": "graph/sql", "params": {"sql": "select status from entity where kind = 'task' and json_extract(data, '$.number') = '1' and retired_tx is null", "params": []}}, "expect": {"id": 6, "result": {"rows": [["done"]]}}, "within_ms": 15000, "every_ms": 300}

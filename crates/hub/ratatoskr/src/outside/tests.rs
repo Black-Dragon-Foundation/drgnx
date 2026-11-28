@@ -518,8 +518,16 @@ fn an_outside_write_is_a_tx_with_its_ext_actor() {
         let revert: Params =
             Params::GraphRevert(serde_json::from_value(json!({"tx": tx})).unwrap());
         let coord = w.f.mcp.coord();
-        let r =
-            crate::graph::serve(&w.f.writer, &coord, None, &w.f.settings, &user(), revert).await;
+        let r = crate::graph::serve(
+            &w.f.writer,
+            &coord,
+            None,
+            None,
+            &w.f.settings,
+            &user(),
+            revert,
+        )
+        .await;
         match r {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => panic!("the revert: {}", e.message),
@@ -545,7 +553,11 @@ fn the_outside_list_is_the_concatenation_of_the_area_slices() {
     assert_eq!(outside_methods(), OUTSIDE_RECORD_METHODS);
     assert_eq!(
         norn::tools::outside_tool_names(),
-        norn::tools::OUTSIDE_RECORD_TOOLS
+        [
+            norn::tools::OUTSIDE_RECORD_TOOLS,
+            norn::tools::OUTSIDE_WORK_TOOLS
+        ]
+        .concat()
     );
     assert_eq!(
         outside_methods(),
@@ -1592,5 +1604,221 @@ fn an_outside_agents_question_is_answered_through_message_reply() {
         // read once: the inbox is empty the second time
         let again = w.tool(&a.who, "read_inbox", json!({})).await.unwrap();
         assert!(!again.contains("blue"), "{again}");
+    })
+}
+
+// ---- work tracking §5.11: an outside agent's setting change is a card ----
+
+impl World {
+    /// A bound worker attached in the project (registered).
+    async fn outside_worker(&self) -> Attached {
+        self.project(&self.root).await;
+        self.bind("claude", &self.root, "worker").await;
+        self.attach(&self.root).await
+    }
+
+    /// The open settings cards: (id, data).
+    async fn setting_cards(&self) -> Vec<(i64, Value)> {
+        self.f
+            .writer
+            .db
+            .read(|c| {
+                let mut st = c.prepare(
+                    "select id, data from card where kind = 'access' and state = 'open' \
+                     and json_extract(data, '$.setting') is not null order by id",
+                )?;
+                let rows =
+                    st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+                Ok(rows
+                    .map(|r| r.map(|(n, d)| (n, serde_json::from_str(&d).unwrap_or(Value::Null))))
+                    .collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn count(&self, sql: &'static str) -> i64 {
+        self.f
+            .writer
+            .db
+            .read(move |c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+            .await
+            .unwrap()
+    }
+}
+
+fn wider() -> Value {
+    json!({"scope": "global", "name": "fill-column", "value": "100", "reason": "wider lines"})
+}
+
+/// [work tracking §5.11] An outside agent's setting change asks the user on a card (its class, the setting, the old
+/// and the new value, the agent's reason) and changes nothing.
+#[test]
+fn an_outside_settings_change_makes_a_card() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        let a = w.outside_worker().await;
+        let r = w.tool(&a.who, "settings_change", wider()).await;
+        let text = r.unwrap_or_else(|e| panic!("refused: {e}"));
+        assert!(text.contains("card"), "{text}");
+        let cards = w.setting_cards().await;
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        let d = &cards[0].1;
+        assert_eq!(d["class"], "ext", "{d}");
+        assert_eq!(d["session"].as_str(), a.who.id(), "{d}");
+        assert_eq!(d["setting"]["name"], "fill-column");
+        assert_eq!(d["setting"]["value"], "100");
+        assert_eq!(d["setting"]["reason"], "wider lines");
+        assert!(d.get("old").is_some(), "{d}");
+        assert_eq!(
+            w.count("select count(*) from entity where kind = 'option'")
+                .await,
+            0
+        );
+    })
+}
+
+/// [work tracking §5.11] A security setting is refused to an outside agent outright: no card asks for it.
+/// (Existing behaviour the card must not loosen: not in the red run; m20 proves the order.)
+#[test]
+fn a_security_setting_is_refused_without_a_card() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        let a = w.outside_worker().await;
+        let e = w
+            .tool(
+                &a.who,
+                "settings_change",
+                json!({"scope": "global", "name": "agents.hook-rules", "value": "[]", "reason": "fewer hooks"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.contains("agents.hook-rules"), "{e}");
+        assert!(w.setting_cards().await.is_empty());
+    })
+}
+
+/// [work tracking §5.11] A grant the user made never lets an outside agent's change through on its own: it still
+/// asks on a card, and no change is proposed.
+#[test]
+fn a_grant_never_skips_the_card_for_an_outside_agent() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        let a = w.outside_worker().await;
+        let who = norn::grants::Who::Session(a.who.id().unwrap().to_owned());
+        w.f.writer
+            .write(&user(), "graph/grants", move |tx| {
+                Ok(norn::grants::create_options(
+                    tx,
+                    who,
+                    norn::grants::What::OptionsGlobal,
+                    Some(vec!["fill-column".into()]),
+                    None,
+                )?)
+            })
+            .await
+            .unwrap();
+        let text = w
+            .tool(&a.who, "settings_change", wider())
+            .await
+            .unwrap_or_else(|e| panic!("refused: {e}"));
+        assert!(text.contains("card"), "{text}");
+        assert_eq!(w.setting_cards().await.len(), 1);
+        assert_eq!(
+            w.count(
+                "select count(*) from tx where tool = 'mcp:settings_change' and state = 'proposed'"
+            )
+            .await,
+            0
+        );
+    })
+}
+
+/// [work tracking §5.11] The user's yes on the card proposes the change as the outside agent's (a proposed tx of
+/// class ext, its actor the agent), and the once grant is spent.
+#[test]
+fn card_settle_applies_it() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        let a = w.outside_worker().await;
+        w.tool(&a.who, "settings_change", wider())
+            .await
+            .unwrap_or_else(|e| panic!("refused: {e}"));
+        let n = w.setting_cards().await.first().map(|c| c.0).unwrap();
+        let coord = w.f.mcp.coord();
+        stjorn::graph::settle_with(
+            &w.f.writer,
+            Some(&*coord),
+            None,
+            &user(),
+            n,
+            "once".into(),
+            crate::clock::wall_secs(),
+        )
+        .await
+        .unwrap();
+        let id = a.who.id().unwrap().to_owned();
+        let proposed: i64 = w
+            .f
+            .writer
+            .db
+            .read(move |c| {
+                Ok(c.query_row(
+                    "select count(*) from tx where tool = 'mcp:settings_change' and state = 'proposed' \
+                     and class = 'ext' and actor = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(proposed, 1);
+        assert_eq!(
+            w.count(
+                "select count(*) from entity where kind = 'option' and id = 'option:global:fill-column' \
+                 and json_extract(data, '$.value') = '100'"
+            )
+            .await,
+            1
+        );
+    })
+}
+
+/// [work tracking §5.11] The user's no changes nothing: no option, no proposed tx, the agent told.
+#[test]
+fn a_declined_card_changes_nothing() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        let a = w.outside_worker().await;
+        w.tool(&a.who, "settings_change", wider())
+            .await
+            .unwrap_or_else(|e| panic!("refused: {e}"));
+        let n = w.setting_cards().await.first().map(|c| c.0).unwrap();
+        let coord = w.f.mcp.coord();
+        stjorn::graph::settle_with(
+            &w.f.writer,
+            Some(&*coord),
+            None,
+            &user(),
+            n,
+            "refuse".into(),
+            crate::clock::wall_secs(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            w.count("select count(*) from entity where kind = 'option'")
+                .await,
+            0
+        );
+        assert_eq!(
+            w.count("select count(*) from tx where tool = 'mcp:settings_change' and state = 'proposed'")
+                .await,
+            0
+        );
+        let told = w
+            .count("select count(*) from message where text like 'your settings request (card %): refused%'")
+            .await;
+        assert_eq!(told, 1);
     })
 }

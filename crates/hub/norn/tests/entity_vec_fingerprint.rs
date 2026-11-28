@@ -77,6 +77,7 @@ fn migrate16_drops_label_rows_keeps_hex_rows() {
             ],
             "the label rows go, the fingerprint rows stay"
         );
-        assert_eq!(schema(&db).await, "16");
+        // the opening rule moves it on to the top schema
+        assert_eq!(schema(&db).await, norn::store::SCHEMA.to_string());
     })
 }
