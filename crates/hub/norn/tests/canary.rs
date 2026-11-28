@@ -67,6 +67,7 @@ impl Fx {
             "# An old plan\n### Task 1: An old task\n",
         );
         fx.write("proj/plans/p.md", "# P\n### Task 1: one\n");
+        fx.write("proj/notes.md", "P\n- [ ] one\n");
         symlink(fx.home.join("org/notes.org"), fx.home.join("proj/n.org")).unwrap();
         fs::create_dir_all(fx.root.join("config")).unwrap();
         fx
@@ -176,7 +177,7 @@ struct Ran {
     db: CoordDb,
     /// The canary of the record stored before the user's deny file kept its folder out (door 5's).
     kept_out: String,
-    /// Door 1's answers to the crafted payloads (each must refuse its source), then the allowed plan's and the
+    /// Door 1's answers to the crafted payloads (each must refuse its source), then the allowed notes file's and the
     /// board's.
     refused: Vec<PutAnswer>,
     allowed: PutAnswer,
@@ -225,7 +226,7 @@ async fn run_doors(fx: &Fx) -> Ran {
         fx.at("org/other.md"),
         fx.at("proj/n.org"),
     );
-    let plan = fx.at("proj/plans/p.md");
+    let file = fx.at("proj/notes.md");
     let dotted = format!("{}/../org/notes.org", fx.at("proj"));
     let crafted = [
         // the notes as a file source
@@ -259,39 +260,39 @@ async fn run_doors(fx: &Fx) -> Ran {
         // an allowed source whose entity names org/: as its parent, or as its worktree
         source(
             "file",
-            &plan,
-            json!([{"id": format!("plan:{plan}"), "kind": "plan", "title": "P"},
-                   {"id": format!("task:{plan}#1"), "kind": "task", "title": fx.notes,
+            &file,
+            json!([{"id": format!("file:{file}"), "kind": "file", "title": "P"},
+                   {"id": format!("todo:{file}#1"), "kind": "todo", "title": fx.notes,
                     "data": {"parent": format!("spec:{notes}")}}]),
         ),
         source(
             "file",
-            &plan,
-            json!([{"id": format!("plan:{plan}"), "kind": "plan", "title": "P"},
-                   {"id": format!("task:{plan}#2"), "kind": "task", "title": fx.other,
+            &file,
+            json!([{"id": format!("file:{file}"), "kind": "file", "title": "P"},
+                   {"id": format!("todo:{file}#2"), "kind": "todo", "title": fx.other,
                     "data": {"worktree": fx.at("org")}}]),
         ),
-        // a link from the plan to the notes' spec
-        json!({"sources": [{"source": {"kind": "file", "path": plan}, "mtime": 1.0,
-                            "entities": [{"id": format!("plan:{plan}"), "kind": "plan", "title": "P"}],
-                            "links": [{"src": format!("plan:{plan}"), "kind": "derives", "dst": format!("spec:{notes}")}]}]}),
+        // a link from the file to the notes' spec
+        json!({"sources": [{"source": {"kind": "file", "path": file}, "mtime": 1.0,
+                            "entities": [{"id": format!("file:{file}"), "kind": "file", "title": "P"}],
+                            "links": [{"src": format!("file:{file}"), "kind": "relates", "dst": format!("spec:{notes}")}]}]}),
     ];
     let mut refused = Vec::new();
     for req in crafted {
         refused.push(put(&db, &deny, req).await);
     }
-    // the allowed plan, and the board's TODO under it
+    // the allowed file, and the board's TODO under it
     let board = fx.at("org/board.org");
     let allowed = put(
         &db,
         &deny,
         json!({"sources": [
-            {"source": {"kind": "file", "path": plan}, "mtime": 2.0,
-             "entities": [{"id": format!("plan:{plan}"), "kind": "plan", "title": "P", "status": "open",
-                           "data": {"path": plan, "line": 1}}]},
+            {"source": {"kind": "file", "path": file}, "mtime": 2.0,
+             "entities": [{"id": format!("file:{file}"), "kind": "file", "title": "P",
+                           "data": {"path": file, "line": 1}}]},
             {"source": {"kind": "file", "path": board}, "mtime": 2.0,
              "entities": [{"id": format!("todo:{board}#1"), "kind": "todo", "title": "a board task", "status": "open",
-                           "data": {"path": board, "line": 1, "parent": format!("plan:{plan}")}}]}]}),
+                           "data": {"path": board, "line": 1, "parent": format!("file:{file}")}}]}]}),
     )
     .await;
 

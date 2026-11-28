@@ -1663,7 +1663,8 @@ mod tests {
         );
     }
 
-    /// A plan whose file moved is retired with its tasks and steps (history kept); one whose file is there is not.
+    /// A scanned file that moved is retired with its pieces (history kept); one whose file is there is not.  (A plan
+    /// file's own head and tasks are the records importer's: the scan puts none.)
     #[test]
     fn forgetting_a_moved_plan_retires_it_and_leaves_a_present_one() {
         use norn::parsed::{self, PutParsed};
@@ -1704,9 +1705,9 @@ mod tests {
         let deny = norn::deny::DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
         let source = |p: &str| {
             json!({"source": {"kind": "file", "path": p}, "mtime": 1.0, "entities": [
-                {"id": format!("plan:{p}"), "kind": "plan", "title": "P", "status": "open", "data": {"path": p}},
-                {"id": format!("task:{p}#1"), "kind": "task", "title": "one", "status": "open",
-                 "data": {"path": p, "parent": format!("plan:{p}"), "ord": 1}}]})
+                {"id": format!("file:{p}"), "kind": "file", "title": "P", "data": {"path": p}},
+                {"id": format!("todo:{p}#1"), "kind": "todo", "title": "one",
+                 "data": {"path": p, "ord": 1}}]})
         };
         put(
             &mut c,

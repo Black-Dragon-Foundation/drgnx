@@ -8,4 +8,4 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"changed": 1, "refused": [{"source": {"kind": "file", "path": "$ROOT/work/docs/plans/p.md"}, "why": "a plan is its plan file's, made by `records import`, not the scan"}, {"source": {"kind": "file", "path": "$ROOT/work/docs/plans/p.md"}, "why": "a task is its plan file's, made by `records import`, not the scan"}]}}}
 {"do": "sql_expect", "sql": "select id from entity where kind in ('plan', 'task', 'todo') order by id", "rows": [["todo:$ROOT/work/notes.md#1"]]}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "graph/put-parsed", "params": {"updates": [{"id": "task:$ROOT/work/docs/plans/p.md#1", "status": "done"}]}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"refused": [{"why": "a task is its plan file's, made by `records import`, not the scan"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"refused": [{"id": "task:$ROOT/work/docs/plans/p.md#1", "why": "a task is its plan file's, made by `records import`, not the scan"}]}}}

@@ -717,8 +717,8 @@ fn dump(conn: &Connection, table: &str) -> Value {
 
 /// A scan's nodes and edges as the oracle's setup inserts them (`insert into node ...`, `insert into edge ...`).  The
 /// migration would not carry them (the toy sources `f1` are an unknown form, the paths are relative, and an edge may
-/// end at a node that is not there), and the scan's own door is Task 15a/16: the replay makes them as entities, the
-/// way `graph/put-parsed` will.
+/// end at a node that is not there), and the scan's own door is Task 15a/16: the replay makes them as entities, as an
+/// old scan stored them (`graph/put-parsed` now refuses a plan or task: those are `records import`'s).
 struct Scanned {
     nodes: Vec<[Option<String>; 10]>,
     edges: Vec<[Option<String>; 5]>,
