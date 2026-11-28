@@ -383,6 +383,7 @@ params! {
     SearchEmbedders(Empty),
     SearchEmbedRetry(Empty),
     SearchModelDownload(search::DownloadParams),
+    SearchModelImport(search::ModelImportParams),
     SearchTyping(Empty),
     GitStage(scm::Paths),
     GitUnstage(scm::Paths),

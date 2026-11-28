@@ -401,13 +401,14 @@ pub struct BuiltinInfo {
     pub fingerprint: String,
     /// The model as the user reads it.
     pub label: String,
-    /// `missing`, `partial`, `downloading`, `ready` or `corrupt`.
+    /// Its install row's state: `missing` (never installed), `downloading`, `importing`, `ready`, `failed` or `gone`
+    /// (installed, and a file of it is gone).
     pub state: String,
     /// What the download is, in bytes.
     pub bytes: u64,
-    /// Bytes held (all of them when ready).
+    /// Bytes held: the download's so far, all of them when ready.
     pub downloaded: u64,
-    /// Why the last download failed.
+    /// Why the last install failed, or which file is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -474,6 +475,26 @@ pub struct ConsentParam {
 pub struct DownloadParams {
     pub model: Id,
     pub consent: ConsentParam,
+}
+
+/// `search/model-import`: MODEL's files from the folder FROM on this machine (the built-in model's files, or the
+/// engine's GGUF and this machine's engine archives as the download names them).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelImportParams {
+    pub model: Id,
+    pub from: AbsPath,
+}
+
+/// The model installed by an import.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelImportAnswer {
+    pub model: String,
+    /// What was verified: the model's revision, or the GGUF's sum.
+    pub sha: String,
+    /// The engine assets installed with it (none for the built-in model).
+    pub assets: Vec<String>,
 }
 
 /// Which files a text search and the ranked file query look in (the setting `search.ignore-rules`).
@@ -1939,6 +1960,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "search/model-download", SearchModelDownload(DownloadParams) -> Started,
             classes: [User], writes: true,
             doc: "download the built-in model after the user agreed to its size; nothing downloads without this consent",
+        ),
+        method!(
+            "search/model-import", SearchModelImport(ModelImportParams) -> ModelImportAnswer,
+            classes: [User], writes: true,
+            doc: "install a model from a folder on this machine (an air-gapped install): every file checked by its sum, then linked or copied; refused while an install of the model runs",
         ),
         method!(
             "search/symbol-at", SearchSymbolAt(SymbolAtParams) -> SymbolAt,

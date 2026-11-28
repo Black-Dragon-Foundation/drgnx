@@ -1698,11 +1698,22 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
 
 - **The download (`muninn/src/search/`).** `download` fetches exactly a table row's files into `<cache>/models`, from
   `drgnx-search-model-mirror` or the Hugging Face host at `{base}/{repo}/resolve/{revision}/{file}`, and only with a `Consent`
-  whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`). Each model's install is a
-  row there too (`search.install.<model>`: `Installing{started} | Installed{sha} | Failed{Interrupted | Download}`),
-  written by the download alone, at its start and its end; at the hub's start an `Installing` row (the hub ended
-  during it) becomes `Failed{Interrupted}` (`install_at_start`), and a download asked again resumes its parts. The
-  readers still look at the files (`gguf_ready`, the engine's marker): moving them onto the row is left. The target of `resolve/` is a
+  whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`).
+- **The install (`muninn/src/search/install.rs`).** Each model's install is one row of that `kv`
+  (`search.install.<model>`: `Installing{started, run, by: download | import} | Installed{sha, assets} |
+  Failed{Interrupted | Download | Import} | NotInstalled{FileGone{file}}`), and its one writer is
+  `Installs::transition` (the pure `step`), under one lock per model. A `Start` while this run's install runs is
+  refused (`Refused::Running`): a second download joins it (`started: false`), an import is refused (not-allowed). The
+  run is the hub run's id, so the restart story (`at_start`, spawned by `configure`) fails only an earlier run's
+  `Installing` (`Interrupted`) and is order-independent with a download begun before it. Every reader reads the row:
+  `Search::builtin_ready`/`engine_ready` (`Installs::ready`) give a model only when its row is `Installed` and every
+  file the row describes is there at its size; a missing one moves the row to `NotInstalled{FileGone}` through the
+  same transition. `resolve` takes the row's installed engine assets, and the engine's key holds the row's version, so
+  another install is another engine. `search/model-import {model, from}` (`ratatoskr search model import MODEL FROM`)
+  goes through the same transition (`By::Import`): `install::place` checks each file's size and sum, then hard-links it
+  (same filesystem) or copies and checks it again, and renames it whole; the engine's archives are placed and unpacked
+  (`engine_install::import`). The download's progress (`have`, `total`) is the only state kept beside the row.
+  `ratatoskr doctor` runs without the hub and still reads the engine's marker. The target of `resolve/` is a
   signed URL on another host, so redirects are followed by hand: at most 3, to https only (plain http only between loopback
   addresses, for a local mirror and the test host), with no credentials in the URL. Each file is written to `<file>.part`,
   verified and renamed. A failed run keeps its parts, and the next one asks `resolve/` again and resumes with `Range`. Nothing

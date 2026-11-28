@@ -955,7 +955,7 @@ fn resolve_pins_rocm_on_an_amd_machine_and_asks_for_the_download_without_it() {
     let cache = tempfile::tempdir().unwrap();
     let m = machine("x86_64", vec![amd()], None, true);
     let st = EngineSettings::default();
-    let none = resolve(cache.path(), &m, &no_vis(), &st, false);
+    let none = resolve(cache.path(), &m, &no_vis(), &st, false, &[]);
     assert!(
         matches!(none.plan, Plan::Wait { .. }),
         "nothing installed: nothing runs"
@@ -969,7 +969,10 @@ fn resolve_pins_rocm_on_an_amd_machine_and_asks_for_the_download_without_it() {
         rocm,
         "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 22212 MiB free)\n  ROCm1: AMD Ryzen 9 7900X (512 MiB, 400 MiB free)\n",
     );
-    let r = resolve(cache.path(), &m, &no_vis(), &st, false);
+    // the assets the install row names run; the files alone are no install
+    let r = resolve(cache.path(), &m, &no_vis(), &st, false, &[]);
+    assert_eq!(r.to_download().len(), 1, "planted but not in the row");
+    let r = resolve(cache.path(), &m, &no_vis(), &st, false, &[rocm.id()]);
     assert_eq!(members(&r.plan), ["ROCm0"]);
     assert!(r.to_download().is_empty());
     assert_eq!(r.assets[0].asset.backend, "rocm");
@@ -985,6 +988,7 @@ fn resolve_without_a_gpu_waits_for_the_users_choice_and_never_picks_the_cpu() {
         &no_vis(),
         &EngineSettings::default(),
         false,
+        &[],
     );
     let Plan::Wait { why, options, .. } = &r.plan else {
         panic!("{:?}", r.plan)

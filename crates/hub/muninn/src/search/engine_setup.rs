@@ -3,7 +3,7 @@
 //! the download's consent, so they never disagree about the pinned device.
 
 use super::engine::KeepWarm;
-use super::engine_install::{dir_for, installed};
+use super::engine_install::{dir_for, exe_path};
 use super::engine_limits::Limits;
 use super::engine_pick::{
     self, BatteryGpu, Config, EngineDevice, GpuSet, Machine, NoGpu, Pin, Plan, VendorPick, Visible,
@@ -85,13 +85,15 @@ pub struct Resolved {
     pub pin_path: PathBuf,
 }
 
-/// Resolves the engine for CACHE (the hub's cache folder). It runs each installed asset's `--list-devices`.
+/// Resolves the engine for CACHE (the hub's cache folder), INSTALLED the assets the engine's install row names (their
+/// ids). It runs each installed asset's `--list-devices`.
 pub fn resolve(
     cache: &Path,
     machine: &Machine,
     vis: &Visible,
     st: &EngineSettings,
     on_battery: bool,
+    installed: &[String],
 ) -> Resolved {
     let picks = engine_pick::vendor_picks(machine, vis);
     // every vendor's asset is listed (a settings change to "all" needs no second look), the download takes the chosen ones
@@ -104,7 +106,9 @@ pub fn resolve(
         wanted.push(a);
     }
     for asset in wanted {
-        let exe = installed(asset, &dir_for(cache, asset));
+        let exe = installed
+            .contains(&asset.id())
+            .then(|| exe_path(asset, &dir_for(cache, asset)));
         let devices = exe
             .as_deref()
             .map(|e| engine_pick::parse_devices(&super::engine_doctor::list_devices(e)));

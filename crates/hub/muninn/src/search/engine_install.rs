@@ -26,19 +26,50 @@ pub fn gguf_path(models: &Path, spec: &GgufSpec) -> PathBuf {
     models.join(spec.id).join(spec.file)
 }
 
-/// Whether SPEC's GGUF is in MODELS: a file lands under its real name only once its sum passed, so its size says it.
-pub fn gguf_ready(models: &Path, spec: &GgufSpec) -> bool {
-    std::fs::metadata(gguf_path(models, spec)).is_ok_and(|m| m.is_file() && m.len() == spec.bytes)
+/// Where ASSET's `llama-server` lives once installed in DIR.
+pub fn exe_path(asset: &EngineAsset, dir: &Path) -> PathBuf {
+    dir.join("bin").join(asset.binary)
 }
 
-/// `llama-server` of ASSET in DIR, when the asset was installed whole there.
+/// `llama-server` of ASSET in DIR, when the asset was unpacked whole there: the download's own check, so a download
+/// asked again skips what it holds. Whether the engine may run is the install row's, never this.
 pub fn installed(asset: &EngineAsset, dir: &Path) -> Option<PathBuf> {
     let mark = crate::fsio::read_to_string(dir.join(MARKER)).ok()?;
     if mark.trim() != asset.sha256 {
         return None;
     }
-    let exe = dir.join("bin").join(asset.binary);
+    let exe = exe_path(asset, dir);
     exe.is_file().then_some(exe)
+}
+
+/// ASSET from the folder FROM (its archive, and its runtime's, as the download names them) into DIR: each checked by its
+/// sum, then unpacked as a download is.
+pub async fn import(
+    asset: &EngineAsset,
+    from: &Path,
+    dir: &Path,
+) -> Result<PathBuf, super::install::ImportError> {
+    let mut files = vec![ModelFile {
+        name: asset.file_name(),
+        sha256: asset.sha256,
+        bytes: asset.bytes,
+    }];
+    if let Some(rt) = asset.runtime {
+        files.push(ModelFile {
+            name: rt.file_name(),
+            sha256: rt.sha256,
+            bytes: rt.bytes,
+        });
+    }
+    let (asset, from, dir) = (*asset, from.to_path_buf(), dir.to_path_buf());
+    crate::clock::blocking(move || {
+        for f in &files {
+            super::install::place(&from, &dir, f)?;
+        }
+        unpack(&asset, &dir).map_err(|e| super::install::ImportError::Io(format!("{e:?}")))
+    })
+    .await
+    .map_err(|e| super::install::ImportError::Io(e.to_string()))?
 }
 
 /// ASSET into DIR with CONSENT (it names the asset and its bytes): the path of its `llama-server`.

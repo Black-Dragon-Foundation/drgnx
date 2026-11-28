@@ -19,6 +19,7 @@ pub mod engine_pool;
 pub mod engine_setup;
 pub mod history;
 pub mod host;
+pub mod install;
 pub mod manage;
 pub mod packs;
 pub mod power;
@@ -34,7 +35,7 @@ pub use download::{Consent, DownloadError, download, download_gguf};
 
 use bifrost::Uri;
 use hrafn::Lag;
-use hrafn_embed::cache::{ModelState, model_dir, state};
+use hrafn_embed::cache::model_dir;
 use hrafn_embed::fingerprint::{Fingerprint, Identity, builtin_record};
 use hrafn_embed::{MODELS, ModelSpec, default_model};
 use runstav::paths::{Env, cache_dir};
@@ -130,8 +131,8 @@ pub trait DocEmbedder: Send + Sync {
     }
 }
 
-/// The local engine as last resolved: the key it was resolved for (the settings, the power state, the installed assets),
-/// the device set its pool runs on, and the pool or why there is none.
+/// The local engine as last resolved: the key it was resolved for (the settings, the power state, the install row's
+/// version), the device set its pool runs on, and the pool or why there is none.
 struct HeldEngine {
     key: String,
     devices: String,
@@ -144,6 +145,8 @@ pub struct Search {
     /// `<cache>/models`.
     models: PathBuf,
     exe: PathBuf,
+    /// The models' installs: whether a model may be used is its row's.
+    installs: Arc<install::Installs>,
     builtin: Mutex<Option<Arc<worker::WorkerEmbedder>>>,
     /// The engine as last resolved, under the one lock every resolve holds.
     engine: tokio::sync::Mutex<Option<HeldEngine>>,
@@ -154,16 +157,48 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn new(env: &Env) -> Search {
+    /// Hrafn's hub state for ENV, its installs' rows in RUNTIME.
+    pub fn new(env: &Env, runtime: urdr::Handle) -> Search {
         Search {
             models: models_root(env),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
+            installs: Arc::new(install::Installs::new(runtime)),
             builtin: Mutex::new(None),
             engine: tokio::sync::Mutex::new(None),
             machine: std::sync::OnceLock::new(),
             extra: Mutex::new(Vec::new()),
             offer: engine_notice::Offer::new(),
         }
+    }
+
+    /// The installs' owner.
+    pub fn installs(&self) -> &Arc<install::Installs> {
+        &self.installs
+    }
+
+    /// `<cache>/models`.
+    pub fn models(&self) -> &std::path::Path {
+        &self.models
+    }
+
+    /// The engine's GGUF as installed: its row's, with every file it describes there.
+    pub async fn engine_ready(&self) -> Option<install::Ready> {
+        let cache = self.models.parent()?.to_path_buf();
+        let models = self.models.clone();
+        self.installs
+            .ready(hrafn_embed::default_gguf().id, |assets| {
+                engine_files(&models, &cache, assets)
+            })
+            .await
+    }
+
+    /// The built-in model as installed: its row's, with every file it describes there.
+    pub async fn builtin_ready(&self) -> Option<install::Ready> {
+        let spec = default_model();
+        let dir = model_dir(&self.models, spec);
+        self.installs
+            .ready(spec.id, |_| model_files(spec, &dir))
+            .await
     }
 
     /// The usable GPUs beyond the chosen one, as the last resolve found them.
@@ -181,10 +216,11 @@ impl Search {
         self.machine.get_or_init(engine_pick::Machine::read).clone()
     }
 
-    /// The local engine pool, once CONSENTED (the user consented to the download) and its GGUF and the assets the
-    /// settings name are in the cache; never a download. Otherwise why not, and a chain that names it falls through.
-    /// It resolves the devices when the settings, the power state or the installed assets changed (one resolve at a
-    /// time), and keeps the pool, or why there is none, until then; a resolve that picks the same devices keeps the pool.
+    /// The local engine pool, once CONSENTED (the user consented to the download) and its install row says the GGUF and
+    /// its assets are installed (with their files there); never a download. Otherwise why not, and a chain that names it
+    /// falls through. It resolves the devices when the settings, the power state or the install row changed (one resolve
+    /// at a time), and keeps the pool, or why there is none, until then; a resolve that picks the same devices keeps the
+    /// pool.
     pub async fn engine(
         &self,
         consented: bool,
@@ -201,30 +237,19 @@ impl Search {
             .parent()
             .ok_or_else(not_installed)?
             .to_path_buf();
-        if !engine_install::gguf_ready(&self.models, gguf) {
-            return Err(not_installed());
-        }
+        let ready = self.engine_ready().await.ok_or_else(not_installed)?;
         // one resolve at a time, under the lock to the end: concurrent first requests share one resolve (each lists every
         // installed asset's devices, a process with a GPU context) and one pool
         let mut held = self.engine.lock().await;
-        // what the choice depends on: the settings, the power state and which assets are installed (a stat each)
-        let installed: String = hrafn_embed::models::ENGINES
-            .iter()
-            .map(
-                |a| match engine_install::installed(a, &engine_install::dir_for(&cache, a)) {
-                    Some(_) => '1',
-                    None => '0',
-                },
-            )
-            .collect();
-        let key = format!("{}|{on_battery}|{installed}", settings.key());
+        // what the choice depends on: the settings, the power state and the install row (its version)
+        let key = format!("{}|{on_battery}|{}", settings.key(), ready.version);
         if let Some(h) = held.as_ref()
             && h.key == key
         {
             return h.got.clone().map_err(EmbedError);
         }
         let machine = self.machine();
-        let (c, st) = (cache.clone(), settings.clone());
+        let (c, st, assets) = (cache.clone(), settings.clone(), ready.assets.clone());
         let resolved = crate::clock::blocking(move || {
             engine_setup::resolve(
                 &c,
@@ -232,6 +257,7 @@ impl Search {
                 &engine_pick::Visible::from_env(),
                 &st,
                 on_battery,
+                &assets,
             )
         })
         .await
@@ -300,7 +326,11 @@ impl Search {
         let mut lanes: Vec<(String, Arc<dyn engine_pool::Lane>, f64)> = Vec::new();
         let mut identity = None;
         for (asset, device) in members {
-            let exe = engine_install::installed(asset, &engine_install::dir_for(&cache, asset))
+            let exe = resolved
+                .assets
+                .iter()
+                .find(|s| s.asset == asset)
+                .and_then(|s| s.exe.clone())
                 .ok_or_else(not_installed)?;
             let engine = Arc::new(engine::LocalEngine::new(engine::EngineSpec {
                 exe,
@@ -353,14 +383,12 @@ impl Search {
         Ok(pool)
     }
 
-    /// The built-in model's worker, once the model is `Ready` in the cache (never before, and never a download); none
-    /// while it is missing, partial or corrupt.
-    pub fn builtin(&self) -> Option<Arc<worker::WorkerEmbedder>> {
+    /// The built-in model's worker, once its install row says it is installed (and its files are there); never a
+    /// download. None while it is not.
+    pub async fn builtin(&self) -> Option<Arc<worker::WorkerEmbedder>> {
         let spec = default_model();
         let dir = model_dir(&self.models, spec);
-        if state(spec, &dir) != ModelState::Ready {
-            return None;
-        }
+        self.builtin_ready().await?;
         let mut held = saman::lock(&self.builtin);
         Some(
             held.get_or_insert_with(|| {
@@ -433,61 +461,39 @@ pub async fn store_engine_consent(db: &urdr::Handle, consent: &Consent) {
     }
 }
 
-/// A model's install (the built-in model's files, or the engine's GGUF and assets): one `kv` row of `runtime.db` per
-/// model, written by the download alone. Whether a model may be used is the row's, never whether its files are there.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "state", rename_all = "kebab-case")]
-pub enum Install {
-    /// A download runs, since STARTED (seconds since the epoch).
-    Installing { started: u64 },
-    /// Downloaded and verified: SHA is the sum of what was verified (the model's revision, or the GGUF's sum).
-    Installed { sha: String },
-    /// It ended without the model.
-    Failed { reason: InstallFailure },
+/// The files an `Installed` row of the built-in model SPEC describes, in DIR, at their sizes.
+pub fn model_files(spec: &ModelSpec, dir: &std::path::Path) -> Vec<install::Described> {
+    spec.files
+        .iter()
+        .map(|f| (dir.join(f.name), Some(f.bytes)))
+        .collect()
 }
 
-/// Why an install failed.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum InstallFailure {
-    /// The hub ended while it ran.
-    Interrupted,
-    /// The download failed, and how.
-    Download { detail: String },
+/// An engine asset by its id.
+pub fn engine_asset(id: &str) -> Option<&'static hrafn_embed::EngineAsset> {
+    hrafn_embed::models::ENGINES.iter().find(|a| a.id() == id)
 }
 
-/// MODEL's install row; none: never asked for.
-pub async fn install_state(db: &urdr::Handle, model: &str) -> Option<Install> {
-    let text = crate::gateway::kv_get(db, &install_key(model)).await?;
-    serde_json::from_str(&text).ok()
-}
-
-/// MODEL's install row is STATE.
-pub async fn set_install(db: &urdr::Handle, model: &str, state: &Install) {
-    match serde_json::to_string(state) {
-        Ok(text) => crate::gateway::kv_set(db, &install_key(model), &text).await,
-        Err(e) => tracing::warn!("the install of {model} does not encode: {e}"),
+/// The files an `Installed` row of the engine's GGUF describes: the GGUF at its size under MODELS, and each of ASSETS'
+/// `llama-server` under CACHE.
+pub fn engine_files(
+    models: &std::path::Path,
+    cache: &std::path::Path,
+    assets: &[String],
+) -> Vec<install::Described> {
+    let gguf = hrafn_embed::default_gguf();
+    let mut files = vec![(engine_install::gguf_path(models, gguf), Some(gguf.bytes))];
+    for id in assets {
+        match engine_asset(id) {
+            Some(a) => files.push((
+                engine_install::exe_path(a, &engine_install::dir_for(cache, a)),
+                None,
+            )),
+            // an asset this build does not pin: its row describes nothing this hub can run
+            None => files.push((cache.join("engines").join(id), None)),
+        }
     }
-}
-
-/// At the hub's start: MODEL's install that was running when the hub ended has failed (`Interrupted`); a download asked
-/// again resumes its parts.
-pub async fn install_at_start(db: &urdr::Handle, model: &str) {
-    if let Some(Install::Installing { .. }) = install_state(db, model).await {
-        set_install(
-            db,
-            model,
-            &Install::Failed {
-                reason: InstallFailure::Interrupted,
-            },
-        )
-        .await;
-    }
-}
-
-/// The `kv` key of MODEL's install row.
-fn install_key(model: &str) -> String {
-    format!("search.install.{model}")
+    files
 }
 
 /// A row of the model table, or `test-tiny` in a test-hooks build.
@@ -593,38 +599,6 @@ mod tests {
             }
             let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
             assert_eq!(stored_consent(&db).await, Some(consent));
-        })
-    }
-
-    /// F7: an install is a row, and its restart story is the row's: one running when the hub ended has failed, typed;
-    /// one installed stays so.
-    #[test]
-    fn an_install_is_a_row_and_a_killed_one_has_failed() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            {
-                let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
-                assert_eq!(install_state(&db, "m").await, None);
-                set_install(&db, "m", &Install::Installing { started: 7 }).await;
-                set_install(&db, "n", &Install::Installed { sha: "ab".into() }).await;
-                assert_eq!(
-                    install_state(&db, "m").await,
-                    Some(Install::Installing { started: 7 })
-                );
-            }
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
-            install_at_start(&db, "m").await;
-            install_at_start(&db, "n").await;
-            assert_eq!(
-                install_state(&db, "m").await,
-                Some(Install::Failed {
-                    reason: InstallFailure::Interrupted
-                })
-            );
-            assert_eq!(
-                install_state(&db, "n").await,
-                Some(Install::Installed { sha: "ab".into() })
-            );
         })
     }
 }

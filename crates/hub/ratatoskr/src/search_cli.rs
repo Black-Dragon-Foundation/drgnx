@@ -14,6 +14,8 @@
 //!   prints it.
 //! - `search commits ROOT [WORD…] [--path P] [--symbol NAME] [--author A] [-k N] [--json]`: `search/commits`, the
 //!   project's history, printed as the MCP `commits` tool prints it.
+//! - `search model import MODEL FROM`: `search/model-import`, MODEL's files from the folder FROM (the air-gapped
+//!   install).
 //! - `search mcp [ROOT]`: the MCP search tools on stdio, pinned to ROOT (the working folder by default); their questions
 //!   go to the hub. Outside agents run it (`docs/guide/agents.md`).
 //!
@@ -141,6 +143,12 @@ pub enum SearchCommand {
         model: String,
         bytes: u64,
     },
+    /// `model import MODEL FROM`: MODEL's files from the folder FROM on this machine (`search/model-import`), the
+    /// air-gapped install.
+    ModelImport {
+        model: String,
+        from: PathBuf,
+    },
     /// ROOT's index removed (`search/delete`); asks first unless YES.
     Delete {
         root: PathBuf,
@@ -223,6 +231,24 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
     }
     if name == "commits" {
         return parse_commits(p);
+    }
+    if name == "model" {
+        let mut words = Vec::new();
+        while let Some(arg) = p.next().map_err(e)? {
+            match arg {
+                Word(v) => words.push(v.string().map_err(e)?),
+                other => return Err(villa::Error::invalid(other.unexpected().to_string())),
+            }
+        }
+        return match words.as_slice() {
+            [verb, model, from] if verb == "import" => Ok(SearchCommand::ModelImport {
+                model: model.clone(),
+                from: from.into(),
+            }),
+            _ => Err(villa::Error::invalid(
+                "search model import MODEL FROM: a model id and the folder its files are in",
+            )),
+        };
     }
     if ![
         "index", "query", "mcp", "symbols", "outline", "why", "map", "usages", "export", "import",
@@ -826,6 +852,15 @@ fn text(
             "the download started (or one is already running); `search status` shows the models\n"
                 .into()
         }
+        "search/model-import" => {
+            let i: w::ModelImportAnswer = serde_json::from_value(a)?;
+            let assets = if i.assets.is_empty() {
+                String::new()
+            } else {
+                format!(" with {}", i.assets.join(", "))
+            };
+            format!("imported {} ({}){assets}\n", i.model, i.sha)
+        }
         "search/delete" => {
             let d: w::DeleteAnswer = serde_json::from_value(a)?;
             format!(
@@ -882,6 +917,11 @@ pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
         SearchCommand::Download { model, bytes } => (
             "search/model-download",
             json!({"model": model, "consent": {"bytes": bytes}}),
+            false,
+        ),
+        SearchCommand::ModelImport { model, from } => (
+            "search/model-import",
+            json!({"model": model, "from": absolute(&cwd, from)}),
             false,
         ),
         SearchCommand::Delete { root, yes } => {
@@ -1231,6 +1271,20 @@ mod tests {
         assert!(p(&["download", "--consent-bytes", "7"]).is_err());
         assert!(p(&["download", "m", "--consent-bytes", "x"]).is_err());
         assert!(p(&["download", "m", "n", "--consent-bytes", "7"]).is_err());
+    }
+
+    #[test]
+    fn model_import_parses() {
+        assert_eq!(
+            p(&["model", "import", "m", "/media/m"]).unwrap(),
+            SearchCommand::ModelImport {
+                model: "m".into(),
+                from: "/media/m".into()
+            }
+        );
+        assert!(p(&["model", "import", "m"]).is_err(), "no folder");
+        assert!(p(&["model", "export", "m", "/x"]).is_err());
+        assert!(p(&["model", "import", "m", "/x", "--yes"]).is_err());
     }
 
     #[test]

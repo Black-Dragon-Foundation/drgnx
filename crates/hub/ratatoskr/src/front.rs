@@ -1093,6 +1093,7 @@ impl Front {
             | Params::SearchEmbedders(_)
             | Params::SearchEmbedRetry(_)
             | Params::SearchModelDownload(_)
+            | Params::SearchModelImport(_)
             | Params::SearchSymbolAt(_)
             | Params::SearchSymbols(_)
             | Params::SearchOutline(_)
