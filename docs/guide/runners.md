@@ -128,8 +128,11 @@ hub maps a clone (by its git folder, which all its worktrees share) to the proje
 same origin and a shared root commit, and afterwards checks the mapping with one object lookup, so a clone deleted and
 replaced by another repository at the same path is looked up again. A fork with another origin is another project (its
 caches are not the upstream's). Refused: a shallow clone (`git fetch --unshallow` first: its cut-off commit would look
-like a root), the same repository a second time, and a name already taken. Only you register or remove projects; an
-agent's connection is refused.
+like a root), the same repository a second time (`… is project "NAME" (ID) already`: checked before the name, so a
+copy of a registered repository is told which project it is), and a name already taken by another history. A
+project's identity is its root commits: a copy whose first commit differs (other files, another date) is another
+history, even under the same name. `ratatoskr jobs project remove ID` forgets one. Only you register or remove
+projects; an agent's connection is refused.
 
 Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`; `ptrace` and the others are only for a
 `mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|fetch VALUE`: what a project's jobs may pull
@@ -141,4 +144,6 @@ project comes
 only from this registry, never from its folder's name or from what its job pack says (a pack whose `project` is not the
 registered name is refused). A job whose tree is in no registered project still runs on this machine as before; it never
 goes to a runner, and while it waits its row says so, with the command that registers it (or, for a shallow clone or a
-clone that matches two projects, what to do).
+clone that matches two projects, what to do). Such a job that this machine can't take either (an image build with no
+podman here or no `build-net` for it, or a stage whose artifact is on a runner) never waits: it ends at once as infra,
+saying both, and the stages that use its artifact end naming it.

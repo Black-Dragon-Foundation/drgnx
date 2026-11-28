@@ -3097,7 +3097,7 @@ impl Queue {
         // a job's needs before anything else (design §5.2 item 2): one whose need failed ends as infra, never run; one
         // whose need hasn't ended waits and holds nothing (no slot, no reservation, no offer)
         let mut queued: Vec<Job> = vec![];
-        let mut failed: Vec<(String, u32, JobId)> = vec![];
+        let mut failed: Vec<(String, u32, forseti::Verdict)> = vec![];
         // a path held exclusively (a `locked` cache, `state`): one job at a time; of two queued jobs naming one, the
         // first by id goes on and the other waits for it, as it waits for a running holder
         let mut held: BTreeMap<PathBuf, JobId> = BTreeMap::new();
@@ -3105,6 +3105,11 @@ impl Queue {
         for j in st.jobs.values().filter(|j| j.state == QState::Queued) {
             match st.need_state(&j.s.spec) {
                 forseti::NeedState::Met => {
+                    // no machine can ever take it: it ends now, saying why, never a silent wait
+                    if let Some(why) = Self::nowhere(&st, j) {
+                        failed.push((j.s.id.clone(), j.attempt, forseti::Verdict::Infra(why)));
+                        continue;
+                    }
                     let mine = St::held_paths(&j.s.spec);
                     let ahead = st.state_holder(&j.s.id, &j.s.spec).or_else(|| {
                         mine.iter()
@@ -3120,17 +3125,17 @@ impl Queue {
                     queued.push(Self::forseti_job(j));
                 }
                 forseti::NeedState::Waiting(_) => {}
-                forseti::NeedState::Failed { job, .. } => {
-                    failed.push((j.s.id.clone(), j.attempt, job))
+                forseti::NeedState::Failed { job: need, .. } => {
+                    // a consumer of an artifact that did not build names the artifact, as well as the job
+                    let why = match st.artifacts.of_job(&need) {
+                        Some((kind, key)) => artifacts::failure_text(&kind, &key, &need),
+                        None => format!("needed job {need} failed"),
+                    };
+                    failed.push((j.s.id.clone(), j.attempt, forseti::Verdict::Infra(why)))
                 }
             }
         }
-        for (id, attempt, need) in failed {
-            // a consumer of an artifact that did not build names the artifact, as well as the job
-            let verdict = forseti::Verdict::Infra(match st.artifacts.of_job(&need) {
-                Some((kind, key)) => artifacts::failure_text(&kind, &key, &need),
-                None => format!("needed job {need} failed"),
-            });
+        for (id, attempt, verdict) in failed {
             st.jobs.remove(&id);
             st.attempts.forget(&id);
             st.ended(&id, verdict.clone());
@@ -3602,6 +3607,18 @@ impl Queue {
             let (on, _) = st.artifacts.present_on(&a.key)?;
             (on != LOCAL).then(|| format!("its artifact {} is on {on}, not here", a.name))
         })
+    }
+
+    /// Why no machine can ever take queued job J, or None: this machine refuses it ([`Self::local_refusal`]) and its
+    /// tree is in no registered project, so it goes to no runner either (nothing it waits for can change that: the
+    /// project was resolved at submit).
+    fn nowhere(st: &St, j: &QJob) -> Option<String> {
+        let unregistered = j.s.place.unregistered.as_ref()?;
+        let here = Self::local_refusal(st, &Self::forseti_job(j))?;
+        Some(format!(
+            "no machine can take it: {here}; and {}",
+            wait_text(&WaitReason::NotRegistered(unregistered.clone()))
+        ))
     }
 
     /// How a start of the job whose slot is SLOT, in IMAGE, would be on C: warm when C's last `ready` lists both.

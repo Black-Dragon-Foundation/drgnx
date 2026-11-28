@@ -50,8 +50,7 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> (i32, String) {
     (out.status.code().unwrap_or(-1), text)
 }
 
-/// Git ARGS in DIR, its commits dated and signed alike every run: the same fixture's first commit is the same root
-/// commit in every copy, so every run's copy is the one project the hub registered.
+/// Git ARGS in DIR, its commits dated and signed alike every run.
 fn git(dir: &Path, args: &[&str]) {
     let mut all = vec![
         "-c",
@@ -78,9 +77,11 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-/// A copy of fixture NAME as a git repository with one commit, in TMP, registered with the hub as `fixture-NAME` (a
-/// tree in no registered project never leaves this machine). A later run's copy has the same root commit, so the hub
-/// resolves it to that project; its add is refused with the name taken (`the name "fixture-NAME" is project …'s`).
+/// A copy of fixture NAME as a git repository in TMP, registered with the hub as `fixture-NAME` (a tree in no
+/// registered project never leaves this machine). Its root commit is an empty one, `fixture-NAME`, dated alike every
+/// run: the same in every copy whatever the fixture's files are now, so a later run's copy is that project, and its add
+/// is refused as that project already (`is project "fixture-NAME" (…) already`). The fixture's files are the second
+/// commit. A refusal for the name alone (a registration from an older root) fails here, naming it.
 fn repo(name: &str, tmp: &Path) -> PathBuf {
     let wt = tmp.join(name);
     let (rc, text) = run(
@@ -89,10 +90,11 @@ fn repo(name: &str, tmp: &Path) -> PathBuf {
         &["-r", fixture(name).to_str().unwrap(), wt.to_str().unwrap()],
     );
     assert_eq!(rc, 0, "{text}");
+    let project = format!("fixture-{name}");
     git(&wt, &["init", "-q", "-b", "main"]);
+    git(&wt, &["commit", "-q", "--allow-empty", "-m", &project]);
     git(&wt, &["add", "-A"]);
     git(&wt, &["commit", "-q", "-m", "fixture"]);
-    let project = format!("fixture-{name}");
     let (rc, text) = run(
         &wt,
         &ratatoskr(),
@@ -106,7 +108,7 @@ fn repo(name: &str, tmp: &Path) -> PathBuf {
         ],
     );
     assert!(
-        rc == 0 || text.contains(&format!("\"{project}\" is project")),
+        rc == 0 || text.contains(&format!("is project \"{project}\" (")),
         "{name}: jobs project add: {text}"
     );
     wt

@@ -200,8 +200,8 @@ impl Projects {
     }
 
     /// The repository REPO registered, under NAME (default: its top folder's name). Refused: not a git repository, a
-    /// shallow clone, no commit, a name taken, or a project with the same origin whose root set shares a root (the
-    /// same repository registered twice). REPO's clone maps to it at once.
+    /// shallow clone, no commit, a project with the same origin whose root set shares a root (the same repository
+    /// registered twice; checked before the name), or a name taken. REPO's clone maps to it at once.
     pub fn add(&mut self, repo: &Path, name: Option<&str>) -> villa::Result<Project> {
         let (top, git) = open_git(repo)?;
         if shallow(&git)? {
@@ -231,12 +231,8 @@ impl Projects {
                 "a project's name is 1 to 128 characters, no control characters: {name:?}"
             )));
         }
-        if let Some(p) = self.projects.values().find(|p| p.name == name) {
-            return Err(villa::Error::conflict(format!(
-                "the name {name:?} is project {}'s",
-                p.id
-            )));
-        }
+        // the same repository first: a copy added again under its name is told it is that project, never only that the
+        // name is taken (which would hide a copy with another history)
         if let Some(p) = self
             .projects
             .values()
@@ -246,6 +242,12 @@ impl Projects {
                 "{} is project {:?} ({}) already: the same origin and a shared root commit",
                 top.display(),
                 p.name,
+                p.id
+            )));
+        }
+        if let Some(p) = self.projects.values().find(|p| p.name == name) {
+            return Err(villa::Error::conflict(format!(
+                "the name {name:?} is project {}'s, another history (no shared root commit, or another origin)",
                 p.id
             )));
         }
