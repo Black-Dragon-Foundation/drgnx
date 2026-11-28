@@ -336,9 +336,9 @@ retired). A refusal is typed (`Refused`), so a door can say it.
   (`Refused::ImportedNotAdopted`, naming `records adopt`).
 - **Cards:** `open`, `settled {choice, follow_up}` and `withdrawn {why}`. A settle whose follow-up runs after its tx
   (a settings card's allowed change; a job card's action) settles `pending`, and the result is its own event: done,
-  or failed with why, which waits on the user again (settle it again, or withdraw it). An ask, a proposed close and
-  an access card are settled by the user or the hub's own doors, never by an agent; an acceptance level by the user
-  only. `card_set` changes a card's title and data and
+  or failed with why, which waits on the user again (settle it again, or withdraw it). An ask, an acceptance level,
+  a proposed close and an access card are settled by the user only (the user's connection; never the hub's own tx or
+  an agent). `card_set` changes a card's title and data and
   never its state.
 - Merges, lanes and flakes: [records.md](records.md), "Overlap, lanes and flakes" and "Wait points and the merge
   queue". Grants: [store.md](store.md), "Scope and grants".
