@@ -7236,7 +7236,7 @@ mod tests {
             let t = q.tick(101);
             let end = end_of(&t, "use").unwrap_or_default();
             assert!(
-                end.contains("ci"),
+                end.contains("artifact image") && end.contains(&art),
                 "the stage ends naming its artifact: {end:?}"
             );
         })
