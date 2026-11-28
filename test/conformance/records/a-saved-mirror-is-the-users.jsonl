@@ -1,4 +1,4 @@
-{"scenario": "records/a-saved-mirror-is-the-users", "requires": ["v1", "test-hooks"], "doc": "records/saved is the user's: an agent's call is not-allowed; the user's save of a mirror is taken as the user's change, answered with the mirror's row after it (clean), and the task's record has the edit; a path that is no mirror is left out of the answer."}
+{"scenario": "records/a-saved-mirror-is-the-users", "requires": ["v1", "test-hooks"], "doc": "records/saved is the user's: an agent's call is not-allowed; the user's save of a mirror is taken as the user's change (a done, which needs the user's word, is applied even when the watch saw the bytes first), answered with the mirror's row after it (clean), and the task's record has the edit; a path that is no mirror is left out of the answer."}
 {"do": "root"}
 {"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n"}
 {"do": "write_file", "path": "$ROOT/org/notes.md", "text": "free text\n"}
@@ -9,8 +9,8 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"dry_run": false, "adopted": [{"path": "$ROOT/org/docs/plans/drgnx/p.md"}]}}}
 {"do": "send", "conn": "a", "json": {"id": 2, "method": "records/saved", "params": {"paths": ["$ROOT/org/docs/plans/drgnx/p.md"]}}}
 {"do": "expect", "conn": "a", "json": {"id": 2, "error": {"code": "not-allowed"}}}
-{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** waiting — on the desktop\n\n- [ ] x\n"}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** done — merged\n\n- [ ] x\n"}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "records/saved", "params": {"paths": ["$ROOT/org/docs/plans/drgnx/p.md", "$ROOT/org/notes.md"]}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"mirrors": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "state": "clean"}]}}, "within_ms": 15000}
-{"do": "poll", "conn": "c", "json": {"id": 4, "method": "graph/sql", "params": {"sql": "select status from entity where kind = 'task' and json_extract(data, '$.number') = '1' and retired_tx is null", "params": []}}, "expect": {"id": 4, "result": {"rows": [["waiting"]]}}, "within_ms": 15000, "every_ms": 300}
-{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "**Status:** waiting — on the desktop\n"}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "graph/sql", "params": {"sql": "select status from entity where kind = 'task' and json_extract(data, '$.number') = '1' and retired_tx is null", "params": []}}, "expect": {"id": 4, "result": {"rows": [["done"]]}}, "within_ms": 15000, "every_ms": 300}
+{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "**Status:** done — merged\n"}

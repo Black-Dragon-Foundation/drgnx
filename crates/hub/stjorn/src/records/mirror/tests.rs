@@ -203,6 +203,39 @@ fn an_unclaimed_done_waits_for_the_users_confirm() {
     })
 }
 
+/// Pattern D. The user's save of the bytes a hold already keeps is the user's word: an unclaimed done the watch saw
+/// first (held, it needs the user's confirm) is applied when the editor's save (`records/saved`) brings the same bytes
+/// as the user's; the same bytes seen again unattributed change nothing.
+#[test]
+fn the_users_save_of_held_bytes_applies_them() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let mine = edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** done — merged",
+        );
+        let s = file_seen(&f.db, &p, Author::Unattributed).await.unwrap();
+        assert!(
+            matches!(
+                &s,
+                State::Held {
+                    why: HoldReason::NeedsConfirm { .. },
+                    ..
+                }
+            ),
+            "{s:?}"
+        );
+        let again = file_seen(&f.db, &p, Author::Unattributed).await.unwrap();
+        assert_eq!(again, s, "the same bytes unattributed: nothing moves");
+        let s = file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        assert_eq!(status(&f, &p, "1").await, "done");
+        assert_eq!(text(&p), mine);
+    })
+}
+
 /// Pattern D. F2: a change seen while an agent's claim is open is the agent's: held with its bytes, nothing applied.
 #[test]
 fn a_claimed_change_is_held_as_the_agents() {
