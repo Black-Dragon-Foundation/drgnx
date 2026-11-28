@@ -437,6 +437,7 @@ mod tests {
             "runners/remove",
             "runners/set",
             "runners/unbench",
+            "runners/upgrade",
         ]);
         // the project registry's changes
         want.extend(["jobs/allow", "jobs/project-add", "jobs/project-remove"]);
