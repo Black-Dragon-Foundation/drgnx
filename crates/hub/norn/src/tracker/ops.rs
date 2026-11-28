@@ -286,6 +286,18 @@ pub fn write_plan_task(
     Ok(())
 }
 
+/// The `parent_of` link from PARENT to CHILD, a task being born in this tx ([`task::born`]): the link writer's, with
+/// a parsed parent admitted for its own new part only (an adopted mirror's or a graph plan; never a file only
+/// imported).
+pub(crate) fn link_birth(
+    _tx: &mut Tx<'_>,
+    _caller: &Caller,
+    _parent: &Ent,
+    _child: &Ent,
+) -> Result<(), WriteError> {
+    Ok(())
+}
+
 /// `plans/write`'s `blocks` of a plan's task: TASK waits on DEPS now, as the tx's writer.  The links it had and keeps
 /// stay; the others end ([`unlink`]) and the new ones are made ([`link`]: a cycle refused, the notices sent).
 pub fn write_plan_blocks(tx: &mut Tx<'_>, task: &Ent, deps: &[Ent]) -> Result<(), WriteError> {

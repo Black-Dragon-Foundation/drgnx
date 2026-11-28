@@ -17,6 +17,8 @@ pub mod merge;
 pub mod task;
 
 #[cfg(test)]
+mod births_tests;
+#[cfg(test)]
 mod tests;
 
 use std::fmt;
@@ -208,6 +210,8 @@ pub enum Refused {
     NotYet { until: f64 },
     /// A piece of a record file that was imported but not adopted: read-only until its file is adopted.
     ImportedNotAdopted { file: String },
+    /// A task would be born under PARENT, which is closed: reopening it is the user's event on it, first.
+    ParentClosed { parent: String },
     /// The row cannot be read.
     Corrupt(Corrupt),
     /// The store failed.
@@ -235,6 +239,10 @@ impl fmt::Display for Refused {
                 f,
                 "this task is a piece of {file}, imported but not adopted: it is read-only until you adopt the file \
                  (`records adopt {file}`)"
+            ),
+            Refused::ParentClosed { parent } => write!(
+                f,
+                "{parent} is closed: a closed task gains no new part (the user reopens it first)"
             ),
             Refused::Corrupt(c) => write!(
                 f,

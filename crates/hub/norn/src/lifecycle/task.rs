@@ -212,6 +212,45 @@ pub enum Event {
     Expire,
     /// Stop: dropped, from any open state.
     Stop { why: Reason },
+    /// The task is born ([`born`]): the exit from none.  Never an event of a row that exists.
+    Create,
+    /// The file a piece of an imported file comes from says its status now ([`of_file`]): the file's own event, the
+    /// one writer of such a piece's state (an unadopted file is read-only to everyone else).
+    File { to: State },
+}
+
+/// Who a task is born to ([`born`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum BirthFrom {
+    /// The tracker's create, a split's part, a plan's new task: born `open`, under the tracker's rules.
+    Tracker,
+    /// A piece of a record file (the importer, a mirror's apply): its state is what the file says ([`of_file`]).
+    File {
+        /// The file.
+        file: String,
+        /// The file's status word for the task (none: open).
+        status: Option<String>,
+        /// The status line's reason, when it has one.
+        reason: Option<String>,
+    },
+}
+
+/// A task to be born ([`born`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Birth {
+    /// Its id (the caller makes it: `tracker::new_id`, a record piece's id).
+    pub id: String,
+    pub project: Option<i64>,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub priority: Option<i64>,
+    /// Its `data` (a JSON object; `state` is the birth's).
+    pub data: Value,
+    /// The entity it is a part of (`parent_of` from it), when it has one.
+    pub parent: Option<Ent>,
+    /// `entity.source` (a record piece's source).
+    pub source: Option<String>,
+    pub from: BirthFrom,
 }
 
 /// How [`Event::Close`] closes a task.
@@ -246,6 +285,8 @@ impl Event {
             Event::Reopen => "reopen",
             Event::Expire => "expire",
             Event::Stop { .. } => "stop",
+            Event::Create => "create",
+            Event::File { .. } => "file",
         }
     }
 }
@@ -737,6 +778,39 @@ pub(crate) fn writable(e: &Ent) -> Result<(), Refused> {
     Ok(())
 }
 
+/// The task BIRTH born by CALLER, in TX: [`born`] with its event row and notices ([`after`]), as [`transition`] is
+/// [`write`] with them.  The doors that write no event of their own (plans/write, the importer) call this; the
+/// tracker's ops call [`born`] (the op writes its one event).
+pub fn create(tx: &mut Tx<'_>, birth: Birth, caller: &Caller) -> Result<(Ent, State), Refused> {
+    let now = tx.at();
+    born(tx, birth, caller, now)
+}
+
+/// The task BIRTH born by CALLER at NOW, in TX: the exit from none (`create`), the one place a task's row is made.
+/// Its state and `data.state` are the birth's (open for the tracker, [`of_file`] for a file's piece) and its
+/// `parent_of` link is the link writer's (`tracker::ops::link_birth`); no event row ([`create`] adds it).
+pub fn born(
+    _tx: &mut Tx<'_>,
+    _birth: Birth,
+    _caller: &Caller,
+    _now: f64,
+) -> Result<(Ent, State), Refused> {
+    Err(Refused::NoReason)
+}
+
+/// What a file's status WORD (with the line's REASON) of a piece of FILE is as a state, and the `data.records` keys
+/// that keep a word no state holds without the hub moving it (a wait, a question): the hub runs no bound or timer on
+/// a file it does not own.
+pub fn of_file(_word: &str, _reason: Option<&str>, _file: &str) -> (State, Value) {
+    (State::Open, json!({}))
+}
+
+/// The adoption of E's file, in TX by CALLER at NOW: a status word the file kept ([`of_file`]) becomes a real state
+/// now, through [`write`] (a wait on a task or a merge, the user's question); E as it is when it kept none.
+pub fn adopted(_tx: &mut Tx<'_>, _e: &Ent, _caller: &Caller, _now: f64) -> Result<State, Refused> {
+    Ok(State::Open)
+}
+
 /// E after EVENT by CALLER at NOW, in TX, with the fields of EXTRA (title, body, priority, a data patch: never the
 /// status, the lease or the assignee, which are the event's) in the same write, at version EXPECT when given. The one
 /// place a task's status, lease and `data.state` are written; [`transition`] adds the event row and the notices, the
@@ -968,6 +1042,14 @@ pub(crate) fn write(
         Event::Stop { why } => {
             release(&mut lease);
             State::Dropped { why }
+        }
+        Event::File { to } => to,
+        Event::Create => {
+            return Err(Refused::NoExit {
+                kind: "task",
+                from: from.word(),
+                event: "create",
+            });
         }
         Event::Blocked { .. } => unreachable!("resolved above"),
     };

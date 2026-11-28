@@ -1,0 +1,11 @@
+{"scenario": "graph/put-parsed-refuses-a-task-or-plan", "requires": ["v1"], "doc": "The scan's door births no task and no plan: their one owner is the records importer (`records import`, through the task's and the plan's writers). A file source holding a plan, or a task, is refused whole, naming records import; a source beside them is stored; an update of a task's status through the door is refused the same way."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/work/docs/plans/p.md", "text": "# P\n### Task 1: one\n"}
+{"do": "write_file", "path": "$ROOT/work/notes.md", "text": "- [ ] a todo\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "graph/put-parsed", "params": {"sources": [{"source": {"kind": "file", "path": "$ROOT/work/docs/plans/p.md"}, "mtime": 1.0, "entities": [{"id": "plan:$ROOT/work/docs/plans/p.md", "kind": "plan", "title": "P", "status": "open", "data": {"path": "$ROOT/work/docs/plans/p.md", "line": 1}}]}, {"source": {"kind": "file", "path": "$ROOT/work/docs/plans/p.md"}, "mtime": 1.0, "entities": [{"id": "task:$ROOT/work/docs/plans/p.md#1", "kind": "task", "title": "one", "status": "open", "data": {"path": "$ROOT/work/docs/plans/p.md", "line": 2}}]}, {"source": {"kind": "file", "path": "$ROOT/work/notes.md"}, "mtime": 1.0, "entities": [{"id": "todo:$ROOT/work/notes.md#1", "kind": "todo", "title": "a todo", "data": {"path": "$ROOT/work/notes.md"}}]}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"changed": 1, "refused": [{"source": {"kind": "file", "path": "$ROOT/work/docs/plans/p.md"}, "why": "a plan is its plan file's, made by `records import`, not the scan"}, {"source": {"kind": "file", "path": "$ROOT/work/docs/plans/p.md"}, "why": "a task is its plan file's, made by `records import`, not the scan"}]}}}
+{"do": "sql_expect", "sql": "select id from entity where kind in ('plan', 'task', 'todo') order by id", "rows": [["todo:$ROOT/work/notes.md#1"]]}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "graph/put-parsed", "params": {"updates": [{"id": "task:$ROOT/work/docs/plans/p.md#1", "status": "done"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"refused": [{"why": "a task is its plan file's, made by `records import`, not the scan"}]}}}
