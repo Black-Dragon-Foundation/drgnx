@@ -134,7 +134,10 @@ agent's connection is refused.
 Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`; `ptrace` and the others are only for a
 `mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|fetch VALUE`: what a project's jobs may pull
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
-id. Budgets, caches and fairness do too. A job's project comes
+id. Budgets, caches and fairness do too. This machine is the runner `local`: `ratatoskr runner feature local build-net
+on --project P` lets it build P's images from the tree (a stage's toolchain image), with the network; without it, and
+without podman, an image build waits saying so, or goes to a runner. A stage then runs where its image was made. A job's
+project comes
 only from this registry, never from its folder's name or from what its job pack says (a pack whose `project` is not the
 registered name is refused). A job whose tree is in no registered project still runs on this machine as before; it never
 goes to a runner, and while it waits its row says so, with the command that registers it (or, for a shallow clone or a

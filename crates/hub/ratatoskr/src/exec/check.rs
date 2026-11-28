@@ -587,7 +587,30 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         }
         let sp: runstav::methods::exec::StartParams =
             serde_json::from_value(sp).map_err(|e| invalid(e.to_string()))?;
-        let kind = if pl.image.is_some() {
+        // a stage whose toolchain (or image) is an image artifact runs in that image here too, never on the host
+        let artifact = pl
+            .image
+            .is_none()
+            .then(|| {
+                let u = pl.job.artifacts.iter().find(|a| {
+                    a.kind == "image" && matches!(a.use_.as_str(), "image" | "toolchain")
+                })?;
+                Some(
+                    u.build
+                        .as_ref()
+                        .and_then(|b| b.derived.build.clone())
+                        .unwrap_or_else(|| forseti::ArtifactBuild {
+                            kind: "image".into(),
+                            key: u.key.clone(),
+                            name: u.name.clone(),
+                            steps: vec![],
+                            keep: None,
+                            image: None,
+                        }),
+                )
+            })
+            .flatten();
+        let kind = if pl.image.is_some() || artifact.is_some() {
             CheckKind::Container
         } else {
             CheckKind::Other
@@ -612,12 +635,22 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         place.pack_overlay = jobpack::overlay_entry(&found, &pl.stage);
         place.needs = needs;
         place.pack = Some(job.clone());
-        let container = pl.image.as_ref().map(|image| ContainerJob {
-            image: image.clone(),
-            caps: crate::settings::containers::caps(&f.settings.current().loaded.values),
-            net: None,
-            artifact: None,
-        });
+        let caps = || crate::settings::containers::caps(&f.settings.current().loaded.values);
+        let container = match (&pl.image, artifact) {
+            (Some(image), _) => Some(ContainerJob {
+                image: image.clone(),
+                caps: caps(),
+                net: None,
+                artifact: None,
+            }),
+            (None, Some(b)) => Some(ContainerJob {
+                image: b.name.clone(),
+                caps: caps(),
+                net: None,
+                artifact: Some(b),
+            }),
+            (None, None) => None,
+        };
         let spec = ExecSpec {
             starter: c.sid.clone().map_or(Starter::User, Starter::Session),
             cwd: dir,

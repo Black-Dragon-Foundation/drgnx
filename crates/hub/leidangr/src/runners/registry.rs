@@ -1294,6 +1294,43 @@ impl Registry {
             .ok_or_else(|| refused(format!("no runner named {name}")))
     }
 
+    /// This machine as the runner `local`: its opt-ins as `PROJECT:FEATURE`, and the jobs it runs.
+    fn local_view(&self) -> wire::Runner {
+        let q = &self.cfg.queue;
+        let (all, free) = q.local_slots();
+        wire::Runner {
+            name: super::queue::LOCAL.into(),
+            host: super::queue::LOCAL.into(),
+            trust: Trust::Mine,
+            profile: Profile::Workstation,
+            accept: Accept::All,
+            root: String::new(),
+            prefix: String::new(),
+            arch: std::env::consts::ARCH.into(),
+            os: std::env::consts::OS.into(),
+            cores: 0,
+            mem_mib: 0,
+            disk_free_gb: 0,
+            podman: String::new(),
+            linger: false,
+            landlock_abi: 0,
+            features: q
+                .local_features()
+                .iter()
+                .map(|(f, p)| format!("{p}:{}", f.name()))
+                .collect(),
+            speed: None,
+            state: "ready".into(),
+            strikes: 0,
+            last_strike: None,
+            jobs: (all - free) as u32,
+            checked: None,
+            reserve_mib: None,
+            no_room: None,
+            stale_bundle: None,
+        }
+    }
+
     /// The runner as the list shows it.
     async fn view(&self, r: &Record) -> Result<wire::Runner, RegError> {
         let row = self.cfg.queue.runner(&r.name);
@@ -1449,6 +1486,23 @@ impl Registry {
 
     /// FEATURE allowed (or not) on runner NAME for the jobs of a project; `serve` starts again with it.
     pub async fn feature(&self, p: wire::FeatureParams) -> Result<wire::Runner, RegError> {
+        // this machine is the runner `local`: its opt-ins are the queue's, kept in `runtime.db`, with no record
+        if p.name.as_str() == super::queue::LOCAL {
+            let mut enabled = self.cfg.queue.local_features();
+            set_feature(
+                &mut enabled,
+                Trust::Mine,
+                p.project.as_str(),
+                p.feature.as_str(),
+                p.on,
+            )?;
+            if let Some(f) = Feature::parse(p.feature.as_str()) {
+                self.cfg
+                    .queue
+                    .set_local_feature(&ProjectId::from(p.project.as_str()), f, p.on);
+            }
+            return Ok(self.local_view());
+        }
         let _g = self.busy.lock().await;
         let mut rec = self.record(p.name.as_str()).await?;
         set_feature(

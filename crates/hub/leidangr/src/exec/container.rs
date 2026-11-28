@@ -162,6 +162,29 @@ pub fn ensure_image(
     })
 }
 
+/// The artifact label of image ID ([`sleipnir::artifact::LABEL`]: the key it was built for), read with this hub's
+/// podman and its environment; none: it has none.
+pub fn label_of(shell: &ShellEnv, podman: &Path, id: &str) -> Result<Option<String>, Refusal> {
+    let format = format!(
+        "{{{{ index .Config.Labels \"{}\" }}}}",
+        sleipnir::artifact::LABEL
+    );
+    let out = run_limited(
+        shell,
+        podman,
+        &["image", "inspect", "--format", &format, id],
+        Duration::from_secs(60),
+    )?;
+    if !out.status.success() {
+        return Err(setup(format!(
+            "podman image inspect {id}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok((!s.is_empty() && s != "<no value>").then_some(s))
+}
+
 /// Refuse the job unless PODMAN enforces its caps ([`limits_enforced`]), asked within LIMIT; answers the parsed
 /// `podman info`, for the networked job's checks (`sleipnir::linux::netcheck`).
 pub fn check_limits(

@@ -848,14 +848,17 @@ impl Runner {
             if hooks.systemd && hooks.admission == crate::runners::local::Admission::Live {
                 queue.read_local_use(crate::runners::local::local_use());
             }
-            // the allow-lists, as `runtime.db` keeps them
+            // this machine builds image artifacts only with podman
+            queue.set_local_podman(hooks.podman.is_some());
+            // the allow-lists and this machine's opt-in features, as `runtime.db` keeps them
             if let Some(handle) = hooks.runtime.clone() {
                 let q = queue.clone();
                 crate::clock::spawn("runners:allow-load", async move {
                     let rows = handle
                         .read(|c| {
-                            let mut s =
-                                c.prepare("select key, value from kv where key like 'allow/%'")?;
+                            let mut s = c.prepare(
+                                "select key, value from kv where key like 'allow/%' or key like 'local-feature/%'",
+                            )?;
                             let rows = s
                                 .query_map([], |r| {
                                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -865,7 +868,13 @@ impl Runner {
                         })
                         .await;
                     match rows {
-                        Ok(rows) => q.load_allow(rows),
+                        Ok(rows) => {
+                            let (local, allow): (Vec<_>, Vec<_>) = rows
+                                .into_iter()
+                                .partition(|(k, _)| k.starts_with(queue::LOCAL_FEATURE_KV));
+                            q.load_local_features(local);
+                            q.load_allow(allow);
+                        }
                         Err(e) => tracing::warn!("runners: the allow-lists in runtime.db: {e}"),
                     }
                 });
@@ -1942,8 +1951,20 @@ impl Inner {
             .pending(&id)
             .and_then(|v| serde_json::from_value::<Pending>(v).ok());
         let mut permit = Some(slot);
+        // an image artifact's job carries no start request: the queue's spec is what this machine builds
+        let build = pending
+            .is_none()
+            .then(|| self.queue.spec(&id))
+            .flatten()
+            .filter(|s| s.derived.build.as_ref().is_some_and(|b| b.kind == "image"));
         let failed = if dir.join("why").exists() {
             None
+        } else if let Some(s) = build {
+            let slot = permit.take().expect("the slot");
+            match self.clone().build_image(&id, &dir, &s, slot).await {
+                Ok(()) => return,
+                Err(e) => Some(e.message),
+            }
         } else {
             match pending {
                 None => Some("its start request is gone".to_string()),
@@ -2020,6 +2041,114 @@ impl Inner {
         }
     }
 
+    /// The folder of this machine's image artifact KEY: the build's dnf cache and the image ID it wrote (kept per key,
+    /// not in the job's folder, which is pruned).
+    fn artifact_dir(&self, key: &forseti::ArtifactKey) -> PathBuf {
+        self.root.with_file_name("artifacts").join(&key.0)
+    }
+
+    /// Image artifact job ID of SPEC, admitted here: its pull or build (the builder `sleipnir serve` uses,
+    /// `sleipnir::artifact::image::job_argv`) runs as the user's command job in the consumer's tree, with the network
+    /// only when the project has `build-net` here. Its pass makes the artifact present here (the queue's end of a job
+    /// that ran here).
+    async fn build_image(
+        self: Arc<Self>,
+        id: &str,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+        slot: queue::Slot,
+    ) -> Result<(), Refusal> {
+        let b = spec
+            .derived
+            .build
+            .as_ref()
+            .ok_or_else(|| setup("no artifact to build"))?;
+        let podman = self
+            .hooks
+            .podman
+            .clone()
+            .ok_or_else(container::podman_missing)?;
+        let art = self.artifact_dir(&b.key);
+        for d in [dir, art.as_path()] {
+            std::fs::create_dir_all(d).map_err(|e| setup(format!("{}: {e}", d.display())))?;
+        }
+        let mut ra = container::placement(&container::owner_tag(), None);
+        if self
+            .queue
+            .local_feature(&spec.project, sleipnir::linux::podman::Feature::BuildNet)
+        {
+            ra.allowed.push(sleipnir::linux::podman::Feature::BuildNet);
+        }
+        let mut argv = vec![podman.display().to_string()];
+        argv.extend(
+            sleipnir::artifact::image::job_argv(b, &spec.tree, &art, &ra)
+                .map_err(|e| setup(e.message()))?,
+        );
+        let timebox = match spec.timeout_s {
+            0 => Duration::from_secs(3600),
+            t => Duration::from_secs(t),
+        };
+        let job = ExecSpec {
+            starter: Starter::User,
+            cwd: spec.tree.clone(),
+            worktree: Some(spec.tree.clone()),
+            argv,
+            timebox,
+            kind: CheckKind::Other,
+            container: None,
+            user: UserJob {
+                name: Some(format!("artifact {}", b.name)),
+                ..UserJob::default()
+            },
+            place: Placement::default(),
+        };
+        self.launch(id, dir, job, Some(slot)).await
+    }
+
+    /// The image a local job runs in for its artifact B (made here by [`Inner::build_image`]), and the reference its
+    /// pull check and relay name: a pulled one by its digest (added to CAPS' list, as the recipe's allow-list let it
+    /// be pulled), a built one by the ID its build wrote, only when the image carries the key's label.
+    fn artifact_image(
+        &self,
+        b: &forseti::ArtifactBuild,
+        caps: &mut container::Caps,
+    ) -> Result<(sleipnir::linux::podman::ImageRef, String), Refusal> {
+        use sleipnir::linux::podman::{ContainerImage, ImageRef};
+        if let Some(i) = &b.image
+            && let Some(d) = &i.digest
+        {
+            let reference = format!("{}@{d}", i.repo);
+            caps.images.push(ContainerImage {
+                name: b.name.clone(),
+                image: reference.clone(),
+            });
+            return Ok((ImageRef::Digest(reference.clone()), reference));
+        }
+        let podman = self
+            .hooks
+            .podman
+            .clone()
+            .ok_or_else(container::podman_missing)?;
+        let iid = self
+            .artifact_dir(&b.key)
+            .join(sleipnir::artifact::image::IIDFILE);
+        let id = sleipnir::artifact::image::built_id(&iid).map_err(|e| {
+            setup(format!(
+                "the image of artifact {} is not built here: {e}",
+                b.name
+            ))
+        })?;
+        let label = container::label_of(&self.hooks.shell_env, &podman, &id)?;
+        Ok((
+            ImageRef::Id {
+                id: id.clone(),
+                key: b.key.clone(),
+                label,
+            },
+            id,
+        ))
+    }
+
     async fn container_spec(
         &self,
         id: &str,
@@ -2042,9 +2171,17 @@ impl Inner {
             .strip_prefix(&worktree)
             .map(Path::to_path_buf)
             .map_err(|_| refusal("the job's folder is outside its worktree"))?;
+        // a stage's toolchain artifact is the image this machine made for its key; any other job's is the allow-list's
+        let (image, reference) = match &job.artifact {
+            Some(b) => self.artifact_image(b, &mut caps)?,
+            None => (
+                job.image.as_str().into(),
+                container::resolve(&caps, &job.image)?.to_string(),
+            ),
+        };
         let req = container::ContainerReq {
             features: vec![],
-            image: job.image.as_str().into(),
+            image,
             argv: spec.argv.clone(),
             worktree,
             subdir,
@@ -2062,10 +2199,7 @@ impl Inner {
             }),
             runner: None,
         };
-        let (p, reference) = (
-            podman.clone(),
-            container::resolve(&caps, &job.image)?.to_string(),
-        );
+        let p = podman.clone();
         let shell = self.hooks.shell_env.clone();
         // A granted network, or keys, is this job's relay: its sidecar (joined with the host checks and the image pull)
         // and its proxy (for keys alone, with no host allowed), started before the job; a keyed job's key streams are
@@ -2667,7 +2801,12 @@ impl Inner {
         if self.end(id).is_some() || !saman::lock(&self.finishing).insert(id.to_string()) {
             return;
         }
-        let Some(meta) = self.meta(id) else { return };
+        // a job that never started here (no meta: an artifact job whose build could not start) still leaves the
+        // queue, so the jobs that need it end naming it instead of waiting on it
+        let Some(meta) = self.meta(id) else {
+            self.queue.release(id);
+            return;
+        };
         // busy in its tree from before its result shows until the reader of the ends has taken it ([`Unsettled`])
         if self.unsettled.on.load(Ordering::SeqCst) {
             (saman::lock(&self.unsettled.jobs)).push((id.to_string(), PathBuf::from(&meta.cwd)));

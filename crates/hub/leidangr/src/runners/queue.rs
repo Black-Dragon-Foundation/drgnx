@@ -37,6 +37,9 @@ use tokio::sync::mpsc;
 pub const TICK: Duration = Duration::from_secs(2);
 /// This machine's name in rows and placement.
 pub const LOCAL: &str = "local";
+
+/// The `kv` key prefix of this machine's opt-in features of a project (`local-feature/<project>`).
+pub const LOCAL_FEATURE_KV: &str = "local-feature/";
 /// How much sooner a cloud machine must finish than the best own one (`runners-cloud-after`, phase 2).
 const CLOUD_AFTER_S: f64 = 120.0;
 /// How long `connect` waits for a new link's `hello-ok` before it returns with the link still `unreachable` (the link
@@ -1859,30 +1862,81 @@ impl Queue {
     }
 
     /// Whether this machine has podman (exec's hooks, at open): without it, an image artifact is never built here.
-    pub fn set_local_podman(&self, _on: bool) {}
+    pub fn set_local_podman(&self, on: bool) {
+        self.lock().local_podman = on;
+    }
 
     /// This machine's opt-in features, as `runtime.db` keeps them (`kv` rows `local-feature/<project>`, a JSON array
-    /// of feature names), loaded once at the start.
-    pub fn load_local_features(&self, _rows: Vec<(String, String)>) {}
+    /// of feature names), loaded once at the start. A row that does not parse is dropped.
+    pub fn load_local_features(&self, rows: Vec<(String, String)>) {
+        let mut set = BTreeSet::new();
+        for (key, value) in rows {
+            let Some(project) = key.strip_prefix(LOCAL_FEATURE_KV) else {
+                continue;
+            };
+            let Ok(names) = serde_json::from_str::<Vec<String>>(&value) else {
+                continue;
+            };
+            for f in names.iter().filter_map(|n| Feature::parse(n)) {
+                set.insert((f, ProjectId(project.to_string())));
+            }
+        }
+        self.lock().local_enabled = set;
+    }
 
     /// FEATURE switched ON or off on this machine for PROJECT's jobs, kept in `runtime.db`; the set after.
     pub fn set_local_feature(
         &self,
-        _project: &ProjectId,
-        _feature: Feature,
-        _on: bool,
+        project: &ProjectId,
+        feature: Feature,
+        on: bool,
     ) -> BTreeSet<(Feature, ProjectId)> {
-        BTreeSet::new()
+        let (set, names) = {
+            let mut st = self.lock();
+            let entry = (feature, project.clone());
+            if on {
+                st.local_enabled.insert(entry);
+            } else {
+                st.local_enabled.remove(&entry);
+            }
+            let names: Vec<&str> = st
+                .local_enabled
+                .iter()
+                .filter(|(_, p)| p == project)
+                .map(|(f, _)| f.name())
+                .collect();
+            (
+                st.local_enabled.clone(),
+                serde_json::json!(names).to_string(),
+            )
+        };
+        let key = format!("{LOCAL_FEATURE_KV}{}", project.as_str());
+        self.persist(Box::new(move |c| {
+            c.execute(
+                "insert into kv(key, value) values (?1, ?2) on conflict(key) do update set value = excluded.value",
+                [&key, &names],
+            )
+            .map(|_| ())?;
+            Ok(())
+        }));
+        set
+    }
+
+    /// This machine's opt-in features, per project.
+    pub fn local_features(&self) -> BTreeSet<(Feature, ProjectId)> {
+        self.lock().local_enabled.clone()
     }
 
     /// Whether this machine has FEATURE switched on for PROJECT's jobs.
-    pub fn local_feature(&self, _project: &ProjectId, _feature: Feature) -> bool {
-        false
+    pub fn local_feature(&self, project: &ProjectId, feature: Feature) -> bool {
+        self.lock()
+            .local_enabled
+            .contains(&(feature, project.clone()))
     }
 
     /// Job ID's spec as the queue holds it (an artifact job's, which no start request carries).
-    pub fn spec(&self, _id: &str) -> Option<JobSpec> {
-        None
+    pub fn spec(&self, id: &str) -> Option<JobSpec> {
+        self.lock().jobs.get(id).map(|j| j.s.spec.clone())
     }
 
     /// Runner NAME's opt-in features per project, as the registry's record has them.
@@ -2508,10 +2562,26 @@ impl Queue {
         {
             let mut st = self.lock();
             for u in s.spec.artifacts.clone() {
-                match st
-                    .artifacts
-                    .want(&u.key, &s.spec.project, s.spec.role, &u.kind, &u.use_, now)
+                let mut want =
+                    st.artifacts
+                        .want(&u.key, &s.spec.project, s.spec.role, &u.kind, &u.use_, now);
+                // a build row whose job the queue no longer holds (it left without an end) builds nothing: never wait
+                // on it, build again
+                if let artifacts::Want::Building { job } = &want
+                    && !st.jobs.contains_key(&job.0)
+                    && !st.entering.contains(&job.0)
                 {
+                    st.artifacts.failed(&u.key);
+                    want = st.artifacts.want(
+                        &u.key,
+                        &s.spec.project,
+                        s.spec.role,
+                        &u.kind,
+                        &u.use_,
+                        now,
+                    );
+                }
+                match want {
                     artifacts::Want::Present { .. } => {}
                     artifacts::Want::Building { job } => s.spec.needs.push(job),
                     artifacts::Want::Create { job } => {
@@ -2521,6 +2591,16 @@ impl Queue {
                                 let mut spec = *b;
                                 spec.role = s.spec.role;
                                 spec.name = job.0.clone();
+                                // the build reads its consumer's tree (the Containerfile is in it)
+                                if spec.tree.as_os_str().is_empty() {
+                                    spec.tree.clone_from(&s.spec.tree);
+                                }
+                                if spec.project.as_str().is_empty() {
+                                    spec.project.clone_from(&s.spec.project);
+                                }
+                                // the build's id is its key's and role's: a failed build's end is not this one's
+                                st.ended.remove(&job.0);
+                                st.entering.insert(job.0.clone());
                                 builds.push(Submit {
                                     id: job.0.clone(),
                                     session: s.session.clone(),
@@ -2551,6 +2631,9 @@ impl Queue {
                 st.checks
                     .enter(&j.s.id, &p.identity, p.role, j.s.session.clone(), now);
             }
+            // an id seen before (an artifact job's is fixed per key and role) starts with no end: its first end counts
+            st.ended.remove(&j.s.id);
+            st.entering.remove(&j.s.id);
             st.jobs.insert(j.s.id.clone(), j);
         }
         for b in builds {
@@ -3399,6 +3482,19 @@ impl Queue {
         }];
         let need = need_of(job);
         let (mut held_off, mut no_room) = (None, None);
+        // an artifact build this machine can't make, or an artifact on a runner, keeps the job off this machine
+        if let Some(why) = Self::local_refusal(st, job) {
+            cands.clear();
+            held_off = Some(why);
+        }
+        // an artifact made here stays here: the job that uses it runs here too
+        if job.spec.artifacts.iter().any(|a| {
+            st.artifacts
+                .present_on(&a.key)
+                .is_some_and(|(r, _)| r == LOCAL)
+        }) {
+            return (cands, held_off, no_room);
+        }
         // a tree in no registered project has no project to key a runner's state, opt-ins or allow-lists on: here only
         if q.s.place.unregistered.is_some() {
             return (cands, held_off, no_room);
@@ -3469,6 +3565,43 @@ impl Queue {
             });
         }
         (cands, held_off, no_room)
+    }
+
+    /// Why this machine may not take JOB, in the user's words: an artifact build it can't make (a `command` artifact's
+    /// builds on a runner; an image's needs podman here and, built from the tree, build-net granted here for the
+    /// project), or an artifact JOB uses that is on a runner (no artifact moves between machines). None: it may.
+    fn local_refusal(st: &St, job: &Job) -> Option<String> {
+        if let Some(b) = &job.spec.derived.build {
+            if b.kind != "image" {
+                return Some(format!(
+                    "local: the {} artifact {} is built on a runner, never here",
+                    b.kind, b.name
+                ));
+            }
+            if !st.local_podman {
+                return Some(format!(
+                    "the image build of {} needs podman; local: no podman",
+                    b.name
+                ));
+            }
+            let from_tree = b.image.as_ref().is_none_or(|i| i.digest.is_none());
+            let project = &job.spec.project;
+            if from_tree
+                && !st
+                    .local_enabled
+                    .contains(&(Feature::BuildNet, project.clone()))
+            {
+                return Some(format!(
+                    "the image build of {} needs build-net on a machine that has it; local: not granted \
+                     (`ratatoskr runner feature local build-net on --project {project}`)",
+                    b.name
+                ));
+            }
+        }
+        job.spec.artifacts.iter().find_map(|a| {
+            let (on, _) = st.artifacts.present_on(&a.key)?;
+            (on != LOCAL).then(|| format!("its artifact {} is on {on}, not here", a.name))
+        })
     }
 
     /// How a start of the job whose slot is SLOT, in IMAGE, would be on C: warm when C's last `ready` lists both.

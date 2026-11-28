@@ -5719,7 +5719,18 @@ use's `build` spec, and the consumer needs it). Two submits of one key make one 
 - **Roles**: a gate consumer matches only gate rows; an author consumer prefers a gate build. An artifact job takes its
   consumer's role.
 - **A build that fails or is cancelled** clears its `building` row and fails its consumers through `needs` as
-  `infra: artifact KIND KEY12 failed (job J)`. A restart clears a `building` row whose job is gone.
+  `infra: artifact KIND KEY12 failed (job J)`. A restart clears a `building` row whose job is gone, and so does the next
+  consumer's `enter` for a row whose job the queue no longer holds (it builds again, never waits on it). An artifact
+  job's id is fixed per `(key, role)`: entering it again clears its old end, so the rebuild's end is the one that counts.
+- **Where a build runs.** A `command` artifact is built on a runner only. An `image` one is built on this machine too
+  (`exec`'s `build_image`, through `sleipnir::artifact::image::job_argv`, the builder `sleipnir serve` uses) when podman
+  is here and, for a build from the tree, the project has `build-net` here (`runner feature local build-net on
+  --project P`, kept in `kv` as `local-feature/<project>`); otherwise the build waits naming that, or goes to a runner.
+  The build job carries its consumer's tree and project. Its dnf cache and image ID are in `<state>/hub/artifacts/<key>/`.
+- **An artifact stays where it was made** (none moves between machines): a stage that uses one made on a runner never
+  runs here, and one made here never leaves. Here, a stage whose toolchain is an image artifact runs in that image
+  (`ContainerJob::artifact`: by ID, only with the key's label; a pulled one by its digest), with the worktree as its only
+  mount.
 - **Images** (`runners::images`): the registry is asked for this tree's tag only, once per tag (`TagDigests`); a digest
   means a pull by digest, none means the runner builds. The older image under another tag is never offered.
 - **Allow-lists** (`runners::allow`, `jobs/allow`): per project and class (`image`, `tool`, `host`, `fetch`), in
