@@ -162,7 +162,7 @@ type Upgrade = fn(&mut Connection) -> Result<bool, urdr::SqliteError>;
 fn open(conn: &mut Connection, path: &Path, opts: &MigrateOpts) -> OpenOutcome {
     // schema 7, 8 or 9 now (made, migrated or already): the step table moves it to 8 (`migrate8`), the hub's facts
     // to 9 (`migrate9`), the keyed vector table to 10 (`migrate10`), the forecast tables to 11 (`migrate11`), the
-    // step's conversation, head and history columns to 12 (`migrate12`), its machine and slots to 13 (`migrate13`), the forecasts' finish times to 14 (`migrate14`), the `node` view's tasks to 15 (`migrate15`), the entity vectors' keys to fingerprints at 16 (`migrate16`), the lifecycles' rows at 17 (`migrate17`), the record mirrors' rows at 18 (`migrate18`), the entity vectors' skips at 19 (`migrate19`), the task rows no state read at 20 (`migrate20`)
+    // step's conversation, head and history columns to 12 (`migrate12`), its machine and slots to 13 (`migrate13`), the forecasts' finish times to 14 (`migrate14`), the `node` view's tasks to 15 (`migrate15`), the entity vectors' keys to fingerprints at 16 (`migrate16`), the lifecycles' rows at 17 (`migrate17`), the record mirrors' rows at 18 (`migrate18`), the entity vectors' skips at 19 (`migrate19`)
     let step = |conn: &mut Connection, to: u32, f: Upgrade| match f(conn) {
         Ok(_) => None,
         Err(e) => {
@@ -175,7 +175,7 @@ fn open(conn: &mut Connection, path: &Path, opts: &MigrateOpts) -> OpenOutcome {
             })
         }
     };
-    let steps: [(u32, Upgrade); 13] = [
+    let steps: [(u32, Upgrade); 12] = [
         (migrate8::SCHEMA, migrate8::upgrade),
         (migrate9::SCHEMA, migrate9::upgrade),
         (migrate10::SCHEMA, migrate10::upgrade),
@@ -188,7 +188,6 @@ fn open(conn: &mut Connection, path: &Path, opts: &MigrateOpts) -> OpenOutcome {
         (migrate17::SCHEMA, migrate17::upgrade),
         (migrate18::SCHEMA, migrate18::upgrade),
         (migrate19::SCHEMA, migrate19::upgrade),
-        (migrate20::SCHEMA, migrate20::upgrade),
     ];
     match open7(conn, path, opts) {
         OpenOutcome::Ready { schema } if schema < crate::store::SCHEMA => {
@@ -260,9 +259,6 @@ fn open7(conn: &mut Connection, path: &Path, opts: &MigrateOpts) -> OpenOutcome 
         },
         Ok(migrate19::SCHEMA) => OpenOutcome::Ready {
             schema: migrate19::SCHEMA,
-        },
-        Ok(migrate20::SCHEMA) => OpenOutcome::Ready {
-            schema: migrate20::SCHEMA,
         },
         Ok(s) if s > crate::store::SCHEMA => OpenOutcome::ReadOnly { schema: s },
         Ok(6) => match migrate(conn, path, opts) {

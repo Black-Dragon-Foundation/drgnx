@@ -972,23 +972,6 @@ pub fn of_file(word: &str, reason: Option<&str>, file: &str) -> (State, Value) {
     (state, json!({}))
 }
 
-/// The task row E when no state reads it ([`of_ent`] answers [`Corrupt`]: an import's bare `waiting` stored before
-/// births), as its word maps by [`of_file`]: the state, and the `data` patch that stores it (`data.state`, and for a
-/// piece of a file the kept word).  None for a row a state reads.  Only the move to schema 20 (`migrate20`) asks it:
-/// after it, every reader refuses such a row.
-pub(crate) fn of_unread_row(e: &Ent) -> Option<(State, Value)> {
-    of_ent(e).err()?;
-    let word = e.status.clone().unwrap_or_default();
-    let reason = e.data.get("status_reason").and_then(Value::as_str);
-    let file = e.data.pointer("/records/file").and_then(Value::as_str);
-    let (to, kept) = of_file(&word, reason, file.unwrap_or("work.db's move to schema 20"));
-    let mut patch = json!({"state": super::state_patch(KEYS, to.fields())});
-    if file.is_some() {
-        patch["records"] = kept;
-    }
-    Some((to, patch))
-}
-
 /// The `data.records` keys of a word no state holds, cleared.
 fn no_kept_word() -> Value {
     json!({"status_word": null, "status_reason": null})

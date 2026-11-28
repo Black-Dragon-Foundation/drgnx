@@ -888,20 +888,13 @@ its current version, so an edited entity is looked at again; the row holds no te
 (`muninn::embed::fill_chain`, through `urdr::graph::search::vec_skip`); an entity gone between the round's two reads is
 neither sent nor counted. `norn::migrate19` moves a schema-18 file to 19, making the table in one `BEGIN IMMEDIATE`
 transaction (a crash leaves 18); a new file has it from `GRAPH_DDL` already (`create table if not exists`). A file of
-schema 19 is `Ready { 19 }`. Tests:
+schema 19 is `Ready { 19 }` and one above it is read-only. Tests:
 `search_prefer::f6_a_denied_entity_is_recorded_and_not_listed_again`, and the opening rule's rows against
 `norn::store::SCHEMA`.
 
-## Schema 20: task rows no state reads become states (work tracking, births)
-
-`norn::migrate20` moves a schema-19 file to 20 in one `BEGIN IMMEDIATE` transaction (a crash leaves 19). Before births
-the records importer wrote a file's word straight into a task's `status` (a bare `waiting`, with no `on` and no bound):
-a row `task::of_ent` refuses (`Corrupt`). Each such row (a live task of no job) is rewritten through the mapping a
-birth uses (`task::of_file`, via `task::of_unread_row`): a wait word is `open`, its word and reason kept in
-`data.records.status_word`/`status_reason` for a piece of a file; and one `task` event per row (`op` `migrate`, `why`
-`migrate20::WHY`, `was` the old word), in one tx of the hub's (`migrate20`). After it every reader refuses such a row,
-with no special case. A file of schema 20 is `Ready { 20 }` and one above it is read-only. Test:
-`migrate20::tests::a_bare_waiting_task_becomes_open_with_its_word_kept_once`.
+Births (`docs/develop/records.md`, "Births") change no table: a store from before them may hold task rows the
+lifecycle cannot read (an import's bare `waiting`), refused as `Corrupt`. There is no migration before launch: such a
+store is moved aside, made again and its records imported again from the docs.
 
 ## Parsed entities (Task 15a)
 
