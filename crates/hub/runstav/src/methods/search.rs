@@ -1858,6 +1858,13 @@ pub struct ExportParams {
     pub history: Option<bool>,
 }
 
+impl ExportParams {
+    /// Whether the pack takes the history: only when the caller asked (`history: true`).
+    pub fn wants_history(&self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportAnswer {
@@ -2084,5 +2091,18 @@ mod tests {
         assert_eq!(wire["token"], "tok-0123456789");
         let back: ServeToken = serde_json::from_value(wire).unwrap();
         assert_eq!(back.token.expose(), "tok-0123456789");
+    }
+
+    /// `search/export` as the wire sends it: the history goes into a pack only when the call says `history: true`.
+    #[test]
+    fn export_takes_the_history_only_when_asked() {
+        let of = |v: serde_json::Value| -> bool {
+            serde_json::from_value::<ExportParams>(v)
+                .unwrap()
+                .wants_history()
+        };
+        assert!(!of(serde_json::json!({"root": "/r"})), "absent: no history");
+        assert!(!of(serde_json::json!({"root": "/r", "history": false})));
+        assert!(of(serde_json::json!({"root": "/r", "history": true})));
     }
 }

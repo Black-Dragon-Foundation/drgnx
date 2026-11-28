@@ -93,6 +93,8 @@ fn main() -> ExitCode {
         Command::Graph(g) => return code(ratatoskr::graph_cli::run(&Env::process(), g)),
         // The same: one call to the running hub.
         Command::Outside(o) => return code(ratatoskr::outside_cli::run(&Env::process(), o)),
+        // A blocking client too; the hook never starts a hub.
+        Command::Agents(a) => return code(ratatoskr::agents_cli::run(&Env::process(), a)),
         Command::Settings(s) => return code(ratatoskr::settings_cli::run(&Env::process(), s)),
         Command::Door(d) => return code(ratatoskr::door_cli::run(&Env::process(), d)),
         // Its own current-thread runtime for the download; never started but by this command.

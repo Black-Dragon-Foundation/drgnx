@@ -3,6 +3,8 @@
 //! process of its own is a `[[test]]` of its own in Cargo.toml, with the reason there, and is named in `APART`; the
 //! timing, sandbox and fleet files are modules of three more binaries (`tests/groups/<name>.rs`), also in `APART`.
 
+mod agents_hook;
+mod agents_setup;
 mod debug_lsp_command;
 mod embed_serve;
 mod gated;

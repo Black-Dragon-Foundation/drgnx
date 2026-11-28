@@ -47,6 +47,9 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr mcp-bridge --outside --kind KIND [--cwd DIR]   (an agent outside drgnx: stdio to the hub)\n\
     \x20      ratatoskr outside bind --kind K --root DIR --role manager|worker|chat | unbind ID | list   [--json]\n\
     \x20          (the outside agents you bind to a role in a project)\n\
+    \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]\n\
+    \x20          (the MCP servers, the hook, the skills and the rules an agent CLI needs to use drgnx's tools)\n\
+    \x20      ratatoskr agents hook pre-bash [--kind K] [--project DIR] | stats [--since D] [--json]   (the search-and-edit hook)\n\
     \x20      ratatoskr settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
     \x20      ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
     \x20      ratatoskr card list [--open] | settle CARD CHOICE   (answer what agents ask: ask_user, escalate, access, changes)\n\
@@ -134,6 +137,9 @@ pub enum Command {
     /// `outside bind|unbind|list`: the user's bindings of outside agents, a client of the running hub
     /// (`crate::outside_cli`).
     Outside(crate::outside_cli::OutsideCommand),
+    /// `agents hook pre-bash|stats` and `agents setup`: the agent kit for agent CLIs outside drgnx
+    /// (`crate::agents_cli`).
+    Agents(crate::agents_cli::AgentsCommand),
     /// `settings get|set`: the user's door to the settings files, a client of the running hub
     /// (`crate::settings_cli`).
     Settings(crate::settings_cli::SettingsCommand),
@@ -456,6 +462,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "store" => store(&mut p).map(Command::Store),
         "graph" => crate::graph_cli::parse(p.raw_args().map_err(e)?).map(Command::Graph),
         "outside" => crate::outside_cli::parse(p.raw_args().map_err(e)?).map(Command::Outside),
+        "agents" => crate::agents_cli::parse(p.raw_args().map_err(e)?).map(Command::Agents),
         "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
         group @ ("card" | "message" | "task" | "plan" | "records") => {
             crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door)

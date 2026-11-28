@@ -32,6 +32,7 @@ fn machine(arch: &str, gpus: Vec<HostGpu>, driver: Option<u32>, kfd: bool) -> Ma
         arch: arch.into(),
         gpus,
         nvidia_driver: driver,
+        nvidia_error: None,
         kfd,
     }
 }
@@ -127,6 +128,84 @@ fn nvidia_runs_cuda_by_its_driver() {
     let picks = vendor_picks(&none, &no_vis());
     assert_eq!(picks[0].asset.backend, "vulkan");
     assert!(picks[0].fallback.as_deref().unwrap().contains("nvidia-smi"));
+}
+
+/// An NVIDIA card whose driver was updated without a reboot: `nvidia-smi` runs but fails, the CUDA build would run once
+/// the driver answers, so the plan keeps CUDA and waits, naming the failure and the reboot, rather than drop to Vulkan.
+#[test]
+fn an_nvidia_gpu_whose_driver_does_not_answer_waits_for_cuda() {
+    let mut m = machine("x86_64", vec![nvidia()], None, false);
+    m.nvidia_error = Some("Failed to initialize NVML: Driver/library version mismatch".into());
+    let picks = vendor_picks(&m, &no_vis());
+    assert_eq!(picks[0].asset.backend, "cuda", "{picks:?}");
+    assert_eq!(picks[0].fallback, None);
+    let wait = picks[0].wait.as_deref().unwrap_or_default();
+    assert!(
+        wait.contains("nvidia-smi: Failed to initialize NVML: Driver/library version mismatch")
+            && wait.contains("reboot"),
+        "{wait}"
+    );
+    let listed = |_: &hrafn_embed::EngineAsset| None;
+    let p = plan(&picks, &Config::default(), &listed, &Rates::new(), false);
+    let why = p.wait_text().unwrap_or_default();
+    assert!(
+        why.contains("Driver/library version mismatch") && why.contains("reboot"),
+        "{why}"
+    );
+    // no nvidia-smi at all (no driver installed): Vulkan, as before
+    let none = machine("x86_64", vec![nvidia()], None, false);
+    let picks = vendor_picks(&none, &no_vis());
+    assert_eq!(picks[0].asset.backend, "vulkan");
+    assert_eq!(picks[0].wait, None);
+    // a failing nvidia-smi's first line, from its output, else its error stream; none when it answered
+    assert_eq!(
+        ratatoskr::search::engine_pick::smi_failure(
+            false,
+            "Failed to initialize NVML: Driver/library version mismatch\nNVML library version: 620.73\n",
+            ""
+        )
+        .as_deref(),
+        Some("Failed to initialize NVML: Driver/library version mismatch")
+    );
+    assert_eq!(
+        ratatoskr::search::engine_pick::smi_failure(false, "\n", "NVIDIA-SMI has failed\n")
+            .as_deref(),
+        Some("NVIDIA-SMI has failed")
+    );
+    assert_eq!(
+        ratatoskr::search::engine_pick::smi_failure(true, "NVIDIA RTX, 24564, 620.73.04\n", ""),
+        None
+    );
+}
+
+/// A plan that waits says what it saw on the way: a vendor on Vulkan, and why.
+#[test]
+fn a_wait_names_the_vendor_fallback() {
+    let m = machine(
+        "x86_64",
+        vec![gpu(Vendor::Amd, "AMD GPU", 16368, false, Some("gfx906"))],
+        None,
+        true,
+    );
+    let picks = vendor_picks(&m, &no_vis());
+    assert_eq!(picks[0].asset.backend, "vulkan");
+    let listed = |_: &hrafn_embed::EngineAsset| None;
+    let p = plan(&picks, &Config::default(), &listed, &Rates::new(), false);
+    let Plan::Wait { notes, .. } = &p else {
+        panic!("{p:?}")
+    };
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("AMD: Vulkan instead of the vendor build") && n.contains("gfx906")),
+        "{notes:?}"
+    );
+    let text = p.wait_text().unwrap_or_default();
+    assert!(
+        text.contains("does not answer") && text.contains("gfx906"),
+        "{text}"
+    );
+    assert_eq!(p.json()["notes"], serde_json::json!(notes));
 }
 
 #[test]
@@ -500,7 +579,7 @@ fn no_gpu_is_never_a_silent_cpu_index() {
     assert!(picks.is_empty());
     let listed = |_: &hrafn_embed::EngineAsset| None;
     let ask = plan(&picks, &Config::default(), &listed, &Rates::new(), false);
-    let Plan::Wait { why, options } = &ask else {
+    let Plan::Wait { why, options, .. } = &ask else {
         panic!("{ask:?}")
     };
     assert!(why.contains("your choice"), "{why}");
@@ -901,7 +980,7 @@ fn resolve_without_a_gpu_waits_for_the_users_choice_and_never_picks_the_cpu() {
         &EngineSettings::default(),
         false,
     );
-    let Plan::Wait { why, options } = &r.plan else {
+    let Plan::Wait { why, options, .. } = &r.plan else {
         panic!("{:?}", r.plan)
     };
     assert!(why.contains("your choice") && options.len() == 3);
