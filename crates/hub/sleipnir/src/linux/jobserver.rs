@@ -13,6 +13,9 @@ use rustix::fs::{CWD, FileType, Mode, OFlags};
 /// The fifo's name in the pool's folder.
 pub const FIFO: &str = "pool";
 
+/// The file beside the fifo that holds how many tokens exist, for a `serve` started again while jobs hold some.
+pub const TOTAL: &str = "pool.total";
+
 /// Where a job sees the fifo.
 pub const INSIDE: &str = "/jobserver";
 
@@ -36,8 +39,6 @@ impl Pool {
     /// `serve` before still run and may hold its tokens) it counts the tokens that `serve` recorded as existing less
     /// those it found in the fifo: the ones those jobs still hold, which come back as they return them. Without, none.
     pub fn open(dir: &Path, alive: bool) -> villa::Result<Pool> {
-        // stub: the record is not read
-        let _alive = alive;
         std::fs::create_dir_all(dir).map_err(|e| {
             villa::Error::io(format!("the jobserver: {}: {e}", dir.display())).with_source(e)
         })?;
@@ -53,14 +54,32 @@ impl Pool {
             Mode::empty(),
         )
         .map_err(|e| io("open its fifo", e))?;
+        let recorded = alive
+            .then(|| crate::fsio::read_to_string(dir.join(TOTAL)).ok())
+            .flatten()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
         let mut pool = Pool {
             path,
             fd,
             total: 0,
             target: 0,
         };
-        while pool.take_one()? {}
+        let mut drained = 0u32;
+        while pool.take_one()? {
+            drained += 1;
+        }
+        pool.total = recorded.saturating_sub(drained);
+        pool.record();
         Ok(pool)
+    }
+
+    /// The tokens that exist, written beside the fifo for the next `serve`'s [`Pool::open`].
+    fn record(&self) {
+        let at = self.path.with_file_name(TOTAL);
+        if let Err(e) = crate::fsio::write(&at, self.total.to_string()) {
+            crate::eline!("sleipnir serve: the jobserver: {}: {e}", at.display());
+        }
     }
 
     /// The fifo's path.
@@ -82,6 +101,15 @@ impl Pool {
     /// Moves the pool towards its target: writes tokens for a rise; for a fall reads out the tokens that are in the
     /// fifo now, and leaves the rest owed until their jobs return them (the next call). The tokens that exist after.
     pub fn settle(&mut self) -> villa::Result<u32> {
+        let before = self.total;
+        let out = self.settle_fifo();
+        if self.total != before {
+            self.record();
+        }
+        out
+    }
+
+    fn settle_fifo(&mut self) -> villa::Result<u32> {
         while self.total < self.target {
             match rustix::io::write(&self.fd, b"+") {
                 Ok(1) => self.total += 1,
