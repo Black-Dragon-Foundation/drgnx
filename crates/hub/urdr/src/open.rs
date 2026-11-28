@@ -135,6 +135,76 @@ mod tests {
         }
     }
 
+    /// The step of a read-write open (`open_store`'s own order) that failed, and how: none when every step passed.
+    fn open_steps(path: &Path, migrations: &[(u32, &str)]) -> Option<(&'static str, String)> {
+        let code = |e: &rusqlite::Error| match e {
+            rusqlite::Error::SqliteFailure(f, m) => {
+                format!("{} {:?} {m:?}", f.extended_code, f.code)
+            }
+            e => e.to_string(),
+        };
+        let err = |step: &'static str, e: &rusqlite::Error| Some((step, code(e)));
+        let ro = match open_readonly(path) {
+            Ok(c) => c,
+            Err(Error::Sqlite(e)) => return err("read-only open", &e),
+            Err(e) => return Some(("read-only open", e.to_string())),
+        };
+        if let Err(e) = migrate::schema(&ro) {
+            return Some(("read-only schema read", format!("{e:?}")));
+        }
+        drop(ro);
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let rw = match Connection::open_with_flags(path, flags) {
+            Ok(c) => c,
+            Err(e) => return err("read-write open", &e),
+        };
+        if let Err(e) = rw.busy_timeout(BUSY) {
+            return err("busy timeout", &e);
+        }
+        if let Err(e) = rw.pragma_update(None, "journal_mode", "wal") {
+            return err("journal_mode", &e);
+        }
+        if let Err(e) = rw.pragma_update(None, "synchronous", "FULL") {
+            return err("synchronous", &e);
+        }
+        if let Err(e) = migrate::run(&rw, migrations) {
+            return Some(("migrate", format!("{e:?}")));
+        }
+        None
+    }
+
+    /// A store opened while the last connection to it is still closing (a hub started while the old one ends: the old
+    /// store thread is told to stop and not waited for). Every step of the open waits on the busy timeout; none fails
+    /// with "database is locked" (the install proptest's reopen in mrg-h6).
+    #[test]
+    fn an_open_while_the_last_connection_closes_waits_for_it() {
+        const M: &[(u32, &str)] = &[(1, "create table t(x);")];
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("r.db");
+        let spec = || StoreSpec {
+            path: file.clone(),
+            mode: Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: true,
+            },
+            migrations: M,
+        };
+        saman::block_on_current(async {
+            for round in 0..1000 {
+                let (store, h) = crate::Store::spawn(spec()).unwrap();
+                h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                    .await
+                    .unwrap();
+                drop(h);
+                // stopped, not joined: its thread closes the connection (checkpoint, WAL removed) while we open
+                drop(store);
+                if let Some((step, e)) = open_steps(&file, M) {
+                    panic!("round {round}: {step} failed: {e}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn read_write_existing_never_creates_or_migrates() {
         let dir = tempfile::tempdir().unwrap();
