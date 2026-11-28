@@ -40,10 +40,12 @@ pub struct HistRow {
 /// (the selector dialect and the class it gives the selection, [`crate::dialect::class_of`]) and the tree's size bucket
 /// (`Derived::tree_bucket`), or else the command with paths normalised (the job's tree and any
 /// `.claude/worktrees/<name>` path become `{tree}`, a `.claude/tmp` path `{tmp}`), so a command run from two worktrees
-/// has one history.
+/// has one history. The project is last in both: one project's runs never size another's (two fixtures' `test` stages
+/// are two histories), and the suite's name stays the third part (`jobs history NAME`).
 pub fn history_key(spec: &JobSpec) -> String {
     const SEP: char = '\u{1f}';
     let kind = spec.kind.name();
+    let project = &spec.project.0;
     if let Some(suite) = &spec.suite {
         let dialect = spec.derived.dialect.as_deref();
         let class = crate::dialect::class_of(dialect, spec.select.as_deref());
@@ -52,11 +54,16 @@ pub fn history_key(spec: &JobSpec) -> String {
             .tree_bucket
             .map_or(String::new(), |b| b.to_string());
         let dialect = dialect.unwrap_or("");
-        return format!("{kind}{SEP}suite{SEP}{suite}{SEP}{dialect}{SEP}{class}{SEP}{bucket}");
+        return format!(
+            "{kind}{SEP}suite{SEP}{suite}{SEP}{dialect}{SEP}{class}{SEP}{bucket}{SEP}{project}"
+        );
     }
     let tree = spec.tree.to_string_lossy();
     let args: Vec<String> = spec.command.iter().map(|a| normalise(a, &tree)).collect();
-    format!("{kind}{SEP}cmd{SEP}{}", args.join(&SEP.to_string()))
+    format!(
+        "{kind}{SEP}cmd{SEP}{}{SEP}project={project}",
+        args.join(&SEP.to_string())
+    )
 }
 
 /// The start of the path that contains byte `at`: the arg's start, or just after a space, `=` or `:`.
