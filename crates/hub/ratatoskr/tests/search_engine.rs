@@ -232,6 +232,58 @@ fn a_longer_batch_never_starts_the_engine_again() {
     });
 }
 
+/// A request past the spec's context goes in several batches to the one engine: it is never started past the spec.
+#[test]
+fn a_request_past_the_spec_context_is_split_and_never_starts_past_it() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.record.max_tokens = 4096;
+        spec.ubatch = 4096;
+        let e = LocalEngine::new(spec);
+        let long: Vec<String> = (0..4).map(|i| format!("{i}{}", "z".repeat(3000))).collect();
+        assert_eq!(e.embed_docs(&long).await.unwrap().len(), 4);
+        let starts = r.starts();
+        assert_eq!(starts.len(), 1, "one start: {starts:?}");
+        assert_eq!(flag_after(&starts[0], "-c").as_deref(), Some("8192"));
+        let embeds = r.embeds();
+        assert!(
+            embeds.len() >= 3,
+            "split in batches of the ubatch: {embeds:?}"
+        );
+        for b in &embeds {
+            let bytes: usize = b.iter().map(String::len).sum();
+            assert!(bytes <= 8192, "no batch past the spec's context: {bytes}");
+        }
+        e.close().await;
+    });
+}
+
+/// A device without the memory for the whole context keeps the batch's own (rounded up to 512), and a longer batch
+/// starts it again with more, as before.
+#[test]
+fn a_device_short_of_memory_starts_at_the_batch_context() {
+    on_hub_runtime(async {
+        // the whole context needs about 3,372 MiB with no model file; 2,048 needs about 1,068
+        let r = rig_with_devices("  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 2000 MiB free)\n");
+        let mut spec = r.spec();
+        spec.device = Some("ROCm0".into());
+        spec.record.max_tokens = 4096;
+        spec.ubatch = 4096;
+        let e = LocalEngine::new(spec);
+        e.embed_docs(&texts(&["a short one"])).await.unwrap();
+        e.embed_docs(&["y".repeat(1500)]).await.unwrap();
+        let starts = r.starts();
+        let c: Vec<Option<String>> = starts.iter().map(|a| flag_after(a, "-c")).collect();
+        assert_eq!(
+            c,
+            vec![Some("512".into()), Some("2048".into())],
+            "the batch's own context, then more: {starts:?}"
+        );
+        e.close().await;
+    });
+}
+
 #[test]
 fn engine_never_truncates() {
     on_hub_runtime(async {
