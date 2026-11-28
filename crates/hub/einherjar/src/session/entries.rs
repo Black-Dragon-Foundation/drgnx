@@ -25,8 +25,6 @@ impl State {
             steps_begun: 0,
             mcp_begun: Vec::new(),
             live_out: Vec::new(),
-            wheel: Wheel::Free,
-            wheel_base: None,
             follow_tool: None,
             plan_now: None,
             concluded: Default::default(),
@@ -345,7 +343,7 @@ impl State {
                 self.wait_end();
             }
         }
-        out.held = wheel::turn_ended(&mut self.wheel, &fx);
+        out.held = fx.contains(&TurnEffect::WheelHeld);
         out.fx = fx;
         out
     }

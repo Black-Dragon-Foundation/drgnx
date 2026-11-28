@@ -48,7 +48,7 @@ use super::lock as plock;
 use super::queue::{Origin, Queued};
 use super::rewind::RestoreLevel;
 use super::transcript;
-use super::wheel::{self, Wheel};
+use super::wheel;
 use crate::dispatch::Caller;
 use crate::host::Host;
 use crate::matrix_gate::{ActionCtx, Gate, MatrixGate};
@@ -56,6 +56,7 @@ use crate::settings::AgentProfile;
 use crate::settings::profiles::Mode as ProfileMode;
 use hermod::schema::v1::{ReadTextFileResponse, RequestPermissionResponse, WriteTextFileResponse};
 use hermod::{Conn, ConnOpts, Event, Incoming, SessionId};
+use life::WheelHold;
 use norn::matrix::{Action, Who};
 use runstav::methods::Empty;
 use runstav::methods::agents::{
@@ -228,10 +229,6 @@ struct State {
     mcp_begun: Vec<(i64, String)>,
     /// What the updates since the reader last looked tell the presence model, by tool call.
     live_out: Vec<(String, LiveOut)>,
-    /// Who drives: the agent, or the user holding (or taking) its wheel ([`super::wheel`]).
-    wheel: Wheel,
-    /// The step snapshot taken when the hold began: what the give measures the user's changes from.
-    wheel_base: Option<String>,
     /// The tool entry the last update changed, for the follow feed ([`crate::follow`]).
     follow_tool: Option<usize>,
     /// The plan's `in_progress` entry, the follow feed's line when the agent sends plans.
@@ -1070,7 +1067,7 @@ impl Session {
             mode: self.mode,
             queue: st.core.queue().texts(),
             // a take holds the queue at once, though the turn it stops ends after its tool call
-            paused: (st.core.paused() || st.wheel != Wheel::Free).then_some(true),
+            paused: (st.core.paused() || st.core.wheel().is_some()).then_some(true),
             permissions: st.permissions.iter().map(|p| p.public.clone()).collect(),
             reviews: Vec::new(),
             usage: st.usage.clone(),
@@ -1098,7 +1095,7 @@ impl Session {
             panel: self.panel.snapshot(),
             waiting: self.pair.waiting(&self.id),
             paired: self.pair.paired_now(&self.id),
-            held_by: (st.wheel != Wheel::Free).then(|| "user".to_string()),
+            held_by: st.core.wheel().map(|_| "user".to_string()),
             model: self.conn.reported_model(&self.acp),
             mcp: self.mcp_servers.clone(),
             background: st.background_view(self.own_jobs()),
@@ -1227,7 +1224,7 @@ impl Session {
         }
         let stepped = {
             let mut st = lock(&self.state);
-            if !st.core.paused() || st.wheel != Wheel::Free {
+            if !st.core.paused() || st.core.wheel().is_some() {
                 return false;
             }
             st.turn_step(TurnEvent::QueueEdited(QueueEdit::Resume(wheel::give_text(
@@ -1243,15 +1240,14 @@ impl Session {
     pub fn wheel_take(self: &Arc<Self>) -> Result<(), Error> {
         let stepped = {
             let mut st = lock(&self.state);
-            let st = &mut *st;
-            let (taken, fx) =
-                wheel::take(&mut st.wheel, &mut st.core).map_err(|m| invalid("id", m))?;
+            let (taken, fx) = st
+                .core
+                .take_wheel()
+                .map_err(|e| invalid("id", e.message()))?;
             if taken == wheel::Taken::Already {
                 return Ok(());
             }
-            let mut stepped = st.stepped(fx);
-            stepped.held |= taken == wheel::Taken::Held;
-            stepped
+            st.stepped(fx)
         };
         // a paired chat's door closes at the take: its writes still queued in an editor are dropped
         self.pair.hold(&self.id, true);
@@ -1272,7 +1268,9 @@ impl Session {
                 None => None,
             };
             let op = me.history_boundary().await;
-            lock(&me.state).wheel_base = wheel::HeldAt { tree, op }.to_store();
+            lock(&me.state)
+                .core
+                .set_wheel_base(wheel::HeldAt { tree, op }.to_store());
             me.persist_wheel();
             me.changed();
             me.editors.broadcast(
@@ -1289,10 +1287,10 @@ impl Session {
     /// its buffers there first (refused while one stays unsaved); then the user's changes since the hold go to the
     /// agent first ([`wheel::give_text`]), its queue after, and `agent-wheel free`.
     pub async fn wheel_give(self: &Arc<Self>) -> Result<(), Error> {
-        let base = {
-            let st = lock(&self.state);
-            wheel::can_give(st.wheel).map_err(refuse)?;
-            wheel::HeldAt::from_store(st.wheel_base.as_deref())
+        let base = match lock(&self.state).core.wheel() {
+            Some(WheelHold::Held { base }) => wheel::HeldAt::from_store(base.as_deref()),
+            Some(WheelHold::Taking) => return Err(refuse(wheel::NOT_YET)),
+            None => return Err(refuse(wheel::NOT_HELD)),
         };
         let snapshot = if wheel::saves_on_give(self.role) {
             let cwd = self.cwd.to_string_lossy().into_owned();
@@ -1326,10 +1324,10 @@ impl Session {
         let diff = format!("{history}{}", wheel::untracked_only(&snapshot, &tracked));
         let stepped = {
             let mut st = lock(&self.state);
-            let st = &mut *st;
-            let fx = wheel::give(&mut st.wheel, &mut st.core, wheel::give_text(&diff))
-                .map_err(refuse)?;
-            st.wheel_base = None;
+            let fx = st
+                .core
+                .give_wheel(wheel::give_text(&diff))
+                .map_err(|e| refuse(e.message()))?;
             st.stepped(fx)
         };
         self.pair.hold(&self.id, false);
@@ -1380,8 +1378,13 @@ impl Session {
     fn persist_wheel(&self) {
         let Some(store) = &self.store else { return };
         let st = lock(&self.state);
-        let held = st.wheel != Wheel::Free;
-        let (store, sid, base) = (store.clone(), self.id.clone(), st.wheel_base.clone());
+        let wheel = st.core.wheel();
+        let held = wheel.is_some();
+        let base = match wheel {
+            Some(WheelHold::Held { base }) => base,
+            _ => None,
+        };
+        let (store, sid) = (store.clone(), self.id.clone());
         self.disk.push(
             format!("session {sid}: the wheel's hold not kept"),
             move || store.save_wheel(&sid, held, base.as_deref()),
@@ -1409,7 +1412,7 @@ impl Session {
                 .and_then(|u| Some(u.used? / u.size.filter(|s| *s > 0.0)?)),
             context_tokens: st.usage.as_ref().and_then(|u| u.used),
             jobs: self.live.ids(&self.id),
-            held: st.wheel != Wheel::Free,
+            held: st.core.wheel().is_some(),
         }
     }
 

@@ -9,7 +9,8 @@
 //! - A resume is single-flight: a second one while `Resuming` launches nothing ([`Effect::Join`]).
 
 use super::super::queue::{Queue, Queued};
-use super::turn_core::{HoldSource, TurnCore, TurnEffect, TurnEvent};
+use super::turn_core::{HoldSource, KillWhy, TurnCore, TurnEffect, TurnEvent};
+use runstav::methods::agents::SessionStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -390,30 +391,464 @@ pub enum UserWait {
 }
 
 /// The one writer: EV applied to ROW (and to CORE, its process's turn core, for a turn's events) at NOW under POLICY,
-/// with what the shell is to do once the row is written.
+/// with what the shell is to do once the row is written.  Every change moves the row's version; a change of state
+/// sets its `since`.  An ended session refuses everything ([`Refusal::Ended`]).
 pub fn transition(
-    _row: &mut Row,
-    _core: &mut TurnCore,
-    _ev: Event,
-    _now: Stamp,
-    _policy: &Policy,
+    row: &mut Row,
+    core: &mut TurnCore,
+    ev: Event,
+    now: Stamp,
+    policy: &Policy,
 ) -> Vec<Effect> {
-    Vec::new()
+    if matches!(row.life, Life::Ended { .. }) {
+        return vec![Effect::Refused(Refusal::Ended)];
+    }
+    let before = std::mem::discriminant(&row.life);
+    let fx = step(row, core, ev, now, policy);
+    if !matches!(fx.as_slice(), [Effect::Refused(_)]) {
+        row.rev += 1;
+        if std::mem::discriminant(&row.life) != before {
+            row.since = now;
+        }
+    }
+    fx
 }
 
-/// ROW after a restart at NOW, and what the hub does to bring it back ([`Row`]'s restart story).
-pub fn restart(row: &Row, _now: Stamp) -> (Row, Vec<Effect>) {
+/// The epoch of the process a live or waiting session runs.
+fn process(life: &Life) -> Option<u64> {
+    match life {
+        Life::Live { epoch } | Life::Waiting { epoch, .. } => Some(*epoch),
+        _ => None,
+    }
+}
+
+/// A new launch's epoch: above every earlier one (the last one's plus one, or past the row's version where the state
+/// keeps none: each transition moves the version and starts at most one epoch).
+fn next_epoch(row: &Row) -> u64 {
+    match &row.life {
+        Life::Starting { epoch }
+        | Life::Live { epoch }
+        | Life::Waiting { epoch, .. }
+        | Life::Resuming { epoch, .. }
+        | Life::Detached { epoch, .. } => epoch + 1,
+        _ => row.rev + 1,
+    }
+}
+
+/// ROW resuming for CAUSE: a new epoch and its launch.
+fn resume(row: &mut Row, cause: ResumeCause) -> Vec<Effect> {
+    let epoch = next_epoch(row);
+    row.life = Life::Resuming {
+        epoch,
+        cause: cause.clone(),
+        tries: 0,
+        retry_at: None,
+    };
+    row.turn = TurnMark::Idle;
+    vec![Effect::Launch { epoch, cause }]
+}
+
+/// ROW ended for REASON at NOW: its process's list first when it has one (with what CORE does about its process
+/// ending), then the session's.
+fn end(row: &mut Row, core: &mut TurnCore, reason: EndReason, now: Stamp) -> Vec<Effect> {
+    let mut fx = Vec::new();
+    if process(&row.life).is_some() {
+        fx.extend(
+            core.step(TurnEvent::Kill { why: KillWhy::User })
+                .into_iter()
+                .map(Effect::Turn),
+        );
+        fx.push(Effect::ProcessGone);
+    }
+    row.turn = TurnMark::Idle;
+    row.life = Life::Ended {
+        reason: reason.clone(),
+        at: now,
+    };
+    fx.push(Effect::SessionEnd(reason));
+    fx
+}
+
+/// The row as CORE keeps the turn, the queue and the holds, and whether the process waits on a job (entering the wait
+/// arms its close).
+fn sync(row: &mut Row, core: &TurnCore, now: Stamp, policy: &Policy, fx: &mut Vec<Effect>) {
+    row.turn = core.mark();
+    row.holds = core.holds();
+    row.queue = core.kept();
+    let Some(epoch) = process(&row.life) else {
+        return;
+    };
+    match (core.status(), &row.life) {
+        (SessionStatus::Waiting, Life::Live { .. }) => {
+            let close_at = policy.close_idle.map(|c| now + c);
+            row.life = Life::Waiting { epoch, close_at };
+            if let Some(at) = close_at {
+                fx.push(Effect::Arm {
+                    at,
+                    timer: Timer::CloseIdle,
+                });
+            }
+        }
+        (SessionStatus::Idle | SessionStatus::Busy, Life::Waiting { .. }) => {
+            row.life = Life::Live { epoch };
+        }
+        _ => {}
+    }
+}
+
+/// EV through the process's turn core, the row kept with it.
+fn through_core(
+    row: &mut Row,
+    core: &mut TurnCore,
+    ev: TurnEvent,
+    now: Stamp,
+    policy: &Policy,
+) -> Vec<Effect> {
+    let mut fx: Vec<Effect> = core.step(ev).into_iter().map(Effect::Turn).collect();
+    sync(row, core, now, policy, &mut fx);
+    fx
+}
+
+/// ITEM for a session with no process: it waits in the row's queue.
+fn queue_in_row(row: &mut Row, item: Queued) {
+    row.queue
+        .push_keyed(item.text, item.origin, item.steer, item.key);
+}
+
+/// A prompt (a send or a wake, ITEM) for the session as it stands; with no process, CAUSE resumes it (none: it waits
+/// in the row, as a wake to an exited session does).
+fn prompt(
+    row: &mut Row,
+    core: &mut TurnCore,
+    item: Queued,
+    cause: Option<ResumeCause>,
+    now: Stamp,
+    policy: &Policy,
+) -> Vec<Effect> {
+    match &row.life {
+        Life::Live { .. } | Life::Waiting { .. } => through_core(
+            row,
+            core,
+            TurnEvent::Send {
+                item,
+                steer_mode: false,
+                if_free: false,
+            },
+            now,
+            policy,
+        ),
+        Life::Starting { epoch } | Life::Resuming { epoch, .. } => {
+            let epoch = *epoch;
+            queue_in_row(row, item);
+            vec![Effect::Join { epoch }]
+        }
+        Life::Detached { .. } => {
+            queue_in_row(row, item);
+            Vec::new()
+        }
+        Life::Closed { .. } | Life::Exited { .. } => {
+            queue_in_row(row, item);
+            match cause {
+                Some(cause) => resume(row, cause),
+                None => Vec::new(),
+            }
+        }
+        Life::Ended { .. } => vec![Effect::Refused(Refusal::Ended)],
+    }
+}
+
+fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Policy) -> Vec<Effect> {
+    match ev {
+        Event::Turn(ev) => {
+            if process(&row.life).is_none() {
+                return vec![Effect::Refused(Refusal::NoProcess)];
+            }
+            through_core(row, core, ev, now, policy)
+        }
+        Event::Launched { epoch } => {
+            let landed = matches!(
+                row.life,
+                Life::Starting { epoch: e } | Life::Resuming { epoch: e, .. } if e == epoch
+            );
+            if !landed {
+                // a launch of an older epoch that lands late: not this session's process
+                return Vec::new();
+            }
+            row.life = Life::Live { epoch };
+            *core = core_of(row);
+            core.ready(false);
+            let mut fx = vec![Effect::Install { epoch }];
+            fx.extend(core.start_next().into_iter().map(Effect::Turn));
+            sync(row, core, now, policy, &mut fx);
+            fx
+        }
+        Event::LaunchFailed { epoch, why } => {
+            let (cause, tries) = match &row.life {
+                Life::Starting { epoch: e } if *e == epoch => (None, 0),
+                Life::Resuming {
+                    epoch: e,
+                    cause,
+                    tries,
+                    ..
+                } if *e == epoch => (Some(cause.clone()), *tries),
+                _ => return Vec::new(),
+            };
+            let why = match why {
+                LaunchFail::ProfileGone { name } => {
+                    return end(row, core, EndReason::ProfileGone { name }, now);
+                }
+                LaunchFail::Refused { why } => why,
+            };
+            let tries = tries + 1;
+            // a first start that fails is the start's failure; a resume is tried again at its backoff
+            let (Some(cause), Some(wait)) = (cause, RESUME_BACKOFF.get(tries as usize - 1)) else {
+                return end(row, core, EndReason::ResumeFailed { tries, why }, now);
+            };
+            let at = now + wait;
+            row.life = Life::Resuming {
+                epoch,
+                cause,
+                tries,
+                retry_at: Some(at),
+            };
+            vec![Effect::Arm {
+                at,
+                timer: Timer::Retry,
+            }]
+        }
+        Event::Wake { job, item } => {
+            // a wake brings a closed session back; an exited one waits for the user, its wake queued
+            let cause = matches!(row.life, Life::Closed { .. }).then_some(ResumeCause::Wake(job));
+            prompt(row, core, item, cause, now, policy)
+        }
+        Event::UserSend(item) => prompt(row, core, item, Some(ResumeCause::UserSend), now, policy),
+        Event::Resume => match &row.life {
+            Life::Closed { .. } | Life::Exited { .. } => resume(row, ResumeCause::UserSend),
+            Life::Starting { epoch } | Life::Resuming { epoch, .. } => {
+                vec![Effect::Join { epoch: *epoch }]
+            }
+            _ => Vec::new(),
+        },
+        Event::Detach(swap) => {
+            let Some(epoch) = process(&row.life) else {
+                return Vec::new();
+            };
+            let mut fx = through_core(row, core, TurnEvent::Detach, now, policy);
+            fx.push(Effect::ProcessGone);
+            let deadline = now + DETACH_DEADLINE;
+            row.turn = TurnMark::Idle;
+            row.life = Life::Detached {
+                epoch,
+                swap,
+                deadline,
+            };
+            fx.push(Effect::Arm {
+                at: deadline,
+                timer: Timer::DetachDue,
+            });
+            fx
+        }
+        Event::Reattach => {
+            let Life::Detached { swap, .. } = &row.life else {
+                return Vec::new();
+            };
+            let cause = match swap {
+                SwapKind::Rewind => ResumeCause::Rewind,
+                SwapKind::Rotate => ResumeCause::Rotate,
+                SwapKind::Move => ResumeCause::Move,
+            };
+            resume(row, cause)
+        }
+        Event::Exited(exit) => {
+            if process(&row.life).is_none() {
+                // no process of this session's runs: a launch's own failure comes as `LaunchFailed`
+                return Vec::new();
+            }
+            let mut fx: Vec<Effect> = core
+                .step(TurnEvent::Exited)
+                .into_iter()
+                .map(Effect::Turn)
+                .collect();
+            row.holds = core.holds();
+            row.queue = core.kept();
+            row.turn = TurnMark::Idle;
+            fx.push(Effect::ProcessGone);
+            row.life = Life::Exited {
+                exit: exit.clone(),
+                at: now,
+            };
+            if exit.stop_due {
+                // the hub ended it at a Stop's deadline: the user chooses
+                return fx;
+            }
+            match policy.after_exit {
+                AfterExit::Wait => {}
+                AfterExit::End => {
+                    row.life = Life::Ended {
+                        reason: EndReason::AgentExit { exit: exit.clone() },
+                        at: now,
+                    };
+                    fx.push(Effect::SessionEnd(EndReason::AgentExit { exit }));
+                }
+                AfterExit::Relaunch => {
+                    row.relaunches
+                        .retain(|at| now.saturating_sub(*at) < RELAUNCH_WINDOW);
+                    if row.relaunches.len() < policy.relaunch_limit as usize {
+                        row.relaunches.push(now);
+                        fx.extend(resume(row, ResumeCause::Exit));
+                    }
+                }
+            }
+            fx
+        }
+        Event::LockBroken(why) => end(row, core, EndReason::LockBroken { why }, now),
+        Event::Kill => end(row, core, EndReason::UserKill, now),
+        Event::Stop => match &row.life {
+            Life::Live { .. } if core.status() == SessionStatus::Busy => {
+                through_core(row, core, TurnEvent::Stop, now, policy)
+            }
+            Life::Exited { exit, .. } => {
+                let exit = exit.clone();
+                end(row, core, EndReason::AgentExit { exit }, now)
+            }
+            _ => end(row, core, EndReason::UserStop, now),
+        },
+        Event::Due(Timer::CloseIdle) => {
+            if !matches!(row.life, Life::Waiting { .. }) {
+                return Vec::new();
+            }
+            row.queue = core.kept();
+            row.holds = core.holds();
+            row.turn = TurnMark::Idle;
+            row.life = Life::Closed {
+                why: CloseWhy::IdleOnJob,
+            };
+            vec![Effect::CloseProcess, Effect::ProcessGone]
+        }
+        Event::Due(Timer::Retry) => match &row.life {
+            Life::Resuming {
+                epoch,
+                cause,
+                tries,
+                retry_at: Some(_),
+            } => {
+                let (epoch, cause, tries) = (epoch + 1, cause.clone(), *tries);
+                row.life = Life::Resuming {
+                    epoch,
+                    cause: cause.clone(),
+                    tries,
+                    retry_at: None,
+                };
+                vec![Effect::Launch { epoch, cause }]
+            }
+            _ => Vec::new(),
+        },
+        Event::Due(Timer::DetachDue) => {
+            if !matches!(row.life, Life::Detached { .. }) {
+                return Vec::new();
+            }
+            row.life = Life::Closed {
+                why: CloseWhy::Detached,
+            };
+            Vec::new()
+        }
+    }
+}
+
+/// ROW after a restart at NOW, and what the hub does to bring it back ([`Row`]'s restart story), read from the row
+/// alone.  A second restart changes nothing more.
+///
+/// - A process that ran is gone: `Starting`, `Live` and `Waiting` resume (a new epoch); a resume waiting on its retry
+///   is retried now under a new epoch, its tries kept, and a launch under way is launched again under its own (none
+///   of it ran); a swap that never got its new conversation is `Closed`; `Closed`, `Exited` and `Ended` stay.
+/// - A turn whose prompt never reached the agent is at the queue's front already; one that reached it is interrupted
+///   (`Hold::Error(Interrupted)`).
+/// - The holds on a running turn (the pauses) drop with it; the user's stay; a wheel being taken is held.
+pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
     let mut r = row.clone();
     r.rev += 1;
-    (r, Vec::new())
+    let before = std::mem::discriminant(&r.life);
+    if matches!(r.turn, TurnMark::Sent | TurnMark::Cancelling) {
+        r.holds.insert(Hold::Error {
+            kind: ErrorKind::Interrupted,
+        });
+    }
+    r.turn = TurnMark::Idle;
+    let taking = Hold::Wheel {
+        wheel: WheelHold::Taking,
+    };
+    if r.holds.remove(&taking) {
+        r.holds.insert(Hold::Wheel {
+            wheel: WheelHold::Held { base: None },
+        });
+    }
+    r.holds.retain(|h| !matches!(h, Hold::Pause { .. }));
+    let mut fx = Vec::new();
+    match r.life.clone() {
+        Life::Starting { .. } | Life::Live { .. } | Life::Waiting { .. } => {
+            fx = resume(&mut r, ResumeCause::Restart);
+        }
+        Life::Resuming {
+            epoch,
+            cause,
+            tries,
+            retry_at,
+        } => {
+            // one waiting on its retry is retried now, under a new epoch; a launch under way (none of it ran) is
+            // launched again under its own, so a second restart changes nothing
+            let epoch = if retry_at.is_some() { epoch + 1 } else { epoch };
+            r.life = Life::Resuming {
+                epoch,
+                cause: cause.clone(),
+                tries,
+                retry_at: None,
+            };
+            fx.push(Effect::Launch { epoch, cause });
+        }
+        Life::Detached { .. } => {
+            r.life = Life::Closed {
+                why: CloseWhy::Detached,
+            };
+        }
+        Life::Closed { .. } | Life::Exited { .. } | Life::Ended { .. } => {}
+    }
+    if std::mem::discriminant(&r.life) != before {
+        r.since = now;
+    }
+    (r, fx)
 }
 
 /// A turn core for ROW's process, as the row keeps it: its queue and holds.
-pub fn core_of(_row: &Row) -> TurnCore {
-    TurnCore::new()
+pub fn core_of(row: &Row) -> TurnCore {
+    TurnCore::restored(row.queue.clone(), row.holds.clone())
 }
 
-/// What ROW (with CORE) waits on; none while a turn runs.
-pub fn waiting_on(_row: &Row, _core: &TurnCore) -> Option<WaitsOn> {
-    None
+/// What ROW (with CORE) waits on; none while a turn runs and asks nothing.
+pub fn waiting_on(row: &Row, core: &TurnCore) -> Option<WaitsOn> {
+    match &row.life {
+        Life::Live { .. } => {
+            if core.status() == SessionStatus::Busy {
+                return core.asking().then_some(WaitsOn::User(UserWait::Permission));
+            }
+            let w = if core.wheel().is_some() {
+                UserWait::Wheel
+            } else if !row.holds.is_empty() {
+                UserWait::Held
+            } else {
+                UserWait::Message
+            };
+            Some(WaitsOn::User(w))
+        }
+        Life::Waiting { close_at, .. } => Some(WaitsOn::Job {
+            close_at: *close_at,
+        }),
+        Life::Closed { .. } => Some(WaitsOn::User(UserWait::Message)),
+        Life::Starting { .. } => Some(WaitsOn::Hub { at: None }),
+        Life::Resuming { retry_at, .. } => Some(WaitsOn::Hub { at: *retry_at }),
+        Life::Detached { deadline, .. } => Some(WaitsOn::Hub {
+            at: Some(*deadline),
+        }),
+        Life::Exited { .. } => Some(WaitsOn::User(UserWait::Exited)),
+        Life::Ended { .. } => None,
+    }
 }

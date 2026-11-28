@@ -15,25 +15,16 @@
 //!   the files the editor tracks (its documents hold the user's unsaved typing), and the step snapshot's for the rest.
 //! - The hold survives an editor's disconnect and a hub restart (kept beside the queue on disk).
 //!
-//! The order logic is here, without I/O: [`take`], [`turn_ended`] and [`give`] step the wheel and the session's turn
-//! core together, under the session's lock.
+//! The order logic is the session's turn core's, without I/O: the wheel is one of its holds
+//! ([`super::session::life::Hold::Wheel`]), taken by [`TurnCore::take_wheel`], held when the turn it stopped no longer
+//! runs however it stops ([`super::session::turn_core::TurnEffect::WheelHeld`]), given back by
+//! [`TurnCore::give_wheel`].
+//!
+//! [`TurnCore::take_wheel`]: super::session::turn_core::TurnCore::take_wheel
+//! [`TurnCore::give_wheel`]: super::session::turn_core::TurnCore::give_wheel
 
 use super::queue::{Origin, Queued};
-use super::session::turn_core::{HoldSource, QueueEdit, TurnCore, TurnEffect, TurnEvent};
-use runstav::methods::agents::SessionStatus;
 use runstav::methods::matrix::Role;
-
-/// Where a session's wheel is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Wheel {
-    /// The agent drives.
-    #[default]
-    Free,
-    /// The user took it while a turn ran: the turn ends after its tool call.
-    Taking,
-    /// The turn has ended: nothing of the agent's is written until the give.
-    Held,
-}
 
 /// What a take did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,62 +110,6 @@ pub fn untracked_only(diff: &str, tracked: &[String]) -> String {
     out
 }
 
-/// The user takes the wheel: the turn running is paused after its tool call (`PauseAfterTool`) and no turn
-/// starts until the give.  Refused when the session has exited.
-pub(crate) fn take(
-    w: &mut Wheel,
-    core: &mut TurnCore,
-) -> Result<(Taken, Vec<TurnEffect>), &'static str> {
-    if *w != Wheel::Free {
-        return Ok((Taken::Already, Vec::new()));
-    }
-    let fx = core.step(TurnEvent::PauseAfterTool {
-        source: HoldSource::Wheel,
-    });
-    if fx.contains(&TurnEffect::Exited) {
-        return Err("the session has exited");
-    }
-    core.set_wheel(true);
-    if core.status() == SessionStatus::Busy {
-        *w = Wheel::Taking;
-        Ok((Taken::Taking, fx))
-    } else {
-        *w = Wheel::Held;
-        Ok((Taken::Held, fx))
-    }
-}
-
-/// A turn core step's effects FX: a turn's end while the wheel is being taken makes it held (true, once).
-pub fn turn_ended(w: &mut Wheel, fx: &[TurnEffect]) -> bool {
-    if *w == Wheel::Taking && fx.iter().any(|e| matches!(e, TurnEffect::EndTurn { .. })) {
-        *w = Wheel::Held;
-        true
-    } else {
-        false
-    }
-}
-
-/// Whether a give may start now: only once held.
-pub(crate) fn can_give(w: Wheel) -> Result<(), &'static str> {
-    match w {
-        Wheel::Held => Ok(()),
-        Wheel::Taking => Err(NOT_YET),
-        Wheel::Free => Err(NOT_HELD),
-    }
-}
-
-/// The user gives the wheel back: ITEM (the give's prompt) goes first, the hold lifts and the next turn starts.
-/// Refused until held.
-pub(crate) fn give(
-    w: &mut Wheel,
-    core: &mut TurnCore,
-    item: Queued,
-) -> Result<Vec<TurnEffect>, &'static str> {
-    can_give(*w)?;
-    *w = Wheel::Free;
-    Ok(core.step(TurnEvent::QueueEdited(QueueEdit::Resume(item))))
-}
-
 /// Whether a give asks the editor to save first: a session in a worktree of its own does; a chat works in the user's
 /// checkout, where give saves nothing.
 pub fn saves_on_give(role: Role) -> bool {
@@ -217,7 +152,19 @@ mod tests {
     //! The wheel in every order of the user's take and give, the agent's tool call and answer, and a delivery
     //! (skuld), within the declared events; and its pure parts.
     use super::*;
+    use crate::session::life::WheelHold;
+    use crate::session::turn_core::{QueueEdit, TurnCore, TurnEffect, TurnEvent};
+    use runstav::methods::agents::SessionStatus;
     use skuld::{Bound, Core, Mode, Partial, every_order};
+
+    /// Where the core's wheel is: `free`, `taking` or `held`.
+    fn at(core: &TurnCore) -> &'static str {
+        match core.wheel() {
+            None => "free",
+            Some(WheelHold::Taking) => "taking",
+            Some(WheelHold::Held { .. }) => "held",
+        }
+    }
 
     #[derive(Clone, Debug)]
     enum Ev {
@@ -247,7 +194,6 @@ mod tests {
     #[derive(Default)]
     struct Shell {
         core: TurnCore,
-        wheel: Wheel,
         /// The agent works on a turn (its prompt unanswered), and was told to cancel it.
         running: bool,
         cancel_sent: bool,
@@ -261,9 +207,9 @@ mod tests {
         started_while_held: Vec<String>,
         /// The take came and the give answered (refused: its reason).
         took: bool,
-        give: Option<Result<(), &'static str>>,
+        give: Option<Result<(), String>>,
         /// The wheel as it was when the give was asked, and the turns started by then.
-        wheel_at_give: Option<Wheel>,
+        wheel_at_give: Option<&'static str>,
         started_at_give: usize,
         /// A cancel sent before the tool call completed.
         early_cancel: bool,
@@ -286,13 +232,13 @@ mod tests {
 
         /// What the shell does with the core's effects, as `Session::perform` does.
         fn perform(&mut self, fx: Vec<TurnEffect>) {
-            if turn_ended(&mut self.wheel, &fx) {
+            if fx.contains(&TurnEffect::WheelHeld) {
                 self.held();
             }
             for e in fx {
                 match e {
                     TurnEffect::StartTurn { item, .. } => {
-                        if self.wheel != Wheel::Free {
+                        if self.core.wheel().is_some() {
                             self.started_while_held.push(item.text.clone());
                         }
                         self.started.push(item.text);
@@ -340,21 +286,18 @@ mod tests {
                 }),
                 Ev::Take => {
                     self.took = true;
-                    let (taken, fx) = take(&mut self.wheel, &mut self.core).unwrap();
-                    if taken == Taken::Held {
-                        self.held();
-                    }
+                    let (_, fx) = self.core.take_wheel().unwrap();
                     self.perform(fx);
                 }
                 Ev::Give => {
-                    self.wheel_at_give = Some(self.wheel);
+                    self.wheel_at_give = Some(at(&self.core));
                     self.started_at_give = self.started.len();
-                    match give(&mut self.wheel, &mut self.core, give_text("")) {
+                    match self.core.give_wheel(give_text("")) {
                         Ok(fx) => {
                             self.give = Some(Ok(()));
                             self.perform(fx);
                         }
-                        Err(m) => self.give = Some(Err(m)),
+                        Err(e) => self.give = Some(Err(e.message().to_string())),
                     }
                 }
                 Ev::ToolDone => {
@@ -406,7 +349,7 @@ mod tests {
     fn check_take(s: &Shell, _: &[Ev]) -> Result<(), String> {
         settled(s)?;
         // the give comes after the agent's answer: the wheel is held by then, and no turn started after the first
-        if !s.took || s.wheel_at_give != Some(Wheel::Held) || s.give != Some(Ok(())) {
+        if !s.took || s.wheel_at_give != Some("held") || s.give != Some(Ok(())) {
             return Err(format!(
                 "the wheel was {:?} at the give ({:?})",
                 s.wheel_at_give, s.give
@@ -442,19 +385,21 @@ mod tests {
 
     fn check_give(s: &Shell, _: &[Ev]) -> Result<(), String> {
         settled(s)?;
-        match (s.wheel_at_give, s.give) {
-            (Some(Wheel::Held), Some(Ok(()))) => {
+        let not_yet = matches!(&s.give, Some(Err(m)) if m == NOT_YET);
+        match (s.wheel_at_give, &s.give) {
+            (Some("held"), Some(Ok(()))) => {
                 // the give's prompt is the first turn after it, ahead of the queued prompt
                 let after: Vec<&str> = s.started.iter().skip(1).map(String::as_str).collect();
                 if after.first() != Some(&CONTINUE) {
                     return Err(format!("the turns after the give: {after:?}"));
                 }
             }
-            (Some(Wheel::Taking), Some(Err(NOT_YET))) | (None, None) => {}
+            (Some("taking"), Some(Err(_))) if not_yet => {}
+            (None, None) => {}
             (w, g) => return Err(format!("a give at {w:?} answered {g:?}")),
         }
-        if s.give == Some(Err(NOT_YET)) && !s.running && s.wheel != Wheel::Held {
-            return Err(format!("refused give left the wheel {:?}", s.wheel));
+        if not_yet && !s.running && at(&s.core) != "held" {
+            return Err(format!("refused give left the wheel {}", at(&s.core)));
         }
         Ok(())
     }
@@ -621,7 +566,7 @@ mod tests {
                     return Vec::new();
                 }
                 Bv::Give => {
-                    if self.s.wheel == Wheel::Held
+                    if at(&self.s.core) == "held"
                         && let Some(b) = self.boundary
                     {
                         self.given = Some(self.records[b..].to_vec());

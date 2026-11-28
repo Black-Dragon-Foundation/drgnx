@@ -480,11 +480,7 @@ pub async fn relaunch(
         .resume(queue, paused || hold, resume_told);
     // the user held its wheel when the hub ended: still held, from the same snapshot
     if let Some((true, base)) = wheel {
-        let mut st = lock(&s.state);
-        st.wheel = Wheel::Held;
-        st.wheel_base = base;
-        st.core.set_wheel(true);
-        drop(st);
+        lock(&s.state).core.restore_wheel(base);
         s.pair.hold(&sid, true);
     }
     // a job it started still runs (re-attached before the sessions): it waits for it as before the restart

@@ -53,7 +53,10 @@ impl Fence {
     /// Whether the user holds SESSION's wheel (the turn the take stopped has ended): every write of it is refused,
     /// by this fence and by the pair door alike.
     pub fn held(session: &Session) -> bool {
-        lock(&session.state).wheel == Wheel::Held
+        matches!(
+            lock(&session.state).core.wheel(),
+            Some(WheelHold::Held { .. })
+        )
     }
 
     pub(super) fn check(&self, path: &str, write: bool) -> Result<PathBuf, String> {

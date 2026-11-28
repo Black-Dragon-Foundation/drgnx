@@ -342,6 +342,12 @@ impl Model {
                 self.fire_timers()?;
                 continue;
             }
+            // the jobs it waits on end (a job has its own deadline, the runners'): their wakes come
+            if matches!(waiting_on(&self.row, &self.core), Some(WaitsOn::Job { .. })) {
+                self.jobs = self.jobs.max(1);
+                self.step(Op::Wake)?;
+                continue;
+            }
             return Ok(());
         }
         Err(format!("no end after 64 rounds: {:?}", self.row.life))
@@ -354,15 +360,20 @@ impl Model {
     /// The invariants that hold after every step.
     fn check(&self) -> Result<(), String> {
         let life = &self.row.life;
-        // 1. every non-terminal state has a reason, and every wait that is not the user's a deadline
+        // 1. every non-terminal state has a reason, and every wait that is not the user's a deadline (a launch under
+        // way is bounded by the launch itself; a retry and a swap by their own)
         if !self.ended() && !self.busy() {
             match waiting_on(&self.row, &self.core) {
                 None => return Err(format!("{life:?} waits on nothing")),
                 Some(WaitsOn::Hub { at: None })
-                    if matches!(
-                        life,
-                        Life::Detached { .. } | Life::Resuming { tries: 1.., .. }
-                    ) =>
+                    if matches!(life, Life::Detached { .. })
+                        || matches!(
+                            life,
+                            Life::Resuming {
+                                retry_at: Some(_),
+                                ..
+                            }
+                        ) =>
                 {
                     return Err(format!("{life:?} waits on the hub with no deadline"));
                 }
