@@ -23,7 +23,8 @@ pub(crate) fn put(f: &Fix, rel: &str, text: &str) -> PathBuf {
 /// REL with TEXT, adopted: its path.
 pub(crate) async fn adopted(f: &Fix, rel: &str, text: &str) -> PathBuf {
     let p = put(f, rel, text);
-    let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false)
+    let ledger = rel.ends_with(".ledger.md");
+    let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, ledger)
         .await
         .unwrap();
     assert!(r.problems.is_empty(), "{:?}", r.problems);
@@ -160,7 +161,7 @@ fn a_file_with_an_unknown_word_is_not_adopted_and_the_cli_names_it() {
             "docs/plans/drgnx/bad.md",
             "# B\n\n### Task 1: a\n\n**Status:** wibble — hmm\n\n- [ ] x\n",
         );
-        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false)
+        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
             .await
             .unwrap();
         assert!(r.adopted.is_empty(), "{r:?}");
@@ -224,6 +225,35 @@ fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
             .await
             .unwrap();
         assert_eq!(crate::fsio::read_to_string(&ledger).unwrap(), text);
+    })
+}
+
+/// Pattern D. Ledgers are not adopted until the user turns that on: a `*.ledger.md` is refused by its name, the
+/// problem says how to ask, nothing of it reaches the graph; asked for (`ledgers`), it adopts.
+#[test]
+fn a_ledger_is_refused_by_name_unless_asked() {
+    saman::block_on_current(async move {
+        let f = fix();
+        adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let text = include_str!("../../../../saga/tests/fixtures/ledger-a.md");
+        let p = put(&f, "docs/plans/drgnx/w.ledger.md", text);
+        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
+            .await
+            .unwrap();
+        assert!(r.adopted.is_empty(), "{r:?}");
+        assert_eq!(r.problems.len(), 1, "{r:?}");
+        let shown = r.problems[0].to_string();
+        assert!(
+            shown.contains("w.ledger.md") && shown.contains("--ledgers"),
+            "{shown}"
+        );
+        assert_eq!(head_id(&f, &p).await, "", "nothing adopted");
+        assert!(!is_view(&f.db, &p).await.unwrap());
+        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, true)
+            .await
+            .unwrap();
+        assert!(r.problems.is_empty(), "{r:?}");
+        assert!(is_view(&f.db, &p).await.unwrap());
     })
 }
 

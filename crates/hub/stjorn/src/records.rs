@@ -2936,9 +2936,15 @@ pub async fn adopt_files(
         }
     }
     let dry = p.dry_run.unwrap_or(false);
-    let r = adopt::adopt(&f.writer().db, &root, &paths, dry)
-        .await
-        .map_err(structure::wire_of)?;
+    let r = adopt::adopt(
+        &f.writer().db,
+        &root,
+        &paths,
+        dry,
+        p.ledgers.unwrap_or(false),
+    )
+    .await
+    .map_err(structure::wire_of)?;
     problems.extend(r.problems.into_iter().map(|x| AdoptProblem {
         file: x.file,
         task: x.task,

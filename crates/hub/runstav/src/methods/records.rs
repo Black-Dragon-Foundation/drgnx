@@ -329,6 +329,9 @@ pub struct AdoptParams {
     /// Read and report, write nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dry_run: Option<bool>,
+    /// Adopt `*.ledger.md` files too (refused by name otherwise, until the user turns ledgers on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledgers: Option<bool>,
 }
 
 /// One file adopted: its head entity and how many pieces it holds (none and 0 on a dry run).

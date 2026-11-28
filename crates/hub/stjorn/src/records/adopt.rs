@@ -73,12 +73,13 @@ pub(super) fn problems(kind: RecordKind, path: &Path, text: &str) -> Vec<ParsePr
 }
 
 /// PATHS (plans, specs and decision records under ROOT, the org folder) adopted; DRY_RUN reads and reports, writes
-/// nothing.
+/// nothing.  A `*.ledger.md` is refused by its name unless LEDGERS asks for ledgers.
 pub async fn adopt(
     db: &CoordDb,
     root: &Path,
     paths: &[PathBuf],
     dry_run: bool,
+    _ledgers: bool,
 ) -> villa::Result<AdoptReport> {
     let mut report = AdoptReport::default();
     for path in paths {

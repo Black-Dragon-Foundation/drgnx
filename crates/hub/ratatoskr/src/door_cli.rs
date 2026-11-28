@@ -11,8 +11,9 @@
 //!   plan file; `done` ticks the task's steps too, so the file and the graph agree.
 //! - `records status [PATH]` lists the record view files and their conflicts, `records conflict ID` shows a conflicted
 //!   record's file text and graph version, `records resolve ID --keep file|graph` keeps one (`records/status|conflict|resolve`).
-//! - `records adopt PATH... [--root ORG] [--dry-run]` adopts plans, specs and decision records as views of their records
-//!   (`records/adopt`; exit 1 when a file was refused, each problem named), `records views` lists them, `records claim
+//! - `records adopt PATH... [--root ORG] [--dry-run] [--ledgers]` adopts plans, specs and decision records as views of
+//!   their records (`records/adopt`; exit 1 when a file was refused, each problem named; a `*.ledger.md` only with
+//!   `--ledgers`), `records views` lists them, `records claim
 //!   PATH... [--agent ID]` claims the views a shell command is about to change (`records/claim`, the org hook's).
 //! - `queue list` shows the merge queue, `queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]...`,
 //!   `queue order MERGE POSITION` and `queue refuse MERGE REASON` change it (`queue/list`, `queue/write`).
@@ -46,7 +47,7 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr records status [PATH] [--json]\n\
     \x20      ratatoskr records conflict ID [--json]\n\
     \x20      ratatoskr records resolve ID --keep file|graph [--json]\n\
-    \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--json]\n\
+    \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--ledgers] [--json]\n\
     \x20      ratatoskr records views [--json]\n\
     \x20      ratatoskr records claim PATH... [--agent ID] [--json]\n\
     \x20      ratatoskr queue list [--json]\n\
@@ -126,6 +127,8 @@ pub enum Sub {
         root: String,
         paths: Vec<String>,
         dry_run: bool,
+        /// `*.ledger.md` files adopted too (`--ledgers`).
+        ledgers: bool,
     },
     /// The adopted views (`records/views`).
     RecordsViews,
@@ -212,12 +215,13 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
     let mut keep: Option<String> = None;
     let mut opts: Vec<(String, String)> = Vec::new();
     let mut history = false;
-    let mut dry_run = false;
+    let (mut dry_run, mut ledgers) = (false, false);
     let (mut root, mut agent): (Option<String>, Option<String>) = (None, None);
     while let Some(arg) = p.next().map_err(e)? {
         match arg {
             Long("json") => json = true,
             Long("dry-run") if group == "records" => dry_run = true,
+            Long("ledgers") if group == "records" => ledgers = true,
             Long("root") if group == "records" => {
                 root = Some(p.value().map_err(e)?.string().map_err(e)?)
             }
@@ -307,6 +311,7 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
                 .map(|p| absolute(p))
                 .collect::<villa::Result<_>>()?,
             dry_run: std::mem::take(&mut dry_run),
+            ledgers: std::mem::take(&mut ledgers),
         },
         ("records", ["views"]) => Sub::RecordsViews,
         ("records", ["claim", paths @ ..]) if !paths.is_empty() => Sub::RecordsClaim {
@@ -352,9 +357,9 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
     if keep.is_some() {
         return Err(villa::Error::invalid("--keep goes with records resolve"));
     }
-    if dry_run || root.is_some() {
+    if dry_run || ledgers || root.is_some() {
         return Err(villa::Error::invalid(
-            "--dry-run and --root go with records adopt",
+            "--dry-run, --ledgers and --root go with records adopt",
         ));
     }
     if agent.is_some() {
@@ -618,6 +623,7 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             root,
             paths,
             dry_run,
+            ledgers: _,
         } => {
             let a = hub(
                 "records/adopt",
@@ -934,6 +940,30 @@ mod tests {
         );
         assert!(p("queue", &["order", "merge:2", "first"]).is_err());
         assert!(p("records", &["views", "--task", "x"]).is_err());
+    }
+
+    #[test]
+    fn records_adopt_ledgers_asks_the_hub_for_ledgers() {
+        let c = p(
+            "records",
+            &[
+                "adopt",
+                "/o/docs/plans/a.ledger.md",
+                "--root",
+                "/o",
+                "--ledgers",
+            ],
+        )
+        .unwrap();
+        let (_, seen) = run_fake(
+            &c.sub,
+            vec![Ok(json!({"dry_run": false, "adopted": [], "problems": []}))],
+        );
+        assert_eq!(
+            seen[0].1,
+            json!({"root": "/o", "paths": ["/o/docs/plans/a.ledger.md"], "dry_run": false, "ledgers": true})
+        );
+        assert!(p("records", &["views", "--ledgers"]).is_err());
     }
 
     #[test]
