@@ -651,6 +651,8 @@ struct St {
     check_ends: Vec<runstav::methods::runners::CheckEnded>,
     /// The last finished checks, so `jobs/check-state` answers after the end.
     finished_checks: BTreeMap<String, runstav::methods::runners::CheckEnded>,
+    /// The progress guard's stops not yet said ([`Queue::guard_stop`]).
+    stops: Vec<super::checks::Notice>,
 }
 
 impl St {
@@ -1415,18 +1417,24 @@ pub fn wait_text(r: &WaitReason) -> String {
 /// What a project's `host` allow-list holds for the stage SPEC runs: its name and a hash of its command, so a stage
 /// whose command changed (a pull request's) is not the one the user allowed.
 pub fn host_value(spec: &JobSpec) -> String {
-    spec.name.clone()
+    let hash = forseti::passkey::entry_hash(&format!("{:?}|{:?}", spec.command, spec.derived.env));
+    format!("{}@{}", spec.name, &hash[..hash.len().min(12)])
 }
 
 /// Why JOB may not be placed for its project's allow-lists, with the command that allows it: the digest it pulls is on
 /// no `image` list of its project (an index entry allows the platforms it lists). A job that pulls nothing is allowed.
 fn not_allowed(allow: &super::allow::Allow, job: &Job) -> Option<WaitReason> {
     // a `host` stage runs on the machine, not in a container: only where its project allows that stage
-    if job.spec.derived.host && !allow.allowed(&job.spec.project, "host", &job.spec.name) {
-        return Some(WaitReason::NotAllowed(format!(
-            "it runs on the host, which {} does not allow for the stage {}: `drgnx jobs allow {} host {}`",
-            job.spec.project, job.spec.name, job.spec.project, job.spec.name
-        )));
+    // the allowed value is the stage's name and a hash of its command, so a change of the command (a branch's) is not
+    // what the user allowed
+    if job.spec.derived.host {
+        let value = host_value(&job.spec);
+        if !allow.allowed(&job.spec.project, "host", &value) {
+            return Some(WaitReason::NotAllowed(format!(
+                "it runs on the host, which {} does not allow for the stage {} as it is now: `drgnx jobs allow {} host {value}`",
+                job.spec.project, job.spec.name, job.spec.project
+            )));
+        }
     }
     let image = job.spec.derived.build.as_ref()?.image.as_ref()?;
     let digest = image.digest.as_deref()?;
@@ -4236,6 +4244,21 @@ impl Queue {
             match st.attempts.current(id) {
                 Some((n, a)) if a.runner == runner && a.state.open() => {
                     running.extend(arts);
+                    // the caches it mounts are kept while it runs, whatever their budget says
+                    let spec = &j.s.spec;
+                    let caches: Vec<sleipnir::sync::cache::SuiteCache> = spec
+                        .derived
+                        .caches
+                        .iter()
+                        .map(sleipnir::sync::cache::SuiteCache::from)
+                        .collect();
+                    running.extend(sleipnir::sync::cache::item_ids(
+                        spec.project.as_str(),
+                        spec.trust,
+                        spec.role,
+                        &format!("{id}.{n}"),
+                        &caches,
+                    ));
                     running.insert(format!("jobs/{id}.{n}"));
                     if let Some(sid) = sid {
                         running.insert(format!("slot:{sid}"));
@@ -4563,6 +4586,13 @@ impl Queue {
         let Some(uc) = pack.units.as_ref() else {
             return;
         };
+        // the keys are the runner's: its architecture is in them
+        let arch = st
+            .runners
+            .get(runner)
+            .map_or_else(String::new, |r| r.r.arch.clone());
+        let keyed = uc.with_arch(&arch);
+        let uc = &keyed;
         if let Some(e) = err {
             tracing::warn!(
                 "runners: {}: the units could not be listed ({e}): no pass records for it",
@@ -4642,6 +4672,26 @@ impl Queue {
         let Some(run) = st.unit_runs.remove(job) else {
             return;
         };
+        // only a run that went to its end says what passed: a timeout, an out-of-memory kill, a crash, an eviction or
+        // an infra stop left rows half written
+        if !matches!(
+            verdict_of(result),
+            Some(forseti::Verdict::Pass | forseti::Verdict::Red)
+        ) {
+            return;
+        }
+        // a record is the user's machines' word: a row an earlier attempt got from another runner is not
+        let mine = Self::mine_names(st);
+        let foreign = result
+            .get("rows")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.get("machine").and_then(Value::as_str))
+            .any(|m| m != LOCAL && !mine.iter().any(|n| n == m));
+        if foreign {
+            return;
+        }
         let Some(j) = st.jobs.get(job) else {
             return;
         };
@@ -5646,6 +5696,7 @@ impl Queue {
             })
             .collect();
         let mut out = st.checks.waited(&waiting, now);
+        out.append(&mut st.stops);
         // the announcements: a wait's start, a change of its kind and every five minutes while it lasts; and the rows
         // of the wait history (`rq_wait`)
         let mut rows = vec![];
@@ -5746,8 +5797,23 @@ impl Queue {
             if let Some(img) = &j.s.place.image {
                 f.uses.push((j.s.id.clone(), Kind::Image, img.clone()));
             }
+            // what a job that started uses: its caches and artifacts, and the output folders it holds
+            if j.state != QState::Queued {
+                let spec = &j.s.spec;
+                for c in &spec.derived.caches {
+                    f.uses.push((j.s.id.clone(), Kind::Cache, c.name.clone()));
+                }
+                for a in &spec.artifacts {
+                    f.uses
+                        .push((j.s.id.clone(), Kind::Artifact, a.name.clone()));
+                }
+                for o in j.s.place.pack.iter().flat_map(|p| p.outputs.iter()) {
+                    f.uses.push((j.s.id.clone(), Kind::Lease, o.clone()));
+                }
+            }
         }
         f.stored = st.graph_stored.clone();
+        f.evicting = st.disk.open_orders();
         f
     }
 
@@ -5827,11 +5893,23 @@ impl Queue {
 
     /// The progress guard stopped job ID (WHY: `stuck (stall)`) and kept its report at REPORT: one hub notice says so
     /// (the shell's `__DRGNX_NOTIFY__` of slot-guard stops), taken with the wait notices ([`Queue::wait_notices`]).
-    pub fn guard_stop(&self, _id: &str, _why: &str, _report: &std::path::Path) {}
+    pub fn guard_stop(&self, id: &str, why: &str, report: &std::path::Path) {
+        self.lock().stops.push(super::checks::Notice {
+            job: id.to_string(),
+            text: format!(
+                "job {id} was stopped: {why}; the report is at {}",
+                report.display()
+            ),
+        });
+    }
 
-    /// The wait history lines of job ID, for `jobs why`.
+    /// The wait history lines of job ID, for `jobs why`, and a note when it started on battery.
     pub fn wait_lines(&self, id: &str, now: u64) -> Vec<String> {
-        self.lock().waitlog.lines(id, now)
+        let mut lines = self.lock().waitlog.lines(id, now);
+        if self.local.ran_on_battery(id) {
+            lines.push("ran on battery (battery_ok is set)".to_string());
+        }
+        lines
     }
 
     /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
@@ -5900,7 +5978,7 @@ impl Queue {
         };
         // the filesystem's allocation, and the alarm when an io-heavy job would wait on it (Task 28)
         let notes_of = |name: &str| -> Vec<String> {
-            disks
+            let mut notes: Vec<String> = disks
                 .iter()
                 .filter(|d| d.machine == name)
                 .filter_map(|d| d.btrfs_unallocated)
@@ -5915,7 +5993,12 @@ impl Queue {
                     }
                     v
                 })
-                .collect()
+                .collect();
+            // the output pool: each output folder with its size and idle time
+            for d in disks.iter().filter(|d| d.machine == name) {
+                notes.extend(super::disk::pool_lines(d, now));
+            }
+            notes
         };
         let st = self.lock();
         let mut lines = vec![];
@@ -5938,6 +6021,14 @@ impl Queue {
                 .island
                 .as_ref()
                 .and_then(|i| i.busy.as_ref().map(|j| j.0.clone()));
+        }
+        if let Some(level) = self.local.ladder_state(&running, st.last_local_start, now) {
+            local
+                .notes
+                .push(super::local::ladder_text(level, running.len()));
+        }
+        if let Some(line) = self.local.degraded() {
+            local.notes.push(line);
         }
         lines.push(local);
         for (name, r) in &st.runners {
@@ -8271,29 +8362,31 @@ mod tests {
     /// mount, so the disk guard never trims one under a build; a cache nobody runs on is not named
     #[test]
     fn the_pins_keep_the_caches_of_a_running_job() {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let r = on_r1_with_caches(&q);
-        let spec = q.lock().jobs.get("x1").unwrap().s.spec.clone();
-        let want = sleipnir::sync::cache::item_ids(
-            spec.project.as_str(),
-            spec.trust,
-            spec.role,
-            &format!("{}.{}", r.job, r.attempt),
-            &spec
-                .derived
-                .caches
-                .iter()
-                .map(sleipnir::sync::cache::SuiteCache::from)
-                .collect::<Vec<_>>(),
-        );
-        assert_eq!(want.len(), 2, "{want:?}");
-        let pins = Queue::disk_pins(&mut q.lock(), "r1");
-        for id in &want {
-            assert!(pins.active.contains(id), "{id} is not kept: {pins:?}");
-        }
-        let other = Queue::disk_pins(&mut q.lock(), "r2");
-        assert!(want.iter().all(|id| !other.active.contains(id)));
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            let r = on_r1_with_caches(&q);
+            let spec = q.lock().jobs.get("x1").unwrap().s.spec.clone();
+            let want = sleipnir::sync::cache::item_ids(
+                spec.project.as_str(),
+                spec.trust,
+                spec.role,
+                &format!("{}.{}", r.job, r.attempt),
+                &spec
+                    .derived
+                    .caches
+                    .iter()
+                    .map(sleipnir::sync::cache::SuiteCache::from)
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(want.len(), 2, "{want:?}");
+            let pins = Queue::disk_pins(&mut q.lock(), "r1");
+            for id in &want {
+                assert!(pins.active.contains(id), "{id} is not kept: {pins:?}");
+            }
+            let other = Queue::disk_pins(&mut q.lock(), "r2");
+            assert!(want.iter().all(|id| !other.active.contains(id)));
+        })
     }
 
     /// Finished attempt R of `x1` on `r1` with RESULT.
