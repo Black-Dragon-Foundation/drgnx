@@ -834,6 +834,14 @@ fn an_install_started_after_restarts_and_its_file_deleted_mid_run() {
     ]);
 }
 
+/// The hub's end for STORE: its thread stopped and joined, so its connection is closed (on a blocking thread, never a
+/// blocking stop on the runtime).
+async fn end(store: urdr::Store) {
+    saman::spawn_blocking("test: runtime.db ends", move || store.shutdown())
+        .await
+        .unwrap();
+}
+
 /// The install property's run of EVS against its model (see `an_install_ends_and_restarts_idempotently`).
 fn run_installs(evs: Vec<InstallEv>) {
     {
@@ -887,9 +895,10 @@ fn run_installs(evs: Vec<InstallEv>) {
                         }
                     }
                     InstallEv::Restart { twice } => {
-                        // the store's thread is told to stop (dropped: never a blocking stop on the runtime)
+                        // the old hub has ended (its connection closed) before the new one opens, as a process's end
+                        // does: an open racing the old close found the file locked (mrg-h6, the 2026-11-29 seed)
                         drop(i);
-                        drop(store);
+                        end(store).await;
                         (store, i) = open();
                         i.at_start(&["m"]).await;
                         let once = i.row("m").await;
@@ -937,13 +946,15 @@ fn run_installs(evs: Vec<InstallEv>) {
             }
             // stop from every state: the hub's end ends whatever runs
             drop(i);
-            drop(store);
-            let (_store, i) = open();
+            end(store).await;
+            let (store, i) = open();
             i.at_start(&["m"]).await;
             assert!(
                 !matches!(i.row("m").await, Some(Install::Installing { .. })),
                 "nothing runs across the hub's end"
             );
+            drop(i);
+            end(store).await;
         });
     }
 }
