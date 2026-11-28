@@ -56,6 +56,7 @@ pub mod outside;
 pub mod pins;
 pub mod plugins;
 pub mod records;
+pub mod refs;
 pub mod runner;
 pub mod say;
 pub mod store;

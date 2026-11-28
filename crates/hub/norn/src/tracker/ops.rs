@@ -1041,6 +1041,18 @@ pub fn link(
     Ok(done(&s, s.ver, None))
 }
 
+/// `link kind=blocks` with a wait: SRC blocks DST until WAIT (a link already there takes the new wait).
+pub fn wait_link(
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    src: &str,
+    dst: &str,
+    wait: &super::Wait,
+) -> Result<TaskAnswer, WriteError> {
+    let _unused = wait;
+    link(tx, caller, src, "blocks", dst)
+}
+
 /// `unlink`: retire SRC KIND DST; a `blocks` gone tells the dependent's assignee when it is ready now.
 pub fn unlink(
     tx: &mut Tx<'_>,

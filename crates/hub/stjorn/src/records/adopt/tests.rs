@@ -192,6 +192,63 @@ fn an_adopted_file_is_not_imported_again_by_the_walker() {
     })
 }
 
+/// Pattern D. A plan's ledger adopts like the plan: its head and sections become notes, each `about` the plan beside it
+/// (`<x>.md`), and the view rendered from them is the file, byte for byte.
+#[test]
+fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let plan = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let text = include_str!("../../../../saga/tests/fixtures/ledger-a.md");
+        let ledger = adopted(&f, "docs/plans/drgnx/w.ledger.md", text).await;
+        assert!(is_view(&f.db, &ledger).await.unwrap());
+        let notes = notes_about(&f, &head_id(&f, &plan).await).await;
+        let sections: Vec<&str> = notes
+            .iter()
+            .filter(|(k, _)| k == "ledger")
+            .map(|(_, b)| b.as_str())
+            .collect();
+        assert!(
+            sections
+                .iter()
+                .any(|b| b.starts_with("## Task 0 (manager)")),
+            "{notes:?}"
+        );
+        assert!(
+            sections.iter().any(|b| b.contains("Done at `def5678`")),
+            "{notes:?}"
+        );
+        // rendered from the records, the file stays what it was
+        crate::fsio::write(&ledger, "stale\n").unwrap();
+        crate::records::render::render_view(&f.db, &view_of(&f, &ledger).await)
+            .await
+            .unwrap();
+        assert_eq!(crate::fsio::read_to_string(&ledger).unwrap(), text);
+    })
+}
+
+/// Pattern D. An agent's write to an adopted view is refused with the tools that change its records; any other file
+/// (a plan not adopted, a source file) is the agent's to write.
+#[test]
+fn an_agent_write_to_a_view_is_refused_with_the_tools() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let why = view_refusal(&f.db, &p).await.unwrap();
+        let why = why.expect("a view is refused");
+        assert!(
+            why.contains("task_write") && why.contains("records_write") && why.contains("view"),
+            "{why}"
+        );
+        let other = put(&f, "docs/plans/drgnx/free.md", SMALL);
+        assert_eq!(view_refusal(&f.db, &other).await.unwrap(), None);
+        assert_eq!(
+            view_refusal(&f.db, &f.root.join("src/a.rs")).await.unwrap(),
+            None
+        );
+    })
+}
+
 /// Pattern D. The `node` view gives an adopted plan its view file and its status.
 #[test]
 fn node_view_has_path_and_plan_status() {

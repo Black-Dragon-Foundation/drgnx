@@ -69,7 +69,7 @@ impl Fx {
     }
 
     /// F in a committed tx of META.
-    fn write<R>(
+    pub(crate) fn write<R>(
         &mut self,
         meta: TxMeta,
         f: impl FnOnce(&mut Tx<'_>) -> Result<R, WriteError>,
@@ -2149,4 +2149,65 @@ fn a_status_change_that_closes_a_blocker_sends_now_ready() {
         },
     );
     assert_eq!(fx.now_ready_to("agent:c"), 1);
+}
+
+/// Two adopted plans' tasks, B2 (plan b) and A3 (plan a): the user's wait point "A3 waits for B2 in review"
+/// (`task_write op=link kind=blocks wait=in-review`) keeps A3 from ready until B2 is in review, not until it is done;
+/// the link carries the wait.
+#[test]
+fn a_cross_plan_wait_on_in_review_clears_when_the_blocker_is_in_review() {
+    let mut fx = Fx::new();
+    let b2 = fx.piece("task:rec-b-2", "running", true, None);
+    fx.piece("task:rec-a-3", "open", true, None);
+    ok(fx.run(
+        &Caller::user(),
+        TaskOp::Wait {
+            src: "task:rec-b-2".into(),
+            dst: "task:rec-a-3".into(),
+            wait: Wait::Status("in-review".into()),
+        },
+    ));
+    let data: String =
+        fx.c.query_row(
+            "select data from link where kind = 'blocks' and tx_to = ?1",
+            [SENTINEL],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&data).unwrap(),
+        json!({"wait": "status", "status": "in-review"})
+    );
+    assert!(!fx.ready_ids().contains(&"task:rec-a-3".to_owned()));
+    fx.set_status(b2, "in-review");
+    assert!(
+        fx.ready_ids().contains(&"task:rec-a-3".to_owned()),
+        "in review is what A3 waits for"
+    );
+}
+
+/// A wait for B2's merge to land: B2 done (its status) clears nothing; the merge that carries B2 landing does.
+#[test]
+fn a_landed_wait_does_not_clear_on_status_alone() {
+    let mut fx = Fx::new();
+    let b2 = fx.piece("task:rec-b-2", "in-review", true, None);
+    fx.piece("task:rec-a-3", "open", true, None);
+    ok(fx.run(
+        &Caller::user(),
+        TaskOp::Wait {
+            src: "task:rec-b-2".into(),
+            dst: "task:rec-a-3".into(),
+            wait: Wait::Landed,
+        },
+    ));
+    fx.set_status(b2, "done");
+    assert!(
+        !fx.ready_ids().contains(&"task:rec-a-3".to_owned()),
+        "done is a status, not a landing"
+    );
+    let m = crate::write::merges::tests::queued(&mut fx, "task/b", "b1", &["task:rec-b-2"], &[]);
+    fx.write(TxMeta::new("hub", Class::System, "refs"), |tx| {
+        crate::write::merges::land(tx, &m, "c0ffee", 100)
+    });
+    assert!(fx.ready_ids().contains(&"task:rec-a-3".to_owned()));
 }

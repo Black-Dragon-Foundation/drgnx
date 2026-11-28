@@ -233,7 +233,8 @@ mod tests {
                 "anchor",
                 "binding",
                 "run",
-                "stream"
+                "stream",
+                "merge"
             ]
         );
         let rows: Vec<(&str, Vec<&str>, Vec<&str>, bool)> = LINKS

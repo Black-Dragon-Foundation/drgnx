@@ -150,6 +150,52 @@ fn a_digest_is_at_most_4_kib_and_says_what_it_left_out() {
     assert_eq!(digest(&c, tx, "mgr", &[]).unwrap().0, "");
 }
 
+/// A cleared wait point (`norn::tracker::notices::wait_cleared`'s `wait-cleared` note) wakes a hub-run manager: its
+/// text is a line of the digest; any other note is not.
+#[test]
+fn a_cleared_wait_is_in_the_managers_digest() {
+    use urdr::graph::{Class, Tx, TxMeta, entity, guard::Guard};
+    let mut c = graph_stub();
+    let mut tx = Tx::for_test(
+        &mut c,
+        TxMeta::new("hub", Class::System, "refs"),
+        std::sync::Arc::new(Guard::default()),
+    );
+    for (id, kind, body) in [
+        (
+            "note:w1",
+            "wait-cleared",
+            "task:b-2 landed in rel/0.1.0 at c0ffee; task:a-3 is ready",
+        ),
+        ("note:w2", "handoff", "some hand-off"),
+    ] {
+        entity::create(
+            &mut tx,
+            entity::EntityNew {
+                id: id.into(),
+                kind: "note".into(),
+                project: None,
+                title: None,
+                status: None,
+                body: Some(body.into()),
+                priority: None,
+                assignee: None,
+                data: json!({"kind": kind}),
+                origin: entity::Origin::Recorded,
+                source: None,
+            },
+        )
+        .unwrap();
+    }
+    tx.commit_for_test().unwrap();
+    let (text, _) = digest(&c, 0, "mgr", &[]).unwrap();
+    assert!(
+        text.contains("wait cleared: task:b-2 landed in rel/0.1.0 at c0ffee; task:a-3 is ready"),
+        "{text}"
+    );
+    assert!(!text.contains("hand-off"), "{text}");
+}
+
 #[test]
 fn a_digest_leaves_out_what_the_manager_wrote_itself() {
     let mut c = graph_stub();

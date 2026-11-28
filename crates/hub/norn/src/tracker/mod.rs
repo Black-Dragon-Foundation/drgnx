@@ -88,6 +88,26 @@ pub fn board_column(status: &str) -> Column {
     }
 }
 
+/// What a wait point waits for (a `blocks` link's `data`: `{wait: "status", status}` or `{wait: "landed"}`; a
+/// `blocks` link without it waits for its blocker to close).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// The blocker reaches this status (or closes).
+    Status(String),
+    /// A merge carrying the blocker lands (`write::merges`); its status alone never clears it.
+    Landed,
+}
+
+impl Wait {
+    /// The link's `data`.
+    pub fn data(&self) -> serde_json::Value {
+        match self {
+            Wait::Status(s) => json!({"wait": "status", "status": s}),
+            Wait::Landed => json!({"wait": "landed"}),
+        }
+    }
+}
+
 /// One tracker operation (`task_write`'s ops; `tasks/write`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskOp {
@@ -149,6 +169,12 @@ pub enum TaskOp {
         kind: LinkName,
         dst: String,
     },
+    /// A wait point: SRC `blocks` DST until WAIT (in or across plans; `task_write op=link kind=blocks wait=…`).
+    Wait {
+        src: String,
+        dst: String,
+        wait: Wait,
+    },
     Note {
         id: String,
         text: String,
@@ -183,7 +209,7 @@ impl TaskOp {
             TaskOp::Reassign { .. } => "reassign",
             TaskOp::Split { .. } => "split",
             TaskOp::Complete { .. } => "complete",
-            TaskOp::Link { .. } => "link",
+            TaskOp::Link { .. } | TaskOp::Wait { .. } => "link",
             TaskOp::Unlink { .. } => "unlink",
             TaskOp::Label { .. } => "label",
             TaskOp::Note { .. } => "note",
@@ -195,7 +221,9 @@ impl TaskOp {
     fn subject(&self) -> Option<&str> {
         match self {
             TaskOp::Create { .. } => None,
-            TaskOp::Link { src, .. } | TaskOp::Unlink { src, .. } => Some(src),
+            TaskOp::Link { src, .. } | TaskOp::Unlink { src, .. } | TaskOp::Wait { src, .. } => {
+                Some(src)
+            }
             TaskOp::Update { id, .. }
             | TaskOp::Claim { id }
             | TaskOp::Heartbeat { id, .. }
@@ -319,6 +347,7 @@ pub fn op(tx: &mut Tx<'_>, caller: &Caller, op: TaskOp) -> Result<TaskAnswer, Wr
             ops::complete(tx, caller, &id, lease, note.as_deref())?
         }
         TaskOp::Link { src, kind, dst } => ops::link(tx, caller, &src, &kind, &dst)?,
+        TaskOp::Wait { src, dst, wait } => ops::wait_link(tx, caller, &src, &dst, &wait)?,
         TaskOp::Unlink { src, kind, dst } => ops::unlink(tx, caller, &src, &kind, &dst)?,
         TaskOp::Label { id, add, remove } => ops::label(tx, caller, &id, &add, &remove)?,
         TaskOp::Note { id, text } => ops::note(tx, caller, &id, &text)?,
@@ -812,4 +841,4 @@ pub(crate) fn labels_of(e: &Ent) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

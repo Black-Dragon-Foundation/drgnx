@@ -202,5 +202,12 @@ pub async fn is_view(db: &CoordDb, path: &Path) -> villa::Result<bool> {
         .is_some_and(|p| p.data["records"]["view"] == json!(true)))
 }
 
+/// Why a hub-run agent may not write the file at PATH (§5.0; its ACP `fs/write_text_file`): an adopted view is written
+/// from its records only, so the answer names the tools that change them.  `None` for any other file.
+pub async fn view_refusal(db: &CoordDb, path: &Path) -> villa::Result<Option<String>> {
+    let _unused = (db, path);
+    Ok(None)
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

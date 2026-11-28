@@ -16,6 +16,7 @@ pub mod evidence;
 pub mod exec;
 pub mod huddles;
 pub mod jobs;
+pub mod merges;
 pub mod messages;
 pub mod meta;
 pub mod notes;

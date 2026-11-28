@@ -128,11 +128,182 @@ pub fn on_status_changed(
     Ok(())
 }
 
+/// What cleared a wait point.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cleared {
+    /// The blocker reached STATUS.
+    Status { status: String },
+    /// A merge carrying the blocker landed in TARGET at SHA.
+    Landed { target: String, sha: String },
+}
+
+/// The kind of the note a cleared wait leaves on the waiting task (the hub-run manager's digest reads it).
+pub const WAIT_CLEARED: &str = "wait-cleared";
+
+/// The wait of WAITING on BLOCKER cleared (CLEARED) and WAITING is ready: one notice, `<blocker> <landed in <target>
+/// at <sha> | is now <status>>; <waiting> is ready`, to each outside agent the user bound as manager and to
+/// WAITING's assignee, plus a [`WAIT_CLEARED`] note on WAITING (what wakes a hub-run manager).  It starts no agent.
+/// The recipients told.
+pub fn wait_cleared(
+    tx: &mut Tx<'_>,
+    by: &Caller,
+    blocker: i64,
+    waiting: i64,
+    cleared: &Cleared,
+) -> Result<Vec<String>, WriteError> {
+    let _unused = (tx.at(), by, blocker, waiting, cleared);
+    Ok(Vec::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{Fx, ok};
     use super::super::{TaskAnswer, TaskOp};
     use serde_json::Value;
+
+    /// A task ID assigned to ASSIGNEE (none: nobody), as an adopted plan's piece.
+    fn task(fx: &mut Fx, id: &str, assignee: Option<&str>) -> i64 {
+        use urdr::graph::entity::{EntityNew, Origin, create};
+        let (id, assignee) = (id.to_owned(), assignee.map(str::to_owned));
+        fx.write(
+            urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "records"),
+            move |tx| {
+                Ok(create(
+                    tx,
+                    EntityNew {
+                        id: id.clone(),
+                        kind: "task".into(),
+                        project: None,
+                        title: Some(id),
+                        status: Some("open".into()),
+                        body: None,
+                        priority: None,
+                        assignee,
+                        data: serde_json::json!({"records": {"view": true, "seq": 1}}),
+                        origin: Origin::Imported,
+                        source: Some("records:f".into()),
+                    },
+                )?
+                .n)
+            },
+        )
+    }
+
+    /// The user binds claude agents in /w/org as managers, and one such agent is attached: its id.
+    fn bound_manager(fx: &mut Fx) -> String {
+        use crate::matrix::Role;
+        use crate::write::agents::{AgentRegister, agent_register};
+        let root = std::path::PathBuf::from("/w/org");
+        fx.write(
+            urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test"),
+            |tx| crate::bindings::bind(tx, "claude", &root, Role::Manager),
+        );
+        let id = "ext:claude:41-abcdef".to_owned();
+        let reg = AgentRegister {
+            id: id.clone(),
+            kind: Some("claude".into()),
+            cwd: Some("/w/org".into()),
+            ..AgentRegister::default()
+        };
+        fx.write(
+            urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "test"),
+            |tx| {
+                agent_register(tx, reg, 5.0)
+                    .map(|_| ())
+                    .map_err(|e| urdr::graph::WriteError::Refused(e.to_string()))
+            },
+        );
+        id
+    }
+
+    /// How many notices to WHO say TEXT.
+    fn told(fx: &Fx, who: &str, text: &str) -> i64 {
+        fx.c.query_row(
+            "select count(*) from message where recipient = ?1 and instr(text, ?2) > 0",
+            [who, text],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn landed() -> super::Cleared {
+        super::Cleared::Landed {
+            target: "rel/0.1.0".into(),
+            sha: "c0ffee".into(),
+        }
+    }
+
+    const SAYS: &str = "task:b-2 landed in rel/0.1.0 at c0ffee; task:a-3 is ready";
+
+    fn clear(fx: &mut Fx, blocker: i64, waiting: i64) -> Vec<String> {
+        fx.write(
+            urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "refs"),
+            move |tx| {
+                let hub = crate::scope::Caller {
+                    class: urdr::graph::Class::System,
+                    actor: "hub".into(),
+                    ..crate::scope::Caller::user()
+                };
+                super::wait_cleared(tx, &hub, blocker, waiting, &landed())
+            },
+        )
+    }
+
+    #[test]
+    fn a_landed_merge_tells_the_manager_and_the_assignee() {
+        let mut fx = Fx::new();
+        let mgr = bound_manager(&mut fx);
+        let b = task(&mut fx, "task:b-2", None);
+        let a = task(&mut fx, "task:a-3", Some("agent:c"));
+        let who = clear(&mut fx, b, a);
+        assert_eq!(who, [mgr.clone(), "agent:c".to_owned()]);
+        assert_eq!(told(&fx, &mgr, SAYS), 1);
+        assert_eq!(told(&fx, "agent:c", SAYS), 1);
+        // the note a hub-run manager's digest reads
+        let note: String = fx
+            .c
+            .query_row(
+                "select body from entity where kind = 'note' and json_extract(data, '$.kind') = 'wait-cleared'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, SAYS);
+    }
+
+    #[test]
+    fn no_manager_bound_still_tells_the_assignee() {
+        let mut fx = Fx::new();
+        let b = task(&mut fx, "task:b-2", None);
+        let a = task(&mut fx, "task:a-3", Some("agent:c"));
+        assert_eq!(clear(&mut fx, b, a), ["agent:c".to_owned()]);
+        assert_eq!(told(&fx, "agent:c", SAYS), 1);
+    }
+
+    #[test]
+    fn the_notice_starts_no_agent() {
+        let mut fx = Fx::new();
+        bound_manager(&mut fx);
+        let b = task(&mut fx, "task:b-2", None);
+        let a = task(&mut fx, "task:a-3", None);
+        let count = |fx: &Fx, sql: &str| -> i64 { fx.c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let agents = count(&fx, "select count(*) from agent");
+        let execs = count(
+            &fx,
+            "select count(*) from entity where kind in ('exec', 'session')",
+        );
+        let who = clear(&mut fx, b, a);
+        assert_eq!(who.len(), 1, "the manager alone: {who:?}");
+        assert_eq!(count(&fx, "select count(*) from agent"), agents);
+        assert_eq!(
+            count(
+                &fx,
+                "select count(*) from entity where kind in ('exec', 'session')"
+            ),
+            execs
+        );
+        assert_eq!(count(&fx, "select count(*) from message"), 1);
+    }
 
     /// The unread notices of AGENT, oldest first, as JSON.
     fn notices_of(fx: &Fx, agent: &str) -> Vec<Value> {
