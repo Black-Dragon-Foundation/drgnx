@@ -228,11 +228,10 @@ fn gemini_lands_as_summary() {
     })
 }
 
-/// A session's file that waits on the disk holds none of the hub's two workers: its queue file is a FIFO with no
-/// reader (an open for writing waits there, as one waits on a slow disk), a reader of the session's state comes
-/// next, and the runtime still runs a task.  The write lands once the disk answers.
+/// The queue is the session's row's: a message queued behind a busy turn is in `asession` once the turn has taken its
+/// own prompt (the row that held both was written again when the turn began), and no queue file is made.
 #[test]
-fn a_write_that_waits_on_the_disk_holds_no_worker() {
+fn the_queue_is_kept_in_the_sessions_row() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new();
         let p: runstav::methods::agents::StartParams =
@@ -243,60 +242,32 @@ fn a_write_that_waits_on_the_disk_holds_no_worker() {
             .await
             .expect("a session")
             .id;
-        // a turn that stays busy, and a message queued behind it: the queue on disk holds "later" alone once the turn has
-        // taken "silent 30" (a file that still held both was written again when the turn began)
         agents.send(&sid, "silent 30".into()).unwrap();
         agents.send(&sid, "later".into()).unwrap();
-        let queue = fx
-            .dir
-            .path()
-            .join(format!("hub/transcripts/{sid}.queue.json"));
-        let q = queue.clone();
-        crate::clock::blocking(move || {
-            skuld::wait_until("the queue on disk", 60, || {
-                crate::fsio::read_to_string(&q)
-                    .ok()
-                    .filter(|t| t.contains("later") && !t.contains("silent 30"))
+        let s = agents.find(&sid).unwrap();
+        // the turn takes "silent 30" on a task of its own: the row holds "later" alone once it has
+        let (db, id) = (fx.runtime.clone(), sid.clone());
+        let row = crate::clock::blocking(move || {
+            skuld::wait_until("the queue in the row", 60, || {
+                saman::block_on_current(async {
+                    s.commit().await;
+                    crate::agents::session::store::read(&db, &id)
+                        .await
+                        .ok()
+                        .flatten()
+                })
+                .filter(|r| r.queue.texts() == ["later"])
             })
         })
         .await
         .unwrap();
-        let s = agents.find(&sid).unwrap();
-        s.disk.written().await;
-        // the disk is held: the queue file's write waits until it is let go
-        let slow = crate::fsio::disk::slow(&queue);
-        // the write is queued and the task that asked for it ends, on a worker, while the write waits on the disk (a write
-        // done in the task held its worker and the state lock until a reader came: the test hung here)
-        let w = s.clone();
-        crate::clock::spawn_untracked(module_path!(), async move { w.persist_queue() })
-            .await
-            .unwrap();
-        // the write is now waiting on the held disk (on the blocking pool); without this the assertion below only held
-        // when the write lost a race against the two tasks, so it failed under load
-        let slow = crate::clock::blocking(move || {
-            slow.reached();
-            slow
-        })
-        .await
-        .unwrap();
-        // the state is free for the next reader, on a worker
-        let r = s.clone();
-        crate::clock::spawn_untracked(module_path!(), async move {
-            r.observe();
-        })
-        .await
-        .unwrap();
-        let mut landed = std::pin::pin!(s.disk.written());
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(row.rev > 0, "{row:?}");
         assert!(
-            std::future::Future::poll(landed.as_mut(), &mut cx).is_pending(),
-            "the queue's write still waits on the disk"
+            !fx.dir
+                .path()
+                .join(format!("hub/transcripts/{sid}.queue.json"))
+                .exists()
         );
-        // the disk answers: the write waiting on it goes on
-        slow.release();
-        landed.await;
-        let written = crate::fsio::read_to_string(&queue).unwrap();
-        assert!(written.contains("later"), "the queue written: {written}");
     })
 }
 
@@ -332,45 +303,5 @@ fn a_session_is_busy_until_its_last_step_is_written() {
         // the writer wrote it
         s.flow.written.send_modify(|w| *w += 1);
         assert_eq!(agents.busy_count(), 0, "written: idle again");
-    })
-}
-
-/// A resume whose files wait on the disk holds no thread of the runtime: the closed session's meta file is held
-/// ([`crate::fsio::disk`]) until the runtime has run another task, on a runtime of one thread.  A read done in the
-/// resume's task held that thread, so the other task never ran and the disk never went on: the test hung here.
-#[test]
-fn a_resume_that_waits_on_the_disk_holds_no_thread() {
-    saman::block_on_current(async move {
-        let fx = Fx::new();
-        let p: runstav::methods::agents::StartParams =
-            serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
-        let agents = &fx.front.core.agents;
-        let sid = agents
-            .start(&fx.front, p, &crate::runner::user())
-            .await
-            .expect("a session")
-            .id;
-        agents.find(&sid).unwrap().close_now().await;
-        let meta = fx
-            .dir
-            .path()
-            .join(format!("hub/transcripts/{sid}.meta.json"));
-        // the disk: the resume's read of the meta file waits until it is told to go on
-        let slow = crate::fsio::disk::slow(&meta);
-        let slow = std::sync::Arc::new(slow);
-        let waiting = slow.clone();
-        let other = async {
-            crate::clock::blocking(move || waiting.reached())
-                .await
-                .unwrap();
-            // another task runs while the resume waits on the disk
-            tokio::task::yield_now().await;
-            slow.release();
-        };
-        let (resumed, ()) = tokio::join!(
-            crate::agents::session::resume_closed(agents, &fx.front, &sid),
-            other
-        );
-        resumed.expect("the session resumes");
     })
 }

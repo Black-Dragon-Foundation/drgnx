@@ -472,7 +472,7 @@ impl Session {
     /// Turn TURN of ITEM began (its entry and step are in the state): its prompt goes to the agent.
     pub(super) fn start_turn(self: &Arc<Self>, turn: u64, item: Queued) {
         self.wait_refusals.store(0, Ordering::Relaxed);
-        self.persist_queue();
+        self.persist();
         self.flush_transcript();
         self.changed();
         crate::stall::spawn("session:turn", self.clone().turn(turn, item));
@@ -497,11 +497,11 @@ impl Session {
             tracing::debug!(sid = %self.id, turn, taken = tree.is_some(), "turn: the snapshot before it");
             lock(&self.state).before = tree;
         }
-        // its entry is the agent's now: in the transcript file first, then off the queue on disk (a hub that dies
+        // its entry is the agent's now: in the transcript file first, then off the queue in the row (a hub that dies
         // between the two runs the prompt again at the next start; it never loses it), both landed before it goes
         self.flush_transcript();
-        self.persist_queue();
         self.disk.written().await;
+        self.commit().await;
         // `RATATOSKR_TEST_ASK_DELAY_MS` (test-hooks): the turn's step is out but its ask not yet told, for a scenario
         // that must wait for the ask rather than the step
         #[cfg(feature = "test-hooks")]
@@ -668,7 +668,7 @@ impl Session {
         self.changed();
     }
 
-    /// The hub ends: the transcript written, the agent's process group ended, the queue left as it is on disk for
+    /// The hub ends: the transcript written, the agent's process group ended, the queue left as it is in the row for
     /// the next start, with a turn whose prompt has not reached the agent back at its front.
     pub async fn shutdown(self: &Arc<Self>) {
         let stepped = lock(&self.state).turn_step(TurnEvent::Kill {
@@ -680,7 +680,7 @@ impl Session {
         // before the store ends: the agent that asked is going, and its requests with it
         self.withdraw_cards(cards).await;
         if put_back {
-            self.persist_queue();
+            self.commit().await;
         }
         self.flush_transcript();
         // landed before the hub exits

@@ -696,24 +696,21 @@ pub async fn open_with(
     };
     let level = l.level;
     let (s, done) = assemble(ident, &profile, l, front, hub.step_bus());
-    if let Some(store) = &s.store {
-        // the module env too: a restart or resume of the session passes it again (`kept_env`)
-        let env: Vec<Value> = module_env
-            .iter()
-            .map(|(name, value)| json!({"name": name, "value": value}))
-            .collect();
-        let meta = json!({"about": s.about, "document": s.document, "env": env});
-        let (store, sid) = (store.clone(), s.id.clone());
-        s.disk.push("a session's meta", move || {
-            store.save_meta(&sid, &meta);
-            Ok(())
-        });
-    }
     lock(&s.state).core.ready(false);
     hub.insert(s.clone());
     crate::stall::spawn("session:run", s.clone().run(rx, done));
     if let Some(db) = hub.db() {
         insert_row(db, &s).await;
+        // its notes, the module env too: a restart or resume of the session passes it again (`kept_env`)
+        let env: Vec<Value> = module_env
+            .iter()
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect();
+        let meta = json!({"about": s.about, "document": s.document, "env": env});
+        if let Err(e) = store::write_meta(db, &s.id, &meta).await {
+            tracing::warn!(sid = s.id, "the session's notes not kept: {e}");
+        }
+        s.commit().await;
     }
     record_entities(front, caller, &s).await;
     // its starter's ask is its own: the manager that started it, or the session that made its plan run
@@ -1249,6 +1246,7 @@ pub(super) fn assemble(
         gated: AtomicU64::new(0),
         state: Mutex::new(State::new()),
         store: front.dirs().get().map(|d| transcript::Store::new(&d.hub)),
+        db: front.agent_hub().db().cloned(),
         disk: crate::disk::Ordered::new("session:disk"),
         snap: crate::timeline::Snap::of(front),
         steps,

@@ -7,6 +7,7 @@ impl State {
     pub(super) fn new() -> State {
         State {
             core: TurnCore::new(),
+            row: life::Row::new(),
             tool_ended: false,
             flushed: 0,
             unsent_at: None,

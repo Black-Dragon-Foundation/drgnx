@@ -176,7 +176,7 @@ pub async fn serve(
                 f.core.agents.revoke_grant(c, p.id.as_str(), &p.grant).await
             ))
         }
-        Params::AgentsWheelTake(p) => answer(agents::session::wheel_take(f, c, p)),
+        Params::AgentsWheelTake(p) => arm!(answer(agents::session::wheel_take(f, c, p).await)),
         Params::AgentsWheelGive(p) => arm!(answer(agents::session::wheel_give(f, c, p).await)),
         Params::AgentsWheelSaved(p) => answer(agents::session::wheel_saved(f, c, p)),
         Params::AgentsPair(p) => arm!(answer(agents::session::pair(f, c, p).await)),

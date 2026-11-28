@@ -6,7 +6,15 @@ use super::*;
 /// transcript read back, the held queue restored and its first prompt delivered.  A session whose profile is gone,
 /// or whose agent will not resume, stays in the table for the next start.
 pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
+    let files = front.dirs().get().map(|d| transcript::Store::new(&d.hub));
     for row in read_rows(hub, None).await {
+        // the files its state was kept in before `asession` kept it are never read: gone at the first start
+        if let Some(files) = files.clone() {
+            let sid = row.0.clone();
+            if let Ok(Err(e)) = crate::clock::blocking(move || files.remove_old_files(&sid)).await {
+                tracing::warn!(sid = row.0, "old session files not removed: {e}");
+            }
+        }
         if hub.find(&row.0).is_ok() {
             continue;
         }
@@ -293,16 +301,19 @@ pub async fn relaunch(
             format!("no agent profile {profile_name:?}"),
         ));
     };
-    let store = front.dirs().get().map(|d| transcript::Store::new(&d.hub));
-    // the session's files are read off the hub's workers (a read that waits on the disk holds none: [`crate::disk`])
-    let meta = match store.clone() {
-        Some(s) => {
-            let id = sid.clone();
-            crate::clock::blocking(move || s.load_meta(&id))
-                .await
-                .unwrap_or(Value::Null)
-        }
-        None => Value::Null,
+    // its notes and its row, as `asession` keeps them
+    let (meta, kept_row) = match hub.db() {
+        Some(db) => (
+            store::read_meta(db, &sid).await.unwrap_or_else(|e| {
+                tracing::warn!(sid, "the session's notes not read: {e}");
+                Value::Null
+            }),
+            store::read(db, &sid).await.unwrap_or_else(|e| {
+                tracing::warn!(sid, "the session's row not read: {e}");
+                None
+            }),
+        ),
+        None => (Value::Null, None),
     };
     let ident = Ident {
         id: sid.clone(),
@@ -431,20 +442,11 @@ pub async fn relaunch(
     if fresh && let Some(db) = hub.db() {
         insert_row(db, &s).await;
     }
-    // the transcript, the queue (with what the agent is told at its front) and the wheel's hold on disk as they were,
-    // read off the hub's workers
+    // the transcript as it was, read off the hub's workers
     let kept = match s.store.clone() {
         Some(store) => {
             let id = sid.clone();
-            crate::clock::blocking(move || {
-                (
-                    store.load(&id),
-                    store.load_queue(&id),
-                    store.load_wheel(&id),
-                )
-            })
-            .await
-            .ok()
+            crate::clock::blocking(move || store.load(&id)).await.ok()
         }
         None => None,
     };
@@ -454,33 +456,33 @@ pub async fn relaunch(
     s.asks.restore(
         &sid,
         kept.as_ref()
-            .and_then(|(entries, _, _)| last_user_message(entries, s.ask_channel())),
+            .and_then(|entries| last_user_message(entries, s.ask_channel())),
     );
-    let (queue, paused, wheel) = match kept {
-        Some((entries, (queue, paused), wheel)) => {
-            // its steps go on from its last in the step table: an entry's `step` is that table's seq
-            let last = last_step(&front.writer().db, &sid).await;
-            let mut st = lock(&s.state);
-            st.flushed = entries.len();
-            st.entries = entries;
-            st.steps_begun = st.steps_begun.max(last);
-            drop(st);
-            (queue, paused, Some(wheel))
-        }
-        None => (Default::default(), false, None),
-    };
+    if let Some(entries) = kept {
+        // its steps go on from its last in the step table: an entry's `step` is that table's seq
+        let last = last_step(&front.writer().db, &sid).await;
+        let mut st = lock(&s.state);
+        st.flushed = entries.len();
+        st.entries = entries;
+        st.steps_begun = st.steps_begun.max(last);
+    }
     // a fork's first words come through the core's reattach, after the queue the swap kept
     let (resume_told, reattach_told) = if reattach {
         (None, Some(told))
     } else {
         (told, None)
     };
-    lock(&s.state)
-        .core
-        .resume(queue, paused || hold, resume_told);
+    // the queue and the holds as the row kept them, through the restart rules (a pause on a turn that is gone drops
+    // with it, a wheel being taken is held); its version goes on from the row's
+    let row = kept_row.map_or_else(life::Row::new, |r| life::restart(&r, now_ms()).0);
+    {
+        let mut st = lock(&s.state);
+        st.core = life::core_of(&row);
+        st.core.resume(row.queue.clone(), hold, resume_told);
+        st.row = row;
+    }
     // the user held its wheel when the hub ended: still held, from the same snapshot
-    if let Some((true, base)) = wheel {
-        lock(&s.state).core.restore_wheel(base);
+    if lock(&s.state).core.wheel().is_some() {
         s.pair.hold(&sid, true);
     }
     // a job it started still runs (re-attached before the sessions): it waits for it as before the restart

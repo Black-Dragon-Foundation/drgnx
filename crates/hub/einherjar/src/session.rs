@@ -170,6 +170,8 @@ struct MdMessage {
 struct State {
     /// The turn, the queue, the Stop and the permission requests' choices (`turn_core.rs`).
     core: TurnCore,
+    /// The session's row as `asession` keeps it ([`store`]): written through at every persist, its version moved.
+    row: life::Row,
     seq: u64,
     entries: Vec<Entry>,
     /// Tool call id → index in `entries`.
@@ -437,9 +439,11 @@ pub struct Session {
     /// The decision-log version the freshness gate last told this session of (Task 24).
     gated: AtomicU64,
     state: Mutex<State>,
-    /// Transcripts and the held queue on disk (none in unit tests).
+    /// Transcripts on disk (none in unit tests).
     store: Option<transcript::Store>,
-    /// The writes to those files, in order, off the hub's workers.
+    /// `runtime.db`, where its row is kept ([`store`]; none in unit tests).
+    db: Option<urdr::Handle>,
+    /// The writes to the transcript, in order, off the hub's workers.
     pub disk: crate::disk::Ordered,
     /// Step snapshots: a turn's tree is taken before its prompt goes, and the tree at a hold on its wheel (none: the
     /// hub has no state folder).
@@ -782,23 +786,37 @@ impl Session {
         );
     }
 
-    /// The held queue and the pause, kept for a restart, with a turn's prompt that has not reached the agent at its
-    /// front ([`TurnCore::kept`]).  Queued under the state's lock: two writes from different tasks (a turn's end, the
-    /// hub's end) land in the order of the states they read, so the file ends as the last.  Written off the hub's
-    /// workers ([`crate::disk`]).
-    pub fn persist_queue(&self) {
-        let Some(store) = &self.store else { return };
-        let st = lock(&self.state);
-        let (store, sid, kept, paused) = (
-            store.clone(),
-            self.id.clone(),
-            st.core.kept(),
-            st.core.paused(),
-        );
-        self.disk
-            .push(format!("session {sid}: queue not kept"), move || {
-                store.save_queue(&sid, &kept, paused)
-            });
+    /// The row as the core keeps it now (the turn, the holds, the queue with a turn's prompt that has not reached the
+    /// agent at its front, [`TurnCore::kept`]), its version moved: taken under the state's lock, so of two writes from
+    /// different tasks the later state has the newer version, and the older lands never after it ([`store::write`]).
+    fn row_now(&self) -> Option<(urdr::Handle, life::Row)> {
+        let db = self.db.clone()?;
+        let mut st = lock(&self.state);
+        let st = &mut *st;
+        st.row.turn = st.core.mark();
+        st.row.holds = st.core.holds();
+        st.row.queue = st.core.kept();
+        st.row.rev += 1;
+        Some((db, st.row.clone()))
+    }
+
+    /// The row written ([`Session::row_now`]); returns once it has landed (write-ahead: what leaves the hub after it
+    /// waits for this).
+    pub async fn commit(&self) {
+        let Some((db, row)) = self.row_now() else {
+            return;
+        };
+        match store::write(&db, &self.id, &row).await {
+            Ok(true) => {}
+            Ok(false) => tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept"),
+            Err(e) => tracing::warn!(sid = self.id, "the session's row not kept: {e}"),
+        }
+    }
+
+    /// [`Session::commit`] in a task of its own, for a step taken where nothing waits.
+    pub fn persist(self: &Arc<Self>) {
+        let me = self.clone();
+        crate::clock::spawn("session:row", async move { me.commit().await });
     }
 
     fn schedule(self: &Arc<Self>) {
@@ -834,7 +852,7 @@ impl Session {
                 }
                 TurnEffect::ArmStopDeadline { turn } => self.stop_deadline(turn),
                 TurnEffect::EndTurn { waiting: true, .. } => self.close_when_idle(),
-                TurnEffect::Persist => self.persist_queue(),
+                TurnEffect::Persist => self.persist(),
                 TurnEffect::Announce => self.changed(),
                 TurnEffect::Withdraw { card } => self.withdraw_later(vec![card]),
                 _ => {}
@@ -1236,8 +1254,9 @@ impl Session {
     }
 
     /// The user takes the wheel ([`super::wheel`]): the turn running stops after its tool call, no turn starts until
-    /// the give, and once no turn runs the wheel is held.  A second take changes nothing.
-    pub fn wheel_take(self: &Arc<Self>) -> Result<(), Error> {
+    /// the give, and once no turn runs the wheel is held.  A second take changes nothing.  Answered once the hold is
+    /// in the session's row (a hub killed right after the answer still holds the wheel when it starts again).
+    pub async fn wheel_take(self: &Arc<Self>) -> Result<(), Error> {
         let stepped = {
             let mut st = lock(&self.state);
             let (taken, fx) = st
@@ -1251,7 +1270,7 @@ impl Session {
         };
         // a paired chat's door closes at the take: its writes still queued in an editor are dropped
         self.pair.hold(&self.id, true);
-        self.persist_wheel();
+        self.commit().await;
         self.perform(stepped);
         self.changed();
         Ok(())
@@ -1271,7 +1290,7 @@ impl Session {
             lock(&me.state)
                 .core
                 .set_wheel_base(wheel::HeldAt { tree, op }.to_store());
-            me.persist_wheel();
+            me.commit().await;
             me.changed();
             me.editors.broadcast(
                 "agent-wheel",
@@ -1331,7 +1350,7 @@ impl Session {
             st.stepped(fx)
         };
         self.pair.hold(&self.id, false);
-        self.persist_wheel();
+        self.commit().await;
         self.perform(stepped);
         self.editors.broadcast(
             "agent-wheel",
@@ -1372,23 +1391,6 @@ impl Session {
             }
             Err(_) => (String::new(), Vec::new()),
         }
-    }
-
-    /// The hold on the wheel, kept for a restart (queued under the state's lock, written off the hub's workers).
-    fn persist_wheel(&self) {
-        let Some(store) = &self.store else { return };
-        let st = lock(&self.state);
-        let wheel = st.core.wheel();
-        let held = wheel.is_some();
-        let base = match wheel {
-            Some(WheelHold::Held { base }) => base,
-            _ => None,
-        };
-        let (store, sid) = (store.clone(), self.id.clone());
-        self.disk.push(
-            format!("session {sid}: the wheel's hold not kept"),
-            move || store.save_wheel(&sid, held, base.as_deref()),
-        );
     }
 
     /// What the supervisor reads of this session.
@@ -1783,8 +1785,8 @@ impl Session {
     pub async fn close_now(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.flush_transcript();
-        self.persist_queue();
         // landed before the session that follows (a rewind's, a rotation's) reads them
+        self.commit().await;
         self.disk.written().await;
         crate::soft::done(self.conn.close_session(&self.acp).await, "session");
         draugr::kill_group(self.conn.pid(), STOP_GRACE, &draugr::RealSignaller).await;
@@ -1931,11 +1933,11 @@ pub fn tool_input(
 }
 
 /// `agents/wheel/take`: the user takes the session's wheel.
-pub fn wheel_take(f: &dyn Host, c: &Caller, p: ById) -> Result<bool, Error> {
+pub async fn wheel_take(f: &dyn Host, c: &Caller, p: ById) -> Result<bool, Error> {
     if c.class != Class::User {
         return Err(refuse("only the user takes an agent's wheel"));
     }
-    f.agent_hub().find(p.id.as_str())?.wheel_take()?;
+    f.agent_hub().find(p.id.as_str())?.wheel_take().await?;
     Ok(true)
 }
 

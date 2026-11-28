@@ -53,6 +53,10 @@
 //!   when it ended), what `jobs why` shows ([`crate::runners::waits`]).
 //! - the resource graph's events (19): `graph_event` (every edge added or removed: time, `add` or `del`, the two
 //!   nodes, the edge's name and a note), pruned at 14 days ([`crate::runners::graph`]).
+//! - a session's life (21): `asession.life`, `since`, `turn`, `holds`, `queue`, `relaunches`, `rev` and `ended_at`,
+//!   the one store of an agent session's state (`einherjar::session::store`; a write lands only over an older `rev`),
+//!   and `meta`, its notes (topic note, design document, module env). An ended session's row is its tombstone,
+//!   pruned after `agents.ended-days`. (20 is the runners'.)
 //!
 //! A file of a newer schema (left by a newer binary before an `update --back`) is moved aside, with its `-wal` and
 //! `-shm`, as `runtime.db.newer-N-UNIXTIME`, and a new one made.  From migration 2 that loses the sessions it held:
@@ -185,6 +189,15 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
          src text not null, dst text not null, edge text not null, note text not null default ''); \
          create index graph_event_at on graph_event(at); \
          create index graph_event_src on graph_event(src, at);",
+    ),
+    (
+        21,
+        "alter table asession add column life text; alter table asession add column since integer; \
+         alter table asession add column turn text; alter table asession add column holds text; \
+         alter table asession add column queue text; alter table asession add column meta text; \
+         alter table asession add column relaunches text; alter table asession add column rev integer; \
+         alter table asession add column ended_at integer; \
+         create index asession_ended on asession(ended_at);",
     ),
 ];
 
