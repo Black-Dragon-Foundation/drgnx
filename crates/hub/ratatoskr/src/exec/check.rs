@@ -9,6 +9,8 @@ use crate::runners::frozen::FrozenFiles;
 use crate::runners::images::{Registry, TagDigests};
 use crate::runners::jobpack::{self, Source};
 use crate::runners::sync;
+use crate::runners::unitcache::UnitCache;
+use forseti::passkey::UnitDef;
 use runstav::methods::runners::{CheckParams, CheckRole, CheckStarted, StageStarted};
 use serde_json::json;
 use sleipnir::artifact::image::TreeFiles;
@@ -105,6 +107,57 @@ fn base_commit(top: &Path, commit: &str) -> String {
     out.unwrap_or_else(|| commit.to_string())
 }
 
+/// The texts a gate's pack is read from: the tree's project file, the base commit's, the user's overlay (the one a
+/// check reads: green keys what the checks keyed) and the base's presets.
+fn gate_texts(
+    tree: Option<String>,
+    base: Option<String>,
+    overlay: Option<String>,
+    presets_base: Vec<(String, String)>,
+) -> Texts {
+    Texts {
+        tree,
+        base,
+        overlay,
+        presets_tree: vec![],
+        presets_base,
+    }
+}
+
+/// The keys `jobs green` asks the records for, for stage STAGE of UC on a machine of architecture ARCH (a record is of
+/// one architecture: green asks for this machine's). A stage with `key-paths` is asked for its whole-tree record, which
+/// needs no unit list; another lists its units through LIST (the list its last run kept at this tree's key).
+fn gate_unit_keys(
+    uc: &UnitCache,
+    stage: &str,
+    arch: &str,
+    list: impl FnOnce(&str) -> Option<Vec<UnitDef>>,
+) -> Result<BTreeMap<String, String>, String> {
+    let uc = uc.with_arch(arch);
+    let units = if uc.list.is_empty() || uc.whole_key(stage).is_some() {
+        vec![]
+    } else {
+        list(&uc.tree_key).ok_or_else(|| {
+            format!("the units of `{stage}` at this tree are not known: run the check")
+        })?
+    };
+    uc.gate_keys(stage, &units)
+        .ok_or_else(|| format!("the keys of `{stage}` cannot be built"))
+}
+
+/// A check that names no stage runs the project file's default pipeline; a file without one asks for a stage.
+fn default_words(words: &mut Vec<Word>, default: Option<&str>) -> Result<(), &'static str> {
+    if words.is_empty() {
+        let Some(d) = default else {
+            return Err(
+                "stages: name a stage or a pipeline (the project file has no `default-pipeline`)",
+            );
+        };
+        words.push(graph::parse_word(d));
+    }
+    Ok(())
+}
+
 /// `jobs/green`: the gate's stages of the worktree's tree, each with the keys of its units, against the pass records.
 /// The gate is read from the base commit's project file. A unit-listing stage's units are the list its last run kept
 /// at this very tree; with none the tree's keys cannot be built, and the answer is an error (exit 2), never green.
@@ -151,10 +204,23 @@ pub(crate) async fn green(
     let who = inner.who(&probe).await;
     let project = who.0.0.clone();
     let store = inner.root.with_file_name("runner-store");
-    let frozen = {
+    // the same overlay a check reads (`runners.jobs-overlay`): green keys what the checks keyed
+    let overlay_dir = setting(f, &cwd, "runners.jobs-overlay")
+        .await
+        .and_then(|v| v.as_str().map(PathBuf::from))
+        .filter(|d| !d.as_os_str().is_empty());
+    let (frozen, overlay_text) = {
         let (top, store) = (top.clone(), store);
-        crate::clock::blocking(move || sync::freeze(&top, &[], Default::default(), false, &store))
-            .await
+        crate::clock::blocking(move || -> villa::Result<(sync::Frozen, Option<String>)> {
+            let mut fz = sync::freeze(&top, &[], Default::default(), false, &store)?;
+            let mut overlay_text = None;
+            if let Some(dir) = overlay_dir {
+                fz.pack_overlay = sync::freeze_pack_overlay(&dir, &store)?;
+                overlay_text = crate::fsio::read_to_string(dir.join("jobs.toml")).ok();
+            }
+            Ok((fz, overlay_text))
+        })
+        .await
     }
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
@@ -169,13 +235,12 @@ pub(crate) async fn green(
             presets_base.push((n, t));
         }
     }
-    let texts = Texts {
-        tree: files.text(vordr::jobs::FILE),
+    let texts = gate_texts(
+        files.text(vordr::jobs::FILE),
         base,
-        overlay: None,
-        presets_tree: vec![],
+        overlay_text,
         presets_base,
-    };
+    );
     let found = jobpack::discover(forseti::Role::Gate, &texts)
         .map_err(villa_err)?
         .ok_or_else(|| no_answer("no project file at the base: there is no gate".into()))?;
@@ -192,6 +257,7 @@ pub(crate) async fn green(
         role: forseti::Role::Gate,
         fresh: false,
         words: &words,
+        image: None,
     };
     let planned = graph::graph(
         &found,
@@ -215,19 +281,10 @@ pub(crate) async fn green(
             .find(|pl| &pl.stage == stage)
             .and_then(|pl| pl.job.units.as_ref())
             .ok_or_else(|| no_answer(format!("the stage `{stage}` keeps no pass records")))?;
-        let units = if uc.list.is_empty() {
-            vec![]
-        } else {
-            q.unit_list(&project, forseti::Role::Gate, stage, &uc.tree_key)
-                .ok_or_else(|| {
-                    no_answer(format!(
-                        "the units of `{stage}` at this tree are not known: run the check"
-                    ))
-                })?
-        };
-        let units = uc
-            .keys(stage, &units)
-            .ok_or_else(|| no_answer(format!("the keys of `{stage}` cannot be built")))?;
+        let units = gate_unit_keys(uc, stage, std::env::consts::ARCH, |tree_key| {
+            q.unit_list(&project, forseti::Role::Gate, stage, tree_key)
+        })
+        .map_err(no_answer)?;
         stages.push(crate::runners::green::GateStage {
             stage: stage.clone(),
             max_age: *max_age,
@@ -263,6 +320,7 @@ pub(crate) async fn green(
                     .collect(),
                 tag: p.tag.clone(),
                 fresh: false,
+                image: None,
                 role: Some(CheckRole::Gate),
             },
         )
@@ -302,14 +360,11 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         })?;
         cwd = confined(&cwd, &wt)?;
     }
-    let words: Vec<Word> = p
+    let mut words: Vec<Word> = p
         .stages
         .iter()
         .map(|s| graph::parse_word(s.as_str()))
         .collect();
-    if words.is_empty() {
-        return Err(invalid("stages: name at least one stage or pipeline"));
-    }
     let top = cwd
         .ancestors()
         .find(|d| d.join(".git").exists())
@@ -410,6 +465,8 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 vordr::jobs::FILE
             ))
         })?;
+    // no word: the project file's default pipeline (the old `drgnx-check.sh` with no stage ran its quick one)
+    default_words(&mut words, found.pack.default_pipeline.as_deref()).map_err(invalid)?;
     let check = inner.new_id().replace('j', "c");
     let tree_key = frozen.input_key.clone();
     let env = format!("{}\n{}", env_stamp(), local_platform());
@@ -418,6 +475,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         role,
         fresh: p.fresh,
         words: &words,
+        image: p.image.as_ref().map(|i| i.as_str()),
     };
     let allow = q.allow_list(&who.0, "image");
     // the graph reads the frozen tree and nothing else; no await while it does
@@ -612,4 +670,79 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
 fn utc(t: u64) -> String {
     let day = t % 86400;
     format!("{:02}:{:02} UTC", day / 3600, day % 3600 / 60)
+}
+
+#[cfg(test)]
+mod green_tests {
+    use super::*;
+
+    /// [D] (Review 22, should-fix 6) `jobs green` reads the user's overlay, the one a check reads
+    #[test]
+    fn green_reads_the_overlay_a_check_reads() {
+        let t = gate_texts(
+            Some("tree".into()),
+            Some("base".into()),
+            Some("overlay".into()),
+            vec![],
+        );
+        assert_eq!(t.overlay.as_deref(), Some("overlay"));
+        assert_eq!(t.base.as_deref(), Some("base"));
+        assert_eq!(t.tree.as_deref(), Some("tree"));
+    }
+
+    /// [D] (Task 31) a check with no stage word runs the default pipeline; a project file without one asks for a stage;
+    /// named stages are never replaced
+    #[test]
+    fn a_check_with_no_word_runs_the_default_pipeline() {
+        let mut none: Vec<Word> = vec![];
+        default_words(&mut none, Some("quick")).unwrap();
+        assert_eq!(none.len(), 1);
+        let mut empty: Vec<Word> = vec![];
+        let e = default_words(&mut empty, None).unwrap_err();
+        assert!(e.contains("default-pipeline"), "{e}");
+        let mut named = vec![graph::parse_word("build")];
+        default_words(&mut named, Some("quick")).unwrap();
+        assert_eq!(named.len(), 1);
+    }
+
+    /// A stage with `key-paths` over two groups.
+    fn grouped() -> UnitCache {
+        UnitCache {
+            list: vec!["sh".into()],
+            reader: "lines".into(),
+            key_paths: vec![
+                ("g1".into(), vec!["g1/".into()]),
+                ("g2".into(), vec!["g2/".into()]),
+            ],
+            tree_key: "t".into(),
+            files: Some(std::sync::Arc::new(vec![
+                ("g1/f".into(), "aa".into()),
+                ("g2/f".into(), "bb".into()),
+            ])),
+            ..UnitCache::default()
+        }
+    }
+
+    /// [D] (Review 22, should-fix 7) green asks for the keys of this machine's architecture: another's keys differ,
+    /// and a `key-paths` stage is asked for its one whole-tree record without any unit list
+    #[test]
+    fn green_keys_are_of_the_machines_architecture() {
+        let uc = grouped();
+        let none = |_: &str| -> Option<Vec<UnitDef>> { panic!("a key-paths stage lists no units") };
+        let x86 = gate_unit_keys(&uc, "conformance", "x86_64", none).unwrap();
+        let arm = gate_unit_keys(&uc, "conformance", "aarch64", none).unwrap();
+        assert_eq!(x86.keys().collect::<Vec<_>>(), vec!["."]);
+        assert_ne!(x86, arm, "a record of one architecture is not another's");
+    }
+
+    /// [D] a stage with units and no kept list cannot be keyed: the answer names the check to run
+    #[test]
+    fn green_without_a_kept_unit_list_says_to_run_the_check() {
+        let uc = UnitCache {
+            key_paths: vec![],
+            ..grouped()
+        };
+        let e = gate_unit_keys(&uc, "test", "x86_64", |_| None).unwrap_err();
+        assert!(e.contains("run the check"), "{e}");
+    }
 }

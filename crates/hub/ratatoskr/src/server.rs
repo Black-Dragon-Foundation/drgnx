@@ -316,11 +316,25 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.core.buffers.bind(&front);
     // an edit step's file is checked against the other worktrees' from now on
     front.core.predict.bind(&front.host());
-    // settings.el and the shipped defaults, as data, before anything is served (its last good values in runtime.db)
-    front
-        .settings
-        .open(paths::config_dir(&env), runtime.clone());
+    // the settings files and the shipped defaults, as data, before anything is served (its last good values in runtime.db)
+    let config_dir = paths::config_dir(&env);
+    // the install migration: a `settings.el` of an earlier install becomes `settings.toml` first (a hub never prompts:
+    // a refusal is a warning, and the old file stays)
+    let el_dir = config_dir.clone();
+    match crate::clock::blocking(move || crate::settings::migrate::move_user_file(&el_dir)).await {
+        Ok(Ok(crate::settings::migrate::FileMove::Moved { skipped })) => {
+            tracing::info!(
+                "settings.el is settings.toml now (the old file is settings.el.migrated); left out: {skipped:?}"
+            );
+        }
+        Ok(Ok(crate::settings::migrate::FileMove::Nothing)) => {}
+        Ok(Err(e)) => tracing::warn!("settings.el was not converted: {e}"),
+        Err(e) => tracing::warn!("settings.el was not converted: {e}"),
+    }
+    front.settings.open(config_dir, runtime.clone());
     front.refresh_settings().await;
+    crate::settings::move_old_rows(&front).await;
+    crate::settings::watch(&front);
     // the matrix cards an earlier hub's sessions waited on: nobody waits any more (before any session resumes, so a
     // card a resumed session raises is never taken for one of them)
     {

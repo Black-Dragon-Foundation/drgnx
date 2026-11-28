@@ -254,6 +254,15 @@ pub async fn refresh(
     out
 }
 
+/// Whether the store's rows were parsed under another language stamp than this process's
+/// ([`crate::chunk::lang_stamp`]): a grammar was built or removed, or a pack changed, since. Tier 1 then runs although
+/// no file changed. A store never built is not stale: its first pass runs anyway.
+pub async fn langs_stale(store: &CodeStore) -> Result<bool, StoreError> {
+    let stamp = crate::chunk::lang_stamp();
+    let langs = store.handle().read(|c| urdr::meta(c, META_LANGS)).await?;
+    Ok(langs.is_some_and(|l| l != stamp))
+}
+
 /// The page cache tier 1 writes with, in KiB.
 pub const TIER1_CACHE_KIB: u32 = 64 * 1024;
 

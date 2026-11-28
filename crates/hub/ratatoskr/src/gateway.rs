@@ -16,7 +16,7 @@
 //! - **Keys** are held in memory only (`bifrost::keys::Keys`): never `runtime.db`, a file, a log or the
 //!   environment.  The ids whose key is held are what `status`, the doctor and `gateway/keys-held` name; the front
 //!   tells user subscribers `gateway/keys-changed` when that set changes.
-//! - **The provider table** is the settings' (`crate::settings`: `settings.el` and the editor's `config/settings`
+//! - **The provider table** is the settings' (`crate::settings`: the settings files and the editor's `config/settings`
 //!   overrides), replaced whole whenever they change; its last good copy is the settings' (it holds no key).  A keyed provider over clear-text `http` off loopback is applied, with a
 //!   warning in the answer, logged once per provider per start (the user's answer 4).
 //! - **The port:** `kv.gateway_port` is tried first, else a free one, and the result stored.  When the kept one is

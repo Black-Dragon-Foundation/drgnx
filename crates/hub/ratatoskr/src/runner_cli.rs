@@ -5,11 +5,11 @@
 //! runner list [--json]
 //! runner add HOST --trust mine|my-cloud|shared [--name N] [--profile dedicated|workstation]
 //!                 [--accept all|heavy] [--root DIR] [--prefix P] [--allow-own-account] [--allow-admin]
-//!                 [--reserve-mib N]
+//!                 [--reserve-mib N] [--io-pct N]
 //! runner check NAME | bench NAME | unbench NAME
 //! runner trust NAME mine|my-cloud|shared
-//! runner profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS]   (applied at once)
-//! runner feature NAME sandbox|udmabuf|render|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
+//! runner profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS] [--io-pct N]   (applied at once)
+//! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
 //! runner remove NAME [--yes]
 //! runner audit [--key K] [--job J]          (the keys sent to jobs and read by them, oldest first)
 //! runner disk [NAME] [--json]               (each runner's disk: free, the quota, btrfs, per kind, every item)
@@ -139,6 +139,46 @@ pub fn parse_span(s: &str) -> Option<u64> {
     n.checked_mul(per)
 }
 
+/// `runner profile local …` and `runner switch …`: this machine's switches as one `runners/switch` call. LOCAL reads the
+/// laptop-only mode from `--heavy-until SPAN` (the mode ends after that span, a day at most; `0` ends it now), else
+/// from `--heavy-for SPAN`.
+fn switch_call(opt: &dyn Fn(&str) -> Option<String>, local: bool) -> villa::Result<RunnerCommand> {
+    let mut params = serde_json::Map::new();
+    if let Some(v) = opt("battery-ok") {
+        let on = one_of("--battery-ok", v, &["on", "off"])? == "on";
+        params.insert("battery_ok".into(), json!(on));
+    }
+    let span = if local { "heavy-until" } else { "heavy-for" };
+    if let Some(v) = opt(span) {
+        let ms = if v == "0" {
+            0
+        } else {
+            parse_span(&v).filter(|ms| *ms >= 60_000).ok_or_else(|| {
+                villa::Error::invalid(format!(
+                    "--{span} is a span of at least a minute like 90m or 2h, or 0, not {v:?}"
+                ))
+            })?
+        };
+        let minutes = u32::try_from(ms / 60_000).unwrap_or(u32::MAX);
+        if minutes > 24 * 60 {
+            return Err(villa::Error::invalid(format!(
+                "--{span} is a day at most, not {v:?}"
+            )));
+        }
+        params.insert("heavy_for_min".into(), json!(minutes));
+    }
+    if let Some(v) = opt("max-job-mib") {
+        let n = v.parse::<u64>().map_err(|_| {
+            villa::Error::invalid(format!("--max-job-mib is a number of MiB, not {v:?}"))
+        })?;
+        params.insert("max_job_mib".into(), json!(n));
+    }
+    Ok(RunnerCommand::Call {
+        method: "runners/switch",
+        params: serde_json::Value::Object(params),
+    })
+}
+
 /// What `runner top` keeps: the last sample of each (level, id), its values by metric name.
 pub type Latest =
     std::collections::BTreeMap<(String, String), std::collections::BTreeMap<String, f64>>;
@@ -211,7 +251,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         None => {
             return Err(villa::Error::invalid(
                 "runner needs a subcommand (list, add, check, bench, trust, profile, unbench, remove, audit, disk, \
-                 top, telemetry, reclaim, pin, cloud)",
+                 top, telemetry, reclaim, pin, cloud, why, uses, graph, switch)",
             ));
         }
     };
@@ -232,8 +272,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             "allow-own-account",
             "allow-admin",
             "reserve-mib",
+            "io-pct",
         ],
-        "profile" => &["reserve-mib", "island"],
+        "profile" => &[
+            "reserve-mib",
+            "island",
+            "io-pct",
+            "heavy-until",
+            "battery-ok",
+        ],
+        "why" => &["at"],
+        "uses" => &[],
+        "graph" => &["around", "depth", "at"],
+        "switch" => &["battery-ok", "heavy-for", "max-job-mib"],
         "feature" => &["project"],
         "remove" => &["yes"],
         "audit" => &["key", "job"],
@@ -295,6 +346,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             })
             .transpose()
     };
+    // the IO gate's limit, a percent (the hub checks 1 to 100)
+    let io_pct = || -> villa::Result<Option<u64>> {
+        opt("io-pct")
+            .map(|v| {
+                v.parse::<u64>()
+                    .map_err(|_| villa::Error::invalid(format!("--io-pct is a percent, not {v:?}")))
+            })
+            .transpose()
+    };
     let by_name = |method: &'static str, words: &[String]| RunnerCommand::Call {
         method,
         params: json!({"name": words[0]}),
@@ -308,7 +368,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             want(
                 1,
                 "add HOST --trust mine|my-cloud|shared [--name N] [--profile P] [--accept A] [--root DIR] [--prefix P] \
-                 [--allow-own-account] [--allow-admin] [--reserve-mib N]",
+                 [--allow-own-account] [--allow-admin] [--reserve-mib N] [--io-pct N]",
             )?;
             let trust = opt("trust").ok_or_else(|| {
                 villa::Error::invalid("runner add needs --trust mine|my-cloud|shared")
@@ -340,6 +400,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             if let Some(n) = reserve().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["reserve_mib"] = json!(n);
             }
+            if let Some(n) = io_pct().map_err(|e| villa::Error::invalid(e.to_string()))? {
+                params["io_pct"] = json!(n);
+            }
             Ok(RunnerCommand::Call {
                 method: "runners/add",
                 params,
@@ -366,16 +429,68 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
                 params: json!({"name": words[0], "trust": trust}),
             })
         }
+        // this machine's own switches: `profile local --heavy-until 2h` (the laptop-only mode, for a while) and
+        // `--battery-ok on|off`, or `switch` with the same options and `--max-job-mib`
+        "profile" if words == ["local"] => switch_call(&opt, true),
+        "switch" => {
+            want(
+                0,
+                "switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N]",
+            )?;
+            switch_call(&opt, false)
+        }
+        "why" => {
+            want(1, "why JOB [--at EPOCH_SECONDS]")?;
+            let mut params = json!({"job": words[0]});
+            if let Some(a) = opt("at") {
+                params["at"] = json!(a.parse::<u64>().map_err(|_| {
+                    villa::Error::invalid(format!("--at is epoch seconds, not {a:?}"))
+                })?);
+            }
+            Ok(RunnerCommand::Call {
+                method: "runners/why",
+                params,
+            })
+        }
+        "uses" => {
+            want(1, "uses PATH|IMAGE|CACHE")?;
+            Ok(RunnerCommand::Call {
+                method: "runners/uses",
+                params: json!({"item": words[0]}),
+            })
+        }
+        "graph" => {
+            want(0, "graph [--around NODE] [--depth N] [--at EPOCH_SECONDS]")?;
+            let mut params = serde_json::Map::new();
+            if let Some(a) = opt("around") {
+                params.insert("around".into(), json!(a));
+            }
+            for k in ["depth", "at"] {
+                if let Some(v) = opt(k) {
+                    let n = v.parse::<u64>().map_err(|_| {
+                        villa::Error::invalid(format!("--{k} is a number, not {v:?}"))
+                    })?;
+                    params.insert(k.into(), json!(n));
+                }
+            }
+            Ok(RunnerCommand::Call {
+                method: "runners/graph",
+                params: Value::Object(params),
+            })
+        }
         "profile" => {
             want(
                 2,
-                "profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS]",
+                "profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS] [--io-pct N]",
             )?;
             let profile = one_of("profile", words[1].clone(), &PROFILES)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let mut params = json!({"name": words[0], "profile": profile});
             if let Some(n) = reserve().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["reserve_mib"] = json!(n);
+            }
+            if let Some(n) = io_pct().map_err(|e| villa::Error::invalid(e.to_string()))? {
+                params["io_pct"] = json!(n);
             }
             // the timing island, a CPU list (the runner checks it against its caches)
             if let Some(cpus) = opt("island") {
@@ -389,12 +504,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "feature" => {
             want(
                 3,
-                "feature NAME sandbox|udmabuf|render|kvm|ptrace on|off --project P",
+                "feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P",
             )?;
             let feature = one_of(
                 "feature",
                 words[1].clone(),
-                &["sandbox", "udmabuf", "render", "kvm", "ptrace"],
+                &["sandbox", "udmabuf", "render", "build-net", "kvm", "ptrace"],
             )
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let on = one_of("on|off", words[2].clone(), &["on", "off"])
@@ -1057,6 +1172,24 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
     match Client::user(env, Duration::from_secs(5)).and_then(|mut c| c.call(method, params, within))
     {
         Ok(a) => {
+            // the graph's chains and holders are lines of words
+            let key = match method {
+                "runners/why" => Some("lines"),
+                "runners/uses" => Some("holders"),
+                _ => None,
+            };
+            if let Some(key) = key {
+                let rows: Vec<String> = a[key]
+                    .as_array()
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(|l| l.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                crate::soft::out_text(&format!("{}\n", rows.join("\n")));
+                return 0;
+            }
             // `add` and `profile` answer the runner: its lack of room is said plainly, not only in the JSON
             if let Some(why) = a["no_room"].as_str() {
                 crate::soft::err_line(&(wrap(why, 0).join("\n")).to_string());
@@ -1090,6 +1223,72 @@ mod tests {
 
     fn p(args: &[&str]) -> villa::Result<RunnerCommand> {
         parse(args.iter().map(OsString::from))
+    }
+
+    /// Pattern D (Task 33, 39): `runner why`, `uses`, `graph`, `switch` and `profile local --heavy-until` are one call
+    /// each; the laptop-only mode is a span of a minute to a day, and `0` ends it.
+    #[test]
+    fn the_graph_and_switch_commands_are_one_call_each() {
+        assert_eq!(
+            p(&["why", "j7"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/why",
+                params: json!({"job": "j7"}),
+            })
+        );
+        assert_eq!(
+            p(&["uses", "cargo-home"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/uses",
+                params: json!({"item": "cargo-home"}),
+            })
+        );
+        assert_eq!(
+            p(&[
+                "graph", "--around", "job:j7", "--depth", "3", "--at", "1000"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/graph",
+                params: json!({"around": "job:j7", "depth": 3, "at": 1000}),
+            })
+        );
+        assert_eq!(
+            p(&["profile", "local", "--heavy-until", "2h"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/switch",
+                params: json!({"heavy_for_min": 120}),
+            })
+        );
+        assert_eq!(
+            p(&[
+                "profile",
+                "local",
+                "--heavy-until",
+                "0",
+                "--battery-ok",
+                "on"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/switch",
+                params: json!({"battery_ok": true, "heavy_for_min": 0}),
+            })
+        );
+        assert_eq!(
+            p(&["switch", "--max-job-mib", "12288"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/switch",
+                params: json!({"max_job_mib": 12288}),
+            })
+        );
+        for bad in [
+            &["why"][..],
+            &["profile", "local", "--heavy-until", "30s"],
+            &["profile", "local", "--heavy-until", "2d"],
+            &["switch", "--battery-ok", "maybe"],
+            &["graph", "--depth", "x"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
     }
 
     fn runner(name: &str, state: &str) -> Value {
@@ -1384,12 +1583,50 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 params: json!({"name": "desk", "profile": "dedicated", "island": "0-5,12-17"}),
             })
         );
+        // the IO gate's limit (Task 23: the desktop's is 35), at add and after
+        assert_eq!(
+            p(&[
+                "add",
+                "desktop",
+                "--trust",
+                "mine",
+                "--profile",
+                "dedicated",
+                "--root",
+                "/srv/builder/runner",
+                "--prefix",
+                "bld-run",
+                "--io-pct",
+                "35"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/add",
+                params: json!({"host": "desktop", "trust": "mine", "profile": "dedicated",
+                    "root": "/srv/builder/runner", "prefix": "bld-run", "io_pct": 35}),
+            })
+        );
+        assert_eq!(
+            p(&["profile", "desktop", "dedicated", "--io-pct", "35"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/set",
+                params: json!({"name": "desktop", "profile": "dedicated", "io_pct": 35}),
+            })
+        );
+        assert!(p(&["add", "desktop", "--trust", "mine", "--io-pct", "lots"]).is_err());
+        assert!(p(&["profile", "desktop", "dedicated", "--io-pct", "-1"]).is_err());
         // a container feature, per runner and per project
         assert_eq!(
             p(&["feature", "desk", "render", "on", "--project", "drgnx"]),
             Ok(RunnerCommand::Call {
                 method: "runners/feature",
                 params: json!({"name": "desk", "project": "drgnx", "feature": "render", "on": true}),
+            })
+        );
+        assert_eq!(
+            p(&["feature", "desk", "build-net", "on", "--project", "drgnx"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/feature",
+                params: json!({"name": "desk", "project": "drgnx", "feature": "build-net", "on": true}),
             })
         );
         assert!(

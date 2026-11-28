@@ -104,13 +104,13 @@ mod tests {
 
     #[test]
     fn the_key_guard_is_asked() {
-        // an agent may not write a `setting:` key (Task 10's rule), the hub's own keys pass
+        // an agent may not write a `privacy:` key (the user's), the hub's own keys pass
         let mut c = db7();
         let mut guard = urdr::graph::guard::Guard::default();
         crate::grants::register(&mut guard);
         let meta = urdr::graph::TxMeta::new("agent:s", urdr::graph::Class::Agent, "mcp:x");
         let mut tx = urdr::graph::Tx::for_test(&mut c, meta, std::sync::Arc::new(guard));
-        assert!(put_text(&mut tx, "setting:only-user-closes", "1").is_err());
+        assert!(put_text(&mut tx, "privacy:deny", "1").is_err());
         put_text(&mut tx, "log-version", "3").unwrap();
     }
 }

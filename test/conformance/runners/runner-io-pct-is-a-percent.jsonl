@@ -1,0 +1,10 @@
+{"scenario": "runners/runner-io-pct-is-a-percent", "requires": ["v1", "test-hooks"], "doc": "[B] runners/add's and runners/set's io_pct (the runner's IO gate, `runner add --io-pct`) is 1 to 100 percent: 0 and a value past the top are refused with invalid-params at io_pct, before any host is reached."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/add", "params": {"host": "desktop", "trust": "mine", "io_pct": 0}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params", "path": "io_pct"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/add", "params": {"host": "desktop", "trust": "mine", "io_pct": 101}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "path": "io_pct"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "runners/set", "params": {"name": "desktop", "io_pct": 101}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "io_pct"}}, "within_ms": 10000}

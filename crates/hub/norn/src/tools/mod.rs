@@ -95,6 +95,12 @@ pub trait Hub: Send + Sync {
         Box::pin(async { EditorAnswer::NoEditor })
     }
 
+    /// Whether VALUE is a value the setting NAME decodes (a name that is not one of the hub's own settings is the
+    /// editor's to judge). The default: yes. The refusal is the decoder's text.
+    fn check_value(&self, _name: &str, _value: &serde_json::Value) -> Result<(), String> {
+        Ok(())
+    }
+
     /// `settings/explain` to the editor and its rows (`settings/explained`), waited for at most
     /// [`settings::EXPLAIN_WAIT`]; `None`: no editor, or no answer in time.
     fn explain(
@@ -234,6 +240,15 @@ pub trait Hub: Send + Sync {
     /// does not hold.  The default (a hub with no catalog): none.
     fn extension_fact(&self, _id: &str) -> BoxFuture<'_, Option<extensions::ExtensionFact>> {
         Box::pin(async { None })
+    }
+
+    /// The runners' resource graph now (`graph_read`'s `runners:` scope): all of it, or the subgraph around the node
+    /// AROUND, as `{nodes: [{id, kind}], edges: [{from, to, rel, note}]}`. The default (no runners): none.
+    fn runners_graph(
+        &self,
+        _around: Option<String>,
+    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("the runners are the hub's: none here".to_string()) })
     }
 
     /// A card a tool made or changed, as the `card` event the editors get (`{id, kind, title, state, data}`).  The

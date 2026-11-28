@@ -41,6 +41,15 @@ is the `classname` the report gave it (nextest's binary id) and `{test}` the tes
 a row with no reported class has an empty `{class}` and the whole name as `{test}`;
 the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). The old `libtest-exact` and `nextest` dialects are refused the same way.
 
+## Defaults, tools and wall time
+
+- `default-pipeline = "quick"` (top level) names the pipeline `jobs check` runs when no stage word is given.
+- `tools = ["sh", "cargo"]` (top level for every stage, and on a stage for its own) lists programs the stage's image must
+  have. The runner looks each up before the command starts; a missing one ends the job with 127 and
+  `toolcheck: the image has no cargo` in its log, not a confusing failure later.
+- `wall-min = 60` is a stage's wall-clock limit in minutes (a stage's `timebox` wins when both are set). It is
+  scheduling-only: it never changes a key.
+
 ## Limits need a reason
 
 `timebox`, `stall` and `silent` each need a `why`: a limit nobody explains becomes a mystery.
@@ -56,8 +65,15 @@ there sets `tmp = "disk"`: `/tmp` is then a folder of the job's own on the runne
 ## Stages on the host
 
 A stage with `host = true` runs on the runner's machine with no container (a benchmark that needs the real hardware).
-It runs only on your own runners, and only after you allow it: `drgnx jobs allow PROJECT host STAGE`. Until then the
-job waits and `jobs why` names that command. It may not use artifacts or keys.
+It runs only on your own runners, and only after you allow it: `drgnx jobs allow PROJECT host STAGE@HASH`, where HASH is
+a hash of the stage's command and environment. Until then the job waits and `jobs why` names that command, with the
+value to allow. The value follows the command: a branch that changes the stage's command is a stage you have not
+allowed, so a change in a pull request can never ride on an allow you gave the stage by name. It may not use artifacts
+or keys.
+
+The allow binds the command, not the code the command runs. A host stage builds and runs the branch's own code on the
+runner with no container, so a command such as `cargo xtask measure` runs whatever the branch's `xtask` is. Allow a host
+stage only for trees you trust, and prefer to give it to the gate role (your own merged code).
 
 ## Presets
 
@@ -104,8 +120,8 @@ Gradle module; the whole project when its preset lists none): "this unit of this
 come from the preset's `[units]`, or from the stage's own `units = { command, reader }` (`dialect` and `name` too: how a
 run is limited to some units, and how a result row names its unit).
 
-- The key of a unit is a hash of the stage and its options, the toolchain's identity, the stage's resolved entry, the
-  stage's global files (those outside every unit's folder), the unit's own files and those of the units it uses. Files
+- The key of a unit is a hash of the stage and its options, the toolchain's identity, the keys of the artifacts the stage
+  uses, the architecture of the machine that ran it, the stage's resolved entry, the stage's global files (those outside every unit's folder), the unit's own files and those of the units it uses. Files
   the stage's `inputs` do not name, and files matching `key-ignore`, never enter it. A changed or untracked file counts
   by its content.
 - Extras for what a lister cannot see: `key-extra-deps` (`[unit, uses]` pairs), `key-whole-tree` (units that depend on
@@ -113,11 +129,21 @@ run is limited to some units, and how a result row names its unit).
 - Only units without a record run. A stage whose preset has no selection `dialect`, or that sets `split-select = "all"`
   (cargo's clippy and build: feature unification), runs whole and records every unit that had none when it passes.
   The preset's `pass-exits` count as a pass, and a red run still records the units whose tests all passed.
-- Records are written only on a pass and only for runs on your own runners; a shared or cloud runner's never counts. A
+- Records are written only when the job ran to its end, a pass or a red (never after a timeout, an out-of-memory kill, a
+  crash, an eviction or an infra stop), and only from rows your own runners gave: a job whose result holds a row from
+  a shared or cloud runner (its first attempt, lost before the rest reran on yours) records nothing. A
   stage's `record-max-age` (`deny = 24h`) makes older records count as missing. Records unused for 14 days are dropped
   daily; `ratatoskr jobs records prune` does it now.
 - `--fresh` ignores the records and still writes them. A stage filtered with `STAGE=ROW` is never skipped and never
   recorded.
+- `key-paths` makes a unit's key narrower than its folder's closure. It maps a unit to the path prefixes it claims
+  (`key-paths = { records = ["test/conformance/records"] }`): a unit's key then covers its own folder, what it claims and
+  every file nobody claims, and not what another unit claims. An edit to a claimed file reruns only its unit; an edit to
+  an unclaimed file reruns every unit. drgnx's `conformance` stage is split this way, one unit per group folder of
+  `test/conformance`, so a scenario edit reruns one group. A stage with no `key-paths` keys as before. A stage with
+  `key-paths` also keeps one whole-tree record (unit `.`, keyed on every input, claimed or not), written by a green run
+  that recorded every unit; `jobs green` asks for that record and never for a unit's. A gate check that finds it
+  missing runs every unit.
 - The `[gate]` (`stages`, `max-age`) is what `ratatoskr jobs green` asks the records about ([jobs](jobs.md)).
 
 ## Your own overlay

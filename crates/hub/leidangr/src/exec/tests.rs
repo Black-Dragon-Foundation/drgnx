@@ -1,6 +1,7 @@
 //! Task 11's rows: `exec/*` in this crate (the hub-level ones are `test/conformance/exec/*.jsonl`).
 
 use super::*;
+use runstav::methods::exec::ExecKind;
 
 fn hooks() -> Hooks {
     Hooks {
@@ -686,6 +687,7 @@ fn a_user_job_gets_its_name_env_and_nice() {
             name: Some("grammars".into()),
             env: vec![("JOB_VAR".into(), "from-the-request".into())],
             memory_max: None,
+            mem_mib: None,
             nice: Some(7),
             no_timebox: false,
             stall_s: None,
@@ -1719,6 +1721,58 @@ fn reattach_ends_a_networked_job() {
     crate::soft::done(adopted.wait(), "tests");
 }
 
+/// After a restart the queue is put back in the background; a read of the jobs waits for it ([`Runner::restored`]). On a
+/// single-threaded runtime nothing of the restore has run when `open` returns, so a read that did not wait would see a
+/// queued job the queue does not hold yet (no `waiting`, no priority): the order is forced, not left to the clock.
+#[test]
+fn a_read_after_a_restart_waits_for_the_queue_to_be_put_back() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = running_meta("xq", None, 1, None);
+    m.queued = true;
+    m.pid = None;
+    m.kind = "other".into();
+    m.image = None;
+    m.argv = vec!["sleep".into(), "60".into()];
+    m.cwd = d.path().display().to_string();
+    let dir = d.path().join("exec").join(&m.id);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::fsio::write(dir.join("meta.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+    let pending = Pending::of(&spec(
+        Starter::User,
+        d.path(),
+        "sleep 60",
+        Duration::from_secs(120),
+    ));
+    crate::fsio::write(
+        dir.join("pending.json"),
+        serde_json::to_vec(&pending).unwrap(),
+    )
+    .unwrap();
+    saman::block_on_current(async move {
+        let r = Runner::default();
+        r.open(d.path().join("exec"), hooks());
+        let q = r.queue().expect("open");
+        assert!(q.row("xq").is_none(), "the restore has not run yet");
+        r.restored().await;
+        assert!(
+            q.row("xq").is_some(),
+            "the queue holds the job once restored"
+        );
+        crate::soft::done(r.stop("xq").await.map(|_| ()), "tests");
+    });
+}
+
+/// A hub with no folder of jobs has nothing to put back: a read does not wait for it.
+#[test]
+fn a_hub_with_no_jobs_folder_is_restored_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    saman::block_on_current(async move {
+        let r = Runner::default();
+        r.open(d.path().join("exec"), hooks());
+        r.restored().await;
+    });
+}
+
 /// A meta written before `relay` existed reads, as a job without one.
 #[test]
 fn meta_without_relay_still_reads() {
@@ -2459,6 +2513,26 @@ fn progress_local_idle_job_stops_at_stall() {
     })
 }
 
+/// [C] (Task 33) The guard's stop of the hub's own job keeps its report in the hub's reports folder, named for the job.
+#[test]
+fn a_stuck_local_job_keeps_its_report_in_the_reports_folder() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = guard_open(d.path(), Some(idle_slice(d.path())));
+        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
+        let row = ended(&r, &id).await;
+        local_stuck(d.path(), &row, &id, "stall");
+        let kept: Vec<_> = std::fs::read_dir(d.path().join("reports"))
+            .expect("a reports folder")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(&id))
+            .collect();
+        assert_eq!(kept.len(), 1, "one report for {id}");
+        let text = crate::fsio::read_to_string(kept[0].path()).unwrap();
+        assert!(text.contains("stuck (stall)"), "{text}");
+    })
+}
+
 /// [C] A busy loop that prints nothing stops at silent; a slice the hub can't read never stalls (an unknown is no
 /// proof of idleness).
 #[test]
@@ -2592,6 +2666,31 @@ fn the_guard_limits_reach_the_job_and_a_runner() {
             .extend(bad.as_object().unwrap().clone());
         assert!(decode(&v).is_err(), "{v}");
     }
+}
+
+/// [D] `mem_mib` on `exec/start` (Task 31, `jobs run --mem`): the user's container job reserves that much in the
+/// scheduler (its unit takes no `memory_max`), an agent's request for it is refused, and 0 is no size.
+#[test]
+fn a_container_jobs_mem_reaches_the_reservation_and_only_the_user_sets_it() {
+    let p = params(json!({"kind": "container", "image": "ci", "mem_mib": 6144}));
+    let user = user_job(&None, CheckKind::Container, &p).unwrap();
+    assert_eq!(user.mem_mib, Some(6144));
+    let mut s = spec(
+        Starter::User,
+        Path::new("/p"),
+        "true",
+        Duration::from_secs(5),
+    );
+    s.user = user;
+    assert_eq!(
+        s.forseti_spec("x1", "1G", &Default::default()).mem_mib.max,
+        6144
+    );
+    let e = user_job(&Some("s1".into()), CheckKind::Container, &p).unwrap_err();
+    assert!(e.message.starts_with("mem_mib:"), "{}", e.message);
+    let decode = runstav::registry::find("exec/start").unwrap().decode;
+    let zero = json!({"argv": ["true"], "cwd": "/", "mem_mib": 0});
+    assert!(decode(&zero).is_err());
 }
 
 /// [D] `lane` and `whole_machine` on `exec/start` (design §5.6): a timing run is an island run unless it asks for the

@@ -37,6 +37,7 @@ const APART: &[&str] = &[
     "editor_timing",
     "fleet_cloud",
     "fleet_drills",
+    "fleet_fixtures",
     "fleet_keys",
     "fleet_link",
     "fleet_registry",

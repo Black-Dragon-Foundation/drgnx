@@ -1284,8 +1284,9 @@ answers with two methods.
 
 - **`settings_change {scope, name, value, reason}`**: `scope` is `global`, `private` or `shared`; the id is
   `option:global:<name>` or the session's project's `option:private/<project>:<name>` / `option:shared/…`
-  (`norn::options::option_id`: a plain variable, never a dir or mode section). The checks, in order: `value` read by
-  `huginn` as one datum of data (a refusal names `value`), a secret in the value or the reason refused, the tool's own
+  (`norn::options::option_id`: a plain variable, never a dir or mode section). The checks, in order: `value` read as
+  one JSON value (data, never evaluated; a refusal names `value`), and, for one of the hub's own settings, decoded by
+  that setting's decoder (`Hub::check_value`: the refusal says where in the value), a secret in the value or the reason refused, the tool's own
   deny-list check (`norn::options::deny`), then the store's rule for kind `option` (`norn::options::may_write`:
   outside agents never; an active `options` grant of the scope whose `names` match; the deny-list again). Under a
   grant the change is a **proposed** tx of the agent's (tool `mcp:settings_change`, the reason as its `note`), the
@@ -1455,7 +1456,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `exec/get` | user | `{id: Id}` | `ExecRow` | no |
 | `exec/list` | user | `{running?: boolean, session?: Id}` | `{jobs?: [ExecRow]}` | no |
 | `exec/log` | user | `{from?: natnum, id: Id, n?: natnum, tail_bytes?: natnum}` | `{from?: natnum, id: string, lines?: [string], next?: natnum, running: boolean}` | no |
-| `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], features?: [string], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {dialect?: string, listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
+| `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], features?: [string], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, mem_mib?: natnum, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {dialect?: string, listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
 | `exec/stop` | user | `{id: Id}` | `ExecRow` | yes |
 | `extensions/details` | user, agent | `{id: string}` | `DetailsResult` | no |
 | `extensions/modules` | user | `{modules: [{doc?: string, flags?: [string], name: string, packages?: [string], state: "on" \| "off" \| "needs-package" \| "failed", summaries?: [[string]]}]}` | `{}` | no |
@@ -1505,7 +1506,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `graph/record` | user | `{collected?: string, commits: [{date: number, seq?: integer, sha: string, subject: Text}], repo: AbsPath, task: string}` | `{ids?: [string]}` | yes |
 | `graph/revert` | user | `{cascade?: boolean, entity?: string, tx?: natnum, ver?: natnum}` | `{blocked?: [integer], listed?: boolean, reverted?: Reverted}` | yes |
 | `graph/scrub` | user | `{}` | `{blocked_by?: string, vacuumed: boolean, wal_truncated: boolean}` | yes |
-| `graph/settings` | user | `{get?: Empty, set?: {only_user_closes?: boolean}}` | `{only_user_closes: boolean}` | yes |
+| `graph/settings` | user | `{get?: Empty, set?: {only_user_closes?: boolean, project?: string}}` | `{only_user_closes: boolean}` | yes |
 | `graph/sql` | user | `{deadline_ms?: natnum, params?: [SqlParam], rows?: natnum, sql: string}` | `{columns?: [string], rows?: [[any]], truncated: boolean}` | no |
 | `hello` | user, agent, service | `{client?: string, cwd?: AbsPath, drgnx_version?: string, nonce: Nonce, proof?: Hex64, proto: natnum, records?: natnum, schema?: natnum, session?: string}` | `HelloReply` | no |
 | `history/batch` | user | `{buffer_id: string, changes: [{inserted: string, old_len: natnum, origin?: string, start: natnum}], region_hash?: string, version: natnum}` | `{ok?: boolean, resync?: boolean}` | yes |
@@ -1542,7 +1543,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `job/unblock` | user | `{task: TaskRef}` | `JobSummary` | yes |
 | `jobs/allow` | user | `{class: string, on?: boolean, project: string, value?: string}` | `{class: string, project: string, values?: [string]}` | yes |
 | `jobs/artifacts` | user, agent | `{kind?: string}` | `{artifacts?: [ArtifactLine]}` | no |
-| `jobs/check` | user, agent | `{fresh?: boolean, role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
+| `jobs/check` | user, agent | `{fresh?: boolean, image?: string, role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
 | `jobs/check-state` | user, agent | `{check: string}` | `{check: string, done: boolean, ended?: CheckEnded, stages?: [StageState]}` | no |
 | `jobs/green` | user, agent | `{commit?: string, run?: boolean, tag?: string, worktree?: AbsPath}` | `{missing?: [GreenMissing], ran?: [string]}` | no |
 | `jobs/history` | user, agent | `{job: string}` | `{lines?: [HistoryLine]}` | no |
@@ -1553,7 +1554,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/project-remove` | user | `{id: string}` | `boolean` | yes |
 | `jobs/records-prune` | user | `{}` | `{pruned: natnum}` | no |
 | `jobs/retire` | user | `{paths: [AbsPath]}` | `{released: natnum}` | no |
-| `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine]}` | no |
+| `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine], waiters?: [WaiterLine]}` | no |
 | `jobs/why` | user, agent | `{id: Id}` | `{steps?: [WhyStep]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
 | `machines/move` | user | `{machine: string, target: string}` | `{card?: string, moved: boolean, said: string}` | yes |
@@ -1609,12 +1610,13 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `restart` | user | `{}` | `boolean` | no |
 | `review/effects` | user | `{change: ChangeRef}` | `[TaskEffect]` | no |
 | `review/mark` | user | `{agent: AgentName, event?: {data?: JsonObject, job?: Id, kind: "start" \| "stop" \| "claim" \| "release" \| "status" \| "decision" \| "edit" \| "test" \| "question" \| "answer" \| "review" \| "message" \| "card" \| "accept" \| "revert" \| "comment" \| "job", summary?: Text}, hash: string, path: string, state: "accepted" \| "pending"}` | `boolean` | yes |
-| `runners/add` | user | `{accept?: "all" \| "heavy", allow_admin?: boolean, allow_own_account?: boolean, host: string, name?: Id, prefix?: string, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, root?: AbsPath, trust: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/add` | user | `{accept?: "all" \| "heavy", allow_admin?: boolean, allow_own_account?: boolean, host: string, io_pct?: natnum, name?: Id, prefix?: string, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, root?: AbsPath, trust: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
 | `runners/audit` | user | `{job?: Id, key?: KeyName}` | `{rows?: [AuditRow]}` | no |
 | `runners/bench` | user | `{name: Id}` | `Runner` | yes |
 | `runners/check` | user | `{name: Id}` | `Runner` | yes |
 | `runners/disk` | user, agent | `{name?: Id}` | `{machines?: [MachineDisk]}` | no |
 | `runners/feature` | user | `{feature: string, name: Id, on: boolean, project: string}` | `Runner` | yes |
+| `runners/graph` | user, agent | `{around?: string, at?: natnum, depth?: natnum}` | `{edges?: [GraphEdge], nodes?: [GraphNode]}` | no |
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
 | `runners/keys-held` | user | `{}` | `{names?: [KeyName]}` | no |
 | `runners/list` | user | `{}` | `{runners?: [Runner]}` | no |
@@ -1622,10 +1624,13 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/probe-host` | user | `{host: string}` | `{effective: Effective, facts?: HostFacts, missing?: [Missing]}` | no |
 | `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |
 | `runners/remove` | user | `{confirm: boolean, name: Id}` | `{name: string}` | yes |
-| `runners/set` | user | `{accept?: "all" \| "heavy", island?: string, name: Id, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, trust?: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/set` | user | `{accept?: "all" \| "heavy", io_pct?: natnum, island?: string, name: Id, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, trust?: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/switch` | user | `{battery_ok?: boolean, heavy_for_min?: natnum, max_job_mib?: natnum}` | `{battery_ok: boolean, heavy_until?: natnum, max_job_mib?: natnum}` | no |
 | `runners/telemetry/range` | user | `{from: natnum, ids?: [string], level: string, runner: Id, step_ms?: natnum, to: natnum}` | `{markers?: [TelemetryMarker], series?: [TelemetrySeries]}` | no |
 | `runners/telemetry/subscribe` | user | `{every_ms?: natnum, ids?: [string], level: string, runner: Id}` | `{every_ms: natnum, level: string, runner: Id, watch: natnum}` | no |
 | `runners/unbench` | user | `{name: Id}` | `Runner` | yes |
+| `runners/uses` | user, agent | `{item: string}` | `{holders?: [string]}` | no |
+| `runners/why` | user, agent | `{at?: natnum, job: string}` | `{lines?: [string]}` | no |
 | `say/end` | user | `{id: Id}` | `boolean` | yes |
 | `say/revise` | user | `{id: Id, text: Text}` | `boolean` | yes |
 | `say/start` | user | `{profile?: string, project?: Id, repo: AbsPath, text: Text}` | `{id: string}` | yes |
@@ -1659,7 +1664,9 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/why` | user | `{path: string, root: AbsPath}` | `{layer: "builtin" \| "repo" \| "user", list: "include" \| "ignore" \| "no-embed" \| "default", rule?: string, verdict: "index" \| "no-embed" \| "ignored"}` | no |
 | `settings/confirm` | user | `{error?: string, ok: boolean, tx: natnum}` | `{state: "accepted" \| "reverted" \| "blocked"}` | yes |
 | `settings/explained` | user | `{req: natnum, settings: [JsonObject]}` | `boolean` | no |
+| `settings/get` | user | `{key: string, project?: string}` | `{from: string, key: string, layers: [Layer], value: any}` | no |
 | `settings/record` | user | `{changes: [{file: string, id: string, line?: natnum, value?: Text}], req: string, reverts?: natnum, tool: string}` | `{tx: integer}` | yes |
+| `settings/set` | user | `{key: string, level: string, project?: string, value: SettingValue}` | `{file: string, key: string, level: string}` | no |
 | `shutdown` | user | `{}` | `boolean` | no |
 | `spend` | user, agent, service | `{agent?: AgentName, job?: Id, task?: TaskRef}` | `{cost: number, input: natnum, output: natnum, requests: natnum}` | no |
 | `status` | user, agent, service | `{}` | `HubStatus` | no |
@@ -4075,12 +4082,22 @@ set. It only asks a connection that proved itself and starts nothing.
 
 ## Settings
 
-Ratatoskr reads `<config>/settings.el` itself, and the shipped `settings/runtime-defaults.el`, which it embeds at build
-time (`include_str!`): the hub and the editor are built from one checkout, so with no editor connected the hub still
-has every preset and built-in profile (unified settings design §11.1; amends runtime design §5.9). Both are read as
-data with `huginn` ([settings.md](settings.md#the-data-subset)): never loaded, never written. The code is
+Ratatoskr reads its settings through `skipan` ([settings.md](settings.md#how-the-hub-reads-its-settings-hattr-over-skipan)):
+`<config>/settings.toml` (user), `<config>/machine.toml`, each served project's `.drgnx/settings.toml` (the team's,
+restricted by `hattr::trust`) and `<config>/projects/<id>/settings.toml` (the user's own, project-local), over the
+shipped `settings/defaults.toml`, which it embeds at build time (`include_str!`): with no editor connected the hub still
+has every preset and built-in profile. The user's guide is [guide/settings.md](../guide/settings.md); the user's door
+is `ratatoskr settings get|set` (`settings/get`, `settings/set`: a setting's value and every level that sets it, and a
+value in one level's file, both user class). The hub's own readers of the store's old `setting:` kv rows are gone: the
+`work.only-user-closes` and `records.adopt` settings are files, and `settings::move_old_rows` and
+`hattr::migrate::move_user_file` (the old `settings.el`) are the start's install migration. An edit of a file while
+the hub runs applies within a second (`settings::watch`: a stamp check every second, then `refresh_settings`; a file
+that does not parse keeps the last good values). A repository's `.drgnx/settings.toml` also comes in as parsed
+`option:shared/…` entities through `graph/put-parsed` (`norn::parsed`). The code is
 the `hattr` crate, `crates/hub/hattr/src/` (`lib.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
-reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub re-exports as `settings`.
+reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub re-exports as `settings`. The bullets
+below were written for the first (Lisp) reader; where they name `settings.el`, `huginn` or a `drgnx-…` key, read the
+TOML file and the `<area>.<rest>` key.
 
 - **Only the runtime settings.** `settings::RUNTIME` lists them with their Rust type and fallback: the
   `drgnx-agents-{profiles,default,mcp,routes,openrouter,allow-unsandboxed}` (`strict`) and `drgnx-ai-{providers,roles}`
@@ -4305,7 +4322,10 @@ the runner's folder. `LinkError {Lost, NeedsLogin(Login), HostKeyChanged, Refuse
 never opened), a passphrase, a host key not known yet (`Login`), a changed host key (`HostKeyChanged`, never
 accepted); `link_error` makes the machine down or out of reach `Lost` and the rest `Refused` in ssh's words.
 `for_runner` makes a cloud machine's unknown host key `HostKeyChanged` and any login it asks for a refusal: its keys
-are pinned and there is nothing to log in to. `Redial::delay(n)` is 5, 15, 45, then 120 s. `effective(config, host)` runs `ssh -G -F <generated> host` and reads
+are pinned and there is nothing to log in to. `Redial::delay(n)` is 5, 15, 45, then 120 s. A dial of a new master that
+has not ended is checked every 250 ms for a login in the master's own log (`ssh -E`): an ssh that prints Tailscale's
+check (or a passphrase prompt) and then waits ends the dial as `NeedsLogin` with the text, at once and without a retry
+or a local fallback; a dial still running after 45 s is `Lost`. `effective(config, host)` runs `ssh -G -F <generated> host` and reads
 `forwardagent`, the forwards and the proxy (`Effective`), for the onboarding probe and the runner list.
 
 Tests: unit rows `runners::` [D]; the fleet rows `tests/fleet_link.rs` [C] (`#[ignore = "fleet"]`) run in a fleet's
@@ -4313,7 +4333,8 @@ harness against real sshd (its header has the commands). The target builds only 
 escape lane's `--ignored` run never picks it up. They need sshd set two ways, through
 `DRGNX_FLEET_RUNNER_OPTS` mounting `test/runners/link/*.conf` as `05-link.conf` (read before the image's
 `10-fleet.conf`): agent forwarding allowed with `--max-sessions 3`, and a `ForceCommand` that prints Tailscale's
-banner. Each row first shows the user's own ssh doing what the hub must not (forwarding the agent, running the user's
+banner. One row (`an_ssh_login_prompt_reads_as_needs_login`) needs no sshd: its fake `ssh` prints the check and waits.
+Each row first shows the user's own ssh doing what the hub must not (forwarding the agent, running the user's
 `RemoteCommand` on a terminal and their `LocalCommand`, opening their `LocalForward`). The dead-link row stops the
 runner's sshd for the master's connection (`kill -STOP` over a second connection), which a network cut would do too.
 
@@ -4628,6 +4649,34 @@ runner's `hello` lists them, and jobs running here are adopted by the job layer,
 Tests: `runners::queue::`, `runners::local::`, `runtime_db::`, `exec::tests::a_queued_pending_json_is_read_once` [D];
 `test/conformance/runners/*.jsonl` [B]; `tests/fleet_runners.rs` `queue::` [C] (a heavy job goes to the runner under
 `send heavy` while the light one waits here).
+
+## Runners: the operator's view and the resource graph
+
+**Waits** (`leidangr::runners::waits`, `runtime.db` migration 18 `rq_wait`). `Queue::wait_notices` feeds each waiting
+job's reason to a `WaitLog`: the first look says it, a look at another *kind* (the reason without its digits) says it
+again, and a wait that goes on is said every 5 minutes (`REPEAT_S`). Each change is a row (`job, at, kind, reason,
+ended`), kept 14 days; `jobs why` appends the job's waits to its text. `jobs check --wait` repeats a wait the same way
+(`jobs_cli::follow_check`). `place_line` and `places` give the `jobs --once` place lines (`JobsStatus.waiters`);
+`MachineLine.notes` holds a machine's btrfs line and its alarm. A stuck report is `waits::write_report`
+(`<state>/reports/<time>-<job>.txt`, one notice naming it).
+
+**Switches** (`LocalRunner`, `runners/switch`): `battery_ok`, `heavy_until` (the laptop-only mode; `Limits::light_only_at`)
+and `max_job_mib` (`admit::size_capped`) are atomics read at every admission try (`LocalRunner::limits`), so a change
+reaches jobs already waiting. The method is the user's connection only, except reading.
+
+**The graph** (`leidangr::runners::graph`, migration 19 `graph_event`). `graph::build(Facts)` is pure: `Queue::graph_facts`
+reads the queue (running jobs and their slots and reservations, waiting jobs and what each waits on, images, disk items),
+and `Queue::graph_tick` (after every `tick`) turns each appearing or vanishing edge into an `Event`, kept in memory, in
+`graph_event` and (after a restart) read back in `Kept::graph`. `graph::at(events, t)` replays the events to a past
+time; `prune` drops events older than 14 days and writes the edges true at the cut back one second before it, so a replay
+stays right. `why` follows `waits_for` edges (through the job that holds a reservation or lease) to the root; `uses`
+lists holders. Wire: `runners/graph`, `runners/why`, `runners/uses`. Gaps: the lease and cache nodes appear only as far as
+the queue knows them (a lease from a wait's text), and `evicts` edges are not filled yet.
+
+Tests: `runners::waits::`, `runners::graph::`, `runners::local::a_setting_change_reaches_jobs_already_waiting`,
+`forseti::admit::{battery_ok_…, heavy_until_expires, a_grant_over_the_ceiling_is_clamped}`,
+`forseti::place::why_names_the_missing_device_per_runner`, `jobs_cli::tests` (golden frames) [D];
+`test/conformance/runners/graph-why-names-the-blocker.jsonl`, `runners/switch-is-user-only.jsonl` [B].
 
 ## Runners: partial rows and learned placement
 

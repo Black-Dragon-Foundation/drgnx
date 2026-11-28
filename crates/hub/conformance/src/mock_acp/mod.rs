@@ -31,6 +31,7 @@
 //! | `commit MSG` | `git add -A && git commit -m MSG` in the cwd |
 //! | `sleep-loop` | asks permission (execute) to run `sleep 30; pgrep -f ratatoskr-mock-sleep-loop`, runs it when allowed |
 //! | `silent N` | N seconds with no output (a `session/cancel` ends the turn, `cancelled`) |
+//! | `hold FILE` | no output until FILE exists (the scenario's handshake: it writes the file when it has seen what it waits for; a `session/cancel` ends the turn, `cancelled`) |
 //! | `crash [TEXT]` | exits 3, "mock crashed[: TEXT]" on stderr (a provider at its limit: `crash 429 rate limit`) |
 //! | `say TEXT` | says TEXT and a line break (a reviewer's `VERDICT: pass` is its last line) |
 //! | `mode MODE` (Kimi Code) | a `current_mode_update` to MODE, as Kimi Code sends for a switch |
@@ -1284,6 +1285,14 @@ impl Agent {
             "silent" => {
                 let n: f64 = rest.parse().unwrap_or(1.0);
                 return self.sleep(sid, Duration::from_secs_f64(n));
+            }
+            "hold" => {
+                // a handshake with the scenario, not a time: the turn goes on once the file is there
+                while !std::path::Path::new(rest).exists() {
+                    if self.sleep(sid, Duration::from_millis(50)) {
+                        return true;
+                    }
+                }
             }
             "say" => self.say(sid, turn, &format!("{rest}\n")),
             "error" => {

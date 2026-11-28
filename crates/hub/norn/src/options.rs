@@ -44,11 +44,11 @@ const MAX_ID: usize = 1024;
 /// Which file an option lives in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// `settings.el`.
+    /// `settings.toml`.
     Global,
     /// The private workspace file of `<project>`.
     Private(String),
-    /// The shared `.drgnx/settings.el` of `<project>`.
+    /// The shared `.drgnx/settings.toml` of `<project>`.
     Shared(String),
 }
 
@@ -253,6 +253,7 @@ pub mod deny {
         "search.model-mirror",
         "search.no-gpu",
         "search.vram-limit",
+        "work.only-user-closes",
     ];
 
     /// Name prefixes of the same set; `:` is a keyword, never a variable.
@@ -483,7 +484,7 @@ pub fn may_read(
 }
 
 /// Whether the tracker scan (`graph/put-parsed`) may write the option entity TARGET (the manager's ruling for
-/// unified-settings Task 24). A repository's `.drgnx/settings.el` describes the repository, never your global or
+/// unified-settings Task 24). A repository's `.drgnx/settings.toml` describes the repository, never your global or
 /// private settings, so: a well-formed shared id; a create makes it `parsed` (a write to a stored entity keeps its
 /// origin, since a shared setting's history holds your Settings changes and the repository's alike); and the entity
 /// is in the project the id names (no project for a `root-` folder). What the scan records applies nothing by

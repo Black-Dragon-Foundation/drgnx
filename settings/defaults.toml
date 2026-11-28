@@ -326,6 +326,12 @@ job-keys = []
 mac-tools = []
 mac-toolchains = []
 
+[records]
+adopt = true
+
+[work]
+only-user-closes = false
+
 [sandbox]
 proxy-pinned-addresses = {}
 

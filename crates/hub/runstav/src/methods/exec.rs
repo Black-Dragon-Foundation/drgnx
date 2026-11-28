@@ -208,6 +208,10 @@ pub struct StartParams {
     /// The most memory the job's unit may use, in systemd's syntax (`512M`, `2G`; the user's jobs only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_max: Option<Bounded<String, 16>>,
+    /// The memory the scheduler reserves for the job, MiB (1 to 1048576; the user's jobs only): the job's expected peak,
+    /// for a container job too, whose unit takes no cap of its own (`jobs run --mem`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_mib: Option<u64>,
     /// How much nicer than the hub the job runs, 0 to 19 (the user's jobs only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nice: Option<i8>,
@@ -247,6 +251,8 @@ impl StartParams {
             Some("env")
         } else if self.memory_max.is_some() {
             Some("memory_max")
+        } else if self.mem_mib.is_some() {
+            Some("mem_mib")
         } else if self.nice.is_some() {
             Some("nice")
         } else if self.no_timebox == Some(true) {
@@ -420,6 +426,9 @@ fn check_start(p: &StartParams) -> Result<(), Error> {
                 "a size such as 512M or 2G (digits, then K, M or G)",
             ));
         }
+    }
+    if p.mem_mib.is_some_and(|m| !(1..=1_048_576).contains(&m)) {
+        return Err(invalid("mem_mib", "a reservation of 1 to 1048576 MiB"));
     }
     if p.nice.is_some_and(|n| !(0..=19).contains(&n)) {
         return Err(invalid("nice", "a niceness of 0 to 19"));

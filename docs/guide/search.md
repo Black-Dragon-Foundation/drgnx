@@ -11,6 +11,14 @@ to get answers from the worktree: its uncommitted and branch changes over the ba
 files differ from the base". Only a worktree that `git worktree list` names for the project is accepted; any other path
 is refused, so an agent cannot search another project.
 
+## Symbols need the language grammars
+
+`symbols`, `outline` and `find_usages` read code through tree-sitter grammars. Without them every file reads as text:
+words and vectors still answer, but symbols say "no definitions", and `ratatoskr doctor` prints `pack rust not built`
+for each one missing. Build them once with `ratatoskr packs install` (it needs git, the network and a C compiler, and
+takes a few minutes), then restart the hub (`ratatoskr stop`, then `ratatoskr ensure`). The index parses its files
+again by itself; nothing needs an edit.
+
 ## The download and its total
 
 `ratatoskr search download qwen3-embedding-0.6b-q8_0` lists every file it would fetch, each with its bytes, the total

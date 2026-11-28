@@ -16,6 +16,24 @@ use super::load::{self, FileState, Kv, Loaded, Problem, Stamp};
 use super::overrides::{self, Override};
 use super::{RuntimeValues, defaults, providers, trust};
 
+/// A setting as one level's file has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerValue {
+    /// `project-local`, `project`, `machine`, `user` or `default`.
+    pub level: &'static str,
+    pub value: Value,
+    /// The file (none for the shipped default).
+    pub file: Option<PathBuf>,
+}
+
+/// A setting's value in effect, where it comes from, and every level that sets it, the winner first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Explained {
+    pub value: Value,
+    pub from: String,
+    pub layers: Vec<LayerValue>,
+}
+
 /// The last read of the settings files.
 #[derive(Debug)]
 pub struct Current {
@@ -383,7 +401,281 @@ impl Settings {
             .set_scoped(key, value, skipan::Level::ProjectLocal, project)
     }
 
+    /// The project-local file of the project with ID (none: the hub has no config folder).
+    fn local_file(&self, id: &str) -> Option<PathBuf> {
+        self.store
+            .get()
+            .map(|(dir, _)| dir.join(load::PROJECTS_DIR).join(id).join(load::FILE))
+    }
+
+    /// KEY in the project-local file of the project with ID, read from the file itself (the project need not be served).
+    fn local_value_of(&self, id: &str, key: &str) -> Option<Value> {
+        let text = eitri::read_string(&self.local_file(id)?, load::MAX_BYTES).ok()?;
+        super::at(&skipan::parse_toml(&text).ok()?, key).cloned()
+    }
+
+    /// KEY in the project-local file of the project of ROOT (a folder that is gone is its own project), read from the
+    /// file itself. Blocking: runs git.
+    pub fn project_local_value(&self, root: &Path, key: &str) -> Option<Value> {
+        self.local_value_of(&crate::project::project_id_or_path(root).1, key)
+    }
+
+    /// Set KEY at the `project-local` level of the project of ROOT, serving that level first when no worktree of the
+    /// project was served (the folder need not exist: a deleted root's settings are kept by its own path). Blocking.
+    pub fn set_project_local_for_root(
+        &self,
+        root: &Path,
+        key: &str,
+        value: Value,
+    ) -> villa::Result<()> {
+        let (main, id) = crate::project::project_id_or_path(root);
+        if !saman::lock(&self.served).contains_key(&id) {
+            let local = self.local_file(&id).ok_or_else(|| {
+                villa::Error::refused("The hub has no config folder, so no project-local file.")
+            })?;
+            self.stack
+                .attach_project(skipan::Level::ProjectLocal, &id, &main, local.clone())
+                .map_err(|e| villa::Error::refused(e.to_string()))?;
+            saman::lock(&self.served).insert(
+                id.clone(),
+                Served {
+                    worktree: main.clone(),
+                    main,
+                    local: Some(local),
+                },
+            );
+        }
+        self.set_project_local(&id, key, value)
+    }
+
+    /// The folders whose project-local file turns `records.adopt` off, by the `# root = "…"` line the file starts with.
+    /// Blocking: reads the files.
+    pub fn forgotten_roots(&self) -> Vec<PathBuf> {
+        let Some((dir, _)) = self.store.get() else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(dir.join(load::PROJECTS_DIR)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for e in entries.flatten() {
+            let Ok(text) = eitri::read_string(&e.path().join(load::FILE), load::MAX_BYTES) else {
+                continue;
+            };
+            let off = skipan::parse_toml(&text)
+                .ok()
+                .is_some_and(|d| super::at(&d, "records.adopt") == Some(&Value::Bool(false)));
+            // the comment the file was made with (a later edit may put keys above it)
+            let root = text
+                .lines()
+                .find_map(|l| l.strip_prefix("# root = "))
+                .and_then(|j| serde_json::from_str::<String>(j).ok());
+            if let (true, Some(root)) = (off, root) {
+                out.push(PathBuf::from(root));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Whether ROOT is not for adoption: `records.adopt` is off for its project (any level, when the project is served)
+    /// or for a folder above it (the project-local files' `# root` lines). Blocking: runs git and reads the files.
+    pub fn adopt_off(&self, root: &Path) -> bool {
+        let (main, id) = crate::project::project_id_or_path(root);
+        if saman::lock(&self.served).contains_key(&id) && !self.values_for(Some(&id)).records_adopt
+        {
+            return true;
+        }
+        self.forgotten_roots()
+            .iter()
+            .any(|f| root.starts_with(f) || main.starts_with(f))
+    }
+
     /// What is in effect now for no project: read again from the stack.
+    /// The id of FOLDER's project, served when it was not (so its project files count). Blocking: runs git.
+    fn serve_folder(&self, folder: &Path) -> villa::Result<String> {
+        let (_, id) = crate::project::project_id(folder)
+            .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?;
+        if !saman::lock(&self.served).contains_key(&id) {
+            self.serve(folder)
+                .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?;
+        }
+        Ok(id)
+    }
+
+    /// Setting KEY's value in effect for FOLDER's project (none: the user's levels only), where it comes from, and
+    /// every level whose file sets it, the winner first (`ratatoskr settings get`). A key a repository may not set
+    /// is not listed at `project`: the loader skips it. Blocking.
+    pub fn explain(&self, key: &str, folder: Option<&Path>) -> villa::Result<Explained> {
+        if !super::RUNTIME.iter().any(|s| s.name == key) {
+            return Err(villa::Error::not_found(format!(
+                "There is no setting `{key}`."
+            )));
+        }
+        let id = folder.map(|f| self.serve_folder(f)).transpose()?;
+        let scope = scope(id.as_deref());
+        let snap = self.stack.snapshot();
+        let value = snap.value_in(key, &scope)?;
+        let from = snap.provenance_in(key, &scope)?.to_string();
+        let mut layers = Vec::new();
+        let mut push = |level: &'static str, path: Option<PathBuf>| {
+            let Some(path) = path else { return };
+            let Ok(text) = eitri::read_string(&path, load::MAX_BYTES) else {
+                return;
+            };
+            let Ok(doc) = skipan::parse_toml(&text) else {
+                return;
+            };
+            if let Some(v) = super::at(&doc, key) {
+                layers.push(LayerValue {
+                    level,
+                    value: v.clone(),
+                    file: Some(path),
+                });
+            }
+        };
+        if let Some(id) = &id {
+            push("project-local", self.local_file(id));
+            let repo_may = trust::CLASSES
+                .iter()
+                .find(|(k, ..)| *k == key)
+                .is_none_or(|(_, t, _)| *t != trust::Trust::Deny);
+            if repo_may {
+                let worktree = saman::lock(&self.served)
+                    .get(id)
+                    .map(|s| s.worktree.clone());
+                push("project", worktree.map(|w| w.join(load::PROJECT_FILE)));
+            }
+        }
+        let dir = self.store.get().map(|(dir, _)| dir.clone());
+        push("machine", dir.as_ref().map(|d| d.join(load::MACHINE_FILE)));
+        push("user", dir.as_ref().map(|d| d.join(load::FILE)));
+        if let Some(v) = skipan::parse_toml(super::DEFAULTS)
+            .ok()
+            .and_then(|d| super::at(&d, key).cloned())
+        {
+            layers.push(LayerValue {
+                level: "default",
+                value: v,
+                file: None,
+            });
+        }
+        Ok(Explained {
+            value,
+            from,
+            layers,
+        })
+    }
+
+    /// Set setting KEY to VALUE in the file of LEVEL (`user`, `machine`, `project` or `project-local`; the last two
+    /// for FOLDER's project) and the file written. The value must decode as the setting's own value; `project` refuses
+    /// a key a repository may not set, with the reason. Blocking.
+    pub fn set_level(
+        &self,
+        key: &str,
+        value: Value,
+        level: &str,
+        folder: Option<&Path>,
+    ) -> villa::Result<PathBuf> {
+        if !super::RUNTIME.iter().any(|s| s.name == key) {
+            return Err(villa::Error::not_found(format!(
+                "There is no setting `{key}`."
+            )));
+        }
+        overrides::from_json(key, &value, &mut super::RuntimeValues::default()).map_err(|r| {
+            villa::Error::invalid(if r.path.is_empty() {
+                format!("{key}: {}", r.message)
+            } else {
+                format!("{key}: {}: {}", r.path, r.message)
+            })
+        })?;
+        let need_folder = || {
+            folder
+                .ok_or_else(|| villa::Error::invalid(format!("The {level} level needs --project.")))
+        };
+        let dir = || {
+            self.store
+                .get()
+                .map(|(d, _)| d.clone())
+                .ok_or_else(|| villa::Error::refused("The hub has no config folder."))
+        };
+        match level {
+            "user" => {
+                self.stack.set(key, value, skipan::Level::User)?;
+                Ok(dir()?.join(load::FILE))
+            }
+            "machine" => {
+                self.stack.set(key, value, skipan::Level::Machine)?;
+                Ok(dir()?.join(load::MACHINE_FILE))
+            }
+            "project-local" => {
+                let folder = need_folder()?;
+                self.set_project_local_for_root(folder, key, value)?;
+                let (_, id) = crate::project::project_id_or_path(folder);
+                self.local_file(&id)
+                    .ok_or_else(|| villa::Error::refused("The hub has no config folder."))
+            }
+            "project" => {
+                let folder = need_folder()?;
+                if let Some((_, trust::Trust::Deny, why)) =
+                    trust::CLASSES.iter().find(|(k, ..)| *k == key)
+                {
+                    return Err(villa::Error::refused(format!(
+                        "{key} may not be set in a repository's file ({why}); set it at the project-local level, which is yours."
+                    )));
+                }
+                let id = self.serve_folder(folder)?;
+                let worktree = saman::lock(&self.served)
+                    .get(&id)
+                    .map(|s| s.worktree.clone())
+                    .ok_or_else(|| villa::Error::refused("The project is not served."))?;
+                let file = worktree.join(load::PROJECT_FILE);
+                if let Some(parent) = file.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
+                }
+                self.stack
+                    .set_scoped(key, value, skipan::Level::Project, &id)?;
+                Ok(file)
+            }
+            other => Err(villa::Error::invalid(format!(
+                "The level is user, machine, project or project-local, not `{other}`."
+            ))),
+        }
+    }
+
+    /// Whether only the user closes the tasks of FOLDER's project (none: the user's own value): the project-local
+    /// file's value when it has one, else the user's. Reads the file itself, so the project need not be served and
+    /// no git runs (the project's id is that of the folder's real path).
+    pub fn only_user_closes_for(&self, folder: Option<&Path>) -> bool {
+        const KEY: &str = "work.only-user-closes";
+        if let Some(f) = folder {
+            let real = f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
+            if let Some(Value::Bool(on)) = self.local_value_of(&crate::project::id_of(&real), KEY) {
+                return on;
+            }
+        }
+        self.values_for(None).work_only_user_closes
+    }
+
+    /// Set whether only the user closes tasks: at the `user` level, or in the project-local file of FOLDER's project.
+    pub fn set_only_user_closes(&self, on: bool, folder: Option<&Path>) -> villa::Result<()> {
+        const KEY: &str = "work.only-user-closes";
+        match folder {
+            None if self.store.get().is_none() => Err(villa::Error::refused(
+                "The hub has no config folder, so no settings file to write.",
+            )),
+            None => self.stack.set(KEY, json!(on), skipan::Level::User),
+            Some(f) => self.set_project_local_for_root(f, KEY, json!(on)),
+        }
+    }
+
+    /// Whether a file the stack reads is not the one [`Settings::refresh`] last read (its stamp differs): what the hub's
+    /// watch asks every second, so that only an edit costs a read. False before the first read. Blocking: stats the files.
+    pub fn files_changed(&self) -> bool {
+        self.read_once.load(Ordering::Relaxed) && *saman::lock(&self.stamps) != self.file_stamps()
+    }
+
     fn recompute(&self) {
         let problems = saman::lock(&self.reload_problems).clone();
         let user = self.store.get().map(|(dir, _)| dir.join(load::FILE));

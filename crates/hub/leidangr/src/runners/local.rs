@@ -55,6 +55,22 @@ pub fn ladder_on(m: &MachineState, limits: &Limits, last_kill_ago: Option<u64>) 
         .collect()
 }
 
+/// The memory ladder's state as `jobs --once` shows it under the machine: its level and how many of our jobs run.
+pub fn ladder_text(level: forseti::Level, running: usize) -> String {
+    let level = match level {
+        forseti::Level::Normal => "normal",
+        forseti::Level::Tight => "tight",
+        forseti::Level::Pressure => "pressure",
+        forseti::Level::Danger => "danger",
+    };
+    let jobs = match running {
+        0 => "no jobs running".to_string(),
+        1 => "1 job running".to_string(),
+        n => format!("{n} jobs running"),
+    };
+    format!("memory ladder: {level}, {jobs}")
+}
+
 /// One disk pass over REG at NOW: the plan for DF's reading and PINS, carried out with the pins' active items as what
 /// is in use (re-checked before each removal), DF re-read for the floor and IO for the pacing. What it did.
 pub fn pass_on(
@@ -117,11 +133,126 @@ pub struct LocalRunner {
     warned: AtomicBool,
     /// The jobs' folder: its file system is the disk the guard keeps.
     root: PathBuf,
+    /// Where the power supplies are read from when the probe is down (`/sys`).
+    sys_root: PathBuf,
     /// When the ladder last stopped a job (seconds since the epoch; 0: never).
     last_kill: AtomicU64,
+    /// The runner settings that change admission here, read at every try so a change reaches the jobs already waiting
+    /// (the shell re-read its knobs on every try): `battery_ok`, the laptop-only mode's end (0: none) and the per-job
+    /// memory ceiling (0: none).
+    battery_ok: AtomicBool,
+    heavy_until: AtomicU64,
+    max_job_mib: AtomicU64,
+    /// The probe failed at the last try: jobs are admitted by count ([`LocalRunner::fallback_limits`]).
+    degraded: AtomicBool,
+    /// The jobs that started here on battery because `battery_ok` allowed it.
+    battery_runs: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl LocalRunner {
+    /// Job ID starts here on M under LIMITS: when that is on battery, because `battery_ok` allows it, the run is
+    /// flagged ([`LocalRunner::ran_on_battery`]; its record and `jobs why` say so).
+    pub fn note_start(&self, id: &str, limits: &Limits, m: &MachineState) {
+        if forseti::admit::on_battery_run(limits, m) {
+            saman::lock(&self.battery_runs).insert(id.to_string());
+        }
+    }
+
+    /// The limits a machine whose probe failed admits under: the count's, with the laptop's own rules kept (light-only,
+    /// the user's reserve, the battery rule, `heavy_until`, the per-job ceiling), so a probe that fails never lets a
+    /// heavy job in.
+    pub fn fallback_limits(&self) -> Limits {
+        let until = self.heavy_until.load(Ordering::Relaxed);
+        let ceiling = self.max_job_mib.load(Ordering::Relaxed);
+        let own = Limits {
+            light_only: true,
+            reserve_user_mib: LOCAL_RESERVE_MIB,
+            ..Limits::fixed_slots(FIXED_SLOTS)
+        }
+        .with_battery_ok(self.battery_ok.load(Ordering::Relaxed))
+        .with_heavy_until((until > 0).then_some(until));
+        match own.with_max_job_mib((ceiling > 0).then_some(ceiling)) {
+            Ok(l) => l,
+            Err(_) => own,
+        }
+    }
+
+    /// Whether this machine is on mains power now, read from the power supplies without a probe (true when they can't
+    /// be read, as on a desktop); the probe-less fallback applies the battery rule with it.
+    fn on_ac(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            sleipnir::linux::probe::power_at(&self.sys_root).on_ac
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _only_when_used_elsewhere = &self.sys_root;
+            true
+        }
+    }
+
+    /// This machine admitted a job by count because its probe failed or is missing: `jobs --once` says so.
+    pub fn note_degraded(&self) {
+        self.degraded.store(true, Ordering::Relaxed);
+    }
+
+    /// The line `jobs --once` shows while the probe is down.
+    pub fn degraded(&self) -> Option<String> {
+        self.degraded.load(Ordering::Relaxed).then(|| {
+            format!(
+                "probe down: jobs admitted by count ({FIXED_SLOTS} at once), light jobs only, the battery rule kept"
+            )
+        })
+    }
+
+    /// Whether job ID started here on battery under `battery_ok`.
+    pub fn ran_on_battery(&self, id: &str) -> bool {
+        saman::lock(&self.battery_runs).contains(id)
+    }
+
+    /// `battery_ok` set or cleared: from the next try on, jobs may start on battery (their runs are flagged).
+    pub fn set_battery_ok(&self, ok: bool) {
+        self.battery_ok.store(ok, Ordering::Relaxed);
+    }
+
+    /// The laptop-only mode until UNTIL (unix seconds), none to end it now.
+    pub fn set_heavy_until(&self, until: Option<u64>) {
+        self.heavy_until
+            .store(until.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// The per-job memory ceiling, MiB; none for no ceiling.
+    pub fn set_max_job_mib(&self, mib: Option<u64>) {
+        self.max_job_mib.store(mib.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// The switches as set: `battery_ok`, the laptop-only mode's end and the per-job ceiling.
+    pub fn switches(&self) -> (bool, Option<u64>, Option<u64>) {
+        let until = self.heavy_until.load(Ordering::Relaxed);
+        let ceiling = self.max_job_mib.load(Ordering::Relaxed);
+        (
+            self.battery_ok.load(Ordering::Relaxed),
+            (until > 0).then_some(until),
+            (ceiling > 0).then_some(ceiling),
+        )
+    }
+
+    /// Whether the laptop-only mode is on at NOW (every heavy run it allows says so).
+    pub fn heavy_mode_at(&self, now: u64) -> bool {
+        self.heavy_until.load(Ordering::Relaxed) > now
+    }
+
+    /// This machine's limits now: [`local_limits`] with the settings above.
+    pub fn limits(&self, mem_total_mib: u64, cores: u32) -> Limits {
+        let until = self.heavy_until.load(Ordering::Relaxed);
+        let ceiling = self.max_job_mib.load(Ordering::Relaxed);
+        local_limits(mem_total_mib, cores)
+            .with_battery_ok(self.battery_ok.load(Ordering::Relaxed))
+            .with_heavy_until((until > 0).then_some(until))
+            .with_max_job_mib((ceiling > 0).then_some(ceiling))
+            .unwrap_or_else(|_| local_limits(mem_total_mib, cores))
+    }
+
     /// This machine, admitting by ADMISSION; its jobs' disk is FOLDER's filesystem.
     pub fn new(admission: Admission, folder: &Path) -> LocalRunner {
         #[cfg(target_os = "linux")]
@@ -143,7 +274,13 @@ impl LocalRunner {
             probe,
             warned: AtomicBool::new(false),
             root: folder.to_path_buf(),
+            sys_root: PathBuf::from("/sys"),
             last_kill: AtomicU64::new(0),
+            battery_ok: AtomicBool::new(false),
+            heavy_until: AtomicU64::new(0),
+            max_job_mib: AtomicU64::new(0),
+            degraded: AtomicBool::new(false),
+            battery_runs: Default::default(),
         }
     }
 
@@ -156,7 +293,7 @@ impl LocalRunner {
             let Ok(mem) = p.memory() else {
                 return vec![];
             };
-            let limits = local_limits(mem.total_mib, cores);
+            let limits = self.limits(mem.total_mib, cores);
             let Ok(mut m) = p.machine(now, &limits) else {
                 return vec![];
             };
@@ -259,20 +396,21 @@ impl LocalRunner {
         #[cfg(target_os = "linux")]
         if let Some(p) = &self.probe {
             match self.live(p, job, eff, exp, running, last, now) {
-                Ok(r) => return r,
+                Ok(r) => {
+                    self.degraded.store(false, Ordering::Relaxed);
+                    return r;
+                }
                 Err(e) => self.warn(&format!("this machine's probe failed ({e})")),
             }
         }
         if self.probe_missing() {
             self.warn("this machine has no probe");
         }
-        admit_on(
-            job,
-            eff,
-            exp,
-            &counted(running, last, now),
-            &Limits::fixed_slots(FIXED_SLOTS),
-        )
+        // the count admits, but the laptop's own rules hold: light jobs only, the battery rule, its ceiling
+        self.note_degraded();
+        let mut m = counted(running, last, now);
+        m.on_ac = self.on_ac();
+        admit_on(job, eff, exp, &m, &self.fallback_limits())
     }
 
     #[cfg(target_os = "linux")]
@@ -310,13 +448,14 @@ impl LocalRunner {
         let reservations = p.reservations();
         reservations.with_admit_lock(|| {
             let mem = p.memory()?;
-            let limits = local_limits(mem.total_mib, cores);
+            let limits = self.limits(mem.total_mib, cores);
             let mut m = p.machine(now, &limits)?;
             m.running = running.to_vec();
             m.last_start = last.at;
             m.last_start_small = last.small;
             let verdict = admit_on(job, eff, exp, &m, &limits);
             if let Ok(g) = &verdict {
+                self.note_start(&job.id.0, &limits, &m);
                 let pid = std::process::id();
                 let r = forseti::Reservation {
                     scheduler: SCHEDULER.into(),
@@ -345,13 +484,34 @@ impl LocalRunner {
         #[cfg(target_os = "linux")]
         if let (Admission::Live, Some(p)) = (self.admission, &self.probe) {
             let cores = p.cpus_usable().map(|c| c.len() as u32).unwrap_or(1);
-            let limits = local_limits(p.memory().ok()?.total_mib, cores);
+            let limits = self.limits(p.memory().ok()?.total_mib, cores);
             let mut m = p.machine(now, &limits).ok()?;
             m.running = running.to_vec();
             m.last_start = last.at;
             m.last_start_small = last.small;
             let b = forseti::budget(&m, &limits);
             return Some((m, b));
+        }
+        let _only_when_used_elsewhere = (&running, &last, &now);
+        None
+    }
+
+    /// The memory ladder's level on this machine now, with RUNNING the queue's jobs here; none when it admits by
+    /// count or the probe can't read it.
+    pub fn ladder_state(
+        &self,
+        running: &[RunningJob],
+        last: LastStart,
+        now: u64,
+    ) -> Option<forseti::Level> {
+        #[cfg(target_os = "linux")]
+        if let (Admission::Live, Some(p)) = (self.admission, &self.probe) {
+            let cores = p.cpus_usable().map(|c| c.len() as u32).unwrap_or(1);
+            let limits = self.limits(p.memory().ok()?.total_mib, cores);
+            let mut m = p.machine(now, &limits).ok()?;
+            m.running = running.to_vec();
+            m.last_start = last.at;
+            return Some(forseti::ladder_level(&m, &limits));
         }
         let _only_when_used_elsewhere = (&running, &last, &now);
         None
@@ -440,13 +600,17 @@ pub fn admit_on(
     let budget = forseti::budget(m, limits);
     forseti::admit(job, eff, exp, m, &budget, limits)?;
     Ok(if limits.fixed_slots.is_some() {
+        // the runner's per-job ceiling holds under a count too
+        let cap = limits
+            .max_job_mib
+            .map_or(job.spec.mem_mib.max, |c| job.spec.mem_mib.max.min(c));
         Grant {
             cores: job.spec.cores.min,
-            mem_cap_mib: job.spec.mem_mib.max,
-            reserve_mib: job.spec.mem_mib.min,
+            mem_cap_mib: cap,
+            reserve_mib: job.spec.mem_mib.min.min(cap),
         }
     } else {
-        forseti::size(job, exp, &budget, 1)
+        forseti::admit::size_capped(job, exp, &budget, 1, limits.max_job_mib)
     })
 }
 
@@ -599,6 +763,138 @@ mod tests {
         m
     }
 
+    /// [D] pure (Review 22, blocker 3): a probe error keeps the laptop light-only, on battery pause and under its
+    /// ceiling; it admits by count, and says so
+    #[test]
+    fn a_probe_error_keeps_the_laptop_light_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = LocalRunner::new(Admission::Live, dir.path());
+        r.set_max_job_mib(Some(12288));
+        let l = r.fallback_limits();
+        assert!(l.light_only, "light-only holds when the probe is down");
+        assert!(l.no_jobs_on_battery);
+        assert_eq!(l.fixed_slots, Some(FIXED_SLOTS));
+        assert_eq!(l.max_job_mib, Some(12288));
+        let m = laptop(1000);
+        let mut heavy = job();
+        heavy.spec.weight = forseti::Weight::Heavy;
+        assert_eq!(
+            admit_on(&heavy, Priority::P3, &unknown(), &m, &l),
+            Err(WaitReason::Mode)
+        );
+        assert!(admit_on(&job(), Priority::P3, &unknown(), &m, &l).is_ok());
+        assert_eq!(r.degraded(), None);
+        r.note_degraded();
+        let line = r.degraded().expect("the machine says its probe is down");
+        assert!(line.contains("light"), "{line}");
+    }
+
+    /// [D] pure (Review 22 second pass, nit 4): with the probe down the battery rule reads the real power supplies, so a
+    /// laptop on battery holds a job, and on mains takes it
+    #[test]
+    fn a_down_probe_still_holds_jobs_on_battery() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = LocalRunner::new(Admission::Live, dir.path());
+        #[cfg(target_os = "linux")]
+        {
+            r.probe = None;
+        }
+        let sys = dir.path().join("sys");
+        for (name, kind, online) in [("BAT0", "Battery", None), ("AC", "Mains", Some("0"))] {
+            let p = sys.join("class/power_supply").join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            crate::fsio::write(p.join("type"), format!("{kind}\n")).unwrap();
+            if let Some(o) = online {
+                crate::fsio::write(p.join("online"), format!("{o}\n")).unwrap();
+            }
+        }
+        r.sys_root = sys.clone();
+        let admit = |r: &LocalRunner| {
+            r.admit(
+                &job(),
+                Priority::P3,
+                &unknown(),
+                &[],
+                LastStart::default(),
+                1000,
+            )
+        };
+        assert_eq!(admit(&r), Err(WaitReason::OnBattery));
+        crate::fsio::write(sys.join("class/power_supply/AC/online"), "1\n").unwrap();
+        assert!(admit(&r).is_ok());
+    }
+
+    /// [D] pure (Review 22 second pass, nit 4): under a count the per-job ceiling caps the grant, and the reserve never
+    /// passes the cap
+    #[test]
+    fn a_counted_grant_never_passes_the_per_job_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = LocalRunner::new(Admission::Live, dir.path());
+        r.set_max_job_mib(Some(2048));
+        let mut j = job();
+        j.spec.mem_mib = forseti::Range {
+            min: 1024,
+            max: 8192,
+        };
+        let g = admit_on(
+            &j,
+            Priority::P3,
+            &unknown(),
+            &laptop(1000),
+            &r.fallback_limits(),
+        )
+        .unwrap();
+        assert_eq!(g.mem_cap_mib, 2048);
+        assert!(g.reserve_mib <= 2048);
+        j.spec.mem_mib = forseti::Range {
+            min: 4096,
+            max: 8192,
+        };
+        let g = admit_on(
+            &j,
+            Priority::P3,
+            &unknown(),
+            &laptop(1000),
+            &r.fallback_limits(),
+        )
+        .unwrap();
+        assert_eq!((g.mem_cap_mib, g.reserve_mib), (2048, 2048));
+    }
+
+    /// [D] pure (Task 33): the ladder's line names its level and the jobs it guards
+    #[test]
+    fn the_ladder_line_names_the_level_and_the_jobs() {
+        assert_eq!(
+            ladder_text(forseti::Level::Normal, 2),
+            "memory ladder: normal, 2 jobs running"
+        );
+        assert_eq!(
+            ladder_text(forseti::Level::Danger, 1),
+            "memory ladder: danger, 1 job running"
+        );
+        assert_eq!(
+            ladder_text(forseti::Level::Tight, 0),
+            "memory ladder: tight, no jobs running"
+        );
+    }
+
+    /// [D] pure (Task 33): `battery_ok` lets a job start on battery and the run is flagged; a run on mains, or one the
+    /// default would have paused, never is
+    #[test]
+    fn battery_ok_lets_a_job_run_on_battery_and_flags_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = LocalRunner::new(Admission::Fixed(2), dir.path());
+        let mut m = laptop(1000);
+        m.on_ac = false;
+        let ok = local_limits(32768, 16).with_battery_ok(true);
+        r.note_start("on-battery", &ok, &m);
+        assert!(r.ran_on_battery("on-battery"));
+        m.on_ac = true;
+        r.note_start("on-mains", &ok, &m);
+        assert!(!r.ran_on_battery("on-mains"));
+        assert!(!r.ran_on_battery("never-started"));
+    }
+
     /// [D] pure (§4.8): the laptop as a runner takes a light job and holds a heavy one (`Mode`).
     #[test]
     fn the_laptop_runner_takes_light_jobs_only() {
@@ -612,6 +908,43 @@ mod tests {
             admit_on(&heavy, Priority::P3, &unknown(), &m, &limits),
             Err(WaitReason::Mode)
         );
+    }
+
+    /// [D] pure (Task 33): a setting change reaches a job that is already waiting, because every try reads the
+    /// settings: the heavy job held by the light-only rule starts after `heavy_until` is set and waits again after it
+    /// ended; a battery wait ends with `battery_ok`.
+    #[test]
+    fn a_setting_change_reaches_jobs_already_waiting() {
+        let r = LocalRunner::new(Admission::Fixed(4), Path::new("/"));
+        let mut heavy = job();
+        heavy.spec.weight = forseti::Weight::Heavy;
+        let m = laptop(1000);
+        let try_heavy =
+            |m: &MachineState| admit_on(&heavy, Priority::P3, &unknown(), m, &r.limits(32768, 16));
+        assert_eq!(try_heavy(&m), Err(WaitReason::Mode), "held while it waits");
+        r.set_heavy_until(Some(1600));
+        assert!(try_heavy(&m).is_ok(), "the next try sees the setting");
+        assert!(r.heavy_mode_at(1000));
+        let mut later = laptop(1600);
+        later.now = 1600;
+        assert_eq!(
+            try_heavy(&later),
+            Err(WaitReason::Mode),
+            "it ends by itself"
+        );
+        assert!(!r.heavy_mode_at(1600));
+        // the battery: a wait that ends when the setting is switched on, and back
+        let mut b = laptop(1000);
+        b.on_ac = false;
+        let light = || admit_on(&job(), Priority::P3, &unknown(), &b, &r.limits(32768, 16));
+        assert_eq!(light(), Err(WaitReason::OnBattery));
+        r.set_battery_ok(true);
+        assert!(light().is_ok());
+        r.set_battery_ok(false);
+        assert_eq!(light(), Err(WaitReason::OnBattery));
+        // a ceiling on one job's memory, as set
+        r.set_max_job_mib(Some(1024));
+        assert_eq!(r.limits(32768, 16).max_job_mib, Some(1024));
     }
 
     /// [D] pure: the laptop keeps 2 GiB for its user (a job that would take it waits), and the app gate holds every

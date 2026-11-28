@@ -90,6 +90,8 @@ pub struct Config {
     pub allow: crate::darwin::probe::Allow,
     /// A workstation's reserve for its user, MiB (`--reserve-mib`); none: the profile's.
     pub reserve_mib: Option<u64>,
+    /// The IO gate's limit, percent (`--io-pct`, 1 to 100); none: the profile's.
+    pub io_pct: Option<u64>,
     /// The timing island (`--island`, a CPU list of whole L3 groups): timing jobs run on it, work on the rest while one
     /// runs (design §5.6). None: no timing lane here.
     pub island: Option<String>,
@@ -109,10 +111,11 @@ fn plain(s: &str) -> bool {
 
 impl Config {
     /// `--root DIR --prefix P --hub-id H --profile dedicated|workstation [--watchdog DIR] [--allow-own-account]
-    /// [--allow-admin] [--reserve-mib N] [--island CPUS] [--feature PROJECT:FEATURE]…` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]).
+    /// [--allow-admin] [--reserve-mib N] [--io-pct N] [--island CPUS] [--feature PROJECT:FEATURE]…` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]).
     pub fn parse(args: &[&str]) -> villa::Result<Config> {
         let (mut root, mut prefix, mut hub_id, mut profile) = (None, None, None, None);
         let (mut watchdog, mut reserve_mib, mut island) = (None, None, None);
+        let mut io_pct: Option<u64> = None;
         let mut features: Vec<String> = vec![];
         let mut allow = crate::darwin::probe::Allow::default();
         let mut it = args.iter();
@@ -150,6 +153,19 @@ impl Config {
                 "--allow-own-account" => allow.own_account = true,
                 "--allow-admin" => allow.admin = true,
                 "--island" => island = Some(val()?),
+                "--io-pct" => {
+                    let v = val()?;
+                    io_pct = Some(
+                        v.parse::<u64>()
+                            .ok()
+                            .filter(|n| (1..=100).contains(n))
+                            .ok_or_else(|| {
+                                villa::Error::invalid(format!(
+                                    "--io-pct is a percent, 1 to 100, not {v}"
+                                ))
+                            })?,
+                    );
+                }
                 "--feature" => {
                     let v = val()?;
                     match v.split_once(':') {
@@ -200,9 +216,18 @@ impl Config {
             watchdog,
             allow,
             reserve_mib,
+            io_pct,
             island,
             features,
         })
+    }
+
+    /// BASE (the platform's limits for the profile) with what `runner add` set: the workstation's reserve and the IO
+    /// limit.
+    pub fn limits(&self, base: Limits) -> villa::Result<Limits> {
+        base.with_reserve(self.profile, self.reserve_mib)
+            .and_then(|l| l.with_io_pct(self.io_pct.map(|n| n as f64)))
+            .map_err(|e| villa::Error::invalid(e.to_string()))
     }
 
     /// This hub's scheduler name in the reservation files.
@@ -544,10 +569,7 @@ impl<W: Write> Serve<W> {
         fs::create_dir_all(attempts::jobs(&cfg.root))
             .map_err(|e| villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e))?;
         let scheduler = cfg.scheduler();
-        let mut limits = platform
-            .limits(cfg.profile)
-            .with_reserve(cfg.profile, cfg.reserve_mib)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+        let mut limits = cfg.limits(platform.limits(cfg.profile))?;
         limits.io_device_mbps = platform.io_device_mbps();
         let exe = std::env::current_exe()
             .map_err(|e| villa::Error::io(format!("this binary's path: {e}")).with_source(e))?;
@@ -2819,6 +2841,36 @@ mod config_tests {
             with("dedicated", &["--reserve-mib", "2048"]),
         ] {
             assert!(parse(bad.clone()).is_err(), "{bad:?}");
+        }
+    }
+
+    /// [D] (Task 23) `--io-pct N` is the IO gate's limit, 1 to 100: it reaches the limits `serve` admits under; none
+    /// given keeps the profile's; 0, 101 and words are refused at the start
+    #[test]
+    fn the_io_limit_is_parsed_checked_and_reaches_admission() {
+        let with = |extra: &[&str]| {
+            let mut a = vec![
+                "--root",
+                "/r",
+                "--prefix",
+                "p",
+                "--hub-id",
+                "h",
+                "--profile",
+                "dedicated",
+            ];
+            a.extend(extra);
+            Config::parse(&a)
+        };
+        let base = Limits::for_profile(Profile::Dedicated, 0, 1);
+        let none = with(&[]).unwrap();
+        assert_eq!(none.io_pct, None);
+        assert_eq!(none.limits(base).unwrap().psi.io_full10, base.psi.io_full10);
+        let c = with(&["--io-pct", "35"]).unwrap();
+        assert_eq!(c.io_pct, Some(35));
+        assert_eq!(c.limits(base).unwrap().psi.io_full10, 35.0);
+        for bad in ["0", "101", "lots", "-3"] {
+            assert!(with(&["--io-pct", bad]).is_err(), "{bad}");
         }
     }
 }

@@ -40,10 +40,17 @@ pub struct UnitCache {
     pub whole_tree: Vec<String>,
     pub global_dirs: Vec<String>,
     pub extra_files: Vec<String>,
+    /// `key-paths`: `(unit, path prefixes)` the unit claims ([`forseti::passkey::Extras::key_paths`]).
+    #[serde(default)]
+    pub key_paths: Vec<(String, Vec<String>)>,
     /// The job's command with `{rows}` kept where a selection goes.
     pub template: Vec<String>,
     /// The check asked for rows (`STAGE=A,B`): the stage never skips or records.
     pub filtered: bool,
+    /// A gate stage: when its whole-tree record (a stage with `key-paths`) is missing, every unit runs and is recorded,
+    /// so the record `jobs green` asks for gets written.
+    #[serde(default)]
+    pub whole_if_missing: bool,
     /// The tree the keys are of (the frozen tree's key): what the unit list is stored under.
     pub tree_key: String,
     /// `(path, git blob id)` of the frozen tree's files, for the keys; not stored.
@@ -60,6 +67,8 @@ pub struct Run {
     pub record: Vec<String>,
     /// The units that had a record (the stage's `cached` count).
     pub cached: Vec<String>,
+    /// The whole-tree key of a stage with `key-paths` ([`UnitCache::whole_key`]); none for any other.
+    pub whole: Option<String>,
 }
 
 /// The hub's answer to `units`: the command to run (none: the job as it is) and what to keep for the job's end.
@@ -185,11 +194,26 @@ impl UnitCache {
             whole_tree: canon.get("key-whole-tree").map(strs).unwrap_or_default(),
             global_dirs: canon.get("key-global-dirs").map(strs).unwrap_or_default(),
             extra_files: canon.get("key-extra-files").map(strs).unwrap_or_default(),
+            key_paths: match canon.get("key-paths") {
+                Some(Canon::Plist(kv)) => kv.iter().map(|(u, v)| (u.clone(), strs(v))).collect(),
+                _ => vec![],
+            },
             template: template.to_vec(),
             filtered,
+            whole_if_missing: false,
             tree_key: tree_key.to_string(),
             files: Some(files),
         })
+    }
+
+    /// This cache for a machine of architecture ARCH: the architecture is in every key, so a pass on one machine never
+    /// skips a unit on another (the toolchain image alone does not tell: a host stage has no image, and a tag may
+    /// resolve per platform).
+    pub fn with_arch(&self, arch: &str) -> UnitCache {
+        UnitCache {
+            platform: format!("{}\narch={arch}", self.platform),
+            ..self.clone()
+        }
     }
 
     fn extras(&self) -> Extras {
@@ -198,6 +222,7 @@ impl UnitCache {
             whole_tree: self.whole_tree.clone(),
             global_dirs: self.global_dirs.clone(),
             files: self.extra_files.clone(),
+            key_paths: self.key_paths.clone(),
         }
     }
 
@@ -213,6 +238,38 @@ impl UnitCache {
             key_ignore: &self.key_ignore,
         };
         Some(passkey::unit_keys(&sk, units, files, &self.extras()))
+    }
+
+    /// The key of the stage's whole-tree record (a stage with `key-paths` only): every input of the stage, claimed or
+    /// not, as the key of a stage with one unit. A full run that records every unit writes it too.
+    pub fn whole_key(&self, stage: &str) -> Option<String> {
+        if self.key_paths.is_empty() {
+            return None;
+        }
+        let files = self.files.as_ref()?;
+        let sk = StageKey {
+            stage,
+            options: &self.options,
+            platform: &self.platform,
+            entry_hash: &self.entry_hash,
+            inputs: &self.inputs,
+            key_ignore: &self.key_ignore,
+        };
+        let extras = Extras {
+            key_paths: vec![],
+            ..self.extras()
+        };
+        passkey::unit_keys(&sk, &[], files, &extras).remove(passkey::PROJECT)
+    }
+
+    /// The keys `jobs green` asks for: for a stage with `key-paths` the one whole-tree record (unit `.`), never the
+    /// unit records; for any other the keys of UNITS.
+    pub fn gate_keys(&self, stage: &str, units: &[UnitDef]) -> Option<BTreeMap<String, String>> {
+        match self.whole_key(stage) {
+            Some(k) => Some(BTreeMap::from([(passkey::PROJECT.to_string(), k)])),
+            None if self.key_paths.is_empty() => self.keys(stage, units),
+            None => None,
+        }
     }
 }
 
@@ -259,6 +316,13 @@ pub fn answer(
     let Some(keys) = uc.keys(stage, &units) else {
         return Answer::off();
     };
+    // a gate stage whose whole-tree record is missing, or older than the stage's max-age, runs whole, whatever its
+    // units have
+    let whole_missing = uc.whole_if_missing
+        && uc.whole_key(stage).is_some_and(|k| {
+            have(passkey::PROJECT, &k).is_none_or(|at| !passkey::fresh_enough(at, now, uc.max_age))
+        });
+    let fresh = fresh || whole_missing;
     let plan = passkey::plan(&PlanIn {
         keys: Some(&keys),
         fresh,
@@ -283,6 +347,7 @@ pub fn answer(
                     keys,
                     record: vec![],
                     cached,
+                    whole: uc.whole_key(stage),
                 }),
             };
         }
@@ -335,6 +400,7 @@ pub fn answer(
             keys,
             record,
             cached,
+            whole: uc.whole_key(stage),
         }),
     }
 }
@@ -356,9 +422,20 @@ pub fn recordable(
             rows: &by_unit,
         },
     );
-    got.into_iter()
+    let mut out: Vec<(String, String, u32)> = got
+        .into_iter()
         .filter_map(|(u, n)| run.keys.get(&u).map(|k| (u, k.clone(), n)))
-        .collect()
+        .collect();
+    // a run that recorded every unit also records the whole tree, which `jobs green` asks for
+    if let Some(whole) = &run.whole
+        && passed
+        && run.record.len() == run.units.len()
+        && out.len() == run.units.len()
+    {
+        let tests = out.iter().map(|(_, _, n)| *n).sum();
+        out.push((passkey::PROJECT.to_string(), whole.clone(), tests));
+    }
+    out
 }
 
 /// A result's `rows` (`{name, verdict}` objects) as rows.
@@ -369,15 +446,18 @@ pub fn rows_of(result: &serde_json::Value) -> Vec<Row> {
             a.iter()
                 .filter_map(|r| {
                     let name = r["name"].as_str()?;
-                    let verdict = match r["verdict"].as_str()? {
-                        "pass" => RowVerdict::Pass,
-                        "fail" => RowVerdict::Fail,
-                        _ => RowVerdict::Skip,
+                    // a verdict is a pass or a skip only when it says so: `crash` and anything unknown fail the row,
+                    // so a unit with such a row is never recorded
+                    let (verdict, class) = match r["verdict"].as_str()? {
+                        "pass" => (RowVerdict::Pass, None),
+                        "skip" => (RowVerdict::Skip, None),
+                        "crash" => (RowVerdict::Fail, Some(forseti::RowClass::Crash)),
+                        _ => (RowVerdict::Fail, None),
                     };
                     Some(Row {
                         name: name.to_string(),
                         verdict,
-                        class: None,
+                        class,
                         missing: vec![],
                         excerpt: None,
                         classname: None,
@@ -479,6 +559,190 @@ mod tests {
             answer(&lost, "nextest", METADATA, false, 1, &none),
             Answer::off()
         );
+    }
+
+    /// A cache whose stage has `key-paths`: `hub-core` claims `docs/hub-core/`.
+    fn claimed(files: Vec<(String, String)>) -> UnitCache {
+        UnitCache {
+            key_paths: vec![("hub-core".into(), vec!["docs/hub-core/".into()])],
+            ..cache(files, false)
+        }
+    }
+
+    /// [D] pure (Task 40): `jobs green` asks the stage's whole-tree record, one unit `.`, and never a unit's; a stage
+    /// with no `key-paths` is asked per unit as before
+    #[test]
+    fn green_asks_for_the_whole_record_not_unit_records() {
+        let units = read_units("lines", METADATA).unwrap();
+        let uc = claimed(tree());
+        let got = uc.gate_keys("conformance", &units).unwrap();
+        assert_eq!(
+            got.keys().collect::<Vec<_>>(),
+            [&".".to_string()],
+            "{got:?}"
+        );
+        assert_eq!(
+            got.get("."),
+            uc.whole_key("conformance").as_ref(),
+            "the whole-tree key"
+        );
+        // an edit in a file a unit claims moves the whole key, though it moves only that unit's key
+        let mut edited = tree();
+        edited.push(("docs/hub-core/a.md".into(), "b1".into()));
+        let after = claimed(edited);
+        assert_ne!(after.whole_key("conformance"), uc.whole_key("conformance"));
+        let plain = cache(tree(), false);
+        assert_eq!(
+            plain.gate_keys("nextest", &units),
+            plain.keys("nextest", &units)
+        );
+        assert!(plain.whole_key("nextest").is_none());
+    }
+
+    /// [D] pure (Task 40): a pass that records every unit records the whole tree too; a run of some units does not
+    #[test]
+    fn a_full_run_also_records_the_whole_tree() {
+        let uc = claimed(tree());
+        let none = |_: &str, _: &str| None;
+        let run = answer(&uc, "conformance", METADATA, false, 1, &none)
+            .run
+            .unwrap();
+        assert_eq!(run.whole, uc.whole_key("conformance"));
+        let got = recordable(&run, &[], true, &[]);
+        let whole = got.iter().find(|(u, _, _)| u == ".").expect("{got:?}");
+        assert_eq!(Some(&whole.1), run.whole.as_ref());
+        // some units had a record: the run is partial, so no whole-tree record
+        let first = run.units[0].name.clone();
+        let keys = run.keys.clone();
+        let have = |u: &str, k: &str| {
+            (u == first && keys.get(u).map(String::as_str) == Some(k)).then_some(5)
+        };
+        let part = answer(&uc, "conformance", METADATA, false, 1, &have)
+            .run
+            .unwrap();
+        assert!(
+            !recordable(&part, &[], true, &[])
+                .iter()
+                .any(|(u, _, _)| u == ".")
+        );
+        // a stage without `key-paths` never has one
+        let plain = answer(&cache(tree(), false), "nextest", METADATA, false, 1, &none)
+            .run
+            .unwrap();
+        assert!(plain.whole.is_none());
+    }
+
+    /// [D] pure (Review 22 second pass, blocker): a `crash` row, or one with a verdict nobody knows, fails its row, so
+    /// its unit is not recorded, even in a job that ended red with the other rows passing
+    #[test]
+    fn a_crashed_row_keeps_its_unit_unrecorded() {
+        let uc = cache(tree(), false);
+        let none = |_: &str, _: &str| None;
+        let run = answer(&uc, "nextest", METADATA, false, 1, &none)
+            .run
+            .unwrap();
+        let (a, b) = (run.units[0].name.clone(), run.units[1].name.clone());
+        let result = serde_json::json!({"rows": [
+            {"name": format!("{a}::t"), "verdict": "pass"},
+            {"name": format!("{b}::t"), "verdict": "pass"},
+            {"name": format!("{b}::segv"), "verdict": "crash"},
+            {"name": format!("{a}::s"), "verdict": "skip"},
+        ]});
+        let rows = rows_of(&result);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.verdict == RowVerdict::Fail)
+                .count(),
+            1
+        );
+        let got = recordable(&run, &rows, false, &[]);
+        assert!(got.iter().any(|(u, _, _)| *u == a), "{got:?}");
+        assert!(!got.iter().any(|(u, _, _)| *u == b), "{got:?}");
+        let odd = serde_json::json!({"rows": [{"name": format!("{a}::t"), "verdict": "weird"}]});
+        assert_eq!(rows_of(&odd)[0].verdict, RowVerdict::Fail);
+    }
+
+    /// [D] pure (Review 22 second pass, should-fix): a gate stage's run with the whole-tree record missing runs every
+    /// unit and records them and the whole tree; with the record there it is the partial plan as before
+    #[test]
+    fn a_gate_run_without_the_whole_record_runs_everything() {
+        let mut uc = claimed(tree());
+        uc.whole_if_missing = true;
+        let whole = uc.whole_key("conformance").unwrap();
+        let units = read_units("lines", METADATA).unwrap();
+        let keys = uc.keys("conformance", &units).unwrap();
+        let first = units[0].name.clone();
+        // every unit has a record, the whole tree has none
+        let units_only = |u: &str, k: &str| {
+            (u != "." && keys.get(u).map(String::as_str) == Some(k)).then_some(5)
+        };
+        let a = answer(&uc, "conformance", METADATA, false, 10, &units_only);
+        let run = a.run.unwrap();
+        assert!(!a.skip, "a gate with no whole record never skips");
+        assert_eq!(run.record.len(), run.units.len());
+        assert!(run.cached.is_empty());
+        // the whole record there: every unit recorded too, so the stage is cached
+        let all = |_: &str, _: &str| Some(5);
+        assert!(answer(&uc, "conformance", METADATA, false, 10, &all).skip);
+        // not a gate stage: the old plan, a recorded unit is left out
+        uc.whole_if_missing = false;
+        let only_first = |u: &str, k: &str| {
+            (u == first && keys.get(u).map(String::as_str) == Some(k)).then_some(5)
+        };
+        let b = answer(&uc, "conformance", METADATA, false, 10, &only_first)
+            .run
+            .unwrap();
+        assert!(!b.record.contains(&first));
+        assert!(!whole.is_empty());
+    }
+
+    /// [D] pure (Task 22 verdict, nit): a whole-tree record past the stage's `max-age` is as missing as none, so a gate
+    /// run whose units are all fresh still runs everything (`jobs green --run` would loop otherwise)
+    #[test]
+    fn a_stale_whole_record_counts_as_missing() {
+        let mut uc = claimed(tree());
+        uc.whole_if_missing = true;
+        uc.max_age = Some(100);
+        let whole = uc.whole_key("conformance").unwrap();
+        let units = read_units("lines", METADATA).unwrap();
+        let keys = uc.keys("conformance", &units).unwrap();
+        let now = 1000;
+        // every unit recorded just now; the whole-tree record at AT
+        let have_at = |at: u64| {
+            let (keys, whole) = (keys.clone(), whole.clone());
+            move |u: &str, k: &str| {
+                let unit = u != "." && keys.get(u).map(String::as_str) == Some(k);
+                let all = u == "." && k == whole;
+                if unit {
+                    Some(now)
+                } else if all {
+                    Some(at)
+                } else {
+                    None
+                }
+            }
+        };
+        let fresh = answer(&uc, "conformance", METADATA, false, now, &have_at(now - 50));
+        assert!(
+            fresh.skip,
+            "a fresh whole record, fresh units: nothing runs"
+        );
+        let stale = answer(
+            &uc,
+            "conformance",
+            METADATA,
+            false,
+            now,
+            &have_at(now - 101),
+        );
+        assert!(!stale.skip, "a stale whole record is missing");
+        let run = stale.run.unwrap();
+        assert_eq!(run.record.len(), run.units.len(), "every unit runs again");
+        // no max-age: a record of any age counts
+        uc.max_age = None;
+        let old = answer(&uc, "conformance", METADATA, false, now, &have_at(1));
+        assert!(old.skip);
     }
 
     /// [D] a pass records every unit it ran; a red run only the units whose rows all passed.

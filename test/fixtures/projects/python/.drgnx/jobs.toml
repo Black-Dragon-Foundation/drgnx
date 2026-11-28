@@ -1,9 +1,8 @@
 jobs = 1
 project = "fixture-python"
 
-# The image digests of these fixtures are placeholders until the desktop's registry pins the real ones.
 [toolchains.python]
-image = "docker.io/library/python:3.13@sha256:0000000000000000000000000000000000000000000000000000000000000004"
+image = "docker.io/library/python:3.13@sha256:7bbedc0f4346517a3ffed570b0d71c8be5391920b23d1692767fd657f73542f3"
 
 [[stage]]
 name = "build"

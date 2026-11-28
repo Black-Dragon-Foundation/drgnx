@@ -1,9 +1,8 @@
 jobs = 1
 project = "fixture-node"
 
-# The image digests of these fixtures are placeholders until the desktop's registry pins the real ones.
 [toolchains.node]
-image = "docker.io/library/node:22@sha256:0000000000000000000000000000000000000000000000000000000000000002"
+image = "docker.io/library/node:22@sha256:81ad3f93f122008a146891525948c689cfd8e9ff9f8cb8445cc95991d7a0251c"
 
 [[stage]]
 name = "build"

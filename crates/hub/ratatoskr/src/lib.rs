@@ -57,8 +57,9 @@
 //! - [`log`]: tracing to `<state>/hub/log/hub-YYYY-MM-DD.jsonl` and warnings to stderr.
 //! - [`runtime_db`]: `<state>/hub/runtime.db`, the hub's own recovery state.
 //! - [`sandbox`]: Gleipnir as Ratatoskr uses it: the context of closed paths, the helper, the spawn, `sandbox run`.
-//! - [`settings`]: `settings.el` and the shipped `runtime-defaults.el`, read as data with `huginn`: the runtime
-//!   settings only, their fallbacks, `status.settings`.
+//! - [`settings`]: the hub's settings (`hattr`: the shipped `defaults.toml` and the user's, machine's and projects'
+//!   TOML files through `skipan`): the runtime settings only, their fallbacks, `status.settings`.
+//! - [`settings_cli`]: `ratatoskr settings get|set`, the user's door to those files, a client of the running hub.
 //! - [`shape`]: what a caller of each class may ask and see of `agents/list` and `spend`.
 //! - [`shell_env`]: `env/set`: the login shell's variables, an overlay on the environment of what the hub starts.
 //! - [`version`]: what `version --json` says.
@@ -151,6 +152,7 @@ pub mod sequencer;
 pub mod server;
 pub mod sessions;
 pub mod settings;
+pub mod settings_cli;
 pub use stofn::shape;
 pub mod stages;
 pub mod stall;

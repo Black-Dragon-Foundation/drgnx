@@ -71,6 +71,10 @@ pub struct AddParams {
     /// A workstation's reserve for its user, MiB (`--reserve-mib`, at least 1024; default the profile's 4096).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
+    /// The IO gate's limit, percent (`--io-pct`, 1 to 100): no job starts while the runner's IO `full avg10` is above it
+    /// (default the profile's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io_pct: Option<u64>,
 }
 
 /// `runners/probe-host`'s params.
@@ -106,6 +110,9 @@ pub struct SetParams {
     /// it. A change reconnects the runner, whose `serve` checks it against the machine's caches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island: Option<Bounded<String, 64>>,
+    /// The IO gate's limit, percent (`--io-pct`, 1 to 100); a change reconnects the runner, so it applies at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io_pct: Option<u64>,
 }
 
 /// `runners/feature`'s params: an opt-in container feature (`sandbox`, `udmabuf`, `render`, `kvm`) switched on or off
@@ -542,6 +549,10 @@ pub struct CheckParams {
     /// Every job runs again: nothing is joined or reused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
+    /// `jobs check --image`: the toolchain image of every stage that runs in one, a reference by digest
+    /// (`NAME@sha256:HEX`), instead of the project file's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Bounded<String, 256>>,
     /// `gate`: the user's connections only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<CheckRole>,
@@ -621,6 +632,22 @@ pub struct MachineLine {
     /// The disk classes: `(kind, bytes)`.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub disk: Vec<(String, u64)>,
+    /// Extra lines under the machine: the filesystem's allocation and its alarm, the guard's and the ladder's state.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub notes: Vec<String>,
+}
+
+/// A waiting job's place in the queue (`jobs --once`): `3rd of 7, oldest first; the head needs 8000 MiB`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaiterLine {
+    pub job: String,
+    /// From 1, oldest first.
+    pub place: u32,
+    pub total: u32,
+    /// What the head of the queue needs, MiB (said to everyone behind it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_need_mib: Option<u64>,
 }
 
 /// `jobs/status`'s answer: the live jobs and the machines.
@@ -631,6 +658,115 @@ pub struct JobsStatus {
     pub jobs: Vec<super::exec::ExecRow>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub machines: Vec<MachineLine>,
+    /// Each waiting job's place.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub waiters: Vec<WaiterLine>,
+}
+
+/// `runners/graph`'s params: the resource graph now, or as it was at a time; or the subgraph around a node.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphParams {
+    /// Epoch seconds; none: now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// A node id (`job:ID`, `slot:desk/1`) or a bare name; only what is within `depth` edges of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub around: Option<Bounded<String, 256>>,
+    /// Edges to go from `around` (default 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+}
+
+/// One node of the resource graph.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphNode {
+    pub id: String,
+    /// runner, slot, job, stage, reservation, lease, cache, image, artifact, disk or waiter.
+    pub kind: String,
+}
+
+/// One edge of the resource graph.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    /// runs_in, holds, uses, waits_for, stored_on or evicts.
+    pub rel: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// `runners/graph`'s answer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphAnswer {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub nodes: Vec<GraphNode>,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub edges: Vec<GraphEdge>,
+}
+
+/// `runners/why`'s params.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerWhyParams {
+    pub job: Bounded<String, 64>,
+    /// Epoch seconds; none: now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+}
+
+/// `runners/why`'s answer: the wait chain to its root, a line a step.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerWhy {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub lines: Vec<String>,
+}
+
+/// `runners/uses`'s params: a path, an image, a cache or an artifact, by node id or bare name.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerUsesParams {
+    pub item: Bounded<String, 256>,
+}
+
+/// `runners/uses`'s answer: who holds or uses it, a line each.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerUses {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub holders: Vec<String>,
+}
+
+/// `runners/switch`'s params: the laptop's own switches (Task 33).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchParams {
+    /// Jobs may start on battery (their runs are flagged); false is the product default, pause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_ok: Option<bool>,
+    /// The laptop-only mode: heavy jobs may run here for this many minutes (at most 1440); 0 ends it now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heavy_for_min: Option<u32>,
+    /// The most memory one job may be given here, MiB; 0 removes the ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_job_mib: Option<u64>,
+}
+
+/// `runners/switch`'s answer: the switches now.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Switches {
+    pub battery_ok: bool,
+    /// The laptop-only mode's end (epoch seconds), when it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heavy_until: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_job_mib: Option<u64>,
 }
 
 /// One step of a wait chain.
@@ -971,6 +1107,22 @@ fn check_telemetry_range(p: &TelemetryRange) -> Result<(), Error> {
     Ok(())
 }
 
+/// The IO limit is a percent: 1 to 100.
+fn check_io_pct(io_pct: Option<u64>) -> Result<(), Error> {
+    match io_pct {
+        Some(n) if !(1..=100).contains(&n) => Err(invalid("io_pct", "1 to 100")),
+        _ => Ok(()),
+    }
+}
+
+fn check_add(p: &AddParams) -> Result<(), Error> {
+    check_io_pct(p.io_pct)
+}
+
+fn check_set(p: &SetParams) -> Result<(), Error> {
+    check_io_pct(p.io_pct)
+}
+
 fn check_remove(p: &RemoveParams) -> Result<(), Error> {
     if p.confirm {
         Ok(())
@@ -998,6 +1150,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "runners/add", RunnersAdd(AddParams) -> Runner,
             classes: [User], writes: true,
             doc: "a host made a runner: probe and the contract, the bundle for its architecture copied, images pulled, benched, recorded; the hub's own machine is refused",
+            check: check_add,
         ),
         method!(
             "runners/check", RunnersCheck(ByName) -> Runner,
@@ -1013,6 +1166,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "runners/set", RunnersSet(SetParams) -> Runner,
             classes: [User], writes: true,
             doc: "a runner's trust, profile or accept changed",
+            check: check_set,
         ),
         method!(
             "runners/disk", RunnersDisk(DiskParams) -> Disks,
@@ -1123,6 +1277,26 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "the pass records unused for 14 days dropped now (the hub also does it daily); the user's connection only",
         ),
         method!(
+            "runners/graph", RunnersGraph(GraphParams) -> GraphAnswer,
+            classes: [User, Agent], writes: false,
+            doc: "the runners' resource graph: runner, slot, job, stage, reservation, lease, cache, image, artifact and disk nodes with their runs_in, holds, uses, waits_for, stored_on and evicts edges, now or at a past time (rebuilt from the kept events), or the subgraph around a node",
+        ),
+        method!(
+            "runners/why", RunnersWhy(RunnerWhyParams) -> RunnerWhy,
+            classes: [User, Agent], writes: false,
+            doc: "a job's wait chain to its root through the graph's waits_for edges: what it waits for, who holds that and until when",
+        ),
+        method!(
+            "runners/uses", RunnersUses(RunnerUsesParams) -> RunnerUses,
+            classes: [User, Agent], writes: false,
+            doc: "who holds or uses a path, an image, a cache or an artifact now, from the resource graph",
+        ),
+        method!(
+            "runners/switch", RunnersSwitch(SwitchParams) -> Switches,
+            classes: [User], writes: false,
+            doc: "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) and a ceiling on one job's memory; the user's connection only, and with no field it only reads them",
+        ),
+        method!(
             "runners/audit", RunnersAudit(AuditParams) -> Audit,
             classes: [User], writes: false,
             doc: "the keys sent to jobs (key_sent) and their reads as runners report them (key_use): names, jobs, attempts, runners, times",
@@ -1168,5 +1342,32 @@ mod telemetry_tests {
         assert!(check_telemetry_subscribe(&sub("slot", 0)).is_ok());
         assert!(check_telemetry_subscribe(&sub("nope", 5)).is_err());
         assert!(check_telemetry_subscribe(&sub("slot", 3_600_001)).is_err());
+    }
+
+    /// [D] pure (Task 23): the IO limit of `runners/add` and `runners/set` is a percent, 1 to 100, or absent
+    #[test]
+    fn an_io_limit_is_a_percent() {
+        let add = |io: Option<u64>| {
+            let mut v = serde_json::json!({"host": "desktop", "trust": "mine"});
+            if let Some(n) = io {
+                v["io_pct"] = serde_json::json!(n);
+            }
+            serde_json::from_value::<AddParams>(v).unwrap()
+        };
+        let set = |io: Option<u64>| {
+            let mut v = serde_json::json!({"name": "desktop"});
+            if let Some(n) = io {
+                v["io_pct"] = serde_json::json!(n);
+            }
+            serde_json::from_value::<SetParams>(v).unwrap()
+        };
+        for ok in [None, Some(1), Some(35), Some(100)] {
+            assert!(check_add(&add(ok)).is_ok(), "{ok:?}");
+            assert!(check_set(&set(ok)).is_ok(), "{ok:?}");
+        }
+        for bad in [0, 101, 1000] {
+            assert!(check_add(&add(Some(bad))).is_err(), "{bad}");
+            assert!(check_set(&set(Some(bad))).is_err(), "{bad}");
+        }
     }
 }

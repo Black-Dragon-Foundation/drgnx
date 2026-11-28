@@ -29,7 +29,9 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   parts its toolchain can rebuild most cheaply), and never removes one. `drgnx runner disk` lists them.
 - **Slots and IO.** Several worktrees of one project each get their own checkout on a runner, as many
   as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). To tell drgnx what your disk moves, so it
-  doesn't start jobs that would saturate it, put `[io] device_mbps = N` (MiB/s) in `runner.conf`. IO priority needs the
+  doesn't start jobs that would saturate it, put `[io] device_mbps = N` (MiB/s) in `runner.conf`. No job starts while
+  the machine's IO pressure (`full avg10`) is above the runner's limit: `drgnx runner add HOST --io-pct N` or
+  `drgnx runner profile NAME dedicated --io-pct N` sets it (1 to 100; without it, the profile's). IO priority needs the
   `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the
   disk has none.
 - **Removal is gentle.** While the disk is busy (IO pressure above 20 %) the runner waits, up to a minute, before
@@ -102,7 +104,8 @@ memory from the p95 of its last 10 runs' peaks, so the declared memory is only t
 
 ## Projects
 
-A runner takes only jobs of a **registered project**. You register a repository once, through the hub's methods:
+A runner takes only jobs of a **registered project**. You register a repository once (`ratatoskr jobs project add
+PATH`, which prints the id), through the hub's methods:
 
 | Method | Params | Does |
 |---|---|---|
@@ -120,7 +123,7 @@ like a root), the same repository a second time, and a name already taken. Only 
 agent's connection is refused.
 
 Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`; `ptrace` and the others are only for a
-`mine` runner) and allow-lists (`drgnx jobs allow PROJECT image|tool|host|fetch VALUE`: what a project's jobs may pull
+`mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|fetch VALUE`: what a project's jobs may pull
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
 id. Budgets, caches and fairness do too. A job's project comes
 only from this registry, never from its folder's name or from what its job pack says (a pack whose `project` is not the

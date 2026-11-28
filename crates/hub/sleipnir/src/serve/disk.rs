@@ -123,7 +123,7 @@ impl<W: Write> Serve<W> {
 
     /// What is in use now: the live attempts' job folders, their slots and build dirs, and what the hub's pins say is
     /// active.
-    fn live_ids(&self) -> BTreeSet<String> {
+    pub(super) fn live_ids(&self) -> BTreeSet<String> {
         let mut out = self.disk.pins.active.clone();
         for l in self.live.values() {
             if let Ok(rel) = l.dir.strip_prefix(&self.cfg.root) {
@@ -133,6 +133,21 @@ impl<W: Write> Serve<W> {
                 out.insert(format!("slot:{sid}"));
                 out.insert(format!("build:{sid}"));
             }
+            // the caches it mounts stay while it runs, over their budget or not
+            let s = &l.meta.spec;
+            let caches: Vec<crate::sync::cache::SuiteCache> = s
+                .derived
+                .caches
+                .iter()
+                .map(crate::sync::cache::SuiteCache::from)
+                .collect();
+            out.extend(crate::sync::cache::item_ids(
+                s.project.as_str(),
+                s.trust,
+                s.role,
+                &format!("{}.{}", l.meta.r.job, l.meta.r.attempt),
+                &caches,
+            ));
         }
         out
     }

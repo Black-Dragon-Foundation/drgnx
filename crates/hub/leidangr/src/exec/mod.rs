@@ -17,11 +17,16 @@
 pub mod container;
 pub mod ends;
 pub mod keys;
+pub mod kind;
 pub mod net;
 pub mod packages;
 pub mod progress;
 pub mod summary;
+pub mod toolchain;
 pub mod unit;
+
+pub use toolchain::env_stamp;
+use toolchain::tool_env;
 
 use crate::agents::launch::{self, NetCell};
 use crate::agents::lock::{Enforced, LaunchPlan};
@@ -33,7 +38,7 @@ use crate::runners::queue::{
 use crate::runners::sync;
 use crate::sandbox::SessionShape;
 use gleipnir::{Refusal, Rule};
-use runstav::methods::exec::{ExecDone, ExecKind, ExecRow, ExecStatus, ExecSummary, StartParams};
+use runstav::methods::exec::{ExecDone, ExecRow, ExecStatus, ExecSummary, StartParams};
 use runstav::wire::{Error, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -77,28 +82,6 @@ pub enum CheckKind {
     Container,
 }
 
-impl CheckKind {
-    fn name(self) -> &'static str {
-        match self {
-            CheckKind::Cargo => "cargo",
-            CheckKind::Ert => "ert",
-            CheckKind::Domr => "domr",
-            CheckKind::Other => "other",
-            CheckKind::Container => "container",
-        }
-    }
-
-    fn from_name(s: &str) -> CheckKind {
-        match s {
-            "cargo" => CheckKind::Cargo,
-            "ert" => CheckKind::Ert,
-            "container" => CheckKind::Container,
-            "domr" => CheckKind::Domr,
-            _ => CheckKind::Other,
-        }
-    }
-}
-
 /// A job to start.
 #[derive(Clone, Debug)]
 pub struct ExecSpec {
@@ -125,6 +108,9 @@ pub struct UserJob {
     pub env: Vec<(String, String)>,
     /// `MemoryMax` of the unit, instead of `agents-job-memory`.
     pub memory_max: Option<String>,
+    /// The memory the scheduler reserves for the job, MiB (`exec/start`'s `mem_mib`); none: the default.
+    #[serde(default)]
+    pub mem_mib: Option<u64>,
     pub nice: Option<i8>,
     /// The job has no time box: `ExecSpec::timebox` is not used and the timer never ends it.
     #[serde(default)]
@@ -382,6 +368,9 @@ pub struct Inner {
     /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
     /// when the check ends (`ratatoskr`'s `exec::check::start`).
     pub frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
+    /// Turns true once the queue is put back after a restart ([`Inner::restore`]); a read of the jobs waits for it
+    /// ([`Runner::restored`]), so a queued job is never shown before its queue row (its `waiting`) is back.
+    restored: tokio::sync::watch::Sender<bool>,
 }
 
 /// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
@@ -541,8 +530,12 @@ impl ExecSpec {
         };
         s.timeout_s = self.time_box().map_or(0, |t| t.as_secs());
         (s.derived.stall_s, s.derived.silent_s) = (self.user.stall_s, self.user.silent_s);
-        s.mem_mib.max =
-            mem_mib(self.user.memory_max.as_deref().unwrap_or(memory)).max(s.mem_mib.min);
+        // the user's `mem_mib` is the reservation as written; a `memory_max` or the default is a size text
+        s.mem_mib.max = self
+            .user
+            .mem_mib
+            .unwrap_or_else(|| mem_mib(self.user.memory_max.as_deref().unwrap_or(memory)))
+            .max(s.mem_mib.min);
         s.project = project.clone();
         s.local_only = self.place.local_only;
         s.lane = self.place.lane.clone();
@@ -626,6 +619,10 @@ pub struct Runner {
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
     starting: Mutex<Vec<PathBuf>>,
     unsettled: Arc<Unsettled>,
+    /// test-hooks: a merge gate asked about a tree and found a run with no result yet ([`Runner::held_start`] waits for
+    /// it). A permit, so the order of the two never matters.
+    #[cfg(feature = "test-hooks")]
+    gate_waited: tokio::sync::Notify,
 }
 
 impl Default for Runner {
@@ -637,6 +634,8 @@ impl Default for Runner {
             no_cache: Mutex::default(),
             starting: Mutex::default(),
             unsettled: Arc::default(),
+            #[cfg(feature = "test-hooks")]
+            gate_waited: tokio::sync::Notify::new(),
         }
     }
 }
@@ -680,30 +679,6 @@ pub fn moved_line(files: &[String]) -> String {
         "its tree moved while it ran ({}): no facts kept; a file a run writes belongs in .gitignore",
         some_paths(files)
     )
-}
-
-/// The Emacs build and the Rust toolchain on this machine (`emacs`, `rustc`, `cargo` `--version`'s first lines, `none`
-/// for one that is missing), read once: as `core/drgnx-affected.el`'s stamp.
-pub fn env_stamp() -> &'static str {
-    static STAMP: OnceLock<String> = OnceLock::new();
-    STAMP.get_or_init(|| {
-        let tool = |p: &str| {
-            crate::proc::Command::new(p)
-                .arg("--version")
-                .stdin(std::process::Stdio::null())
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .and_then(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .next()
-                        .map(|l| l.trim().to_string())
-                })
-                .unwrap_or_else(|| "none".into())
-        };
-        [tool("emacs"), tool("rustc"), tool("cargo")].join("\n")
-    })
 }
 
 /// SPEC's facts at submit: its tree's key (the hardened capture of `sleipnir::sync::capture`: the commit's tree, plus
@@ -905,6 +880,7 @@ impl Runner {
                 admit: Mutex::default(),
                 projects: tokio::sync::OnceCell::new(),
                 frozen: Mutex::default(),
+                restored: tokio::sync::watch::channel(false).0,
             });
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
             let weak = Arc::downgrade(&inner);
@@ -1027,6 +1003,15 @@ impl Runner {
 
     pub fn get(&self, id: &str) -> Option<ExecRow> {
         self.inner.get()?.row(id)
+    }
+
+    /// Returns once the queue is back after a restart (at once on a hub that found no queued job to put back): a
+    /// queued job's row is read after this, or it has no `waiting` yet.
+    pub async fn restored(&self) {
+        if let Some(i) = self.inner.get() {
+            let mut rx = i.restored.subscribe();
+            crate::soft::done(rx.wait_for(|done| *done).await.map(|_| ()), "restored");
+        }
     }
 
     /// Raises queued job ID to priority 1; its row, or none when no queue holds it.
@@ -1197,7 +1182,19 @@ impl Runner {
         let real = crate::clock::blocking(move || std::fs::canonicalize(&t).unwrap_or(t))
             .await
             .unwrap_or_else(|_| top.to_path_buf());
-        self.busy_in(&real)
+        let busy = self.busy_in(&real);
+        #[cfg(feature = "test-hooks")]
+        if busy {
+            self.gate_waited.notify_one();
+        }
+        busy
+    }
+
+    /// test-hooks: returns once a merge gate has found a run in a tree with no result yet (at once if one already
+    /// has): a start held here answers only after the gates wait for it, as a slow machine's does, whatever the load.
+    #[cfg(feature = "test-hooks")]
+    pub async fn held_start(&self) {
+        self.gate_waited.notified().await;
     }
 
     /// Whether a run in TOP (or a folder inside it) has no result yet: a session's `exec/start` there on its way, a
@@ -1372,13 +1369,7 @@ impl Inner {
         let remote = q
             .as_ref()
             .is_some_and(|q| q.machine.as_deref().is_some_and(|n| n != queue::LOCAL));
-        let kind = match m.kind.as_str() {
-            "cargo" => ExecKind::Cargo,
-            "ert" => ExecKind::Ert,
-            "domr" => ExecKind::Domr,
-            "container" => ExecKind::Container,
-            _ => ExecKind::Other,
-        };
+        let kind = kind::exec_kind(&m.kind);
         Some(ExecRow {
             id: m.id,
             session: m.session,
@@ -2012,6 +2003,13 @@ impl Inner {
             if let Some(s) = t.see(last, &l) {
                 return s;
             }
+            let v = t.view(&l);
+            self.queue.set_guard_line(
+                id,
+                Some(crate::runners::waits::guard_line(
+                    id, v.silent_s, v.cpu_pct, v.left_s,
+                )),
+            );
             if let Some(h) = &self.hooks.guard_read {
                 h(id).await;
             }
@@ -2792,6 +2790,25 @@ impl Inner {
                 tracing::warn!("job {id}: end not recorded: {err}");
             }
         }
+        self.queue.set_guard_line(id, None);
+        // the progress guard stopped it: its report is kept in the reports folder and one notice says so
+        if status == ExecStatus::Infra
+            && let Ok(why) = crate::fsio::read_to_string(dir.join("why"))
+            && why.starts_with("infra: stuck")
+        {
+            let body = crate::fsio::read_to_string(dir.join("stuck.txt")).unwrap_or_default();
+            let reports = self.root.with_file_name("reports");
+            match crate::runners::waits::write_report(
+                &reports,
+                end.ended as u64,
+                id,
+                why.trim(),
+                &body,
+            ) {
+                Ok((path, _)) => self.queue.guard_stop(id, why.trim(), &path),
+                Err(e) => tracing::warn!("job {id}: the stuck report is not kept: {e}"),
+            }
+        }
         let done = ExecDone {
             id: id.to_string(),
             session: meta.session,
@@ -2927,6 +2944,8 @@ impl Inner {
     /// Watch every job a hub before this one left without a result.
     fn reattach(self: &Arc<Self>) {
         let Ok(rd) = std::fs::read_dir(&self.root) else {
+            // no folder of jobs: nothing to put back
+            self.restored.send_replace(true);
             return;
         };
         let mut running = HashSet::new();
@@ -3009,10 +3028,12 @@ impl Inner {
         // jobs that waited when the last hub ended wait again, oldest first
         waiting.sort_by(|a, b| a.0.total_cmp(&b.0));
         let me = self.clone();
-        crate::clock::spawn(
-            "exec:queue-restore",
-            me.restore(waiting.into_iter().map(|(_, id)| id).collect()),
-        );
+        crate::clock::spawn("exec:queue-restore", async move {
+            me.clone()
+                .restore(waiting.into_iter().map(|(_, id)| id).collect())
+                .await;
+            me.restored.send_replace(true);
+        });
         self.prune();
         // a podman client that died with the last hub leaves its container (and a networked job its sidecar): remove
         // those of this hub's label no running job owns, and the relay images of an older binary
@@ -3150,19 +3171,6 @@ fn tail_bytes(path: &Path, max: u64) -> Vec<u8> {
         return Vec::new();
     }
     buf
-}
-
-/// The environment a session's job gets inside its sandbox: the tool paths, nothing else of the hub's.
-fn tool_env(shell: &crate::shell_env::ShellEnv) -> Vec<(String, String)> {
-    ["PATH", "LANG", "TERM", "CARGO_HOME", "RUSTUP_HOME"]
-        .iter()
-        .filter_map(|k| {
-            shell
-                .var_os(k)
-                .and_then(|v| v.into_string().ok())
-                .map(|v| (k.to_string(), v))
-        })
-        .collect()
 }
 
 /// A method's error: CODE and MESSAGE (the handlers in `ratatoskr::exec` answer with it too).
@@ -3311,6 +3319,7 @@ pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &StartParams) -> Resul
             .map(|v| (v.name.as_str().to_string(), v.value.to_string()))
             .collect(),
         memory_max: p.memory_max.as_ref().map(|m| m.to_string()),
+        mem_mib: p.mem_mib,
         nice: p.nice,
         no_timebox: p.no_timebox == Some(true),
         stall_s: p.stall_s,

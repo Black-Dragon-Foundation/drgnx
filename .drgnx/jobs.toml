@@ -1,6 +1,8 @@
 # drgnx's own job pack (docs/guide/job-packs.md): what `ratatoskr jobs check` runs on this tree. It names no machine:
 # anything about one machine (the timing island, a runner's name) is in the user's own overlay (`jobs-overlay`).
 jobs = 1
+default-pipeline = "quick"
+tools = ["sh"]
 project = "drgnx"
 
 # The toolchain is the image test/container/Containerfile.rust builds: an `image` artifact whose key follows the files
@@ -81,7 +83,11 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-run = ["cargo", "build", "--locked", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
+# two steps, so the largest crate's library and its library test never compile together under the memory cap
+run = [
+  "bash", "-c",
+  'cargo build --locked --workspace --lib --bins -j 3 --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j 2 --features ratatoskr/test-hooks,ferja/test-hooks',
+]
 caches = ["cargo-home", "sccache"]
 mem = [2048, 12288]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
@@ -146,10 +152,33 @@ caches = ["cargo-home", "sccache"]
 mem = [2048, 8192]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}", DRGNX_PERF_ISLAND = "{island}" }
 
+
+# The conformance rows, one unit per group folder of test/conformance: an edit to one group's scenarios reruns that
+# group only (any `key-paths` entry switches the stage to per-folder keys; each unit's own folder is claimed by
+# the unit itself); a change to code or to a file no group claims reruns every group.
+[[stage]]
+name = "conformance"
+toolchain = "ci-rust"
+units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] || echo "$g test/conformance/$g"; done'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
+split = "units"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+key-paths = { records = ["test/conformance/records"] }
+needs = ["build"]
+run = [
+  "bash", "-c", 'cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && exec target/debug/domr --hub-bin target/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "conformance", "{rows}",
+]
+caches = ["cargo-home", "sccache"]
+class = "io-heavy"
+wall-min = 60
+tools = ["cargo", "bash"]
+mem = [2048, 12288]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
+
 [gate]
 stages = ["fmt", "clippy", "build", "nextest", "deny"]
 max-age = { deny = "24h" }
 
 [pipelines]
 quick = ["fmt", "clippy", "build"]
-full = ["fmt", "clippy", "build", "nextest", "doctest", "deny", "xtask"]
+full = ["fmt", "clippy", "build", "nextest", "conformance", "doctest", "deny", "xtask"]

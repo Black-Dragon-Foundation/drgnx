@@ -35,10 +35,8 @@ use crate::scope::{self, Caller};
 pub const GRANTS_ARE_THE_USERS: &str = "grants are the user's";
 /// The refusal of a run (kind `run`) written by any class but the hub's own (`Class::System`).
 pub const RUNS_ARE_THE_HUBS: &str = "runs are the hub's";
-/// The refusal of a `setting:*` key written by any class but the user's.
+/// The refusal of a hub setting written by any class but the user's (`graph/settings`, the options an agent asks for).
 pub const SETTINGS_ARE_THE_USERS: &str = "settings are the user's";
-/// The `kv` keys of store settings (`setting:only-user-closes`, call 17).
-pub const SETTING_PREFIX: &str = "setting:";
 
 /// Who a grant is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,7 +181,7 @@ pub enum What {
     Task(i64),
     /// For `TaskWrite`: a plan (its entity's id) and every task under it.
     Plan(String),
-    /// For `Options`: the global settings (`settings.el`).
+    /// For `Options`: the global settings (`settings.toml`).
     OptionsGlobal,
     /// For `Options`: the private and shared settings of the agent's own project.
     OptionsProject,
@@ -504,14 +502,12 @@ pub struct Filter {
     pub active: Option<bool>,
 }
 
-/// Put norn's class rules into GUARD: entities of kind `grant` and `kv` keys `setting:*` and `privacy:*` are the
-/// user's; entities of kind `option` are the user's, or an agent's under a matching `options` grant
+/// Put norn's class rules into GUARD: entities of kind `grant` and `kv` keys `privacy:*` are the user's; entities of kind `option` are the user's, or an agent's under a matching `options` grant
 /// ([`crate::options::rule`]).
 pub fn register(guard: &mut Guard) {
     guard::register(guard, "grant", Class::User, GRANTS_ARE_THE_USERS);
     guard::register(guard, "run", Class::System, RUNS_ARE_THE_HUBS);
     guard::register_rule(guard, "option", crate::options::rule);
-    guard::register_key_prefix(guard, SETTING_PREFIX, Class::User, SETTINGS_ARE_THE_USERS);
     crate::privacy::register(guard);
     crate::write::work::register(guard);
     crate::write::runners::register(guard);
@@ -1080,7 +1076,7 @@ pub fn may_write_task(
     if t.kind != "task" || t.retired_tx.is_some() {
         return Ok(false);
     }
-    let inert = ops.contains(&"status.done") && crate::tracker::only_user_closes(conn)?;
+    let inert = ops.contains(&"status.done") && crate::tracker::only_user_closes(conn, t.project)?;
     if inert {
         return Ok(false);
     }
@@ -1468,24 +1464,6 @@ mod tests {
         assert!(matches!(r, Err(WriteError::Refused(_))));
     }
 
-    #[test]
-    fn an_agent_cannot_write_a_setting() {
-        let mut g = Guard::default();
-        register(&mut g);
-        for class in [Class::Agent, Class::Ext, Class::System] {
-            let meta = TxMeta::new("x", class, "test");
-            assert_eq!(
-                guard::check_key(&g, &meta, "setting:only-user-closes"),
-                Err(WriteError::Refused(SETTINGS_ARE_THE_USERS.into()))
-            );
-            assert_eq!(guard::check_key(&g, &meta, "seen:agent:s1"), Ok(()));
-        }
-        assert_eq!(
-            guard::check_key(&g, &user(), "setting:only-user-closes"),
-            Ok(())
-        );
-    }
-
     /// A run is recorded by the hub itself: an agent tx, an `ext` tx and a user tx are each refused (the user's
     /// edit of a run would be a forged record too); `Class::System` writes one.
     #[test]
@@ -1643,12 +1621,6 @@ mod tests {
                 "entity::retire",
                 Box::new(move |tx: &mut Tx<'_>, _: Origin, _: usize| entity::retire(tx, gn)),
             ),
-            (
-                "kv setting:",
-                Box::new(|tx: &mut Tx<'_>, _: Origin, _: usize| {
-                    guard::check_key(tx.guard(), tx.meta(), "setting:only-user-closes")
-                }),
-            ),
         ];
         let mut i = 0;
         for (who, meta, origin) in &metas {
@@ -1663,12 +1635,11 @@ mod tests {
                 if meta.class == Class::User {
                     assert_eq!(got, Ok(()), "{who}: {what}");
                 } else {
-                    let want = if *what == "kv setting:" {
-                        SETTINGS_ARE_THE_USERS
-                    } else {
-                        GRANTS_ARE_THE_USERS
-                    };
-                    assert_eq!(got, Err(WriteError::Refused(want.into())), "{who}: {what}");
+                    assert_eq!(
+                        got,
+                        Err(WriteError::Refused(GRANTS_ARE_THE_USERS.into())),
+                        "{who}: {what}"
+                    );
                 }
             }
         }
@@ -2136,7 +2107,7 @@ mod tests {
                 Err(text) => assert_eq!(got, Err(WriteError::Refused((*text).into())), "{what}"),
             }
         }
-        // put-parsed itself: a repository's `.drgnx/settings.el` brings its shared settings in as parsed entities of
+        // put-parsed itself: a repository's `.drgnx/settings.toml` brings its shared settings in as parsed entities of
         // the repository's project; a global or private id there, or an option of any other file, refuses its source.
         conn.execute_batch(
             "create table if not exists parsed_file (path text primary key, mtime real);
@@ -2146,16 +2117,16 @@ mod tests {
         let home = _d.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         let deny = crate::deny::DenyList::load(&home, &_d.path().join("config"));
-        let file = "/w/a/.drgnx/settings.el";
+        let file = "/w/a/.drgnx/settings.toml";
         let opt = |id: String| json!({"id": id, "kind": "option", "data": {"value": "80", "file": file, "line": 1}});
         let shared = format!("option:shared/{pa}:fill-column");
         let req: crate::parsed::PutParsed = serde_json::from_value(json!({"sources": [
             {"source": {"kind": "file", "path": file}, "mtime": 1.0, "entities": [opt(shared.clone())]},
             {"source": {"kind": "file", "path": "/w/a/.drgnx/global.el"},
              "entities": [opt("option:global:fill-column".into())]},
-            {"source": {"kind": "file", "path": "/w/b/.drgnx/settings.el"},
+            {"source": {"kind": "file", "path": "/w/b/.drgnx/settings.toml"},
              "entities": [opt("option:global:tab-width".into())]},
-            {"source": {"kind": "file", "path": "/w/c/.drgnx/settings.el"},
+            {"source": {"kind": "file", "path": "/w/c/.drgnx/settings.toml"},
              "entities": [opt(format!("option:private/{pa}:tab-width"))]},
         ]}))
         .unwrap();
@@ -2230,7 +2201,7 @@ mod tests {
             body: None,
             priority: None,
             assignee: None,
-            data: json!({"value": "100", "file": "settings.el", "line": 3}),
+            data: json!({"value": "100", "file": "settings.toml", "line": 3}),
             origin: Origin::Recorded,
             source: None,
         }
@@ -2774,8 +2745,6 @@ mod tests {
     #[test]
     fn only_user_closes_makes_status_done_grants_inert() {
         let (_d, _p, mut conn) = db();
-        conn.execute_batch("create table if not exists kv (key text primary key, value text)")
-            .unwrap();
         let a = project(&mut conn, "a");
         let t = task(&mut conn, user(), a, "one");
         let me = ext(Some(a), "claude");
@@ -2786,14 +2755,11 @@ mod tests {
             &["status.done", "note"],
         );
         assert!(may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
-        write(&mut conn, user(), |tx| {
-            crate::write::meta::put_text(tx, "setting:only-user-closes", "1")
-                .map_err(|e| WriteError::Sql(e.to_string()))
-        })
-        .unwrap();
+        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(true)));
         assert!(!may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
         assert!(!may_write_task(&conn, &me, t, &["status.done", "note"], NOW).unwrap());
         assert!(may_write_task(&conn, &me, t, &["note"], NOW).unwrap());
+        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(None));
     }
 
     #[test]

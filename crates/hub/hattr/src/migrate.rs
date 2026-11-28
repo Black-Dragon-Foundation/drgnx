@@ -11,7 +11,7 @@ use huginn::read::{Limits, read_all};
 use huginn::value::{Datum, Node};
 use serde_json::{Map, Number, Value, json};
 
-use super::{RUNTIME, defaults};
+use super::{RUNTIME, Settings, defaults};
 
 /// The areas of a runtime setting's old name.
 const AREAS: [&str; 6] = ["agents", "ai", "runners", "sandbox", "search", "recordings"];
@@ -338,6 +338,95 @@ fn toml_value(v: &Value, depth: usize) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+/// What [`move_user_file`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileMove {
+    /// There is no `settings.el` (or it was moved before): nothing to do.
+    Nothing,
+    /// `settings.el` is now `settings.toml` and the old file is `settings.el.migrated`; SKIPPED are the entries the
+    /// converter left out, with why.
+    Moved { skipped: Vec<String> },
+}
+
+/// The old user file in CONFIG_DIR.
+pub const OLD_FILE: &str = "settings.el";
+/// Where the old user file is put once it is converted.
+pub const MIGRATED_FILE: &str = "settings.el.migrated";
+
+/// Convert CONFIG_DIR's `settings.el` to `settings.toml` and put the old file aside as `settings.el.migrated`. It
+/// refuses (the old file stays) when a `settings.toml` is already there with other content, so a user's own TOML is
+/// never overwritten; with the same content it only puts the old file aside. A second run finds no `settings.el` and
+/// does nothing. Blocking.
+pub fn move_user_file(config_dir: &std::path::Path) -> villa::Result<FileMove> {
+    let old = config_dir.join(OLD_FILE);
+    if !old.exists() {
+        return Ok(FileMove::Nothing);
+    }
+    let text = eitri::read_string(&old, crate::load::MAX_BYTES)
+        .map_err(|e| villa::Error::refused(format!("{}: {e}", old.display())))?;
+    let made = convert_el(&text)?;
+    let new = config_dir.join(crate::load::FILE);
+    if new.exists() {
+        let have = eitri::read_string(&new, crate::load::MAX_BYTES)
+            .map_err(|e| villa::Error::refused(format!("{}: {e}", new.display())))?;
+        if have != made.toml {
+            return Err(villa::Error::refused(format!(
+                "{} is already there and differs from what {} converts to; merge them by hand and move {} aside",
+                new.display(),
+                old.display(),
+                old.display()
+            )));
+        }
+    } else {
+        eitri::replace_file_mode(&new, made.toml.as_bytes(), 0o600)
+            .map_err(|e| villa::Error::refused(format!("{}: {e}", new.display())))?;
+    }
+    let aside = config_dir.join(MIGRATED_FILE);
+    eitri::rename_file(&old, &aside)
+        .map_err(|e| villa::Error::refused(format!("{}: {e}", aside.display())))?;
+    Ok(FileMove::Moved {
+        skipped: made.skipped,
+    })
+}
+
+/// The `kv` keys of the store settings that are files now.
+pub const ROW_ADOPT: &str = "setting:records-adopt:";
+pub const ROW_ONLY_USER_CLOSES: &str = "setting:only-user-closes";
+
+impl Settings {
+    /// Write the old work.db `setting:` rows (KEY, VALUE) to their files: `setting:records-adopt:<root>` = `off` to
+    /// the project-local file of that folder's project (a folder that is gone keeps its settings by its own path), and
+    /// `setting:only-user-closes` to the user level. Returns the keys that landed (or mean nothing now): the caller
+    /// deletes only those, so a failed write keeps its row. A second run, with the rows gone, writes nothing.
+    /// Blocking.
+    pub fn take_old_rows(&self, rows: &[(String, String)]) -> Vec<String> {
+        let mut landed = Vec::new();
+        for (key, value) in rows {
+            let on = matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "on" | "t"
+            );
+            let done = if let Some(root) = key.strip_prefix(ROW_ADOPT) {
+                // the row existed only while adoption was off
+                self.set_project_local_for_root(
+                    std::path::Path::new(root),
+                    "records.adopt",
+                    json!(false),
+                )
+                .is_ok()
+            } else if key == ROW_ONLY_USER_CLOSES {
+                self.set_only_user_closes(on, None).is_ok()
+            } else {
+                false
+            };
+            if done {
+                landed.push(key.clone());
+            }
+        }
+        landed
     }
 }
 

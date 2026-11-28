@@ -1,0 +1,8 @@
+{"scenario": "runners/exec-start-mem-mib-is-a-range", "requires": ["v1", "test-hooks"], "doc": "[B] exec/start's mem_mib (the user's memory reservation for one job, `jobs run --mem`) is 1 to 1048576 MiB: 0 and a size past the top are refused with invalid-params at mem_mib."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT", "mem_mib": 0}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params", "path": "mem_mib"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT", "mem_mib": 1048577}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "path": "mem_mib"}}, "within_ms": 10000}

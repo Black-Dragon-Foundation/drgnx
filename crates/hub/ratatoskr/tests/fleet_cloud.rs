@@ -491,6 +491,7 @@ mod cloud {
                 os: Default::default(),
                 name: m.name().into(),
                 trust: forseti::RunnerTrust::MyCloud,
+                arch: std::env::consts::ARCH.into(),
                 accept: forseti::Accept::All,
                 grace_s: 120,
                 image: Some(img.into()),

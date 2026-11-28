@@ -5020,7 +5020,6 @@ dependencies = [
  "draugr",
  "eitri",
  "hlaup",
- "huginn",
  "insta",
  "mimir",
  "proptest",

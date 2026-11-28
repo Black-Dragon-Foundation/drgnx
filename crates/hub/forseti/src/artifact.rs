@@ -26,6 +26,7 @@ pub const SCHEDULING_ONLY: &[&str] = &[
     "unit-mib",
     "disk-gib",
     "timebox",
+    "wall-min",
     "stall",
     "silent",
     "why",
@@ -98,6 +99,9 @@ pub const FIELDS: &[&str] = &[
     "key-whole-tree",
     "key-global-dirs",
     "key-extra-files",
+    "key-paths",
+    "wall-min",
+    "tools",
     "image-digest",
     "path",
     "tmp",
@@ -418,8 +422,8 @@ mod tests {
 
     #[test]
     fn scheduling_only_fields_keep_the_key() {
-        // [D] pure: each of the 17 changed (or added) at the top and inside a cache: the same key
-        assert_eq!(SCHEDULING_ONLY.len(), 17);
+        // [D] pure: each of the 18 changed (or added) at the top and inside a cache: the same key
+        assert_eq!(SCHEDULING_ONLY.len(), 18);
         let entry = |extra: Option<(&str, Canon)>| {
             let mut kv = vec![("steps".to_string(), Canon::List(vec![s("make")]))];
             let mut cache = vec![("env".to_string(), s("A=1"))];

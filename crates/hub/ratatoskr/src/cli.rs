@@ -33,6 +33,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20          | check NAME | bench NAME | trust NAME T | unbench NAME | remove NAME [--yes] | audit   (the runners)\n\
     \x20      ratatoskr packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
     \x20      ratatoskr packs sync --plan FILE [--out FILE] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
+    \x20      ratatoskr packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\
     \x20      ratatoskr plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
     \x20      ratatoskr search index ROOT [--rebuild] [--now]   (build or rebuild a project's code index)\n\
     \x20      ratatoskr search query ROOT QUESTION... [-k N] [--scope code|tests|docs|all] [--json]\n\
@@ -46,6 +47,8 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr mcp-bridge --outside --kind KIND [--cwd DIR]   (an agent outside drgnx: stdio to the hub)\n\
     \x20      ratatoskr outside bind --kind K --root DIR --role manager|worker|chat | unbind ID | list   [--json]\n\
     \x20          (the outside agents you bind to a role in a project)\n\
+    \x20      ratatoskr settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
+    \x20      ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
     \x20      ratatoskr card list [--open] | settle CARD CHOICE   (answer what agents ask: ask_user, escalate, access, changes)\n\
     \x20      ratatoskr message send TO TEXT | reply ID TEXT   (write to an agent as the user)\n\
     \x20      ratatoskr task list|ready|show ...   (read the tracker's tasks)\n\
@@ -131,6 +134,9 @@ pub enum Command {
     /// `outside bind|unbind|list`: the user's bindings of outside agents, a client of the running hub
     /// (`crate::outside_cli`).
     Outside(crate::outside_cli::OutsideCommand),
+    /// `settings get|set`: the user's door to the settings files, a client of the running hub
+    /// (`crate::settings_cli`).
+    Settings(crate::settings_cli::SettingsCommand),
     /// `card|message|task|plan …`: the user's doors to cards, messages and task or plan status
     /// (`crate::door_cli`).
     Door(crate::door_cli::DoorCommand),
@@ -450,6 +456,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "store" => store(&mut p).map(Command::Store),
         "graph" => crate::graph_cli::parse(p.raw_args().map_err(e)?).map(Command::Graph),
         "outside" => crate::outside_cli::parse(p.raw_args().map_err(e)?).map(Command::Outside),
+        "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
         group @ ("card" | "message" | "task" | "plan" | "records") => {
             crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door)
         }

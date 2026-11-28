@@ -231,7 +231,7 @@ pub struct ToolHub {
     pub signals: Arc<Signals>,
     /// The editors the settings tools ask (unified-settings Task 32).
     pub editors: Arc<crate::settings::agents::Editors>,
-    /// What the hub read of `settings.el`, for a `settings_get` with no editor.
+    /// What the hub read of the settings files, for a `settings_get` with no editor.
     pub settings: Arc<crate::settings::Settings>,
     /// The front the job tools call (set once the front is in its `Arc`: [`ToolHub::bind`]).
     pub front: std::sync::OnceLock<std::sync::Weak<Front>>,
@@ -280,6 +280,23 @@ impl Hub for ToolHub {
                     .await
                     .map_err(|e| e.message().to_owned()),
                 None => Err("drgnx refused the tool call: the hub is starting".into()),
+            }
+        })
+    }
+
+    /// The hub's own decoder for a runtime setting's value: an agent's `settings_change` is refused here, with the
+    /// decoder's words and the place in the value, when it would not decode. A name that is not a runtime setting is
+    /// the editor's to judge.
+    fn check_value(&self, name: &str, value: &Value) -> Result<(), String> {
+        if !crate::settings::RUNTIME.iter().any(|s| s.name == name) {
+            return Ok(());
+        }
+        let mut values = crate::settings::RuntimeValues::default();
+        crate::settings::overrides::from_json(name, value, &mut values).map_err(|r| {
+            if r.path.is_empty() {
+                r.message
+            } else {
+                format!("{}: {}", r.path, r.message)
             }
         })
     }
@@ -340,6 +357,32 @@ impl Hub for ToolHub {
                 Ok(answer) => answer.map_err(|e| e.message),
                 Err(_) => Err(format!("{method} is not a job method")),
             }
+        })
+    }
+
+    /// The runners' resource graph now (`graph_read`'s `runners:` scope), as `runners/graph` answers it.
+    fn runners_graph(&self, around: Option<String>) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async move {
+            let front = self
+                .front
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .ok_or("the hub is starting")?;
+            let caller = Caller {
+                class: Class::Agent,
+                sid: None,
+                job: None,
+                conn_id: 0,
+            };
+            let p = runstav::methods::runners::GraphParams {
+                at: None,
+                around: around.and_then(|a| serde_json::from_value(Value::String(a)).ok()),
+                depth: None,
+            };
+            let a = crate::runners::jobs::graph(&front, &caller, p)
+                .await
+                .map_err(|e| e.message)?;
+            serde_json::to_value(a).map_err(|e| e.to_string())
         })
     }
 

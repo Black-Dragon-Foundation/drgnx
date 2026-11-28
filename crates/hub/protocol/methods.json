@@ -4501,7 +4501,7 @@
       "data": {
         "$defs": {
           "SettingScope": {
-            "description": "Which file an agent's setting is in: `settings.el` (global), the private workspace file or the shared\n`.drgnx/settings.el` of the session's project.",
+            "description": "Which file an agent's setting is in: `settings.toml` (global), the private workspace file or the shared\n`.drgnx/settings.toml` of the session's project.",
             "enum": [
               "global",
               "private",
@@ -4553,7 +4553,7 @@
       "data": {
         "$defs": {
           "SettingScope": {
-            "description": "Which file an agent's setting is in: `settings.el` (global), the private workspace file or the shared\n`.drgnx/settings.el` of the session's project.",
+            "description": "Which file an agent's setting is in: `settings.toml` (global), the private workspace file or the shared\n`.drgnx/settings.toml` of the session's project.",
             "enum": [
               "global",
               "private",
@@ -18008,6 +18008,15 @@
             ],
             "description": "The machine: `auto` (the default: whichever allowed machine finishes it first), `local`, or a runner's name."
           },
+          "mem_mib": {
+            "description": "The memory the scheduler reserves for the job, MiB (1 to 1048576; the user's jobs only): the job's expected peak,\nfor a container job too, whose unit takes no cap of its own (`jobs run --mem`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "memory_max": {
             "description": "The most memory the job's unit may use, in systemd's syntax (`512M`, `2G`; the user's jobs only).",
             "maxLength": 16,
@@ -24068,7 +24077,7 @@
                 "type": "string"
               },
               "kind": {
-                "description": "spec, plan, task, step, ruling, todo, file, commit or branch; option from a repository's `.drgnx/settings.el`.",
+                "description": "spec, plan, task, step, ruling, todo, file, commit or branch; option from a repository's `.drgnx/settings.toml`.",
                 "maxLength": 32,
                 "type": "string"
               },
@@ -24699,7 +24708,7 @@
       "classes": [
         "user"
       ],
-      "doc": "the store's settings (only_user_closes: only I close my tasks), written in a user-class tx only",
+      "doc": "the hub's work setting (only_user_closes: only I close my tasks, `work.only-user-closes`), set for the user or for one project (set.project), the user's connection only",
       "name": "graph/settings",
       "params": {
         "$defs": {
@@ -24710,9 +24719,16 @@
           "SettingsSet": {
             "properties": {
               "only_user_closes": {
-                "description": "\"Only I close my tasks\" (`setting:only-user-closes`).",
+                "description": "\"Only I close my tasks\" (the hub setting `work.only-user-closes`).",
                 "type": [
                   "boolean",
+                  "null"
+                ]
+              },
+              "project": {
+                "description": "The project's folder: set the value for that project only (its project-local settings file).",
+                "type": [
+                  "string",
                   "null"
                 ]
               }
@@ -29948,6 +29964,14 @@
             "description": "Every job runs again: nothing is joined or reused.",
             "type": "boolean"
           },
+          "image": {
+            "description": "`jobs check --image`: the toolchain image of every stage that runs in one, a reference by digest\n(`NAME@sha256:HEX`), instead of the project file's.",
+            "maxLength": 256,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "role": {
             "anyOf": [
               {
@@ -31109,6 +31133,14 @@
               "name": {
                 "type": "string"
               },
+              "notes": {
+                "default": [],
+                "description": "Extra lines under the machine: the filesystem's allocation and its alarm, the guard's and the ladder's state.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "psi": {
                 "description": "Pressure stall, percent (`avg10`): memory, CPU, IO; none for a machine that does not report it.",
                 "maxItems": 3,
@@ -31151,6 +31183,41 @@
               "running"
             ],
             "type": "object"
+          },
+          "WaiterLine": {
+            "additionalProperties": false,
+            "description": "A waiting job's place in the queue (`jobs --once`): `3rd of 7, oldest first; the head needs 8000 MiB`.",
+            "properties": {
+              "head_need_mib": {
+                "description": "What the head of the queue needs, MiB (said to everyone behind it).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "job": {
+                "type": "string"
+              },
+              "place": {
+                "description": "From 1, oldest first.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "job",
+              "place",
+              "total"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -31168,6 +31235,14 @@
             "default": [],
             "items": {
               "$ref": "#/$defs/MachineLine"
+            },
+            "type": "array"
+          },
+          "waiters": {
+            "default": [],
+            "description": "Each waiting job's place.",
+            "items": {
+              "$ref": "#/$defs/WaiterLine"
             },
             "type": "array"
           }
@@ -37163,6 +37238,15 @@
             "maxLength": 255,
             "type": "string"
           },
+          "io_pct": {
+            "description": "The IO gate's limit, percent (`--io-pct`, 1 to 100): no job starts while the runner's IO `full avg10` is above it\n(default the profile's).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "name": {
             "anyOf": [
               {
@@ -38611,6 +38695,118 @@
     },
     {
       "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "the runners' resource graph: runner, slot, job, stage, reservation, lease, cache, image, artifact and disk nodes with their runs_in, holds, uses, waits_for, stored_on and evicts edges, now or at a past time (rebuilt from the kept events), or the subgraph around a node",
+      "name": "runners/graph",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/graph`'s params: the resource graph now, or as it was at a time; or the subgraph around a node.",
+        "properties": {
+          "around": {
+            "description": "A node id (`job:ID`, `slot:desk/1`) or a bare name; only what is within `depth` edges of it.",
+            "maxLength": 256,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "description": "Epoch seconds; none: now.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "depth": {
+            "description": "Edges to go from `around` (default 2).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "GraphParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "GraphEdge": {
+            "additionalProperties": false,
+            "description": "One edge of the resource graph.",
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              },
+              "rel": {
+                "description": "runs_in, holds, uses, waits_for, stored_on or evicts.",
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to",
+              "rel"
+            ],
+            "type": "object"
+          },
+          "GraphNode": {
+            "additionalProperties": false,
+            "description": "One node of the resource graph.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "description": "runner, slot, job, stage, reservation, lease, cache, image, artifact, disk or waiter.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/graph`'s answer.",
+        "properties": {
+          "edges": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/GraphEdge"
+            },
+            "type": "array"
+          },
+          "nodes": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/GraphNode"
+            },
+            "type": "array"
+          }
+        },
+        "title": "GraphAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
         "user"
       ],
       "doc": "job keys to the hub's memory (never a file), sent to the runners' jobs that name them",
@@ -39272,6 +39468,15 @@
               }
             ]
           },
+          "io_pct": {
+            "description": "The IO gate's limit, percent (`--io-pct`, 1 to 100); a change reconnects the runner, so it applies at once.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "island": {
             "description": "The timing island (`--island`): a CPU list of whole L3 groups (`0-5,12-17`) timing jobs run on; empty removes\nit. A change reconnects the runner, whose `serve` checks it against the machine's caches.",
             "maxLength": 64,
@@ -39501,6 +39706,80 @@
         "type": "object"
       },
       "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) and a ceiling on one job's memory; the user's connection only, and with no field it only reads them",
+      "name": "runners/switch",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/switch`'s params: the laptop's own switches (Task 33).",
+        "properties": {
+          "battery_ok": {
+            "description": "Jobs may start on battery (their runs are flagged); false is the product default, pause.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "heavy_for_min": {
+            "description": "The laptop-only mode: heavy jobs may run here for this many minutes (at most 1440); 0 ends it now.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_job_mib": {
+            "description": "The most memory one job may be given here, MiB; 0 removes the ceiling.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "SwitchParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/switch`'s answer: the switches now.",
+        "properties": {
+          "battery_ok": {
+            "type": "boolean"
+          },
+          "heavy_until": {
+            "description": "The laptop-only mode's end (epoch seconds), when it is on.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_job_mib": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "battery_ok"
+        ],
+        "title": "Switches",
+        "type": "object"
+      },
+      "writes": false
     },
     {
       "classes": [
@@ -39975,6 +40254,97 @@
         "type": "object"
       },
       "writes": true
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "who holds or uses a path, an image, a cache or an artifact now, from the resource graph",
+      "name": "runners/uses",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/uses`'s params: a path, an image, a cache or an artifact, by node id or bare name.",
+        "properties": {
+          "item": {
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "title": "RunnerUsesParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/uses`'s answer: who holds or uses it, a line each.",
+        "properties": {
+          "holders": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "RunnerUses",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "a job's wait chain to its root through the graph's waits_for edges: what it waits for, who holds that and until when",
+      "name": "runners/why",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/why`'s params.",
+        "properties": {
+          "at": {
+            "description": "Epoch seconds; none: now.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "job": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "RunnerWhyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/why`'s answer: the wait chain to its root, a line a step.",
+        "properties": {
+          "lines": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "RunnerWhy",
+        "type": "object"
+      },
+      "writes": false
     },
     {
       "classes": [
@@ -44387,6 +44757,96 @@
       "classes": [
         "user"
       ],
+      "doc": "one setting's value in effect, the level and place it comes from, and every level that sets it (project-local, project, machine, user, the shipped default), the winner first",
+      "name": "settings/get",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`settings/get`: one setting and why it has its value.",
+        "properties": {
+          "key": {
+            "description": "The setting's key, such as `search.battery-gpu`.",
+            "maxLength": 256,
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's folder: its project files are read too. Without it only the user's levels count.",
+            "maxLength": 4096,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "GetParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "Layer": {
+            "additionalProperties": false,
+            "description": "One level that sets a setting.",
+            "properties": {
+              "file": {
+                "description": "The file it is in (none for the shipped default).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "level": {
+                "description": "`project-local`, `project`, `machine`, `user` or `default`.",
+                "type": "string"
+              },
+              "value": true
+            },
+            "required": [
+              "level",
+              "value"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "A setting's value in effect, where it comes from, and every level that sets it.",
+        "properties": {
+          "from": {
+            "description": "The level and place it comes from, as a sentence (\"user /home/…/settings.toml:3\").",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "layers": {
+            "description": "Every level that sets it, the one that wins first; the shipped default is last.",
+            "items": {
+              "$ref": "#/$defs/Layer"
+            },
+            "type": "array"
+          },
+          "value": {
+            "description": "The value in effect."
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "from",
+          "layers"
+        ],
+        "title": "Got",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "Emacs-era, re-decide at B1: one write of a settings file recorded as one user-class tx on kind option (data {value, file, line}; null value: removed; a value that looks like a secret is never stored: no value, redacted true), its tool the editor's door (ui:settings, file:<name>, lisp:<file>), keyed by req so a retry is one tx; the project from the ids",
       "name": "settings/record",
       "params": {
@@ -44492,6 +44952,85 @@
         "type": "object"
       },
       "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "set one setting in the user's, the machine's, a project's own or the repository's settings file (`Settings::set`); a key a repository may not set is refused at `project` with the reason; a value the setting's decoder refuses is refused with its path",
+      "name": "settings/set",
+      "params": {
+        "$defs": {
+          "SettingValue": {
+            "description": "JSON of the setting's runtime type (an alist is an object): at most 64 KiB (65536 bytes as JSON)",
+            "type": [
+              "object",
+              "array",
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`settings/set`: a value in one level's file.",
+        "properties": {
+          "key": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "level": {
+            "description": "`user`, `machine`, `project` (the repository's `.drgnx/settings.toml`, never a key a repository may not set) or\n`project-local` (the user's own file for the project).",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's folder: needed by `project` and `project-local`.",
+            "maxLength": 4096,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "$ref": "#/$defs/SettingValue",
+            "description": "The value as JSON, checked by the setting's own decoder."
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "level"
+        ],
+        "title": "SetParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "What `settings/set` wrote.",
+        "properties": {
+          "file": {
+            "description": "The file written.",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "level",
+          "file"
+        ],
+        "title": "SetDone",
+        "type": "object"
+      },
+      "writes": false
     },
     {
       "classes": [

@@ -243,13 +243,22 @@ fallback to a crate.
 
 A grammar that is not built, does not match the lock or does not load is not an error the hub dies of: its files read as
 text (no symbols, references or highlights), the first miss of each pack is one log line naming it, and `ratatoskr
-doctor` prints `pack X not built (why)`. The registry looks again on the next use, so a grammar built after the hub
-started is found without a restart. `install.sh` and `drgnx update` run `drgnx packs migrate`, which installs the eleven
-packs the hub parses with (`drgnx-packs-hub-defaults`: rust, c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp);
-until that job finishes, code files read as text. A pack you remove (`drgnx packs remove NAME`, the Remove button) is
-recorded in the lock's `:removed-packs`: `packs migrate` never installs it again, its files read as text, and `ratatoskr
-doctor` says `pack X removed by you; drgnx packs install X to get it back`. `drgnx packs install NAME` (or `sync --add`)
-forgets the record.
+doctor` prints `pack X not built (why)` and names the command below. The registry looks again on the next use, so a
+grammar the lock names that is built after the hub started is found without a restart; a new lock is read at the next
+start.
+
+`ratatoskr packs install [PACK…]` installs them: it builds the grammars of the eleven packs the hub parses with (rust,
+c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp), or of the packs named, with the pack job (git,
+the network and a C compiler), puts the libraries in `<data>/grammars/NAME/COMMIT/` and writes the lock
+`<config>/drgnx.lock.eld`. The lock's other grammars stay; a lock that holds anything but `:version`, `:packages nil`,
+`:grammars` and `:removed-packs` is refused and left as it is. Until it has run, code files read as text. A pack in the
+lock's `:removed-packs` is skipped by a plain `install`, and `ratatoskr doctor` says `pack X removed by you; ratatoskr
+packs install X to get it back`; installing it by name forgets the record.
+
+**The code index parses again when the grammars change.** Each store records the language stamp its rows were parsed
+under (`hrafn::chunk::lang_stamp`: the packs, which grammars load, the language rules). The hub's tick, and the check
+before a query, run tier 1 when the stamp moved, though no file changed (`hrafn::index::langs_stale`): after an install
+and a hub restart, symbols, outlines and references come without an edit.
 
 **Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds those eleven packs' grammars with the pack
 job (`ratatoskr packs sync --builtin OUT [PACK...]`) into `CACHE/KEY` (KEY: a hash of their commits, tree hashes and

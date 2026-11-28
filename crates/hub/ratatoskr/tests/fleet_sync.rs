@@ -311,7 +311,11 @@ impl Project {
     }
 
     fn commit(&self, file: &str, text: &str) {
-        ratatoskr::fsio::write(self.work.join(file), text).unwrap();
+        let path = self.work.join(file);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        ratatoskr::fsio::write(path, text).unwrap();
         git(&self.work, &["add", "-A"]);
         git(&self.work, &["commit", "-qm", file]);
     }
@@ -380,6 +384,7 @@ fn queue_on(
             os: Default::default(),
             name: "r1".into(),
             trust,
+            arch: std::env::consts::ARCH.into(),
             accept: forseti::Accept::All,
             grace_s: 600,
             image: Some(img.into()),
@@ -912,6 +917,67 @@ mod pool_rows {
             // one unit changed: the stage runs again, after exactly the one earlier run
             p.commit("u2/f", "two, changed\n");
             let third = recorded("xun1c", 1, p.freeze(false), &img);
+            assert_eq!(run(&q, &mut events, &mut outcomes, third).await, "Pass");
+        })
+    }
+
+    /// A stage job like [`recorded`] whose stage has `key-paths` (one claimed folder per unit, `g1` and `g2`) and a
+    /// selector dialect: SCRIPT gets the names of the units that run as its arguments.
+    fn grouped(id: &str, script: &str, frozen: Frozen, img: &str) -> Submit {
+        use ratatoskr::runners::check::PackJob;
+        use ratatoskr::runners::frozen::FrozenFiles;
+        use ratatoskr::runners::unitcache::UnitCache;
+        let files = FrozenFiles::new(&frozen).unwrap().listing().to_vec();
+        let mut s = pooled(id, script, frozen.clone(), img, "/src/a", Reuse::Always);
+        let template: Vec<String> = ["sh", "-c", script, "sh", "{rows}"]
+            .map(String::from)
+            .to_vec();
+        s.place.pack = Some(PackJob {
+            stage: "conformance".into(),
+            units: Some(UnitCache {
+                list: vec!["sh".into(), "-c".into(), "printf 'g1 g1\\ng2 g2\\n'".into()],
+                reader: "lines".into(),
+                dialect: Some("args:{name}".into()),
+                key_paths: vec![
+                    ("g1".into(), vec!["g1/".into()]),
+                    ("g2".into(), vec!["g2/".into()]),
+                ],
+                template,
+                tree_key: frozen.input_key.clone(),
+                files: Some(Arc::new(files)),
+                ..UnitCache::default()
+            }),
+            ..PackJob::default()
+        });
+        s
+    }
+
+    /// [C] (Task 40) a stage with `key-paths` and a dialect: a scenario edit under one group's folder reruns that group
+    /// only. The first check runs the stage and records both groups, the second (same tree) runs nothing (its script
+    /// would fail), and after an edit under `g2/` the stage runs with the one argument `g2`.
+    #[test]
+    #[ignore = "fleet"]
+    fn fleet_a_scenario_edit_reruns_one_conformance_group() {
+        saman::block_on_current(async move {
+            let (prefix, hub) = ("flkp1", "hubkp1");
+            let root = root("r1", "fl-kp1");
+            let img = image("r1");
+            let dir = tempfile::tempdir().unwrap();
+            let p = Project::new(dir.path(), "r1");
+            p.commit("g1/f", "one\n");
+            p.commit("g2/f", "two\n");
+            let (q, mut events, _child) =
+                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+            let mut outcomes = vec![];
+            ready(&q, &mut events, &mut outcomes).await;
+            let first = grouped("xkp1a", "true", p.freeze(false), &img);
+            assert_eq!(run(&q, &mut events, &mut outcomes, first).await, "Pass");
+            // every group has a record: nothing runs (this script would end red if it did)
+            let second = grouped("xkp1b", "false", p.freeze(false), &img);
+            assert_eq!(run(&q, &mut events, &mut outcomes, second).await, "Pass");
+            // g2's scenario changed: the stage runs, and only g2 is asked for
+            p.commit("g2/f", "two, changed\n");
+            let third = grouped("xkp1c", "[ \"$*\" = g2 ]", p.freeze(false), &img);
             assert_eq!(run(&q, &mut events, &mut outcomes, third).await, "Pass");
         })
     }

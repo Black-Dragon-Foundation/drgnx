@@ -104,9 +104,32 @@ pub struct Tracker {
     active_at: Duration,
     /// Since when the job has been at its cap, reclaiming, on under [`THRASH_CPU`] of a core (none: it is not).
     thrash_since: Option<Duration>,
+    /// The share of one core the job used over the last reading's window.
+    cpu_share: f64,
+}
+
+/// What `jobs --once` shows of a job under the guard: how long it has printed nothing, its CPU over the last window as
+/// a percent of one core, and the seconds left of its wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    pub silent_s: u64,
+    pub cpu_pct: u64,
+    pub left_s: u64,
 }
 
 impl Tracker {
+    /// The job's view as of its last reading, under limits L.
+    pub fn view(&self, l: &GuardLimits) -> View {
+        let now = self.last.at;
+        View {
+            silent_s: now.saturating_sub(self.output_at).as_secs(),
+            cpu_pct: (self.cpu_share * 100.0).round() as u64,
+            left_s: l
+                .wall_s
+                .saturating_sub(now.saturating_sub(self.start).as_secs()),
+        }
+    }
+
     /// A tracker from the job's first reading.
     pub fn new(start: Reading) -> Tracker {
         Tracker {
@@ -115,6 +138,7 @@ impl Tracker {
             output_at: start.at,
             active_at: start.at,
             thrash_since: None,
+            cpu_share: 0.0,
         }
     }
 
@@ -124,6 +148,11 @@ impl Tracker {
         let cpu = r.cpu_usec.saturating_sub(self.last.cpu_usec);
         let output = r.log_bytes > self.last.log_bytes || r.rows > self.last.rows;
         let busy = window_usec > 0 && cpu as f64 >= l.cpu_floor * window_usec as f64;
+        self.cpu_share = if window_usec > 0 {
+            cpu as f64 / window_usec as f64
+        } else {
+            0.0
+        };
         // at its cap, with the kernel reclaiming to stay under it, IO is refaults: no progress
         let at_cap = r.mem_max > 0
             && u128::from(r.mem_current) * 100 >= u128::from(r.mem_max) * THRASH_AT_PCT;
@@ -375,6 +404,36 @@ mod tests {
     }
 
     const MINUTE_USEC: u64 = 60_000_000;
+
+    /// [D] (Task 33) the guard's view of a job: the time since it printed, its CPU over the last window and the wall
+    /// left
+    #[test]
+    fn the_view_shows_silence_cpu_and_the_wall_left() {
+        let l = limits();
+        let mut t = Tracker::new(Reading::default());
+        let minute = |m: u64, log: u64, cpu: u64| Reading {
+            at: Duration::from_secs(m * 60),
+            log_bytes: log,
+            cpu_usec: cpu,
+            ..Reading::default()
+        };
+        // printed in minute 1, then nothing for 3 minutes, on a quarter of a core in the last one
+        assert!(t.see(minute(1, 10, MINUTE_USEC), &l).is_none());
+        assert!(t.see(minute(2, 10, 2 * MINUTE_USEC), &l).is_none());
+        assert!(t.see(minute(3, 10, 3 * MINUTE_USEC), &l).is_none());
+        assert!(
+            t.see(minute(4, 10, 3 * MINUTE_USEC + MINUTE_USEC / 4), &l)
+                .is_none()
+        );
+        assert_eq!(
+            t.view(&l),
+            View {
+                silent_s: 3 * 60,
+                cpu_pct: 25,
+                left_s: 2 * 3600 - 4 * 60,
+            }
+        );
+    }
 
     /// [D] A busy loop that prints nothing (a livelock) is never stalled — it uses a whole core — but it stops at
     /// silent, 45 min after its last output.

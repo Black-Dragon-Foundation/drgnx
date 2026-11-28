@@ -76,8 +76,12 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   their bytes and times stay as they were. While `records.adopt` is off, an import of ROOT or of a folder inside it is
   refused (`not-allowed`); `records/import {root, adopt: true}` (`import-records --adopt`) turns it on again and adopts
   the root afresh (a new backup, a new notice). An import of a folder above a forgotten one adopts nothing under the
-  forgotten folder (and lists nothing of it as skipped). `records.adopt` is a project setting kept in the graph store
-  (`kv` `setting:records-adopt:ROOT`, absent when on), like the store's other settings.
+  forgotten folder (and lists nothing of it as skipped). `records.adopt` is a hub setting
+  (`hattr`, [settings.md](settings.md)): `records/forget-root` writes `records.adopt = false` to ROOT's project-local
+  file (`<config>/projects/<id>/settings.toml`, `<id>` from the root's path, so a folder that is gone keeps its
+  setting), whose comment `# root = "…"` (written when the file is made) is how a folder above is told from one below; a repository's own
+  `.drgnx/settings.toml` may set it too (a served project's value counts as well). No `kv` row any more: an earlier
+  store's `setting:records-adopt:ROOT` rows move into those files at the hub's first start.
 
 - **Forgetting moved files.** `ratatoskr graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes]` retires
   what the scan-era (parsed) sources under DIR still hold when their files are gone: `--missing` takes every source whose

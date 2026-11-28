@@ -2,7 +2,7 @@
 //!
 //! - `settings/record`: the editor reports a change of a settings file (the UI's, a hand edit's, your Lisp's effect)
 //!   and the hub records it as one user-class transaction on entities of kind `option` (`norn::write::options`).
-//!   The file stays the truth; the store keeps its history. A repository's `.drgnx/settings.el` comes in through
+//!   The file stays the truth; the store keeps its history. A repository's `.drgnx/settings.toml` comes in through
 //!   `graph/put-parsed` instead (the scan's door).
 //! - Agents' changes (design §13; Task 32): the tools `settings_get` and `settings_change` ask the editor through two
 //!   events, `settings/explain` ([`Explain`]) and `settings/proposed` ([`Proposed`]), and the editor answers with
@@ -93,8 +93,8 @@ fn check_record(p: &RecordParams) -> Result<(), Error> {
     Ok(())
 }
 
-/// Which file an agent's setting is in: `settings.el` (global), the private workspace file or the shared
-/// `.drgnx/settings.el` of the session's project.
+/// Which file an agent's setting is in: `settings.toml` (global), the private workspace file or the shared
+/// `.drgnx/settings.toml` of the session's project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SettingScope {
@@ -191,8 +191,79 @@ pub struct ExplainedParams {
     pub settings: Bounded<Vec<JsonObject>, 1000>,
 }
 
+/// `settings/get`: one setting and why it has its value.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetParams {
+    /// The setting's key, such as `search.battery-gpu`.
+    pub key: Bounded<String, 256>,
+    /// The project's folder: its project files are read too. Without it only the user's levels count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Bounded<String, 4096>>,
+}
+
+/// One level that sets a setting.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Layer {
+    /// `project-local`, `project`, `machine`, `user` or `default`.
+    pub level: String,
+    pub value: serde_json::Value,
+    /// The file it is in (none for the shipped default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+/// A setting's value in effect, where it comes from, and every level that sets it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Got {
+    pub key: String,
+    /// The value in effect.
+    pub value: serde_json::Value,
+    /// The level and place it comes from, as a sentence ("user /home/…/settings.toml:3").
+    pub from: String,
+    /// Every level that sets it, the one that wins first; the shipped default is last.
+    pub layers: Vec<Layer>,
+}
+
+/// `settings/set`: a value in one level's file.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetParams {
+    pub key: Bounded<String, 256>,
+    /// The value as JSON, checked by the setting's own decoder.
+    pub value: super::config::SettingValue,
+    /// `user`, `machine`, `project` (the repository's `.drgnx/settings.toml`, never a key a repository may not set) or
+    /// `project-local` (the user's own file for the project).
+    pub level: String,
+    /// The project's folder: needed by `project` and `project-local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Bounded<String, 4096>>,
+}
+
+/// What `settings/set` wrote.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetDone {
+    pub key: String,
+    pub level: String,
+    /// The file written.
+    pub file: String,
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
+        method!(
+            "settings/get", SettingsGet(GetParams) -> Got,
+            classes: [User], writes: false,
+            doc: "one setting's value in effect, the level and place it comes from, and every level that sets it (project-local, project, machine, user, the shipped default), the winner first",
+        ),
+        method!(
+            "settings/set", SettingsSet(SetParams) -> SetDone,
+            classes: [User], writes: false,
+            doc: "set one setting in the user's, the machine's, a project's own or the repository's settings file (`Settings::set`); a key a repository may not set is refused at `project` with the reason; a value the setting's decoder refuses is refused with its path",
+        ),
         method!(
             "settings/record", SettingsRecord(RecordParams) -> RecordAnswer,
             classes: [User], writes: true,

@@ -1,0 +1,752 @@
+//! The runners' resource graph (Task 39): who holds what and who waits on whom.
+//!
+//! - **Nodes:** runner, slot, job, stage, reservation, output-folder lease, cache, image, artifact, disk item and
+//!   waiter, each named `kind:name`. **Edges:** `runs_in` (job → slot), `holds` (job → reservation or lease), `uses`
+//!   (job → image, cache or artifact), `waits_for` (job → the job, reservation or resource it waits on, with the
+//!   reason), `stored_on` (disk item → runner) and `evicts` (order → disk item).
+//! - [`build`] makes the graph from [`Facts`], what the queue and the disk register know now; it is pure.
+//! - Every change of the edge set is one [`Event`] ([`diff`]); the events go to `runtime.db` (`graph_event`, migration
+//!   19) and are pruned at 14 days ([`prune`]), so [`at`] can rebuild the graph of a past time.
+//! - [`why`] follows a job's `waits_for` edges to the root; [`uses`] lists who holds or last used an item.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+/// How long the events are kept, seconds.
+pub const KEEP_S: u64 = 14 * 24 * 3600;
+
+/// What a node stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Runner,
+    Slot,
+    Job,
+    Stage,
+    Reservation,
+    Lease,
+    Cache,
+    Image,
+    Artifact,
+    DiskItem,
+    Waiter,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Runner => "runner",
+            Kind::Slot => "slot",
+            Kind::Job => "job",
+            Kind::Stage => "stage",
+            Kind::Reservation => "reservation",
+            Kind::Lease => "lease",
+            Kind::Cache => "cache",
+            Kind::Image => "image",
+            Kind::Artifact => "artifact",
+            Kind::DiskItem => "disk",
+            Kind::Waiter => "waiter",
+        }
+    }
+}
+
+/// A node's id: `kind:name`.
+pub fn node(kind: Kind, name: &str) -> String {
+    format!("{}:{name}", kind.name())
+}
+
+/// What an edge says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rel {
+    RunsIn,
+    Holds,
+    Uses,
+    WaitsFor,
+    StoredOn,
+    Evicts,
+}
+
+impl Rel {
+    pub fn name(self) -> &'static str {
+        match self {
+            Rel::RunsIn => "runs_in",
+            Rel::Holds => "holds",
+            Rel::Uses => "uses",
+            Rel::WaitsFor => "waits_for",
+            Rel::StoredOn => "stored_on",
+            Rel::Evicts => "evicts",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Rel> {
+        [
+            Rel::RunsIn,
+            Rel::Holds,
+            Rel::Uses,
+            Rel::WaitsFor,
+            Rel::StoredOn,
+            Rel::Evicts,
+        ]
+        .into_iter()
+        .find(|r| r.name() == s)
+    }
+}
+
+/// One edge: FROM to TO, with a note (a `waits_for`'s reason).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+    pub rel: Rel,
+    pub note: String,
+}
+
+/// A running job: where it runs and what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub job: String,
+    pub stage: Option<String>,
+    pub runner: String,
+    /// The slot it runs in, from 1 on its runner.
+    pub slot: u32,
+    pub reserve_mib: u64,
+    /// When its reservation is expected to end (epoch seconds), from its history.
+    pub until: Option<u64>,
+}
+
+/// What a waiting job waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WaitOn {
+    /// Another job (a `needs`).
+    Job(String),
+    /// The memory a running job reserves.
+    Memory { holder: String },
+    /// An output-folder lease a running job holds (`dir`).
+    Lease { dir: String, holder: String },
+    /// Something with no holder in the graph (pressure, the battery, a gap): a resource named by its words.
+    Resource(String),
+}
+
+/// A waiting job and the reason it waits, in words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub job: String,
+    pub stage: Option<String>,
+    pub on: WaitOn,
+    pub reason: String,
+}
+
+/// What the queue and the disk register know now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub running: Vec<Running>,
+    pub waiting: Vec<Waiting>,
+    /// `(job, Image | Cache | Artifact, name)`.
+    pub uses: Vec<(String, Kind, String)>,
+    /// `(item, runner)`.
+    pub stored: Vec<(String, String)>,
+    /// `(order, item)`.
+    pub evicting: Vec<(String, String)>,
+}
+
+/// The graph at one moment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Graph {
+    pub nodes: BTreeMap<String, Kind>,
+    pub edges: BTreeSet<Edge>,
+}
+
+impl Graph {
+    fn add(&mut self, from: (Kind, &str), to: (Kind, &str), rel: Rel, note: &str) {
+        self.nodes.insert(node(from.0, from.1), from.0);
+        self.nodes.insert(node(to.0, to.1), to.0);
+        self.edges.insert(Edge {
+            from: node(from.0, from.1),
+            to: node(to.0, to.1),
+            rel,
+            note: note.to_string(),
+        });
+    }
+
+    /// The edges out of NODE.
+    pub fn out<'a>(&'a self, from: &'a str) -> impl Iterator<Item = &'a Edge> {
+        self.edges.iter().filter(move |e| e.from == from)
+    }
+
+    /// The edges into NODE.
+    pub fn into<'a>(&'a self, to: &'a str) -> impl Iterator<Item = &'a Edge> {
+        self.edges.iter().filter(move |e| e.to == to)
+    }
+
+    /// The subgraph within DEPTH edges of NODE (either direction).
+    pub fn around(&self, centre: &str, depth: u32) -> Graph {
+        let mut seen: BTreeSet<String> = BTreeSet::from([centre.to_string()]);
+        let mut edges: BTreeSet<Edge> = BTreeSet::new();
+        let mut frontier = vec![centre.to_string()];
+        for _ in 0..depth {
+            let mut next = vec![];
+            for n in &frontier {
+                for e in self.edges.iter().filter(|e| &e.from == n || &e.to == n) {
+                    edges.insert(e.clone());
+                    for end in [&e.from, &e.to] {
+                        if seen.insert(end.clone()) {
+                            next.push(end.clone());
+                        }
+                    }
+                }
+            }
+            frontier = next;
+        }
+        let nodes = seen
+            .into_iter()
+            .filter_map(|n| self.nodes.get(&n).map(|k| (n, *k)))
+            .collect();
+        Graph { nodes, edges }
+    }
+}
+
+/// The graph of FACTS: a running job `runs_in` its slot (which is on its runner) and `holds` its reservation; a
+/// waiting job `waits_for` the job, reservation or resource it waits on.
+pub fn build(f: &Facts) -> Graph {
+    let mut g = Graph::default();
+    for r in &f.running {
+        let slot = format!("{}/{}", r.runner, r.slot);
+        g.add(
+            (Kind::Job, &r.job),
+            (Kind::Slot, &slot),
+            Rel::RunsIn,
+            &format!("on {}", r.runner),
+        );
+        g.add(
+            (Kind::Slot, &slot),
+            (Kind::Runner, &r.runner),
+            Rel::StoredOn,
+            "",
+        );
+        let note = match r.until {
+            Some(t) => format!("{} MiB until {t}", r.reserve_mib),
+            None => format!("{} MiB", r.reserve_mib),
+        };
+        g.add(
+            (Kind::Job, &r.job),
+            (Kind::Reservation, &r.job),
+            Rel::Holds,
+            &note,
+        );
+        if let Some(s) = &r.stage {
+            g.add((Kind::Job, &r.job), (Kind::Stage, s), Rel::Uses, "stage");
+        }
+    }
+    for w in &f.waiting {
+        g.nodes.insert(node(Kind::Waiter, &w.job), Kind::Waiter);
+        g.add(
+            (Kind::Job, &w.job),
+            (Kind::Waiter, &w.job),
+            Rel::Uses,
+            "queued",
+        );
+        if let Some(s) = &w.stage {
+            g.add((Kind::Job, &w.job), (Kind::Stage, s), Rel::Uses, "stage");
+        }
+        match &w.on {
+            WaitOn::Job(j) => g.add(
+                (Kind::Job, &w.job),
+                (Kind::Job, j),
+                Rel::WaitsFor,
+                &w.reason,
+            ),
+            WaitOn::Memory { holder } => g.add(
+                (Kind::Job, &w.job),
+                (Kind::Reservation, holder),
+                Rel::WaitsFor,
+                &w.reason,
+            ),
+            WaitOn::Lease { dir, holder } => {
+                g.add(
+                    (Kind::Job, holder),
+                    (Kind::Lease, dir),
+                    Rel::Holds,
+                    "output folder",
+                );
+                g.add(
+                    (Kind::Job, &w.job),
+                    (Kind::Lease, dir),
+                    Rel::WaitsFor,
+                    &w.reason,
+                );
+            }
+            WaitOn::Resource(r) => g.add(
+                (Kind::Job, &w.job),
+                (Kind::Waiter, r),
+                Rel::WaitsFor,
+                &w.reason,
+            ),
+        }
+    }
+    for (job, kind, name) in &f.uses {
+        // an output folder is held, not used: a lease is exclusive
+        let rel = if *kind == Kind::Lease {
+            Rel::Holds
+        } else {
+            Rel::Uses
+        };
+        g.add((Kind::Job, job), (*kind, name), rel, "");
+    }
+    for (item, runner) in &f.stored {
+        g.add(
+            (Kind::DiskItem, item),
+            (Kind::Runner, runner),
+            Rel::StoredOn,
+            "",
+        );
+    }
+    for (order, item) in &f.evicting {
+        g.add(
+            (Kind::Waiter, order),
+            (Kind::DiskItem, item),
+            Rel::Evicts,
+            "",
+        );
+    }
+    g
+}
+
+/// A change of the edge set at a time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub at: u64,
+    /// `add` or `del`.
+    pub add: bool,
+    pub edge: Edge,
+}
+
+/// The events that turn OLD into NEW at NOW (each edge that appeared or went; a changed note is a del and an add).
+pub fn diff(old: &Graph, new: &Graph, now: u64) -> Vec<Event> {
+    let mut out = vec![];
+    for e in old.edges.difference(&new.edges) {
+        out.push(Event {
+            at: now,
+            add: false,
+            edge: e.clone(),
+        });
+    }
+    for e in new.edges.difference(&old.edges) {
+        out.push(Event {
+            at: now,
+            add: true,
+            edge: e.clone(),
+        });
+    }
+    out
+}
+
+/// The graph after replaying EVENTS (oldest first) up to and including AT.
+pub fn at(events: &[Event], at: u64) -> Graph {
+    let mut g = Graph::default();
+    for ev in events.iter().filter(|e| e.at <= at) {
+        if ev.add {
+            g.nodes.insert(ev.edge.from.clone(), kind_of(&ev.edge.from));
+            g.nodes.insert(ev.edge.to.clone(), kind_of(&ev.edge.to));
+            g.edges.insert(ev.edge.clone());
+        } else {
+            g.edges.remove(&ev.edge);
+        }
+    }
+    // a node stays only while an edge names it
+    let named: BTreeSet<&String> = g.edges.iter().flat_map(|e| [&e.from, &e.to]).collect();
+    g.nodes.retain(|n, _| named.contains(n));
+    g
+}
+
+fn kind_of(node: &str) -> Kind {
+    let head = node.split(':').next().unwrap_or("");
+    [
+        Kind::Runner,
+        Kind::Slot,
+        Kind::Job,
+        Kind::Stage,
+        Kind::Reservation,
+        Kind::Lease,
+        Kind::Cache,
+        Kind::Image,
+        Kind::Artifact,
+        Kind::DiskItem,
+        Kind::Waiter,
+    ]
+    .into_iter()
+    .find(|k| k.name() == head)
+    .unwrap_or(Kind::Waiter)
+}
+
+/// The wait chain of JOB: each step in words, to the root ("waits for memory: ... reserves 8000 MiB until ..."). A job
+/// that waits on nothing says so; a cycle stops at the job it came back to.
+pub fn why(g: &Graph, job: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut at_job = node(Kind::Job, job);
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    loop {
+        if !seen.insert(at_job.clone()) {
+            out.push(format!("{at_job}: a cycle, back where it began"));
+            break;
+        }
+        let Some(e) = g.out(&at_job).find(|e| e.rel == Rel::WaitsFor) else {
+            // the end of the chain: what the last job does
+            match g.out(&at_job).find(|e| e.rel == Rel::RunsIn) {
+                Some(r) => out.push(format!("{at_job}: runs {}", r.note)),
+                None if out.is_empty() => out.push(format!("{at_job}: waits for nothing")),
+                None => {}
+            }
+            break;
+        };
+        let target = &e.to;
+        let words = match kind_of(target) {
+            Kind::Reservation => {
+                let held = g
+                    .into(target)
+                    .find(|h| h.rel == Rel::Holds)
+                    .map_or(String::new(), |h| {
+                        format!(": {} reserves {}", h.from, h.note)
+                    });
+                format!("waits for memory{held} ({})", e.note)
+            }
+            Kind::Lease => {
+                let held = g
+                    .into(target)
+                    .find(|h| h.rel == Rel::Holds)
+                    .map_or(String::new(), |h| format!(": held by {}", h.from));
+                format!("waits for {target}{held} ({})", e.note)
+            }
+            Kind::Job => format!("waits for {target} ({})", e.note),
+            _ => format!("waits for {} ({})", target, e.note),
+        };
+        out.push(format!("{at_job}: {words}"));
+        // the chain goes on through a job, or through the job that holds the reservation or lease
+        let next = match kind_of(target) {
+            Kind::Job => Some(target.clone()),
+            Kind::Reservation | Kind::Lease => g
+                .into(target)
+                .find(|h| h.rel == Rel::Holds)
+                .map(|h| h.from.clone()),
+            _ => None,
+        };
+        match next {
+            Some(n) => at_job = n,
+            None => break,
+        }
+    }
+    out
+}
+
+/// Who holds or uses ITEM (a node id or a bare name, matched at the end of any node id): `holder -rel-> item (note)`.
+pub fn uses(g: &Graph, item: &str) -> Vec<String> {
+    let matches = |n: &str| n == item || n.rsplit_once(':').is_some_and(|(_, name)| name == item);
+    g.edges
+        .iter()
+        .filter(|e| {
+            matches!(e.rel, Rel::Holds | Rel::Uses | Rel::StoredOn | Rel::RunsIn) && matches(&e.to)
+        })
+        .map(|e| {
+            if e.note.is_empty() {
+                format!("{} {} {}", e.from, e.rel.name(), e.to)
+            } else {
+                format!("{} {} {} ({})", e.from, e.rel.name(), e.to, e.note)
+            }
+        })
+        .collect()
+}
+
+/// Writes EVENTS to `graph_event`.
+pub fn save(c: &urdr::Connection, events: &[Event]) -> Result<(), urdr::Error> {
+    for ev in events {
+        c.execute(
+            "insert into graph_event(at, kind, src, dst, edge, note) values (?1, ?2, ?3, ?4, ?5, ?6)",
+            (
+                ev.at as i64,
+                if ev.add { "add" } else { "del" },
+                &ev.edge.from,
+                &ev.edge.to,
+                ev.edge.rel.name(),
+                &ev.edge.note,
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Every event kept, oldest first.
+pub fn load(c: &urdr::Connection) -> Result<Vec<Event>, urdr::Error> {
+    let mut st =
+        c.prepare("select at, kind, src, dst, edge, note from graph_event order by at, id")?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(at, kind, from, to, rel, note)| {
+            Some(Event {
+                at: at.max(0) as u64,
+                add: kind == "add",
+                edge: Edge {
+                    from,
+                    to,
+                    rel: Rel::parse(&rel)?,
+                    note,
+                },
+            })
+        })
+        .collect())
+}
+
+/// Drops the events older than [`KEEP_S`] before NOW, and returns how many went. What was true just before the cut is
+/// written back as `add`s one second before it, so a replay from the oldest event kept is still right (the next prune
+/// drops and writes them again).
+pub fn prune(c: &urdr::Connection, now: u64) -> Result<usize, urdr::Error> {
+    let cut = now.saturating_sub(KEEP_S);
+    if cut == 0 {
+        return Ok(0);
+    }
+    let before = load(c)?;
+    let alive = at(&before, cut - 1);
+    let n = c.execute("delete from graph_event where at < ?1", [cut as i64])?;
+    let carried: Vec<Event> = alive
+        .edges
+        .into_iter()
+        .map(|edge| Event {
+            at: cut - 1,
+            add: true,
+            edge,
+        })
+        .collect();
+    save(c, &carried)?;
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn running(job: &str, runner: &str, slot: u32, mib: u64, until: u64) -> Running {
+        Running {
+            job: job.into(),
+            stage: Some("nextest".into()),
+            runner: runner.into(),
+            slot,
+            reserve_mib: mib,
+            until: Some(until),
+        }
+    }
+
+    fn waiting(job: &str, on: WaitOn, reason: &str) -> Waiting {
+        Waiting {
+            job: job.into(),
+            stage: None,
+            on,
+            reason: reason.into(),
+        }
+    }
+
+    fn facts() -> Facts {
+        Facts {
+            running: vec![running("a", "desk", 1, 8000, 72_000)],
+            waiting: vec![
+                waiting(
+                    "b",
+                    WaitOn::Memory { holder: "a".into() },
+                    "needs 6000 MiB of memory; 2000 MiB is free",
+                ),
+                waiting("c", WaitOn::Job("b".into()), "waits for job b"),
+            ],
+            uses: vec![
+                ("a".into(), Kind::Cache, "cargo-home".into()),
+                ("a".into(), Kind::Image, "ci-rust".into()),
+            ],
+            stored: vec![("cache:cargo-home".into(), "desk".into())],
+            evicting: vec![],
+        }
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_running_job_has_runs_in_and_holds_edges() {
+        let g = build(&facts());
+        let a = node(Kind::Job, "a");
+        let rels: Vec<(Rel, String)> = g.out(&a).map(|e| (e.rel, e.to.clone())).collect();
+        assert!(
+            rels.contains(&(Rel::RunsIn, "slot:desk/1".into())),
+            "{rels:?}"
+        );
+        assert!(
+            rels.contains(&(Rel::Holds, "reservation:a".into())),
+            "{rels:?}"
+        );
+        let hold = g.out(&a).find(|e| e.rel == Rel::Holds).unwrap();
+        assert_eq!(hold.note, "8000 MiB until 72000");
+        // the slot is on its runner
+        assert!(
+            g.out("slot:desk/1")
+                .any(|e| e.rel == Rel::StoredOn && e.to == "runner:desk")
+        );
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_waiting_job_points_at_what_blocks_it() {
+        let g = build(&facts());
+        let b: Vec<&Edge> = g.out("job:b").filter(|e| e.rel == Rel::WaitsFor).collect();
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].to, "reservation:a");
+        assert!(b[0].note.contains("needs 6000 MiB"));
+        let c: Vec<&Edge> = g.out("job:c").filter(|e| e.rel == Rel::WaitsFor).collect();
+        assert_eq!(c[0].to, "job:b");
+    }
+
+    /// [D] pure
+    #[test]
+    fn why_follows_the_chain_to_its_root() {
+        let g = build(&facts());
+        let w = why(&g, "c");
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w[0].starts_with("job:c: waits for job:b"), "{w:?}");
+        assert!(
+            w[1].starts_with("job:b: waits for memory: job:a reserves 8000 MiB until 72000"),
+            "{w:?}"
+        );
+        assert!(w[2].starts_with("job:a: runs on desk"), "{w:?}");
+        assert_eq!(
+            why(&build(&Facts::default()), "z"),
+            ["job:z: waits for nothing"]
+        );
+        // a cycle stops
+        let cyc = Facts {
+            waiting: vec![
+                waiting("x", WaitOn::Job("y".into()), "x"),
+                waiting("y", WaitOn::Job("x".into()), "y"),
+            ],
+            ..Facts::default()
+        };
+        assert!(why(&build(&cyc), "x").last().unwrap().contains("a cycle"));
+    }
+
+    /// [D] pure (Task 39): a job holds the output folder it leases and uses the caches and artifacts it names
+    #[test]
+    fn a_job_holds_its_leases_and_uses_its_caches() {
+        let f = Facts {
+            uses: vec![
+                ("a".into(), Kind::Lease, "target".into()),
+                ("a".into(), Kind::Cache, "cargo-home".into()),
+                ("a".into(), Kind::Artifact, "hub-grammars".into()),
+            ],
+            ..Facts::default()
+        };
+        let g = build(&f);
+        let has = |rel: Rel, to: &str| {
+            g.edges
+                .iter()
+                .any(|e| e.from == "job:a" && e.rel == rel && e.to == to)
+        };
+        assert!(has(Rel::Holds, "lease:target"), "{g:?}");
+        assert!(has(Rel::Uses, "cache:cargo-home"), "{g:?}");
+        assert!(has(Rel::Uses, "artifact:hub-grammars"), "{g:?}");
+        assert_eq!(uses(&g, "target"), ["job:a holds lease:target"]);
+    }
+
+    /// [D] pure
+    #[test]
+    fn uses_lists_holders_of_a_cache() {
+        let g = build(&facts());
+        assert_eq!(uses(&g, "cargo-home"), ["job:a uses cache:cargo-home"]);
+        assert_eq!(uses(&g, "ci-rust"), ["job:a uses image:ci-rust"]);
+        assert!(uses(&g, "reservation:a")[0].contains("holds"));
+        assert!(uses(&g, "nothing").is_empty());
+    }
+
+    /// [D] pure: replaying the events up to a time gives the graph of that time.
+    #[test]
+    fn the_graph_at_a_past_time_is_rebuilt_from_events() {
+        let t0 = build(&Facts::default());
+        let t1 = build(&facts());
+        let mut t2f = facts();
+        t2f.running.clear();
+        t2f.waiting.clear();
+        let t2 = build(&t2f);
+        let mut events = diff(&t0, &t1, 100);
+        events.extend(diff(&t1, &t2, 200));
+        assert_eq!(at(&events, 99), t0);
+        let then = at(&events, 150);
+        assert_eq!(then.edges, t1.edges);
+        assert!(
+            uses(&then, "slot:desk/1")
+                .iter()
+                .any(|l| l.contains("job:a runs_in"))
+        );
+        assert_eq!(at(&events, 250).edges, t2.edges);
+        // nothing changed: no event
+        assert!(diff(&t2, &t2, 300).is_empty());
+    }
+
+    fn db(dir: &std::path::Path) -> urdr::Connection {
+        let (store, _h) = crate::runtime_db::open(dir).unwrap();
+        store.shutdown();
+        urdr::Connection::open(dir.join("runtime.db")).unwrap()
+    }
+
+    /// [D] a fresh runtime.db: events older than 14 days go, and an edge still true then is carried, so the graph of
+    /// any kept time stays right.
+    #[test]
+    fn graph_events_are_pruned_at_14_days() {
+        let d = tempfile::tempdir().unwrap();
+        let c = db(d.path());
+        let t0 = build(&Facts::default());
+        let t1 = build(&facts());
+        let mut t2f = facts();
+        t2f.waiting.clear();
+        let t2 = build(&t2f);
+        let day = 24 * 3600;
+        let mut events = diff(&t0, &t1, day);
+        events.extend(diff(&t1, &t2, 20 * day));
+        save(&c, &events).unwrap();
+        assert_eq!(load(&c).unwrap().len(), events.len());
+        let now = 16 * day;
+        let dropped = prune(&c, now).unwrap();
+        assert_eq!(dropped, events.iter().filter(|e| e.at == day).count());
+        let kept = load(&c).unwrap();
+        assert!(kept.iter().all(|e| e.at >= now - KEEP_S - 1), "{kept:?}");
+        // the running job's edges were true at the cut and stay true: the replay still has them
+        let later = at(&kept, 18 * day);
+        assert!(
+            later.edges.iter().any(|e| e.rel == Rel::RunsIn),
+            "{later:?}"
+        );
+        // the waiting job's edges ended at day 20, after the cut: gone only after it
+        assert!(
+            at(&kept, 19 * day)
+                .edges
+                .iter()
+                .any(|e| e.rel == Rel::WaitsFor)
+        );
+        assert!(
+            !at(&kept, 21 * day)
+                .edges
+                .iter()
+                .any(|e| e.rel == Rel::WaitsFor)
+        );
+    }
+
+    /// [D] pure: a subgraph around a node reaches only as far as the depth.
+    #[test]
+    fn a_subgraph_stops_at_its_depth() {
+        let g = build(&facts());
+        let one = g.around("job:c", 1);
+        assert!(one.nodes.contains_key("job:b"));
+        assert!(!one.nodes.contains_key("reservation:a"));
+        let two = g.around("job:c", 2);
+        assert!(two.nodes.contains_key("reservation:a"));
+    }
+}

@@ -12,6 +12,9 @@
 //! - `jobs green WORKTREE|COMMIT [--run] [--tag T]`: whether every unit of the project's `[gate]` has a pass record at
 //!   that tree (`MISSING stage unit` lines); exit 0 green, 1 something missing, 2 no answer.
 //! - `jobs records prune`: the pass records unused for 14 days go now.
+//! - `jobs project add PATH [--name N]`, `jobs project list`: register a repository (prints its id) and list them.
+//! - `jobs allow PROJECT CLASS [VALUE] [--rm]`: add (or remove) an image, tool, host or fetch entry of a project's
+//!   allow-list; without VALUE, list it.
 //! - `jobs retire NAME…`: `git worktree remove` (never `--force`), then the hub lets go of what it held for each.
 //!
 //! Exit 0 when the hub did what was asked, 1 when it answered with an error or a check failed, 2 for arguments that do
@@ -75,11 +78,15 @@ pub enum Sub {
         out: Option<PathBuf>,
         fresh: bool,
         role: CheckRole,
+        /// `--image NAME` or `image=NAME`: the toolchain image of every stage, instead of the project file's.
+        image: Option<String>,
     },
     Run {
         light: bool,
         machine: Option<String>,
         mem_mib: Option<u64>,
+        /// `--wall MIN`: the job's time box, minutes.
+        wall_min: Option<u64>,
         features: Vec<String>,
         image: Option<String>,
         argv: Vec<String>,
@@ -114,6 +121,21 @@ pub enum Sub {
     },
     /// `records prune`: the pass records unused for 14 days go now.
     RecordsPrune,
+    /// `project add PATH [--name N]`: the repository PATH is in, registered (only the user may).
+    ProjectAdd {
+        path: PathBuf,
+        name: Option<String>,
+    },
+    /// `project list`: the registered projects, each with its id.
+    ProjectList,
+    /// `allow PROJECT CLASS [VALUE] [--rm]`: VALUE added to (or, with `--rm`, removed from) PROJECT's CLASS allow-list;
+    /// without a VALUE the list is shown.
+    Allow {
+        project: String,
+        class: String,
+        value: Option<String>,
+        on: bool,
+    },
 }
 
 /// A size as MiB: a number with an optional `K`, `M` or `G` (`3G` is 3072); a bare number is MiB.
@@ -156,7 +178,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag",
+        "over", "tag", "wall", "name",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -259,23 +281,53 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             Sub::Peaks { job, top, over_mib }
         }
         Some("check") => {
-            allowed(&["wait", "detach", "out", "fresh", "role"])?;
+            allowed(&["wait", "detach", "out", "fresh", "role", "image"])?;
             if has("wait") && has("detach") {
                 return Err(bad("--wait and --detach are opposites"));
             }
             let Some((worktree, stages)) = rest.split_first() else {
-                return Err(bad("check needs a worktree and at least one stage"));
+                return Err(bad("check needs a worktree"));
             };
             let mut tag = None;
+            let mut fresh = has("fresh");
+            let mut image = val("image");
             let mut names = vec![];
             for s in stages {
-                match s.strip_prefix("tag=") {
-                    Some(t) => tag = Some(t.to_string()),
-                    None => names.push(s.clone()),
+                // the shim's words: `tag=T`, `full=1` (every job runs again), `image=NAME`
+                if let Some(t) = s.strip_prefix("tag=") {
+                    tag = Some(t.to_string());
+                } else if let Some(f) = s.strip_prefix("full=") {
+                    match f {
+                        "1" => fresh = true,
+                        "0" => {}
+                        other => return Err(bad(format!("full= is 0 or 1, not {other:?}"))),
+                    }
+                } else if let Some(i) = s.strip_prefix("image=") {
+                    if i.is_empty() {
+                        return Err(bad("image= needs an image reference"));
+                    }
+                    image = Some(i.to_string());
+                } else {
+                    names.push(s.clone());
                 }
             }
-            if names.is_empty() {
-                return Err(bad("check needs at least one stage"));
+            if image.as_deref() == Some("") {
+                return Err(bad("--image needs an image reference"));
+            }
+            // `prune` alone prunes the pass records; `wincheck` is run on its own
+            if names.iter().any(|n| n == "prune") {
+                if names.len() > 1 || tag.is_some() || fresh || image.is_some() {
+                    return Err(bad(
+                        "prune is a command of its own: name no other stage or word",
+                    ));
+                }
+                return Ok(JobsCommand {
+                    sub: Sub::RecordsPrune,
+                    json,
+                });
+            }
+            if names.iter().any(|n| n == "wincheck") && names.len() > 1 {
+                return Err(bad("wincheck runs alone: name no other stage"));
             }
             let role = match val("role").as_deref() {
                 None | Some("author") => CheckRole::Author,
@@ -288,12 +340,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 stages: names,
                 wait: !has("detach"),
                 out: val("out").map(PathBuf::from),
-                fresh: has("fresh"),
+                fresh,
                 role,
+                image,
             }
         }
         Some("run") => {
-            allowed(&["light", "machine", "mem", "feature", "image"])?;
+            allowed(&["light", "machine", "mem", "feature", "image", "wall"])?;
             if !rest.is_empty() {
                 return Err(bad("run takes its command after `--`"));
             }
@@ -307,6 +360,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 ),
                 None => None,
             };
+            let wall_min = match val("wall") {
+                Some(w) => match w.parse::<u64>() {
+                    Ok(n) if n > 0 => Some(n),
+                    _ => {
+                        return Err(bad(format!(
+                            "--wall is a number of minutes above 0, not {w:?}"
+                        )));
+                    }
+                },
+                None => None,
+            };
             let image = val("image");
             if image.is_none() {
                 return Err(bad("run needs --image NAME: it is a container job"));
@@ -315,6 +379,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 light: has("light"),
                 machine: val("machine"),
                 mem_mib,
+                wall_min,
                 features: vals("feature"),
                 image,
                 argv: tail.clone(),
@@ -381,6 +446,34 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 tag: val("tag"),
             }
         }
+        Some("project") => match rest.split_first() {
+            Some((v, r)) if v == "add" => {
+                allowed(&["name"])?;
+                Sub::ProjectAdd {
+                    path: one("a repository path", r)?.into(),
+                    name: val("name"),
+                }
+            }
+            Some((v, r)) if v == "list" && r.is_empty() => {
+                allowed(&[])?;
+                Sub::ProjectList
+            }
+            _ => return Err(bad("project is `add PATH [--name N]` or `list`")),
+        },
+        Some("allow") => {
+            allowed(&["rm"])?;
+            let (project, class, value) = match rest.as_slice() {
+                [p, c] if !has("rm") => (p.clone(), c.clone(), None),
+                [p, c, v] => (p.clone(), c.clone(), Some(v.clone())),
+                _ => return Err(bad("allow is `PROJECT CLASS [VALUE] [--rm]`")),
+            };
+            Sub::Allow {
+                project,
+                class,
+                value,
+                on: !has("rm"),
+            }
+        }
         Some(other) => return Err(bad(format!("unknown jobs subcommand {other:?}"))),
     };
     Ok(JobsCommand { sub, json })
@@ -419,9 +512,13 @@ impl JobsCommand {
                 stages,
                 fresh,
                 role,
+                image,
                 ..
             } => {
                 let mut p = json!({"worktree": absolute(cwd, worktree), "stages": stages});
+                if let Some(i) = image {
+                    p["image"] = json!(i);
+                }
                 if let Some(t) = tag {
                     p["tag"] = json!(t);
                 }
@@ -437,6 +534,7 @@ impl JobsCommand {
                 light,
                 machine,
                 mem_mib,
+                wall_min,
                 features,
                 image,
                 argv,
@@ -453,8 +551,12 @@ impl JobsCommand {
                 if let Some(m) = machine {
                     p["machine"] = json!(m);
                 }
+                // the scheduler's reservation (a container job's cgroup is the runner's own: `memory_max` is not for it)
                 if let Some(m) = mem_mib {
-                    p["memory_max"] = json!(format!("{m}M"));
+                    p["mem_mib"] = json!(m);
+                }
+                if let Some(w) = wall_min {
+                    p["timebox_s"] = json!(w * 60);
                 }
                 if !features.is_empty() {
                     p["features"] = json!(features);
@@ -487,6 +589,26 @@ impl JobsCommand {
                 ("jobs/green", p)
             }
             Sub::RecordsPrune => ("jobs/records-prune", json!({})),
+            Sub::ProjectAdd { path, name } => {
+                let mut p = json!({"path": absolute(cwd, path)});
+                if let Some(n) = name {
+                    p["name"] = json!(n);
+                }
+                ("jobs/project-add", p)
+            }
+            Sub::ProjectList => ("jobs/project-list", json!({})),
+            Sub::Allow {
+                project,
+                class,
+                value,
+                on,
+            } => {
+                let mut p = json!({"project": project, "class": class, "on": on});
+                if let Some(v) = value {
+                    p["value"] = json!(v);
+                }
+                ("jobs/allow", p)
+            }
             Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::Retire { .. } => return None,
         })
     }
@@ -527,6 +649,16 @@ pub fn render_status(s: &JobsStatus) -> String {
                 ),
             };
             out.push_str(&format!("  {}  {state}  {name}  {detail}\n", j.id));
+            if let Some(w) = s.waiters.iter().find(|w| w.job == j.id) {
+                out.push_str(&format!(
+                    "      {}\n",
+                    crate::runners::waits::place_line(
+                        w.place as usize,
+                        w.total as usize,
+                        w.head_need_mib
+                    )
+                ));
+            }
         }
     }
     out.push_str("machines\n");
@@ -554,6 +686,9 @@ pub fn render_status(s: &JobsStatus) -> String {
         }
         line.push('\n');
         out.push_str(&line);
+        for n in &m.notes {
+            out.push_str(&format!("    {n}\n"));
+        }
     }
     out
 }
@@ -592,6 +727,13 @@ fn state_verdict(state: &str) -> Verdict {
 pub fn summary_of(state: &CheckState) -> (String, i32) {
     let mut rows = vec![];
     let mut verdicts = vec![];
+    // a stage that ended because what it needs (an artifact, a stage) failed: the shell's `setup rc=1`, then the stages
+    // after it with no result
+    if state.stages.iter().any(|s| {
+        s.state.starts_with("infra: artifact ") || s.state.starts_with("infra: needed job ")
+    }) {
+        rows.push(("setup".to_string(), "1".to_string()));
+    }
     for s in &state.stages {
         let v = state_verdict(&s.state);
         verdicts.push(v);
@@ -720,6 +862,22 @@ pub fn remove_worktree(path: &Path) -> villa::Result<()> {
     }
 }
 
+/// A registered project as one line: its id (what features and allow-lists name), its name and its origin.
+fn project_line(p: &Value) -> String {
+    let text = |k: &str| p[k].as_str().unwrap_or_default().to_string();
+    let origin = text("origin");
+    format!(
+        "{}  {}  {}",
+        text("id"),
+        text("name"),
+        if origin.is_empty() {
+            "(no origin)"
+        } else {
+            &origin
+        }
+    )
+}
+
 fn say(line: &str) {
     crate::soft::out_line(line);
 }
@@ -748,6 +906,8 @@ fn follow_check(
     // when each stage was first seen waiting, and the ones already told they waited ten minutes (once each)
     let mut waiting: Vec<(String, u64)> = vec![];
     let mut told: Vec<String> = vec![];
+    // when each waiting job was last said, for the five-minute repeat
+    let mut heard: Vec<(String, u64)> = vec![];
     let state: CheckState = loop {
         let s: CheckState = decode(call(
             client,
@@ -778,10 +938,35 @@ fn follow_check(
                     .map(|st| (j.clone(), *since, st.state.clone()))
             })
             .collect();
+        let mut ten_now: Vec<String> = vec![];
         for (j, since, why) in rows {
             if now.saturating_sub(since) >= crate::runners::checks::WAIT_NOTICE_S {
                 say(&format!("job {j} has waited 10 min: {why}"));
+                ten_now.push(j.clone());
                 told.push(j);
+            }
+        }
+        // a wait that goes on is said again every five minutes (the 10-minute notice above stands for its own poll)
+        for st in &s.stages {
+            let Some((_, since)) = waiting.iter().find(|(j, _)| j == &st.job) else {
+                heard.retain(|(j, _)| j != &st.job);
+                continue;
+            };
+            let last = heard
+                .iter()
+                .find(|(j, _)| j == &st.job)
+                .map_or(*since, |(_, t)| *t);
+            if now.saturating_sub(last) >= crate::runners::waits::REPEAT_S {
+                if !ten_now.contains(&st.job) {
+                    say(&format!(
+                        "job {} still waits ({} min): {}",
+                        st.job,
+                        now.saturating_sub(*since) / 60,
+                        st.state
+                    ));
+                }
+                heard.retain(|(j, _)| j != &st.job);
+                heard.push((st.job.clone(), now));
             }
         }
         for st in &s.stages {
@@ -1030,6 +1215,30 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
                 2
             }
         },
+        Sub::ProjectAdd { .. } => {
+            say(&project_line(&answer));
+            0
+        }
+        Sub::ProjectList => {
+            let list = answer["projects"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                say("no projects registered");
+            }
+            for p in &list {
+                say(&project_line(p));
+            }
+            0
+        }
+        Sub::Allow { class, .. } => {
+            let values = answer["values"].as_array().cloned().unwrap_or_default();
+            if values.is_empty() {
+                say(&format!("nothing is allowed in {class}"));
+            }
+            for v in values.iter().filter_map(Value::as_str) {
+                say(v);
+            }
+            0
+        }
         Sub::RecordsPrune => match decode::<RecordsPruned>(answer) {
             Ok(r) => {
                 say(&format!("{} pass record(s) pruned", r.pruned));
@@ -1200,6 +1409,7 @@ mod tests {
             psi: Some((1.0, 12.0, 3.0)),
             island: island.map(String::from),
             disk: vec![("job-folder".into(), 3 << 30), ("cache".into(), 5 << 29)],
+            notes: vec![],
         }
     }
 
@@ -1209,6 +1419,7 @@ mod tests {
         let s = JobsStatus {
             jobs: vec![],
             machines: vec![machine("local", None)],
+            waiters: vec![],
         };
         assert_eq!(
             render_status(&s),
@@ -1240,6 +1451,7 @@ mod tests {
                 ),
             ],
             machines: vec![machine("r1", Some("j9"))],
+            waiters: vec![],
         };
         assert_eq!(
             render_status(&s),
@@ -1251,6 +1463,51 @@ mod tests {
              machines\n  \
              r1: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island held by j9, \
              disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+        );
+    }
+
+    /// [D] pure (Task 33, golden): a waiter's place line, and a machine's btrfs line with its alarm.
+    #[test]
+    fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
+        use runstav::methods::runners::WaiterLine;
+        let mut m = machine("desk", None);
+        m.notes = vec![
+            "btrfs: 2.5 GiB unallocated".into(),
+            "ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance".into(),
+        ];
+        let s = JobsStatus {
+            jobs: vec![
+                row("j2", ExecStatus::Queued, None, Some("needs 8000 MiB")),
+                row("j3", ExecStatus::Queued, None, Some("needs 4000 MiB")),
+            ],
+            machines: vec![m],
+            waiters: vec![
+                WaiterLine {
+                    job: "j2".into(),
+                    place: 1,
+                    total: 2,
+                    head_need_mib: Some(8000),
+                },
+                WaiterLine {
+                    job: "j3".into(),
+                    place: 2,
+                    total: 2,
+                    head_need_mib: Some(8000),
+                },
+            ],
+        };
+        assert_eq!(
+            render_status(&s),
+            "jobs\n  \
+             j2  waiting  stage-j2  needs 8000 MiB\n      \
+             1st of 2, oldest first\n  \
+             j3  waiting  stage-j3  needs 4000 MiB\n      \
+             2nd of 2, oldest first; the head needs 8000 MiB\n\
+             machines\n  \
+             desk: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
+             disk job-folder 3.0 GiB, cache 2.5 GiB\n    \
+             btrfs: 2.5 GiB unallocated\n    \
+             ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance\n"
         );
     }
 
@@ -1412,6 +1669,7 @@ mod tests {
                 out: Some("o".into()),
                 fresh: true,
                 role: CheckRole::Author,
+                image: None,
             }
         );
         let (m, params) = c.request(Path::new("/w")).unwrap();
@@ -1462,13 +1720,92 @@ mod tests {
             params,
             json!({
                 "argv": ["make", "-j4"], "cwd": "/w", "kind": "container", "image": "ci", "machine": "r1",
-                "memory_max": "2048M", "features": ["ptrace", "x"], "heavy": true
+                "mem_mib": 2048, "features": ["ptrace", "x"], "heavy": true
             })
         );
         let light = p(&["run", "--light", "--image", "ci", "--", "true"]).unwrap();
         let (_, params) = light.request(Path::new("/w")).unwrap();
         assert_eq!(params["heavy"], json!(false));
-        assert!(params.get("memory_max").is_none() && params.get("machine").is_none());
+        assert!(
+            params.get("memory_max").is_none()
+                && params.get("mem_mib").is_none()
+                && params.get("machine").is_none()
+        );
+    }
+
+    /// [D] pure (Task 31): `--wall MIN` is the job's time box in seconds
+    #[test]
+    fn run_wall_is_the_time_box() {
+        let c = p(&["run", "--image", "ci", "--wall", "90", "--", "true"]).unwrap();
+        let (_, params) = c.request(Path::new("/w")).unwrap();
+        assert_eq!(params["timebox_s"], json!(5400));
+        assert!(p(&["run", "--image", "ci", "--wall", "x", "--", "true"]).is_err());
+        assert!(p(&["run", "--image", "ci", "--wall", "0", "--", "true"]).is_err());
+        let none = p(&["run", "--image", "ci", "--", "true"]).unwrap();
+        assert!(
+            none.request(Path::new("/w"))
+                .unwrap()
+                .1
+                .get("timebox_s")
+                .is_none()
+        );
+    }
+
+    /// [D] pure (Task 31): the shim's words are the CLI's: `full=1` is `--fresh`, `image=X` is `--image X`, `tag=T`
+    /// stays, and the stage words ride along
+    #[test]
+    fn the_shims_words_map_to_flags() {
+        let c = p(&[
+            "check",
+            "wt",
+            "tag=t1",
+            "full=1",
+            "image=ci-x",
+            "fmt",
+            "clippy",
+        ])
+        .unwrap();
+        let (m, params) = c.request(Path::new("/w")).unwrap();
+        assert_eq!(m, "jobs/check");
+        assert_eq!(
+            params,
+            json!({
+                "worktree": "/w/wt", "stages": ["fmt", "clippy"], "tag": "t1", "fresh": true, "image": "ci-x"
+            })
+        );
+        // the option form is the same
+        let o = p(&["check", "wt", "--image", "ci-x", "--fresh", "fmt"]).unwrap();
+        assert_eq!(
+            o.request(Path::new("/w")).unwrap().1,
+            json!({"worktree": "/w/wt", "stages": ["fmt"], "fresh": true, "image": "ci-x"})
+        );
+        // `full=0` is not a fresh run, and a word that is not 0 or 1 is refused
+        let z = p(&["check", "wt", "full=0", "fmt"]).unwrap();
+        assert!(z.request(Path::new("/w")).unwrap().1.get("fresh").is_none());
+        assert!(p(&["check", "wt", "full=2", "fmt"]).is_err());
+        assert!(p(&["check", "wt", "image=", "fmt"]).is_err());
+    }
+
+    /// [D] pure (Task 31): no stage word is the project's default pipeline, which the hub expands
+    #[test]
+    fn check_with_no_words_is_the_default_pipeline() {
+        let c = p(&["check", "wt", "tag=t"]).unwrap();
+        let (_, params) = c.request(Path::new("/w")).unwrap();
+        assert_eq!(params["stages"], json!([]));
+        assert_eq!(params["tag"], json!("t"));
+        assert!(p(&["check"]).is_err(), "a worktree is still needed");
+    }
+
+    /// [D] pure (Task 31): `prune` alone prunes the records, and `wincheck` runs alone
+    #[test]
+    fn prune_and_wincheck_run_alone() {
+        let prune = p(&["check", "wt", "prune"]).unwrap();
+        assert_eq!(prune.sub, Sub::RecordsPrune);
+        assert!(p(&["check", "wt", "prune", "fmt"]).is_err());
+        assert!(p(&["check", "wt", "wincheck", "fmt"]).is_err());
+        // wincheck alone is a stage like any other
+        let w = p(&["check", "wt", "wincheck"]).unwrap();
+        assert!(matches!(&w.sub, Sub::Check { stages, .. } if stages == &["wincheck".to_string()]));
     }
 
     /// [D] pure
@@ -1518,6 +1855,60 @@ mod tests {
         // these work here, not by one hub call
         assert_eq!(m(&["pack", "show"]), None);
         assert_eq!(m(&["pack", "lint", "f.toml"]), None);
+    }
+
+    /// [D] pure (Task 23): the commands that register a project and allow what its jobs may pull or run, which the
+    /// user must run by hand (the hub's methods `jobs/project-add`, `jobs/project-list` and `jobs/allow`)
+    #[test]
+    fn a_project_is_added_listed_and_its_allow_list_changed() {
+        let cwd = Path::new("/w");
+        let m = |a: &[&str]| p(a).unwrap().request(cwd);
+        assert_eq!(
+            m(&["project", "add", "drgnx"]),
+            Some(("jobs/project-add", json!({"path": "/w/drgnx"})))
+        );
+        assert_eq!(
+            m(&["project", "add", "/r/x", "--name", "drgnx"]),
+            Some(("jobs/project-add", json!({"path": "/r/x", "name": "drgnx"})))
+        );
+        assert_eq!(
+            m(&["project", "list"]),
+            Some(("jobs/project-list", json!({})))
+        );
+        assert_eq!(
+            m(&["allow", "p1", "image", "r/i@sha256:ab"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "image", "value": "r/i@sha256:ab", "on": true})
+            ))
+        );
+        assert_eq!(
+            m(&["allow", "p1", "image", "r/i@sha256:ab", "--rm"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "image", "value": "r/i@sha256:ab", "on": false})
+            ))
+        );
+        // no value: the list is read
+        assert_eq!(
+            m(&["allow", "p1", "host"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "host", "on": true})
+            ))
+        );
+        for bad in [
+            &["project"][..],
+            &["project", "add"],
+            &["project", "add", "a", "b"],
+            &["project", "list", "x"],
+            &["project", "drop"],
+            &["allow", "p1"],
+            &["allow", "p1", "image", "a", "b"],
+            &["allow", "p1", "image", "--rm"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
     }
 
     /// [D] pure

@@ -92,6 +92,9 @@ pub struct Request<'a> {
     pub role: Role,
     pub fresh: bool,
     pub words: &'a [Word],
+    /// `jobs check --image REF`: the toolchain image of every stage that runs in one (a reference by digest,
+    /// `NAME@sha256:HEX`), instead of the project file's. It is part of every job's identity and unit key.
+    pub image: Option<&'a str>,
 }
 
 /// The frozen tree, as the graph reads it.
@@ -185,6 +188,32 @@ pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
         out.push(w.clone());
         Ok(())
     }
+    // no words: the file's `default-pipeline`, never a list of the core's own
+    let default;
+    let words = if words.is_empty() {
+        let Some(d) = &pack.default_pipeline else {
+            return Err(villa::Error::invalid(format!(
+                "no stage words, and the project file names no `default-pipeline` (stages: {}; pipelines: {})",
+                pack.stages
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                pack.pipelines
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        };
+        default = [Word {
+            stage: d.clone(),
+            select: None,
+        }];
+        &default[..]
+    } else {
+        words
+    };
     let mut out = vec![];
     for w in words {
         if let Some(p) = pack.pipelines.iter().find(|p| p.name == w.stage) {
@@ -289,6 +318,31 @@ fn seconds(c: &Canon, key: &str) -> Option<u64> {
     }
 }
 
+/// `wall-min`: the stage's wall-clock limit in minutes, as seconds.
+fn wall_min(c: &Canon) -> Option<u64> {
+    match c.get("wall-min")? {
+        Canon::Int(n) => u64::try_from(*n).ok().filter(|m| *m > 0).map(|m| m * 60),
+        _ => None,
+    }
+}
+
+/// ARGV behind a look for each of TOOLS on the image's path: a missing one ends the job with 127, saying which, before
+/// the command starts.
+pub fn toolcheck_argv(tools: &[String], argv: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = [
+        "sh",
+        "-c",
+        "for t in $1; do command -v \"$t\" >/dev/null 2>&1 || { echo \"toolcheck: the image has no $t\" >&2; exit 127; }; done; shift; exec \"$@\"",
+        "toolcheck",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    out.push(tools.join(" "));
+    out.extend(argv);
+    out
+}
+
 fn steps_of(c: &Canon) -> Vec<Vec<String>> {
     match c.get("steps") {
         Some(Canon::List(l)) => l
@@ -382,6 +436,23 @@ fn toolchain_of(cx: &mut Ctx, name: Option<&str>) -> villa::Result<Option<Tc>> {
         .find(|t| t.name == name)
         .ok_or_else(|| villa::Error::invalid(format!("the toolchain `{name}` is not declared")))?
         .clone();
+    // `--image`: the check's own image stands in for every toolchain, by digest
+    if let Some(r) = cx.req.image {
+        let Some((_, digest)) = r
+            .rsplit_once("@sha256:")
+            .filter(|(n, d)| !n.is_empty() && !d.is_empty())
+        else {
+            return Err(villa::Error::invalid(format!(
+                "--image {r}: name the image by digest, NAME@sha256:HEX"
+            )));
+        };
+        return Ok(Some(Tc {
+            image: Some(r.to_string()),
+            identity: forseti::toolchain_identity(&format!("sha256:{digest}"))?,
+            artifact: None,
+            env: tc.env.clone(),
+        }));
+    }
     Ok(Some(match &tc.image {
         ImageSrc::Ref(r) => {
             let digest = r.rsplit_once('@').map_or(r.as_str(), |(_, d)| d);
@@ -605,6 +676,16 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         }
         (None, true) => {}
     }
+    // the programs the stage's image must have (the pack's, then the stage's own): looked up before the command starts
+    if !e.host {
+        let mut tools = found.pack.tools.clone();
+        tools.extend(strs(&canon, "tools"));
+        tools.sort();
+        tools.dedup();
+        if !tools.is_empty() {
+            argv = toolcheck_argv(&tools, argv);
+        }
+    }
     let timing = str_of(&canon, "lane").as_deref() == Some("timing");
     let class = e.class;
     let mut flags = vec![
@@ -686,6 +767,14 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     } else {
         "check"
     };
+    // a gate's records must satisfy `jobs green`, which takes a record within the gate's `max-age` of the stage: the
+    // check keeps them to the same age, so a stage green finds too old runs again instead of skipping on it
+    let gate_entry = (cx.req.role == forseti::Role::Gate)
+        .then(|| super::green::gate_stages(&found.pack).ok())
+        .flatten()
+        .and_then(|g| g.into_iter().find(|(s, _)| *s == w.stage));
+    let gate_age = gate_entry.as_ref().and_then(|(_, a)| *a);
+    let in_gate = gate_entry.is_some();
     let job = PackJob {
         stage: w.stage.clone(),
         check: cx.req.check.to_string(),
@@ -700,7 +789,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         outputs: e.outputs.clone(),
         mem_mib: int_pair(&canon, "mem"),
         cores: int_pair(&canon, "cores").map(|(a, b)| (a as u32, b as u32)),
-        timeout_s: seconds(&canon, "timebox"),
+        timeout_s: seconds(&canon, "timebox").or_else(|| wall_min(&canon)),
         features: strs(&canon, "features"),
         heavy: class != Class::Light,
         suite,
@@ -715,12 +804,24 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
                 &e.inputs,
                 &e.key_ignore,
                 w.select.as_deref().unwrap_or(""),
-                &format!("{toolchain}|{}", cx.facts.env_stamp),
+                // the artifacts the stage uses are in every unit's key: one that changes its steps or its inputs
+                // outside the stage's own `inputs` changes the key
+                &format!("{toolchain}|{}|{}", cx.facts.env_stamp, keys.join(",")),
                 &template,
                 w.select.is_some(),
                 cx.facts.tree_key,
                 std::sync::Arc::new(cx.facts.listing.to_vec()),
             )
+            .map(|mut u| {
+                u.max_age = match (u.max_age, gate_age) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                // a gate stage with `key-paths` is asked for its whole-tree record: a run that finds it missing runs
+                // every unit, so `jobs green --run` makes what green asks for
+                u.whole_if_missing = in_gate;
+                u
+            })
         },
     };
     Ok(Planned {
@@ -1007,12 +1108,69 @@ full = ["after", "unit", "perf"]
                 role,
                 fresh,
                 words: &ws,
+                image: None,
             },
             &facts,
             &NoRegistry,
             &mut TagDigests::default(),
             vec![],
         )
+    }
+
+    /// `plan_with` for one stage with `--image REF`.
+    fn plan_image(f: &Found, image: &str, w: &[&str]) -> villa::Result<Vec<Planned>> {
+        let tree = MapTree(BTreeMap::from([(
+            "src/a.c".to_string(),
+            b"int main(){}".to_vec(),
+        )]));
+        let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+        let facts = TreeFacts {
+            tree_key: "tree-1",
+            listing: &listing,
+            overlay: &[],
+            env_stamp: "s",
+            tree: &tree,
+        };
+        let ws = words(w);
+        graph(
+            f,
+            &Request {
+                check: "c1",
+                role: Role::Author,
+                fresh: false,
+                words: &ws,
+                image: Some(image),
+            },
+            &facts,
+            &NoRegistry,
+            &mut TagDigests::default(),
+            vec![],
+        )
+    }
+
+    /// [D] pure (Task 31): `--image NAME@sha256:HEX` replaces the toolchain image of a stage: the job runs the given
+    /// image, and its identity and toolchain follow the digest. A reference with no digest is refused.
+    #[test]
+    fn an_image_override_replaces_the_stage_toolchain_and_changes_its_identity() {
+        let f = found(D);
+        let by = format!("ci-x@sha256:{E}");
+        let o = plan_image(&f, &by, &["unit"]).unwrap();
+        let base = plan(&["unit"]);
+        assert_eq!(o[0].image.as_deref(), Some(by.as_str()));
+        // the artifact the stage uses is built in the override too, so its key is another
+        assert_ne!(o[0].job.artifacts[0].key, base[0].job.artifacts[0].key);
+        assert_eq!(
+            o[0].job.derived.toolchain.as_deref(),
+            Some(format!("sha256:{E}").as_str())
+        );
+        assert_ne!(o[0].job.identity, base[0].job.identity);
+        // the same override twice is one identity
+        assert_eq!(
+            plan_image(&f, &by, &["unit"]).unwrap()[0].job.identity,
+            o[0].job.identity
+        );
+        let e = plan_image(&f, "ci-x:latest", &["unit"]).unwrap_err();
+        assert!(e.to_string().contains("@sha256:"), "{e}");
     }
 
     fn plan(w: &[&str]) -> Vec<Planned> {
@@ -1145,6 +1303,34 @@ full = ["after", "unit", "perf"]
             a[0].job.derived.toolchain.as_deref(),
             Some(format!("sha256:{D}").as_str())
         );
+    }
+
+    /// [D] pure (Review 22, should-fix 4): the keys of the artifacts a stage uses are in its units' key material, so an
+    /// artifact that changes its steps or its inputs outside the stage's `inputs` changes every unit's key
+    #[test]
+    fn the_units_key_material_names_the_artifacts_a_stage_uses() {
+        let p = plan(&["unit"]);
+        let uc = p[0].job.units.as_ref().unwrap();
+        let key = &p[0].job.artifacts[0].key.0;
+        assert!(uc.platform.contains(key.as_str()), "{}", uc.platform);
+    }
+
+    /// [D] pure (Review 22, should-fix 5): a gate's check keeps its unit records within the gate's `max-age` too, so a
+    /// stage `jobs green` finds too old runs again instead of skipping on a record `jobs green` will not take
+    #[test]
+    fn a_gates_unit_records_take_the_gates_max_age() {
+        let text = format!(
+            "{}\n[gate]\nstages = [\"lint\"]\nmax-age = {{ lint = \"24h\" }}\n",
+            pack_text(D)
+        );
+        let f = jobpack::discover(Role::Gate, &Text(text)).unwrap().unwrap();
+        let g = plan_with(&f, Role::Gate, false, "s", &["lint"]).unwrap();
+        assert_eq!(g[0].job.units.as_ref().unwrap().max_age, Some(86400));
+        let a = plan_with(&f, Role::Author, false, "s", &["lint"]).unwrap();
+        assert_eq!(a[0].job.units.as_ref().unwrap().max_age, None);
+        // a gate stage's run makes the whole-tree record green asks for; an author's never does
+        assert!(g[0].job.units.as_ref().unwrap().whole_if_missing);
+        assert!(!a[0].job.units.as_ref().unwrap().whole_if_missing);
     }
 
     /// [D] pure
