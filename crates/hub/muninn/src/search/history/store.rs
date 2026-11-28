@@ -12,7 +12,8 @@ use hrafn::KeyKind;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub(super) const MIGRATIONS: &[(u32, &str)] = &[(
+pub(super) const MIGRATIONS: &[(u32, &str)] = &[
+    (
     1,
     "create table tip(name text primary key, sha text not null) without rowid;
      create table commits(sha text primary key, parents text not null, time integer not null,
@@ -32,7 +33,15 @@ pub(super) const MIGRATIONS: &[(u32, &str)] = &[(
                        primary key(sha, path, name)) without rowid;
      create index syms_name on syms(name);
      create virtual table fts using fts5(text, sha unindexed, hunk unindexed);",
-)];
+    ),
+    (
+        // the hunk rows and the message keys go through the chunker's one splitter (a row over the budget stopped the
+        // backfill): the history is read again from nothing. The vector caches keep every key that did not change.
+        2,
+        "delete from tip; delete from commits; delete from files; delete from hunks; delete from syms;
+         delete from fts;",
+    ),
+];
 
 /// A file row: `(path, old_path, status, treat)`.
 pub(super) type FileRow = (String, Option<String>, String, i64);
