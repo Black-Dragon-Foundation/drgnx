@@ -74,6 +74,17 @@ pub fn of(id: &str, status: &str, data: &Value) -> Result<State, Corrupt> {
     })
 }
 
+/// Grant ID's state, read from its row (a retired grant too: an expired one is retired after it is stored).
+pub fn read(conn: &urdr::Connection, id: &str) -> Result<State, Refused> {
+    let e = urdr::graph::entity::by_id(conn, id)?
+        .filter(|e| e.kind == "grant")
+        .ok_or_else(|| Refused::Missing {
+            kind: "grant",
+            id: id.to_owned(),
+        })?;
+    of(id, e.status.as_deref().unwrap_or(""), &e.data).map_err(Refused::Corrupt)
+}
+
 /// Grant ID after EVENT by CALLER (`Revoke`: the user only), in TX: the one writer of a grant's state.
 pub fn transition(
     tx: &mut Tx<'_>,

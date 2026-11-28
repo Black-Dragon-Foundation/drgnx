@@ -201,16 +201,24 @@ pub fn of(id: &str, status: &str, data: &Value) -> Result<State, Corrupt> {
     })
 }
 
+/// Merge ID's state, read from its row.
+pub fn read(conn: &urdr::Connection, id: &str) -> Result<State, Refused> {
+    let (status, data) = super::row(conn, "merge", id)?;
+    of(id, &status, &data).map_err(Refused::Corrupt)
+}
+
 /// Queue PAIR at HEAD: a new merge, a new generation when PAIR's latest landed or was refused; refused while one is
-/// open, and `Refused{TargetNotWatched}` at once when its target is not watched. Its id.
+/// open, and `Refused{TargetNotWatched}` at once when its target is not one of WATCHED (the integration branches).
+/// Its id.
 pub fn queue(
     tx: &mut Tx<'_>,
     pair: &Pair,
     head: &str,
     tasks: &[String],
+    watched: &[String],
     caller: &Caller,
 ) -> Result<String, Refused> {
-    let _unbuilt = (tx, pair, head, tasks, caller);
+    let _unbuilt = (tx, pair, head, tasks, watched, caller);
     Ok(String::new())
 }
 
@@ -229,8 +237,9 @@ pub fn transition(
     })
 }
 
-/// At the hub's start: a gating merge whose run is gone goes back to queued; one past its bound is refused.
-pub fn on_start(tx: &mut Tx<'_>, now: f64) -> Result<usize, Refused> {
-    let _unbuilt = (tx, now);
+/// At the hub's start: a gating merge whose run is gone goes back to queued; a gating or ready one older than BOUND
+/// seconds (`work.merge-timeout`) is refused (`Timeout`).
+pub fn on_start(tx: &mut Tx<'_>, now: f64, bound: f64) -> Result<usize, Refused> {
+    let _unbuilt = (tx, now, bound);
     Ok(0)
 }

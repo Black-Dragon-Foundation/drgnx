@@ -452,6 +452,12 @@ pub fn of(id: &str, status: &str, data: &Value) -> Result<State, Corrupt> {
     })
 }
 
+/// Task ID's state, read from its row.
+pub fn read(conn: &Connection, id: &str) -> Result<State, Refused> {
+    let (status, data) = super::row(conn, "task", id)?;
+    of(id, &status, &data).map_err(Refused::Corrupt)
+}
+
 /// What `**Status:** blocked — REASON` of task N means: a wait on a task or a merge REASON names, a question to
 /// the user when it names the user, else [`Refused::BlockedOnNothing`].
 pub fn blocked_on(conn: &Connection, n: i64, reason: &str) -> Result<Event, Refused> {

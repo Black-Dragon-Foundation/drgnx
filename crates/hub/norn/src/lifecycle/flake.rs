@@ -52,10 +52,12 @@ pub enum Event {
     Fixed {
         commit: String,
     },
-    /// RUN passed the row; HAS_FIX: its tree contains the fix commit (`None`: git could not say).
+    /// RUN passed the row; HAS_FIX: its tree contains the fix commit (`None`: git could not say). PROOF_RUNS such
+    /// runs prove it (`work.flake-proof-runs`).
     Passed {
         run: String,
         has_fix: Option<bool>,
+        proof_runs: u32,
     },
     WontFix {
         why: Reason,
@@ -160,6 +162,16 @@ pub fn of(id: &str, status: &str, data: &Value) -> Result<State, Corrupt> {
     })
 }
 
+/// The flake of TEST's state, read from its row (`None`: TEST has no flake).
+pub fn read(conn: &urdr::Connection, test: &str) -> Result<Option<State>, Refused> {
+    let id = crate::write::flakes::flake_id(test);
+    match super::row(conn, "flake", &id) {
+        Ok((status, data)) => of(&id, &status, &data).map(Some).map_err(Refused::Corrupt),
+        Err(Refused::Missing { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The flake of TEST after EVENT by CALLER, in TX (a first untouched failure opens it): the one writer of its state.
 /// `None` when the event makes no flake (a touched or unknown failure of a test with none).
 pub fn transition(
@@ -174,4 +186,11 @@ pub fn transition(
         from: "unbuilt",
         event: event.word(),
     })
+}
+
+/// At the hub's start: a fixed flake with no proving run within BOUND seconds (`work.flake-proof-days`) goes back to
+/// its owner, unproved.
+pub fn on_start(tx: &mut Tx<'_>, now: f64, bound: f64) -> Result<usize, Refused> {
+    let _unbuilt = (tx, now, bound);
+    Ok(0)
 }

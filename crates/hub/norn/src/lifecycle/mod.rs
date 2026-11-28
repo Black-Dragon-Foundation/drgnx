@@ -36,6 +36,21 @@ pub fn exits(table: &[Exit], from: &str, event: &str) -> &'static [&'static str]
         .map_or(&[], |e| e.to)
 }
 
+/// The live entity ID of KIND's `status` and `data`, for a kind's `read`.
+pub(crate) fn row(
+    conn: &urdr::Connection,
+    kind: &'static str,
+    id: &str,
+) -> Result<(String, serde_json::Value), Refused> {
+    let e = urdr::graph::entity::by_id(conn, id)?
+        .filter(|e| e.kind == kind && e.retired_tx.is_none())
+        .ok_or_else(|| Refused::Missing {
+            kind,
+            id: id.to_owned(),
+        })?;
+    Ok((e.status.unwrap_or_default(), e.data))
+}
+
 /// A reason: never empty, one paragraph at most ([`crate::tracker::TEXT_MAX`] characters).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reason(String);

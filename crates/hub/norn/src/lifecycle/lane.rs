@@ -17,17 +17,26 @@ pub enum CloseWhy {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
-    Active { task: String },
-    Waiting { on: Reason },
-    Paused { why: Reason },
+    /// Working (on TASK, when it names one).
+    Working {
+        task: Option<String>,
+    },
+    Waiting {
+        on: Reason,
+    },
+    Paused {
+        why: Reason,
+    },
     Idle,
-    Closed { why: CloseWhy },
+    Closed {
+        why: CloseWhy,
+    },
 }
 
 impl State {
     pub fn word(&self) -> &'static str {
         match self {
-            State::Active { .. } => "active",
+            State::Working { .. } => "working",
             State::Waiting { .. } => "waiting",
             State::Paused { .. } => "paused",
             State::Idle => "idle",
@@ -38,7 +47,7 @@ impl State {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    Work { task: String },
+    Work { task: Option<String> },
     Wait { on: Reason },
     Pause { why: Reason },
     Resume,
@@ -59,13 +68,13 @@ impl Event {
     }
 }
 
-const OPEN_MOVES: &[&str] = &["active", "waiting", "paused", "idle"];
+const OPEN_MOVES: &[&str] = &["working", "waiting", "paused", "idle"];
 
 pub const EXITS: &[Exit] = &[
     Exit {
         from: "idle",
         event: "work",
-        to: &["active"],
+        to: &["working"],
     },
     Exit {
         from: "idle",
@@ -83,34 +92,34 @@ pub const EXITS: &[Exit] = &[
         to: &["closed"],
     },
     Exit {
-        from: "active",
+        from: "working",
         event: "work",
-        to: &["active"],
+        to: &["working"],
     },
     Exit {
-        from: "active",
+        from: "working",
         event: "wait",
         to: &["waiting"],
     },
     Exit {
-        from: "active",
+        from: "working",
         event: "pause",
         to: &["paused"],
     },
     Exit {
-        from: "active",
+        from: "working",
         event: "idle",
         to: &["idle"],
     },
     Exit {
-        from: "active",
+        from: "working",
         event: "close",
         to: &["closed"],
     },
     Exit {
         from: "waiting",
         event: "work",
-        to: &["active"],
+        to: &["working"],
     },
     Exit {
         from: "waiting",
@@ -140,7 +149,7 @@ pub const EXITS: &[Exit] = &[
     Exit {
         from: "paused",
         event: "work",
-        to: &["active"],
+        to: &["working"],
     },
     Exit {
         from: "paused",
@@ -157,6 +166,12 @@ pub fn of(id: &str, status: &str, data: &Value) -> Result<State, Corrupt> {
         word: status.to_owned(),
         why: "not built".into(),
     })
+}
+
+/// Lane ID's state, read from its row.
+pub fn read(conn: &urdr::Connection, id: &str) -> Result<State, Refused> {
+    let (status, data) = super::row(conn, "lane", id)?;
+    of(id, &status, &data).map_err(Refused::Corrupt)
 }
 
 /// Lane ID after EVENT by CALLER (its owner, or the hub), in TX: the one writer of a lane's state.
