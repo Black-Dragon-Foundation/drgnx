@@ -33,9 +33,17 @@ pub fn tool_env(env: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     tool_env_os(&set)
 }
 
-/// [`tool_env`] with values that are not text (paths).
+/// [`tool_env`] with values that are not text (paths). A runner started over a link with no PAM session (Tailscale's
+/// SSH) has no runtime folder or bus: the user's systemd ones are given where they exist ([`stig::Env::user_session`]),
+/// so `systemctl --user` and rootless podman reach the user's manager; ENV still wins.
 pub fn tool_env_os(env: &[(&str, &OsStr)]) -> Vec<(OsString, OsString)> {
-    draugr::env::build(&PASSED, &["LC_"], env)
+    let session = stig::Env::process().user_session(Path::exists);
+    let mut all: Vec<(&str, &OsStr)> = session
+        .iter()
+        .map(|(k, v)| (*k, OsStr::new(v.as_str())))
+        .collect();
+    all.extend_from_slice(env);
+    draugr::env::build(&PASSED, &["LC_"], &all)
 }
 
 /// A [`draugr::Spec`] for PROGRAM ARGS with ENV added to [`tool_env`] and stdin closed.

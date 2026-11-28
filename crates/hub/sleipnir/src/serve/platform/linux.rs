@@ -195,15 +195,7 @@ impl Platform for LinuxPlatform {
     /// then `gpu` and `kvm` where this user can open them ([`Probe::devices`]), and `account:admin` for an
     /// administrator's login.
     fn job_runner(&self) -> (Option<String>, Vec<String>) {
-        let env: Vec<(std::ffi::OsString, std::ffi::OsString)> = [
-            "PATH",
-            stig::HOME_VAR,
-            stig::SYSTEM_RUNTIME_VAR,
-            "DBUS_SESSION_BUS_ADDRESS",
-        ]
-        .iter()
-        .filter_map(|k| Some((k.into(), std::env::var_os(k)?)))
-        .collect();
+        let env = crate::tool::tool_env_os(&[]);
         let limits = podman::check_limits(Path::new("podman"), &env, run::SYSTEMCTL_LIMIT)
             .err()
             .map(|e| e.to_string());

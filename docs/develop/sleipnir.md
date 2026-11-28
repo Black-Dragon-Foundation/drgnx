@@ -61,6 +61,11 @@ that lacks any item is refused with the whole list, each with its fix:
 | `memory pids cpu` delegated to the user | a `user@.service.d/delegate.conf` drop-in, then log in again |
 | git | install git |
 
+A login without a PAM session (Tailscale's SSH gives the runner neither `XDG_RUNTIME_DIR` nor
+`DBUS_SESSION_BUS_ADDRESS`) still reaches the user manager: every tool the runner runs (`tool::tool_env_os`) gets
+systemd's `/run/user/UID` and its `bus` when the variables are missing and the folder is there
+(`stig::Env::user_session`); a set value is kept.
+
 There is no reduced mode. A `user_u` runner that passed once (its login remapped later) is refused at each job's start
 too: the attempt ends `infra: setup` with the same reason. Linger is a fact, not a refusal: without it, jobs end when the link drops, and the runner
 list says so. The facts: architecture, OS (`ID VERSION_ID`), cores, memory, disk free, podman's version, linger, the

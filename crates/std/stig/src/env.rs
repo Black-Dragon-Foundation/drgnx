@@ -87,8 +87,27 @@ impl Env {
     /// each only where EXISTS finds it. A login without a PAM session (Tailscale's SSH) gives neither. What is set stays.
     pub fn user_session(
         &self,
-        _exists: impl Fn(&std::path::Path) -> bool,
+        exists: impl Fn(&std::path::Path) -> bool,
     ) -> Vec<(&'static str, String)> {
-        vec![]
+        let mut out = Vec::new();
+        let rt = match self.xdg(Xdg::Runtime) {
+            Some(rt) => rt.to_string(),
+            None => {
+                let rt = format!("/run/user/{}", self.uid);
+                if !exists(std::path::Path::new(&rt)) {
+                    return out;
+                }
+                out.push((Xdg::Runtime.var(), rt.clone()));
+                rt
+            }
+        };
+        let bus = std::path::Path::new(&rt).join("bus");
+        if self.get("DBUS_SESSION_BUS_ADDRESS").is_none() && exists(&bus) {
+            out.push((
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", bus.display()),
+            ));
+        }
+        out
     }
 }
