@@ -427,11 +427,7 @@ mod openssh_impl {
                 Some(m) => m,
                 None => {
                     let config = ssh_config::path(&self.runtime_dir, &l.cfg.name);
-                    let owner = builder(&config, &dir)
-                        .connect_mux(&l.cfg.host)
-                        .await
-                        .map_err(from_ssh)?;
-                    Master::new(owner)
+                    Master::new(dial(&config, &dir, &l.cfg.host).await?)
                 }
             };
             let handle = m.handle.clone();
@@ -486,6 +482,59 @@ mod openssh_impl {
             }
         }
         found
+    }
+
+    /// How often a dial that has not ended is checked for a login in its master's log.
+    const LOGIN_POLL: Duration = Duration::from_millis(250);
+
+    /// How long a dial may take before the link counts as lost. `ConnectTimeout` bounds only the TCP connect: an ssh
+    /// that waits for a login, or for a server that never answers, would hold the dial forever.
+    const DIAL_BOUND: Duration = Duration::from_secs(45);
+
+    /// The login or host-key failure the logs of the masters being dialled in DIR show, if any: what ssh printed to
+    /// its `-E` file while the dial has not ended.
+    fn waiting_on_login(dir: &Path) -> Option<LinkError> {
+        for e in std::fs::read_dir(dir).ok()?.flatten() {
+            if !e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(MASTER_DIR_PREFIX)
+            {
+                continue;
+            }
+            let Ok(log) = stofn::fsio::read_to_string(e.path().join("log")) else {
+                continue;
+            };
+            match classify_stderr(&log) {
+                Some(Login::HostKeyChanged) => return Some(LinkError::HostKeyChanged),
+                Some(l) => return Some(LinkError::NeedsLogin(l)),
+                None => {}
+            }
+        }
+        None
+    }
+
+    /// A new master for HOST under CONFIG with its socket in DIR. An ssh that prints a login (Tailscale's additional
+    /// check, a passphrase) and then waits ends the dial as `needs login` at once, with the text it printed: no
+    /// retry, no local fallback, and the hub never opens the URL or answers the prompt. A dial past [`DIAL_BOUND`]
+    /// is a lost link.
+    async fn dial(config: &Path, dir: &Path, host: &str) -> Result<Session, LinkError> {
+        let b = builder(config, dir);
+        let mut connect = Box::pin(b.connect_mux(host));
+        let start = clock::real_now();
+        loop {
+            match clock::timeout(LOGIN_POLL, &mut connect).await {
+                Ok(r) => return r.map_err(from_ssh),
+                Err(_) => {
+                    if let Some(e) = waiting_on_login(dir) {
+                        return Err(e);
+                    }
+                    if start.elapsed() > DIAL_BOUND {
+                        return Err(LinkError::Lost);
+                    }
+                }
+            }
+        }
     }
 
     /// `true` on HANDLE's master within [`ROUND_TRIP_DEADLINE`]: a real trip to the runner and back.
@@ -627,10 +676,9 @@ mod openssh_impl {
                 let dir = ssh_config::control_dir(&self.runtime_dir, r)
                     .map_err(|e| LinkError::Refused(format!("{r}'s master socket folder: {e}")))?;
                 let config = ssh_config::path(&self.runtime_dir, r);
-                let owner = builder(&config, &dir)
-                    .connect_mux(&l.cfg.host)
+                let owner = dial(&config, &dir, &l.cfg.host)
                     .await
-                    .map_err(|e| for_runner(&l.cfg, from_ssh(e)))?;
+                    .map_err(|e| for_runner(&l.cfg, e))?;
                 l.master = Some(Master::new(owner));
                 Ok(())
             })

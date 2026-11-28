@@ -926,14 +926,16 @@ and the value is zeroed when the frame drops.
 
 ```
 sleipnir serve --root DIR --prefix P --hub-id H --profile dedicated|workstation [--watchdog DIR]
-               [--allow-own-account] [--allow-admin] [--reserve-mib N] [--island CPUS]
+               [--allow-own-account] [--allow-admin] [--reserve-mib N] [--io-pct N] [--island CPUS]
 ```
 
 The runner's end of the hub's control channel. On a cloud machine `--watchdog DIR` names the watchdog's folder ("The
 watchdog"). `--allow-own-account` and `--allow-admin` are what the user allowed at `runner add` (kept in the runner's
 record): the Mac contract reads them; Linux takes an administrator's login without them. `--reserve-mib N` is a
 workstation's reserve for its user (`forseti::Limits::with_reserve`; `serve` refuses to start below 1024 or on a dedicated
-runner). `--island CPUS` is the timing island (design §5.6): `serve` refuses to start unless it is whole L3 groups
+runner). `--io-pct N` (1 to 100; `runner add|profile --io-pct`, kept in the runner's record) is the IO gate's limit:
+no job starts while the machine's IO `full avg10` is above it (`forseti::Limits::with_io_pct`; none keeps the profile's;
+`serve` refuses to start on a value outside 1 to 100). `--island CPUS` is the timing island (design §5.6): `serve` refuses to start unless it is whole L3 groups
 (`slices::island_whole_l3` over `/sys/devices/system/cpu/cpu*/cache/index3/shared_cpu_list`) of the CPUs it may use,
 with CPUs left for work. A timing job (`Lane::Timing{pinned: Some(_)}`) is admitted while no other holds the island
 (`IslandBusy`; admission reads `MachineState.island`). Before it starts, `slices::island_on` starts

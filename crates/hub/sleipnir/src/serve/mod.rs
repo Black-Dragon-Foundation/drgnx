@@ -111,10 +111,11 @@ fn plain(s: &str) -> bool {
 
 impl Config {
     /// `--root DIR --prefix P --hub-id H --profile dedicated|workstation [--watchdog DIR] [--allow-own-account]
-    /// [--allow-admin] [--reserve-mib N] [--island CPUS] [--feature PROJECT:FEATURE]…` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]).
+    /// [--allow-admin] [--reserve-mib N] [--io-pct N] [--island CPUS] [--feature PROJECT:FEATURE]…` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]).
     pub fn parse(args: &[&str]) -> villa::Result<Config> {
         let (mut root, mut prefix, mut hub_id, mut profile) = (None, None, None, None);
         let (mut watchdog, mut reserve_mib, mut island) = (None, None, None);
+        let mut io_pct: Option<u64> = None;
         let mut features: Vec<String> = vec![];
         let mut allow = crate::darwin::probe::Allow::default();
         let mut it = args.iter();
@@ -153,7 +154,17 @@ impl Config {
                 "--allow-admin" => allow.admin = true,
                 "--island" => island = Some(val()?),
                 "--io-pct" => {
-                    val()?;
+                    let v = val()?;
+                    io_pct = Some(
+                        v.parse::<u64>()
+                            .ok()
+                            .filter(|n| (1..=100).contains(n))
+                            .ok_or_else(|| {
+                                villa::Error::invalid(format!(
+                                    "--io-pct is a percent, 1 to 100, not {v}"
+                                ))
+                            })?,
+                    );
                 }
                 "--feature" => {
                     let v = val()?;
@@ -205,7 +216,7 @@ impl Config {
             watchdog,
             allow,
             reserve_mib,
-            io_pct: None,
+            io_pct,
             island,
             features,
         })
@@ -215,6 +226,7 @@ impl Config {
     /// limit.
     pub fn limits(&self, base: Limits) -> villa::Result<Limits> {
         base.with_reserve(self.profile, self.reserve_mib)
+            .and_then(|l| l.with_io_pct(self.io_pct.map(|n| n as f64)))
             .map_err(|e| villa::Error::invalid(e.to_string()))
     }
 

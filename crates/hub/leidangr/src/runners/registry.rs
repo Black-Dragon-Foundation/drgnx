@@ -401,6 +401,9 @@ fn serve_flags(r: &Record) -> Vec<String> {
     if let Some(n) = r.reserve_mib {
         f.extend(["--reserve-mib".to_string(), n.to_string()]);
     }
+    if let Some(n) = r.io_pct {
+        f.extend(["--io-pct".to_string(), n.to_string()]);
+    }
     if let Some(cpus) = &r.island {
         f.extend(["--island".to_string(), cpus.clone()]);
     }
@@ -418,8 +421,8 @@ fn serve_flags(r: &Record) -> Vec<String> {
 }
 
 /// The IO limit after `runners/set` GIVEN one: the new one, else the one kept.
-fn io_pct_after(kept: Option<u64>, _given: Option<u64>) -> Option<u64> {
-    kept
+fn io_pct_after(kept: Option<u64>, given: Option<u64>) -> Option<u64> {
+    given.or(kept)
 }
 
 /// FEATURE switched ON or off for PROJECT in ENABLED. The names are the opt-ins a container job can ask for; a project key
@@ -1029,6 +1032,7 @@ impl Registry {
         rec.trust = p.trust;
         rec.profile = p.profile.unwrap_or(Profile::Dedicated);
         rec.reserve_mib = p.reserve_mib;
+        rec.io_pct = p.io_pct;
         rec.accept = p.accept.unwrap_or(Accept::All);
         let cfg = self.base_cfg(&rec.name, &rec.host);
         let images = (self.cfg.images)();
@@ -1293,11 +1297,15 @@ impl Registry {
             Some(cpus) => Some(cpus.to_string()),
             None => rec.island.clone(),
         };
-        let new_profile =
-            profile != rec.profile || reserve != rec.reserve_mib || island != rec.island;
+        let io_pct = io_pct_after(rec.io_pct, p.io_pct);
+        let new_profile = profile != rec.profile
+            || reserve != rec.reserve_mib
+            || island != rec.island
+            || io_pct != rec.io_pct;
         rec.trust = p.trust.unwrap_or(rec.trust);
         rec.profile = profile;
         rec.reserve_mib = reserve;
+        rec.io_pct = io_pct;
         rec.island = island;
         rec.accept = p.accept.unwrap_or(rec.accept);
         self.cfg.store.put(&rec).await.map_err(failed)?;

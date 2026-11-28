@@ -1108,8 +1108,11 @@ fn check_telemetry_range(p: &TelemetryRange) -> Result<(), Error> {
 }
 
 /// The IO limit is a percent: 1 to 100.
-fn check_io_pct(_io_pct: Option<u64>) -> Result<(), Error> {
-    Ok(())
+fn check_io_pct(io_pct: Option<u64>) -> Result<(), Error> {
+    match io_pct {
+        Some(n) if !(1..=100).contains(&n) => Err(invalid("io_pct", "1 to 100")),
+        _ => Ok(()),
+    }
 }
 
 fn check_add(p: &AddParams) -> Result<(), Error> {
