@@ -1232,7 +1232,7 @@ impl Map {
         let now: BTreeSet<String> = cards.iter().map(|c| c.0.clone()).collect();
         let mut out: Vec<Event> = cards
             .into_iter()
-            .map(|(id, job, kind, title, _open)| {
+            .map(|(id, job, kind, title)| {
                 let about = g
                     .sessions
                     .values()
@@ -2071,9 +2071,8 @@ fn card_kind(k: &str) -> CardKind {
     }
 }
 
-/// A card the store read: id, job, kind, title, and whether it is open (its state, read from the store: a card is
-/// never settled by its absence from a read).
-type Card = (String, String, String, String, bool);
+/// An open card: id, job, kind, title.
+type Card = (String, String, String, String);
 
 /// The selected plan's binding budget as the strip shows it.
 pub(crate) struct PlanBudget {
@@ -2451,7 +2450,6 @@ async fn read_store(f: &Front) -> (Vec<Event>, Vec<Card>) {
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
-                    true,
                 ))
             })?;
             for row in rows {
