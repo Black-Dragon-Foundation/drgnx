@@ -1719,6 +1719,63 @@ pub async fn settle(
     settle_with(w, None, caller, card, choice, now).await
 }
 
+/// A `mirror-confirm` card is the view of a mirror's hold: answering it is the user's `records resolve` (the choice
+/// `mine`, `record` or `discard`), which settles it in the move that leaves the hold.  `None`: CARD is another kind;
+/// `Some(false)`: the mirror no longer waits on it.
+async fn settle_mirror_confirm(
+    w: &Writer,
+    caller: &Caller,
+    card: i64,
+    choice: &str,
+) -> Result<Option<bool>, Error> {
+    let found =
+        w.db.read(move |c| {
+            Ok(opt(c.query_row(
+                "select data from card where id = ?1 and kind = 'mirror-confirm'",
+                [card],
+                |r| r.get::<_, Option<String>>(0),
+            ))?)
+        })
+        .await
+        .map_err(coord::fail)?;
+    let Some(data) = found else {
+        return Ok(None);
+    };
+    if caller.class != runstav::registry::Class::User {
+        return Err(Error {
+            code: ErrorCode::NotAllowed,
+            message: "a mirror's confirm card is the user's to answer".into(),
+            path: None,
+        });
+    }
+    let r = crate::records::mirror::Resolution::of_word(choice).ok_or_else(|| Error {
+        code: ErrorCode::InvalidParams,
+        message: format!("{choice:?} is no answer to a confirm card: mine, record or discard"),
+        path: None,
+    })?;
+    let Some(path) = card_data(data)
+        .get("path")
+        .and_then(Value::as_str)
+        .map(std::path::PathBuf::from)
+    else {
+        return Ok(Some(false));
+    };
+    let before = crate::records::mirror::state(&w.db, &path)
+        .await
+        .map_err(crate::records::structure::wire_of)?;
+    if before
+        .as_ref()
+        .and_then(crate::records::mirror::confirm_card)
+        != Some(card)
+    {
+        return Ok(Some(false));
+    }
+    crate::records::mirror::resolve(&w.db, &path, r)
+        .await
+        .map_err(crate::records::structure::wire_of)?;
+    Ok(Some(true))
+}
+
 /// `cards/settle`: an access, a close or a browser card as above (the choice checked first), any other card settled as
 /// it is. A settings card's allowed change is proposed through TOOLS after the settle committed ([`allow`]).
 pub async fn settle_with(
@@ -1729,6 +1786,9 @@ pub async fn settle_with(
     choice: String,
     now: f64,
 ) -> Result<Value, Error> {
+    if let Some(settled) = settle_mirror_confirm(w, caller, card, &choice).await? {
+        return Ok(json!(Settled { settled }));
+    }
     let refusal: Arc<Mutex<Option<Error>>> = Arc::default();
     let theirs = refusal.clone();
     let allowed: Arc<Mutex<Option<Allowed>>> = Arc::default();

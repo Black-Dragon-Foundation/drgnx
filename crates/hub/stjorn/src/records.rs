@@ -872,31 +872,12 @@ async fn forget_gone(
     Ok(())
 }
 
-/// The folder whose git rules a file at PATH answers to: a mirror's root (its row), else the repository holding it.
-async fn root_for(db: &CoordDb, path: &Path) -> Result<Option<PathBuf>, Error> {
-    if let Some(r) = mirror::root_of(db, path)
-        .await
-        .map_err(structure::wire_of)?
-    {
-        return Ok(Some(r));
-    }
-    Ok(path
-        .ancestors()
-        .skip(1)
-        .find(|a| a.join(".git").exists())
-        .map(Path::to_path_buf))
-}
-
-/// Whether the file at PATH is git-ignored now, under the folder [`root_for`] names.  A file under no such folder, or a
-/// root whose rules cannot be read, says no.
+/// Whether the file at PATH is git-ignored now ([`ignore::git_ignored`], under a mirror's root when it has one).
 async fn ignored_now(db: &CoordDb, path: &Path) -> Result<bool, Error> {
-    let Some(root) = root_for(db, path).await? else {
-        return Ok(false);
-    };
-    let Ok(rel) = path.strip_prefix(&root) else {
-        return Ok(false);
-    };
-    Ok(GitIgnore::load(&root).is_ok_and(|g| g.ignored(rel, false)))
+    let root = mirror::root_of(db, path)
+        .await
+        .map_err(structure::wire_of)?;
+    Ok(ignore::git_ignored(root.as_deref(), path))
 }
 
 /// One imported file read at a time: two reads of one file never land out of order.

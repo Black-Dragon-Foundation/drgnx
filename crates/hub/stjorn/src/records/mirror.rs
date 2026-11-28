@@ -14,6 +14,10 @@
 //!   the hub did not write are an edit, stored and applied, and the render comes after it.
 //! - **Restart from the row.** [`restart`] finishes every mirror from its row alone (the file only compared with the
 //!   digests the row names); twice is once.
+//! - **The confirm card is the hold's view.** [`put`] makes the `mirror-confirm` card as a mirror enters a
+//!   `needs-confirm` hold and withdraws it as the mirror leaves it; [`resolve`] (the card's answer too) settles it first.
+//! - **A git-ignored file is no mirror.** Every render but the adoption's asks git's rules first: a file that became
+//!   ignored is detached in that move, never rewritten.
 //!
 //! Every public move takes the mirrors' queue first, so the moves run one after the other in the order they came
 //! ([`super::worker::Worker`] is the hub's one sender).
@@ -22,9 +26,11 @@ use super::adopt::user_meta;
 use super::structure::{self, villa_of};
 use super::{Piece, RecordKind, data_of, kind_of, pieces_in};
 use crate::coord::fail;
+use norn::lifecycle::card::WithdrawWhy;
 use norn::lifecycle::task as life;
 use norn::scope::Caller;
 use norn::store::{CoordDb, CoordError, WTx};
+use norn::write::cards;
 use saga::record::ParseProblem;
 use saga::view;
 use serde::{Deserialize, Serialize};
@@ -231,6 +237,24 @@ pub enum Resolution {
     Discard,
 }
 
+impl Resolution {
+    /// The answer's word (`records resolve`'s, and the confirm card's choice).
+    pub fn word(self) -> &'static str {
+        match self {
+            Resolution::Mine => "mine",
+            Resolution::Record => "record",
+            Resolution::Discard => "discard",
+        }
+    }
+
+    /// The answer a word names (none: no answer).
+    pub fn of_word(w: &str) -> Option<Resolution> {
+        [Resolution::Mine, Resolution::Record, Resolution::Discard]
+            .into_iter()
+            .find(|r| r.word() == w)
+    }
+}
+
 /// What moves a mirror.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -265,7 +289,8 @@ pub struct Exit {
     pub to: &'static [&'static str],
 }
 
-const AT_REST: &[&str] = &["rendering", "clean", "applying", "held"];
+/// Where a restart of a cut render may go: back at rest, or detached when its file became git-ignored.
+const AT_REST: &[&str] = &["rendering", "clean", "applying", "held", "detached"];
 
 /// Every exit of every state (`none`: no row yet).  A move not in it is refused by [`put`].
 pub const EXITS: &[Exit] = &[
@@ -299,20 +324,21 @@ pub const EXITS: &[Exit] = &[
         event: "forget",
         to: &["detached"],
     },
+    // a render's move: detached instead when the file became git-ignored
     Exit {
         from: "clean",
         event: "records-changed",
-        to: &["rendering", "clean"],
+        to: &["rendering", "clean", "detached"],
     },
     Exit {
         from: "clean",
         event: "file-seen",
-        to: &["applying", "rendering"],
+        to: &["applying", "rendering", "detached"],
     },
     Exit {
         from: "clean",
         event: "restart",
-        to: &["rendering", "clean"],
+        to: &["rendering", "clean", "detached"],
     },
     Exit {
         from: "clean",
@@ -322,7 +348,7 @@ pub const EXITS: &[Exit] = &[
     Exit {
         from: "applying",
         event: "file-seen",
-        to: &["rendering", "clean", "held"],
+        to: &["rendering", "clean", "held", "detached"],
     },
     Exit {
         from: "applying",
@@ -337,7 +363,7 @@ pub const EXITS: &[Exit] = &[
     Exit {
         from: "held",
         event: "resolve",
-        to: &["applying", "rendering", "clean"],
+        to: &["applying", "rendering", "clean", "detached"],
     },
     Exit {
         from: "held",
@@ -446,16 +472,52 @@ fn row_of(conn: &urdr::Connection, path: &Path) -> Result<Option<Row>, CoordErro
     }
 }
 
+/// The confirm card a state waits on (none: no `needs-confirm` hold, or its card not made yet).
+pub(crate) fn confirm_card(s: &State) -> Option<i64> {
+    match s {
+        State::Held {
+            why: HoldReason::NeedsConfirm { card, .. },
+            ..
+        } => *card,
+        _ => None,
+    }
+}
+
+/// The card that asks the user to confirm edit EDIT of PATH, which sets FIELDS: a new open `mirror-confirm` card.
+fn new_confirm_card(
+    tx: &mut WTx<'_>,
+    path: &Path,
+    edit: i64,
+    fields: &[String],
+) -> Result<i64, CoordError> {
+    cards::card_create(
+        tx,
+        cards::NewCard {
+            kind: Some("mirror-confirm".into()),
+            title: Some(format!(
+                "Confirm the edit of {}: it sets {}",
+                path.display(),
+                fields.join(", ")
+            )),
+            data: Some(json!({"path": shown(path), "edit": edit, "fields": fields})),
+            ..Default::default()
+        },
+        now(),
+    )
+}
+
 /// The one writer of a mirror's state: PATH moved by EVENT to TO, refused when [`EXITS`] has no such move.  A move
-/// to `detached` clears the pieces' `records.mirror` mark, and a move from none or `detached` sets it, in this tx.
+/// to `detached` clears the pieces' `records.mirror` mark, and a move from none or `detached` sets it, in this tx.  The
+/// confirm card is the hold's view: made as a `needs-confirm` hold is entered (its id kept in the hold), withdrawn as
+/// the hold is left (a card the user answered, [`resolve`], is settled already and stays so).
 fn put(tx: &mut WTx<'_>, path: &Path, event: &'static str, to: &State) -> Result<(), CoordError> {
-    let word = match tx.sql().query_row(
-        "select state from mirror where path = ?1",
+    let (word, before) = match tx.sql().query_row(
+        "select state, data from mirror where path = ?1",
         [shown(path)],
-        |r| r.get::<_, String>(0),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
     ) {
-        Ok(w) => w,
-        Err(urdr::SqliteError::QueryReturnedNoRows) => "none".to_owned(),
+        Ok((w, d)) => (w, of_row(&d).ok()),
+        Err(urdr::SqliteError::QueryReturnedNoRows) => ("none".to_owned(), None),
         Err(e) => return Err(e.into()),
     };
     let from = word.as_str();
@@ -466,6 +528,24 @@ fn put(tx: &mut WTx<'_>, path: &Path, event: &'static str, to: &State) -> Result
             to.word()
         )));
     }
+    let mut to = to.clone();
+    if let State::Held {
+        why: HoldReason::NeedsConfirm { fields, card },
+        edit,
+        ..
+    } = &mut to
+        && card.is_none()
+    {
+        *card = Some(new_confirm_card(tx, path, *edit, fields)?);
+    }
+    if let Some(old) = before.as_ref().and_then(confirm_card)
+        && confirm_card(&to) != Some(old)
+    {
+        let why = norn::lifecycle::Reason::new("the mirror's hold ended")
+            .map_err(|r| CoordError::Refused(r.to_string()))?;
+        cards::card_withdraw_for(tx, old, WithdrawWhy::Moot(why), now())?;
+    }
+    let to = &to;
     let data = to_row(to).map_err(json_err)?;
     tx.sql().execute(
         "update mirror set state = ?2, data = ?3, at = ?4 where path = ?1",
@@ -715,7 +795,8 @@ fn pushed(renders: &[Digest], d: &Digest) -> Vec<Digest> {
 }
 
 /// The render of ROW committed (EVENT, for CAUSE, the file believed to hold BASE): the text to write, or none when
-/// the file already holds it (then the mirror is clean).
+/// the file already holds it (then the mirror is clean).  A file that became git-ignored is detached instead, in this
+/// move, and never written (RF5); an adoption is not asked (the import adopts no ignored file).
 fn begin_render(
     tx: &mut WTx<'_>,
     row: &Row,
@@ -723,6 +804,18 @@ fn begin_render(
     cause: Cause,
     base: Base,
 ) -> Result<Option<String>, CoordError> {
+    if event != "adopt" && super::ignore::git_ignored(row.root.as_deref().map(Path::new), &row.path)
+    {
+        put(
+            tx,
+            &row.path,
+            event,
+            &State::Detached {
+                why: DetachWhy::Ignored,
+            },
+        )?;
+        return Ok(None);
+    }
     let (text, stamps) = render_in(tx, row)?;
     let target = view::digest(&text);
     if base.on_disk.as_ref() == Some(&target) {
@@ -956,7 +1049,6 @@ fn decide(
     tx: &mut WTx<'_>,
     row: &Row,
     text: &str,
-    edit: i64,
     author: &Author,
     base: &Base,
     force: bool,
@@ -1094,23 +1186,10 @@ fn decide(
         }
     }
     if !force && *author != Author::User && !fields.is_empty() {
-        let card = norn::write::cards::card_create(
-            tx,
-            norn::write::cards::NewCard {
-                kind: Some("mirror-confirm".into()),
-                title: Some(format!(
-                    "Confirm the edit of {}: it sets {}",
-                    path.display(),
-                    fields.join(", ")
-                )),
-                data: Some(json!({"path": shown(path), "edit": edit, "fields": fields})),
-                ..Default::default()
-            },
-            now(),
-        )?;
+        // the card is made by the move into the hold ([`put`])
         return Ok(Outcome::Hold(HoldReason::NeedsConfirm {
             fields,
-            card: Some(card),
+            card: None,
         }));
     }
     // a blocked status line is the lifecycle's: a wait, a question, or a refusal (held, nothing applied)
@@ -1237,7 +1316,7 @@ fn apply_in(tx: &mut WTx<'_>, path: &Path) -> Result<Option<String>, CoordError>
         // the edit is gone (it cannot be, but nothing is lost): the file is rendered from the records
         return begin_render(tx, &row, "file-seen", Cause::Applied, disk.unwrap_or(base));
     };
-    match decide(tx, &row, &text, edit, &author, &base, force)? {
+    match decide(tx, &row, &text, &author, &base, force)? {
         Outcome::Hold(why) => {
             set_edit_kind(tx, edit, "held")?;
             put(tx, path, "file-seen", &State::Held { why, edit, base })?;
@@ -1410,6 +1489,14 @@ pub async fn resolve(db: &CoordDb, path: &Path, r: Resolution) -> villa::Result<
     let State::Held { edit, base, .. } = row.state.clone() else {
         return Ok(row.state);
     };
+    // the user's answer is the confirm card's: settled with it, in the move that leaves the hold
+    let card = confirm_card(&row.state);
+    let answer = move |tx: &mut WTx<'_>| -> Result<(), CoordError> {
+        if let Some(c) = card {
+            cards::card_settle(tx, c, r.word(), now())?;
+        }
+        Ok(())
+    };
     match r {
         Resolution::Mine => {
             if row.kind == DECISION {
@@ -1420,6 +1507,7 @@ pub async fn resolve(db: &CoordDb, path: &Path, r: Resolution) -> villa::Result<
             }
             let p = path.to_path_buf();
             db.write(user_meta("records:mirror"), move |tx| {
+                answer(tx)?;
                 set_edit_kind(tx, edit, "pending")?;
                 put(
                     tx,
@@ -1442,6 +1530,7 @@ pub async fn resolve(db: &CoordDb, path: &Path, r: Resolution) -> villa::Result<
             let p = path.to_path_buf();
             let text = db
                 .write(user_meta("records:mirror"), move |tx| {
+                    answer(tx)?;
                     set_edit_kind(tx, edit, "discarded")?;
                     let held = edit_text(tx.sql(), edit)?.map(|(_, d)| d);
                     let row = row_of(tx.sql(), &p)?.ok_or_else(|| {
@@ -1513,39 +1602,7 @@ async fn attach_in(
     );
     let text = db
         .write(user_meta("records:mirror"), move |tx| {
-            let was = row_of(tx.sql(), &p)?;
-            if was
-                .as_ref()
-                .is_some_and(|r| !matches!(r.state, State::Detached { .. }))
-            {
-                return Ok(None);
-            }
-            tx.sql().execute(
-                "insert into mirror (path, head, kind, root, state, data, at) values (?1, ?2, ?3, ?4, 'none', '{}', ?5) \
-                 on conflict (path) do update set head = ?2, kind = ?3, root = coalesce(?4, root)",
-                (shown(&p), &head, &kind, &root, now()),
-            )?;
-            // a fresh row is `none` until its first move; a detached one stays detached until it
-            let row = Row {
-                path: p.clone(),
-                head,
-                kind,
-                root,
-                state: State::Detached {
-                    why: DetachWhy::Forgot,
-                },
-            };
-            begin_render(
-                tx,
-                &row,
-                "adopt",
-                Cause::Adopted,
-                Base {
-                    on_disk: now_disk,
-                    stamps: BTreeMap::new(),
-                    renders: Vec::new(),
-                },
-            )
+            attach_row(tx, &p, head, kind, root, now_disk)
         })
         .await
         .map_err(coord)?;
@@ -1553,6 +1610,83 @@ async fn attach_in(
         Some(t) => write_render(db, path, t).await,
         None => Ok(()),
     }
+}
+
+/// [`attach_in`]'s transaction: the row of P (HEAD, KIND, ROOT; the file holding NOW_DISK) made or taken again, and its
+/// first render committed: the text to write next.  A mirror that is one already is left as it is.
+fn attach_row(
+    tx: &mut WTx<'_>,
+    p: &Path,
+    head: String,
+    kind: String,
+    root: Option<String>,
+    now_disk: Option<Digest>,
+) -> Result<Option<String>, CoordError> {
+    let was = row_of(tx.sql(), p)?;
+    if was
+        .as_ref()
+        .is_some_and(|r| !matches!(r.state, State::Detached { .. }))
+    {
+        return Ok(None);
+    }
+    tx.sql().execute(
+        "insert into mirror (path, head, kind, root, state, data, at) values (?1, ?2, ?3, ?4, 'none', '{}', ?5) \
+         on conflict (path) do update set head = ?2, kind = ?3, root = coalesce(?4, root)",
+        (shown(p), &head, &kind, &root, now()),
+    )?;
+    // a fresh row is `none` until its first move; a detached one stays detached until it
+    let row = Row {
+        path: p.to_path_buf(),
+        head,
+        kind,
+        root,
+        state: State::Detached {
+            why: DetachWhy::Forgot,
+        },
+    };
+    begin_render(
+        tx,
+        &row,
+        "adopt",
+        Cause::Adopted,
+        Base {
+            on_disk: now_disk,
+            stamps: BTreeMap::new(),
+            renders: Vec::new(),
+        },
+    )
+}
+
+/// A new record file at PATH (under ROOT, of row kind KIND) made a mirror in the caller's one transaction (META):
+/// IMPORT puts the file's records in the graph and answers their head and T; the mirror's row and first render (the
+/// pieces' mark) are written in that same tx, so a revert of it takes the records and the mark together.  The file is
+/// written after, as every render is.
+pub async fn create<T: Send + 'static>(
+    db: &CoordDb,
+    path: &Path,
+    kind: &str,
+    root: Option<&Path>,
+    meta: TxMeta,
+    import: impl FnOnce(&mut WTx<'_>) -> Result<(String, T), CoordError> + Send + 'static,
+) -> villa::Result<(State, T)> {
+    let _queue = QUEUE.lock().await;
+    let now_disk = disk(path).map(|t| view::digest(&t));
+    let (p, kind, root) = (
+        path.to_path_buf(),
+        kind.to_owned(),
+        root.map(|r| r.to_string_lossy().into_owned()),
+    );
+    let (text, t) = db
+        .write(meta, move |tx| {
+            let (head, t) = import(tx)?;
+            Ok((attach_row(tx, &p, head, kind, root, now_disk)?, t))
+        })
+        .await
+        .map_err(coord)?;
+    if let Some(text) = text {
+        write_render(db, path, text).await?;
+    }
+    Ok((now_state(db, path).await?, t))
 }
 
 /// The root a mirror at PATH was adopted under (none: not known).

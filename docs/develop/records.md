@@ -69,7 +69,10 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   `gix-ignore` with no `git` process (`records::ignore::GitIgnore`). A git-ignored folder is not entered at all (the
   org folder's repositories, `.claude/worktrees/`), so its files are not listed one by one. A file already adopted
   that is now skipped is forgotten at the next full import, like a deleted one; a sync never reads or rewrites a file
-  over the limit, nor one that became git-ignored (its adoption mark holds the root whose rules are asked, whether an import or a `records/write` adopted it). `--path` on a skipped file is refused (`FILE is over 2 MiB` / `FILE is git-ignored`).
+  over the limit, nor one that became git-ignored (its adoption mark holds the root whose rules are asked, whether an
+  import or a `records/write` adopted it; a mirror's render detaches it, "Records and their mirrors"). `--path` on a
+  skipped file is refused (`FILE is over 2 MiB` / `FILE is git-ignored`). An import compares a piece's data as the
+  merge patch it would write: keys other writers keep on a piece (a ledger's marks) make no change.
 - **Not for this project.** `records/forget-root {root}` (the user only; `ratatoskr graph forget-root ROOT`) retires
   every record of a file under ROOT, with the links and rulings those files made and their mirror rows
   (detached, `forgot`), and turns ROOT's `records.adopt` off. It answers `{pieces, files}`. No file is read, written or touched:
@@ -183,6 +186,13 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   change of a field only the user may set, until the user confirms it), `read-only` (a
   decision's mirror) or `blocked` (a `**Status:** blocked — x` the task's lifecycle refuses). The user answers with
   `records/resolve`, or edits again.
+- **The confirm card is the hold's view.** A `needs-confirm` hold has one open `mirror-confirm` card (`{path, edit,
+  fields}`), made by the move that enters the hold (`mirror::put`, its id kept in the hold) and withdrawn (`moot`) by
+  every move that leaves it: a newer edit, `forget`, a detach. Answering it (`cards/settle`, the user only; the choice
+  `mine`, `record` or `discard`) is `records/resolve` with that answer, and `records/resolve` settles the card in its
+  own transaction. A restart keeps the hold and its card.
+- **A git-ignored file is no mirror.** Every render but the adoption's asks the git rules of the mirror's root first: a
+  file that became ignored is moved to `detached {ignored}` by that move (its pieces' marks cleared), never written.
 
 - **Adopting, once.** `records/adopt {root, paths, dry_run?, ledgers?}` (the user; `ratatoskr records adopt PATH…
   [--root ORG] [--dry-run] [--ledgers]`) parses each file into records (statuses through `saga::status::adopt_status`: `review` becomes
@@ -399,8 +409,9 @@ answers the head, every section (`key`, `id`, `heading`, `body`, `conflict`), th
 - **New record:** `path`, `title` and a project (an agent's is its own) are needed and `base_version` is 0. `path` is
   exactly `docs/specs/<repo>/<name>.md` (or `docs/decisions/…`; `docs/plans/…` for a plan) under the project root: plain
   components of letters, digits, `.`, `_`, `-`; `.md` in lower case; no link on the way, no nested `.git`, not there yet.
-  The hub creates the file with `create_new` from `saga::spec::new_text`, imports it as the caller and makes it a
-  mirror, in one transaction. A failed import removes the file.
+  The hub creates the file with `create_new` from `saga::spec::new_text`, then imports it as the caller and makes it a
+  mirror in one transaction (`mirror::create`: the records, the mirror row and its pieces' mark), so a revert of that
+  transaction takes them together. A failed write removes the file.
 - **Existing record:** `base_version` must equal the file's current version, else `held: the record changed since
   version B (now V); read it again` and nothing is written. A section with a `key` is replaced; one without is new,
   after `after` or last; `remove` drops sections; an unknown key, a heading with a line break or a leading `#`, or a
