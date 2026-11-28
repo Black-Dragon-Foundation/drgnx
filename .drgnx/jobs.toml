@@ -73,7 +73,7 @@ split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
 caches = ["cargo-home", "sccache"]
-mem = [2048, 12288]
+mem = [2048, 22528]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
 
 [[stage]]
@@ -83,13 +83,14 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-# two steps, so the largest crate's library and its library test never compile together under the memory cap
+# two steps, so the largest crate's library and its library test never compile together under the memory cap (22 GiB,
+# -j 12 then -j 8)
 run = [
   "bash", "-c",
-  'cargo build --locked --workspace --lib --bins -j 3 --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j 2 --features ratatoskr/test-hooks,ferja/test-hooks',
+  'cargo build --locked --workspace --lib --bins -j 12 --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j 8 --features ratatoskr/test-hooks,ferja/test-hooks',
 ]
 caches = ["cargo-home", "sccache"]
-mem = [2048, 12288]
+mem = [2048, 22528]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
 
 [[stage]]
@@ -106,14 +107,14 @@ uses = [
 run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; exec "$@"',
   "{art:hub-grammars}",
-  "cargo", "nextest", "run", "--locked", "--no-fail-fast", "--retries", "0", "--workspace",
+  "cargo", "nextest", "run", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16",
   "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
 ]
 parser = "junit"
 select = "args:--filterset=binary_id(={class}) & test(={test})"
 class = "io-heavy"
 caches = ["cargo-home", "sccache"]
-mem = [2048, 12288]
+mem = [2048, 22528]
 expect = { min-ran = 1 }
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}" }
 
