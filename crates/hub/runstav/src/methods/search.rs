@@ -1861,7 +1861,7 @@ pub struct ExportParams {
 impl ExportParams {
     /// Whether the pack takes the history: only when the caller asked (`history: true`).
     pub fn wants_history(&self) -> bool {
-        true
+        self.history == Some(true)
     }
 }
 

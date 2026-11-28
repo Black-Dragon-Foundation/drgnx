@@ -2005,7 +2005,7 @@ impl Hub {
             }
         };
         let created = clock::wall_secs() as i64;
-        let history = if p.history == Some(true) {
+        let history = if p.wants_history() {
             project.history_sync().await.map_err(project_error)?;
             Some(project.history().await.map_err(project_error)?)
         } else {
