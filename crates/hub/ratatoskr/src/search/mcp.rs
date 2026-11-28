@@ -283,11 +283,32 @@ fn strip_nulls(mut v: Value) -> Value {
     v
 }
 
-/// The tool's text answer.
+/// The exact lines a text answer shows at most; the rest are counted.
+const EXACT_SHOWN: usize = 200;
+
+/// The tool's text answer: the exact group first, as `path:line: text` in path and line order, then the ranked hits.
 pub fn render(a: &w::QueryAnswer) -> String {
     let mut out = String::new();
-    if a.hits.is_empty() {
+    if a.hits.is_empty() && a.exact.is_empty() {
         out.push_str("no results\n");
+    }
+    for e in a.exact.iter().take(EXACT_SHOWN) {
+        out.push_str(&format!("{}:{}: {}\n", e.path, e.line, e.text));
+    }
+    if a.exact.len() > EXACT_SHOWN {
+        out.push_str(&format!(
+            "… {} more exact matches\n",
+            a.exact.len() - EXACT_SHOWN
+        ));
+    }
+    if !a.moved.is_empty() {
+        out.push_str(&format!(
+            "changed since the index read them, not searched: {}\n",
+            a.moved.join(", ")
+        ));
+    }
+    if !a.exact.is_empty() && !a.hits.is_empty() {
+        out.push('\n');
     }
     for h in &a.hits {
         out.push_str(&format!(
@@ -745,6 +766,9 @@ pub fn render_usages(name: &str, a: &w::UsagesAnswer) -> String {
         }
         None => usage_lines(&mut out, name, &a.defined, &a.usages),
     }
+    if let Some(next) = &a.next {
+        out.push_str(&format!("more: cursor {next}\n"));
+    }
     out.push('\n');
     out.push_str(&fresh_line(&a.fresh));
     out.push('\n');
@@ -896,6 +920,8 @@ struct UsagesArgs {
     #[serde(default)]
     k: Option<u32>,
     #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
     worktree: Option<String>,
 }
 
@@ -930,6 +956,7 @@ impl Tool<SearchCtx> for FindUsages {
                 "names": names_schema(),
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "all by default; tests ranked after code"},
                 "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many places; 20 by default"},
+                "cursor": {"type": "string", "maxLength": 100, "description": "the `next` an answer ended with: the page after it (one name)"},
                 "worktree": worktree_schema()
             },
             "additionalProperties": false
@@ -956,6 +983,7 @@ impl Tool<SearchCtx> for FindUsages {
                 ("names", json!(a.names)),
                 ("scope", json!(a.scope)),
                 ("k", json!(a.k)),
+                ("cursor", json!(a.cursor)),
             ] {
                 if !v.is_null() {
                     params[key] = v;

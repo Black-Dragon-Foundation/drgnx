@@ -1579,6 +1579,38 @@ The test fixtures' form spans come from the Emacs reader: `tests/fixtures/elisp/
 each `NAME.el` next to it (run it once in a Nidhogg 31 container, `emacs --batch -Q -l …/gen.el`), and the test holds
 the grammar's top-level spans to them.
 
+### The snapshot, the one admission and exact search
+
+One engine for every mode, over one snapshot:
+
+- **The snapshot owner** (`hrafn::snapshot`). `CodeStore::apply(Vec<Change>)` is the one writer of the corpus
+  tables (`file`, `tree`, `chunk`, `symbol`, `ref`, `path_key`, their FTS tables) and the index's meta keys; a test
+  reads the crate's sources for any other statement that writes them. A batch that changes what a view holds moves
+  the store's `epoch` (meta, in the same transaction; durable, only up, a reset included). `CodeStore::snapshot(view)`
+  is the view's `path → blob` map at one epoch, and `symbols`, `outline` and the exact scan name the epoch and blob
+  they read. The meta row `instance` is a UUID made with the store and again by a reset: a reader's cursor is
+  `(store, instance, epoch)`.
+- **No migrations before the launch.** The schema (`hrafn::schema`) changes in place and `SCHEMA_VERSION` moves up;
+  `CodeStore::open` removes a store of another version and the next pass rebuilds it from the tree.
+- **The one admission** (`Rules::admit`, `files::visible_name`). The listing keeps a row for every readable file the
+  rules do not leave out, parsed or not: a dot path, a secret-looking name, a file `.gitattributes` marks generated
+  or vendored, a binary one (a NUL in its first 8000 bytes) and one over 1 MiB are listed by their blob alone
+  (`file.parsed = 0`: no chunks, symbols or references), for the exact modes. Visibility is per caller and per query:
+  a dot path and a gitignored file need `include_ignored`; a secret-looking name is never shown to an agent, and to
+  the user only with `include_ignored`. The wire's `search/query` is always an agent's admission.
+- **Exact search** (`hrafn::exact`). `scan(snapshot, root, door, query)` runs `grep-regex` and `grep-searcher` over
+  the visible files of one snapshot (and the gitignored ones with `include_ignored`), in path order. A file's bytes
+  count only when their git blob id is the snapshot's; the door is asked once for the others (git's conversions), and
+  a file whose blob still differs is `moved`, not searched. Case is smart by default, `word` and multi-line matches
+  are asked for; a binary file is skipped and said. The answer is `complete` only when every visible file was searched
+  to its end and no limit (10 000) cut it. `edit_set` turns an answer into `(path, blob, range, captures, new_text)`
+  (`$1`, `${name}`, `$$` expanded), and `check` names the files a newer snapshot holds at another blob, or not at all.
+- **The planner** (`search/query`'s `mode`): `text`, `regex` and `pattern` (with `lang`) answer the exact group alone;
+  `auto` and `name` (the text as a whole word) put it before the ranked hits; `meaning` is the ranked hits alone. Every
+  answer has `epoch` and `complete` (never while a worktree seeds: the base answered), `exact` and `moved`.
+  `search/usages` pages with `cursor` (`<epoch>:<offset>`, from the page's `next`); a cursor of an older epoch is
+  refused (`invalid-params`, `cursor`).
+
 ### Structural search
 
 `hrafn::structural` matches a code pattern with metavariables (ast-grep's syntax) in a file's syntax tree, for the
@@ -1593,9 +1625,10 @@ Go). The engine stays behind the module, so a bump or a swap touches nothing els
 - `Pattern::find(bytes)` gives the outermost matches: bytes, line and column (characters) of the start and end, each
   named metavariable's text, and the rewrite template's expansion. Bytes that are not UTF-8 are skipped with a reason.
 - `Pattern::literals()` lists the pattern's names that are not metavariables (identifiers, symbols; never strings or
-  numbers, which can be written several ways). A file that matches holds every one, so the hub reads only the files
-  `hrafn::grep` finds holding the longest (`Query::first`: each file's first match only). The golden test
-  `the_pre_filter_never_drops_a_match` holds that over a corpus per language.
+  numbers, which can be written several ways). A file that matches holds every one, so the view read only the files
+  holding the longest (its search was `hrafn::grep`, which `hrafn::exact` replaces: `view/REPLACED.md`). The golden
+  test `the_pre_filter_never_drops_a_match` holds that over a corpus per language. `search/query`'s `pattern` mode
+  runs it through `hrafn::exact::scan_pattern` (below).
 
 The hub's side is `view/search/pattern.rs`: `FindQuery::Pattern {pattern, lang?}` runs on the search's thread over
 Text's files (scopes and globs apply), and each match carries a `Span` mark (lines past its first, its metavariables)

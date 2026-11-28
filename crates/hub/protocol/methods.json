@@ -43512,6 +43512,62 @@
             "maxLength": 1048576,
             "type": "string"
           },
+          "QueryCase": {
+            "description": "How case counts in an exact mode.",
+            "oneOf": [
+              {
+                "enum": [
+                  "sensitive"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "smart",
+                "description": "Any case unless the text has an upper-case letter (the default).",
+                "type": "string"
+              },
+              {
+                "const": "insensitive",
+                "description": "Unicode simple case folding.",
+                "type": "string"
+              }
+            ]
+          },
+          "QueryMode": {
+            "description": "How a query reads its text (Hrafn one-engine design §3, \"The planner\").",
+            "oneOf": [
+              {
+                "const": "auto",
+                "description": "Every mode that applies: the exact hits of the text first (a complete group), then the ranked ones.",
+                "type": "string"
+              },
+              {
+                "const": "text",
+                "description": "The text as it is: every match, complete.",
+                "type": "string"
+              },
+              {
+                "const": "regex",
+                "description": "A regular expression (the regex crate's syntax): every match, complete.",
+                "type": "string"
+              },
+              {
+                "const": "name",
+                "description": "A name: its definitions, then the text's exact hits as a whole word.",
+                "type": "string"
+              },
+              {
+                "const": "pattern",
+                "description": "A structural pattern (`$A` metavariables) in the language `lang` names: every match.",
+                "type": "string"
+              },
+              {
+                "const": "meaning",
+                "description": "Ranked by meaning alone (names, keywords and vectors fused).",
+                "type": "string"
+              }
+            ]
+          },
           "Scope": {
             "description": "Which files a query looks in.",
             "oneOf": [
@@ -43540,14 +43596,50 @@
               "null"
             ]
           },
+          "case": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/QueryCase"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Default `smart`."
+          },
+          "include_ignored": {
+            "description": "Ignored files too: gitignored files and dot paths. A secret-looking file is never answered on the wire.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "k": {
-            "description": "How many hits, 1 to 100; default 10.",
+            "description": "How many ranked hits, 1 to 100; default 10. The exact group is complete up to 10 000 hits.",
             "format": "uint32",
             "minimum": 0,
             "type": [
               "integer",
               "null"
             ]
+          },
+          "lang": {
+            "description": "`pattern`'s language, as a file's language is named (`rust`, `python`, …).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/QueryMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Default `auto`."
           },
           "root": {
             "$ref": "#/$defs/AbsPath",
@@ -43566,6 +43658,13 @@
           },
           "text": {
             "$ref": "#/$defs/Prompt"
+          },
+          "word": {
+            "description": "Whole words only (the exact modes).",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -43577,6 +43676,44 @@
       },
       "result": {
         "$defs": {
+          "ExactHit": {
+            "additionalProperties": false,
+            "description": "One exact match.",
+            "properties": {
+              "end": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "line": {
+                "description": "Its first line, from 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "start": {
+                "description": "Its bytes in the file: `start` to `end`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "text": {
+                "description": "Its first line, without the line end.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "line",
+              "start",
+              "end",
+              "text"
+            ],
+            "type": "object"
+          },
           "Hit": {
             "additionalProperties": false,
             "description": "One hit.",
@@ -43706,6 +43843,23 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "complete": {
+            "description": "The exact group is the view's whole answer: every visible text file searched to its end, nothing cut by the\nlimit, no file moved since the snapshot, and the view's own rows applied (a seeding worktree is not).",
+            "type": "boolean"
+          },
+          "epoch": {
+            "description": "The snapshot every part of the answer was read from (the store's epoch; it only moves up).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exact": {
+            "description": "The exact hits (`text`, `regex`, `name`, `pattern`, and first in `auto`), by path then line.",
+            "items": {
+              "$ref": "#/$defs/ExactHit"
+            },
+            "type": "array"
+          },
           "hits": {
             "items": {
               "$ref": "#/$defs/Hit"
@@ -43733,6 +43887,13 @@
               "null"
             ]
           },
+          "moved": {
+            "description": "The files whose bytes changed after the snapshot: not searched.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "notice": {
             "description": "Why there are no vectors, or what else the reader should know.",
             "type": [
@@ -43748,7 +43909,9 @@
           "hits",
           "lag",
           "lag_line",
-          "view"
+          "view",
+          "epoch",
+          "complete"
         ],
         "title": "QueryAnswer",
         "type": "object"
@@ -43795,7 +43958,7 @@
             "oneOf": [
               {
                 "additionalProperties": false,
-                "description": "Text or a regular expression (`hrafn::grep`).",
+                "description": "Text or a regular expression (`hrafn::exact`).",
                 "properties": {
                   "case": {
                     "type": [
@@ -44261,7 +44424,7 @@
             "oneOf": [
               {
                 "additionalProperties": false,
-                "description": "Text or a regular expression (`hrafn::grep`).",
+                "description": "Text or a regular expression (`hrafn::exact`).",
                 "properties": {
                   "case": {
                     "type": [
@@ -44564,7 +44727,7 @@
             "oneOf": [
               {
                 "additionalProperties": false,
-                "description": "Text or a regular expression (`hrafn::grep`).",
+                "description": "Text or a regular expression (`hrafn::exact`).",
                 "properties": {
                   "case": {
                     "type": [
@@ -45997,8 +46160,15 @@
               "null"
             ]
           },
+          "cursor": {
+            "description": "The `next` of the page before: the page after it, read at the same epoch. A cursor of an older epoch is\nrefused (`invalid-params`, `cursor`): ask again from the first page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "k": {
-            "description": "1 to 100; default 20.",
+            "description": "The page size, 1 to 100; default 20.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -46248,6 +46418,13 @@
           },
           "fresh": {
             "$ref": "#/$defs/Fresh"
+          },
+          "next": {
+            "description": "The cursor of the next page (one NAME only); none: this was the last.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "usages": {
             "items": {
