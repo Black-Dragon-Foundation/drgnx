@@ -92,7 +92,10 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-/// [C] A check of one stage (`true` in the runner's base image, by digest) through the CLI: the hub adds `r1` as a
+/// What the row's stage prints on the runner.
+const RAN: &str = "the real path ran on r1";
+
+/// [C] A check of one stage (`echo` in the runner's base image, by digest) through the CLI: the hub adds `r1` as a
 /// runner, proves it with its health check, places the stage there (the fleet's hub has no podman: placement keeps the
 /// container stage off it), and the check
 /// exits 0 with `ok rc=0` in its summary and the stage's log beside it. The job store has the job ended as a pass,
@@ -168,7 +171,7 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         wt.join(".drgnx/jobs.toml"),
         format!(
             "jobs = 1\nproject = \"real-path\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{image}\"\n\n\
-             [[stage]]\nname = \"ok\"\ntoolchain = \"base\"\nrun = [\"true\"]\ninputs = [\"README\"]\n\n\
+             [[stage]]\nname = \"ok\"\ntoolchain = \"base\"\nrun = [\"echo\", \"{RAN}\"]\ninputs = [\"README\"]\n\n\
              [pipelines]\nall = [\"ok\"]\n"
         ),
     )
@@ -221,15 +224,11 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         hub.stderr_text()
     );
     assert_eq!(summary.trim(), "ok rc=0", "{text}");
-    let logs: Vec<PathBuf> = std::fs::read_dir(&out)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "log"))
-        .collect();
+    // the line the stage printed on r1 came back in its log
+    let log = ratatoskr::fsio::read_to_string(out.join("ok.log")).unwrap_or_default();
     assert!(
-        !logs.is_empty(),
-        "the stage's log is in {}: {text}",
+        log.contains(RAN),
+        "the stage's log in {}: {log:?}\n{text}",
         out.display()
     );
     // the store: the stage's job ended as a pass, and it ran on the runner
