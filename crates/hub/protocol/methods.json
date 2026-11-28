@@ -37238,6 +37238,15 @@
             "maxLength": 255,
             "type": "string"
           },
+          "io_pct": {
+            "description": "The IO gate's limit, percent (`--io-pct`, 1 to 100): no job starts while the runner's IO `full avg10` is above it\n(default the profile's).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "name": {
             "anyOf": [
               {
@@ -39457,6 +39466,15 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "io_pct": {
+            "description": "The IO gate's limit, percent (`--io-pct`, 1 to 100); a change reconnects the runner, so it applies at once.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
             ]
           },
           "island": {

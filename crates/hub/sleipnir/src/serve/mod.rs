@@ -2865,13 +2865,10 @@ mod config_tests {
         let base = Limits::for_profile(Profile::Dedicated, 0, 1);
         let none = with(&[]).unwrap();
         assert_eq!(none.io_pct, None);
-        assert_eq!(
-            none.limits(base.clone()).unwrap().psi.io_full10,
-            base.psi.io_full10
-        );
+        assert_eq!(none.limits(base).unwrap().psi.io_full10, base.psi.io_full10);
         let c = with(&["--io-pct", "35"]).unwrap();
         assert_eq!(c.io_pct, Some(35));
-        assert_eq!(c.limits(base.clone()).unwrap().psi.io_full10, 35.0);
+        assert_eq!(c.limits(base).unwrap().psi.io_full10, 35.0);
         for bad in ["0", "101", "lots", "-3"] {
             assert!(with(&["--io-pct", bad]).is_err(), "{bad}");
         }
