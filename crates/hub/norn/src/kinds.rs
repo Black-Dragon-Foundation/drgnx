@@ -66,6 +66,8 @@ pub const ENTITY_KINDS: &[&str] = &[
     "run",
     // B1: id `stream:<n>`, data `{store_id, branch?, task?}`
     "stream",
+    // work tracking §5.3: one branch the manager means to land, in the merge queue (`crate::write::merges`)
+    "merge",
 ];
 
 const ANY: &[&str] = &["*"];
@@ -233,7 +235,8 @@ mod tests {
                 "anchor",
                 "binding",
                 "run",
-                "stream"
+                "stream",
+                "merge"
             ]
         );
         let rows: Vec<(&str, Vec<&str>, Vec<&str>, bool)> = LINKS

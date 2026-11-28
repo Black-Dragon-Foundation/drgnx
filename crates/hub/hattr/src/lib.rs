@@ -308,6 +308,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "Whether only the user closes tasks: an agent's `done` is proposed to the user (per project in the project-local file).",
     ),
     setting(
+        "work.integration-branches",
+        L,
+        "The branches a merge of the queue lands in (the ref watcher, a ledger's merged branch; per project).",
+    ),
+    setting(
         "sandbox.proxy-pinned-addresses",
         L,
         "Names the proxies resolve to a fixed address.",
@@ -520,6 +525,8 @@ pub struct RuntimeValues {
     pub records_adopt: bool,
     /// Whether only the user closes tasks (an agent's `done` is proposed to the user).
     pub work_only_user_closes: bool,
+    /// The branches a merge of the queue lands in (per project).
+    pub work_integration_branches: Vec<String>,
     pub sandbox_proxy_pins: ProxyPins,
     /// Where models come from instead of the Hugging Face host.
     pub search_model_mirror: Option<String>,

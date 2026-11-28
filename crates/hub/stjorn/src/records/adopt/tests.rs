@@ -23,7 +23,8 @@ pub(crate) fn put(f: &Fix, rel: &str, text: &str) -> PathBuf {
 /// REL with TEXT, adopted: its path.
 pub(crate) async fn adopted(f: &Fix, rel: &str, text: &str) -> PathBuf {
     let p = put(f, rel, text);
-    let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false)
+    let ledger = rel.ends_with(".ledger.md");
+    let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, ledger)
         .await
         .unwrap();
     assert!(r.problems.is_empty(), "{:?}", r.problems);
@@ -160,7 +161,7 @@ fn a_file_with_an_unknown_word_is_not_adopted_and_the_cli_names_it() {
             "docs/plans/drgnx/bad.md",
             "# B\n\n### Task 1: a\n\n**Status:** wibble — hmm\n\n- [ ] x\n",
         );
-        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false)
+        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
             .await
             .unwrap();
         assert!(r.adopted.is_empty(), "{r:?}");
@@ -189,6 +190,92 @@ fn an_adopted_file_is_not_imported_again_by_the_walker() {
         let id = task_id(&f, &p, "2").await;
         let title = one(&f, "select title from entity where id = ?1", vec![id]).await;
         assert_eq!(title, "2 b", "the walker did not take the edit");
+    })
+}
+
+/// Pattern D. A plan's ledger adopts like the plan: its head and sections become notes, each `about` the plan beside it
+/// (`<x>.md`), and the view rendered from them is the file, byte for byte.
+#[test]
+fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let plan = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let text = include_str!("../../../../saga/tests/fixtures/ledger-a.md");
+        let ledger = adopted(&f, "docs/plans/drgnx/w.ledger.md", text).await;
+        assert!(is_view(&f.db, &ledger).await.unwrap());
+        let notes = notes_about(&f, &head_id(&f, &plan).await).await;
+        let sections: Vec<&str> = notes
+            .iter()
+            .filter(|(k, _)| k == "ledger")
+            .map(|(_, b)| b.as_str())
+            .collect();
+        assert!(
+            sections
+                .iter()
+                .any(|b| b.starts_with("## Task 0 (manager)")),
+            "{notes:?}"
+        );
+        assert!(
+            sections.iter().any(|b| b.contains("Done at `def5678`")),
+            "{notes:?}"
+        );
+        // rendered from the records, the file stays what it was
+        crate::fsio::write(&ledger, "stale\n").unwrap();
+        crate::records::render::render_view(&f.db, &view_of(&f, &ledger).await)
+            .await
+            .unwrap();
+        assert_eq!(crate::fsio::read_to_string(&ledger).unwrap(), text);
+    })
+}
+
+/// Pattern D. Ledgers are not adopted until the user turns that on: a `*.ledger.md` is refused by its name, the
+/// problem says how to ask, nothing of it reaches the graph; asked for (`ledgers`), it adopts.
+#[test]
+fn a_ledger_is_refused_by_name_unless_asked() {
+    saman::block_on_current(async move {
+        let f = fix();
+        adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let text = include_str!("../../../../saga/tests/fixtures/ledger-a.md");
+        let p = put(&f, "docs/plans/drgnx/w.ledger.md", text);
+        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
+            .await
+            .unwrap();
+        assert!(r.adopted.is_empty(), "{r:?}");
+        assert_eq!(r.problems.len(), 1, "{r:?}");
+        let shown = r.problems[0].to_string();
+        assert!(
+            shown.contains("w.ledger.md") && shown.contains("--ledgers"),
+            "{shown}"
+        );
+        assert_eq!(head_id(&f, &p).await, "", "nothing adopted");
+        assert!(!is_view(&f.db, &p).await.unwrap());
+        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, true)
+            .await
+            .unwrap();
+        assert!(r.problems.is_empty(), "{r:?}");
+        assert!(is_view(&f.db, &p).await.unwrap());
+    })
+}
+
+/// Pattern D. An agent's write to an adopted view is refused with the tools that change its records; any other file
+/// (a plan not adopted, a source file) is the agent's to write.
+#[test]
+fn an_agent_write_to_a_view_is_refused_with_the_tools() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let why = view_refusal(&f.db, &p).await.unwrap();
+        let why = why.expect("a view is refused");
+        assert!(
+            why.contains("task_write") && why.contains("records_write") && why.contains("view"),
+            "{why}"
+        );
+        let other = put(&f, "docs/plans/drgnx/free.md", SMALL);
+        assert_eq!(view_refusal(&f.db, &other).await.unwrap(), None);
+        assert_eq!(
+            view_refusal(&f.db, &f.root.join("src/a.rs")).await.unwrap(),
+            None
+        );
     })
 }
 

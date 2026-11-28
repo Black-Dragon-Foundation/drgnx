@@ -19,8 +19,8 @@ fn the_old_defaults_convert_to_the_new_defaults() {
     // the same data as the shipped defaults.toml, table for table
     let (mut now, mut shipped) = (flat(&parse(&c.toml)), flat(&parse(DEFAULTS)));
     // the old file never held the three last-good settings (their default is empty), and `:caps ()` is no caps
-    // nor the two store settings that became files (`records.adopt`, `work.only-user-closes`), nor the agent
-    // kit's hook (`agents.hook-exempt`), which came after it
+    // nor the two store settings that became files (`records.adopt`, `work.only-user-closes`), nor the settings made
+    // after it (`agents.hook-exempt`, `work.integration-branches`)
     for k in [
         ".agents.hook-exempt",
         ".ai.providers",
@@ -28,6 +28,7 @@ fn the_old_defaults_convert_to_the_new_defaults() {
         ".sandbox.proxy-pinned-addresses",
         ".records.adopt",
         ".work.only-user-closes",
+        ".work.integration-branches",
     ] {
         shipped.remove(k);
     }

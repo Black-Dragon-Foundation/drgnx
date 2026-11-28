@@ -45,6 +45,13 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   merges, starts or steers agents, spends, or changes settings, whatever the matrix says for its role.
 - It never runs drgnx jobs: you start those, and drgnx's own agents run them.
 - Its decisions are always proposals, and each names where it comes from.
+- It reads the merge queue with `queue_read`; only an agent you bound as `manager` changes it with `queue_write` (add
+  a merge, order, gating, ready with a green run on the merge's head, refuse). You see and change the same queue with
+  `ratatoskr queue list|add|order|refuse`. drgnx marks a merge landed itself when its head is in one of
+  `work.integration-branches`, and a task waiting for it (`task_write op=link kind=blocks wait=landed`) becomes ready;
+  the manager and the waiting task's assignee are told. No agent is started by it.
+- An adopted plan or spec file is a view of its records: drgnx's own agents get their file write refused with the tools
+  to use (`task_write`, `plan_write`, `records_write`).
 - Every change it makes is its own entry in the history, so `ratatoskr graph revert --tx N` undoes it.
 
 An agent can ask what the grants you made let it do: its tool `my_grants` lists the active grants that apply to it (its

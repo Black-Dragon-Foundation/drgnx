@@ -26,6 +26,7 @@ pub mod manager;
 pub mod pair;
 pub mod plan;
 pub mod procedure;
+pub mod queue;
 pub mod read;
 pub mod records;
 pub mod report;
@@ -391,10 +392,15 @@ pub const CORE_TOOLS: [&str; 11] = [
 pub const OUTSIDE_RECORD_TOOLS: &[&str] =
     &["plan_read", "plan_write", "records_read", "records_write"];
 
+/// The work-tracking area's slice (§7): the merge queue (`queue_write` is the bound manager's).
+pub const OUTSIDE_WORK_TOOLS: &[&str] = &["queue_read", "queue_write"];
+
 /// Every tool name a bound outside agent gets on top of [`tools`]: the concatenation of each area's slice
-/// ([`OUTSIDE_RECORD_TOOLS`] today; an area adds its own slice and one line here).
+/// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`]; an area adds its own slice and one line here).
 pub fn outside_tool_names() -> Vec<&'static str> {
-    OUTSIDE_RECORD_TOOLS.to_vec()
+    let mut all = OUTSIDE_RECORD_TOOLS.to_vec();
+    all.extend(OUTSIDE_WORK_TOOLS);
+    all
 }
 
 /// The manager's tools, served on a manager session's socket only (Task 25), each checked by the hub's matrix with

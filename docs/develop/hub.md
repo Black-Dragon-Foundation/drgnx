@@ -1599,7 +1599,9 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `plugins/disable` | user | `{name: string}` | `PluginRow` | yes |
 | `plugins/list` | user | `{}` | `{plugins?: [PluginRow]}` | no |
 | `presence/set` | user | `{away: boolean}` | `boolean` | no |
-| `records/adopt` | user | `{dry_run?: boolean, paths: [AbsPath], root: AbsPath}` | `{adopted?: [AdoptedFile], dry_run: boolean, problems?: [AdoptProblem]}` | yes |
+| `queue/list` | user | `{}` | `{merges?: [MergeRow]}` | no |
+| `queue/write` | user | `{branch: string, head: string, op: "add", target: string, tasks?: [string], waits_for?: [string]} \| {id: string, op: "order", position: natnum} \| {id: string, op: "gating"} \| {id: string, op: "ready", run: string} \| {id: string, op: "refuse", reason: string}` | `{id: string}` | yes |
+| `records/adopt` | user | `{dry_run?: boolean, ledgers?: boolean, paths: [AbsPath], root: AbsPath}` | `{adopted?: [AdoptedFile], dry_run: boolean, problems?: [AdoptProblem]}` | yes |
 | `records/claim` | user | `{agent?: string, paths: [AbsPath]}` | `{views: natnum}` | yes |
 | `records/conflict` | user | `{id: Id}` | `{at: number, file: string, graph: string, id: string, path: string}` | no |
 | `records/forget-root` | user | `{root: AbsPath}` | `{files: natnum, pieces: natnum}` | yes |

@@ -177,6 +177,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "decides who may close the user's tasks",
     ),
     (
+        "work.integration-branches",
+        A,
+        "a team's choice of the branches its merges land in",
+    ),
+    (
         "sandbox.proxy-pinned-addresses",
         D,
         "what the sandbox's proxies reach",

@@ -241,6 +241,8 @@ pub async fn serve(
         Params::RecordsAdopt(p) => arm!(answer(records::adopt_files(f, c, p).await)),
         Params::RecordsViews(p) => arm!(answer(records::adopted_views(f, c, p).await)),
         Params::RecordsClaim(p) => arm!(answer(records::claim(f, c, p).await)),
+        Params::QueueList(p) => arm!(answer(stjorn::merges::list(f, c, p).await)),
+        Params::QueueWrite(p) => arm!(answer(stjorn::merges::write(f, c, p).await)),
         Params::OutsideBind(p) => arm!(answer(crate::outside::bind(f, c, p).await)),
         Params::OutsideUnbind(p) => arm!(answer(crate::outside::unbind(f, c, p).await)),
         Params::OutsideBindings(p) => arm!(answer(crate::outside::list(f, c, p).await)),

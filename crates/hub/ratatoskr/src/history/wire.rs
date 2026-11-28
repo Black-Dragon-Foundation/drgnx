@@ -264,6 +264,16 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
     };
     // the versions reach the project's worktree overlays (once per project)
     project.feed(hub.subscribe());
+    // the merge queue's ref watcher reads the same watcher's git events (once per repository)
+    {
+        use stjorn::host::Host as _;
+        stjorn::refs::watch(
+            project.base_root().to_path_buf(),
+            project.tap(),
+            f.tools().db().clone(),
+            f.settings().clone(),
+        );
+    }
     // the tree's key among the project's watcher: main is `MAIN_TREE`, a worktree joins the one watcher under its id
     let key = {
         let (t, p) = (tree.clone(), project.clone());

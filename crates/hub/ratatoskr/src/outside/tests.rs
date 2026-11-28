@@ -545,7 +545,11 @@ fn the_outside_list_is_the_concatenation_of_the_area_slices() {
     assert_eq!(outside_methods(), OUTSIDE_RECORD_METHODS);
     assert_eq!(
         norn::tools::outside_tool_names(),
-        norn::tools::OUTSIDE_RECORD_TOOLS
+        [
+            norn::tools::OUTSIDE_RECORD_TOOLS,
+            norn::tools::OUTSIDE_WORK_TOOLS
+        ]
+        .concat()
     );
     assert_eq!(
         outside_methods(),

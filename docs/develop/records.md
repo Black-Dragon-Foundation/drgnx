@@ -183,8 +183,8 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
 An **adopted** plan, spec or decision record is no longer merged with its file: its records are the source, and the
 file is their view (`stjorn::records::{adopt, render, watch}`).
 
-- **Adopting, once.** `records/adopt {root, paths, dry_run?}` (the user; `ratatoskr records adopt PATH… [--root ORG]
-  [--dry-run]`) parses each file into records (statuses through `saga::status::adopt_status`: `review` becomes
+- **Adopting, once.** `records/adopt {root, paths, dry_run?, ledgers?}` (the user; `ratatoskr records adopt PATH…
+  [--root ORG] [--dry-run] [--ledgers]`) parses each file into records (statuses through `saga::status::adopt_status`: `review` becomes
   `in-review`, every synonym is mapped) and marks every piece `data.records.view = true`. A file with a word that maps
   to no status is not adopted: the report names the file, the task, the line and the word, and the CLI exits 1. A
   file the personal-notes rule denies is refused unread. `records/views` (`ratatoskr records views [--json]`) lists the
@@ -214,6 +214,34 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
 - **Outside agents.** A harness hook reads `ratatoskr records views --json` to refuse an agent's file edit of a view
   (naming the tool to use), and claims the views a shell command names with `ratatoskr records claim PATH…` before it
   runs.
+- **Hub-run agents.** Their file writes come through the ACP client's `fs/write_text_file` (einherjar
+  `Session::write_file`) or a project chat's pair door; both ask `adopt::view_refusal` first, and a view is refused
+  (`-32000`) with the tools that change its records.
+- **Ledgers.** A plan's `<x>.ledger.md` adopts too: its head and sections are notes (`data.kind = "ledger"`), each
+  `about` the head of the plan `<x>.md`, and the view renders from them byte for byte. Ledgers are not adopted until
+  the user turns that on: `records/adopt` refuses a `*.ledger.md` by its name, the problem naming the option, unless
+  `ledgers: true` (`ratatoskr records adopt --ledgers`) asks for them.
+
+## Wait points and the merge queue
+
+- **A wait point** is a `blocks` link, in or across plans (adopted tasks link like tracker tasks): `task_write op=link
+  kind=blocks src=B2 dst=A3 wait=in-review` stores `data {wait: "status", status: "in-review"}`, `wait=landed` stores
+  `{wait: "landed"}`. The ready query (`norn::tracker::ready_sql`) clears a status wait when the blocker reaches that
+  status or closes, and a landed wait only when a `merge` that carries the blocker is `landed`; a plain `blocks` waits
+  for a close.
+- **The merge queue** (`norn::write::merges`): one `merge` entity per branch and target (`merge:<12 hex>`), status
+  `queued → gating → ready → landed | refused`, `data {branch, head, target, tasks, waits_for, position, gate_run?,
+  sha?, at?, reason?}`. `ready` needs a `run` with `verdict = "pass"` on the merge's head; a new head sends a gating or
+  ready merge back to queued. Doors: `queue/list`, `queue/write {op: add|order|gating|ready|refuse}` (the user;
+  `ratatoskr queue list|add|order|refuse`), and the outside tools `queue_read`, `queue_write` (a bound manager).
+- **The ref watcher** (`stjorn::refs`): a reader of the project's watcher; on a git event it checks each open merge
+  into one of `work.integration-branches` (`git merge-base --is-ancestor HEAD TARGET`), lands it at the target's head
+  or moves it to its branch's new head. A landed merge whose head left its target stays landed with one `rule` note.
+  A ledger's branch counts as merged once it is in one of the same branches.
+- **The notice** (`norn::tracker::notices::wait_cleared`): when a wait clears, "B2 landed in rel/0.1.0 at SHA; A3 is
+  ready" (or "B2 is now in-review; …") goes to each attached outside agent the user bound as manager and to the
+  waiting task's assignee, and a `wait-cleared` note on the waiting task wakes a hub-run manager through its digest.
+  It never starts an agent.
 
 ## The seam: text to structure
 

@@ -94,8 +94,9 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// arguments (174 bytes over the old figure); 17,365 when `task_write` named the states accepted, superseded and parked
 /// and a plan task took a status `reason` (user doors, Task 3b: 70 bytes); 17,686 when `my_grants` joined the tracker
 /// set (hub flakes: 321 bytes); 17,810 when `task_read get` read a note by its id, `work_status` named its counts and
-/// `report_edit` took `claim` (work tracking, Tasks 0, 5 and 7: 124 bytes).
-const BUDGET_BYTES: usize = 17_810;
+/// `report_edit` took `claim` (work tracking, Tasks 0, 5 and 7: 124 bytes); 17,945 when `task_write`'s link took
+/// `wait` (work tracking, Task 8: 135 bytes).
+const BUDGET_BYTES: usize = 17_945;
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
 /// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7).
 const BUDGET_BYTES_16: usize = 10_171;
@@ -132,8 +133,8 @@ const _: () = assert!(
 );
 
 /// What a bound outside agent's list adds to every outside agent's (`records::outside_tools`: the plan and record
-/// tools, MP-3).
-const BUDGET_OUTSIDE: usize = 4_900;
+/// tools, MP-3).  6,083 since `queue_read` and `queue_write` joined it (work tracking, Task 9: 1,183 bytes over 4,900).
+const BUDGET_OUTSIDE: usize = 6_083;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",

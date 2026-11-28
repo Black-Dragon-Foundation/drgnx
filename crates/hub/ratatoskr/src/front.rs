@@ -994,6 +994,8 @@ impl Front {
             | Params::RecordsAdopt(_)
             | Params::RecordsViews(_)
             | Params::RecordsClaim(_)
+            | Params::QueueList(_)
+            | Params::QueueWrite(_)
             | Params::OutsideBind(_)
             | Params::OutsideUnbind(_)
             | Params::OutsideBindings(_)

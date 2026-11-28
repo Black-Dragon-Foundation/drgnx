@@ -1,0 +1,21 @@
+{"scenario": "work/queue-add-order-refuse", "requires": ["v1", "test-hooks"], "doc": "The merge queue (work tracking §5.3): queue/write is the user's (an agent's is not-allowed); add puts merges at the end, order moves one and the others make room, ready without a green run on the merge's head is refused, refuse takes a merge out of the open part; queue/list gives the order with each merge's tasks and waits."}
+{"do": "root"}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "queue/write", "params": {"op": "add", "branch": "task/a", "head": "aaa111", "target": "rel/0.1.0"}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "queue/write", "params": {"op": "add", "branch": "task/a", "head": "aaa111", "target": "rel/0.1.0", "tasks": ["task:x"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:ma"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "queue/write", "params": {"op": "add", "branch": "task/b", "head": "bbb222", "target": "rel/0.1.0", "waits_for": ["$ma"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$capture:mb"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "queue/write", "params": {"op": "order", "id": "$mb", "position": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"id": "$mb"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "queue/write", "params": {"op": "ready", "id": "$ma", "run": "run:none"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "queue/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"merges": [{"id": "$mb", "branch": "task/b", "position": 1, "state": "queued", "waits_for": ["$ma"]}, {"id": "$ma", "branch": "task/a", "position": 2, "state": "queued", "tasks": ["task:x"]}]}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "queue/write", "params": {"op": "refuse", "id": "$mb", "reason": "conflicts"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"id": "$mb"}}}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "queue/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"merges": [{"id": "$ma", "state": "queued"}, {"id": "$mb", "state": "refused", "reason": "conflicts"}]}}}
