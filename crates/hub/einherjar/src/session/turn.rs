@@ -276,8 +276,9 @@ impl Session {
                     self.remove_stubs();
                     // its process is gone, and its provider proxy with it (a resume binds a new one)
                     drop(lock(&self.net).take());
-                    if self.closed.load(Ordering::SeqCst) {
-                        // closed on purpose while it waited on a job: still waiting; the wake resumes it
+                    if life::process(&lock(&self.state).row.life).is_none() {
+                        // closed on purpose (idle on a job, a swap): the row says what follows; a wake or the swap's
+                        // launch brings it back
                         {
                             let mut st = lock(&self.state);
                             st.exit = Some(code.map_or_else(
@@ -461,12 +462,6 @@ impl Session {
             Some(TurnEffect::NotFree) => Ok(false),
             _ => Ok(true),
         }
-    }
-
-    /// Start the next queued prompt when the session is idle and the queue is not held.
-    pub(super) fn next(self: &Arc<Self>) {
-        let fx = lock(&self.state).turn_step_next();
-        self.perform(fx);
     }
 
     /// Turn TURN of ITEM began (its entry and step are in the state): its prompt goes to the agent.

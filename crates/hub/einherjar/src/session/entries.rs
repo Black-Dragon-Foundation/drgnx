@@ -7,7 +7,12 @@ impl State {
     pub(super) fn new() -> State {
         State {
             core: TurnCore::new(),
-            row: life::Row::new(),
+            // the state of a launched process (assemble's): a launch sets the row it lands on ([`Session::landed`])
+            row: life::Row {
+                life: life::Life::Live { epoch: 1 },
+                ..life::Row::new()
+            },
+            policy: life::Policy::default(),
             tool_ended: false,
             flushed: 0,
             unsent_at: None,
@@ -292,14 +297,24 @@ impl State {
     /// and the step the user waited in ends; the shell replies to them ([`Session::perform`]).  A turn that starts
     /// gets its entry and its first step here too.
     pub(super) fn turn_step(&mut self, ev: TurnEvent) -> Stepped {
-        let fx = self.core.step(ev);
-        self.stepped(fx)
+        self.life_step(life::Event::Turn(ev))
     }
 
-    /// The next queued prompt's turn, if one can start ([`TurnCore::next`]).
-    pub(super) fn turn_step_next(&mut self) -> Stepped {
-        let fx = self.core.start_next();
-        self.stepped(fx)
+    /// EV through the session's one writer ([`life::transition`]): the row and the core changed together, the core's
+    /// effects done as [`State::turn_step`]'s, the rest for the shell.  An ended session refuses as an exited one does.
+    pub(super) fn life_step(&mut self, ev: life::Event) -> Stepped {
+        let fx = life::transition(&mut self.row, &mut self.core, ev, now_ms(), &self.policy);
+        let (mut turn, mut rest) = (Vec::new(), Vec::new());
+        for e in fx {
+            match e {
+                life::Effect::Turn(t) => turn.push(t),
+                life::Effect::Refused(_) => turn.push(TurnEffect::Exited),
+                e => rest.push(e),
+            }
+        }
+        let mut out = self.stepped(turn);
+        out.life = rest;
+        out
     }
 
     pub(super) fn stepped(&mut self, fx: Vec<TurnEffect>) -> Stepped {

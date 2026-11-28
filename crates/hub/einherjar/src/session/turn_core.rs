@@ -594,6 +594,12 @@ impl TurnCore {
         &mut self.queue
     }
 
+    /// Its process was closed on purpose: nothing starts on this core any more (a prompt waits in the queue for the
+    /// next process's core, made from the session's row).
+    pub fn park(&mut self) {
+        self.detached = true;
+    }
+
     /// The user held the wheel when the hub ended, measured from BASE: still held.
     pub fn restore_wheel(&mut self, base: Option<String>) {
         self.holds.retain(|h| !matches!(h, Hold::Wheel { .. }));

@@ -317,6 +317,11 @@ pub enum Event {
     Stop,
     /// `agents/kill`.
     Kill,
+    /// The hub closes its process on purpose, for WHY (idle on a job): a wake or a send brings it back.
+    Close(CloseWhy),
+    /// The process that just launched finds a job the session started still running (a restart while one ran): it
+    /// waits for it, as before.
+    JobsRunning,
     /// A timer an [`Effect::Arm`] set is due.
     Due(Timer),
 }
@@ -360,8 +365,6 @@ pub enum Effect {
 pub enum Refusal {
     /// The session has ended.
     Ended,
-    /// A turn's event for a process that is not running.
-    NoProcess,
 }
 
 /// What a session waits on now.
@@ -414,8 +417,8 @@ pub fn transition(
     fx
 }
 
-/// The epoch of the process a live or waiting session runs.
-fn process(life: &Life) -> Option<u64> {
+/// The epoch of the process a live or waiting session runs (none: no process of the session's runs).
+pub fn process(life: &Life) -> Option<u64> {
     match life {
         Life::Live { epoch } | Life::Waiting { epoch, .. } => Some(*epoch),
         _ => None,
@@ -467,6 +470,20 @@ fn end(row: &mut Row, core: &mut TurnCore, reason: EndReason, now: Stamp) -> Vec
     };
     fx.push(Effect::SessionEnd(reason));
     fx
+}
+
+/// ROW's process closed on purpose for WHY: what CORE keeps stays in the row (none of a running turn's own holds).
+fn close(row: &mut Row, core: &mut TurnCore, why: CloseWhy) -> Vec<Effect> {
+    if process(&row.life).is_none() {
+        return Vec::new();
+    }
+    row.queue = core.kept();
+    row.holds = core.holds();
+    row.turn = TurnMark::Idle;
+    row.life = Life::Closed { why };
+    // what reaches it now waits in the row for the next process
+    core.park();
+    vec![Effect::CloseProcess, Effect::ProcessGone]
 }
 
 /// The row as CORE keeps the turn, the queue and the holds, and whether the process waits on a job (entering the wait
@@ -559,11 +576,17 @@ fn prompt(
 
 fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Policy) -> Vec<Effect> {
     match ev {
-        Event::Turn(ev) => {
-            if process(&row.life).is_none() {
-                return vec![Effect::Refused(Refusal::NoProcess)];
+        // with no process, the core is the last one's, parked (nothing starts on it): what it keeps goes to the row,
+        // for the next process's core
+        Event::Turn(ev) => through_core(row, core, ev, now, policy),
+        Event::JobsRunning => {
+            if process(&row.life).is_none() || core.status() != SessionStatus::Idle {
+                return Vec::new();
             }
-            through_core(row, core, ev, now, policy)
+            core.ready(true);
+            let mut fx = Vec::new();
+            sync(row, core, now, policy, &mut fx);
+            fx
         }
         Event::Launched { epoch } => {
             let landed = matches!(
@@ -713,18 +736,10 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             }
             _ => end(row, core, EndReason::UserStop, now),
         },
-        Event::Due(Timer::CloseIdle) => {
-            if !matches!(row.life, Life::Waiting { .. }) {
-                return Vec::new();
-            }
-            row.queue = core.kept();
-            row.holds = core.holds();
-            row.turn = TurnMark::Idle;
-            row.life = Life::Closed {
-                why: CloseWhy::IdleOnJob,
-            };
-            vec![Effect::CloseProcess, Effect::ProcessGone]
-        }
+        // a close timer of a wait that ended since changes nothing
+        Event::Due(Timer::CloseIdle) if !matches!(row.life, Life::Waiting { .. }) => Vec::new(),
+        Event::Due(Timer::CloseIdle) => close(row, core, CloseWhy::IdleOnJob),
+        Event::Close(why) => close(row, core, why),
         Event::Due(Timer::Retry) => match &row.life {
             Life::Resuming {
                 epoch,

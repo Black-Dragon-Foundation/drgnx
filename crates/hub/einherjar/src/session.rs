@@ -170,8 +170,11 @@ struct MdMessage {
 struct State {
     /// The turn, the queue, the Stop and the permission requests' choices (`turn_core.rs`).
     core: TurnCore,
-    /// The session's row as `asession` keeps it ([`store`]): written through at every persist, its version moved.
+    /// The session's row as `asession` keeps it ([`store`]): changed only by [`life::transition`] (with `core`),
+    /// written through at every persist, its version moved.
     row: life::Row,
+    /// The settings the transition reads, as they were at the last event the shell applied.
+    policy: life::Policy,
     seq: u64,
     entries: Vec<Entry>,
     /// Tool call id → index in `entries`.
@@ -292,6 +295,9 @@ struct Stepped {
     cancelled: Vec<Pending>,
     /// The turn the take stopped ended: the wheel is held now.
     held: bool,
+    /// What the transition asks of the shell beyond the core's: timers here; a launch, an install, a close for the
+    /// caller of [`Session::apply`].
+    life: Vec<life::Effect>,
 }
 
 /// A step that has begun.
@@ -434,8 +440,10 @@ pub struct Session {
     live: Arc<crate::exec::Live>,
     /// Waits refused since the turn began (a running job's `job_result`/`job_log`, a sleep loop).
     wait_refusals: AtomicU32,
-    /// Closed while idle on a job: its agent process is gone and the hub resumes it at the wake.
-    closed: AtomicBool,
+    /// The launch this object serves (its row's epoch when it landed): the hub's table keeps the newest.
+    epoch: AtomicU64,
+    /// Moves at every event applied to its row, and when the hub's table replaces it: what a second resume waits on.
+    life_tx: tokio::sync::watch::Sender<u64>,
     /// The decision-log version the freshness gate last told this session of (Task 24).
     gated: AtomicU64,
     state: Mutex<State>,
@@ -851,11 +859,15 @@ impl Session {
                     crate::soft::done(self.conn.cancel(&self.acp), "session");
                 }
                 TurnEffect::ArmStopDeadline { turn } => self.stop_deadline(turn),
-                TurnEffect::EndTurn { waiting: true, .. } => self.close_when_idle(),
                 TurnEffect::Persist => self.persist(),
                 TurnEffect::Announce => self.changed(),
                 TurnEffect::Withdraw { card } => self.withdraw_later(vec![card]),
                 _ => {}
+            }
+        }
+        for e in s.life {
+            if let life::Effect::Arm { at, timer } = e {
+                self.arm(at, timer);
             }
         }
     }
@@ -1121,7 +1133,7 @@ impl Session {
             caused: st.causes.list.clone(),
             proto: self.proto.clone(),
             v2_fallback: self.v2_fallback.clone(),
-            since: None,
+            since: Some(st.row.since as f64 / 1000.0),
         }
     }
 
@@ -1187,17 +1199,159 @@ impl Session {
 
     /// EV through the turn core, and what it decided done ([`Session::perform`]); its effects, for the caller's own.
     fn turn_event(self: &Arc<Self>, ev: TurnEvent) -> Vec<TurnEffect> {
-        let stepped = lock(&self.state).turn_step(ev);
+        let policy = self.policy();
+        let stepped = {
+            let mut st = lock(&self.state);
+            st.policy = policy;
+            st.turn_step(ev)
+        };
         let fx = stepped.fx.clone();
         self.perform(stepped);
+        self.life_changed();
         fx
+    }
+
+    /// The settings the session's transitions read, as they are now.
+    fn policy(&self) -> life::Policy {
+        let d = life::Policy::default();
+        let after_exit = self
+            .settings
+            .effective("agents.after-exit", None)
+            .and_then(|(v, _)| serde_json::from_value(v).ok())
+            .unwrap_or(d.after_exit);
+        let relaunch_limit = self
+            .setting_u64("agents.relaunch-limit", u64::from(d.relaunch_limit))
+            .try_into()
+            .unwrap_or(d.relaunch_limit);
+        let close = self.setting_u64("agents.close-idle-after", 1800);
+        life::Policy {
+            after_exit,
+            relaunch_limit,
+            close_idle: (close > 0).then(|| close.saturating_mul(1000)),
+        }
+    }
+
+    /// EV applied to the session's row by its one writer ([`life::transition`]): the core's effects and the timers
+    /// done here; what else it asks (a launch, a join, an install, a close) returned for the caller.  The row is
+    /// written by the caller's [`Session::commit`] (write-ahead: before a launch leaves the hub).
+    pub fn apply(self: &Arc<Self>, ev: life::Event) -> Vec<life::Effect> {
+        let policy = self.policy();
+        let mut stepped = {
+            let mut st = lock(&self.state);
+            st.policy = policy;
+            st.life_step(ev)
+        };
+        let rest: Vec<life::Effect> = stepped
+            .life
+            .iter()
+            .filter(|e| !matches!(e, life::Effect::Arm { .. }))
+            .cloned()
+            .collect();
+        stepped
+            .life
+            .retain(|e| matches!(e, life::Effect::Arm { .. }));
+        self.perform(stepped);
+        self.life_changed();
+        rest
+    }
+
+    /// The row as it stands now.
+    pub fn row(&self) -> life::Row {
+        lock(&self.state).row.clone()
+    }
+
+    /// Whoever waits on this session's life looks again ([`Session::watch`]).
+    pub fn life_changed(&self) {
+        self.life_tx.send_modify(|n| *n += 1);
+    }
+
+    /// Changes of this session's life: an event applied, the hub's table replacing it.
+    pub fn watch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.life_tx.subscribe()
+    }
+
+    /// The launch this object serves.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// The process of ROW's launch has landed: the row (a new session's, a resume's) is this object's, and the core is
+    /// made from it (`Launched`); what it decided (the first queued turn, the install) is the caller's to do once the
+    /// session is in the hub's table.
+    fn landed(self: &Arc<Self>, row: life::Row) -> Stepped {
+        let epoch = match row.life {
+            life::Life::Starting { epoch } | life::Life::Resuming { epoch, .. } => epoch,
+            _ => 0,
+        };
+        let policy = self.policy();
+        let mut st = lock(&self.state);
+        st.row = row;
+        st.policy = policy;
+        let mut stepped = st.life_step(life::Event::Launched { epoch });
+        if stepped.life.contains(&life::Effect::Install { epoch }) {
+            self.epoch.store(epoch, Ordering::SeqCst);
+        }
+        stepped
+            .life
+            .retain(|e| matches!(e, life::Effect::Arm { .. }));
+        stepped
+    }
+
+    /// TIMER is due at AT: once it is, the event it stands for, if the row still waits on that timer at AT.
+    fn arm(self: &Arc<Self>, at: life::Stamp, timer: life::Timer) {
+        let me = self.clone();
+        crate::clock::spawn("session:timer", async move {
+            crate::clock::sleep(Duration::from_millis(at.saturating_sub(now_ms()))).await;
+            let life = me.row().life;
+            match timer {
+                life::Timer::CloseIdle => {
+                    let due =
+                        matches!(life, life::Life::Waiting { close_at: Some(c), .. } if c == at);
+                    if due && me.has_jobs() {
+                        me.close_now().await;
+                    }
+                }
+                life::Timer::DetachDue => {
+                    if matches!(life, life::Life::Detached { deadline, .. } if deadline == at) {
+                        me.apply(life::Event::Due(timer));
+                        me.commit().await;
+                    }
+                }
+                life::Timer::Retry => {
+                    if matches!(life, life::Life::Resuming { retry_at: Some(r), .. } if r == at) {
+                        me.retry().await;
+                    }
+                }
+            }
+        });
+    }
+
+    /// A failed resume's next try: launched under a new epoch from the row, as the first was.
+    async fn retry(self: &Arc<Self>) {
+        let fx = self.apply(life::Event::Due(life::Timer::Retry));
+        self.commit().await;
+        if !fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
+            return;
+        }
+        let Some(front) = self.front() else { return };
+        let hub = front.agent_hub();
+        let Some(row) = read_rows(hub, Some(&self.id)).await.into_iter().next() else {
+            return;
+        };
+        if let Err(e) = relaunch(hub, &*front, row, Again::Resume, Some(self.clone())).await {
+            tracing::warn!(sid = self.id, "session not resumed: {}", e.message);
+        }
     }
 
     /// The running turn, if any, is the only thing Stop cancels: the permission requests it waits on are answered
     /// cancelled, the queue is held, and an agent that has not ended the turn after STOP_ANSWER loses its process.  A
     /// second Stop of the same turn changes nothing.  A turn whose prompt has not reached the agent yet is put back
-    /// instead: the prompt waits at the front of the held queue, and nothing is sent.
+    /// instead: the prompt waits at the front of the held queue, and nothing is sent.  A closed session runs no turn
+    /// (false).
     pub fn stop_turn(self: &Arc<Self>) -> bool {
+        if self.is_closed() {
+            return false;
+        }
         !self
             .turn_event(TurnEvent::Stop)
             .contains(&TurnEffect::NotRunning)
@@ -1461,7 +1615,8 @@ impl Session {
     /// Free for a delivery: idle, not held by a Stop, nothing waiting (`drgnx-agents-free-p`).  A delivery is a new
     /// turn, never an interruption.
     pub fn is_free(&self) -> bool {
-        lock(&self.state).core.is_free() && !self.closed.load(Ordering::SeqCst)
+        let st = lock(&self.state);
+        st.core.is_free() && life::process(&st.row.life).is_some()
     }
 
     /// Does the prompt the hub keyed KEY (`message:ID`, `wake:JOB`) wait in the queue or stand in the transcript?  (A
@@ -1692,9 +1847,10 @@ impl Session {
         !self.live.ids(&self.id).is_empty()
     }
 
-    /// Closed while it waited on a job: the agent's process is gone.
+    /// Closed on purpose (idle on a job, a swap that never came): the agent's process is gone, a wake or a send
+    /// brings it back.
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        matches!(lock(&self.state).row.life, life::Life::Closed { .. })
     }
 
     fn setting_u64(&self, name: &str, default: u64) -> u64 {
@@ -1740,27 +1896,6 @@ impl Session {
         self.changed();
     }
 
-    /// After `agents-close-idle-after` seconds of waiting on a job the agent's process ends (`session/close` where the
-    /// agent has it); the wake resumes the session.  0: never.
-    fn close_when_idle(self: &Arc<Self>) {
-        let after = self.setting_u64("agents.close-idle-after", 1800);
-        if after == 0 {
-            return;
-        }
-        let me = self.clone();
-        let turn = lock(&self.state).core.turn();
-        crate::clock::spawn("session:close-idle", async move {
-            crate::clock::sleep(Duration::from_secs(after)).await;
-            let still = {
-                let st = lock(&me.state);
-                st.core.status() == SessionStatus::Waiting && st.core.turn() == turn
-            };
-            if still && me.has_jobs() {
-                me.close_now().await;
-            }
-        });
-    }
-
     /// What its agent answered to `initialize` (`agentCapabilities`).
     #[cfg_attr(not(test), allow(dead_code, reason = "read by the rewind"))]
     pub fn capabilities(&self) -> Option<&Value> {
@@ -1782,14 +1917,41 @@ impl Session {
         self.perform(fx);
     }
 
-    pub async fn close_now(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+    /// Its process closed on purpose while it waits on a job (`agents.close-idle-after`; `session/close` where the
+    /// agent has it): `Closed` in the row, the queue kept there; a wake or a send resumes it.
+    pub async fn close_now(self: &Arc<Self>) {
+        let fx = self.apply(life::Event::Close(life::CloseWhy::IdleOnJob));
+        self.end_process(&fx).await;
+    }
+
+    /// FX's process close, if it asks for one: the transcript and the row landed first (the session that follows, a
+    /// resume's or a swap's, reads them), then `session/close` and the group.
+    async fn end_process(&self, fx: &[life::Effect]) {
+        if !fx.contains(&life::Effect::ProcessGone) {
+            return;
+        }
         self.flush_transcript();
-        // landed before the session that follows (a rewind's, a rotation's) reads them
         self.commit().await;
         self.disk.written().await;
         crate::soft::done(self.conn.close_session(&self.acp).await, "session");
         draugr::kill_group(self.conn.pid(), STOP_GRACE, &draugr::RealSignaller).await;
+    }
+
+    /// Its conversation is swapped (SWAP): the process is cut off (`Detached` in the row, its deadline armed) and
+    /// closed; the swap's new launch goes on from the row ([`Session::reattach_row`]).
+    pub(super) async fn detach_for_swap(self: &Arc<Self>, swap: life::SwapKind) {
+        let fx = self.apply(life::Event::Detach(swap));
+        self.end_process(&fx).await;
+    }
+
+    /// The swap's new conversation launches: the row `Resuming` under a new epoch, written before the launch.  None
+    /// when the row is not waiting on a swap.
+    pub(super) async fn reattach_row(self: &Arc<Self>) -> Option<life::Row> {
+        let fx = self.apply(life::Event::Reattach);
+        self.commit().await;
+        fx.iter()
+            .any(|e| matches!(e, life::Effect::Launch { .. }))
+            .then(|| self.row())
     }
 
     /// Cancel the turn and end the process group.

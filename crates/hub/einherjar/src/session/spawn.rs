@@ -696,9 +696,10 @@ pub async fn open_with(
     };
     let level = l.level;
     let (s, done) = assemble(ident, &profile, l, front, hub.step_bus());
-    lock(&s.state).core.ready(false);
+    let first = s.landed(life::Row::new());
     hub.insert(s.clone());
     crate::stall::spawn("session:run", s.clone().run(rx, done));
+    s.perform(first);
     if let Some(db) = hub.db() {
         insert_row(db, &s).await;
         // its notes, the module env too: a restart or resume of the session passes it again (`kept_env`)
@@ -1242,7 +1243,8 @@ pub(super) fn assemble(
         grants: super::super::grants::Ledger::default(),
         live: front.exec().live(),
         wait_refusals: AtomicU32::new(0),
-        closed: AtomicBool::new(false),
+        epoch: AtomicU64::new(0),
+        life_tx: tokio::sync::watch::channel(0).0,
         gated: AtomicU64::new(0),
         state: Mutex::new(State::new()),
         store: front.dirs().get().map(|d| transcript::Store::new(&d.hub)),

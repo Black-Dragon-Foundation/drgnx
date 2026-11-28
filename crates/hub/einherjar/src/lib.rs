@@ -119,8 +119,27 @@ impl Hub {
         self.db.get()
     }
 
+    /// S serves its sid from now on, unless the table holds a newer launch of it (a launch of an older epoch that
+    /// lands late is not the session's).  Whoever waits on the object it replaces looks again.
     pub fn insert(&self, s: Arc<Session>) {
-        lock(&self.sessions).insert(s.id.clone(), s);
+        let old = {
+            let mut all = lock(&self.sessions);
+            if let Some(o) = all.get(&s.id)
+                && o.epoch() > s.epoch()
+            {
+                tracing::warn!(
+                    sid = s.id,
+                    kept = o.epoch(),
+                    late = s.epoch(),
+                    "a late launch is not installed"
+                );
+                return;
+            }
+            all.insert(s.id.clone(), s)
+        };
+        if let Some(o) = old {
+            o.life_changed();
+        }
     }
 
     pub fn find(&self, id: &str) -> Result<Arc<Session>, Error> {

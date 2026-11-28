@@ -339,9 +339,14 @@ pub async fn rewind_conversation(
         steps.first().map_or(1, |(s, _)| s.seq),
     )
     .await;
+    // the swap's launch goes on from the session's own row (`Detached`, then `Resuming`)
+    let mut from = None;
     if let Some(s) = live {
         s.detach();
-        session::close_for_swap(front, &s).await;
+        session::close_for_swap(front, &s, session::life::SwapKind::Rewind).await;
+        if s.reattach_row().await.is_some() {
+            from = Some(s);
+        }
     }
     let attach = Attach::Fork {
         source,
@@ -358,6 +363,7 @@ pub async fn rewind_conversation(
             summary,
             message: first,
         },
+        from,
     )
     .await?;
     Ok(landed.unwrap_or(RestoreLevel::Summary))
