@@ -1,7 +1,7 @@
 //! The flake register's feeds through a real front (work tracking §5.6): a recorded run's failures where its lane's
 //! branch touched nothing (`stjorn::orch::evidence::record` → `stjorn::flakes::on_evidence`), and the rows the groups
-//! gate holds as flaky (`stjorn::orch::groups::gate` → `stjorn::flakes::on_hold`).  Each test has its own hub folder and
-//! a git repository; no job runs.
+//! gate holds as flaky (`stjorn::orch::groups::gate` → `stjorn::flakes::on_hold`); the edit hook's report; and the
+//! records follower's pass.  Each test has its own hub folder and a git repository; no job runs.
 
 use crate::front::Front;
 use crate::runner::effects::tests::front_in;
@@ -233,6 +233,67 @@ fn records_edited_links_the_lane_and_notes_it() {
             .await
             .unwrap();
         assert_eq!(got, (1, 1, 1));
+    })
+}
+
+/// [work tracking §5.0, §5.8] The follower's pass (`stjorn::records::pass`, what `follow` runs after each quiet
+/// debounce) through a real front: a tool's status change of an adopted plan's task reaches the plan's view, and a
+/// recorded decision is rendered under the org folder the view is in.  (Existing behaviour: proved by mutation.)
+#[test]
+fn the_followers_pass_renders_a_status_change_and_the_decisions() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        let org = w._dir.path().join("org");
+        std::fs::create_dir_all(org.join("docs/plans/drgnx")).unwrap();
+        let org = std::fs::canonicalize(org).unwrap();
+        let plan = org.join("docs/plans/drgnx/w.md");
+        crate::fsio::write(
+            &plan,
+            "# W\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n",
+        )
+        .unwrap();
+        let db = &w.f.writer.db;
+        let r = stjorn::records::adopt::adopt(db, &org, std::slice::from_ref(&plan), false, false)
+            .await
+            .unwrap();
+        assert_eq!(r.adopted.len(), 1, "{r:?}");
+        let file = plan.to_string_lossy().into_owned();
+        db.write(hub(), move |tx| {
+            let n: i64 = tx
+                .sql()
+                .query_row(
+                    "select n from entity where kind = 'task' and retired_tx is null \
+                     and json_extract(data, '$.records.file') = ?1",
+                    [&file],
+                    |r| r.get(0),
+                )
+                .map_err(|e| norn::store::CoordError::Sql(e.to_string()))?;
+            entity::update(
+                tx,
+                n,
+                None,
+                entity::Changes {
+                    status: Some(Some("blocked".into())),
+                    ..Default::default()
+                },
+            )?;
+            let d = norn::write::decisions::Decide {
+                kind: "build".into(),
+                subject: "Warm targets".into(),
+                reason: Some("A warm target builds fast.".into()),
+                author: "ext:claude:42-abcdef".into(),
+                ..Default::default()
+            };
+            norn::write::decisions::decide(tx, d, 1000.0)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        stjorn::records::pass(&*w.f).await;
+        let text = crate::fsio::read_to_string(&plan).unwrap();
+        assert!(text.contains("**Status:** blocked"), "{text}");
+        let decision = org.join("docs/decisions/org/0001-warm-targets.md");
+        assert!(decision.is_file(), "{}", decision.display());
     })
 }
 

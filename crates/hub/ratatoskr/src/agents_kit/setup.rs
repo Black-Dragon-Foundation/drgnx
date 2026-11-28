@@ -298,7 +298,7 @@ and `drgnx-code`) and its work tools (`drgnx-work`).";
 fn skills_block() -> String {
     let mut s = format!(
         "{SERVED} A shell hook refuses a grep, sed or cat lookup that one of these tools answers better, and names the \
-call to make instead.\n\nBefore a lookup, an edit or a wait, read the skill that fits:\n\n"
+call to make instead.\n\nBefore a lookup, an edit, a wait or a design, read the skill that fits:\n\n"
     );
     for t in TEXTS {
         s.push_str(&format!("- `{}`: {}\n", t.name, t.description()));

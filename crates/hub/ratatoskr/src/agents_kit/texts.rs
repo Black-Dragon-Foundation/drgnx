@@ -28,6 +28,10 @@ pub const TEXTS: &[Text] = &[
         name: "drgnx-knowledge",
         source: include_str!("../../../../../agents/kit/knowledge.md"),
     },
+    Text {
+        name: "drgnx-design",
+        source: include_str!("../../../../../agents/kit/design.md"),
+    },
 ];
 
 impl Text {

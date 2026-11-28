@@ -12,8 +12,9 @@ pub struct Template {
     pub required: &'static [&'static str],
 }
 
-/// A design spec (`*-design.md`): intent, goals (with non-goals and anti-goals), constraints, approaches, design and
-/// decisions.
+/// A design spec (`*-design.md`): intent, goals (with non-goals and anti-goals), constraints, approaches, design, state
+/// ownership and decisions.  State ownership names, for each entity with a lifecycle, its store, its single writer, its
+/// states with their reasons and exits, and what a restart does to each.
 pub const DESIGN: Template = Template {
     name: "design",
     required: &[
@@ -22,6 +23,7 @@ pub const DESIGN: Template = Template {
         "constraints",
         "approaches",
         "design",
+        "state-ownership",
         "decisions",
     ],
 };
@@ -78,7 +80,7 @@ mod tests {
         );
         assert_eq!(
             missing(&DESIGN, &text),
-            ["constraints", "approaches", "decisions"]
+            ["constraints", "approaches", "state-ownership", "decisions"]
         );
         assert_eq!(
             for_spec(Path::new(

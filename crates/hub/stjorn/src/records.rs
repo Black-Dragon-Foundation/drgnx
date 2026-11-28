@@ -2532,19 +2532,25 @@ pub async fn follow(front: Arc<dyn Host>) {
                 () = crate::clock::sleep(DEBOUNCE) => break,
             }
         }
-        match front.records().sync_all(&front.writer().db).await {
-            Ok(events) => {
-                for e in events {
-                    let (name, body) = e.parts();
-                    front.broadcast(name, body);
-                }
+        pass(&*front).await;
+    }
+}
+
+/// The follower's pass after a quiet [`DEBOUNCE`]: every file synced (a record's change, a status among them, reaches
+/// its view), the editors told of each write, and the decisions rendered as their views.
+pub async fn pass(front: &dyn Host) {
+    match front.records().sync_all(&front.writer().db).await {
+        Ok(events) => {
+            for e in events {
+                let (name, body) = e.parts();
+                front.broadcast(name, body);
             }
-            Err(e) => tracing::warn!("records: {}", e.message),
         }
-        // the decisions' views (work tracking §5.8): a recorded or changed decision is a doc Hrafn indexes
-        if let Err(e) = render::render_decisions(&front.writer().db).await {
-            tracing::warn!("records: decisions not rendered: {}", e.message());
-        }
+        Err(e) => tracing::warn!("records: {}", e.message),
+    }
+    // the decisions' views (work tracking §5.8): a recorded or changed decision is a doc Hrafn indexes
+    if let Err(e) = render::render_decisions(&front.writer().db).await {
+        tracing::warn!("records: decisions not rendered: {}", e.message());
     }
 }
 

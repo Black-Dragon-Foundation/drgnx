@@ -399,8 +399,10 @@ answers the head, every section (`key`, `id`, `heading`, `body`, `conflict`), th
 ## Templates and the review gate
 
 A design spec (a file named `*-design.md`) follows the `design` template (`saga::templates`): Intent, Goals (with
-non-goals and anti-goals), Constraints, Approaches, Design and Decisions. A section matches when its heading's slug
-starts with the template's word (`Goals, non-goals and anti-goals` is `goals`). The `plan` template (header, global
+non-goals and anti-goals), Constraints, Approaches, Design, State ownership and Decisions. A section matches when its
+heading's slug starts with the template's word (`Goals, non-goals and anti-goals` is `goals`). State ownership names,
+for each entity with a lifecycle, its one store, its single writer, its states with their reasons and exits, and what a
+restart does to each state. The `plan` template (header, global
 constraints, review focus, waves, tasks, mutations) is defined for plan checks; `records/write` gates specs only.
 
 `records/write` moves such a spec to `proposed` (from any other status, a new record included) only when
