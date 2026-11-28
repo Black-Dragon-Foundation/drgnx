@@ -1449,20 +1449,28 @@ fn soft_recv(rx: &Mutex<std::sync::mpsc::Receiver<()>>) {
     saman::lock(rx).recv().unwrap();
 }
 
-/// Two engines of ours on one device whose free memory the test states (a native read, as `nvidia-smi` or sysfs gives
-/// it): FREE MiB.
+/// The device's free memory as a native read (`nvidia-smi`, sysfs) says it: RIG's running servers take [`OWN_MIB`]
+/// each, another program FOREIGN MiB.
+fn free_read(
+    rig: &std::sync::Arc<Rig>,
+    foreign: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> ratatoskr::search::engine_hold::FreeFn {
+    let (rig, foreign) = (rig.clone(), foreign.clone());
+    std::sync::Arc::new(move |_: &str| {
+        Some(22212 - OWN_MIB * servers_of(&rig) - foreign.load(std::sync::atomic::Ordering::SeqCst))
+    })
+}
+
+/// Two engines of ours on one device, its free memory read as [`free_read`] says.
 fn two_of_ours(
-    r: &Rig,
-    free: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    r: &std::sync::Arc<Rig>,
+    foreign: &std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> (std::sync::Arc<LocalEngine>, std::sync::Arc<LocalEngine>) {
     let spec = || {
         let mut s = r.spec();
         s.device = Some("ROCm0".into());
         s.keep_warm = KeepWarm::Always;
-        let f = free.clone();
-        s.free = Some(std::sync::Arc::new(move |_: &str| {
-            Some(f.load(std::sync::atomic::Ordering::SeqCst))
-        }));
+        s.free = Some(free_read(r, foreign));
         s
     };
     (
@@ -1483,14 +1491,12 @@ fn need_of(e: &LocalEngine) -> u64 {
 /// not held by it: the hub's own engines never read as another program.
 #[test]
 fn our_own_second_engine_does_not_hold_the_first() {
-    use std::sync::atomic::{AtomicU64, Ordering};
     on_hub_runtime(async {
-        let r = rig_with_devices(ROCM_ONE);
-        let free = std::sync::Arc::new(AtomicU64::new(22212));
-        let (a, b) = two_of_ours(&r, &free);
+        let r = std::sync::Arc::new(rig_with_devices(ROCM_ONE));
+        let foreign = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (a, b) = two_of_ours(&r, &foreign);
         a.embed_docs(&texts(&["a"])).await.unwrap();
         b.embed_docs(&texts(&["b"])).await.unwrap();
-        free.fetch_sub(need_of(&b), Ordering::SeqCst);
         let got = clock::real_timeout(Duration::from_secs(10), a.embed_docs(&texts(&["c"]))).await;
         assert!(
             matches!(got, Ok(Ok(_))),
@@ -1503,19 +1509,75 @@ fn our_own_second_engine_does_not_hold_the_first() {
     });
 }
 
+/// The engine's own video memory, as the device's driver counts it: what one of RIG's servers holds.
+const OWN_MIB: u64 = 1748;
+
+/// RIG's servers that run now (not its `--list-devices` probes), from `/proc`.
+fn servers_of(rig: &Rig) -> u64 {
+    let log = rig.log.display().to_string();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    dir.filter_map(Result::ok)
+        .filter_map(|d| std::fs::read(d.path().join("cmdline")).ok())
+        .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
+        .filter(|c| c.contains(&log) && !c.contains("--list-devices"))
+        .count() as u64
+}
+
+/// The second clue of the OOM of 2026-11-28: "1750 MiB of video memory was taken since the engine started", and the
+/// engine itself held 1748 MiB. The baseline predated the engine's own memory (kept across "the engine died in a
+/// request; starting it again"), so the engine read itself as another program, the hold never ended and every query
+/// probed again.
+///
+/// Pattern C. The device's free memory is what the driver says, our servers' memory taken out while they run: the
+/// baseline is read at every start, after the engine loaded, so neither its next request nor a start after it died is
+/// held by its own memory.
+#[test]
+fn an_engine_restart_never_leaves_the_device_held_by_its_own_memory() {
+    use draugr::reap::Signaller;
+    on_hub_runtime(async {
+        let r = std::sync::Arc::new(rig_with_devices(ROCM_ONE));
+        let mut spec = r.spec();
+        spec.device = Some("ROCm0".into());
+        spec.free = Some(free_read(
+            &r,
+            &std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        ));
+        let e = &LocalEngine::new(spec);
+        e.embed_docs(&texts(&["a"])).await.unwrap();
+        let in_time = |what: &'static str| async move {
+            let got =
+                clock::real_timeout(Duration::from_secs(10), e.embed_docs(&texts(&[what]))).await;
+            assert!(
+                matches!(got, Ok(Ok(_))),
+                "{what}: not held by its own memory: {:?}",
+                e.holding()
+            );
+        };
+        in_time("b").await;
+        let pid = e.pid().expect("running");
+        draugr::reap::RealSignaller.kill(pid, 9).unwrap();
+        skuld::wait_until("the engine died", 30, || (!alive(pid)).then_some(()));
+        in_time("c").await;
+        assert_eq!(r.starts().len(), 2, "started again after it died");
+        assert_eq!(e.holding(), None);
+        e.close().await;
+    });
+}
+
 /// Pattern B. Another program's video memory holds the engine, and the hold ends when it is given back, our second
 /// engine still up on the device; the owner looks again at its own pace (a poll interval), not a request's.
 #[test]
 fn the_hold_ends_when_the_other_program_goes_with_our_second_engine_up() {
     use std::sync::atomic::{AtomicU64, Ordering};
     on_hub_runtime(async {
-        let r = rig_with_devices(ROCM_ONE);
-        let free = std::sync::Arc::new(AtomicU64::new(22212));
-        let (a, b) = two_of_ours(&r, &free);
+        let r = std::sync::Arc::new(rig_with_devices(ROCM_ONE));
+        let foreign = std::sync::Arc::new(AtomicU64::new(0));
+        let (a, b) = two_of_ours(&r, &foreign);
         a.embed_docs(&texts(&["a"])).await.unwrap();
         b.embed_docs(&texts(&["b"])).await.unwrap();
-        let foreign = need_of(&a);
-        free.fetch_sub(need_of(&b) + foreign, Ordering::SeqCst);
+        foreign.store(need_of(&a), Ordering::SeqCst);
         let run = saman::spawn("embed", {
             let a = a.clone();
             async move { a.embed_docs(&several()).await }
@@ -1524,7 +1586,7 @@ fn the_hold_ends_when_the_other_program_goes_with_our_second_engine_up() {
             skuld::wait_until_async("the engine says it is held", 30, || async { a.holding() })
                 .await;
         assert!(why.contains("taken"), "{why}");
-        free.fetch_add(foreign, Ordering::SeqCst);
+        foreign.store(0, Ordering::SeqCst);
         clock::advance(ratatoskr::search::engine_hold::HOLD_POLL).await;
         let out = clock::real_timeout(Duration::from_secs(10), run)
             .await

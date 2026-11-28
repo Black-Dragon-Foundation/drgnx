@@ -762,11 +762,14 @@ async fn start(
             end(r).await;
             return Err(fail(why));
         }
-        // its own memory is the hub's from now on: the free memory with every engine of ours counted back in
-        r._ours = Some(engine_hold::Ours::new(
-            d,
-            engine_limits::vram_need_mib(gguf_bytes(&s), ctx),
-        ));
+        // its own memory is the hub's from now on, as the device's free memory fell at its start (the estimate when
+        // either read says nothing): the baseline is this start's, taken after the model loaded, with every engine of
+        // ours counted back in, so neither this engine nor a restart of it reads as another program
+        let own = match (before, after) {
+            (Some(b), Some(a)) => b.saturating_sub(a),
+            _ => engine_limits::vram_need_mib(gguf_bytes(&s), ctx),
+        };
+        r._ours = Some(engine_hold::Ours::new(d, own));
         r.baseline = free_of_ours(d, after);
     }
     let mut checked = None;
