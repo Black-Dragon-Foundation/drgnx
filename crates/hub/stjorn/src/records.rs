@@ -1133,7 +1133,12 @@ impl Views {
         path: &Path,
     ) -> Result<(Flush, u64, Vec<String>), Error> {
         let r = self.sync_inner(db, path).await?;
-        ledger_marks(db, path).await?;
+        // the branches a ledger's branch counts as merged into (`work.integration-branches`; unbound: main or master)
+        let branches = self.settings.get().map_or_else(
+            || vec!["main".to_owned(), "master".to_owned()],
+            |s| s.values_for(None).work_integration_branches,
+        );
+        ledger_marks(db, path, &branches).await?;
         board_plan_links(db, path).await?;
         plan_spec_links(db, path).await?;
         // the comment threads on the file's records find their paragraphs again; a failure leaves them where they were
@@ -1419,7 +1424,7 @@ fn plan_and_ledger(path: &Path) -> Option<(PathBuf, PathBuf)> {
 /// `ahead`: the ledger says done while the plan's steps are not all checked, and the file of the ledger).  A task the
 /// ledger does not mark has none.  It is data beside the task, never its status: the status is the plan's steps, which
 /// the sync writes back into the plan's text, and a ledger must not tick a plan's boxes.  The map reads both.
-async fn ledger_marks(db: &CoordDb, path: &Path) -> Result<(), Error> {
+async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<(), Error> {
     let Some((plan, ledger)) = plan_and_ledger(path) else {
         // a plan with no ledger now: what a ledger that went said of its tasks goes with it
         return clear_ledger_marks(db, path).await;
@@ -1474,7 +1479,7 @@ async fn ledger_marks(db: &CoordDb, path: &Path) -> Result<(), Error> {
     }
     // a ledger in a linked git worktree gives its plan that branch, and whether it is merged (git changes on its own:
     // this is asked every time)
-    ledger_branch(db, &plan, &ledger, &marks, &tasks).await?;
+    ledger_branch(db, &plan, &ledger, &marks, &tasks, branches).await?;
     ledger_rulings(db, &plan, &ledger, &tasks).await?;
     // git is asked again only when the ledger or the plan's task numbers changed since the last time
     let stamp = {
@@ -2042,15 +2047,18 @@ async fn ledger_rulings(
 
 /// A ledger that lies in a linked git worktree gives its plan the worktree's branch: a `branch:COMMON:NAME` entity the plan
 /// is `on_branch` of, and on the plan `data.git` (`branch`, `worktree` while its folder exists, `repo` the main checkout,
-/// `merged`).  Merged: every task is done (its steps or its ledger) and the branch is in main, or no longer exists.
+/// `merged`).  Merged: every task is done (its steps or its ledger) and the branch is in one of BRANCHES (the
+/// integration branches), or no longer exists.
 async fn ledger_branch(
     db: &CoordDb,
     plan: &Path,
     ledger: &Path,
     marks: &[saga::ledger::DoneMark],
     tasks: &[Piece],
+    branches: &[String],
 ) -> Result<(), Error> {
     let dir = ledger.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let branches = branches.to_vec();
     let all_done = !tasks.is_empty()
         && tasks.iter().all(|t| {
             let number = t.data["number"].as_str().unwrap_or("");
@@ -2071,24 +2079,27 @@ async fn ledger_branch(
         let top = git_out(&dir, &["rev-parse", "--show-toplevel"])?;
         let name = git_out(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
         let repo = main_repo(&dir)?;
-        let main = ["main", "master"]
-            .into_iter()
-            .find(|m| git_out(&repo, &["rev-parse", "--verify", "-q", m]).is_some());
+        let targets: Vec<&String> = branches
+            .iter()
+            .filter(|m| {
+                git_out(
+                    &repo,
+                    &["rev-parse", "--verify", "-q", &format!("refs/heads/{m}")],
+                )
+                .is_some()
+            })
+            .collect();
         let exists = git_out(
             &repo,
             &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")],
         )
         .is_some();
         let merged = all_done
-            && main.is_some_and(|m| {
-                !exists
-                    || crate::proc::Command::new("git")
-                        .arg("-C")
-                        .arg(&repo)
-                        .args(["merge-base", "--is-ancestor", &name, m])
-                        .status()
-                        .is_ok_and(|s| s.success())
-            });
+            && !targets.is_empty()
+            && (!exists
+                || targets
+                    .iter()
+                    .any(|m| git_out(&repo, &["merge-base", "--is-ancestor", &name, m]).is_some()));
         Some((common, top, name, repo, merged))
     })
     .await
@@ -2189,7 +2200,7 @@ struct GitCommit {
 }
 
 /// What `git ARGS` prints in REPO, or none when it fails.
-fn git_out(repo: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git_out(repo: &Path, args: &[&str]) -> Option<String> {
     let out = crate::proc::Command::new("git")
         .arg("-C")
         .arg(repo)

@@ -82,6 +82,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `recordings.root` | no | a folder outside the project |
 | `records.adopt` | yes | a team's choice about its own record files |
 | `work.only-user-closes` | no | decides who may close your tasks |
+| `work.integration-branches` | yes | a team's choice of the branches its merges land in |
 | `sandbox.proxy-pinned-addresses` | no | what the sandbox's proxies reach |
 | `search.model-mirror` | no | where models are downloaded from |
 | `search.builtin` | yes | whether the built-in model embeds the project |
@@ -135,6 +136,11 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   ratatoskr graph settings only-user-closes on
   ratatoskr graph settings only-user-closes off --project ~/work/app
   ```
+
+- **`work.integration-branches`** (default `["rel/0.1.0", "main"]`): the branches a merge of the merge queue lands in.
+  When a repository's refs move, a queued merge whose head is in one of them is marked landed, and the tasks waiting
+  for it to land are ready (`ratatoskr queue list` shows the queue). A plan's ledger branch counts as merged once it is
+  in one of them.
 
 - **`records.adopt`** (default `true`): whether a folder's record files (plans, specs, notes) are adopted. It is turned
   off for a folder by `records/forget-root`, which writes it to that folder's project-local file; it comes back on with

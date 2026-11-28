@@ -195,6 +195,7 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "recordings.root" => values.recordings_root = de(v)?,
         "records.adopt" => values.records_adopt = de(v)?,
         "work.only-user-closes" => values.work_only_user_closes = de(v)?,
+        "work.integration-branches" => values.work_integration_branches = de(v)?,
         "sandbox.proxy-pinned-addresses" => {
             let Alist(pairs) = de::<Alist<std::net::IpAddr>>(v)?;
             values.sandbox_proxy_pins = pairs;
@@ -364,6 +365,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "recordings.root" => json!(values.recordings_root),
         "records.adopt" => json!(values.records_adopt),
         "work.only-user-closes" => json!(values.work_only_user_closes),
+        "work.integration-branches" => json!(values.work_integration_branches),
         "sandbox.proxy-pinned-addresses" => object(
             values
                 .sandbox_proxy_pins
@@ -441,6 +443,7 @@ pub const PER_PROJECT: &[&str] = &[
     "search.rules",
     "search.off",
     "search.base",
+    "work.integration-branches",
     // the user's own per-project plugin choice and hook rules: the Lisp declares them `:scope project :workspace never`,
     // and only the user's private workspace file holds a project's value
     "agents.plugins",

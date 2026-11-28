@@ -331,6 +331,7 @@ adopt = true
 
 [work]
 only-user-closes = false
+integration-branches = ["rel/0.1.0", "main"]
 
 [sandbox]
 proxy-pinned-addresses = {}
