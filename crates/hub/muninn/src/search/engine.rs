@@ -770,7 +770,7 @@ async fn start(
             _ => engine_limits::vram_need_mib(gguf_bytes(&s), ctx),
         };
         r._ours = Some(engine_hold::Ours::new(d, own));
-        r.baseline = free_of_ours(d, before);
+        r.baseline = free_of_ours(d, after);
     }
     let mut checked = None;
     if let Some(check) = &s.selfcheck {
