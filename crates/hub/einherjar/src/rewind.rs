@@ -341,7 +341,7 @@ pub async fn rewind_conversation(
     .await;
     // the swap's launch goes on from the session's own row (`Detached`, then `Resuming`); one with no process running
     // is resumed for it on its cell
-    let cell = hub.find_cell(&t.sid)?;
+    let cell = hub.cell(front, &t.sid).await?;
     let mut launching = false;
     if let Some(s) = live {
         s.detach();

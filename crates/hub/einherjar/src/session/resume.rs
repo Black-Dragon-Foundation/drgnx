@@ -6,7 +6,8 @@ use super::*;
 /// ([`life::restart`]) and written, then launched when they say so (`session/resume`, else `session/load`: the
 /// transcript read back, the held queue restored and its first prompt delivered).  A closed or exited session stays
 /// down, its cell in the table, until a door brings it back; a launch that fails is retried on its cell at its
-/// backoff, and a session whose profile is gone ends.
+/// backoff, and one that fails for good (its profile gone, past the last try) is `LaunchFailed`, its cell kept.  Each
+/// row is loaded by [`load_cell`], the one function that makes a cell from its row.
 pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
     // the tombstones older than `agents.ended-days` go first
     if let Some(db) = hub.db() {
@@ -34,30 +35,39 @@ pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
         if hub.find_cell(&row.0).is_ok() {
             continue;
         }
-        let kept = match hub.db() {
-            Some(db) => store::read(db, &row.0).await.unwrap_or_else(|e| {
-                tracing::warn!(sid = row.0, "the session's row not read: {e}");
-                None
-            }),
-            None => None,
-        };
-        let Some(kept) = kept else {
-            continue;
-        };
-        let (r, fx) = life::restart(&kept, now_ms());
-        let cell = SessionCell::new(&row.0, r, front.hub_cell().clone());
-        cell.record(row.clone());
-        hub.insert_cell(cell.clone());
-        cell.commit(None).await;
-        if !fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
-            continue;
-        }
-        if row.3 == "manager" {
-            restart_manager_from_graph(hub, front, &row, cell).await;
-        } else if let Err(e) = relaunch(hub, front, row, Again::Resume, cell).await {
-            tracing::warn!("session not resumed at the start: {}", e.message);
+        load_cell(hub, front, row).await;
+    }
+}
+
+/// REC's cell made from its row in `asession`, the one place a cell is made from a row (the hub's start, and a door
+/// that finds no cell in the table, [`super::super::Hub::cell`]): no process of the session runs in this hub, so the
+/// row goes through the restart rules ([`life::restart`]) and is written, and is launched when they say so.  A cell
+/// another door put in the table first is the session's (returned, nothing launched twice).  None: no row to read.
+pub async fn load_cell(
+    hub: &super::super::Hub,
+    front: &dyn Host,
+    rec: Row,
+) -> Option<Arc<SessionCell>> {
+    let kept = store::read(hub.db()?, &rec.0).await.unwrap_or_else(|e| {
+        tracing::warn!(sid = rec.0, "the session's row not read: {e}");
+        None
+    })?;
+    let (r, fx) = life::restart(&kept, now_ms());
+    let made = SessionCell::new(&rec.0, r, front.hub_cell().clone());
+    made.record(rec.clone());
+    let cell = hub.insert_cell_first(made.clone());
+    if !Arc::ptr_eq(&cell, &made) {
+        return Some(cell);
+    }
+    cell.commit(None).await;
+    if fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
+        if rec.3 == "manager" {
+            restart_manager_from_graph(hub, front, &rec, cell.clone()).await;
+        } else if let Err(e) = relaunch(hub, front, rec, Again::Resume, cell.clone()).await {
+            tracing::warn!("session not resumed from its row: {}", e.message);
         }
     }
+    Some(cell)
 }
 
 /// Session SID's Always grants as its records keep them (`always:SID:KEY`, revoked ones too), oldest first: what its
@@ -328,12 +338,13 @@ pub(super) async fn last_step(db: &norn::store::CoordDb, sid: &str) -> i64 {
     .unwrap_or(0)
 }
 
-/// The launch of EPOCH for CELL's row failed (WHY): a retry at its backoff, armed on the cell, or its end
+/// The launch of EPOCH for CELL's row failed (WHY): a retry at its backoff, armed on the cell; past the last, or with
+/// its profile gone, `LaunchFailed`, the cell kept for the user's resume; a first start's failure ends it
 /// ([`life::transition`]).
 async fn launch_failed(cell: &Arc<SessionCell>, epoch: u64, why: life::LaunchFail) {
     let fx = cell.apply(life::Event::LaunchFailed { epoch, why });
     cell.commit(None).await;
-    // a launch that will not be tried again ends the session (no process ran: its own list only)
+    // a first start that failed ends the session (no process ran: its own list only)
     cell.clean_up(&fx, Going::Exited).await;
 }
 
@@ -649,7 +660,8 @@ pub async fn resume_closed(
     front: &dyn Host,
     sid: &str,
 ) -> Result<Arc<Session>, Error> {
-    hub.find_cell(sid)?
+    hub.cell(front, sid)
+        .await?
         .door(front, life::Event::Resume, None)
         .await?
         .ok_or_else(|| no_session(sid))

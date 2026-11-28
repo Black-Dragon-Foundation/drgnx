@@ -46,8 +46,11 @@ pub enum TurnEvent {
     /// The new conversation is live: TOLD (a summary, the user's message) goes ahead of the queue, as
     /// [`TurnCore::resume`]'s does; then, unless the queue is held, the next prompt starts.
     Reattach { told: Option<String> },
-    /// The user's Stop (or the refused waits').
+    /// The user's Stop: `Pausing{Stop}`, the user's to lift.
     Stop,
+    /// The hub's own Stop (an agent that waited on its running job past `agents.wait-refusals`): `Pausing{Hub}`, as a
+    /// Stop otherwise; a job's result (a `wake:` prompt) lifts it, the user's delivery does not.
+    HubStop,
     /// The pause, which cancels once the running tool call completes (`Hub::cancel_after_tool`): SOURCE is `Pausing`
     /// the turn, and `Held` once it ends; with no turn running, `Held` at once.  Each source's hold is its own.
     PauseAfterTool { source: HoldSource },
@@ -277,8 +280,17 @@ impl TurnCore {
                     return vec![E::NotFree];
                 }
                 let idle = self.idle();
-                // only the user's own prompt lifts the user's holds; a peer's or a job's result queues behind them
+                // only the user's own prompt lifts the user's holds; a peer's or a job's result queues behind them.  A
+                // job's result lifts the hub's own (the cancel of a turn that waited on it)
                 let users = item.origin == Origin::User;
+                if item.key.as_deref().is_some_and(|k| k.starts_with("RED:")) {
+                    self.holds.remove(&Hold::Pausing {
+                        source: Source::Hub,
+                    });
+                    self.holds.remove(&Hold::Held {
+                        source: Source::Hub,
+                    });
+                }
                 self.queue
                     .push_keyed(item.text, item.origin, !idle && steer_mode, item.key);
                 if idle && users {
@@ -348,13 +360,8 @@ impl TurnCore {
                 fx.push(E::Announce);
                 fx
             }
-            TurnEvent::Stop if self.detached => {
-                // no turn runs while detached: the Stop holds what waits
-                self.holds.insert(Hold::Held {
-                    source: Source::Stop,
-                });
-                vec![E::Persist, E::Announce]
-            }
+            TurnEvent::Stop => self.stop(Source::Stop),
+            TurnEvent::HubStop => self.stop(Source::Hub),
             TurnEvent::PauseAfterTool { source } => {
                 if self.status == SessionStatus::Exited && !self.detached {
                     return vec![E::Exited];
@@ -391,41 +398,6 @@ impl TurnCore {
                 let mut fx = vec![E::Persist];
                 fx.extend(self.start_next());
                 fx.push(E::Announce);
-                fx
-            }
-            TurnEvent::Stop => {
-                if self.status != SessionStatus::Busy {
-                    return vec![E::NotRunning];
-                }
-                if let Some(item) = self.unsent.take() {
-                    // the turn's prompt has not reached the agent: Stop wins, the turn never ran (no cancel, no
-                    // deadline), and its prompt waits at the front of the held queue
-                    self.queue.push_front(item);
-                    self.status = SessionStatus::Idle;
-                    self.holds.insert(Hold::Pausing {
-                        source: Source::Stop,
-                    });
-                    let mut fx = vec![E::PutBack { turn: self.turn }];
-                    fx.extend(self.turn_stopped());
-                    fx.extend([E::Persist, E::Announce]);
-                    return fx;
-                }
-                if self.stopped {
-                    // stopped already: the turn ends once, at the agent's answer or the first deadline
-                    return Vec::new();
-                }
-                // the Stop pauses the turn now; its end holds the queue, whatever the user does meanwhile
-                self.holds.insert(Hold::Pausing {
-                    source: Source::Stop,
-                });
-                self.stopped = true;
-                let mut fx = self.cancel();
-                fx.extend([E::Persist, E::Announce]);
-                // the deadline runs from the cancel: one still waiting for the prompt's line arms it at `Written`
-                match &mut self.cancel_on_write {
-                    Some((turn, deadline)) if *turn == self.turn => *deadline = true,
-                    _ => fx.push(E::ArmStopDeadline { turn: self.turn }),
-                }
                 fx
             }
             TurnEvent::Kill {
@@ -698,6 +670,45 @@ impl TurnCore {
         }
         fx.extend([TurnEffect::Persist, TurnEffect::Announce]);
         fx.extend(self.start_next());
+        fx
+    }
+
+    /// A Stop by SOURCE (the user's `Stop`, the hub's `Hub`): the turn running is cancelled and its end holds the queue
+    /// for SOURCE; detached (no turn runs) it holds what waits at once.
+    fn stop(&mut self, source: Source) -> Vec<TurnEffect> {
+        use TurnEffect as E;
+        if self.detached {
+            self.holds.insert(Hold::Held { source });
+            return vec![E::Persist, E::Announce];
+        }
+        if self.status != SessionStatus::Busy {
+            return vec![E::NotRunning];
+        }
+        if let Some(item) = self.unsent.take() {
+            // the turn's prompt has not reached the agent: Stop wins, the turn never ran (no cancel, no deadline), and
+            // its prompt waits at the front of the held queue
+            self.queue.push_front(item);
+            self.status = SessionStatus::Idle;
+            self.holds.insert(Hold::Pausing { source });
+            let mut fx = vec![E::PutBack { turn: self.turn }];
+            fx.extend(self.turn_stopped());
+            fx.extend([E::Persist, E::Announce]);
+            return fx;
+        }
+        if self.stopped {
+            // stopped already: the turn ends once, at the agent's answer or the first deadline
+            return Vec::new();
+        }
+        // the Stop pauses the turn now; its end holds the queue, whatever the user does meanwhile
+        self.holds.insert(Hold::Pausing { source });
+        self.stopped = true;
+        let mut fx = self.cancel();
+        fx.extend([E::Persist, E::Announce]);
+        // the deadline runs from the cancel: one still waiting for the prompt's line arms it at `Written`
+        match &mut self.cancel_on_write {
+            Some((turn, deadline)) if *turn == self.turn => *deadline = true,
+            _ => fx.push(E::ArmStopDeadline { turn: self.turn }),
+        }
         fx
     }
 

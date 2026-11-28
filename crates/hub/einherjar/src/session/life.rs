@@ -3,12 +3,13 @@
 //! process's [`TurnCore`].  The shell ([`super::Session::apply`]) writes the row to `asession` in one transaction and
 //! runs the effects after the commit; a restart reads the row back and goes on by [`restart`].
 //!
-//! - `Starting`, `Resuming` and `Detached` have a deadline or a bounded retry; `Live` (idle), `Exited` and the holds the
-//!   user put wait on the user, with no deadline, and say so ([`waiting_on`]).
+//! - `Starting`, `Resuming` and `Detached` have a deadline or a bounded retry; `Live` (idle), `Exited`, `LaunchFailed`
+//!   and the holds the user put wait on the user, with no deadline, and say so ([`waiting_on`]).
 //! - Every process that ends runs [`Effect::ProcessGone`] once; the session's own end runs [`Effect::SessionEnd`] once.
 //! - A resume is single-flight: a second one while `Resuming` launches nothing ([`Effect::Join`]).
+//! - Every prompt is one event, [`Event::Prompt`], through the cell's one door.
 
-use super::super::queue::{Queue, Queued};
+use super::super::queue::{Origin, Queue, Queued};
 use super::turn_core::{HoldSource, KillWhy, TurnCore, TurnEffect, TurnEvent};
 use runstav::methods::agents::SessionStatus;
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,14 @@ pub enum Life {
     },
     /// Its agent's process ended on its own (EXIT) at AT: the user chooses (a send resumes, a stop ends).
     Exited { exit: AgentExit, at: Stamp },
+    /// A resume that will not be tried again (WHY: its profile is gone, or the agent would not come back after TRIES
+    /// launches) at AT: no process, the session kept; the user chooses (a send or `agents/resume` launches it again, a
+    /// stop ends it).  A job's result waits in its queue.
+    LaunchFailed {
+        why: LaunchFail,
+        tries: u32,
+        at: Stamp,
+    },
     /// Gone for good, for REASON (a tombstone, pruned after `agents.ended-days`).
     Ended { reason: EndReason, at: Stamp },
 }
@@ -68,6 +77,8 @@ pub enum ResumeCause {
     Wake(String),
     /// The user sent it something, or asked for the resume (`agents/resume`).
     UserSend,
+    /// A peer's or the hub's prompt to a closed session.
+    Prompt,
     /// The hub started again.
     Restart,
     /// A manager's rotation.
@@ -180,15 +191,18 @@ pub enum Source {
     Move,
     /// `agents/stop` of a turn running.
     Stop,
+    /// The hub's own Stop: a turn that waited on its running job past `agents.wait-refusals` ([`TurnEvent::HubStop`]).
+    Hub,
 }
 
 impl Source {
     /// Who lifts this source's `Held` ([`TurnEvent::Lift`]): the budget's raise its own, the wheel's give its own, the
-    /// user (a delivery, a new prompt) every other source's.
+    /// hub's own Stop a job's result (a `wake:` prompt), the user (a delivery, their own prompt) every other source's.
     pub fn owner(self) -> Source {
         match self {
             Source::Budget => Source::Budget,
             Source::Wheel => Source::Wheel,
+            Source::Hub => Source::Hub,
             _ => Source::User,
         }
     }
@@ -363,8 +377,11 @@ pub enum Event {
     LaunchFailed { epoch: u64, why: LaunchFail },
     /// A job it started ended: its wake (a prompt keyed `wake:JOB`).
     Wake { job: String, item: Queued },
-    /// The user's prompt.  To a session with no process it is queued and the session resumed.
-    UserSend(Queued),
+    /// A prompt, ITEM (the user's, a peer's, the hub's; steered when `item.steer`, the profile's mode), through the one
+    /// door ([`super::SessionCell::prompt`]); with IF_FREE only when the session is free.  To a session with no process
+    /// it is queued, and the session resumed: by the user's from `Closed`, `Exited` or `LaunchFailed`, by any other
+    /// from `Closed` (to an exited one it is refused: the user chooses).
+    Prompt { item: Queued, if_free: bool },
     /// `agents/resume`.
     Resume,
     /// A manager's rotation, a rewind or a move swaps its conversation.
@@ -433,6 +450,10 @@ pub enum Effect {
 pub enum Refusal {
     /// The session has ended.
     Ended,
+    /// Its agent exited (or its resume failed for good): only the user's prompt brings it back.
+    Exited,
+    /// IF_FREE, and the session is not free.
+    NotFree,
 }
 
 /// What a session waits on now.
@@ -453,6 +474,8 @@ pub enum UserWait {
     Message,
     /// Its agent exited: a send resumes it, a stop ends it.
     Exited,
+    /// Its resume failed for good: a send or a resume launches it again, a stop ends it.
+    LaunchFailed,
     /// Its queue is held (a Stop, an error, a pause): a delivery.
     Held,
     /// The user holds its wheel: the give.
@@ -628,28 +651,45 @@ fn queue_in_row(row: &mut Row, item: Queued) {
         .push_keyed(item.text, item.origin, item.steer, item.key);
 }
 
-/// A prompt (a send or a wake, ITEM) for the session as it stands; with no process, CAUSE resumes it (none: it waits
-/// in the row, as a wake to an exited session does).
+/// What a prompt does to a session with no process (closed, exited, its resume failed for good).
+enum Back {
+    /// It waits in the row and CAUSE resumes the session.
+    Resume(ResumeCause),
+    /// It waits in the row for the user's choice (a wake to an exited session).
+    Queue,
+    /// Refused: the user chooses (a peer's prompt to an exited session).
+    Refuse,
+}
+
+/// A prompt (a send or a wake, ITEM; steered when `item.steer`; with IF_FREE only to a free session) for the session
+/// as it stands; with no process, BACK says what it does.
 fn prompt(
     row: &mut Row,
     core: &mut TurnCore,
-    item: Queued,
-    cause: Option<ResumeCause>,
+    (item, if_free): (Queued, bool),
+    back: Back,
     now: Stamp,
     policy: &Policy,
 ) -> Vec<Effect> {
+    if if_free && process(&row.life).is_none() {
+        // a session with no process running is not free
+        return vec![Effect::Refused(Refusal::NotFree)];
+    }
     match &row.life {
-        Life::Live { .. } | Life::Waiting { .. } => through_core(
-            row,
-            core,
-            TurnEvent::Send {
-                item,
-                steer_mode: false,
-                if_free: false,
-            },
-            now,
-            policy,
-        ),
+        Life::Live { .. } | Life::Waiting { .. } => {
+            let steer_mode = item.steer;
+            through_core(
+                row,
+                core,
+                TurnEvent::Send {
+                    item,
+                    steer_mode,
+                    if_free,
+                },
+                now,
+                policy,
+            )
+        }
         Life::Starting { epoch } | Life::Resuming { epoch, .. } => {
             let epoch = *epoch;
             queue_in_row(row, item);
@@ -659,13 +699,17 @@ fn prompt(
             queue_in_row(row, item);
             Vec::new()
         }
-        Life::Closed { .. } | Life::Exited { .. } => {
-            queue_in_row(row, item);
-            match cause {
-                Some(cause) => resume(row, cause),
-                None => Vec::new(),
+        Life::Closed { .. } | Life::Exited { .. } | Life::LaunchFailed { .. } => match back {
+            Back::Resume(cause) => {
+                queue_in_row(row, item);
+                resume(row, cause)
             }
-        }
+            Back::Queue => {
+                queue_in_row(row, item);
+                Vec::new()
+            }
+            Back::Refuse => vec![Effect::Refused(Refusal::Exited)],
+        },
         Life::Ended { .. } => vec![Effect::Refused(Refusal::Ended)],
     }
 }
@@ -717,15 +761,27 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
                 } if *e == epoch => (Some(cause.clone()), *tries),
                 _ => return Vec::new(),
             };
-            let why = match why {
-                LaunchFail::ProfileGone { name } => {
-                    return end(row, core, EndReason::ProfileGone { name }, now);
-                }
-                LaunchFail::Refused { why } => why,
-            };
             let tries = tries + 1;
-            // a first start that fails is the start's failure; a resume is tried again at its backoff
-            let (Some(cause), Some(wait)) = (cause, RESUME_BACKOFF.get(tries as usize - 1)) else {
+            // a first start that fails is the start's failure (the caller is told; no session was made)
+            let Some(cause) = cause else {
+                return match why {
+                    LaunchFail::ProfileGone { name } => {
+                        end(row, core, EndReason::ProfileGone { name }, now)
+                    }
+                    LaunchFail::Refused { why } => {
+                        end(row, core, EndReason::ResumeFailed { tries, why }, now)
+                    }
+                };
+            };
+            // a resume is tried again at its backoff; one whose profile is gone, or past the last try, waits for the
+            // user, the session kept
+            let wait = match &why {
+                LaunchFail::ProfileGone { .. } => None,
+                LaunchFail::Refused { .. } => RESUME_BACKOFF.get(tries as usize - 1),
+            };
+            let Some(wait) = wait else {
+                // RED STUB: the old end
+                let why = format!("{why:?}");
                 return end(row, core, EndReason::ResumeFailed { tries, why }, now);
             };
             let at = now + wait;
@@ -742,12 +798,28 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
         }
         Event::Wake { job, item } => {
             // a wake brings a closed session back; an exited one waits for the user, its wake queued
-            let cause = matches!(row.life, Life::Closed { .. }).then_some(ResumeCause::Wake(job));
-            prompt(row, core, item, cause, now, policy)
+            let back = if matches!(row.life, Life::Closed { .. }) {
+                Back::Resume(ResumeCause::Wake(job))
+            } else {
+                Back::Queue
+            };
+            prompt(row, core, (item, false), back, now, policy)
         }
-        Event::UserSend(item) => prompt(row, core, item, Some(ResumeCause::UserSend), now, policy),
+        Event::Prompt { item, if_free } => {
+            // the user's prompt brings back any session with no process; another's only a closed one
+            let back = if item.origin == Origin::User {
+                Back::Resume(ResumeCause::UserSend)
+            } else if matches!(row.life, Life::Closed { .. }) {
+                Back::Resume(ResumeCause::Prompt)
+            } else {
+                Back::Refuse
+            };
+            prompt(row, core, (item, if_free), back, now, policy)
+        }
         Event::Resume => match &row.life {
-            Life::Closed { .. } | Life::Exited { .. } => resume(row, ResumeCause::UserSend),
+            Life::Closed { .. } | Life::Exited { .. } | Life::LaunchFailed { .. } => {
+                resume(row, ResumeCause::UserSend)
+            }
             Life::Starting { epoch } | Life::Resuming { epoch, .. } => {
                 vec![Effect::Join { epoch: *epoch }]
             }
@@ -898,7 +970,8 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
 ///
 /// - A process that ran is gone: `Starting`, `Live` and `Waiting` resume (a new epoch); a resume waiting on its retry
 ///   is retried now under a new epoch, its tries kept, and a launch under way is launched again under its own (none
-///   of it ran); a swap that never got its new conversation is `Closed`; `Closed`, `Exited` and `Ended` stay.
+///   of it ran); a swap that never got its new conversation is `Closed`; `Closed`, `Exited`, `LaunchFailed` and
+///   `Ended` stay.
 /// - A turn whose prompt never reached the agent is at the queue's front already; one that reached it is over: the
 ///   row marks it [`TurnMark::Interrupted`], the relaunch writes its `Interrupted` entry and orphans its running tool
 ///   calls as the transcript is read back, and the queue goes on after it.
@@ -947,7 +1020,10 @@ pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
                 why: CloseWhy::Detached,
             };
         }
-        Life::Closed { .. } | Life::Exited { .. } | Life::Ended { .. } => {}
+        Life::Closed { .. }
+        | Life::Exited { .. }
+        | Life::LaunchFailed { .. }
+        | Life::Ended { .. } => {}
     }
     if cut && matches!(r.life, Life::Resuming { .. }) {
         r.turn = TurnMark::Interrupted;
@@ -989,6 +1065,7 @@ pub fn waiting_on(row: &Row, core: &TurnCore) -> Option<WaitsOn> {
             at: Some(*deadline),
         }),
         Life::Exited { .. } => Some(WaitsOn::User(UserWait::Exited)),
+        Life::LaunchFailed { .. } => Some(WaitsOn::User(UserWait::LaunchFailed)),
         Life::Ended { .. } => None,
     }
 }

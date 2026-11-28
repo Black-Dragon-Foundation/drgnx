@@ -1247,7 +1247,7 @@ impl Session {
         // the user's and the hub's events follow the session to its newest launch; a process's own stay with it
         let follows = matches!(
             ev,
-            life::Event::UserSend(_)
+            life::Event::Prompt { .. }
                 | life::Event::Wake { .. }
                 | life::Event::Resume
                 | life::Event::Stop
@@ -1283,6 +1283,43 @@ impl Session {
         self.perform(stepped);
         self.life_changed();
         rest
+    }
+
+    /// EV, a prompt from the cell's door ([`SessionCell::prompt`]), applied as [`Session::apply`] does, steered when
+    /// the profile's mode is `steer`: the core's effects (what it took, refused) and the rest, for the door.
+    pub(super) fn apply_prompt(
+        self: &Arc<Self>,
+        ev: life::Event,
+    ) -> (Vec<TurnEffect>, Vec<life::Effect>) {
+        if let Some(newer) = self.newer() {
+            return newer.apply_prompt(ev);
+        }
+        let ev = match ev {
+            life::Event::Prompt { mut item, if_free } => {
+                item.steer = self.mode == Some(Mode::Steer);
+                life::Event::Prompt { item, if_free }
+            }
+            ev => ev,
+        };
+        let policy = self.policy();
+        let mut stepped = {
+            let mut l = self.locked();
+            l.policy = policy;
+            l.life_step(ev)
+        };
+        let turn = stepped.fx.clone();
+        let rest: Vec<life::Effect> = stepped
+            .life
+            .iter()
+            .filter(|e| !matches!(e, life::Effect::Arm { .. }))
+            .cloned()
+            .collect();
+        stepped
+            .life
+            .retain(|e| matches!(e, life::Effect::Arm { .. }));
+        self.perform(stepped);
+        self.life_changed();
+        (turn, rest)
     }
 
     /// The row as it stands now.
@@ -1859,13 +1896,24 @@ impl Session {
     }
 
     /// The agent waited on a running job (a `job_result` or `job_log` of it, a sleep loop): refused.  After
-    /// `agents-wait-refusals` of them in one turn the turn is cancelled; the wake prompts the session again.
+    /// `agents-wait-refusals` of them in one turn the turn is cancelled by the hub's own Stop ([`TurnEvent::HubStop`]):
+    /// the queue is held for the hub until the job's result (the wake) lifts it and prompts the session again.
     pub fn refuse_wait(self: &Arc<Self>) -> u32 {
         let n = self.wait_refusals.fetch_add(1, Ordering::Relaxed) + 1;
         if u64::from(n) >= self.setting_u64("agents.wait-refusals", 3) {
-            self.stop_turn();
+            self.hub_stop_turn();
         }
         n
+    }
+
+    /// The hub's own Stop of the turn running ([`TurnEvent::HubStop`]); none runs: nothing.
+    fn hub_stop_turn(self: &Arc<Self>) {
+        if let Some(newer) = self.newer() {
+            return newer.hub_stop_turn();
+        }
+        if life::process(&self.cell.life()).is_some() {
+            self.turn_event(TurnEvent::HubStop);
+        }
     }
 
     /// The machine the session's process runs on: `work::machines::LOCAL` (the hub's own) from the start.
@@ -1993,30 +2041,16 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
         return Err(refuse("only the user sends a message here"));
     }
     let text = text_for_intent(p.text.as_str(), p.intent);
-    let cell = f.agent_hub().find_cell(p.id.as_str())?;
-    if p.if_free == Some(true) {
-        // a session with no process running is not free
-        return match cell.process() {
-            Some(s) => s.prompt_if_free(text, Origin::User),
-            None => Ok(false),
-        };
-    }
-    // its process runs: the prompt is its (queued or steered as its mode says); else the row keeps it and the session
-    // is resumed for it (one launch, however many doors ask)
-    if life::process(&cell.life()).is_some()
-        && let Some(s) = cell.process()
-    {
-        s.prompt(text, Origin::User)?;
-        return Ok(true);
-    }
+    let cell = f.agent_hub().cell(f, p.id.as_str()).await?;
+    // the one door: a process that runs takes it (queued or steered as its mode says); else the row keeps it and the
+    // session is resumed for it (one launch, however many doors ask); with `if_free` only a free session takes it
     let item = Queued {
         text,
         origin: Origin::User,
         steer: false,
         key: None,
     };
-    cell.door(f, life::Event::UserSend(item), None).await?;
-    Ok(true)
+    cell.send(f, item, p.if_free == Some(true)).await
 }
 
 pub async fn stop(f: &dyn Host, _: &Caller, p: ById) -> Result<bool, Error> {

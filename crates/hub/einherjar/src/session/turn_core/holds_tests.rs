@@ -61,6 +61,46 @@ fn a_peer_prompt_to_a_user_stopped_idle_session_stays_queued() {
     assert!(started(&fx), "{fx:?}");
 }
 
+/// The coordinator's ruling (2026-11-29): the hub's own Stop (a turn that waited on its job past the refusals) holds
+/// the queue for the hub, not the user: the user's delivery does not lift it, the job's result (its wake) does and
+/// runs.
+#[test]
+fn the_hubs_own_stop_is_lifted_by_the_jobs_result_only() {
+    let mut core = busy();
+    core.step(TurnEvent::HubStop);
+    let turn = core.turn();
+    core.step(TurnEvent::PromptDone {
+        turn,
+        cancelled: true,
+        jobs: true,
+    });
+    assert!(
+        core.holds().contains(&Hold::Held {
+            source: Source::Hub
+        }),
+        "{:?}",
+        core.holds()
+    );
+    let fx = core.step(TurnEvent::QueueEdited(super::QueueEdit::Deliver));
+    assert!(
+        !started(&fx),
+        "the user's delivery lifts no hub hold: {fx:?}"
+    );
+    let wake = TurnEvent::Send {
+        item: Queued {
+            text: "[job x1 done]".into(),
+            origin: Origin::Hub,
+            steer: false,
+            key: Some("wake:x1".into()),
+        },
+        steer_mode: false,
+        if_free: false,
+    };
+    let fx = core.step(wake);
+    assert!(started(&fx), "the job's result lifts it and runs: {fx:?}");
+    assert!(core.holds().is_empty(), "{:?}", core.holds());
+}
+
 /// A job's result that lands while the stopped turn ends lifts nothing at that end.
 #[test]
 fn a_jobs_result_queued_during_a_stopped_turn_lifts_nothing() {

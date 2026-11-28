@@ -344,6 +344,7 @@ impl State {
         for e in fx {
             match e {
                 life::Effect::Turn(t) => turn.push(t),
+                life::Effect::Refused(life::Refusal::NotFree) => turn.push(TurnEffect::NotFree),
                 life::Effect::Refused(_) => turn.push(TurnEffect::Exited),
                 e => rest.push(e),
             }

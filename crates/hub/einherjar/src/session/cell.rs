@@ -28,6 +28,14 @@ pub struct SessionCell {
     rec: Mutex<Option<Row>>,
 }
 
+/// What the door did with a prompt ([`SessionCell::prompt`]).
+enum Taken {
+    /// Not taken: asked only when free, and the session is not.
+    No,
+    /// Taken: FX, what the step asks (a launch, a join); WRITE, the row is still to be written.
+    Yes { fx: Vec<life::Effect>, write: bool },
+}
+
 /// The settings the session's transitions read, as SETTINGS has them now.
 pub(super) fn policy_of(settings: &crate::settings::Settings) -> life::Policy {
     let d = life::Policy::default();
@@ -216,6 +224,91 @@ impl SessionCell {
         self.process().is_some_and(|p| p.holds_key(key))
     }
 
+    /// ITEM to the session: the one door every prompt goes through (the wire's `agents/send`, the hub's own, a peer's,
+    /// a manager's, a test's), as [`life::Event::Prompt`].  A process that runs takes it (a turn when idle, else queued
+    /// or steered as its profile's mode says); with none, the row keeps it and the session is resumed for it, the row
+    /// written before the launch.  With IF_FREE only a free session takes it (false otherwise, nothing changed).  Err:
+    /// the session has ended, or it exited and the prompt is not the user's.  The write and the launch go on in a task
+    /// of their own ([`SessionCell::send`] waits for them).
+    pub fn prompt(self: &Arc<Self>, item: Queued, if_free: bool) -> Result<bool, Error> {
+        let Taken::Yes { fx, write } = self.take(item, if_free)? else {
+            return Ok(false);
+        };
+        if write {
+            let me = self.clone();
+            crate::clock::spawn("session:prompt", async move {
+                me.commit(None).await;
+                me.launch(&fx);
+            });
+        }
+        Ok(true)
+    }
+
+    /// [`SessionCell::prompt`], waiting for what it asks: the row written, then the launch it started (its failure
+    /// the caller's), or the one under way joined.
+    pub async fn send(
+        self: &Arc<Self>,
+        front: &dyn Host,
+        item: Queued,
+        if_free: bool,
+    ) -> Result<bool, Error> {
+        // watched before the step, so the install it may wait for is never missed
+        let watch = self.watch();
+        let Taken::Yes { fx, write } = self.take(item, if_free)? else {
+            return Ok(false);
+        };
+        if write {
+            self.commit(None).await;
+        }
+        for e in fx {
+            match e {
+                life::Effect::Launch { .. } => {
+                    if let Err(e) = self.relaunch(front, Again::Resume).await {
+                        return Err(internal(format!(
+                            "session {} cannot be resumed: {}",
+                            self.id, e.message
+                        )));
+                    }
+                }
+                life::Effect::Join { epoch } => {
+                    join(self, epoch, watch).await?;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        Ok(true)
+    }
+
+    /// ITEM applied as [`life::Event::Prompt`] by the session's one writer: through the process serving it, else on
+    /// the row.  Refused (Err), not taken (`IF_FREE` and not free), or taken, with what it asks and whether the row is
+    /// still to be written (a prompt the process's core took is written by its own persist).
+    fn take(self: &Arc<Self>, item: Queued, if_free: bool) -> Result<Taken, Error> {
+        let ev = life::Event::Prompt { item, if_free };
+        let (turn, fx) = match self.process() {
+            Some(p) => p.apply_prompt(ev),
+            None => (Vec::new(), self.apply(ev)),
+        };
+        let refused = fx.iter().find_map(|e| match e {
+            life::Effect::Refused(r) => Some(*r),
+            _ => None,
+        });
+        match refused {
+            Some(life::Refusal::NotFree) => return Ok(Taken::No),
+            Some(life::Refusal::Ended) => return Err(invalid("id", "the session has ended")),
+            Some(life::Refusal::Exited) => return Err(invalid("id", "the session has exited")),
+            None => {}
+        }
+        if turn.contains(&TurnEffect::NotFree) {
+            return Ok(Taken::No);
+        }
+        if turn.contains(&TurnEffect::Exited) {
+            return Err(invalid("id", "the session has exited"));
+        }
+        let write = !turn.contains(&TurnEffect::Persist);
+        Ok(Taken::Yes { fx, write })
+    }
+
     /// EV from a door (a send, a wake, a resume) applied and the row written (with WAKE's row gone in the same
     /// transaction), then what it asks: the launch it started, or a wait for the one under way.  The process serving
     /// the session after, if one does (none: the prompt waits in the row, as a wake to an exited session does).
@@ -384,7 +477,9 @@ impl SessionCell {
         let row = self.row();
         let rec = lock(&self.rec).clone()?;
         let status = match &row.life {
-            life::Life::Exited { .. } | life::Life::Ended { .. } => SessionStatus::Exited,
+            life::Life::Exited { .. }
+            | life::Life::LaunchFailed { .. }
+            | life::Life::Ended { .. } => SessionStatus::Exited,
             life::Life::Starting { .. } | life::Life::Resuming { .. } => SessionStatus::Starting,
             // closed idle on its job: it still waits for it, the wake brings it back
             life::Life::Closed {
@@ -405,7 +500,14 @@ impl SessionCell {
             "status": status,
             "queue": row.queue.texts(),
             "exit": exit.map(life::AgentExit::status),
-            "stderr": exit.map(|e| e.stderr_tail.clone()).filter(|s| !s.is_empty()),
+            // a resume that failed for good says why where an exit says its stderr
+            "stderr": match &row.life {
+                life::Life::LaunchFailed { why: life::LaunchFail::ProfileGone { name }, .. } => {
+                    Some(format!("no agent profile {name:?}"))
+                }
+                life::Life::LaunchFailed { why: life::LaunchFail::Refused { why }, .. } => Some(why.clone()),
+                _ => exit.map(|e| e.stderr_tail.clone()).filter(|s| !s.is_empty()),
+            },
             "since": row.since as f64 / 1000.0,
             "ended": life::ended_of(&row.life),
         }))

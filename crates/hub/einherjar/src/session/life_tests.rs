@@ -6,8 +6,8 @@
 
 use super::life::{
     AfterExit, AgentExit, CloseWhy, Effect, EndReason, Event, Hold, LaunchFail, Life, Policy,
-    ResumeCause, Row, Source, Stamp, SwapKind, Timer, TurnMark, UserWait, WaitsOn, WheelHold,
-    core_of, restart, transition, waiting_on,
+    Refusal, ResumeCause, Row, Source, Stamp, SwapKind, Timer, TurnMark, UserWait, WaitsOn,
+    WheelHold, core_of, restart, transition, waiting_on,
 };
 use super::turn_core::{TurnCore, TurnEffect, TurnEvent};
 use crate::queue::{Origin, Queued};
@@ -20,6 +20,14 @@ fn user(text: &str) -> Queued {
         origin: Origin::User,
         steer: false,
         key: None,
+    }
+}
+
+/// The user's prompt TEXT, through the door.
+fn said(text: &str) -> Event {
+    Event::Prompt {
+        item: user(text),
+        if_free: false,
     }
 }
 
@@ -102,7 +110,7 @@ fn a_second_resume_while_resuming_launches_nothing() {
         panic!("resuming: {:?}", r.life)
     };
     let second = step(&mut r, &mut core, wake("x2"), &p);
-    let third = step(&mut r, &mut core, Event::UserSend(user("hi")), &p);
+    let third = step(&mut r, &mut core, said("hi"), &p);
     assert_eq!(
         launches(&second) + launches(&third),
         0,
@@ -173,7 +181,37 @@ fn every_end_runs_both_cleanup_lists_once() {
         "{:?}",
         r.life
     );
-    // a profile that is gone ends a resume at once; a launch that keeps failing ends it after the retries
+    // a first start whose profile is gone ends the session at once
+    let mut r = Row::new();
+    let mut core = core_of(&r);
+    let fx = step(
+        &mut r,
+        &mut core,
+        Event::LaunchFailed {
+            epoch: 1,
+            why: LaunchFail::ProfileGone {
+                name: "gone".into(),
+            },
+        },
+        &p,
+    );
+    assert!(
+        matches!(&r.life, Life::Ended { reason: EndReason::ProfileGone { name }, .. } if name == "gone"),
+        "{:?}",
+        r.life
+    );
+    assert_eq!(
+        count(&fx, |e| matches!(e, Effect::SessionEnd(_))),
+        1,
+        "{fx:?}"
+    );
+}
+
+/// The coordinator's ruling (2026-11-29): a resume whose profile is gone keeps the session, `LaunchFailed`, waiting on
+/// the user with its queue; the user's send launches it again, a peer's is refused, and a stop ends it.
+#[test]
+fn a_resume_whose_profile_is_gone_keeps_the_session_for_the_user() {
+    let p = Policy::default();
     let mut r = row(Life::Resuming {
         epoch: 2,
         cause: ResumeCause::Restart,
@@ -193,15 +231,46 @@ fn every_end_runs_both_cleanup_lists_once() {
         &p,
     );
     assert!(
-        matches!(&r.life, Life::Ended { reason: EndReason::ProfileGone { name }, .. } if name == "gone"),
+        matches!(&r.life, Life::LaunchFailed { why: LaunchFail::ProfileGone { name }, .. } if name == "gone"),
         "{:?}",
         r.life
     );
     assert_eq!(
         count(&fx, |e| matches!(e, Effect::SessionEnd(_))),
-        1,
+        0,
         "{fx:?}"
     );
+    assert_eq!(
+        waiting_on(&r, &core),
+        Some(WaitsOn::User(UserWait::LaunchFailed))
+    );
+    let peer = Event::Prompt {
+        item: Queued {
+            origin: Origin::Peer("w1".into()),
+            ..user("from w1")
+        },
+        if_free: false,
+    };
+    let fx = step(&mut r, &mut core, peer, &p);
+    assert!(
+        fx.contains(&Effect::Refused(Refusal::Exited)),
+        "a peer's prompt is refused: {fx:?}"
+    );
+    let fx = step(&mut r, &mut core, said("try again"), &p);
+    assert_eq!(launches(&fx), 1, "{fx:?}");
+    assert_eq!(r.queue.texts(), ["try again"]);
+    // a restart keeps it so, and a stop ends it
+    let mut r = row(Life::LaunchFailed {
+        why: LaunchFail::Refused { why: "no".into() },
+        tries: 4,
+        at: NOW,
+    });
+    let (again, fx) = restart(&r, NOW);
+    assert_eq!(again.life, r.life);
+    assert!(fx.is_empty(), "{fx:?}");
+    let fx = step(&mut r, &mut core, Event::Stop, &p);
+    assert!(matches!(r.life, Life::Ended { .. }), "{:?}", r.life);
+    assert_eq!(count(&fx, |e| matches!(e, Effect::SessionEnd(_))), 1);
 }
 
 /// F3 under `wait`: an agent killed by signal 9 is Exited with its signal and stderr, its process's list run and the
@@ -235,7 +304,7 @@ fn an_exit_under_wait_is_exited_and_a_send_resumes_it() {
         "a restart does not resume an exited session"
     );
     assert_eq!(launches(&again), 0, "{again:?}");
-    let fx = step(&mut r, &mut core, Event::UserSend(user("go on")), &p);
+    let fx = step(&mut r, &mut core, said("go on"), &p);
     assert_eq!(launches(&fx), 1, "{fx:?}");
     assert!(
         matches!(
@@ -321,9 +390,10 @@ fn relaunch_stops_at_its_limit_and_waits_exited() {
     assert!(matches!(r.life, Life::Exited { .. }), "{:?}", r.life);
 }
 
-/// F5: a resume that keeps failing is retried at its backoff, each retry armed, then ends `ResumeFailed`.
+/// F5: a resume that keeps failing is retried at its backoff, each retry armed, then is `LaunchFailed` (the
+/// coordinator's ruling, 2026-11-29: the session kept for the user's resume).
 #[test]
-fn a_resume_that_keeps_failing_ends_resume_failed() {
+fn a_resume_that_keeps_failing_is_launch_failed() {
     let p = Policy::default();
     let mut r = row(Life::Closed {
         why: CloseWhy::IdleOnJob,
@@ -370,13 +440,20 @@ fn a_resume_that_keeps_failing_ends_resume_failed() {
     assert!(
         matches!(
             r.life,
-            Life::Ended {
-                reason: EndReason::ResumeFailed { tries: 4, .. },
+            Life::LaunchFailed {
+                why: LaunchFail::Refused { .. },
+                tries: 4,
                 ..
             }
         ),
         "{:?}",
         r.life
+    );
+    let fx = step(&mut r, &mut core, Event::Resume, &p);
+    assert_eq!(
+        launches(&fx),
+        1,
+        "the user's resume launches it again: {fx:?}"
     );
 }
 
@@ -388,7 +465,7 @@ fn waiting_on_a_job_closes_at_its_deadline() {
         ..Policy::default()
     };
     let (mut r, mut core) = live();
-    step(&mut r, &mut core, Event::UserSend(user("run the job")), &p);
+    step(&mut r, &mut core, said("run the job"), &p);
     let turn = core.turn();
     step(
         &mut r,
@@ -445,12 +522,7 @@ fn a_prompt_to_a_closed_session_queues_and_resumes() {
         why: CloseWhy::IdleOnJob,
     });
     let mut core = core_of(&r);
-    let fx = step(
-        &mut r,
-        &mut core,
-        Event::UserSend(user("are you there")),
-        &p,
-    );
+    let fx = step(&mut r, &mut core, said("are you there"), &p);
     assert_eq!(launches(&fx), 1, "{fx:?}");
     assert_eq!(r.queue.len(), 1);
 }
@@ -616,13 +688,7 @@ fn the_state_and_its_since_survive_a_restart() {
     let p = Policy::default();
     let (mut r, mut core) = live();
     assert_eq!(r.since, NOW, "entering Live");
-    transition(
-        &mut r,
-        &mut core,
-        Event::UserSend(user("hello")),
-        NOW + 5,
-        &p,
-    );
+    transition(&mut r, &mut core, said("hello"), NOW + 5, &p);
     assert_eq!(r.life, Life::Live { epoch: 1 });
     assert_eq!(r.since, NOW, "a turn keeps the state and its since");
     transition(&mut r, &mut core, Event::Exited(crash()), NOW + 10, &p);

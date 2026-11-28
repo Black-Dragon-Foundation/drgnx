@@ -464,10 +464,13 @@ fn fork_of_a_finished_session_reads_its_entity() {
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await.unwrap();
         hub(&fx).kill(&sid).await.unwrap();
-        assert_eq!(
-            row_acp(&fx, &sid).await,
-            None,
-            "a finished session has no row"
+        let life = crate::agents::session::store::read(&fx.runtime, &sid)
+            .await
+            .unwrap()
+            .map(|r| r.life);
+        assert!(
+            matches!(life, Some(crate::agents::session::life::Life::Ended { .. })),
+            "a finished session's row is its tombstone: {life:?}"
         );
         let (started, level) = fork_conversation(
             hub(&fx),

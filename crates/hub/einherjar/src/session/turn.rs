@@ -413,9 +413,9 @@ impl Session {
 }
 
 impl Session {
-    /// A prompt from ORIGIN.  Idle, it goes behind whatever a Stop held back and the queue is delivered; during a
-    /// turn it waits in the queue (ahead of the ordinary ones when the profile's mode is `steer`).  It never
-    /// cancels: `interrupt` mode queues too, and only Stop cancels.
+    /// A prompt from ORIGIN, through the session's one door ([`SessionCell::prompt`]).  Idle, it goes behind whatever a
+    /// Stop held back and the queue is delivered; during a turn it waits in the queue (ahead of the ordinary ones when
+    /// the profile's mode is `steer`).  It never cancels: `interrupt` mode queues too, and only Stop cancels.
     pub fn prompt(self: &Arc<Self>, text: String, origin: Origin) -> Result<(), Error> {
         self.prompt_keyed(text, origin, None)
     }
@@ -443,24 +443,13 @@ impl Session {
         key: Option<String>,
         only_free: bool,
     ) -> Result<bool, Error> {
-        if let Some(newer) = self.newer() {
-            return newer.prompt_with(text, origin, key, only_free);
-        }
-        let fx = self.turn_event(TurnEvent::Send {
-            item: Queued {
-                text,
-                origin,
-                steer: false,
-                key,
-            },
-            steer_mode: self.mode == Some(Mode::Steer),
-            if_free: only_free,
-        });
-        match fx.first() {
-            Some(TurnEffect::Exited) => Err(invalid("id", "the session has exited")),
-            Some(TurnEffect::NotFree) => Ok(false),
-            _ => Ok(true),
-        }
+        let item = Queued {
+            text,
+            origin,
+            steer: false,
+            key,
+        };
+        self.cell.prompt(item, only_free)
     }
 
     /// Turn TURN of ITEM began (its entry and step are in the state): its prompt goes to the agent.

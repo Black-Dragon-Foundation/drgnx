@@ -129,9 +129,37 @@ impl Hub {
         cell.install(s);
     }
 
-    /// CELL is its session's in the table from now on (a restart's, with or without a process).
+    /// CELL is its session's in the table from now on (a new session's, with or without a process).
     pub fn insert_cell(&self, cell: Arc<session::SessionCell>) {
         lock(&self.cells).insert(cell.id.clone(), cell);
+    }
+
+    /// CELL in the table unless its session has one there already: the cell the table holds after (a cell made from
+    /// the row by two doors at once is one).
+    pub fn insert_cell_first(&self, cell: Arc<session::SessionCell>) -> Arc<session::SessionCell> {
+        lock(&self.cells)
+            .entry(cell.id.clone())
+            .or_insert(cell)
+            .clone()
+    }
+
+    /// Session ID's cell: the table's, else made from its row in `asession` ([`session::load_cell`], the one place a
+    /// cell is made from a row).  A session with no row that has not ended is no session.
+    pub async fn cell(
+        &self,
+        front: &dyn Host,
+        id: &str,
+    ) -> Result<Arc<session::SessionCell>, Error> {
+        if let Ok(cell) = self.find_cell(id) {
+            return Ok(cell);
+        }
+        let rec = session::read_rows(self, Some(id)).await.into_iter().next();
+        match rec {
+            Some(rec) => session::load_cell(self, front, rec)
+                .await
+                .ok_or_else(|| session::no_session(id)),
+            None => Err(session::no_session(id)),
+        }
     }
 
     /// CELL's session ended: its cell leaves the table (a newer cell of the sid stays).
@@ -240,10 +268,17 @@ impl Hub {
         self.prompt(id, text, Origin::User)
     }
 
-    /// TEXT from ORIGIN to session ID: a turn when it is idle, else queued (or steered, where the profile's mode
-    /// says).  It never cancels a turn.
+    /// TEXT from ORIGIN to session ID, through its cell's one door ([`session::SessionCell::prompt`]): a turn when it
+    /// is idle, else queued (or steered, where the profile's mode says); a session with no process is resumed for it.
+    /// It never cancels a turn.
     pub fn prompt(&self, id: &str, text: String, origin: Origin) -> Result<(), Error> {
-        self.find_process(id)?.prompt(text, origin)
+        let item = queue::Queued {
+            text,
+            origin,
+            steer: false,
+            key: None,
+        };
+        self.find_cell(id)?.prompt(item, false).map(drop)
     }
 
     /// Every session the hub holds that has not exited.
@@ -264,7 +299,7 @@ impl Hub {
         text: String,
         key: String,
     ) -> Result<(), Error> {
-        let cell = self.find_cell(id)?;
+        let cell = self.cell(front, id).await?;
         let job = key.strip_prefix("wake:").unwrap_or(&key).to_owned();
         let item = queue::Queued {
             text,

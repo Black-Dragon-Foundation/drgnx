@@ -990,9 +990,18 @@ process, `agents/list` shows it from its record and row, and a door brings it ba
 `agents/resume`: one launch, however many ask at once; a stop or kill ends it). The hub serves while they come back,
 one after the other: a client that lists at once sees each as its row says, and each launch that lands follows as an
 `agent` event (a test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` installs each process N ms
-after its agent resumed or loaded it). A launch that fails is retried on its cell at its backoff (1 s, 4 s, 16 s), then
-the session ends and says why; one whose profile is gone ends at once. What was in flight is gone: a turn that was
-running, a pending permission or edit.
+after its agent resumed or loaded it). A launch that fails is retried on its cell at its backoff (1 s, 4 s, 16 s); after
+the last try, or at once when its profile is gone, the session is `LaunchFailed`: its cell stays, its snapshot is
+`exited` with the reason in `stderr`, and the user's send or `agents/resume` launches it again (a stop ends it). What
+was in flight is gone: a turn that was running, a pending permission or edit.
+
+A session's live state has one owner, its row in `asession`; the cell in the hub's table is made from it by one
+function (`session::load_cell`), at the start and whenever a door finds no cell for a session whose row has not ended
+(`Hub::cell`), and the process serving it is the cell's field. Every prompt, from every caller (`agents/send`,
+`Hub::send` and `Hub::prompt`, a peer's, a manager's, the hub's own), goes through the cell's one door
+(`SessionCell::prompt`, as `life::Event::Prompt`): a process that runs takes it; with none, the row keeps it and the
+session is resumed for it (the user's prompt from closed, exited or `LaunchFailed`; any other only from closed, and to
+an exited session it is refused).
 
 **Everything kept across a restart (Task 24).** The hub starts in this order: the jobs a hub before this one left running
 are watched again (`exec::ensure_open`; a session's wake would otherwise wait for its first `exec/*` call), the plan
@@ -2054,9 +2063,11 @@ What the core keeps:
   tool call, a wheel being taken) is `Pausing` until that turn ends, however it ends (an answer, a cancel, a swap, an
   exit, a restart), and then `Held`; one that asks with no turn running is `Held` at once. `DropPending` (the budget's
   raise) drops a source's `Pausing` only: the turn runs on past its tool call. A `Held` is lifted by its owner only
-  (`Lift`, refused to anyone else): the budget's by its raise (`budget/raise`), the wheel's by the give, every other
-  (a Stop, an error, `agents/pause`, the supervisor's, a manager's, a revert's, a move's) by the user's delivery or
-  own new prompt. A peer's prompt and a job's result lift nothing: they queue behind the holds. A raise without
+  (`Lift`, refused to anyone else): the budget's by its raise (`budget/raise`), the wheel's by the give, the hub's own
+  Stop (`Pausing{hub}`, the cancel of a turn that waited on its running job past `agents.wait-refusals`) by a job's
+  result (its wake), every other (a Stop, an error, `agents/pause`, the supervisor's, a manager's, a revert's, a
+  move's) by the user's delivery or own new prompt. A user's hold is lifted only by the user. A peer's prompt and a
+  job's result lift no user's hold: they queue behind it. A raise without
   resume lifts the budget's hold with no "Continue." (a turn starts only for what is queued). A delivery between a
   Stop and its turn's end lifts nothing: the
   end holds the queue, and the delivery's prompt waits behind it. `paused()` is any `Held`, or a `Pausing` whose
@@ -2599,8 +2610,9 @@ view's connection only.
 its row (`life::restart`: a live or waiting session resumes, a closed or exited one stays down until a door calls)
 and launches the ones that resume: `session/resume` when the agent advertises it, else `session/load` (the agent
 replays its history, and the transcript is not used). A launch that fails is retried at its backoff and, after its
-tries, ends the session (`ended: {reason: resume-failed}` in its last snapshot); a profile that is gone ends it at once
-(`profile-gone`). The transcript (its running tool calls marked `orphaned: hub-restarted`), the queue and the Always
+tries or at once when its profile is gone, leaves the session `LaunchFailed` (its cell kept, a send or `agents/resume`
+launches it again); a first start that fails ends it (`ended: {reason: resume-failed}`, or `profile-gone`). The
+transcript (its running tool calls marked `orphaned: hub-restarted`), the queue and the Always
 grants (from their `always:<sid>:*` records, revoked ones too) are read back, and the first queued prompt is delivered. `restart-when-idle` counts the hub's busy sessions: a running
 turn delays the restart, an idle session does not.
 

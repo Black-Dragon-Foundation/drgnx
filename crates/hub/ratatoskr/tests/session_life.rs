@@ -135,6 +135,32 @@ fn hold_op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// What the delivery rule is about: the user's sends, the agent's exits, hub restarts, launches that land or fail
+/// (for good too), turns that run to their answer, the user's resumes and the retry timers.
+fn delivery_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        4 => Just(Op::Send),
+        1 => (proptest::option::of(0i32..4), proptest::option::of(Just(9)))
+            .prop_map(|(code, signal)| Op::Exit { code, signal }),
+        1 => Just(Op::Restart),
+        3 => Just(Op::LaunchOk),
+        2 => any::<bool>().prop_map(|profile_gone| Op::LaunchFail { profile_gone }),
+        3 => Just(Op::Sending),
+        2 => Just(Op::Written),
+        3 => Just(Op::Answer { cancelled: false, jobs: false }),
+        1 => Just(Op::Resume),
+        1 => (0u32..60_000).prop_map(Op::Tick),
+        1 => Just(Op::FireTimers),
+    ]
+}
+
+/// `agents.after-exit` that keeps the session (an ended one takes no more sends).
+fn keeping_policy() -> impl Strategy<Value = Policy> {
+    policy().prop_filter("a policy that keeps the session", |p| {
+        p.after_exit != AfterExit::End
+    })
+}
+
 fn source(n: u8) -> HoldSource {
     [HoldSource::Budget, HoldSource::Supervisor, HoldSource::User][usize::from(n % 3)]
 }
@@ -199,6 +225,12 @@ struct Model {
     after_end: Vec<Effect>,
     /// Every effect since the last [`Model::take_fx`].
     fx: Vec<Effect>,
+    /// The sends the session took, in order (each its own text).
+    sent: Vec<String>,
+    /// The prompts that reached the agent, in order.
+    delivered: Vec<String>,
+    /// The text of the turn that began and has not reached the agent yet.
+    starting: Option<String>,
 }
 
 impl Model {
@@ -221,6 +253,9 @@ impl Model {
             relaunches: Vec::new(),
             after_end: Vec::new(),
             fx: Vec::new(),
+            sent: Vec::new(),
+            delivered: Vec::new(),
+            starting: None,
         }
     }
 
@@ -270,6 +305,12 @@ impl Model {
                         why: KillWhy::StopDue { turn },
                     }),
                 )),
+                Effect::Turn(TurnEffect::StartTurn { item, .. }) => {
+                    self.starting = Some(item.text.clone());
+                }
+                Effect::Turn(TurnEffect::Prompt { .. }) => {
+                    self.delivered.extend(self.starting.take());
+                }
                 Effect::Turn(TurnEffect::KillProcess) => self.exits.push(AgentExit {
                     signal: Some(9),
                     stop_due: true,
@@ -324,7 +365,21 @@ impl Model {
     fn step(&mut self, op: Op) -> Result<(), String> {
         let turn = self.core.turn();
         match op {
-            Op::Send => self.apply(Event::UserSend(item("hi", Origin::User, None))),
+            Op::Send => {
+                let text = format!("s{}", self.sent.len());
+                let from = self.fx.len();
+                self.apply(Event::Prompt {
+                    item: item(&text, Origin::User, None),
+                    if_free: false,
+                })?;
+                if !self.fx[from..]
+                    .iter()
+                    .any(|e| matches!(e, Effect::Refused(_)))
+                {
+                    self.sent.push(text);
+                }
+                Ok(())
+            }
             Op::Stop => self.apply(Event::Stop),
             Op::Kill => self.apply(Event::Kill),
             Op::Pause(n) => {
@@ -653,8 +708,58 @@ fn holds_keep_their_owners(policy: Policy, ops: &[Op]) -> Result<(), String> {
     Ok(())
 }
 
+/// One door, one delivery: after the first launch lands and OPS, the user resumes the session whenever it has no
+/// process and something waits, until the hub settles; every send the session took reached the agent exactly once (a
+/// turn the restart or an exit cut off before its prompt went out is sent once later, one that went out is not sent
+/// again), and none reached it twice at any step.
+fn each_send_once(policy: Policy, ops: &[Op]) -> Result<(), String> {
+    let mut m = Model::new(policy);
+    m.step(Op::LaunchOk)?;
+    let twice = |m: &Model| {
+        let mut seen = std::collections::HashSet::new();
+        match m.delivered.iter().find(|t| !seen.insert(*t)) {
+            Some(t) => Err(format!("{t} reached the agent twice: {:?}", m.delivered)),
+            None => Ok(()),
+        }
+    };
+    for op in ops {
+        m.step(op.clone())?;
+        m.check()?;
+        twice(&m)?;
+    }
+    for _ in 0..16 {
+        m.settle()?;
+        let down = matches!(
+            m.row.life,
+            Life::Exited { .. } | Life::LaunchFailed { .. } | Life::Closed { .. }
+        );
+        if !down || m.row.queue.is_empty() {
+            break;
+        }
+        m.apply(Event::Resume)?;
+    }
+    m.check()?;
+    twice(&m)?;
+    let mut want = m.sent.clone();
+    let mut got = m.delivered.clone();
+    want.sort();
+    got.sort();
+    if want != got {
+        return Err(format!(
+            "sent {:?}, delivered {:?}, at {:?} with {:?} queued",
+            m.sent, m.delivered, m.row.life, m.row.queue
+        ));
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+    #[test]
+    fn each_send_reaches_the_agent_once(policy in keeping_policy(), ops in proptest::collection::vec(delivery_op(), 0..48)) {
+        each_send_once(policy, &ops).map_err(TestCaseError::fail)?;
+    }
 
     #[test]
     fn holds_end_only_by_their_owners(policy in policy(), ops in proptest::collection::vec(hold_op(), 0..48)) {

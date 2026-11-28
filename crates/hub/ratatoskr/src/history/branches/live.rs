@@ -315,10 +315,13 @@ fn drop_frees_the_tree_and_keeps_compare() {
         .await
         .unwrap();
         assert!(!Path::new(&t.f.path).exists());
-        assert_eq!(
-            row_acp(&t.fx, &t.f.id).await,
-            None,
-            "the fork's agent ended"
+        let life = crate::agents::session::store::read(&t.fx.runtime, &t.f.id)
+            .await
+            .unwrap()
+            .map(|r| r.life);
+        assert!(
+            matches!(life, Some(crate::agents::session::life::Life::Ended { .. })),
+            "the fork's agent ended, its row a tombstone: {life:?}"
         );
         let listed = git(&t.fx.work(), &["worktree", "list", "--porcelain"]);
         assert!(!listed.contains(&t.f.path), "{listed}");
