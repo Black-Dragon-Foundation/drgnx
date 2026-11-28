@@ -98,14 +98,16 @@ pub fn of_plan(
 }
 
 /// Per task, the seconds lanes spent `working` on it: each version of each lane (its history, then the current one up
-/// to NOW, or to its retirement) whose state is `working` with that task `current`.
+/// to NOW, or to its retirement) whose state is `working` on that task (`data.state.task`; a version from before
+/// schema 17, kept as it was in the history, names it `current`).
 fn working_secs(c: &Tx, now: f64) -> Result<HashMap<String, f64>, CoordError> {
-    let sql = "select h.status, json_extract(h.data, '$.current'), f.at, t.at \
+    let sql = "select h.status, coalesce(json_extract(h.data, '$.state.task'), json_extract(h.data, '$.current')), \
+               f.at, t.at \
                from entity_hist h join entity e on e.n = h.n \
                join tx f on f.id = h.tx_from left join tx t on t.id = h.tx_to \
                where e.kind = 'lane' \
                union all \
-               select e.status, json_extract(e.data, '$.current'), f.at, r.at \
+               select e.status, json_extract(e.data, '$.state.task'), f.at, r.at \
                from entity e join tx f on f.id = e.updated_tx left join tx r on r.id = e.retired_tx \
                where e.kind = 'lane'";
     let mut st = c.prepare(sql).map_err(sql_err)?;

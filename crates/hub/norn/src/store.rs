@@ -548,7 +548,7 @@ pub(crate) mod tests {
                 })
                 .await
                 .unwrap();
-            assert_eq!(kv, "16");
+            assert_eq!(kv, SCHEMA.to_string());
             let other = dir.path().join("other").join("work.db");
             std::fs::create_dir_all(other.parent().unwrap()).unwrap();
             make(&other, 6);
@@ -595,7 +595,10 @@ pub(crate) mod tests {
             let db = CoordDb::with_graph(handle.clone());
             // the front's reads at start: the schema, the migration's report, the newest event; then the tools'
             let front = urdr::open_readonly(&file).unwrap();
-            assert_eq!(urdr::meta(&front, "schema").unwrap().as_deref(), Some("16"));
+            assert_eq!(
+                urdr::meta(&front, "schema").unwrap(),
+                Some(SCHEMA.to_string())
+            );
             urdr::meta(&front, crate::migrate7::REPORT_KEY).unwrap();
             front
                 .query_row("select coalesce(max(id), 0) from event", [], |r| {

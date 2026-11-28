@@ -1,4 +1,4 @@
-# The store (Urdr): `work.db` schema 17
+# The store (Urdr): `work.db` schema 18
 
 `work.db` holds one knowledge graph across projects: entities and immutable links with transaction-time history,
 written by Ratatoskr only. The graph layer is the generic `urdr::graph` (kinds, link names and policy are the
@@ -514,7 +514,8 @@ arguments.
     card (`cards::matrix_card_spend`).
   - `revoke(tx, id)` sets `revoked` (the user only); false when there was no active grant. `spend(tx, id, card)`
     sets a settings card's "Allow once" grant `spent` once its change was proposed. Making, editing and revoking are
-    the user's; the guard lets the hub's own class move a grant's lifecycle (expire, spend) too.
+    the user's; the guard lets the `hub` actor write a stored grant too (its timer expires and retires them), never
+    make one, and refuses imports and scans.
   - `list(conn, &caller, &Filter { who, active }, now)`: the user sees every grant; an agent or ext caller only the
     grants whose `who` is its own (others would name other projects).
   - A `task-write` grant (`create_task_write`, `edit`; the user's, refused for any other class): `who` also
@@ -664,11 +665,11 @@ result. What the rule answers for the file it finds:
 
 | The file | The answer |
 |---|---|
-| missing (or empty) | made at schema 7 and moved to 16: schema 6's tables, then shaped as a migrated file is, so both have the same schema |
-| schema 6 | migrated (below), then moved to 8 and on to 16, then `Ready { 16 }` |
-| schema 7 to 15 | moved one schema at a time to 16 (next sections), then `Ready { 16 }` |
-| schema 16 | `Ready { 16 }` |
-| above 16 | `ReadOnly { schema }`: writes answer `schema`; nothing is changed or copied |
+| missing (or empty) | made at schema 7 and moved to 18: schema 6's tables, then shaped as a migrated file is, so both have the same schema |
+| schema 6 | migrated (below), then moved to 8 and on to 18, then `Ready { 18 }` |
+| schema 7 to 17 | moved one schema at a time to 18 (next sections), then `Ready { 18 }` |
+| schema 18 | `Ready { 18 }` |
+| above 18 | `ReadOnly { schema }`: writes answer `schema`; nothing is changed or copied |
 | below 6 | `NotReady`: "work.db is schema N; open it once with drgnx 6 first, or remove it (installs are disposable)" |
 | a migration that failed | `Failed { reason }`, never tried again in this process (call 18) |
 

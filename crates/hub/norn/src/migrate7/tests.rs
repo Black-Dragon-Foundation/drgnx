@@ -656,7 +656,7 @@ fn rerun_is_a_no_op() {
     assert_eq!(
         open(&mut c, &fx.db, &fx.opts),
         OpenOutcome::Ready {
-            schema: crate::migrate16::SCHEMA
+            schema: crate::store::SCHEMA
         }
     );
     assert_eq!(census(&c), before);
@@ -982,7 +982,7 @@ fn a_migrated_lease_stays_in_history() {
         assert_eq!(
             handle.status().last_open,
             Some(OpenOutcome::Ready {
-                schema: crate::migrate16::SCHEMA
+                schema: crate::store::SCHEMA
             })
         );
         let read = || Connection::open(&fx.db).unwrap();
@@ -1052,7 +1052,7 @@ fn excise_on_a_migrated_store_leaves_no_trace() {
         assert_eq!(
             handle.status().last_open,
             Some(OpenOutcome::Ready {
-                schema: crate::migrate16::SCHEMA
+                schema: crate::store::SCHEMA
             })
         );
         let read = || Connection::open(&fx.db).unwrap();
