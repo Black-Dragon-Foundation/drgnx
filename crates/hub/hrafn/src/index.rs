@@ -134,10 +134,15 @@ enum Pending {
     Reuse(FileRow),
 }
 
+/// L's rows from BYTES: its chunks, symbols and references, none for a file listed unparsed (its bytes are not looked
+/// at).
 pub(crate) fn build(l: &Listed, bytes: &[u8]) -> Built {
-    let text = String::from_utf8_lossy(bytes);
-    let (chunks, symbols, refs) =
-        chunk_file_refs(&l.path, l.lang, l.generated || !l.embed, &text, BUDGET);
+    let (chunks, symbols, refs) = if l.parsed {
+        let text = String::from_utf8_lossy(bytes);
+        chunk_file_refs(&l.path, l.lang, l.generated || !l.embed, &text, BUDGET)
+    } else {
+        Default::default()
+    };
     Built {
         force: false,
         row: row_of(l),
@@ -366,6 +371,11 @@ async fn refresh_files(
         for l in batch {
             if stored.contains(&l.path) {
                 pending.push(Pending::Reuse(row_of(l)));
+                continue;
+            }
+            // a file listed unparsed is its row alone: nothing of it is read
+            if !l.parsed {
+                pending.push(Pending::Built(built(l, &[])));
                 continue;
             }
             match read(&l.path).map(|b| take(l, b)) {

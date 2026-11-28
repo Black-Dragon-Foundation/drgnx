@@ -9,9 +9,11 @@
 //!   committed difference from the base's commit and the base's working-tree drift from it (§5.3 steps 2 and 4), and
 //!   also a path that was dirty and equal to the base at the last re-diff and is clean again at a committed blob that
 //!   differs.
-//! - **Admission per view.** A path is admitted in T by the base's rules (`Config`, the deny-list, dot paths, secret
-//!   names, nested repositories) and by T's own bytes (a regular file, at most 1 MiB, not binary). A candidate that is
-//!   stat-clean at a committed blob equal to the base's is decided with no read.
+//! - **Admission per view.** A path is admitted in T by the one admission over the base's rules
+//!   ([`crate::rules::Rules::admit`]: `Config`, the deny-list, nested repositories) and by T's own bytes (a regular
+//!   file). It is parsed when it is a text file of at most 1 MiB that is no dot path, secret-looking name or file
+//!   `.gitattributes` marks generated; any other is a row with its blob alone (`parsed = 0`), for the exact modes. A
+//!   candidate that is stat-clean at a committed blob equal to the base's is decided with no read.
 //! - **Links are never admitted**, in any view and through either door: a committed link (mode 120000) is refused
 //!   from its mode, a link on disk by the read (which never follows one), both before any hash. So the CLI's
 //!   `hash-object`, which hashes a link's target content, and gix, which hashes the target's name, are never asked
@@ -26,13 +28,14 @@
 //! Reading, hashing and chunking run in the caller's task, as tier 1's do; only the batch writes are store jobs.
 
 use crate::door::{Blob, TreeGit};
-use crate::files::{Config, listed, read_admitted};
+use crate::files::{Config, Probe, listed, listed_unparsed, probe, read_admitted};
 use crate::index::{Built, META_BUILT_FROM, build, known_blobs, row_of};
-use crate::rules::{RuleSet, Rules, Verdict, builtin_rules};
+use crate::rules::{Admit, RuleSet, Rules, builtin_rules};
 use crate::snapshot::{Applied, Change, Content, content_ids};
 use crate::store::{CodeStore, FileRow, StoreError};
 use crate::tree::{SeedWhy, TreeId, TreeState, View};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::os::fd::AsFd;
 use std::path::Path;
 
 /// Times a file read for a hash is hashed and read again while it keeps changing under the hash.
@@ -124,6 +127,11 @@ enum Want {
         blob: String,
         bytes: Vec<u8>,
     },
+    /// A row listed unparsed (no content).
+    Unparsed {
+        blob: String,
+        size: u64,
+    },
 }
 
 /// The seed or re-diff (ONLY none), or the re-check of ONLY.
@@ -187,25 +195,42 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
     };
     let mut want: Vec<(String, Want)> = Vec::new();
     let mut to_hash: Vec<(String, Vec<u8>)> = Vec::new();
-    // what the rules let in (and whether embedded), less what `.gitattributes` marks generated or vendored
-    let admit: HashMap<&String, bool> = candidates
+    // what the one admission lets in; what `.gitattributes` marks generated or vendored is listed unparsed
+    let admit: HashMap<&String, Admit> = candidates
         .iter()
         .filter(|_| !cx.config.off)
-        .filter_map(|p| match rules.decide(p, cx.allow).verdict {
-            Verdict::Ignored => None,
-            v => Some((p, v == Verdict::Index)),
+        .filter_map(|p| match rules.admit(p, cx.allow) {
+            Admit::Out => None,
+            a => Some((p, a)),
         })
         .collect();
-    let names: Vec<String> = admit.keys().map(|p| (*p).clone()).collect();
+    let names: Vec<String> = admit
+        .iter()
+        .filter(|(_, a)| **a != Admit::Unparsed)
+        .map(|(p, _)| (*p).clone())
+        .collect();
     let attr: HashSet<String> = git.generated(cx.root, &names)?.into_iter().collect();
-    let embeds: HashMap<String, bool> = admit.iter().map(|(p, e)| ((*p).clone(), *e)).collect();
+    // per admitted path: whether its chunks are embedded when it is parsed (none: listed unparsed)
+    let parses: HashMap<String, Option<bool>> = admit
+        .iter()
+        .map(|(p, a)| {
+            let parse = match a {
+                Admit::Parse { embed } if !attr.contains(*p) => Some(*embed),
+                _ => None,
+            };
+            ((*p).clone(), parse)
+        })
+        .collect();
     drop(admit);
+    let mut embeds: HashMap<String, bool> = HashMap::new();
+    // the readable files listed unparsed: hashed by the door, never read for content
+    let mut unparsed: Vec<String> = Vec::new();
     for p in candidates {
         let in_base = base.get(&p);
-        if !embeds.contains_key(&p) || attr.contains(&p) {
+        let Some(parse) = parses.get(&p).copied() else {
             want.push((p.clone(), absent(in_base)));
             continue;
-        }
+        };
         if let Some((mode, blob)) = clean.get(&p) {
             if *mode == LINK {
                 want.push((p.clone(), absent(in_base)));
@@ -221,9 +246,26 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             }
         }
         out.read += 1;
-        match read_admitted(&root_fd, &p) {
-            Some(bytes) => to_hash.push((p, bytes)),
-            None => want.push((p.clone(), absent(in_base))),
+        match (parse, probe(&root_fd, &p)) {
+            (_, Probe::Unreadable) => want.push((p.clone(), absent(in_base))),
+            (Some(embed), Probe::Text(bytes)) => {
+                embeds.insert(p.clone(), embed);
+                to_hash.push((p, bytes));
+            }
+            _ => unparsed.push(p),
+        }
+    }
+    let blobs = if unparsed.is_empty() {
+        vec![]
+    } else {
+        cx.door.blobs(cx.root, &unparsed)?
+    };
+    for (p, b) in unparsed.into_iter().zip(blobs) {
+        if base.get(&p) == Some(&b.id) && !b.uncertain {
+            want.push((p, Want::None));
+        } else {
+            let size = eitri::stat_beneath(root_fd.fd.as_fd(), Path::new(&p)).map_or(0, |m| m.size);
+            want.push((p, Want::Unparsed { blob: b.id, size }));
         }
     }
     // the door hashes the file as it is when it runs: a hash is kept only when the file still holds the bytes read, so
@@ -260,7 +302,9 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         match w {
             Want::None => now.is_some(),
             Want::Tombstone => now != Some(&None),
-            Want::Row { blob, .. } => now != Some(&Some(blob.clone())),
+            Want::Row { blob, .. } | Want::Unparsed { blob, .. } => {
+                now != Some(&Some(blob.clone()))
+            }
         }
     });
     want.sort_by(|a, b| a.0.cmp(&b.0));
@@ -298,6 +342,10 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
                 out.rows += 1;
                 out.tombstones += 1;
                 Write::Row(FileRow::tombstone(&p), None)
+            }
+            Want::Unparsed { blob, size } => {
+                out.rows += 1;
+                Write::Row(row_of(&listed_unparsed(p, blob, size)), None)
             }
             Want::Row { blob, bytes } => {
                 out.rows += 1;
