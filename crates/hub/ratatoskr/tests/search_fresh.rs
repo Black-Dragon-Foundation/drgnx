@@ -65,9 +65,14 @@ async fn real_bound<F: std::future::Future>(limit: Duration, f: F) -> Option<F::
 }
 
 fn ident() -> Identity {
+    ident_of("fresh")
+}
+
+/// The test model's identity under the name MODEL (another name, another fingerprint).
+fn ident_of(model: &str) -> Identity {
     let mut r = builtin_record(&TEST_TINY, EMBED_TEXT_VERSION);
-    r.model_id = "fresh".into();
-    Identity::new(r, "fresh")
+    r.model_id = model.into();
+    Identity::new(r, model)
 }
 
 /// The vector of a text: about a suitcase, or not.
@@ -82,15 +87,21 @@ fn meaning(text: &str) -> Vec<f32> {
 struct Meaning {
     kind: SourceKind,
     delay: Duration,
+    ident: Identity,
     calls: AtomicUsize,
     texts: Mutex<Vec<String>>,
 }
 
 impl Meaning {
     fn new(kind: SourceKind, delay: Duration) -> Arc<Meaning> {
+        Meaning::of(kind, delay, ident())
+    }
+
+    fn of(kind: SourceKind, delay: Duration, ident: Identity) -> Arc<Meaning> {
         Arc::new(Meaning {
             kind,
             delay,
+            ident,
             calls: AtomicUsize::new(0),
             texts: Mutex::new(Vec::new()),
         })
@@ -109,7 +120,7 @@ impl Source for Meaning {
         self.kind
     }
     fn identity(&self) -> Option<Identity> {
-        Some(ident())
+        Some(self.ident.clone())
     }
     fn may_send_text(&self) -> bool {
         true
@@ -139,7 +150,7 @@ impl Source for Meaning {
         })
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
-        Box::pin(async move { Ok(ident()) })
+        Box::pin(async move { Ok(self.ident.clone()) })
     }
 }
 
@@ -563,6 +574,56 @@ fn on_battery_a_fresh_edit_still_embeds_and_the_backlog_waits() {
         .await;
         assert!(filled.is_some(), "the fresh edit was embedded on battery");
         let left = lacking(&fx.p).await;
+        assert!(
+            left.iter().any(|t| t.contains("beta-run"))
+                && left.iter().any(|t| t.contains("gamma-run")),
+            "the backlog still waits: {left:?}"
+        );
+    })
+}
+
+/// Task 25's review. Two models, a cache each: a question fills the first's cache with an edit at once, and the edit
+/// stays fresh for the second, whose tier 2 pass embeds it on battery (where the backlog waits). One cache filled is not
+/// every cache filled.
+#[test]
+fn an_edit_one_cache_has_stays_fresh_for_the_other() {
+    on_hub_runtime(async {
+        let bat = power(false);
+        let a = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+        let b = Meaning::of(SourceKind::LocalEngine, Duration::ZERO, ident_of("other"));
+        let fx = fixture(vec![a.clone(), b.clone()], bat.path(), 1000).await;
+        append(&fx.root, "core/alpha.el", SUITCASE);
+        fx.p.fresh_for_query().await.unwrap();
+        let cache = fx.p.cache(&ident()).await.unwrap();
+        let done =
+            fx.p.embed_dirty(&cache, Duration::from_millis(150))
+                .await
+                .unwrap();
+        assert_eq!(done.left, 0, "the first cache has the edit: {done:?}");
+        assert!(b.texts().is_empty(), "{:?}", b.texts());
+        fx.p.start_tier2();
+        let filled = real_bound(BOUND, async {
+            loop {
+                if b.texts().iter().any(|t| t.contains("pack-the-suitcase")) {
+                    return;
+                }
+                clock::advance(Duration::from_millis(10)).await;
+                stund::real::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(
+            filled.is_some(),
+            "the second model embedded the edit: {:?}",
+            b.texts()
+        );
+        let other = fx.p.cache(&ident_of("other")).await.unwrap();
+        let left: Vec<String> = hrafn::missing(fx.p.store(), &other, 10_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, _, t)| t)
+            .collect();
         assert!(
             left.iter().any(|t| t.contains("beta-run"))
                 && left.iter().any(|t| t.contains("gamma-run")),

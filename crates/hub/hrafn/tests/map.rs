@@ -317,6 +317,162 @@ fn usages_of_fields_constants_and_path_calls_are_found() {
     })
 }
 
+/// The shapes Hrafn missed on drgnx's own tree (batch 3): a field set by assignment and read through a nested field
+/// (`spec.ubatch = 16`, `self.spec.ubatch as usize`), and a function called through its module's path in a method of an
+/// impl and inside a closure (`engine_limits::vram_need_mib(…)`).
+#[test]
+fn usages_through_assignments_nested_fields_and_path_calls_in_closures() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let files = [
+            (
+                "src/engine_limits.rs",
+                "pub fn vram_need_mib(bytes: u64, ctx: u32) -> u64 {\n    bytes + u64::from(ctx)\n}\n",
+            ),
+            (
+                "src/engine.rs",
+                "pub struct EngineSpec {\n    pub ubatch: u32,\n}\n\npub struct LocalEngine {\n    spec: EngineSpec,\n}\n\nimpl LocalEngine {\n    async fn start(&self, need: u32) -> u64 {\n        let fits = |ctx: u32| {\n            let mib = engine_limits::vram_need_mib(1, ctx);\n            mib\n        };\n        fits(need)\n    }\n\n    async fn hold(&self, ctx: u32) -> u64 {\n        let need = engine_limits::vram_need_mib(2, ctx);\n        need + self.spec.ubatch as u64\n    }\n}\n",
+            ),
+            (
+                "tests/rows.rs",
+                "fn row() {\n    let mut spec = spec();\n    spec.ubatch = 16;\n}\n",
+            ),
+        ];
+        index(&s, &owned(&files)).await;
+        // every line a place names (a file's place lists its first eight)
+        let lines = |u: &hrafn::map::Usages| -> Vec<(String, u32)> {
+            u.usages
+                .iter()
+                .flat_map(|x| x.lines.iter().map(|l| (x.path.clone(), *l)))
+                .collect()
+        };
+        let u = usages(&s, View::Base, "ubatch", Scope::All, 20)
+            .await
+            .unwrap();
+        assert_eq!(u.defined.len(), 1, "{:?}", u.defined);
+        let got = lines(&u);
+        assert!(
+            got.contains(&("src/engine.rs".into(), 20)),
+            "the nested read: {got:?}"
+        );
+        assert!(
+            got.contains(&("tests/rows.rs".into(), 3)),
+            "the assignment: {got:?}"
+        );
+        let u = usages(&s, View::Base, "vram_need_mib", Scope::All, 20)
+            .await
+            .unwrap();
+        assert_eq!(u.defined.len(), 1, "{:?}", u.defined);
+        let got = lines(&u);
+        assert!(
+            got.contains(&("src/engine.rs".into(), 12)),
+            "in the closure: {got:?}"
+        );
+        assert!(
+            got.contains(&("src/engine.rs".into(), 19)),
+            "in the method: {got:?}"
+        );
+    })
+}
+
+/// The shapes the work-tracking builder found missing (batch 4): a type is used where it is named as a type (a return
+/// type, a struct literal through its module, a generic argument) and as a path's qualifier; `Type::name` asks for the
+/// uses through that path alone (`TreeSpec::main(…)`, not every `main`); a constant through its path and a function
+/// called through its module stay found.
+#[test]
+fn usages_of_types_and_qualified_names_are_found() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let files = [
+            (
+                "src/wire.rs",
+                "pub struct ConclusionSource {\n    pub path: Option<String>,\n}\n\npub struct TreeSpec {\n    pub root: String,\n}\n\nimpl TreeSpec {\n    pub fn main(root: &str) -> TreeSpec {\n        TreeSpec { root: root.to_string() }\n    }\n}\n\npub fn main() {}\n\npub const SETTINGS_ARE_THE_USERS: &str = \"settings are the user's\";\n",
+            ),
+            (
+                "src/conclusions.rs",
+                "use crate::wire;\n\nfn wire_source(p: &str) -> wire::ConclusionSource {\n    wire::ConclusionSource { path: Some(p.into()) }\n}\n\nfn all(v: Vec<ConclusionSource>) -> usize {\n    v.len()\n}\n",
+            ),
+            (
+                "src/methods.rs",
+                "fn open(root: &str) -> usize {\n    let spec = TreeSpec::main(root);\n    main();\n    spec.root.len()\n}\n",
+            ),
+            (
+                "src/evidence.rs",
+                "async fn record() -> &'static str {\n    crate::flakes::on_evidence(1).await;\n    crate::wire::SETTINGS_ARE_THE_USERS\n}\n",
+            ),
+            (
+                "src/flakes.rs",
+                "pub async fn on_evidence(n: u32) -> u32 {\n    n\n}\n",
+            ),
+            (
+                "src/more.rs",
+                "impl crate::wire::TreeSpec {\n    pub fn build() -> u32 {\n        1\n    }\n}\n",
+            ),
+        ];
+        index(&s, &owned(&files)).await;
+        let lines = |u: &hrafn::map::Usages| -> Vec<(String, Vec<u32>)> {
+            u.usages
+                .iter()
+                .map(|x| (x.path.clone(), x.lines.clone()))
+                .collect()
+        };
+        let u = usages(&s, View::Base, "ConclusionSource", Scope::All, 20)
+            .await
+            .unwrap();
+        assert_eq!(u.defined.len(), 1, "{:?}", u.defined);
+        assert_eq!(
+            lines(&u),
+            [("src/conclusions.rs".to_string(), vec![3, 4, 7])],
+            "the return type, the literal and the generic argument"
+        );
+        let u = usages(&s, View::Base, "TreeSpec", Scope::All, 20)
+            .await
+            .unwrap();
+        assert!(
+            lines(&u).contains(&("src/methods.rs".to_string(), vec![2])),
+            "the qualifier: {:?}",
+            lines(&u)
+        );
+        let u = usages(&s, View::Base, "TreeSpec::main", Scope::All, 20)
+            .await
+            .unwrap();
+        assert_eq!(
+            u.defined
+                .iter()
+                .map(|d| (d.path.as_str(), d.line_start))
+                .collect::<Vec<_>>(),
+            [("src/wire.rs", 10)],
+            "the method, not the free main"
+        );
+        assert_eq!(
+            lines(&u),
+            [("src/methods.rs".to_string(), vec![2])],
+            "the call through the path, not main()"
+        );
+        // Task 25's review: an impl that names its type through a path (`impl crate::wire::TreeSpec`)
+        let u = usages(&s, View::Base, "TreeSpec::build", Scope::All, 20)
+            .await
+            .unwrap();
+        assert_eq!(
+            u.defined
+                .iter()
+                .map(|d| (d.path.as_str(), d.line_start))
+                .collect::<Vec<_>>(),
+            [("src/more.rs", 2)]
+        );
+        for (name, line) in [("SETTINGS_ARE_THE_USERS", 3), ("on_evidence", 2)] {
+            let u = usages(&s, View::Base, name, Scope::All, 20).await.unwrap();
+            assert!(
+                lines(&u).contains(&("src/evidence.rs".to_string(), vec![line])),
+                "{name}: {:?}",
+                lines(&u)
+            );
+        }
+    })
+}
+
 #[test]
 fn usages_are_grouped_by_their_definition_and_ranked() {
     saman::block_on_current(async {

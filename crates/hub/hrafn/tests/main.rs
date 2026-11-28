@@ -14,6 +14,7 @@ mod eval;
 mod files;
 mod gitfx;
 mod graph;
+mod history_set;
 mod index;
 mod map;
 mod notebook;
@@ -27,6 +28,7 @@ mod store;
 mod structural;
 mod symbol_at;
 mod symbols;
+mod usage_golden;
 mod vector_pack;
 mod view_query;
 

@@ -11,8 +11,10 @@
 //!   with more. UB, the physical batch, is [`PHYSICAL_BATCH`] real tokens, at most CTX: a physical batch of the whole
 //!   context made the first index 1.8 times slower (13.9 s against 7.6 s for 277 chunks on the RX 7900 XTX). A request
 //!   longer than UB, or one long text, is split over physical batches by llama.cpp (last-token pooling allows it). The
-//!   hub's requests hold up to the whole context (a token counted per byte): 6.2 s for that index, against 7.2 s at
-//!   2,048 a request (fewer requests, the same physical batch).
+//!   hub's requests hold up to [`DOC_REQUEST_TOKENS`] (one physical batch, a token counted per byte), so a question
+//!   waits for at most about one physical batch, not four: on a slow GPU a request of the whole context can pass
+//!   [`QUESTION_WAIT`]. A first index costs about the same either way (an RTX 2060 Max-Q: 22.7 s at 2,048 a request,
+//!   23.5 s at 8,192; the RX 7900 XTX: 7.2 s against 6.2 s).
 //! - **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
 //!   tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question's is: a
 //!   question waits for at most the one document request in flight, never for a queue of them, and for its answer at
@@ -53,6 +55,8 @@ pub const ENGINE_BATCH: usize = 32;
 const CTX_STEP: u32 = 512;
 /// The engine's physical batch (`-ub`), in real tokens (the module's doc).
 pub const PHYSICAL_BATCH: u32 = 2048;
+/// The tokens of one document request of the hub's (the spec's `ubatch`; the module's doc): one physical batch.
+pub const DOC_REQUEST_TOKENS: u32 = PHYSICAL_BATCH;
 /// The least cosine of the self-check's vector to its reference.
 pub const SELFCHECK_MIN: f32 = 0.99;
 /// The tokens a text gets beyond its own (the end-of-text token that last-token pooling reads, and one spare).
@@ -125,7 +129,8 @@ pub struct EngineSpec {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeepWarm {
     /// Up from its first request until the hub stops (a question's vector in milliseconds, not a start's half second;
-    /// it holds its video memory, about 0.7 GB for the 0.6B model). The default: Task 33 measured a start at 543 ms
+    /// it holds its video memory: [`super::engine_limits::vram_need_mib`] of its context, about 1.9 GB for the 0.6B
+    /// model at 8,192 tokens). The default: Task 33 measured a start at 543 ms
     /// (RX 7900 XTX) and 1.7 s (RTX 2060), past a fresh query's whole time limit.
     #[default]
     Always,
@@ -413,10 +418,18 @@ impl LocalEngine {
     }
 
     /// A document request's turn: the one in flight has ended and no question is being embedded. Held until the request
-    /// is answered.
+    /// is answered. A wait that is dropped (its caller gave up) is no longer counted.
     async fn doc_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        /// One waiting request counted while it lives.
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
         let s = &self.shared;
         s.docs_waiting.fetch_add(1, Ordering::SeqCst);
+        let waiting = Waiting(&s.docs_waiting);
         let turn = s.doc_turn.lock().await;
         let mut questions = s.questions.subscribe();
         // the sender lives in Shared, beside this receiver: the wait ends only by a count of 0
@@ -424,7 +437,7 @@ impl LocalEngine {
             questions.wait_for(|n| *n == 0).await.map(drop),
             "questions wait_for",
         );
-        s.docs_waiting.fetch_sub(1, Ordering::SeqCst);
+        drop(waiting);
         turn
     }
 

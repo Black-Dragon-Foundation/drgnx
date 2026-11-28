@@ -82,11 +82,12 @@ async fn all_newest_first(h: &History) -> villa::Result<Vec<String>> {
     newest_first(h, all.into_iter().map(|(s, t, _)| (s, t)).collect()).await
 }
 
-/// The commits that touched PATH, newest first, through its renames: `(sha, path it had there)`.
+/// The commits that touched PATH, newest first, through its renames: `(sha, path it had there)`. An old path's
+/// commits are the rename's ancestors (by the parents: a date says nothing after a rebase).
 async fn by_path(h: &History, path: &str) -> villa::Result<Vec<(String, String)>> {
     let mut out: Vec<(String, String, i64)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let mut todo: Vec<(String, i64)> = vec![(path.to_string(), i64::MAX)];
+    let mut todo: Vec<(String, Option<HashSet<String>>)> = vec![(path.to_string(), None)];
     let mut followed: HashSet<String> = HashSet::new();
     while let Some((p, before)) = todo.pop() {
         if !followed.insert(p.clone()) {
@@ -94,11 +95,12 @@ async fn by_path(h: &History, path: &str) -> villa::Result<Vec<(String, String)>
         }
         let q = p.clone();
         for (sha, time, old) in h.read(move |c| store::touching(c, &q)).await? {
-            if time > before || !seen.insert(sha.clone()) {
+            if before.as_ref().is_some_and(|b| !b.contains(&sha)) || !seen.insert(sha.clone()) {
                 continue;
             }
             if let Some(old) = old {
-                todo.push((old, time));
+                let s = sha.clone();
+                todo.push((old, Some(h.read(move |c| store::ancestors(c, &s)).await?)));
             }
             out.push((sha, p.clone(), time));
         }
@@ -384,8 +386,10 @@ pub(super) async fn changed_since(
             "sha: the history has no commit {since}"
         )));
     };
-    // a commit of the base's own second is after it when deeper in that second (`store::depths`): checked below
-    let after = |time: i64, sha: &str| time >= base.time && sha != base.sha;
+    // after the base: its descendants, by the parents (a rebase keeps author dates, so a time says nothing)
+    let b = base.sha.clone();
+    let later = h.read(move |c| store::descendants(c, &b)).await?;
+    let after = |_: i64, sha: &str| later.contains(sha);
     let mut out: Vec<(i64, String)> = Vec::new();
     match t {
         Target::Path(p) => {
@@ -407,17 +411,5 @@ pub(super) async fn changed_since(
     }
     let mut seen = HashSet::new();
     out.retain(|(_, s)| seen.insert(s.clone()));
-    if out.iter().any(|(t, _)| *t == base.time) {
-        let mut probe: Vec<(String, i64)> = out
-            .iter()
-            .filter(|(t, _)| *t == base.time)
-            .map(|(t, s)| (s.clone(), *t))
-            .collect();
-        probe.push((base.sha.clone(), base.time));
-        let depth = h.read(move |c| store::depths(c, &probe)).await?;
-        let d = |s: &str| depth.get(s).copied().unwrap_or(0);
-        let floor = d(&base.sha);
-        out.retain(|(t, s)| *t > base.time || d(s) > floor);
-    }
     newest_first(h, out.into_iter().map(|(t, s)| (s, t)).collect()).await
 }

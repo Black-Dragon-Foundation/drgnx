@@ -38,11 +38,21 @@ otherwise. `match=regex` with `^(a|b|c)$` works too, as one list of hits.
 A `search` that is one identifier or setting key as written (it holds `-`, `_`, `:`, `/` or `.`, such as
 `drgnx-agents-browser-memory-high` or `search.fresh-ms`) lists the chunks that hold it literally right after its
 definitions: a key in a string or in a data file is found first even where it is no symbol, code before tests. A word
-on its own (`timer`) ranks as before.
+on its own (`timer`) ranks as before. A call as written (`TreeSpec::main(`) finds its callers the same way.
+
+A `search` of three words or more lists first the chunks that hold them as written, in any case: a log line
+(`work.db is open`), an error text, or a test row's name in a table of rows. Every line of a file is in some chunk,
+strings and tests included. Data files (JSON, TOML, YAML) are searched as text; a file over 1 MiB is not indexed, so
+a generated file that large (the wire's `methods.json`) is found through its source (`runstav`'s types).
 
 In Rust, `find_usages` counts a call through a path (`tools::names()`), a call inside a macro (`assert!(f())`), a
-constant or static used as a value (an upper-case name), and a struct field (read, set in a literal, matched in a
-pattern); `symbols` lists a struct's named fields as kind `field`. A method call is one use.
+constant or static used as a value (an upper-case name), a function passed as a value (`Some(on_hold)`, `on_hold as Callback`), a struct
+field (read, set in a literal, matched in a pattern), and a type (a parameter, a return type, a literal, a generic
+argument, or a path's qualifier such as `TreeSpec` in `TreeSpec::main()` or `KeepWarm` in `engine::KeepWarm::Always`); `symbols` lists a struct's named fields as
+kind `field`. A method call is one use; a name used inside its own definition (a recursive call, a method that calls
+`Self::` of the same name) is not. `find_usages name="TreeSpec::main"` gives `main`'s definition inside `TreeSpec` (an
+impl, a trait or a module, also one written `impl crate::x::TreeSpec`) and only the uses written through that path,
+not every `main`; `flakes::on_hold` gives the one at the top of `flakes.rs` (or `flakes/mod.rs`).
 
 ## Asking about the history
 
@@ -105,21 +115,26 @@ The model is 639,150,592 bytes. The engine is the build for your GPU, and the to
 
 ## Which GPUs
 
-By default the fastest GPU runs. When more usable GPUs exist, `doctor` lists them. `drgnx-search-gpus` sets which run:
+By default the fastest GPU runs. When more usable GPUs exist, `doctor` lists them. `search.gpus` sets which run:
 `"all"`, `"top:2"` or `"ids:CUDA0,CUDA1"`. Each runs its own engine on its own device, and batches go to each by its
 measured speed. `CUDA_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` are respected.
+
+On an NVIDIA card the engine's release has no compiled kernels for (an RTX 2060, Turing, is one), the driver compiles
+them on first use and keeps them in `~/.nv/ComputeCache`. The first index after an install or a driver update waits
+for that once: about 70 s on an RTX 2060 Max-Q, the GPU idle meanwhile. Later starts read the cache: the same first
+index then took 23 s (12 chunks a second).
 
 ### The notice for more GPUs
 
 When Hrafn finds usable GPUs beyond the fastest, the editor shows one notice, once for that set of GPUs. It names them and offers
-"use them" (sets `drgnx-search-gpus` to `"all"`) or dismiss. Nothing waits on it, and indexing goes on with the fastest GPU either way.
-Either answer is remembered (`drgnx-search-gpus-noticed`), so it is not shown again; a different set of GPUs (a new card) shows it once more.
+"use them" (sets `search.gpus` to `"all"`) or dismiss. Nothing waits on it, and indexing goes on with the fastest GPU either way.
+Either answer is remembered (`search.gpus-noticed`), so it is not shown again; a different set of GPUs (a new card) shows it once more.
 
 ## No GPU, and battery
 
-A machine with no usable GPU waits for your choice (`drgnx-search-no-gpu`): `"pack"` (vectors from a pack or a remote
+A machine with no usable GPU waits for your choice (`search.no-gpu`): `"pack"` (vectors from a pack or a remote
 GPU), `"cpu"` (indexing on the CPU within your CPU limit) or `"cpu-idle"` (on the CPU only while the machine is idle).
-On battery, `drgnx-search-battery-gpu` is `"pause"` (the default), `"igpu"` or `"dgpu"`.
+On battery, `search.battery-gpu` is `"pause"` (the default), `"igpu"` or `"dgpu"`.
 
 ## Fresh vectors
 
@@ -127,13 +142,14 @@ An answer is as of now, like grep's. A saved file is indexed about 100 ms after 
 embedded before anything else, on battery and while you type too. Only the backlog (files never embedded) waits for AC
 and for a pause in typing.
 
-A question asked right after an edit embeds the edited files' missing chunks first, within `drgnx-search-fresh-ms`
+A question asked right after an edit embeds the edited files' missing chunks first, within `search.fresh-ms`
 (150 ms by default; 0 turns it off). What doesn't fit is answered from the vectors there are, and the lag line says
 `N chunks newer than the vectors`.
 
-The engine stays up between requests (`drgnx-search-engine-keep-warm`, `"always"` by default), so a question costs
-milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. It holds about 0.7 GB of
-video memory while it's up. `"on-demand"` stops it after five idle minutes. `ratatoskr doctor` and `search status`
+The engine stays up between requests (`search.engine.keep-warm`, `"always"` by default), so a question costs
+milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. With the default model
+at its whole context (8,192 tokens) it holds about 1.9 GB of video memory while it's up, or less where less is free
+(it then starts at a smaller context). `"on-demand"` stops it after five idle minutes. `ratatoskr doctor` and `search status`
 say which one runs.
 
 ## Limits
@@ -142,10 +158,10 @@ Each is enforced; hitting one slows indexing and never fails it silently.
 
 | Setting | Limit |
 |---|---|
-| `drgnx-search-cpu-limit` | percent of the machine's CPUs: the engine's threads and `cpu.max` |
-| `drgnx-search-memory-limit` | MiB of RAM: `memory.max` |
-| `drgnx-search-vram-limit` | MiB of video memory: the engine is sized to it and refused when it would pass |
-| `drgnx-search-gpu-busy` | percent the GPU may be busy: batches are paced |
+| `search.cpu-limit` | percent of the machine's CPUs: the engine's threads and `cpu.max` |
+| `search.memory-limit` | MiB of RAM: `memory.max` |
+| `search.vram-limit` | MiB of video memory: the engine is sized to it and refused when it would pass |
+| `search.gpu-busy` | percent the GPU may be busy: batches are paced |
 
 ## A game or a job on the GPU
 
@@ -156,7 +172,9 @@ our own engines that uses at least 10 percent of the GPU (NVIDIA: `nvidia-smi pm
 (a compositor) does not hold the GPU.
 
 A search never waits for the GPU: while the engine is held, or busy for more than a second with indexing, the answer
-comes from the keyword, symbol and path lists, and it says why it has no vectors.
+comes from the keyword, symbol and path lists, and it says why it has no vectors. The one wait is the engine's start:
+the first question after it has ended (five minutes idle) waits for it to start again, about half a second to two
+seconds.
 
 The CPU and memory limits are held by a systemd user scope where your user manager runs; without one, `doctor` says the
 limit rests on the engine's thread count alone.

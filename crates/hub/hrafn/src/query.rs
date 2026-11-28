@@ -231,13 +231,17 @@ pub(crate) fn kind_rank(kind: &str) -> u8 {
     }
 }
 
+/// How many words make a query a phrase that a chunk may hold as written (fewer are just words).
+const PHRASE_WORDS: usize = 3;
+
 /// The ranked lists of the routes, each of chunk ids, best first.
 #[derive(Default)]
 struct Lists {
     pinned: Vec<i64>,
-    /// The query as written, when it is one identifier or key (it holds `-`, `_`, `:`, `/` or `.`), and the chunks whose
-    /// words hold it as a phrase: the ones whose text holds it literally rank after the definitions, before the rest.
-    exact: Option<(String, Vec<i64>)>,
+    /// The query as written, when it is one identifier or key (it holds `-`, `_`, `:`, `/` or `.`) or a phrase of
+    /// [`PHRASE_WORDS`] words or more (lower-cased, and then matched in any case: the bool), and the chunks whose words
+    /// hold it as a phrase: the ones whose text holds it literally rank after the definitions, before the rest.
+    exact: Option<(String, bool, Vec<i64>)>,
     ranked: Vec<(&'static str, Vec<i64>)>,
 }
 
@@ -685,7 +689,17 @@ fn lists(
             let m = format!("{{doc body}} : {}", quoted(&p.join(" ")));
             // a MATCH the engine cannot read is no list
             if let Ok(found) = keywords(c, &m, view) {
-                out.exact = Some((tokens[0].clone(), found));
+                out.exact = Some((tokens[0].clone(), false, found));
+            }
+        }
+    } else if tokens.len() >= PHRASE_WORDS {
+        // a phrase (a log line, an error text, a row's name): the chunks that hold its words in order, then the ones
+        // that hold it as written, in any case
+        let p: Vec<String> = tokens.iter().flat_map(|t| parts(t)).collect();
+        if !p.is_empty() {
+            let m = format!("{{doc body}} : {}", quoted(&p.join(" ")));
+            if let Ok(found) = keywords(c, &m, view) {
+                out.exact = Some((tokens.join(" ").to_lowercase(), true, found));
             }
         }
     }
@@ -877,7 +891,7 @@ pub async fn search(
             }
             // the chunks that hold the identifier as written: after the definitions, code before tests and generated
             // files, each in the keyword ranking's order
-            if let Some((literal, ids)) = &l.exact {
+            if let Some((literal, fold, ids)) = &l.exact {
                 let mut exact: Vec<i64> = Vec::new();
                 for id in ids {
                     if l.pinned.contains(id) || exact.contains(id) {
@@ -889,7 +903,13 @@ pub async fn search(
                         metas.insert(*id, m);
                     }
                     if metas.get(id).is_some_and(|m| {
-                        scope.admits(&m.class) && body(&m.embed_text).contains(literal.as_str())
+                        let b = body(&m.embed_text);
+                        scope.admits(&m.class)
+                            && if *fold {
+                                b.to_lowercase().contains(literal.as_str())
+                            } else {
+                                b.contains(literal.as_str())
+                            }
                     }) {
                         exact.push(*id);
                     }

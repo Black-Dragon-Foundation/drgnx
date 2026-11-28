@@ -628,6 +628,70 @@ fn changed_since_answers_for_a_path_and_a_symbol() {
     })
 }
 
+/// Task 25's review. "After" is the commits that descend from the given one, whatever their dates say: a rebase keeps
+/// a commit's author date, so a child can be dated before its parent. `changed_since` lists the child dated earlier
+/// and not the parent dated later; a path's history through a move keeps the old path's commit dated after the move.
+#[test]
+fn changed_since_and_a_move_follow_the_parents_not_the_dates() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let state = tempfile::tempdir().unwrap();
+        let r = Repo::new();
+        let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
+        let commit_at = |at: u64, message: &str| {
+            assert!(r.git_at(at, &["add", "-A"]));
+            assert!(r.git_at(at, &["commit", "-q", "-m", message]));
+            r.head()
+        };
+        r.write("a.rs", &text(1));
+        commit_at(EPOCH + 1200, "add target, dated last");
+        r.write("b.txt", "notes\n");
+        let base = commit_at(EPOCH + 600, "notes");
+        r.write("a.rs", &text(2));
+        let child = commit_at(EPOCH + 60, "change target, dated first");
+        r.write("c.rs", "pub fn other() {}\n");
+        commit_at(EPOCH + 1300, "add c");
+        assert!(r.git_at(EPOCH + 1310, &["mv", "c.rs", "d.rs"]));
+        commit_at(EPOCH + 30, "move c to d, dated before c was added");
+        let (h, f) = (open_history(&r, state.path()), filter(&r));
+        h.sync(&f, T0, None).await.unwrap();
+        assert_eq!(
+            h.changed_since(Target::Path("a.rs"), &base).await.unwrap(),
+            vec![child.clone()],
+            "the child dated before the base, not the parent dated after it"
+        );
+        assert_eq!(
+            h.changed_since(Target::Symbol("target"), &base)
+                .await
+                .unwrap(),
+            vec![child.clone()]
+        );
+        assert!(
+            h.changed_since(Target::Path("a.rs"), &child)
+                .await
+                .unwrap()
+                .is_empty(),
+            "nothing descends from the last change of a.rs that touches it"
+        );
+        let by_path = h
+            .commits(
+                &CommitsQuery {
+                    path: Some("d.rs".into()),
+                    k: 20,
+                    ..CommitsQuery::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let shas: Vec<&str> = by_path.iter().map(|c| c.subject.as_str()).collect();
+        assert!(shas.contains(&"add c"), "through the move: {shas:?}");
+        assert!(
+            shas.contains(&"move c to d, dated before c was added"),
+            "{shas:?}"
+        );
+    })
+}
+
 /// 27d. `git log -L` for one function, through the trusted git, is cut at 50 commits.
 #[test]
 fn an_exact_symbol_history_caps_at_fifty() {
@@ -1068,6 +1132,65 @@ fn an_imported_pack_drops_unknown_shas() {
         assert!(
             has.iter().all(|h| !h),
             "the dropped commit's vectors stayed out"
+        );
+    })
+}
+
+/// Task 25's review. A history whose checkout was away long enough to be released holds its keys again at its next
+/// report, though its key set did not change: a report always refreshes the holder.
+#[test]
+fn a_released_history_holds_its_keys_again_at_its_next_report() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let state = tempfile::tempdir().unwrap();
+        let caches = Caches::shared(state.path());
+        let r = Repo::new();
+        let c1 = r.file("a.txt", "one\n", "first words");
+        let (h, f) = (open_history(&r, state.path()), filter(&r));
+        h.sync(&f, T0, None).await.unwrap();
+        fill(&h, &caches).await;
+        let cache = caches.get(&ident("main")).await.unwrap();
+        let keys = h.commit_keys(&c1).await.unwrap();
+        assert!(!keys.is_empty());
+        h.hold(&cache, 1_000).await.unwrap();
+        assert!(
+            cache
+                .referenced(KeyKind::Chunk, &keys)
+                .await
+                .unwrap()
+                .iter()
+                .all(|x| *x)
+        );
+        // the checkout is away: released
+        let away = r.root.with_extension("away");
+        let mv = |from: &Path, to: &Path| {
+            let st = ratatoskr::proc::Command::new("mv")
+                .arg(from)
+                .arg(to)
+                .status()
+                .unwrap();
+            assert!(st.success(), "mv {from:?} {to:?}");
+        };
+        mv(&r.root, &away);
+        assert_eq!(cache.release_gone(10_000, Duration::ZERO).await.unwrap(), 1);
+        assert!(
+            cache
+                .referenced(KeyKind::Chunk, &keys)
+                .await
+                .unwrap()
+                .iter()
+                .all(|x| !*x)
+        );
+        // back, and the next report holds the same keys again
+        mv(&away, &r.root);
+        h.hold(&cache, 20_000).await.unwrap();
+        assert!(
+            cache
+                .referenced(KeyKind::Chunk, &keys)
+                .await
+                .unwrap()
+                .iter()
+                .all(|x| *x),
+            "held again"
         );
     })
 }
