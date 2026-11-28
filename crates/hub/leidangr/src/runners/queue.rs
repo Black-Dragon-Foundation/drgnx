@@ -635,6 +635,15 @@ struct St {
     unit_lists: BTreeMap<(String, String, String), (String, String)>,
     /// The checks under way, the jobs in flight by identity and the author's recent passes ([`super::checks`]).
     checks: super::checks::Checks,
+    /// What each waiting job waits for, when that changed and what was said ([`super::waits`]).
+    waitlog: super::waits::WaitLog,
+    /// The resource graph at the last look, its events, and when they were last pruned ([`super::graph`]).
+    graph: super::graph::Graph,
+    graph_events: Vec<super::graph::Event>,
+    graph_pruned: u64,
+    /// The disk items each machine holds as last read, and when.
+    graph_stored: Vec<(String, String)>,
+    graph_disk_at: u64,
     /// Checks that ended and are not yet told ([`Queue::take_check_ends`]).
     check_ends: Vec<runstav::methods::runners::CheckEnded>,
     /// The last finished checks, so `jobs/check-state` answers after the end.
@@ -913,6 +922,8 @@ pub struct Kept {
     pub records: Vec<super::records::Record>,
     /// The unit lists of the stages' last runs (`pass_units`).
     pub unit_lists: Vec<UnitList>,
+    /// The resource graph's events (`graph_event`), oldest first.
+    pub graph: Vec<super::graph::Event>,
 }
 
 /// What `rq_rows`, `rq_history`, `artifacts` and `pass_records` hold.
@@ -1135,6 +1146,10 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
             tracing::warn!("runners: the unit lists in runtime.db: {e}");
             vec![]
         });
+    let graph = db.read(super::graph::load).await.unwrap_or_else(|e| {
+        tracing::warn!("runners: the graph's events in runtime.db: {e}");
+        vec![]
+    });
     Kept {
         rows,
         history,
@@ -1142,6 +1157,7 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
         artifacts,
         records,
         unit_lists,
+        graph,
     }
 }
 
@@ -2155,6 +2171,9 @@ impl Queue {
             st.unit_lists
                 .insert((l.project, l.role, l.stage), (l.tree_key, l.units));
         }
+        // the graph of the last run's end is the baseline: what the hub starts with is then a change from it
+        st.graph = super::graph::at(&k.graph, u64::MAX);
+        st.graph_events = k.graph;
     }
 
     /// The unit list stage STAGE of PROJECT's ROLE listed on its last run, when that run was of the tree TREE_KEY: the
@@ -2894,8 +2913,15 @@ impl Queue {
         }
     }
 
-    /// One tick at NOW: graces that ended, then every queued job in the queue's order, placed or told why it waits.
+    /// One tick at NOW ([`Queue::tick_jobs`]), then a look at the resource graph.
     pub fn tick(&self, now: u64) -> Ticked {
+        let t = self.tick_jobs(now);
+        self.graph_tick(now);
+        t
+    }
+
+    /// One tick at NOW: graces that ended, then every queued job in the queue's order, placed or told why it waits.
+    fn tick_jobs(&self, now: u64) -> Ticked {
         // the checks that ended since the last call are told before this one's own work
         self.take_check_ends();
         let mut st = self.lock();
@@ -3531,6 +3557,7 @@ impl Queue {
                 let why = unregistered
                     .or_else(|| not_allowed(&st.allow, job).map(|w| wait_text(&w)))
                     .or_else(|| forseti::place::why_here(job, &cands, &ctx))
+                    .or_else(|| forseti::place::why_missing(job, &cands, &ctx))
                     .or(held_off);
                 // trust alone keeps it off every runner: the design's "runs here: …" words say why
                 if let Some(why) = why {
@@ -5609,7 +5636,189 @@ impl Queue {
                 )
             })
             .collect();
-        st.checks.waited(&waiting, now)
+        let mut out = st.checks.waited(&waiting, now);
+        // the announcements: a wait's start, a change of its kind and every five minutes while it lasts; and the rows
+        // of the wait history (`rq_wait`)
+        let mut rows = vec![];
+        for (id, _, text) in &waiting {
+            let seen = st.waitlog.observe(id, text, now);
+            rows.extend(seen.rows);
+            if let Some(line) = seen.say {
+                out.push(super::checks::Notice {
+                    job: id.clone(),
+                    text: line,
+                });
+            }
+        }
+        for gone in st.waitlog.open_jobs() {
+            if !waiting.iter().any(|w| w.0 == gone) {
+                rows.extend(st.waitlog.end(&gone, now));
+            }
+        }
+        let live: Vec<String> = st.jobs.keys().cloned().collect();
+        st.waitlog.retain(&live);
+        drop(st);
+        if !rows.is_empty() {
+            self.persist(Box::new(move |c| super::waits::save(c, &rows)));
+        }
+        out
+    }
+
+    /// What the queue knows now, as the resource graph's facts ([`super::graph`]): who runs where and reserves what,
+    /// who waits on whom, the images the jobs use and the disk items each machine holds.
+    fn graph_facts(st: &St) -> super::graph::Facts {
+        use super::graph::{Facts, Kind, Running, WaitOn, Waiting};
+        let mut by_machine: BTreeMap<String, Vec<(String, u64, Option<u64>)>> = BTreeMap::new();
+        for (id, r) in &st.local_running {
+            let until =
+                (r.expected.minutes > 0.0).then(|| r.started + (r.expected.minutes * 60.0) as u64);
+            by_machine.entry(LOCAL.to_string()).or_default().push((
+                id.clone(),
+                r.reserve_mib,
+                until,
+            ));
+        }
+        for (id, o) in &st.on {
+            let until = (o.expected_s > 0.0).then(|| o.since + o.expected_s as u64);
+            by_machine.entry(o.machine.clone()).or_default().push((
+                id.clone(),
+                o.reserve_mib,
+                until,
+            ));
+        }
+        let mut f = Facts::default();
+        let stage_of = |id: &str| st.jobs.get(id).map(|j| j.s.spec.name.clone());
+        for (machine, jobs) in &mut by_machine {
+            jobs.sort();
+            for (i, (id, mib, until)) in jobs.iter().enumerate() {
+                f.running.push(Running {
+                    job: id.clone(),
+                    stage: stage_of(id),
+                    runner: machine.clone(),
+                    slot: i as u32 + 1,
+                    reserve_mib: *mib,
+                    until: *until,
+                });
+            }
+        }
+        let biggest = by_machine
+            .values()
+            .flatten()
+            .max_by_key(|(id, mib, _)| (*mib, id.clone()))
+            .map(|(id, _, _)| id.clone());
+        for j in st.jobs.values().filter(|j| j.state == QState::Queued) {
+            let text = j
+                .waiting
+                .clone()
+                .unwrap_or_else(|| "it waits for room".into());
+            let on = if let Some(n) = text.strip_prefix("waits for job ") {
+                WaitOn::Job(n.split_whitespace().next().unwrap_or(n).to_string())
+            } else if text.contains("of memory") {
+                match &biggest {
+                    Some(h) => WaitOn::Memory { holder: h.clone() },
+                    None => WaitOn::Resource(text.clone()),
+                }
+            } else if let Some((dir, holder)) = text.split_once(" is held by job ") {
+                WaitOn::Lease {
+                    dir: dir.to_string(),
+                    holder: holder.to_string(),
+                }
+            } else {
+                WaitOn::Resource(text.clone())
+            };
+            f.waiting.push(Waiting {
+                job: j.s.id.clone(),
+                stage: Some(j.s.spec.name.clone()),
+                on,
+                reason: text,
+            });
+        }
+        for j in st.jobs.values() {
+            if let Some(img) = &j.s.place.image {
+                f.uses.push((j.s.id.clone(), Kind::Image, img.clone()));
+            }
+        }
+        f.stored = st.graph_stored.clone();
+        f
+    }
+
+    /// Looks at the graph now: every edge that appeared or went since the last look is one event, kept in memory and
+    /// written to `graph_event` (migration 19); the events older than 14 days are dropped daily.
+    pub fn graph_tick(&self, now: u64) {
+        // the disk items are read every minute, the rest on every look
+        let due = now.saturating_sub(self.lock().graph_disk_at) >= 60;
+        let disks = due.then(|| self.disk_view(None, now));
+        let mut st = self.lock();
+        if let Some(disks) = disks {
+            st.graph_stored = disks
+                .iter()
+                .flat_map(|d| {
+                    d.items
+                        .iter()
+                        .map(move |(item, _)| (item.id.clone(), d.machine.clone()))
+                })
+                .collect();
+            st.graph_disk_at = now;
+        }
+        let facts = Self::graph_facts(&st);
+        let new = super::graph::build(&facts);
+        let events = super::graph::diff(&st.graph, &new, now);
+        st.graph = new;
+        if events.is_empty() {
+            return;
+        }
+        st.graph_events.extend(events.iter().cloned());
+        let prune = now.saturating_sub(st.graph_pruned) >= 24 * 3600;
+        if prune {
+            st.graph_pruned = now;
+            let cut = now.saturating_sub(super::graph::KEEP_S);
+            st.graph_events.retain(|e| e.at >= cut);
+        }
+        drop(st);
+        self.persist(Box::new(move |c| {
+            super::graph::save(c, &events)?;
+            if prune {
+                super::graph::prune(c, now)?;
+            }
+            Ok(())
+        }));
+    }
+
+    /// This machine's switches ([`LocalRunner`]): the ones given are set (`heavy_for_min` 0 and `max_job_mib` 0 clear
+    /// theirs), then all three are returned as they stand at NOW. Nothing given only reads.
+    pub fn switches(
+        &self,
+        battery_ok: Option<bool>,
+        heavy_for_min: Option<u32>,
+        max_job_mib: Option<u64>,
+        now: u64,
+    ) -> (bool, Option<u64>, Option<u64>) {
+        if let Some(b) = battery_ok {
+            self.local.set_battery_ok(b);
+        }
+        if let Some(m) = heavy_for_min {
+            self.local
+                .set_heavy_until((m > 0).then(|| now + u64::from(m) * 60));
+        }
+        if let Some(m) = max_job_mib {
+            self.local.set_max_job_mib((m > 0).then_some(m));
+        }
+        let (b, until, ceiling) = self.local.switches();
+        (b, until.filter(|u| *u > now), ceiling)
+    }
+
+    /// The graph now, or as it was at AT (replayed from the kept events).
+    pub fn graph_at(&self, at: Option<u64>) -> super::graph::Graph {
+        let st = self.lock();
+        match at {
+            None => st.graph.clone(),
+            Some(t) => super::graph::at(&st.graph_events, t),
+        }
+    }
+
+    /// The wait history lines of job ID, for `jobs why`.
+    pub fn wait_lines(&self, id: &str, now: u64) -> Vec<String> {
+        self.lock().waitlog.lines(id, now)
     }
 
     /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
@@ -5642,6 +5851,13 @@ impl Queue {
                 Some(l) => format!("{text} ({})", l.joined_line()),
                 None => text,
             };
+            // the waits it had before and has now (the history `rq_wait` keeps)
+            let waits = st.waitlog.lines(j, crate::clock::wall_secs() as u64);
+            let text = if waits.is_empty() {
+                text
+            } else {
+                format!("{text} [{}]", waits.join("; "))
+            };
             let eta_s = (q.state != QState::Queued)
                 .then(|| {
                     st.expected_on(&q.s.spec, q.machine.as_deref().unwrap_or(LOCAL))
@@ -5669,6 +5885,25 @@ impl Queue {
                 })
                 .collect()
         };
+        // the filesystem's allocation, and the alarm when an io-heavy job would wait on it (Task 28)
+        let notes_of = |name: &str| -> Vec<String> {
+            disks
+                .iter()
+                .filter(|d| d.machine == name)
+                .filter_map(|d| d.btrfs_unallocated)
+                .flat_map(|b| {
+                    let gib = b as f64 / (1u64 << 30) as f64;
+                    let mut v = vec![format!("btrfs: {gib:.1} GiB unallocated")];
+                    if b < 4 << 30 {
+                        v.push(
+                            "ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance"
+                                .to_string(),
+                        );
+                    }
+                    v
+                })
+                .collect()
+        };
         let st = self.lock();
         let mut lines = vec![];
         let running: Vec<RunningJob> = st.local_running.values().cloned().collect();
@@ -5681,6 +5916,7 @@ impl Queue {
             psi: None,
             island: None,
             disk: disk_of(LOCAL),
+            notes: notes_of(LOCAL),
         };
         if let Some((m, _)) = self.local.state(&running, st.last_local_start, now) {
             local.free_mib = m.mem_available_mib;
@@ -5701,9 +5937,36 @@ impl Queue {
                 psi: None,
                 island: None,
                 disk: disk_of(name),
+                notes: notes_of(name),
             });
         }
         lines
+    }
+
+    /// `jobs/status`'s waiters: each queued job's place, oldest first, and what the head needs.
+    pub fn waiter_lines(&self) -> Vec<runstav::methods::runners::WaiterLine> {
+        let st = self.lock();
+        let waiting: Vec<(String, u64)> = st
+            .jobs
+            .values()
+            .filter(|j| j.state == QState::Queued)
+            .map(|j| (j.s.id.clone(), j.submitted))
+            .collect();
+        let head_need = super::waits::places(&waiting)
+            .into_iter()
+            .find(|(_, p, _)| *p == 1)
+            .and_then(|(id, _, _)| st.jobs.get(&id).map(|j| j.s.spec.mem_mib.min));
+        super::waits::places(&waiting)
+            .into_iter()
+            .map(
+                |(job, place, total)| runstav::methods::runners::WaiterLine {
+                    job,
+                    place: place as u32,
+                    total: total as u32,
+                    head_need_mib: head_need,
+                },
+            )
+            .collect()
     }
 
     /// `jobs/history`: the runs of the job named NAME on each machine: how many, how long, the p95 of its memory.
@@ -6782,6 +7045,17 @@ mod tests {
         (dir, q)
     }
 
+    // [D] pure (Task 33): a job no machine can take for a missing device waits saying, per machine, what is missing
+    #[test]
+    fn a_job_waits_naming_the_missing_device_per_runner() {
+        saman::block_on_current(async move {
+            let (_d, q) = feature_queue(&["podman"], &["kvm"], "drgnx");
+            q.tick(100);
+            let waiting = q.row("x1").unwrap().waiting.unwrap_or_default();
+            assert!(waiting.contains("r1: no /dev/kvm"), "{waiting}");
+        })
+    }
+
     fn enable(q: &Queue, rows: &[(Feature, &str)]) {
         q.set_enabled(
             "r1",
@@ -7830,6 +8104,7 @@ mod tests {
             artifacts: rows,
             records: vec![],
             unit_lists: vec![],
+            graph: vec![],
         });
         (dir, q)
     }

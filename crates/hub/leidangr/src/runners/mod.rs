@@ -27,6 +27,7 @@ pub mod checks;
 pub mod cloud;
 pub mod disk;
 pub mod frozen;
+pub mod graph;
 pub mod green;
 pub mod health;
 pub mod images;
@@ -46,6 +47,7 @@ pub mod sync;
 pub mod telemetry;
 pub mod transport;
 pub mod unitcache;
+pub mod waits;
 
 /// The longest runner name: it names the runner's folder under `$XDG_RUNTIME_DIR/drgnx-runners/`, which holds the
 /// master's socket, and a socket's path has at most 108 bytes.

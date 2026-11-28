@@ -323,6 +323,10 @@ pub async fn serve(
         Params::JobsRetire(p) => arm!(answer(runners::jobs::retire(f, c, p).await)),
         Params::JobsGreen(p) => arm!(answer(runners::jobs::green(f, c, p).await)),
         Params::JobsRecordsPrune(p) => arm!(answer(runners::jobs::records_prune(f, c, p).await)),
+        Params::RunnersGraph(p) => arm!(answer(runners::jobs::graph(f, c, p).await)),
+        Params::RunnersWhy(p) => arm!(answer(runners::jobs::runner_why(f, c, p).await)),
+        Params::RunnersUses(p) => arm!(answer(runners::jobs::runner_uses(f, c, p).await)),
+        Params::RunnersSwitch(p) => arm!(answer(runners::jobs::switch(f, c, p).await)),
         Params::RunnersTelemetrySubscribe(p) => {
             arm!(answer(runners::methods::telemetry_subscribe(f, c, p).await))
         }

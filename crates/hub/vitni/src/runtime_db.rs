@@ -49,6 +49,11 @@
 //!   ([`crate::runners::records`]); and `pass_units` (the units a unit-keyed stage listed on its last run, per project,
 //!   role and stage, with the tree's key: what `jobs green` keys the gate's stages from).
 //!
+//! - the wait history (18): `rq_wait` (one row per wait of a job: when it began, its kind, the reason as last said, and
+//!   when it ended), what `jobs why` shows ([`crate::runners::waits`]).
+//! - the resource graph's events (19): `graph_event` (every edge added or removed: time, `add` or `del`, the two
+//!   nodes, the edge's name and a note), pruned at 14 days ([`crate::runners::graph`]).
+//!
 //! A file of a newer schema (left by a newer binary before an `update --back`) is moved aside, with its `-wal` and
 //! `-shm`, as `runtime.db.newer-N-UNIXTIME`, and a new one made.  From migration 2 that loses the sessions it held:
 //! their sockets do not come back after the restart, which is accepted (installs are disposable).
@@ -167,6 +172,19 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
          last_hit integer not null, primary key (stage, key, unit, project, role)); \
          create table pass_units(project text not null, role text not null, stage text not null, \
          tree_key text not null, units text not null, primary key (project, role, stage));",
+    ),
+    (
+        18,
+        "create table rq_wait(job text not null, at integer not null, kind text not null, reason text not null, \
+         ended integer, primary key (job, at)); \
+         create index rq_wait_ended on rq_wait(ended);",
+    ),
+    (
+        19,
+        "create table graph_event(id integer primary key, at integer not null, kind text not null, \
+         src text not null, dst text not null, edge text not null, note text not null default ''); \
+         create index graph_event_at on graph_event(at); \
+         create index graph_event_src on graph_event(src, at);",
     ),
 ];
 
@@ -406,6 +424,12 @@ mod tests {
             (
                 "pass_units",
                 &["project", "role", "stage", "tree_key", "units"],
+            ),
+            // the wait history (18, Task 33) and the resource graph's events (19, Task 39)
+            ("rq_wait", &["job", "at", "kind", "reason", "ended"]),
+            (
+                "graph_event",
+                &["id", "at", "kind", "src", "dst", "edge", "note"],
             ),
         ];
         for (table, cols) in want {
