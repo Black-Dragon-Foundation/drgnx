@@ -99,6 +99,10 @@ impl Source for Gated {
             if let Some(h) = &self.hold {
                 h.acquire().await.unwrap().forget();
             }
+            // a source that went down (an engine that died) fails what it was asked
+            if !self.up.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(EmbedError("down".into()));
+            }
             saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
             Ok(vec![vec![0.5; DIMS]; items.len()])
         })
@@ -784,6 +788,189 @@ fn status_names_why_it_waits() {
         p.resume().await.unwrap();
         assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
     })
+}
+
+/// What happens to a root's tier 2 in the proptest.
+#[derive(Clone, Debug)]
+enum T2Ev {
+    /// A file is added and tier 1 sees it (a change: it lifts a stop).
+    Edit,
+    /// `index now`.
+    IndexNow,
+    /// The source's requests wait (a busy engine), or go again.
+    Hold,
+    Release,
+    /// The source dies (its probe and its requests fail), or answers again.
+    Down,
+    Up,
+    Pause,
+    Resume,
+    Stop,
+    /// The hub ends and the project opens again over the same state.
+    Restart,
+    /// A second model is installed: the sources change (`set_sources`).
+    Install,
+}
+
+fn t2_ev() -> impl proptest::strategy::Strategy<Value = T2Ev> {
+    use proptest::strategy::Just;
+    proptest::prop_oneof![
+        Just(T2Ev::Edit),
+        Just(T2Ev::IndexNow),
+        Just(T2Ev::Hold),
+        Just(T2Ev::Release),
+        Just(T2Ev::Down),
+        Just(T2Ev::Up),
+        Just(T2Ev::Pause),
+        Just(T2Ev::Resume),
+        Just(T2Ev::Stop),
+        Just(T2Ev::Restart),
+        Just(T2Ev::Install),
+    ]
+}
+
+/// Tier 2 has settled: the user's pause or stop holds it (it waits on the user), or it is idle, or it waits with its
+/// reason and a bound (a failure with its retry, no source answering until the next probe).
+fn settled(p: &Project) -> bool {
+    let t = p.status().borrow().tier2.clone();
+    match p.state() {
+        RootState::Stopped | RootState::Paused(PauseWhy::User) => t == Tier2::Waiting(Wait::User),
+        _ => matches!(
+            t,
+            Tier2::Idle
+                | Tier2::Failed {
+                    retry_at: Some(_),
+                    ..
+                }
+                | Tier2::Waiting(Wait::NoSource(_))
+        ),
+    }
+}
+
+async fn until_settled(p: &Project) {
+    let mut rx = p.status();
+    let got = tokio::time::timeout(LIMIT, async {
+        loop {
+            if settled(p) {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        got.is_ok() && settled(p),
+        "tier 2 never settled: {:?} ({:?})",
+        p.status().borrow().tier2,
+        p.state()
+    );
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: 16, ..Default::default() })]
+
+    /// Tier 2 over random events (the State rule's property): requests, holds, the source dying and coming back,
+    /// pause, resume, stop, restarts and an install that changes the sources. Every state it publishes has its reason
+    /// (a failure its typed fault; a wait its kind); once the source answers again it settles (ends, or waits on the
+    /// user, or waits with a bound); stop works from wherever it is, and nothing is asked of the source after it; a
+    /// restart is idempotent (opened twice, the same state and the same keys missing).
+    #[test]
+    fn tier2_ends_or_waits_and_stop_and_restart_hold(evs in proptest::collection::vec(t2_ev(), 1..12)) {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(home.path(), "a", 12, false);
+            let id = ident("main");
+            let hold = Arc::new(Semaphore::new(1 << 20));
+            let e = Gated::new(SourceKind::Embed, &id, Some(hold.clone()));
+            let second = Gated::new(SourceKind::Builtin, &ident("second"), None);
+            let permits = Arc::new(Semaphore::new(1 << 20));
+            let mut sources: Vec<Arc<dyn Source>> = vec![e.clone()];
+            let reopen = |sources: Vec<Arc<dyn Source>>| {
+                let (home, state, root, permits) = (home.path(), state.path(), root.clone(), permits.clone());
+                async move { open(home, state, &root, sources, &no_power(), &permits).await }
+            };
+            let mut p = reopen(sources.clone()).await;
+            p.start_tier2();
+            let mut edits = 0;
+            for ev in evs {
+                match ev {
+                    T2Ev::Edit => {
+                        edits += 1;
+                        ratatoskr::fsio::write(
+                            root.join(format!("core/e{edits}.el")),
+                            format!(";;; e{edits}.el\n(defun e{edits}-run () {edits})\n"),
+                        )
+                        .unwrap();
+                        p.refresh_now().await.unwrap();
+                    }
+                    T2Ev::IndexNow => p.index_now().await.unwrap(),
+                    T2Ev::Hold => {
+                        hold.forget_permits(usize::MAX);
+                    }
+                    T2Ev::Release => hold.add_permits(1 << 20),
+                    T2Ev::Down => e.set_up(false),
+                    T2Ev::Up => {
+                        e.set_up(true);
+                        p.set_sources(sources.clone(), None);
+                    }
+                    T2Ev::Pause => {
+                        p.pause().await.unwrap();
+                        assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
+                    }
+                    T2Ev::Resume => {
+                        p.resume().await.unwrap();
+                        assert!(!matches!(p.state(), RootState::Stopped | RootState::Paused(PauseWhy::User)));
+                    }
+                    T2Ev::Stop => {
+                        p.stop().await.unwrap();
+                        assert_eq!(p.state(), RootState::Stopped, "stop works from every state");
+                    }
+                    T2Ev::Restart => {
+                        drop(p);
+                        p = reopen(sources.clone()).await;
+                        p.start_tier2();
+                    }
+                    T2Ev::Install => {
+                        if sources.len() == 1 {
+                            sources.push(second.clone());
+                        }
+                        p.set_sources(sources.clone(), None);
+                    }
+                }
+                // every state has its reason: a failure its fault's words, a root's pause its why
+                if let Tier2::Failed { reason, .. } = &p.status().borrow().tier2 {
+                    assert!(!reason.detail().is_empty(), "{reason:?}");
+                }
+                if let Some(why) = p.state().why() {
+                    assert!(!why.text().is_empty(), "{why:?}");
+                }
+            }
+            // the source answers again and nothing is held: tier 2 settles
+            e.set_up(true);
+            hold.add_permits(1 << 20);
+            p.set_sources(sources.clone(), None);
+            until_settled(&p).await;
+            // a restart is idempotent: opened twice over the same state, the same state and keys missing
+            drop(p);
+            let once = reopen(sources.clone()).await;
+            let (s1, m1) = (once.state(), missing(&once, &id).await);
+            drop(once);
+            let twice = reopen(sources.clone()).await;
+            assert_eq!((twice.state(), missing(&twice, &id).await), (s1, m1), "a restart is idempotent");
+            // stop works, and nothing is asked of the source after it
+            twice.start_tier2();
+            twice.stop().await.unwrap();
+            assert_eq!(twice.state(), RootState::Stopped);
+            let calls = e.calls();
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(e.calls(), calls, "a request after the stop");
+            until(&twice, "held by the stop", |t| *t == Tier2::Waiting(Wait::User)).await;
+        });
+    }
 }
 
 /// F on the hub's virtual clock and runtime (as `search_index.rs`'s), one F at a time; this process's clock is virtual
