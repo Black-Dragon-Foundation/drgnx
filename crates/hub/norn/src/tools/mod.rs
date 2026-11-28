@@ -242,6 +242,15 @@ pub trait Hub: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// The runners' resource graph now (`graph_read`'s `runners:` scope): all of it, or the subgraph around the node
+    /// AROUND, as `{nodes: [{id, kind}], edges: [{from, to, rel, note}]}`. The default (no runners): none.
+    fn runners_graph(
+        &self,
+        _around: Option<String>,
+    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("the runners are the hub's: none here".to_string()) })
+    }
+
     /// A card a tool made or changed, as the `card` event the editors get (`{id, kind, title, state, data}`).  The
     /// default (no editors): nothing.
     fn card_event(&self, _event: serde_json::Value) {}

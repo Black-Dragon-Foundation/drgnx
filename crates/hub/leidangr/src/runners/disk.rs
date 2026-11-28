@@ -114,8 +114,8 @@ pub struct DiskRegister {
     machines: BTreeMap<String, MachineDisk>,
     sources: Vec<Arc<dyn DiskSource>>,
     next_order: u64,
-    /// Orders sent and not answered yet: order → machine.
-    open: BTreeMap<u64, String>,
+    /// Orders sent and not answered yet: order → machine and the ids it would evict.
+    open: BTreeMap<u64, (String, Vec<String>)>,
     persist: Option<Box<dyn Fn(DiskOp) + Send + Sync>>,
     /// Notices decided and not taken yet ([`DiskRegister::take_notices`]).
     notices: Vec<DiskNotice>,
@@ -184,7 +184,10 @@ impl DiskRegister {
     /// The eviction orders sent and not answered yet, as `(order, item)` pairs: `order:N` and each item the order
     /// would remove (the resource graph's `evicts` edges, Task 39).
     pub fn open_orders(&self) -> Vec<(String, String)> {
-        Vec::new()
+        self.open
+            .iter()
+            .flat_map(|(n, (_, ids))| ids.iter().map(move |id| (format!("order:{n}"), id.clone())))
+            .collect()
     }
 
     /// MACHINE as the register knows it.
@@ -373,7 +376,13 @@ impl DiskRegister {
         }
         let n = self.next_order;
         self.next_order += 1;
-        self.open.insert(n, machine.to_string());
+        self.open.insert(
+            n,
+            (
+                machine.to_string(),
+                plan.iter().map(|e| e.id.clone()).collect(),
+            ),
+        );
         Some((n, plan))
     }
 
@@ -402,7 +411,13 @@ impl DiskRegister {
         }
         let n = self.next_order;
         self.next_order += 1;
-        self.open.insert(n, machine.to_string());
+        self.open.insert(
+            n,
+            (
+                machine.to_string(),
+                plan.iter().map(|e| e.id.clone()).collect(),
+            ),
+        );
         Some((n, plan))
     }
 
@@ -567,8 +582,20 @@ impl DiskRegister {
 
 /// The output pool's lines under a machine in `jobs --once` (Task 27's folders, Task 33's view): one per output item
 /// of VIEW, its id, size and how long it has been idle at NOW.
-pub fn pool_lines(_view: &DiskView, _now: u64) -> Vec<String> {
-    Vec::new()
+pub fn pool_lines(view: &DiskView, now: u64) -> Vec<String> {
+    view.items
+        .iter()
+        .filter(|(i, _)| i.kind == ItemKind::Output)
+        .map(|(i, _)| {
+            let idle = now.saturating_sub(i.last_used);
+            let idle = match idle {
+                s if s >= 24 * 3600 => format!("{}d", s / (24 * 3600)),
+                s if s >= 3600 => format!("{}h", s / 3600),
+                s => format!("{}m", s / 60),
+            };
+            format!("output {}: {} MiB, idle {idle}", i.id, i.bytes >> 20)
+        })
+        .collect()
 }
 
 /// A state as `disk_items.state` and the CLI write it.

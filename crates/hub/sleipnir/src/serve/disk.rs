@@ -133,6 +133,21 @@ impl<W: Write> Serve<W> {
                 out.insert(format!("slot:{sid}"));
                 out.insert(format!("build:{sid}"));
             }
+            // the caches it mounts stay while it runs, over their budget or not
+            let s = &l.meta.spec;
+            let caches: Vec<crate::sync::cache::SuiteCache> = s
+                .derived
+                .caches
+                .iter()
+                .map(crate::sync::cache::SuiteCache::from)
+                .collect();
+            out.extend(crate::sync::cache::item_ids(
+                s.project.as_str(),
+                s.trust,
+                s.role,
+                &format!("{}.{}", l.meta.r.job, l.meta.r.attempt),
+                &caches,
+            ));
         }
         out
     }

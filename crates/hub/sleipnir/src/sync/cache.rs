@@ -191,13 +191,25 @@ pub fn register(
 /// The disk register's ids of the caches a job mounts (`cache:<path under the runner folder>`): what the runner's pass
 /// and the hub's pins keep while the job runs. ID is the attempt's (`<job>.<attempt>`: a private cache is its own).
 pub fn item_ids(
-    _project: &str,
-    _trust: JobTrust,
-    _role: Role,
-    _id: &str,
-    _suite_caches: &[SuiteCache],
+    project: &str,
+    trust: JobTrust,
+    role: Role,
+    id: &str,
+    suite_caches: &[SuiteCache],
 ) -> Vec<String> {
-    Vec::new()
+    let none = Path::new("");
+    suite_caches
+        .iter()
+        .map(|c| {
+            let rel = match c.sharing {
+                Sharing::Shared | Sharing::Locked => dir(none, project, trust, role, &c.name),
+                Sharing::Private => trust_dir(none, project, trust)
+                    .join(role.name())
+                    .join(format!("{}@{}", component(&c.name), component(id))),
+            };
+            format!("cache:{}", rel.display())
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -282,7 +282,13 @@ pub fn build(f: &Facts) -> Graph {
         }
     }
     for (job, kind, name) in &f.uses {
-        g.add((Kind::Job, job), (*kind, name), Rel::Uses, "");
+        // an output folder is held, not used: a lease is exclusive
+        let rel = if *kind == Kind::Lease {
+            Rel::Holds
+        } else {
+            Rel::Uses
+        };
+        g.add((Kind::Job, job), (*kind, name), rel, "");
     }
     for (item, runner) in &f.stored {
         g.add(
