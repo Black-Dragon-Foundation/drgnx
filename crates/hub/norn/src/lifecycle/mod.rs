@@ -16,6 +16,9 @@ pub mod lane;
 pub mod merge;
 pub mod task;
 
+#[cfg(test)]
+mod tests;
+
 use std::fmt;
 
 use urdr::graph::WriteError;

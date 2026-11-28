@@ -872,7 +872,21 @@ mod tests {
                 assert_eq!(out.text, format!("name: {name} {DENY_LISTED}"), "{name}");
             }
             untouched(&w);
-            // the store's rule refuses it too, whatever the tool says (the mutation check's other layer)
+        })
+    }
+
+    /// The store's rule refuses a deny-listed name whatever the tool says: each layer has its own test.
+    #[test]
+    fn the_store_refuses_a_denied_name() {
+        saman::block_on_current(async {
+            let w = World::new(editor(ok())).await;
+            w.grant(
+                Who::Session("s1".into()),
+                What::OptionsGlobal,
+                Access::Options,
+                Some(&["*"]),
+            )
+            .await;
             let caller = Caller {
                 class: Class::Agent,
                 actor: "agent:s1".into(),

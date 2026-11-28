@@ -135,6 +135,8 @@ pub(crate) struct TaskFacts {
     /// Its evidence, oldest first.
     pub evidence: Vec<Evidence>,
     pub queue: Queue,
+    /// The state of the merge that carries it (its newest generation), when one does: the merge chip reads it.
+    pub merge: Option<norn::lifecycle::merge::State>,
     /// Why a gate holds it (its open `gate` card), when one does.
     pub held: Option<String>,
     /// That card's id (its actions: `job/card`).
@@ -1743,6 +1745,48 @@ mod tests {
 
     fn chips(c: &[Cell; 6]) -> Vec<(Chip, &str)> {
         c.iter().map(|c| (c.chip, c.text.as_str())).collect()
+    }
+
+    /// C11: the merge chip reads the merge's own state, never the task's status: a done task with no landed merge is
+    /// not "merged", a landed merge is, and a refused one says why it is held.
+    #[test]
+    fn the_merge_chip_reads_the_merge_state() {
+        use norn::lifecycle::merge::{RefuseWhy, State};
+        let merge_cell = |t: &TaskFacts| cells(t, Some(&pack()))[4].clone();
+        let done = task(1, "done");
+        assert_ne!(merge_cell(&done).text, "merged", "done without a merge");
+        let landed = TaskFacts {
+            merge: Some(State::Landed {
+                sha: "s".into(),
+                at: 1.0,
+            }),
+            ..task(2, "in-review")
+        };
+        assert_eq!(
+            (merge_cell(&landed).chip, merge_cell(&landed).text.as_str()),
+            (Chip::Ok, "merged")
+        );
+        let gating = TaskFacts {
+            merge: Some(State::Gating {
+                head: "h".into(),
+                run: "r".into(),
+                since: 1.0,
+            }),
+            ..task(3, "in-review")
+        };
+        assert_eq!(merge_cell(&gating).text, "checking");
+        let queued = TaskFacts {
+            merge: Some(State::Queued { head: "h".into() }),
+            ..task(4, "in-review")
+        };
+        assert_eq!(merge_cell(&queued).text, "queued");
+        let refused = TaskFacts {
+            merge: Some(State::Refused {
+                why: RefuseWhy::Timeout,
+            }),
+            ..task(5, "in-review")
+        };
+        assert_eq!(merge_cell(&refused).chip, Chip::Held);
     }
 
     /// [D] A task's cells: queued waits; a red run is red first's evidence; the build is the newest run; the author

@@ -2684,3 +2684,41 @@ fn a_tasks_breadcrumb_is_its_spec_then_its_plan_then_itself() {
     // an item the model does not hold has no breadcrumb
     assert!(core.model().breadcrumb(&id("task:nope")).is_empty());
 }
+
+/// C12: a card's state on the map is its stored state: a card settled before the map saw it open is shown settled,
+/// and a card missing from a read is never taken for settled.
+#[test]
+fn a_cards_state_on_the_map_is_its_stored_state() {
+    let mut g = Inner::default();
+    let card = |id: &str, open: bool| {
+        (
+            id.to_owned(),
+            "job:j".to_owned(),
+            "ask".to_owned(),
+            "q".to_owned(),
+            open,
+        )
+    };
+    let shown = |evs: Vec<Event>| -> Vec<(String, bool)> {
+        evs.into_iter()
+            .filter_map(|e| match e {
+                Event::Card(c) => Some((c.id, c.open)),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = shown(Map::card_events(
+        &mut g,
+        vec![card("1", true), card("2", false)],
+    ));
+    assert_eq!(
+        first,
+        vec![("1".to_owned(), true), ("2".to_owned(), false)],
+        "a settled card is shown settled"
+    );
+    let second = shown(Map::card_events(&mut g, Vec::new()));
+    assert!(
+        second.is_empty(),
+        "a card missing from a read is not settled: {second:?}"
+    );
+}
