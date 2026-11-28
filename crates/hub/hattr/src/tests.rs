@@ -619,6 +619,30 @@ fn a_repositorys_file_is_refused_a_deny_listed_key_at_set_level() {
     assert!(e.contains("may not be set in a repository's file"), "{e}");
 }
 
+/// A fresh install has no config folder yet: a `set` at the user or the machine level makes it and writes the file
+/// (the org hub's first `settings set runners.image … --level user` answered "could not be used").
+#[test]
+fn a_set_on_a_fresh_install_makes_the_config_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("data").join("config");
+    let db_dir = tempfile::tempdir().unwrap();
+    let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+    let s = Settings::new();
+    s.open(config.clone(), db);
+    for (level, file) in [("user", load::FILE), ("machine", load::MACHINE_FILE)] {
+        let r = s.set_level(
+            "work.only-user-closes",
+            serde_json::json!(true),
+            level,
+            None,
+        );
+        assert!(r.is_ok(), "{level}: {r:?}");
+        assert_eq!(r.unwrap(), config.join(file));
+        let text = eitri::read_string(&config.join(file), 1 << 20).unwrap_or_default();
+        assert!(text.contains("only-user-closes = true"), "{level}: {text}");
+    }
+}
+
 #[test]
 fn an_edit_of_a_settings_file_shows_until_the_next_read() {
     saman::block_on_current(async move {

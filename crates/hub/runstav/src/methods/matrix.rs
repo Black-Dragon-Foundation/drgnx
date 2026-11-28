@@ -92,11 +92,17 @@ pub enum Action {
     DebugLiveEval,
     #[serde(rename = "debug.drive")]
     DebugDrive,
+    // acceptance (editing-model spec §4.3): accepting a stream's events onto a real branch, and changing a task's or an
+    // agent's acceptance level (off, auto when green, full auto), which only the user does
+    #[serde(rename = "stream.accept")]
+    StreamAccept,
+    #[serde(rename = "accept-level.change")]
+    AcceptLevelChange,
 }
 
 impl Action {
     /// Every action, in the matrix's row order.
-    pub const ALL: [Action; 33] = [
+    pub const ALL: [Action; 35] = [
         Action::AgentsStart,
         Action::AgentsModel,
         Action::AgentsControl,
@@ -130,6 +136,8 @@ impl Action {
         Action::DebugFork,
         Action::DebugLiveEval,
         Action::DebugDrive,
+        Action::StreamAccept,
+        Action::AcceptLevelChange,
     ];
 
     /// The action's id, as the wire and the `agents-matrix` setting spell it.
@@ -168,6 +176,8 @@ impl Action {
             Action::DebugFork => "debug.fork",
             Action::DebugLiveEval => "debug.live-eval",
             Action::DebugDrive => "debug.drive",
+            Action::StreamAccept => "stream.accept",
+            Action::AcceptLevelChange => "accept-level.change",
         }
     }
 

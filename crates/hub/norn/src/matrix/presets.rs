@@ -98,6 +98,7 @@ fn row(a: Action, p: Preset) -> [Cell; 3] {
         (DebugLiveEval | DebugDrive, Cautious) => [NEVER, NEVER, NEVER],
         (DebugLiveEval, _) | (DebugDrive, Balanced) => [ASK, ASK, ASK],
         (DebugDrive, Autonomous) => [ALLOW, ALLOW, ALLOW],
+        (StreamAccept, _) | (AcceptLevelChange, _) => [ALLOW, ALLOW, ALLOW],
     }
 }
 
