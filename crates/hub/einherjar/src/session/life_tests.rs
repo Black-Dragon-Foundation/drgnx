@@ -466,7 +466,8 @@ fn a_restart_goes_on_from_each_state() {
     holds.insert(Hold::Pause {
         source: super::life::Source::Budget,
     });
-    let cases: Vec<(Row, fn(&Life) -> bool)> = vec![
+    type Case = (Row, fn(&Life) -> bool);
+    let cases: Vec<Case> = vec![
         (row(Life::Starting { epoch: 1 }), |l| {
             matches!(
                 l,

@@ -85,14 +85,15 @@ fn a_row_that_does_not_read_back_is_unreadable_not_a_default() {
         let (_d, _s, h) = db();
         session(&h, "s1").await;
         assert!(store::write(&h, "s1", &exited_row()).await.unwrap());
-        h.write(|c| {
-            Ok(c.execute(
-                "update asession set life = '{\"state\": \"nope\"}' where sid = 's1'",
-                [],
-            )?)
-        })
-        .await
-        .ok();
+        // before the store's migration there is no `life` column: the assertion below is the red, not this write
+        let _corrupted = h
+            .write(|c| {
+                Ok(c.execute(
+                    "update asession set life = '{\"state\": \"nope\"}' where sid = 's1'",
+                    [],
+                )?)
+            })
+            .await;
         let got = store::read(&h, "s1").await.unwrap().map(|r| r.life);
         assert!(
             matches!(
@@ -140,7 +141,7 @@ fn a_delivered_wake_is_in_the_queue_or_in_wake_never_both() {
         let row = store::read(&h, "s1").await.unwrap().expect("the row");
         assert_eq!(
             row.queue.items().cloned().collect::<Vec<_>>(),
-            [item.clone()]
+            std::slice::from_ref(&item)
         );
         assert!(
             !store::deliver_wake(&h, "x1", "s1", item).await.unwrap(),

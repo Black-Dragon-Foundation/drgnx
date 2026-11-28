@@ -832,7 +832,7 @@ fn an_ended_sessions_scope_leaves_and_its_spend_stays() {
     b.unenroll(&w);
     assert_eq!(
         b.members(&mgr),
-        [mgr.clone()],
+        std::slice::from_ref(&mgr),
         "the worker is no member now"
     );
     assert_eq!(
