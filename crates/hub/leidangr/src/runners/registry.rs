@@ -1184,9 +1184,14 @@ impl Registry {
     /// The runner as the list shows it.
     async fn view(&self, r: &Record) -> Result<wire::Runner, RegError> {
         let row = self.cfg.queue.runner(&r.name);
-        let (state, strikes, last_strike) = match row {
-            Some(row) => (row.state, row.strikes, row.last),
-            None => ("not connected".to_string(), 0, None),
+        let (state, strikes, last_strike, passed) = match row {
+            Some(row) => (row.state, row.strikes, row.last, row.checked),
+            None => ("not connected".to_string(), 0, None, None),
+        };
+        // the later of the last `runners/check` (the record's) and the last passing health check (the queue's)
+        let checked = match (r.checked, passed.map(|t| t as f64)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
         };
         let jobs = self.cfg.queue.runner_jobs(&r.name);
         Ok(wire::Runner {
@@ -1211,7 +1216,7 @@ impl Registry {
             strikes,
             last_strike,
             jobs,
-            checked: r.checked,
+            checked,
             reserve_mib: r.reserve_mib,
             no_room: (jobs == 0)
                 .then(|| {

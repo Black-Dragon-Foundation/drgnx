@@ -340,6 +340,8 @@ pub struct RunnerRow {
     pub state: String,
     pub strikes: u32,
     pub last: Option<String>,
+    /// When its last health check passed (wall seconds; none since the hub started).
+    pub checked: Option<u64>,
 }
 
 /// What the queue tells the job layer.
@@ -500,6 +502,8 @@ struct Remote {
     features: Vec<String>,
     /// The opt-in container features the user allowed there, as (project, feature) (`runners/feature`).
     enabled: BTreeSet<(Feature, ProjectId)>,
+    /// When its last health check passed.
+    checked: Option<u64>,
 }
 
 impl Remote {
@@ -1720,6 +1724,7 @@ impl Queue {
             state,
             strikes: r.strikes.count(),
             last: r.strikes.last().map(String::from),
+            checked: r.checked,
         })
     }
 
@@ -1798,6 +1803,7 @@ impl Queue {
                 synced: vec![],
                 features: vec![],
                 enabled: BTreeSet::new(),
+                checked: None,
             },
         );
     }
@@ -3786,6 +3792,7 @@ impl Queue {
         match health::judge(&c.facts) {
             Ok(()) => {
                 r.strikes.clear();
+                r.checked = Some(now);
                 if matches!(r.state, RunnerState::Benched(_)) {
                     r.state = RunnerState::Ready;
                 }
