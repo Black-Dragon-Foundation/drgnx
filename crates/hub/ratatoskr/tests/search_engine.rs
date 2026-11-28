@@ -175,7 +175,11 @@ fn engine_starts_on_demand_and_exits_idle() {
         assert_eq!(after("--pooling"), "last");
         assert_eq!(after("--host"), "127.0.0.1");
         assert_eq!(after("--port"), "0", "a free port, read from its log line");
-        assert_eq!(after("-c"), "512", "the longest text rounded up to 512");
+        assert_eq!(
+            after("-c"),
+            "8192",
+            "the spec's whole context: no later request starts it again with more"
+        );
         assert_eq!(
             after("-m"),
             r.dir.path().join("model.gguf").display().to_string()
@@ -194,6 +198,36 @@ fn engine_starts_on_demand_and_exits_idle() {
 
         e.embed_docs(&texts(&["again"])).await.unwrap();
         assert_eq!(r.starts().len(), 2, "started again on demand");
+        e.close().await;
+    });
+}
+
+/// Hrafn Task 33's finding: a batch with a longer text than the engine was started for cost a whole start (the process,
+/// the model, the self-check: 543 ms on the RX 7900 XTX), so one edit's tier 2 took 622 ms for a 22 ms embed. The
+/// engine starts at the spec's whole context, and a longer batch is sent to the running process.
+#[test]
+fn a_longer_batch_never_starts_the_engine_again() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.record.max_tokens = 4096;
+        spec.ubatch = 4096;
+        let e = LocalEngine::new(spec);
+        e.embed_docs(&texts(&["a short one"])).await.unwrap();
+        let long = "y".repeat(1500);
+        e.embed_docs(&[long]).await.unwrap();
+        let starts = r.starts();
+        assert_eq!(starts.len(), 1, "one start for both batches: {starts:?}");
+        let args = &starts[0];
+        let c = args
+            .iter()
+            .position(|a| a == "-c")
+            .map(|i| args[i + 1].clone());
+        assert_eq!(
+            c.as_deref(),
+            Some("8192"),
+            "the spec's whole context: {args:?}"
+        );
         e.close().await;
     });
 }
