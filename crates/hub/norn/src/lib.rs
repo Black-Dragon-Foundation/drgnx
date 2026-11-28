@@ -16,6 +16,7 @@ pub mod forecast;
 pub mod grants;
 pub mod hooks;
 pub mod kinds;
+pub mod lifecycle;
 pub mod matrix;
 pub mod migrate10;
 pub mod migrate11;

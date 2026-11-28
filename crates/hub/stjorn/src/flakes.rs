@@ -117,6 +117,7 @@ pub async fn on_evidence(db: &CoordDb, e: &Evidence, proof_runs: u32) -> villa::
         (Some(l), false) => Some(
             crate::clock::blocking(move || {
                 crate::lanes::changed(std::path::Path::new(&l.worktree), &l.base, &l.branch)
+                    .unwrap_or_default()
             })
             .await
             .map_err(|e| villa::Error::internal(format!("git: {e}")))?,

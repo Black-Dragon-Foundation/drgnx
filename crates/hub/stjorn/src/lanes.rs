@@ -46,19 +46,22 @@ pub async fn list(
     })
 }
 
-/// The paths BRANCH changed against BASE in REPO (`git diff --name-only BASE...BRANCH`); none when git cannot say.
-pub fn changed(repo: &Path, base: &str, branch: &str) -> Vec<String> {
-    git_out(
-        repo,
-        &["diff", "--name-only", &format!("{base}...{branch}")],
+/// The paths BRANCH changed against BASE in REPO (`git diff --name-only BASE...BRANCH`); `None` when git cannot say
+/// (a removed worktree, a missing ref): no verdict, never an empty change list.
+pub fn changed(repo: &Path, base: &str, branch: &str) -> Option<Vec<String>> {
+    Some(
+        git_out(
+            repo,
+            &["diff", "--name-only", &format!("{base}...{branch}")],
+        )
+        .map(|s| {
+            s.lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default(),
     )
-    .map(|s| {
-        s.lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect()
-    })
-    .unwrap_or_default()
 }
 
 /// The diff BRANCH made to PATH against BASE in REPO (`git diff BASE...BRANCH -- PATH`).
@@ -138,4 +141,18 @@ pub async fn refresh_all(db: &CoordDb) -> villa::Result<usize> {
     })
     .await
     .map_err(internal)
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: git against a temp folder that is no repository.
+
+    /// C5: a worktree git cannot read gives no verdict, never "nothing changed" (which would turn a regression into a
+    /// flake).
+    #[test]
+    fn changed_in_a_removed_worktree_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("removed-worktree");
+        assert_eq!(super::changed(&gone, "rel", "task/x"), None);
+    }
 }
