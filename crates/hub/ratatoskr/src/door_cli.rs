@@ -65,7 +65,8 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr lane brief LANE [--json]\n\
     \x20      ratatoskr flake list [--json]\n\
     \x20      ratatoskr flake own TEST OWNER [--json]\n\
-    \x20      ratatoskr flake fixed TEST COMMIT [--json]";
+    \x20      ratatoskr flake fixed TEST COMMIT [--json]\n\
+    \x20      ratatoskr flake wontfix TEST REASON [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DoorCommand {
@@ -197,6 +198,11 @@ pub enum Sub {
     FlakeFixed {
         test: String,
         commit: String,
+    },
+    /// A flake that will not be fixed, with why (`flakes/write wontfix`).
+    FlakeWontfix {
+        test: String,
+        reason: String,
     },
 }
 
@@ -410,6 +416,10 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
         ("flake", ["fixed", test, commit]) => Sub::FlakeFixed {
             test: (*test).into(),
             commit: (*commit).into(),
+        },
+        ("flake", ["wontfix", test, reason]) => Sub::FlakeWontfix {
+            test: (*test).into(),
+            reason: (*reason).into(),
         },
         ("records", ["resolve", id]) => match keep.take().as_deref() {
             Some(k @ ("file" | "graph")) => Sub::RecordsResolve {
@@ -895,6 +905,9 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
                 if let Some(c) = f["commit"].as_str() {
                     out.push_str(&format!("  fixed at {c}, {} green", f["greens"]));
                 }
+                if let Some(r) = f["reason"].as_str() {
+                    out.push_str(&format!("  won't fix: {r}"));
+                }
                 out.push('\n');
             }
             if out.is_empty() {
@@ -915,6 +928,13 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
                 json!({"op": "fixed", "test": test, "commit": commit}),
             )?;
             Ok((format!("{test}: fixed at {commit}\n"), a, true))
+        }
+        Sub::FlakeWontfix { test, reason } => {
+            let a = hub(
+                "flakes/write",
+                json!({"op": "wontfix", "test": test, "reason": reason}),
+            )?;
+            Ok((format!("{test}: won't fix ({reason})\n"), a, true))
         }
     }
 }

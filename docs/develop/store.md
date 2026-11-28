@@ -1,4 +1,4 @@
-# The store (Urdr): `work.db` schema 16
+# The store (Urdr): `work.db` schema 17
 
 `work.db` holds one knowledge graph across projects: entities and immutable links with transaction-time history,
 written by Ratatoskr only. The graph layer is the generic `urdr::graph` (kinds, link names and policy are the
@@ -495,7 +495,9 @@ arguments.
   bumps it when the grants' highest `updated_tx` moved since the last look, so a change made by another path (a
   revert, an import) still ends older scopes at the next scope computed on that file. A scope holding a grant that
   has since expired is not valid either. The user's scope does not depend on grants and stays valid.
-- **Grants** are entities of kind `grant` (`grant:<8 base36>`, no project), `status` `active` or `revoked`, `data
+- **Grants** are entities of kind `grant` (`grant:<8 base36>`, no project), `status` their lifecycle's word
+  (`norn::lifecycle::grant`: `active`, `spent` by the one change of the card it was made for, `revoked` by the user,
+  `expired`: stored by the hub's timer, then retired), `data
   {who: {project: N} | {profile: NAME} | {session: SID}, what: {project: N} | "*" | {task: N}, access: "read" |
   "edit-user-tasks", expires?}`. A row that does not parse opens nothing.
   - `create(tx, who, what, access, expires)`: a `read` grant opens a project or `*`; an `edit-user-tasks` grant a
@@ -510,7 +512,9 @@ arguments.
     `graph.change` card: `who` `{session: "ext:…"}`, `what` `{matrix: "graph.change", change: {method, record,
     digest}}` (`grants::Change`), with `expires`. The gate lets one call of exactly that change through and spends the
     card (`cards::matrix_card_spend`).
-  - `revoke(tx, id)` sets `revoked`; false when there was no active grant.
+  - `revoke(tx, id)` sets `revoked` (the user only); false when there was no active grant. `spend(tx, id, card)`
+    sets a settings card's "Allow once" grant `spent` once its change was proposed. Making, editing and revoking are
+    the user's; the guard lets the hub's own class move a grant's lifecycle (expire, spend) too.
   - `list(conn, &caller, &Filter { who, active }, now)`: the user sees every grant; an agent or ext caller only the
     grants whose `who` is its own (others would name other projects).
   - A `task-write` grant (`create_task_write`, `edit`; the user's, refused for any other class): `who` also
@@ -852,10 +856,15 @@ is `Ready { 16 }` and one above it is read-only. Tests: `tests/entity_vec_finger
 
 ## Schema 17: the lifecycles' rows (work tracking w5)
 
-`norn::migrate17` moves a schema-16 file to 17 in one `BEGIN IMMEDIATE` transaction (a crash leaves 16). For now it only
-sets `schema = 17`, so the steps after it start from it; the w5 lifecycle (`norn::lifecycle`) fills the step in place
-with the rewrite of the old rows into each kind's state. A file of schema 17 is `Ready { 17 }` and one above it is
-read-only. Test: `migrate17::tests::sixteen_moves_to_seventeen_once`.
+`norn::migrate17` moves a schema-16 file to 17 in one `BEGIN IMMEDIATE` transaction (a crash leaves 16): each
+lifecycle kind's state moves into its row's `status` and `data.state` (`norn::lifecycle`, the one store each kind
+reads), written through urdr in one hub tx (`migrate17`), so the rows' history keeps the move. Rows in a form no
+state reads move to the nearest state that says so: a `blocked` task, or a `waiting` one that names nothing, is
+`open` (`data.blocked` goes: dependencies are `blocks` links); a merge queued before merges named their repository is
+refused (manual), or landed with its sha; a lane's `current` becomes its state's `task`, a waiting one's wait its
+`waits_for`; a flake's `owner`, `commit` and `greens` become its state's (a fixed flake's proof starts again); a
+revoked grant was revoked by the user; a withdrawn card says it was withdrawn before cards kept a reason. A file of
+schema 17 is `Ready { 17 }` and one above it is read-only. Tests: `migrate17::tests`.
 
 ## Parsed entities (Task 15a)
 

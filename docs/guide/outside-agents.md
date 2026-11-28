@@ -54,8 +54,11 @@ proposals. It works in its own project only, and it follows the matrix like drgn
 - It never runs drgnx jobs: you start those, and drgnx's own agents run them.
 - Its decisions are always proposals, and each names where it comes from.
 - It reads the merge queue with `queue_read`; only an agent you bound as `manager` changes it with `queue_write` (add
-  a merge, order, gating, ready with a green run on the merge's head, refuse). You see and change the same queue with
-  `ratatoskr queue list|add|order|refuse`. drgnx marks a merge landed itself when its head is in one of
+  a merge of a repository, its home folder's unless it names `repo`; order, gating, ready with a green run on the
+  merge's head, refuse with a reason). You see and change the same queue with
+  `ratatoskr queue list|add [--repo DIR]|order|refuse`. A merge queued again after it landed is a new one; a merge
+  whose branch is gone, whose target is not one of `work.integration-branches`, or that waits a day after its gate
+  is refused, with the reason shown. drgnx marks a merge landed itself when its head is in one of
   `work.integration-branches`, and a task waiting for it (`task_write op=link kind=blocks wait=landed`) becomes ready;
   the manager and the waiting task's assignee are told. No agent is started by it.
 - It keeps its lane of a plan with `lane_write` (its branch, worktree and base; its current task, next step, last run
@@ -63,7 +66,8 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   the lane's resume brief, everything an agent picking the lane up needs first. drgnx keeps each lane's head and
   uncommitted count current itself. You see the same with `ratatoskr lane list|brief`.
 - It reads the flake register with `flake_read`: the tests that failed where their branch changed nothing. You own
-  and fix them with `ratatoskr flake own|fixed`.
+  and fix them with `ratatoskr flake own|fixed`, or end one with `ratatoskr flake wontfix TEST REASON`. A fix is
+  proved only by passing runs whose tree has the fix commit.
 - `graph_read op=overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
   repository) will collide: the paths both touch, now or in tasks to come, each `trivial` or a `conflict`.
 - An adopted plan or spec file is a view of its records: drgnx's own agents get their file write refused with the tools
