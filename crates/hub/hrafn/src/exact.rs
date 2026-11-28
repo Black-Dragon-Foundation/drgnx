@@ -169,12 +169,13 @@ struct Target {
 }
 
 /// Search Q over SNAP's files under ROOT (the view's checkout), asking DOOR for the blobs of files whose bytes differ,
-/// and, when Q includes ignored files, for the files git ignores. The hits are in path order, each file's in file
-/// order.
+/// and, when Q includes ignored files, for the files git ignores that the one admission lets in (ALLOW is the hub's
+/// deny-list, as the listing takes it). The hits are in path order, each file's in file order.
 pub fn scan(
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
+    allow: &dyn Fn(&str) -> bool,
     q: &ExactQuery,
 ) -> Result<ExactAnswer, ExactError> {
     let m = matcher(q)?;
@@ -189,6 +190,7 @@ pub fn scan(
         snap,
         root,
         door,
+        allow,
         q,
         &|_, _| true,
         &mut |path, blob, bytes, room| {
@@ -214,6 +216,7 @@ pub fn scan_pattern(
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
+    allow: &dyn Fn(&str) -> bool,
     pattern: &crate::structural::Pattern,
     q: &ExactQuery,
 ) -> Result<ExactAnswer, ExactError> {
@@ -226,6 +229,7 @@ pub fn scan_pattern(
         snap,
         root,
         door,
+        allow,
         q,
         &of_lang,
         &mut |path, blob, bytes, room| {
@@ -280,6 +284,7 @@ fn over(
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
+    _allow: &dyn Fn(&str) -> bool,
     q: &ExactQuery,
     want: &dyn Fn(&str, Option<&crate::snapshot::Entry>) -> bool,
     search: &mut SearchFile<'_>,

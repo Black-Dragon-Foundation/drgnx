@@ -590,6 +590,12 @@ impl Project {
         &self.inner.store
     }
 
+    /// Whether the deny-list lets REL under ROOT (the base or one of its worktrees) in: the `allow` every listing and
+    /// exact scan of this project takes.
+    pub fn allowed_under(&self, root: &Path, rel: &str) -> bool {
+        self.inner.deny.check(&root.join(rel)) == Verdict::Allowed
+    }
+
     pub fn status(&self) -> watch::Receiver<Status> {
         self.inner.status.subscribe()
     }

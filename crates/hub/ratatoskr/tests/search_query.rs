@@ -1062,6 +1062,61 @@ fn usages_page_by_an_epoch_cursor() {
     assert_eq!(old["error"]["path"], "cursor", "{old}");
 }
 
+/// Pattern C (h6b, one-engine design §3a rule 2). `include_ignored` brings in the files git ignores, but never one the
+/// hub's deny-list refuses: neither `search/query` nor the MCP `search` tool answers from it.
+#[test]
+fn an_ignored_file_on_the_deny_list_never_answers() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new();
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
+        let dir = root.dir.path().join("h/proj");
+        repo(
+            &dir,
+            &[
+                (".gitignore", "build/\n"),
+                ("core/a.el", ";;; a.el\n(defun a () 1)\n"),
+            ],
+        );
+        std::fs::create_dir_all(dir.join("build")).unwrap();
+        ratatoskr::fsio::write(dir.join("build/ok.txt"), "zebrafinch kept\n").unwrap();
+        let denied = dir.join("build/notes.txt");
+        ratatoskr::fsio::write(&denied, "zebrafinch private\n").unwrap();
+        ratatoskr::fsio::write(
+            root.dir.path().join("h/c/personal-notes-deny.json"),
+            json!({"version": 1, "entries": [{"kind": "file", "path": denied}]}).to_string(),
+        )
+        .unwrap();
+        let (_hub, mut c) = ready(&root, 1);
+        let a = call(
+            &mut c,
+            1,
+            "search/query",
+            json!({"root": dir, "text": "zebrafinch", "mode": "text", "include_ignored": true}),
+        );
+        let paths: Vec<&str> = a["result"]["exact"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{a}"))
+            .iter()
+            .map(|h| h["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["build/ok.txt"], "{a}");
+        let (_sid, sock) = session(&mut c, 2, &dir);
+        let client = mcp!(&sock.with_file_name("search.sock"));
+        let (failed, text) = tool!(
+            client,
+            "search",
+            json!({"query": "zebrafinch", "mode": "text", "include_ignored": true})
+        );
+        assert!(!failed, "{text}");
+        assert!(text.contains("build/ok.txt:1:"), "{text}");
+        assert!(
+            !text.contains("notes.txt") && !text.contains("private"),
+            "{text}"
+        );
+        client.cancel().await.unwrap();
+    })
+}
+
 /// Pattern C (h6 T5). The MCP `search` tool takes the modes too: `text` lists the exact hits as `path:line: text`, in
 /// path and line order, before anything ranked.
 #[test]
