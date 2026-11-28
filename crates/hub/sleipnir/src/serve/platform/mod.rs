@@ -149,6 +149,16 @@ pub struct Storage {
     pub hosted: bool,
 }
 
+/// How an artifact build's end left the store ([`Platform::artifact_done`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactEnd {
+    /// What the build made is the key's artifact now (or a failed build left nothing).
+    Committed,
+    /// The store held the key already: the same artifact (a key names its content), used as it is. The job passes
+    /// with the reason `already-present`.
+    AlreadyPresent,
+}
+
 /// The machine under `serve`. Every call is blocking and short; none prompts.
 pub trait Platform {
     /// The machine as `forseti` reads it at NOW (the other schedulers' live reservations included).
@@ -250,15 +260,16 @@ pub trait Platform {
     fn max_slots(&self) -> u32 {
         crate::sync::slot::DEFAULT_MAX_SLOTS
     }
-    /// An artifact build of SPEC in DIR ended: PASSED commits what it made into the store, else drops it. A platform
-    /// without artifacts has nothing to do.
+    /// An artifact build of SPEC in DIR ended: PASSED commits what it made into the store, else drops it; a key the
+    /// store holds already is used as it is ([`ArtifactEnd::AlreadyPresent`]). A platform without artifacts has nothing
+    /// to do.
     fn artifact_done(
         &self,
         _dir: &Path,
         _spec: &forseti::JobSpec,
         _passed: bool,
-    ) -> villa::Result<()> {
-        Ok(())
+    ) -> villa::Result<ArtifactEnd> {
+        Ok(ArtifactEnd::Committed)
     }
     /// What the runner's disk can move, MiB/s (`runner.conf` `[io] device_mbps`); none: unknown.
     fn io_device_mbps(&self) -> Option<f64> {

@@ -45,6 +45,28 @@ pub struct PartDir {
     committed: bool,
 }
 
+/// What [`Store::begin`] answers: a part to build into, or the folder of the key's committed artifact. A key names the
+/// artifact's content, so a second build of a committed key is the same artifact: it is used as it is, never built or
+/// committed again. The store is the one owner of whether a key is present here.
+#[derive(Debug)]
+pub enum Begun {
+    Part(PartDir),
+    Present(PathBuf),
+}
+
+impl Begun {
+    /// The part, for a caller that must build: a present key says where it is.
+    pub fn part(self) -> villa::Result<PartDir> {
+        match self {
+            Begun::Part(p) => Ok(p),
+            Begun::Present(at) => Err(villa::Error::conflict(format!(
+                "the artifact at {} is committed already",
+                at.display()
+            ))),
+        }
+    }
+}
+
 fn io_err(what: &str, p: &Path, e: std::io::Error) -> villa::Error {
     villa::Error::io(format!("the artifact store: {what} {}: {e}", p.display())).with_source(e)
 }
@@ -82,14 +104,14 @@ impl Store {
     }
 
     /// Starts the artifact KEY of PROJECT in ROLE: an empty `<name>.part` folder (one a crash left is replaced). A key
-    /// that is committed already is refused: the caller uses it ([`Store::path`]) instead of building it again.
+    /// that is committed already answers [`Begun::Present`] with its folder.
     pub fn begin(
         &self,
         project: &str,
         role: Role,
         kind: &str,
         key: &ArtifactKey,
-    ) -> villa::Result<PartDir> {
+    ) -> villa::Result<Begun> {
         Self::check(kind, key)?;
         let dir = self.dir();
         let done = dir.join(Self::name(project, role, kind, key));
@@ -110,14 +132,14 @@ impl Store {
             fs::remove_dir_all(&part).map_err(|e| io_err("clearing", &part, e))?;
         }
         fs::create_dir(&part).map_err(|e| io_err("making", &part, e))?;
-        Ok(PartDir {
+        Ok(Begun::Part(PartDir {
             part,
             done,
             project: project.to_string(),
             role,
             key: key.clone(),
             committed: false,
-        })
+        }))
     }
 
     /// The part [`PartDir::release`] left for KEY of PROJECT in ROLE, taken up again to commit or drop: the build ran in
@@ -272,7 +294,11 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let store = Store::at(t.path());
         let k = key('a');
-        let part = store.begin("p", Role::Gate, "command", &k).unwrap();
+        let part = store
+            .begin("p", Role::Gate, "command", &k)
+            .unwrap()
+            .part()
+            .unwrap();
         crate::fsio::write(part.path().join("out.txt"), "x").unwrap();
         // while it is a part the store answers none, and the part is not at the committed name
         assert_eq!(store.path("p", Role::Gate, "command", &k), None);
@@ -283,9 +309,17 @@ mod tests {
         assert!(!gone.exists());
         assert_eq!(store.path("p", Role::Gate, "command", &k), None);
         // a part a crash left is replaced by the next begin
-        let crashed = store.begin("p", Role::Gate, "command", &k).unwrap();
+        let crashed = store
+            .begin("p", Role::Gate, "command", &k)
+            .unwrap()
+            .part()
+            .unwrap();
         std::mem::forget(crashed);
-        let again = store.begin("p", Role::Gate, "command", &k).unwrap();
+        let again = store
+            .begin("p", Role::Gate, "command", &k)
+            .unwrap()
+            .part()
+            .unwrap();
         assert!(
             fs::read_dir(again.path()).unwrap().next().is_none(),
             "a fresh part is empty"
@@ -315,6 +349,8 @@ mod tests {
         let at = store
             .begin("p", Role::Gate, "command", &k)
             .unwrap()
+            .part()
+            .unwrap()
             .release();
         assert!(at.is_dir(), "a released part stays");
         crate::fsio::write(at.join("f"), "x").unwrap();
@@ -337,7 +373,11 @@ mod tests {
         let store = Store::at(t.path());
         let mut reg = Register::open(t.path()).unwrap();
         let k = key('b');
-        let part = store.begin("proj", Role::Author, "command", &k).unwrap();
+        let part = store
+            .begin("proj", Role::Author, "command", &k)
+            .unwrap()
+            .part()
+            .unwrap();
         fs::create_dir(part.path().join("bin")).unwrap();
         crate::fsio::write(part.path().join("bin/tool"), "#!/bin/sh\n").unwrap();
         fs::set_permissions(
@@ -362,8 +402,22 @@ mod tests {
         assert_eq!(done, t.path().join(&rel));
         // the register is the one on disk: another process reads it
         assert!(Register::open(t.path()).unwrap().get(&id).is_some());
-        // a second build of the key is refused: the committed one is used
-        assert!(store.begin("proj", Role::Author, "command", &k).is_err());
+        // a second build of the key is the same artifact: begin answers where it is, and the store is unchanged
+        // (w5f step 9: a refusal here turned a runner's passing rebuild into infra)
+        let tool = fs::read(done.join("bin/tool")).unwrap();
+        match store.begin("proj", Role::Author, "command", &k) {
+            Ok(Begun::Present(at)) => assert_eq!(at, done),
+            other => panic!("a committed key answers Present: {other:?}"),
+        }
+        assert_eq!(fs::read(done.join("bin/tool")).unwrap(), tool);
+        assert!(
+            !done
+                .with_file_name(format!(
+                    "{}.part",
+                    done.file_name().unwrap().to_string_lossy()
+                ))
+                .exists()
+        );
     }
 
     // [D] tmpfs root
@@ -377,6 +431,8 @@ mod tests {
         for k in [&needed, &idle] {
             store
                 .begin("p", Role::Gate, "command", k)
+                .unwrap()
+                .part()
                 .unwrap()
                 .commit(&mut reg, 0)
                 .unwrap();

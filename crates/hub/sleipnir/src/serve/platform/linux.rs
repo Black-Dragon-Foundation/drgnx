@@ -814,7 +814,7 @@ impl Platform for LinuxPlatform {
         dir: &Path,
         spec: &forseti::JobSpec,
         passed: bool,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<super::ArtifactEnd> {
         super::artifacts::done(&self.root, dir, spec, passed)
     }
 

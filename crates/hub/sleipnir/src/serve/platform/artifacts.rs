@@ -272,6 +272,7 @@ pub(super) fn prepare(
     if let Some(b) = build {
         let part = store
             .begin(project, spec.role, "command", &b.key)?
+            .part()?
             .release();
         ctx.out = Some(OUT_INSIDE.into());
         out = Some(part);
@@ -466,9 +467,14 @@ fn image_job(
 }
 
 /// An artifact build ended: PASSED (the job's verdict) commits what it made into the store, else drops it.
-pub(super) fn done(root: &Path, dir: &Path, spec: &JobSpec, passed: bool) -> villa::Result<()> {
+pub(super) fn done(
+    root: &Path,
+    dir: &Path,
+    spec: &JobSpec,
+    passed: bool,
+) -> villa::Result<super::ArtifactEnd> {
     let Some(b) = &spec.derived.build else {
-        return Ok(());
+        return Ok(super::ArtifactEnd::Committed);
     };
     let store = Store::at(root);
     let project = spec.project.as_str();
@@ -487,9 +493,9 @@ pub(super) fn done(root: &Path, dir: &Path, spec: &JobSpec, passed: bool) -> vil
             )?;
         }
         "image" => {
-            let part = store.begin(project, spec.role, "image", &b.key)?;
+            let part = store.begin(project, spec.role, "image", &b.key)?.part()?;
             if !passed {
-                return Ok(());
+                return Ok(super::ArtifactEnd::Committed);
             }
             let i = b.image.as_ref().ok_or_else(|| bad("no image recipe"))?;
             let (id, source, reference) = match &i.digest {
@@ -532,13 +538,63 @@ pub(super) fn done(root: &Path, dir: &Path, spec: &JobSpec, passed: bool) -> vil
         }
         _ => {}
     }
-    Ok(())
+    Ok(super::ArtifactEnd::Committed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use forseti::{OutputDecl, Point, Reuse, TrimDecl};
+
+    /// [D] tmpfs root. A second build of a key the store holds is the same artifact (a key names its content): it
+    /// passes as `already-present`, and the store is left as it was: no second commit, no infra (w5f step 9, where the
+    /// hub's empty view rebuilt the desktop's six committed artifacts and every one ended `Infra: artifact`).
+    #[test]
+    fn a_second_build_of_a_committed_key_passes_and_leaves_the_store_unchanged() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dir) = (t.path().join("runner"), t.path().join("job"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::at(&root);
+        for (kind, c) in [("command", 'a'), ("image", 'b')] {
+            let key = ArtifactKey(c.to_string().repeat(64));
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.build = Some(forseti::artifact::ArtifactBuild {
+                kind: kind.into(),
+                key: key.clone(),
+                name: "t".into(),
+                steps: vec![],
+                keep: None,
+                image: None,
+            });
+            let mut reg = Register::open(&root).unwrap();
+            let part = store
+                .begin(&spec.project, spec.role, kind, &key)
+                .unwrap()
+                .part()
+                .unwrap();
+            crate::fsio::write(part.path().join("made"), "first").unwrap();
+            let at = part.commit(&mut reg, 1).unwrap();
+            let before = (
+                std::fs::read_dir(store.dir()).unwrap().count(),
+                Register::open(&root).unwrap().items(),
+            );
+            let end = done(&root, &dir, &spec, true);
+            assert!(
+                matches!(end, Ok(super::super::ArtifactEnd::AlreadyPresent)),
+                "{kind}: {end:?}"
+            );
+            assert_eq!(
+                crate::fsio::read_to_string(at.join("made")).unwrap(),
+                "first"
+            );
+            let after = (
+                std::fs::read_dir(store.dir()).unwrap().count(),
+                Register::open(&root).unwrap().items(),
+            );
+            assert_eq!(before, after, "{kind}: the store is unchanged");
+        }
+    }
 
     fn decl(name: &str) -> OutputDecl {
         OutputDecl {

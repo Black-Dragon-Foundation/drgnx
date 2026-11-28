@@ -177,7 +177,11 @@ mod tests {
         let store = Store::at(&root);
         let mut reg = Register::open(&root).unwrap();
         let k = ArtifactKey("e".repeat(64));
-        let part = store.begin("p", Role::Gate, "command", &k).unwrap();
+        let part = store
+            .begin("p", Role::Gate, "command", &k)
+            .unwrap()
+            .part()
+            .unwrap();
         let got = finish(part, false, t.path(), None, &mut reg, 1).unwrap();
         assert_eq!(got, None);
         assert_eq!(store.path("p", Role::Gate, "command", &k), None);
@@ -277,7 +281,11 @@ mod tests {
         let store = Store::at(&root);
         let mut reg = Register::open(&root).unwrap();
         let k = ArtifactKey("f".repeat(64));
-        let part = store.begin("p", Role::Gate, "command", &k).unwrap();
+        let part = store
+            .begin("p", Role::Gate, "command", &k)
+            .unwrap()
+            .part()
+            .unwrap();
         let kept = Keep {
             from: ".".into(),
             paths: vec!["bin/*".into()],
