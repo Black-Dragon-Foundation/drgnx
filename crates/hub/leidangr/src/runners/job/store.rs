@@ -287,6 +287,25 @@ impl Store {
         Ok(fx)
     }
 
+    /// Server JOB enters running here at once, as a [`Kind::Server`]: never placed, it takes no room and waits on no
+    /// machine; each change after is [`Store::apply`]'s, as any job's (a stop, its end, a restart).
+    pub fn serve(&mut self, mut job: Job, ctx: &Ctx) -> villa::Result<Vec<(String, Effect)>> {
+        job.kind = super::phase::Kind::Server;
+        job.spec.needs.clear();
+        job.spec.artifacts.clear();
+        let id = job.id.clone();
+        let mut fx = self.enter(job, None, ctx)?;
+        fx.extend(self.apply(
+            &id,
+            Event::Placed {
+                site: super::phase::Site::Local,
+                attempt: 1,
+            },
+            ctx,
+        )?);
+        Ok(fx)
+    }
+
     /// JOB enters ended as END (the queue refused it at its entry: an artifact nothing says how to build): its end is
     /// kept as any other.
     pub fn submit_ended(&mut self, mut job: Job, end: End) -> villa::Result<Vec<(String, Effect)>> {

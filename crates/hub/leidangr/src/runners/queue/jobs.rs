@@ -160,20 +160,42 @@ impl Queue {
         }
     }
 
-    /// Job ID ran here to RESULT at NOW (`{"verdict", "wall_s"}`): a pass or a red is this machine's history, as a
-    /// runner's is (call it before [`Queue::release`]).
-    pub fn ran_here(&self, id: &str, result: &Value, now: u64) {
+    /// The user's server S enters the job store running here at NOW ([`jb::Store::serve`]): it takes no room and is
+    /// never placed; a stop, its end and a restart are the store's, as any job's.
+    pub fn serve(&self, s: Submit, now: u64) -> villa::Result<()> {
         let mut st = self.lock();
-        let Some(spec) = st.job(id).filter(|j| j.phase.here()).map(|j| j.spec) else {
-            return;
-        };
-        if let Some(v) = verdict_of(result) {
-            let fx = st.apply(id, jb::Event::Verdict(v), now);
+        let ctx = st.ctx(now);
+        let fx = st.store.serve(new_job(&s, now), &ctx)?;
+        let mut out = vec![];
+        self.carry(&mut st, fx, Some(&s.id), now, &mut out);
+        st.outbox.extend(out);
+        Ok(())
+    }
+
+    /// Job ID ended here with VERDICT at NOW; WALL_S: how long it ran. A pass or a red is this machine's history, as a
+    /// runner's is (call it before [`Queue::release`]). The job's end as the store keeps it, which the job layer's
+    /// row says (a stopped job's verdict is its stop's); none for a job the store doesn't hold.
+    pub fn ended_here(
+        &self,
+        id: &str,
+        verdict: forseti::Verdict,
+        wall_s: f64,
+        now: u64,
+    ) -> Option<End> {
+        let mut st = self.lock();
+        if let Some(j) = st.job(id).filter(|j| j.phase.here()) {
+            let result = json!({"verdict": verdict, "wall_s": wall_s});
+            let fx = st.apply(id, jb::Event::Verdict(verdict.clone()), now);
             let mut out = vec![];
             self.carry(&mut st, fx, Some(id), now, &mut out);
             st.outbox.extend(out);
+            if j.kind != jb::Kind::Server
+                && matches!(verdict, forseti::Verdict::Pass | forseti::Verdict::Red)
+            {
+                self.record_run(&mut st, &j.spec, LOCAL, &result, now);
+            }
         }
-        self.record_run(&mut st, &spec, LOCAL, result, now);
+        st.store.get(id)?.phase.ended().cloned()
     }
 
     /// Job ID ended here, or never started: it frees its room. One that left without a verdict ([`Queue::ran_here`]:
@@ -287,6 +309,10 @@ impl Queue {
             waiting: match &j.phase {
                 Phase::Ready { why, .. } => Some(jb::render::why(why)),
                 p @ Phase::Held(_) => Some(jb::render::phase(p)),
+                // a server's running is a wait on the user: it ends when they stop it
+                Phase::Running { .. } if j.kind == jb::Kind::Server => {
+                    Some("the user stops it".into())
+                }
                 _ => None,
             },
             priority: j.own.number(),

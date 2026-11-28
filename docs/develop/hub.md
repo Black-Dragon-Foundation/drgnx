@@ -4702,9 +4702,22 @@ admit by count (4; `DRGNX_TEST_JOB_SLOTS=N`), so no row depends on the machine i
 every look reads the store. A restart is the store's restart story (`Queue::restart`): the attempt protocol gets the
 attempts back from `attempt`, queued jobs wait again, jobs on runners keep their attempts, detached until the runner's
 `hello` lists them, and jobs running here go on only when the job layer adopted their unit (the rest end `hub
-restarted`). A queued `pending.json` an older hub left is entered once, and the file removed.
+restarted`).
 
-Tests: `runners::queue::`, `runners::local::`, `runtime_db::`, `exec::tests::a_queued_pending_json_is_read_once` [D];
+**The job layer on the store** (`exec`): a job's folder keeps what it is, written once (`meta.json`: argv, folder,
+kind, session, image, name, time box, unit, pid and start time, relay, keyed), its log, outputs and reports, and its
+recorded end (`result.json`: exit, summary, rows). Whether it waits, where it runs, its priority and a stop are the
+store's: a row (`exec/list`, `exec/get`) reads them there, the sessions' running jobs (`exec::Live`) are a view of the
+rows, a stop is `Queue::stop` (a queued job ends cancelled, one here is killed, one on a runner cancelled there), and
+the end's status is the store's end (a stop's, a runner's verdict, a wait that ended it; a run here, its process's).
+The restart reads the store: a job queued or on a runner is the store's restart's; one here is adopted while its
+process lives; one the store ended has its end recorded. The user's servers (no time box) enter the store as
+`Kind::Server`, running here at once (`Store::serve`): never placed and taking no room, their running a wait on the
+user ("the user stops it"), stopped and ended by the same transition as any job; a restart keeps one whose process
+lives and ends the rest `hub restarted: the server … was gone`.
+
+Tests: `runners::queue::`, `runners::local::`, `runtime_db::`, `exec::tests::` [D] (`a_queued_job_can_be_stopped_and_survives_a_restart`,
+`the_users_servers_leave_the_agents_slots_free`), `runners::job::props` (invariant 9: servers);
 `test/conformance/runners/*.jsonl` [B]; `tests/fleet_runners.rs` `queue::` [C] (a heavy job goes to the runner under
 `send heavy` while the light one waits here).
 

@@ -1,4 +1,5 @@
 use super::*;
+use forseti::Verdict;
 
 // [D] pure: a row-selected rerun of one nextest row, named as the junit parser names it (`classname::name`), selects
 // exactly that row by the group the parser reported (the binary id, which may hold `::` or `/`), never by splitting
@@ -377,7 +378,7 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
         store: dir.path().join("runtime.db"),
     });
     let ran = |q: &Queue, id: &str, at: u64| {
-        q.ran_here(id, &json!({"verdict": "Pass", "wall_s": 5.0}), at);
+        q.ended_here(id, Verdict::Pass, 5.0, at);
         q.release(id);
     };
     q.submit(job("w1", Priority::P3, 64), 100);
@@ -542,7 +543,7 @@ fn a_consumer_waits_as_needs_and_holds_nothing() {
     let row = q.row("use").unwrap();
     assert_eq!(row.waiting.as_deref(), Some("waits for job img"), "{row:?}");
     assert!(!q.lock().local_running.contains_key("use"));
-    q.ran_here("img", &json!({"verdict": "Pass", "wall_s": 5.0}), 110);
+    q.ended_here("img", Verdict::Pass, 5.0, 110);
     q.release("img");
     assert_eq!(q.tick(111).starts, vec!["use".to_string()]);
 }
@@ -568,7 +569,7 @@ fn a_need_that_fails_ends_its_consumer_as_infra() {
     q.submit(job("img", Priority::P3, 64), 100);
     q.tick(100);
     q.submit(needing("use", Priority::P3, &["img"]), 101);
-    q.ran_here("img", &json!({"verdict": "Red", "wall_s": 5.0}), 110);
+    q.ended_here("img", Verdict::Red, 5.0, 110);
     q.release("img");
     let t = q.tick(111);
     assert!(t.starts.is_empty());
@@ -639,7 +640,7 @@ fn image_consumer(id: &str, key: char) -> (Submit, String) {
 }
 
 fn pass(q: &Queue, id: &str, at: u64) {
-    q.ran_here(id, &json!({"verdict": "Pass", "wall_s": 5.0}), at);
+    q.ended_here(id, Verdict::Pass, 5.0, at);
     q.release(id);
 }
 
@@ -706,7 +707,7 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
     let (s, art) = image_consumer("use1", 'd');
     q.submit(s, 100);
     q.tick(100);
-    q.ran_here(&art, &json!({"verdict": "Red", "wall_s": 5.0}), 105);
+    q.ended_here(&art, Verdict::Red, 5.0, 105);
     q.release(&art);
     q.tick(106);
     let (s, _) = image_consumer("use2", 'd');
@@ -950,7 +951,7 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
     );
     std::fs::create_dir_all(dir.path().join("x1")).unwrap();
     crate::fsio::write(dir.path().join("x1/log"), "boxed out\n").unwrap();
-    q.ran_here("x1", &json!({"verdict": "Timeout", "wall_s": 3.0}), 104);
+    q.ended_here("x1", Verdict::Timeout, 3.0, 104);
     q.release("x1");
     q.take_check_ends();
     let s = q.check_state("c1").expect("the check");

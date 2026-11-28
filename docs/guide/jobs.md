@@ -77,6 +77,11 @@ running`) and, when the machine's probe fails, that jobs are then admitted by co
 (light jobs only, no jobs on battery, the per-job ceiling). `jobs why J` says when a job started on battery because
 `battery_ok` allowed it.
 
+Your servers (a job you start with no time box, as the editor's language servers are) run on this machine at once and
+take none of its job slots. They are jobs like any other: they show in the jobs list as running, waiting on you ("the
+user stops it"), and `stop` ends them. After a hub restart a server whose process still runs is watched again; one
+whose process is gone ends as infra (`hub restarted: the server … was gone`), so you know to start it again.
+
 ### This machine's switches
 
 ```

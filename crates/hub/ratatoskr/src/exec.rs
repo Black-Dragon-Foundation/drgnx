@@ -10,7 +10,6 @@ pub(crate) mod hostgrants;
 
 use crate::dispatch::Caller;
 use crate::front::Front;
-use crate::runners::local::Admission;
 use crate::runners::projects::Projects;
 use crate::runners::queue::{self, Machine, Placement, Queue};
 use runstav::methods::exec::{
@@ -155,7 +154,7 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
             .ok()
             .and_then(|n| n.parse().ok())
         {
-            hooks.admission = Admission::Fixed(n);
+            hooks.admission = crate::runners::local::Admission::Fixed(n);
         }
         r.open(dirs.hub.join("exec"), hooks);
         // the job keys' events go to the user's connections, their audit to the graph

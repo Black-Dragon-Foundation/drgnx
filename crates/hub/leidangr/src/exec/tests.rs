@@ -360,9 +360,6 @@ fn a_job_whose_process_is_gone_is_lost() {
         entity: None,
         image: None,
         name: None,
-        queued: false,
-        machine: None,
-        priority: None,
         relay: None,
         keyed: false,
     };
@@ -581,9 +578,6 @@ fn a_job_without_a_time_box_has_no_deadline() {
         entity: None,
         image: None,
         name: None,
-        queued: false,
-        machine: None,
-        priority: None,
         relay: None,
         keyed: false,
     };
@@ -616,6 +610,16 @@ fn a_user_job_without_a_time_box_is_recorded_without_one_and_stop_ends_it() {
         let row = r.get(&id).unwrap();
         assert_eq!(row.timebox_s, None);
         assert_eq!(r.inner.get().unwrap().meta(&id).unwrap().deadline, None);
+        // a server is the job store's: it runs here, waiting on the user
+        assert_eq!(
+            (row.status, row.machine.as_deref(), row.waiting.as_deref()),
+            (
+                ExecStatus::Running,
+                Some("local"),
+                Some("the user stops it")
+            )
+        );
+        assert!(!r.is_queued(&id));
         assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
         assert_eq!(ended(&r, &id).await.status, ExecStatus::Stopped);
     })
@@ -1390,45 +1394,15 @@ fn a_queued_job_can_be_stopped_and_survives_a_restart() {
         assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
         assert_eq!(ended(&r, &kept).await.status, ExecStatus::Done);
         assert!(!d.path().join("ran-stopped").exists());
-        // a queued job on disk with no hub running it: a runner opened on the folder starts it
-        let dir = d.path().join("exec/xwaiting");
-        std::fs::create_dir_all(&dir).unwrap();
-        let now = now();
-        let meta = Meta {
-            id: "xwaiting".into(),
-            session: None,
-            kind: "other".into(),
-            argv: vec!["echo".into(), "late".into()],
-            cwd: d.path().display().to_string(),
-            started: now,
-            timebox_s: Some(30),
-            deadline: Some(now + 30.0),
-            unit: None,
-            pid: None,
-            start_time: None,
-            entity: None,
-            image: None,
-            name: None,
-            queued: true,
-            machine: None,
-            priority: None,
-            relay: None,
-            keyed: false,
-        };
-        crate::fsio::write(dir.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
-        let pending = Pending::of(&spec(
-            Starter::User,
-            d.path(),
-            "echo late",
-            Duration::from_secs(30),
-        ));
-        crate::fsio::write(
-            dir.join("pending.json"),
-            serde_json::to_vec(&pending).unwrap(),
-        )
-        .unwrap();
-        let next = open(d.path());
-        let row = ended(&next, "xwaiting").await;
+        // a job queued when its hub went away (no slot there): the next hub, on the same job store, starts it
+        let e = tempfile::tempdir().unwrap();
+        let gone = plain(e.path(), 0);
+        let late = gone.start(agents(e.path(), "echo late")).await.unwrap();
+        assert_eq!(gone.get(&late).unwrap().status, ExecStatus::Queued);
+        assert_eq!(gone.get(&late).unwrap().priority, Some(3));
+        drop(gone);
+        let next = one_slot(e.path());
+        let row = ended(&next, &late).await;
         assert_eq!(row.status, ExecStatus::Done);
         assert_eq!(row.summary.unwrap().lines, vec!["late".to_string()]);
     })
@@ -1476,109 +1450,6 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
         );
         assert!(r.counts_for_gates(&mine));
         assert!(!r.counts_for_gates("xunknown"));
-        // a done row still names the runner it ran on, once the queue has forgotten the job
-        assert_eq!(r.get(&mine).unwrap().machine.as_deref(), Some("desk"));
-        assert_eq!(r.get(&shared).unwrap().machine.as_deref(), Some("uni-box"));
-    })
-}
-
-/// [D] (files and a store): a queued job an older hub left as `pending.json` is entered in the job store once, its file
-/// then gone, and a second open (the next hub) reads nothing twice. No slot here (fixed 0), so it stays queued.
-#[test]
-fn a_queued_pending_json_is_read_once() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let dir = d.path().join("exec/xolder");
-        std::fs::create_dir_all(&dir).unwrap();
-        let now = now();
-        let meta = Meta {
-            id: "xolder".into(),
-            session: Some("S1".into()),
-            kind: "other".into(),
-            argv: vec!["echo".into(), "older".into()],
-            cwd: d.path().display().to_string(),
-            started: now,
-            timebox_s: Some(30),
-            deadline: Some(now + 30.0),
-            unit: None,
-            pid: None,
-            start_time: None,
-            entity: None,
-            image: None,
-            name: None,
-            queued: true,
-            machine: None,
-            priority: None,
-            relay: None,
-            keyed: false,
-        };
-        crate::fsio::write(dir.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
-        let pending = Pending::of(&agents(d.path(), "echo older"));
-        crate::fsio::write(
-            dir.join("pending.json"),
-            serde_json::to_vec(&pending).unwrap(),
-        )
-        .unwrap();
-        let (_store, db) = crate::runtime_db::open(d.path()).unwrap();
-        let rows = || {
-            let db = db.clone();
-            async move {
-                db.read(|c| {
-                    let mut st = c.prepare("select id, phase, body from job")?;
-                    let rows = st
-                        .query_map([], |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                            ))
-                        })?
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Ok(rows)
-                })
-                .await
-                .unwrap()
-            }
-        };
-        let opened = |db: urdr::Handle| {
-            let r = Runner::default();
-            r.open(
-                d.path().join("exec"),
-                Hooks {
-                    runtime: Some(db),
-                    admission: crate::runners::local::Admission::Fixed(0),
-                    plain_sessions: true,
-                    ..hooks()
-                },
-            );
-            r
-        };
-        let first = opened(db.clone());
-        let got = skuld::wait_until_async("the pending job in the job store", 30, || {
-            let rows = rows();
-            async move { Some(rows.await).filter(|r| !r.is_empty()) }
-        })
-        .await;
-        assert_eq!(got.len(), 1, "{got:?}");
-        let (id, phase, body) = &got[0];
-        assert_eq!((id.as_str(), phase.as_str()), ("xolder", "ready"));
-        assert!(body.contains("echo older"), "{body}");
-        skuld::wait_until_async("pending.json to go", 30, || {
-            std::future::ready((!dir.join("pending.json").exists()).then_some(()))
-        })
-        .await;
-        assert_eq!(first.get("xolder").unwrap().status, ExecStatus::Queued);
-        drop(first);
-        let second = opened(db.clone());
-        // its queue holds it again (from the job store: the file is gone), and says why it waits
-        let row = skuld::wait_until_async("the next hub's queue to hold it", 30, || {
-            std::future::ready(second.get("xolder").filter(|r| r.waiting.is_some()))
-        })
-        .await;
-        assert_eq!(row.status, ExecStatus::Queued);
-        assert_eq!(row.priority, Some(3));
-        assert_eq!(rows().await.len(), 1);
-        drop(second);
     })
 }
 
@@ -1856,9 +1727,6 @@ fn running_meta(id: &str, relay: Option<&str>, pid: i32, start_time: Option<u64>
         entity: None,
         image: Some("tools".into()),
         name: None,
-        queued: false,
-        machine: Some(queue::LOCAL.into()),
-        priority: None,
         relay: relay.map(str::to_string),
         keyed: false,
     }
@@ -1907,44 +1775,27 @@ fn reattach_ends_a_networked_job() {
     crate::soft::done(adopted.wait(), "tests");
 }
 
-/// After a restart the queue is put back in the background; a read of the jobs waits for it ([`Runner::restored`]). On a
-/// single-threaded runtime nothing of the restore has run when `open` returns, so a read that did not wait would see a
-/// queued job the queue does not hold yet (no `waiting`, no priority): the order is forced, not left to the clock.
+/// After a restart the queue is put back in the background ([`Runner::restored`]); a job queued under the last hub is
+/// the job store's, so its row reads queued, with its priority, before and after: the store holds it, never the
+/// restore. On a single-threaded runtime nothing of the restore has run when `open` returns, so the order is forced.
 #[test]
 fn a_read_after_a_restart_waits_for_the_queue_to_be_put_back() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = running_meta("xq", None, 1, None);
-    m.queued = true;
-    m.pid = None;
-    m.kind = "other".into();
-    m.image = None;
-    m.argv = vec!["sleep".into(), "60".into()];
-    m.cwd = d.path().display().to_string();
-    let dir = d.path().join("exec").join(&m.id);
-    std::fs::create_dir_all(&dir).unwrap();
-    crate::fsio::write(dir.join("meta.json"), serde_json::to_vec(&m).unwrap()).unwrap();
-    let pending = Pending::of(&spec(
-        Starter::User,
-        d.path(),
-        "sleep 60",
-        Duration::from_secs(120),
-    ));
-    crate::fsio::write(
-        dir.join("pending.json"),
-        serde_json::to_vec(&pending).unwrap(),
-    )
-    .unwrap();
+    let first = tokio::runtime::Runtime::new().unwrap();
+    let id = first.block_on(async {
+        let r = plain(d.path(), 0);
+        r.start(agents(d.path(), "sleep 60")).await.unwrap()
+    });
+    first.shutdown_background();
     saman::block_on_current(async move {
-        let r = Runner::default();
-        r.open(d.path().join("exec"), hooks());
-        let q = r.queue().expect("open");
-        assert!(q.row("xq").is_none(), "the restore has not run yet");
+        let r = plain(d.path(), 0);
+        let row = r.get(&id).expect("its folder and its store row");
+        assert_eq!((row.status, row.priority), (ExecStatus::Queued, Some(3)));
         r.restored().await;
-        assert!(
-            q.row("xq").is_some(),
-            "the queue holds the job once restored"
-        );
-        crate::soft::done(r.stop("xq").await.map(|_| ()), "tests");
+        let row = r.get(&id).unwrap();
+        assert_eq!(row.status, ExecStatus::Queued);
+        assert!(row.waiting.is_some(), "{row:?}");
+        assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
     });
 }
 
@@ -2508,7 +2359,7 @@ fn a_job_admitted_at_once_is_launched_before_start_answers() {
                 .unwrap();
             let m = r.inner.get().unwrap().meta(&id).unwrap();
             assert!(
-                !m.queued && m.pid.is_some(),
+                m.pid.is_some(),
                 "start {i} answered before its launch: {m:?}"
             );
         }
@@ -2534,10 +2385,7 @@ fn a_job_the_queues_tick_takes_first_is_still_launched_before_start_answers() {
                 .await
                 .unwrap();
             let m = i.meta(&id).unwrap();
-            assert!(
-                !m.queued && m.pid.is_some(),
-                "answered before its launch: {m:?}"
-            );
+            assert!(m.pid.is_some(), "answered before its launch: {m:?}");
         }
     })
 }

@@ -240,6 +240,9 @@ pub enum Kind {
     Build,
     /// A runner's health check or canary.
     Canary,
+    /// The user's server (no time box: the editor's, which run for days): it runs here from its start, is never
+    /// placed and takes no room; its running is a wait on the user, who stops it ([`super::Store::serve`]).
+    Server,
 }
 
 /// A job as the store holds it: what it is, and its phase.

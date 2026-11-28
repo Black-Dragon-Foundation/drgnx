@@ -10,12 +10,14 @@
 //! 4. a stopped job is never ready, held or offered again;
 //! 5. a restart reads back what was written, and a second restart changes nothing;
 //! 6. a job is never placed where one of its artifacts is not;
-//! 7. an end never changes.
+//! 7. an end never changes;
+//! 9. a server (the user's, [`Kind::Server`]) only runs here, stops or has ended: a stop takes it from any of its
+//!    phases, and a restart ends it unless its process lives.
 //!
 //! And at the end of every sequence (8): with the clock past every bound and the jobs ahead ended, every job has
 //! ended or waits only on the user (a card, or the job it needs waits on one).
 
-use super::phase::{Class, Phase, Requeue, Site, Stop, Why};
+use super::phase::{Class, Kind, Phase, Requeue, Site, Stop, Why};
 use super::store::Store;
 use super::testkit::*;
 use super::transition::{Effect, Event};
@@ -23,8 +25,8 @@ use forseti::{Verdict, WaitReason};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The jobs a sequence works on: a command, one that needs it, the build of `k0`, and a consumer of `k0`.
-const IDS: [&str; 4] = ["xj0", "xj1", "xb0", "xu0"];
+/// The jobs a sequence works on: a command, one that needs it, the build of `k0`, a consumer of `k0`, and a server.
+const IDS: [&str; 5] = ["xj0", "xj1", "xb0", "xu0", "xs0"];
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -40,7 +42,8 @@ enum Op {
     Waits(usize, u8),
     Card(usize, bool),
     Clock(u64),
-    Restart,
+    /// The hub starts again; true: the server's process still lives (adopted).
+    Restart(bool),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -58,7 +61,7 @@ fn op() -> impl Strategy<Value = Op> {
         (i.clone(), 0u8..4).prop_map(|(i, w)| Op::Waits(i, w)),
         (i, any::<bool>()).prop_map(|(i, y)| Op::Card(i, y)),
         (0u64..2 * LIMIT_S).prop_map(Op::Clock),
-        Just(Op::Restart),
+        any::<bool>().prop_map(Op::Restart),
     ]
 }
 
@@ -144,6 +147,19 @@ impl Run {
                 }
                 if matches!(ev, Event::Stop(_)) && was.is_some_and(|(p, _)| p.ended().is_none()) {
                     self.stopped.insert(id.to_string());
+                    let after = self.store.get(id).map(|j| (j.kind, j.phase));
+                    if let Some((Kind::Server, p)) = after {
+                        assert!(
+                            matches!(
+                                p,
+                                Phase::Stopping {
+                                    site: Site::Local,
+                                    ..
+                                } | Phase::Ended(_)
+                            ),
+                            "invariant 9: a stopped server stops: {p:?}"
+                        );
+                    }
                 }
             }
         }
@@ -154,6 +170,11 @@ impl Run {
             Op::Submit(i) => {
                 let id = IDS[*i];
                 if self.store.get(id).is_some() {
+                    return;
+                }
+                if *i == 4 {
+                    let r = self.store.serve(job(id, &[]), &ctx(self.now));
+                    assert!(r.is_ok(), "a server enters at once: {r:?}");
                     return;
                 }
                 let j = match *i {
@@ -227,7 +248,7 @@ impl Run {
                     }
                 }
             }
-            Op::Restart => {
+            Op::Restart(lives) => {
                 let before = snapshot(&self.store);
                 let mut back = reload(self.dir.path());
                 assert_eq!(
@@ -235,10 +256,23 @@ impl Run {
                     before,
                     "invariant 5: a restart reads back what was written"
                 );
-                back.restart(&|_| false, &ctx(self.now)).unwrap();
+                let alive = |id: &str| *lives && id == "xs0";
+                back.restart(&alive, &ctx(self.now)).unwrap();
                 let once = snapshot(&back);
+                if let Some(s) = back.get("xs0")
+                    && before
+                        .iter()
+                        .any(|b| b.id == "xs0" && matches!(b.phase, Phase::Running { .. }))
+                {
+                    assert_eq!(
+                        matches!(s.phase, Phase::Running { .. }),
+                        *lives,
+                        "invariant 9: a restart keeps a server only while its process lives: {:?}",
+                        s.phase
+                    );
+                }
                 let mut again = reload(self.dir.path());
-                again.restart(&|_| false, &ctx(self.now)).unwrap();
+                again.restart(&alive, &ctx(self.now)).unwrap();
                 assert_eq!(
                     snapshot(&again),
                     once,
@@ -251,6 +285,23 @@ impl Run {
 
     fn check(&mut self) {
         for j in self.store.jobs() {
+            if j.kind == Kind::Server {
+                assert!(
+                    matches!(
+                        j.phase,
+                        Phase::Running {
+                            site: Site::Local,
+                            ..
+                        } | Phase::Stopping {
+                            site: Site::Local,
+                            ..
+                        } | Phase::Ended(_)
+                    ),
+                    "invariant 9: server {} is {:?}",
+                    j.id,
+                    j.phase
+                );
+            }
             match &j.phase {
                 Phase::Ready {
                     why: w @ Why::Machines(each),

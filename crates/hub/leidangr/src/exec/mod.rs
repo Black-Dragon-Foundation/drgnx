@@ -6,9 +6,11 @@
 //! - [`unit`]: the transient unit or process group, and re-attaching after a restart.
 //! - [`summary`]: cargo test, ERT and domr output read for failing names, at most 20 lines.
 //!
-//! A job's folder holds `meta.json` (what it is), `log`, `exit` (written by the wrapper shell), `why` (`stopped` or
-//! `timed-out`, written before the hub kills it) and, once it ended, `result.json`.  A folder without `result.json` is
-//! running; the hub's monitor (or, after a restart, the re-attached one) writes the result once.
+//! A job's folder holds `meta.json` (what it is: the facts written once), `log`, `exit` (written by the wrapper
+//! shell), `why` (`timed-out` or `infra: …`, written before the hub kills it) and, once it ended, `result.json`.  A
+//! folder without `result.json` is queued or running; the hub's monitor (or, after a restart, the re-attached one)
+//! writes the result once.  Whether a job waits, where it runs, its priority, a stop and how it ended are the job
+//! store's (`runners::job`): a row reads them there, and `result.json`'s status is the store's end.
 
 //!
 //! The `exec/*` method handlers, `check` (`jobs check`) and `hostgrants` (a session's host-port cards) stay in
@@ -164,61 +166,53 @@ pub enum JobEvent {
     Done(ExecDone),
 }
 
-/// The jobs running now, by the session that started each (a session waits for its own, in the hub's memory).
+/// The jobs running now, by the session that started each (a session waits for its own): a view of the jobs' rows
+/// ([`Runner::list`]: queued or running until the job layer recorded the end), kept nowhere of its own.
 #[derive(Default)]
-pub struct Live(
-    Mutex<std::collections::HashMap<String, Option<String>>>,
-    /// What each running job is called and when it started (the session's background list shows it).
-    Mutex<std::collections::HashMap<String, (String, f64)>>,
-);
+pub struct Live {
+    /// The open runner, once [`Runner::open`] ran (none before: nothing runs).
+    jobs: OnceLock<std::sync::Weak<Inner>>,
+    /// Jobs a test says run, by session (for the tests of the modules that read the running jobs).
+    #[cfg(any(test, feature = "test-support"))]
+    started: Mutex<Vec<(String, String)>>,
+}
 
 impl Live {
-    fn add(&self, id: &str, session: Option<String>) {
-        saman::lock(&self.0).insert(id.to_string(), session);
-    }
-
-    /// Job ID's name (its given name, else its argv) and start time, for the session's background list.
-    fn describe(&self, id: &str, name: Option<&str>, argv: &[String], started: f64) {
-        let label = name.map_or_else(|| argv.join(" "), str::to_string);
-        saman::lock(&self.1).insert(id.to_string(), (label, started));
-    }
-
-    fn remove(&self, id: &str) {
-        saman::lock(&self.0).remove(id);
-        saman::lock(&self.1).remove(id);
-    }
-
-    /// The running jobs SESSION started, as (id, name, start time in seconds), by id.
+    /// The running jobs SESSION started, as (id, name, start time in seconds), by id: the name is the job's given
+    /// one, else its argv.
     pub fn jobs(&self, session: &str) -> Vec<(String, String, f64)> {
-        let labels = saman::lock(&self.1);
-        self.ids(session)
+        let mut out: Vec<(String, String, f64)> = self
+            .jobs
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|i| i.list(Some(session), true))
+            .unwrap_or_default()
             .into_iter()
-            .map(|id| {
-                let (label, started) = labels.get(&id).cloned().unwrap_or_default();
-                (id, label, started)
+            .map(|r| {
+                let label = r.name.unwrap_or_else(|| r.argv.join(" "));
+                (r.id, label, r.started)
             })
-            .collect()
-    }
-
-    fn has(&self, id: &str) -> bool {
-        saman::lock(&self.0).contains_key(id)
+            .collect();
+        #[cfg(any(test, feature = "test-support"))]
+        out.extend(
+            saman::lock(&self.started)
+                .iter()
+                .filter(|(_, s)| s == session)
+                .map(|(id, _)| (id.clone(), String::new(), 0.0)),
+        );
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 
     /// Job ID of SESSION runs, as a start records it (for the tests of the modules that read the running jobs).
     #[cfg(any(test, feature = "test-support"))]
     pub fn started(&self, id: &str, session: &str) {
-        self.add(id, Some(session.to_string()));
+        saman::lock(&self.started).push((id.to_string(), session.to_string()));
     }
 
     /// The running jobs SESSION started.
     pub fn ids(&self, session: &str) -> Vec<String> {
-        let mut ids: Vec<String> = saman::lock(&self.0)
-            .iter()
-            .filter(|(_, s)| s.as_deref() == Some(session))
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.sort();
-        ids
+        self.jobs(session).into_iter().map(|(id, ..)| id).collect()
     }
 }
 
@@ -362,7 +356,6 @@ pub struct Inner {
     hooks: Hooks,
     seq: AtomicU64,
     finishing: Mutex<HashSet<String>>,
-    live: Arc<Live>,
     events: tokio::sync::broadcast::Sender<JobEvent>,
     /// Every machine's queue (`runners::queue`): this machine's admission and the runners'.
     pub queue: Arc<Queue>,
@@ -900,7 +893,6 @@ impl Runner {
                 finishing: Mutex::new(HashSet::new()),
                 nets: Mutex::default(),
                 progress: Mutex::default(),
-                live: self.live.clone(),
                 events: self.events.clone(),
                 unsettled: self.unsettled.clone(),
                 admit: Mutex::default(),
@@ -920,6 +912,10 @@ impl Runner {
                 }
             }));
             fresh = Some(links);
+            crate::soft::done(
+                self.live.jobs.set(Arc::downgrade(&inner)).map_err(|_| "set"),
+                "the live jobs' view",
+            );
             inner
         });
         if let Some(links) = fresh {
@@ -1019,12 +1015,12 @@ impl Runner {
         self.inner.get()?.meta(id)
     }
 
-    /// Whether job ID is in the queue (here, or on a runner).
+    /// Whether job ID is in the queue, as the job store says: waiting to be placed, or on a runner.
     pub fn is_queued(&self, id: &str) -> bool {
         self.inner
             .get()
-            .and_then(|i| i.meta(id))
-            .is_some_and(|m| m.queued)
+            .and_then(|i| i.queue.job(id))
+            .is_some_and(|j| j.phase.queued() || j.phase.runner().is_some())
     }
 
     pub fn get(&self, id: &str) -> Option<ExecRow> {
@@ -1045,10 +1041,6 @@ impl Runner {
         let i = self.inner.get()?;
         if !i.queue.bump(id) {
             return None;
-        }
-        if let Some(mut m) = i.meta(id) {
-            m.priority = Some(1);
-            crate::soft::done(i.save_meta(&m), "mod");
         }
         i.pump();
         i.row(id)

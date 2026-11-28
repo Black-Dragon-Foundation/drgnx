@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// What a job is, saved as `<dir>/meta.json` when it starts (and `pid` / `start_time` once it runs).
+/// What a job is, saved as `<dir>/meta.json` when it enters (and `pid` / `start_time` once it runs here): the facts
+/// written once. Where it is, its priority and whether it waits are the job store's (`runners::job`), never kept here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Meta {
     pub id: String,
@@ -36,15 +37,6 @@ pub struct Meta {
     /// A user's job's name.
     #[serde(default)]
     pub name: Option<String>,
-    /// The job is in the queue (the job store's `job` row holds what to start); it has no process here yet.
-    #[serde(default)]
-    pub queued: bool,
-    /// Where it runs: `local`, or a runner's name; none while it waits.
-    #[serde(default)]
-    pub machine: Option<String>,
-    /// Its priority, 1 to 5, as the hub set it.
-    #[serde(default)]
-    pub priority: Option<u8>,
     /// A networked job's sidecar (its container name), written before the job starts: a restarted hub ends such a job
     /// rather than adopting it (it can't keep its relay).
     #[serde(default)]

@@ -607,6 +607,8 @@ const ENDED_KEPT_S: u64 = 7 * 24 * 3600;
 struct St {
     /// Every job's one truth ([`super::job::Store`]): the queue keeps no job of its own, and reads it at every look.
     store: jb::Store,
+    /// The jobs' folders (`<state>/hub/exec`): a stage's log is its job's `log` there.
+    logs: PathBuf,
     /// The ends the store gave outside a tick (a release, a stop), for the job layer at the next tick.
     outbox: Vec<Outcome>,
     /// When the store last dropped its old ended jobs ([`ENDED_KEPT_S`]).
@@ -698,10 +700,11 @@ struct St {
 }
 
 impl St {
-    /// The queue's state over STORE, nothing else known yet.
-    fn new(store: jb::Store) -> St {
+    /// The queue's state over STORE, nothing else known yet; LOGS: the jobs' folders (`<state>/hub/exec`).
+    fn new(store: jb::Store, logs: PathBuf) -> St {
         St {
             store,
+            logs,
             outbox: vec![],
             store_pruned: 0,
             wait_limit: None,
@@ -865,7 +868,8 @@ impl St {
     }
 
     /// How job ID ended, as its check's stage row says it, read from the store: its end, the machine its last attempt
-    /// ran on and when that attempt started (its phase history); none while it goes on.
+    /// ran on and when that attempt started (its phase history), and its log in its folder (what ran here wrote, or the
+    /// hub's copy of a runner's); none while it goes on.
     pub(super) fn stage_end(&self, id: &str) -> Option<super::checks::JobEnd> {
         let j = self.store.get(id)?;
         let end = j.phase.ended()?.clone();
@@ -881,13 +885,14 @@ impl St {
             .find(|e| matches!(e.phase, Phase::Running { .. }))
             .map_or(j.submitted, |e| e.at);
         let (ran, failed) = self.counts(id);
+        let log = self.logs.join(id).join("log");
         Some(super::checks::JobEnd {
             verdict: end.verdict,
             tests: (ran > 0).then_some((ran, failed)),
             machine,
             started,
             ended: end.at,
-            log: None,
+            log: log.is_file().then(|| log.display().to_string()),
         })
     }
 
@@ -1566,7 +1571,7 @@ impl Queue {
                 e.message()
             ),
         };
-        let mut st = St::new(store);
+        let mut st = St::new(store, cfg.exec_root.clone());
         // the disk register writes its rows through the queue's store thread
         if let Some(tx) = db.clone() {
             st.disk = super::disk::DiskRegister::new().with_persist(move |op| {

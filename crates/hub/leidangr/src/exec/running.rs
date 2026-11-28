@@ -585,9 +585,6 @@ impl Inner {
             entity: None,
             image: spec.container.as_ref().map(|c| c.image.clone()),
             name: spec.user.name.clone(),
-            queued: false,
-            machine: Some(queue::LOCAL.into()),
-            priority: Some(spec.priority().number()),
             relay: relay.as_ref().map(|r| r.sidecar_name().to_string()),
             keyed: keyed.is_some(),
         };
@@ -596,10 +593,6 @@ impl Inner {
         self.save_meta(&meta)?;
         let me = self.clone();
         let id = id.to_string();
-        // counted as running before the starter hears of its id
-        self.live.add(&id, meta.session.clone());
-        self.live
-            .describe(&id, meta.name.as_deref(), &meta.argv, meta.started);
         self.watch_progress(&id, &spec.argv);
         // a networked job's relay answers for as long as the job runs; a graceful hub stop ends it through `nets`
         let relay = relay.map(|net| {
@@ -631,7 +624,7 @@ impl Inner {
         let me = self.clone();
         let id = id.to_owned();
         crate::clock::spawn("exec:progress", async move {
-            while me.live.has(&id) && me.look_progress(&id, false) {
+            while me.end(&id).is_none() && me.look_progress(&id, false) {
                 crate::clock::sleep(progress::EVERY).await;
             }
             // a job that left the table without its end (lost) takes its watch with it

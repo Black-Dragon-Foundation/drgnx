@@ -1324,7 +1324,7 @@ fn a_run_here_is_this_machines_history() {
         let key = forseti::history_key(&j.spec);
         q.submit(j, 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        q.ran_here("x1", &json!({"verdict": "Pass", "wall_s": 42.0}), 150);
+        q.ended_here("x1", forseti::Verdict::Pass, 42.0, 150);
         let st = q.lock();
         let rows = st.history_of(&key);
         assert_eq!(rows.len(), 1, "{rows:?}");

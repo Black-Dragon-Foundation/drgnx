@@ -85,8 +85,10 @@ impl Queue {
     pub fn check_state(&self, check: &str) -> Option<runstav::methods::runners::CheckState> {
         use runstav::methods::runners::{CheckState, StageState, Verdict};
         let st = self.lock();
+        // the stage's word: a red that was its time box running out says so
         let state_of = |v: Verdict, why: Option<&forseti::Verdict>| match (v, why) {
             (Verdict::Pass, _) => "pass".to_string(),
+            (Verdict::Fail, Some(forseti::Verdict::Timeout)) => "timeout".to_string(),
             (Verdict::Fail, _) => "fail".to_string(),
             (Verdict::Stopped, _) => "stopped".to_string(),
             (Verdict::Infra, Some(w)) => format!("infra: {w}"),
@@ -101,7 +103,14 @@ impl Queue {
                 .map(|s| StageState {
                     stage: s.stage.clone(),
                     job: s.job.clone(),
-                    state: state_of(s.verdict, None),
+                    // how its job ended, while the store keeps it
+                    state: state_of(
+                        s.verdict,
+                        st.store
+                            .get(&s.job)
+                            .and_then(|j| j.phase.ended().map(|e| e.verdict.clone()))
+                            .as_ref(),
+                    ),
                     rc: Some(super::check::rc_text(s.verdict, None)),
                     log: s.log.clone(),
                 })

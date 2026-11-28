@@ -1,7 +1,7 @@
 //! The job's one writer's rule: [`transition`], pure. The store ([`super::store`]) applies its result in one
 //! transaction; nothing else changes a job's phase.
 
-use super::phase::{Class, End, Held, How, Job, Phase, Requeue, Site, Stop, Why};
+use super::phase::{Class, End, Held, How, Job, Kind, Phase, Requeue, Site, Stop, Why};
 use forseti::Verdict;
 
 /// What a transition needs besides the job and the event.
@@ -296,6 +296,11 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             vec![],
         )),
         (Phase::Running { .. }, Event::Accepted) => same(),
+        // a server is never placed: nothing puts it back in the queue
+        (_, Event::Requeued(_)) if job.kind == Kind::Server => Err(refused(format!(
+            "job {} is the user's server: it never goes back to the queue",
+            job.id
+        ))),
         (
             Phase::Offered { .. } | Phase::Running { .. } | Phase::Detached { .. },
             Event::Requeued(r),
@@ -403,7 +408,11 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             },
             Event::HubRestarted { alive: false },
         ) => Ok(end(
-            Verdict::Infra("hub restarted".into()),
+            Verdict::Infra(if job.kind == Kind::Server {
+                format!("hub restarted: the server {} was gone", job.id)
+            } else {
+                "hub restarted".into()
+            }),
             How::HubRestarted,
         )),
         (
