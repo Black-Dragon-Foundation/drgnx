@@ -61,6 +61,26 @@ pub fn why(w: &Why) -> String {
     }
 }
 
+/// What a line is about: the text without its digits, so a wait whose numbers move ("needs 8000 MiB, 4000 free" to
+/// "4100 free", a later last-heard time) is one wait, and a move to another reason is another.
+pub fn kind(text: &str) -> String {
+    let bare: String = text
+        .chars()
+        .map(|c| if c.is_ascii_digit() { ' ' } else { c })
+        .collect();
+    bare.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What a queued PHASE waits for, in words (a ready one's reason, a held one's need or path); none for one that isn't
+/// queued.
+pub fn waiting(p: &Phase) -> Option<String> {
+    match p {
+        Phase::Ready { why: w, .. } => Some(why(w)),
+        Phase::Held(_) => Some(phase(p)),
+        _ => None,
+    }
+}
+
 /// PHASE as one line.
 pub fn phase(p: &Phase) -> String {
     match p {

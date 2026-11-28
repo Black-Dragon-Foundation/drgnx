@@ -89,38 +89,37 @@ pub struct JobView {
 /// How long a job waits before the hub says so, once.
 pub const WAIT_NOTICE_S: u64 = 600;
 
+/// A job that has not ended, with its stage's identity and role: what the job store holds of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InFlight {
+    pub identity: String,
+    pub role: Role,
+    pub job: LiveJob,
+}
+
+/// The job in flight with IDENTITY under ROLE among LIVE (the oldest, when there are several), if any; an empty
+/// identity is never joined.
+pub fn join(live: &[InFlight], identity: &str, role: Role) -> Option<LiveJob> {
+    if identity.is_empty() {
+        return None;
+    }
+    live.iter()
+        .filter(|f| f.identity == identity && f.role == role)
+        .min_by_key(|f| (f.job.at, f.job.id.clone()))
+        .map(|f| f.job.clone())
+}
+
+/// The author's passes, the checks under way and the waits told. Which jobs are in flight, and how a stage ended, are
+/// the job store's: the queue reads them there ([`join`], and the `end_of` of [`Checks::ended`]).
 #[derive(Default)]
 pub struct Checks {
-    live: BTreeMap<(String, Role), LiveJob>,
     passes: Vec<Stored>,
+    /// Each check under way, with the ends of its stages a reused pass answered (no job of the store's ran them).
     open: Vec<(CheckRec, BTreeMap<String, JobEnd>)>,
     told: BTreeSet<String>,
 }
 
 impl Checks {
-    /// The job in flight with IDENTITY under ROLE, if any (an empty identity is never joined).
-    pub fn join(&self, identity: &str, role: Role) -> Option<LiveJob> {
-        if identity.is_empty() {
-            return None;
-        }
-        self.live.get(&(identity.to_string(), role)).cloned()
-    }
-
-    /// Job ID with IDENTITY entered the queue (an empty identity is not kept).
-    pub fn enter(&mut self, id: &str, identity: &str, role: Role, by: Option<String>, at: u64) {
-        if identity.is_empty() {
-            return;
-        }
-        self.live.insert(
-            (identity.to_string(), role),
-            LiveJob {
-                id: id.to_string(),
-                by,
-                at,
-            },
-        );
-    }
-
     /// A result of IDENTITY by job ID, kept for a day ([`cachekey::MAX_AGE_S`]); a red or an infra end is kept as a red,
     /// so it is never answered.
     pub fn record(&mut self, identity: &str, id: &str, counts: Counts, red: bool, now: u64) {
@@ -156,44 +155,40 @@ impl Checks {
         self.open.push((rec, BTreeMap::new()));
     }
 
-    /// A check under way, some of whose stages already ended (a reused pass): when none is left to wait for it ends at
-    /// once.
+    /// A check under way, some of whose stages a reused pass answered (REUSED); END_OF says how a stage's job ended,
+    /// from the store. When none is left to wait for it ends at once.
     pub fn open_with(
         &mut self,
         rec: CheckRec,
-        ends: BTreeMap<String, JobEnd>,
+        reused: BTreeMap<String, JobEnd>,
+        end_of: &dyn Fn(&str) -> Option<JobEnd>,
     ) -> Option<CheckEnded> {
-        if !rec.stages.is_empty() && rec.stages.iter().all(|s| ends.contains_key(&s.job)) {
+        if let Some(ends) = all_ended(&rec, &reused, end_of) {
             return Some(finish(&rec, &ends));
         }
-        self.open.push((rec, ends));
+        self.open.push((rec, reused));
         None
     }
 
-    /// The identity and role job ID was entered under, if it has one and is still in flight.
-    pub fn identity_of(&self, id: &str) -> Option<(String, Role)> {
-        self.live
-            .iter()
-            .find(|(_, j)| j.id == id)
-            .map(|((ident, role), _)| (ident.clone(), *role))
-    }
-
-    /// Job ID ended as END says: it leaves the in-flight jobs; every check it was the last open stage of ends, once, with
-    /// every stage.
-    pub fn ended(&mut self, id: &str, end: JobEnd) -> Vec<CheckEnded> {
-        self.live.retain(|_, j| j.id != id);
+    /// Job ID ended: every check whose stages have all ended now (END_OF reads each stage's end in the store) ends,
+    /// once, with every stage.
+    pub fn ended(&mut self, id: &str, end_of: &dyn Fn(&str) -> Option<JobEnd>) -> Vec<CheckEnded> {
         let mut done = vec![];
         let mut i = 0;
         while i < self.open.len() {
-            let (rec, ends) = &mut self.open[i];
-            if rec.stages.iter().any(|s| s.job == id) {
-                ends.entry(id.to_string()).or_insert_with(|| end.clone());
-            }
-            if rec.stages.iter().all(|s| ends.contains_key(&s.job)) && !rec.stages.is_empty() {
-                let (rec, ends) = self.open.remove(i);
-                done.push(finish(&rec, &ends));
-            } else {
-                i += 1;
+            let (rec, reused) = &self.open[i];
+            let ends = rec
+                .stages
+                .iter()
+                .any(|s| s.job == id)
+                .then(|| all_ended(rec, reused, end_of))
+                .flatten();
+            match ends {
+                Some(ends) => {
+                    let (rec, _) = self.open.remove(i);
+                    done.push(finish(&rec, &ends));
+                }
+                None => i += 1,
             }
         }
         done
@@ -208,7 +203,7 @@ impl Checks {
             .collect()
     }
 
-    /// The checks under way: their records and the ends they have so far.
+    /// The checks under way: their records and the stages a reused pass answered.
     pub fn open_checks(&self) -> impl Iterator<Item = &(CheckRec, BTreeMap<String, JobEnd>)> {
         self.open.iter()
     }
@@ -227,6 +222,24 @@ impl Checks {
         }
         out
     }
+}
+
+/// Every stage's end of REC (a reused one, else its job's as END_OF reads it), or none while one goes on.
+fn all_ended(
+    rec: &CheckRec,
+    reused: &BTreeMap<String, JobEnd>,
+    end_of: &dyn Fn(&str) -> Option<JobEnd>,
+) -> Option<BTreeMap<String, JobEnd>> {
+    if rec.stages.is_empty() {
+        return None;
+    }
+    rec.stages
+        .iter()
+        .map(|s| {
+            let end = reused.get(&s.job).cloned().or_else(|| end_of(&s.job))?;
+            Some((s.job.clone(), end))
+        })
+        .collect()
 }
 
 fn finish(rec: &CheckRec, ends: &BTreeMap<String, JobEnd>) -> CheckEnded {
@@ -340,37 +353,61 @@ mod tests {
         }
     }
 
+    fn flight(id: &str, identity: &str, role: Role, at: u64) -> InFlight {
+        InFlight {
+            identity: identity.into(),
+            role,
+            job: LiveJob {
+                id: id.into(),
+                by: None,
+                at,
+            },
+        }
+    }
+
+    /// A stage end lookup over ENDS (a job not in it goes on).
+    fn ends_of(ends: &[(&str, forseti::Verdict)]) -> impl Fn(&str) -> Option<JobEnd> + use<> {
+        let ends: Vec<(String, forseti::Verdict)> = ends
+            .iter()
+            .map(|(j, v)| (j.to_string(), v.clone()))
+            .collect();
+        move |id: &str| {
+            ends.iter()
+                .find(|(j, _)| j == id)
+                .map(|(_, v)| end(v.clone()))
+        }
+    }
+
     /// [D] pure
     #[test]
     fn an_identical_job_in_flight_is_joined() {
-        let mut c = Checks::default();
-        c.enter("j1", "ident", Role::Author, Some("s1".into()), T0);
-        let j = c.join("ident", Role::Author).expect("joined");
+        let mut live = vec![flight("j1", "ident", Role::Author, T0)];
+        let j = join(&live, "ident", Role::Author).expect("joined");
         assert_eq!(j.id, "j1");
-        assert!(c.join("other", Role::Author).is_none());
-        // when it ends it is no longer in flight
-        c.ended("j1", end(forseti::Verdict::Pass));
-        assert!(c.join("ident", Role::Author).is_none());
+        assert!(join(&live, "other", Role::Author).is_none());
+        // of two in flight, the oldest is joined
+        live.push(flight("j0", "ident", Role::Author, T0 - 5));
+        assert_eq!(join(&live, "ident", Role::Author).unwrap().id, "j0");
+        // when none is in flight there is nothing to join
+        assert!(join(&[], "ident", Role::Author).is_none());
     }
 
     /// [D] pure
     #[test]
     fn a_gate_and_an_author_job_never_join() {
-        let mut c = Checks::default();
-        c.enter("j1", "ident", Role::Author, None, T0);
-        assert!(c.join("ident", Role::Gate).is_none());
-        c.enter("g1", "ident", Role::Gate, None, T0);
-        assert_eq!(c.join("ident", Role::Gate).unwrap().id, "g1");
-        assert_eq!(c.join("ident", Role::Author).unwrap().id, "j1");
+        let mut live = vec![flight("j1", "ident", Role::Author, T0)];
+        assert!(join(&live, "ident", Role::Gate).is_none());
+        live.push(flight("g1", "ident", Role::Gate, T0));
+        assert_eq!(join(&live, "ident", Role::Gate).unwrap().id, "g1");
+        assert_eq!(join(&live, "ident", Role::Author).unwrap().id, "j1");
     }
 
     /// [D] pure
     #[test]
     fn a_job_without_identity_is_never_joined() {
         // a timing or a fresh job carries an empty identity
-        let mut c = Checks::default();
-        c.enter("t1", "", Role::Author, None, T0);
-        assert!(c.join("", Role::Author).is_none());
+        let live = vec![flight("t1", "", Role::Author, T0)];
+        assert!(join(&live, "", Role::Author).is_none());
     }
 
     /// [D] pure
@@ -456,8 +493,13 @@ mod tests {
         c.open(rec("c1", &[("fmt", "j1"), ("unit", "j2")]));
         assert_eq!(c.checks_of("j1"), ["c1"]);
         // the first stage ended: the check is not over
-        assert!(c.ended("j1", end(forseti::Verdict::Pass)).is_empty());
-        let done = c.ended("j2", end(forseti::Verdict::Red));
+        let one = ends_of(&[("j1", forseti::Verdict::Pass)]);
+        assert!(c.ended("j1", &one).is_empty());
+        let both = ends_of(&[
+            ("j1", forseti::Verdict::Pass),
+            ("j2", forseti::Verdict::Red),
+        ]);
+        let done = c.ended("j2", &both);
         assert_eq!(done.len(), 1, "{done:?}");
         let e = &done[0];
         assert_eq!(
@@ -482,7 +524,7 @@ mod tests {
         assert_eq!(e.stages[0].machine, "r1");
         assert_eq!((e.stages[0].started, e.stages[0].ended), (T0, T0 + 60));
         // told once: a repeated end of the same job says nothing
-        assert!(c.ended("j2", end(forseti::Verdict::Red)).is_empty());
+        assert!(c.ended("j2", &both).is_empty());
         assert!(c.checks_of("j2").is_empty());
     }
 
@@ -491,8 +533,11 @@ mod tests {
     fn an_infra_stage_makes_the_check_infra_and_a_cancelled_one_stopped() {
         let mut c = Checks::default();
         c.open(rec("c1", &[("a", "j1"), ("b", "j2")]));
-        c.ended("j1", end(forseti::Verdict::Infra("disk".into())));
-        let done = c.ended("j2", end(forseti::Verdict::Cancelled));
+        let ends = ends_of(&[
+            ("j1", forseti::Verdict::Infra("disk".into())),
+            ("j2", forseti::Verdict::Cancelled),
+        ]);
+        let done = c.ended("j2", &ends);
         assert_eq!(done[0].verdict, Verdict::Infra);
         assert_eq!(done[0].stages[1].verdict, Verdict::Stopped);
     }
@@ -503,7 +548,7 @@ mod tests {
         let mut c = Checks::default();
         c.open(rec("c1", &[("unit", "j1")]));
         c.open(rec("c2", &[("unit", "j1")]));
-        let done = c.ended("j1", end(forseti::Verdict::Pass));
+        let done = c.ended("j1", &ends_of(&[("j1", forseti::Verdict::Pass)]));
         let mut ids: Vec<&str> = done.iter().map(|e| e.check.as_str()).collect();
         ids.sort();
         assert_eq!(ids, ["c1", "c2"]);

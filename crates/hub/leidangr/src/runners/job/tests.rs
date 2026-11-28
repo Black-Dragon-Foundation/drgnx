@@ -51,11 +51,12 @@ fn a_restart_keeps_a_builds_artifact_and_its_pass_makes_it_present() {
         "{:?}",
         s.get("xb")
     );
-    assert_eq!(s.artifact("kkk"), Artifact::Building("xb".into()));
+    let author = forseti::Role::Author;
+    assert_eq!(s.artifact("kkk", author), Artifact::Building("xb".into()));
     s.apply("xb", Event::Reattached, &ctx(201)).unwrap();
     s.apply("xb", Event::Verdict(Verdict::Pass), &ctx(202))
         .unwrap();
-    assert_eq!(s.artifact("kkk"), Artifact::Present("r1".into()));
+    assert_eq!(s.artifact("kkk", author), Artifact::Present("r1".into()));
 }
 
 // [D] pure (review finding 2): a need that ends red ends its consumer in the same write, as infra naming it

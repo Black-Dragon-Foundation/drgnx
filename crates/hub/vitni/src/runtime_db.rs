@@ -39,17 +39,14 @@
 //! - the filesystem history (16): `disk_fs` (each machine's btrfs allocation at every report: unallocated, data and
 //!   metadata chunks used and total, the reclaim counters and the `dynamic_reclaim` switch), and `disk_evictions.freed`
 //!   (what the filesystem gave back around an eviction) ([`crate::runners::disk`]).
-//! - the artifact index (14): `artifacts` (one row per key and role: kind, use, the runner that holds it, the job that
-//!   builds it, `building` or `present`, size, last use and pins) ([`crate::runners::artifacts`]). A `building` row
-//!   whose job is gone is cleared at restart.
+//! - the artifact index (14): `artifacts`, dropped in 22: the artifacts are the job store's (`job_artifact`).
 //!
 //! - the pass records (17): `pass_records` (one row per stage, key, unit, project and role: the machine and commit that
 //!   passed, whether the tree was dirty, the tests it ran, and when it was written and last used)
 //!   ([`crate::runners::records`]); and `pass_units` (the units a unit-keyed stage listed on its last run, per project,
 //!   role and stage, with the tree's key: what `jobs green` keys the gate's stages from).
 //!
-//! - the wait history (18): `rq_wait` (one row per wait of a job: when it began, its kind, the reason as last said, and
-//!   when it ended), what `jobs why` shows ([`crate::runners::waits`]).
+//! - the wait history (18): `rq_wait`, dropped in 22: a job's waits are read off its phase history (`job_event`).
 //! - the resource graph's events (19): `graph_event` (every edge added or removed: time, `add` or `del`, the two
 //!   nodes, the edge's name and a note), pruned at 14 days ([`crate::runners::graph`]).
 //! - the job store (20): `job` (one row per job: its phase's word, when it ended, and the whole job as JSON, its phase
@@ -59,6 +56,10 @@
 //! - the job store's inputs and attempts (21): `job_input` (each job's frozen inputs as JSON) and `attempt` (each
 //!   attempt on a runner as the attempt protocol has it, written through); `rq_job`, `rq_attempt`, `rq_offer`,
 //!   `rq_admission`, `rq_detached` and `rq_input` are dropped (jobs queued at the switch are lost).
+//! - the artifacts and waits as views of the job store (22): `job_artifact` is made again with one row per key and
+//!   role (project, kind, use, size, its builder, where it was evicted, pins and last use in its body: where it is comes
+//!   from its builder's phase); `artifacts` and `rq_wait` are dropped (the artifacts known at the switch are built
+//!   again).
 //!
 //! A file of a newer schema (left by a newer binary before an `update --back`) is moved aside, with its `-wal` and
 //! `-shm`, as `runtime.db.newer-N-UNIXTIME`, and a new one made.  From migration 2 that loses the sessions it held:
@@ -207,6 +208,12 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
          create table attempt(job text not null, n integer not null, body text not null, primary key(job, n)); \
          drop table rq_job; drop table rq_attempt; drop table rq_offer; drop table rq_admission; \
          drop table rq_detached; drop table rq_input;",
+    ),
+    (
+        22,
+        "drop table rq_wait; drop table artifacts; drop table job_artifact; \
+         create table job_artifact(key text not null, role text not null, builder text not null, \
+         body text not null, primary key(key, role));",
     ),
 ];
 

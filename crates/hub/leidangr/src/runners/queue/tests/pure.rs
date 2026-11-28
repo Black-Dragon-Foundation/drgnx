@@ -717,9 +717,11 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
     );
     assert_eq!(q.tick(108).starts, vec![art.clone()]);
     pass(&q, &art, 110);
-    let key = forseti::ArtifactKey("d".repeat(64));
     assert_eq!(
-        q.lock().artifacts.present_on(&key).map(|(r, _)| r),
+        q.lock()
+            .store
+            .present(&"d".repeat(64), forseti::Role::Author)
+            .map(|(r, _)| r),
         Some(LOCAL.to_string())
     );
 }
@@ -731,7 +733,7 @@ fn a_stage_runs_where_its_artifact_is() {
     saman::block_on_current(async move {
         let (s, _) = image_consumer("use", 'e');
         let mut row = present(&"e".repeat(64), "image", "r1", 1 << 30);
-        row.use_ = "toolchain".into();
+        row.0.use_ = "toolchain".into();
         let (_d, q) = with_artifacts(vec![row]);
         add(&q, "r1", 600);
         q.submit(s, 100);
@@ -741,7 +743,7 @@ fn a_stage_runs_where_its_artifact_is() {
         // made here: a ready runner with room does not take it while this machine is busy
         let (s, _) = image_consumer("use", 'f');
         let mut row = present(&"f".repeat(64), "image", LOCAL, 1 << 30);
-        row.use_ = "toolchain".into();
+        row.0.use_ = "toolchain".into();
         let (_d, q) = with_artifacts(vec![row]);
         q.adopt("xbusy", Priority::P1, 100);
         add(&q, "r1", 600);
@@ -967,7 +969,7 @@ fn a_light_stage_goes_to_the_runner_its_artifact_is_on() {
         s.spec.weight = forseti::Weight::Light;
         s.place.send = SendMode::Heavy;
         let mut row = present(&"h".repeat(64), "image", "r1", 1 << 30);
-        row.use_ = "toolchain".into();
+        row.0.use_ = "toolchain".into();
         let (_d, q) = with_artifacts(vec![row]);
         q.add_runner(
             RemoteRunner {
@@ -991,7 +993,7 @@ fn a_light_stage_goes_to_the_runner_its_artifact_is_on() {
 fn a_stage_whose_artifacts_runner_is_gone_ends_at_once() {
     let (s, _) = image_consumer("use", 'i');
     let mut row = present(&"i".repeat(64), "image", "gone", 1 << 30);
-    row.use_ = "toolchain".into();
+    row.0.use_ = "toolchain".into();
     let (_d, q) = with_artifacts(vec![row]);
     q.submit(s, 100);
     let t = q.tick(100);

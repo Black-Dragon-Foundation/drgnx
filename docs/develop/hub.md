@@ -4606,9 +4606,14 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   passing ends its consumer as infra) in one transaction; an event the phase can't take is refused and nothing is
   written. `submit` refuses a need the store doesn't hold (never read as met). An ended job stays in the table
   (`prune` drops those older than `jobs.ended-days`), so a consumer submitted later reads its end.
-- **Artifacts** (`job_artifact`): each key's row names its build job and where it was evicted. Where an artifact is
-  is a view of its builder's phase: present where it passed (unless evicted there), building while it lives, else
-  absent. A job runs only where every artifact it uses is (`Store::hosts_of`, the intersection).
+- **Artifacts** (`job_artifact`): each key and role's row names its build job, where it was evicted, its pins and last
+  use. Where an artifact is is a view of its builder's phase: present where it passed (unless evicted there), building
+  while it lives, else absent. A job runs only where every artifact it uses is (`Store::hosts_of`, the intersection;
+  the queue's placement reads the same rule).
+- **Checks** read the store too: a job of a stage's identity in flight is a live job of the store's with that pack
+  identity and role (the oldest is joined), and a stage's row (verdict, machine, start, end, tests) is built from its
+  job's end and phase history when its check is told (`St::stage_end`); the checks keep only their records and the
+  stages a reused pass answered.
 - **Inputs and attempts** (migration 21): `job_input` holds a job's frozen inputs whole, written in the transaction that
   enters it; `attempt` holds each attempt on a runner as the attempt protocol (`runners/attempts.rs`) has it, written
   through after every step of the protocol, so a restart gives the protocol back exactly what it had.
@@ -4705,10 +4710,13 @@ Tests: `runners::queue::`, `runners::local::`, `runtime_db::`, `exec::tests::a_q
 
 ## Runners: the operator's view and the resource graph
 
-**Waits** (`leidangr::runners::waits`, `runtime.db` migration 18 `rq_wait`). `Queue::wait_notices` feeds each waiting
-job's reason to a `WaitLog`: the first look says it, a look at another *kind* (the reason without its digits) says it
-again, and a wait that goes on is said every 5 minutes (`REPEAT_S`). Each change is a row (`job, at, kind, reason,
-ended`), kept 14 days; `jobs why` appends the job's waits to its text. `jobs check --wait` repeats a wait the same way
+**Waits** (`leidangr::runners::waits`). A job's waits are its phase history in the job store (`job_event`): the store
+writes a row when the phase changes or the reason in it changes *kind* (`job::render::kind`: the text without its
+digits, so moving numbers are one wait), and `waits::rows` reads the queued steps back, one wait per kind; `jobs why`
+appends them to the job's text. `Queue::wait_notices` keeps only what it said last of each waiting job
+(`waits::Said`: the kind and when): a wait not said yet is said, one of another kind is said again, and one that goes
+on is said every 5 minutes (`REPEAT_S`); a job that stops waiting leaves it. (`rq_wait`, migration 18, was dropped in
+22.) `jobs check --wait` repeats a wait the same way
 (`jobs_cli::follow_check`). `place_line` and `places` give the `jobs --once` place lines (`JobsStatus.waiters`);
 `MachineLine.notes` holds a machine's btrfs line and its alarm. A stuck report is `waits::write_report`
 (`<state>/reports/<time>-<job>.txt`, one notice naming it).
@@ -5755,18 +5763,21 @@ Events: `say-proposal {id, job, started}`, `say-message {id, text}` (agent-writt
 
 ## The artifact index (`runners::artifacts`) and the job pack (`runners::jobpack`)
 
-`runtime.db` table `artifacts` (migration 14) has one row per `(key, role)`: kind (`image` or `command`), use, the runner
-that holds it, the job that builds it, `building` or `present`, size, last use and pins. The queue holds the index under
-its own lock, so `want` is lock-then-recheck: a consumer submitted with an artifact use gets `Present` (affinity: the
-runner that holds it lacks no bytes), `Building` (it needs that job) or `Create` (the queue makes the build job, from the
-use's `build` spec, and the consumer needs it). Two submits of one key make one job.
+The artifacts are the job store's (`job_artifact`, migration 22: one row per `(key, role)` with the project, kind
+(`image` or `command`), use, size, the job that builds it, where it was evicted, pins and last use). Where one is comes
+from its builder's phase and nowhere else (`Store::artifact`): present where it passed, building while it lives, else
+absent. `artifacts::want` runs under the queue's lock, so the lookup and the claim are one step: a consumer submitted
+with an artifact use gets `Present` (affinity: the runner that holds it lacks no bytes; its last use is now),
+`Building` (it needs that job: its builder lives, or was claimed and is entering the store) or `Create` (the row is
+claimed for the build job, which the queue makes from the use's `build` spec, and the consumer needs it). Two submits of
+one key make one job.
 
-- **Roles**: a gate consumer matches only gate rows; an author consumer prefers a gate build. An artifact job takes its
-  consumer's role.
-- **A build that fails or is cancelled** clears its `building` row and fails its consumers through `needs` as
-  `infra: artifact KIND KEY12 failed (job J)`. A restart clears a `building` row whose job is gone, and so does the next
-  consumer's `enter` for a row whose job the queue no longer holds (it builds again, never waits on it). An artifact
-  job's id is fixed per `(key, role)`: entering it again clears its old end, so the rebuild's end is the one that counts.
+- **Roles**: a gate consumer takes only a gate's build; an author consumer either, the gate's first (`job::serving`). An
+  artifact job takes its consumer's role.
+- **A build that fails or is cancelled** is absent at once and fails its consumers through `needs` as
+  `infra: artifact KIND KEY12 failed (job J)`. A build the hub lost at a restart ends with it (the store's restart
+  story), and a claim whose job never reached the store is claimed again by the next consumer. An artifact job's id is
+  fixed per `(key, role)`: entering it again clears its old end, so the rebuild's end is the one that counts.
 - **Where a build runs.** A `command` artifact is built on a runner only. An `image` one is built on this machine too
   (`exec`'s `build_image`, through `sleipnir::artifact::image::job_argv`, the builder `sleipnir serve` uses) when podman
   is here and, for a build from the tree, the project has `build-net` here (`runner feature local build-net on

@@ -52,7 +52,7 @@ impl Queue {
 
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
     pub fn find_live(&self, identity: &str, role: forseti::Role) -> Option<super::checks::LiveJob> {
-        self.lock().checks.join(identity, role)
+        super::checks::join(&self.lock().in_flight(), identity, role)
     }
 
     /// The author's pass of IDENTITY to reuse, judged under WANT.
@@ -65,34 +65,18 @@ impl Queue {
         self.lock().checks.reuse(identity, want, now)
     }
 
-    /// A check under way. ENDS are the stages that already ended (a reused pass): a check with none left ends at once.
+    /// A check under way. REUSED are the stages a reused pass answered; the rest end as their jobs do in the store (a
+    /// fast one may have ended already): a check with none left ends at once.
     pub fn open_check(
         &self,
         rec: super::checks::CheckRec,
-        mut ends: BTreeMap<String, super::checks::JobEnd>,
+        reused: BTreeMap<String, super::checks::JobEnd>,
     ) {
         let mut st = self.lock();
-        // a stage's job that ended before the check was opened (a fast one) is told as it ended
-        let now = crate::clock::wall_secs() as u64;
-        for s in &rec.stages {
-            if ends.contains_key(&s.job) {
-                continue;
-            }
-            if let Some(e) = st.store.get(&s.job).and_then(|j| j.phase.ended().cloned()) {
-                ends.insert(
-                    s.job.clone(),
-                    super::checks::JobEnd {
-                        verdict: e.verdict,
-                        tests: None,
-                        machine: String::new(),
-                        started: now,
-                        ended: now,
-                        log: None,
-                    },
-                );
-            }
-        }
-        if let Some(done) = st.checks.open_with(rec, ends) {
+        let mut checks = std::mem::take(&mut st.checks);
+        let done = checks.open_with(rec, reused, &|job| st.stage_end(job));
+        st.checks = checks;
+        if let Some(done) = done {
             st.check_ends.push(done);
         }
     }
@@ -130,13 +114,14 @@ impl Queue {
         if let Some(e) = st.check_ends.iter().find(|e| e.check == check) {
             return Some(from_ended(e));
         }
+        // a stage's end: a reused pass's, else its job's in the store
         let (rec, ends) = st.checks.open_checks().find(|(r, _)| r.check == check)?;
         let stages = rec
             .stages
             .iter()
             .map(|s| {
-                if let Some(end) = ends.get(&s.job) {
-                    let row = super::checks::stage_row(s, end);
+                if let Some(end) = ends.get(&s.job).cloned().or_else(|| st.stage_end(&s.job)) {
+                    let row = super::checks::stage_row(s, &end);
                     return StageState {
                         stage: s.stage.clone(),
                         job: s.job.clone(),
@@ -186,31 +171,34 @@ impl Queue {
             .collect();
         let mut out = st.checks.waited(&waiting, now);
         out.append(&mut st.stops);
-        // the announcements: a wait's start, a change of its kind and every five minutes while it lasts; and the rows
-        // of the wait history (`rq_wait`)
-        let mut rows = vec![];
-        for (id, _, text) in &waiting {
-            let seen = st.waitlog.observe(id, text, now);
-            rows.extend(seen.rows);
-            if let Some(line) = seen.say {
+        // the announcements: a wait's start, a change of its kind and every five minutes while it lasts (its history
+        // is the store's phase history: nothing is kept here but what was said)
+        for j in live.iter().filter(|j| j.phase.queued()) {
+            let since = match &j.phase {
+                Phase::Ready { since, .. } => *since,
+                _ => j.submitted,
+            };
+            if let Some(line) = st.said.say(&j.id, &waits(&j.phase), since, now) {
                 out.push(super::checks::Notice {
-                    job: id.clone(),
+                    job: j.id.clone(),
                     text: line,
                 });
             }
         }
-        for gone in st.waitlog.open_jobs() {
-            if !waiting.iter().any(|w| w.0 == gone) {
-                rows.extend(st.waitlog.end(&gone, now));
-            }
-        }
-        let live: Vec<String> = live.into_iter().map(|j| j.id).collect();
-        st.waitlog.retain(&live);
-        drop(st);
-        if !rows.is_empty() {
-            self.persist(Box::new(move |c| super::waits::save(c, &rows)));
-        }
+        let ids: Vec<String> = waiting.into_iter().map(|w| w.0).collect();
+        st.said.retain(&ids);
         out
+    }
+
+    /// Job ID's waits, as `jobs why` words them: read off its phase history in the store.
+    fn wait_history(st: &St, id: &str, now: u64) -> Vec<String> {
+        let steps: Vec<(u64, Option<String>)> = st
+            .store
+            .events(id)
+            .iter()
+            .map(|e| (e.at, jb::render::waiting(&e.phase)))
+            .collect();
+        super::waits::history_lines(&super::waits::rows(&steps), now)
     }
 
     /// What the queue knows now, as the resource graph's facts ([`super::graph`]): who runs where and reserves what,
@@ -402,7 +390,7 @@ impl Queue {
 
     /// The wait history lines of job ID, for `jobs why`, and a note when it started on battery.
     pub fn wait_lines(&self, id: &str, now: u64) -> Vec<String> {
-        let mut lines = self.lock().waitlog.lines(id, now);
+        let mut lines = Self::wait_history(&self.lock(), id, now);
         if self.local.ran_on_battery(id) {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
@@ -428,14 +416,14 @@ impl Queue {
                 .place
                 .pack
                 .as_ref()
-                .and_then(|p| st.checks.join(&p.identity, p.role))
+                .and_then(|p| super::checks::join(&st.in_flight(), &p.identity, p.role))
                 .filter(|l| l.id != q.id);
             let text = match joined {
                 Some(l) => format!("{text} ({})", l.joined_line()),
                 None => text,
             };
-            // the waits it had before and has now (the history `rq_wait` keeps)
-            let waits = st.waitlog.lines(j, crate::clock::wall_secs() as u64);
+            // the waits it had before and has now (its phase history)
+            let waits = Self::wait_history(&st, j, crate::clock::wall_secs() as u64);
             let text = if waits.is_empty() {
                 text
             } else {
@@ -612,17 +600,29 @@ impl Queue {
         kind: Option<&str>,
     ) -> Vec<runstav::methods::runners::ArtifactLine> {
         let st = self.lock();
-        st.artifacts
-            .rows()
-            .filter(|r| kind.is_none_or(|k| r.kind == k))
-            .map(|r| runstav::methods::runners::ArtifactLine {
-                key: r.key.0.clone(),
-                kind: r.kind.clone(),
-                name: r.use_.clone(),
-                bytes: r.size,
-                holder: r.runner.clone().unwrap_or_default(),
-                last_use: r.last_used,
-                pinned: !r.pins.is_empty(),
+        super::artifacts::listed(&st.store)
+            .into_iter()
+            .filter(|(r, _)| kind.is_none_or(|k| r.kind == k))
+            .map(|(r, at)| {
+                // where it is, or where its build runs (none while it waits)
+                let holder = match at {
+                    jb::Artifact::Present(m) => m,
+                    jb::Artifact::Building(b) => st
+                        .store
+                        .get(&b)
+                        .and_then(|j| j.phase.site().map(|s| s.name().to_string()))
+                        .unwrap_or_default(),
+                    jb::Artifact::Absent => String::new(),
+                };
+                runstav::methods::runners::ArtifactLine {
+                    key: r.key,
+                    kind: r.kind,
+                    name: r.use_,
+                    bytes: r.size,
+                    holder,
+                    last_use: r.last_used,
+                    pinned: !r.pins.is_empty(),
+                }
             })
             .collect()
     }
@@ -634,11 +634,10 @@ impl Queue {
             return Ok(false);
         }
         let mut st = self.lock();
-        let keys: BTreeSet<forseti::ArtifactKey> = st
-            .artifacts
-            .rows()
-            .filter(|r| r.key.0.starts_with(id))
-            .map(|r| r.key.clone())
+        let keys: BTreeSet<String> = super::artifacts::listed(&st.store)
+            .into_iter()
+            .filter(|(r, _)| r.key.starts_with(id))
+            .map(|(r, _)| r.key)
             .collect();
         if keys.len() > 1 {
             return Err(villa::Error::invalid(format!(
@@ -649,35 +648,29 @@ impl Queue {
         let Some(key) = keys.into_iter().next() else {
             return Ok(false);
         };
-        if on {
-            st.artifacts.pin(&key, USER_PIN);
-        } else {
-            st.artifacts.unpin(&key, USER_PIN);
-        }
-        self.flush_artifacts(&mut st);
+        super::artifacts::pin(&mut st.store, &key, USER_PIN, on);
         Ok(true)
     }
 
     /// The user's pins now: artifact keys.
     pub fn pins(&self) -> Vec<String> {
         let st = self.lock();
-        st.artifacts
-            .rows()
-            .filter(|r| r.pins.contains(USER_PIN))
-            .map(|r| r.key.0.clone())
-            .collect()
+        let keys: BTreeSet<String> = super::artifacts::listed(&st.store)
+            .into_iter()
+            .filter(|(r, _)| r.pins.contains(USER_PIN))
+            .map(|(r, _)| r.key)
+            .collect();
+        keys.into_iter().collect()
     }
 
     /// `jobs retire`: the queue lets go of what the retired worktrees held (a task's pins on its evidence, named by the
     /// worktree's path); how many pins went.
     pub fn retire(&self, paths: &[String]) -> u32 {
         let mut st = self.lock();
-        let n = st.artifacts.unpin_where(|why| {
+        super::artifacts::unpin_where(&mut st.store, |why| {
             paths
                 .iter()
                 .any(|p| why == p || why.starts_with(&format!("{p}/")))
-        });
-        self.flush_artifacts(&mut st);
-        n
+        })
     }
 }

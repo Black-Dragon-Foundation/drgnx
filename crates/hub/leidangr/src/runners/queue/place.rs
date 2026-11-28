@@ -16,8 +16,6 @@ impl Queue {
         let mut t = Ticked::default();
         // what the jobs here use now, from their slices: admission's budget and eviction read it
         self.count_local_use(&mut st);
-        // what the jobs that ended since the last tick did to the artifact index
-        self.flush_artifacts(&mut st);
         for (job, attempt) in st.attempts.graces_due(now) {
             let effects = st.attempts.step(
                 now,
@@ -561,21 +559,10 @@ impl Queue {
             })
     }
 
-    /// The machines that hold every artifact JOB uses that exists (no artifact moves between machines), if it uses
-    /// one: the job runs there or nowhere (an empty set: its artifacts are on different machines).
+    /// The machines that hold every artifact JOB uses (no artifact moves between machines), if it uses one the store
+    /// has: the job runs there or nowhere ([`jb::Store::hosts_of`], the rule the store's placement keeps too).
     fn bound_to(st: &St, job: &Job) -> Option<BTreeSet<String>> {
-        let mut all: Option<BTreeSet<String>> = None;
-        for a in &job.spec.artifacts {
-            let Some((on, _)) = st.artifacts.present_on(&a.key) else {
-                continue;
-            };
-            let here = BTreeSet::from([on]);
-            all = Some(match all {
-                None => here,
-                Some(s) => s.intersection(&here).cloned().collect(),
-            });
-        }
-        all
+        st.store.hosts_for(&job.spec)
     }
 
     /// Why MACHINE can't run JOB for its artifacts: the first it uses that is elsewhere, and where.
@@ -584,7 +571,7 @@ impl Queue {
             .artifacts
             .iter()
             .find_map(|a| {
-                let (on, _) = st.artifacts.present_on(&a.key)?;
+                let (on, _) = st.store.present(&a.key.0, job.spec.role)?;
                 let here = if machine == LOCAL { "here" } else { machine };
                 (on != machine).then(|| format!("its artifact {} is on {on}, not {here}", a.name))
             })
@@ -826,7 +813,6 @@ impl Queue {
                     at: Some(now),
                     small: forseti::admit::small(&st.expected_on(&job.spec, LOCAL)),
                 };
-                st.artifacts.running_on(&JobId(id.clone()), LOCAL);
                 self.carry(st, fx, None, now, &mut t.outcomes);
                 t.starts.push(id);
             }
@@ -930,7 +916,6 @@ impl Queue {
             attempt,
             nonce: nonce(),
         };
-        st.artifacts.running_on(&JobId(id.clone()), name);
         st.attempts.step(
             now,
             AEvent::Placed {
@@ -1084,9 +1069,9 @@ fn artifact_gap(st: &St, job: &Job, on: &str) -> u64 {
     job.spec
         .artifacts
         .iter()
-        .filter_map(|a| st.artifacts.present_on(&a.key))
+        .filter_map(|a| st.store.present(&a.key.0, job.spec.role))
         .filter(|(runner, _)| runner != on)
-        .map(|(_, size)| size)
+        .map(|(_, row)| row.size)
         .sum()
 }
 

@@ -7,21 +7,39 @@ use super::super::attempts::Attempt;
 use super::super::sync::Frozen;
 use super::phase::{End, Held, How, Job, Phase};
 use super::transition::{self, Ctx, Effect, Event};
+use forseti::Role;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 
-/// An artifact's row: what it is, the job that builds it, and where it was evicted. Where it is comes from its
-/// builder's phase ([`Store::artifact`]).
+/// An artifact's row, one per key and role: what it is, the job that builds it, where it was evicted, its pins and
+/// when it was last used. Where it is comes from its builder's phase ([`Store::artifact`]): nothing else says it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ArtifactRow {
     pub key: String,
+    /// The role it is built in: a gate's consumer takes only a gate's build ([`serving`]).
+    pub role: Role,
+    pub project: String,
+    /// `image` or `command`.
     pub kind: String,
+    /// The first use that asked for it: `ro`, `seed`, `image` or `toolchain`.
+    #[serde(rename = "use")]
+    pub use_: String,
     pub size: u64,
     pub builder: String,
     pub evicted_on: BTreeSet<String>,
-    pub pins: Vec<String>,
+    /// Why it may not go: each pin's reason (a task's open evidence, the user's pin).
+    pub pins: BTreeSet<String>,
     pub last_used: u64,
+}
+
+/// The roles whose builds serve a consumer of ROLE, best first: a gate takes only a gate's (an author's run built from
+/// a tip pack), an author either, the gate's first.
+pub fn serving(role: Role) -> &'static [Role] {
+    match role {
+        Role::Gate => &[Role::Gate],
+        Role::Author => &[Role::Gate, Role::Author],
+    }
 }
 
 /// Where an artifact is, as its builder's phase says.
@@ -66,15 +84,18 @@ fn decode<T: for<'de> Deserialize<'de>>(s: &str) -> villa::Result<T> {
     serde_json::from_str(s).map_err(db)
 }
 
-/// Writes job J, and a history row when its phase differs from WAS.
+/// Writes job J, and a history row when its phase differs from WAS in kind: another phase, or another reason in it (a
+/// reason whose numbers move, a free MiB or a last-heard time, is the same step: [`super::render::kind`]).
 fn put(tx: &urdr::Connection, j: &Job, was: Option<&Phase>, at: u64) -> villa::Result<()> {
+    use super::render::{kind, phase};
     let ended = j.phase.ended().map(|e| e.at as i64);
     tx.execute(
         "insert or replace into job(id, phase, ended_at, body) values (?1, ?2, ?3, ?4)",
         (&j.id, j.phase.word(), ended, encode(j)?),
     )
     .map_err(db)?;
-    if was != Some(&j.phase) {
+    let step = |p: &Phase| (p.word(), kind(&phase(p)));
+    if was.map(step) != Some(step(&j.phase)) {
         tx.execute(
             "insert into job_event(job, at, phase) values (?1, ?2, ?3)",
             (&j.id, at as i64, encode(&j.phase)?),
@@ -460,34 +481,36 @@ impl Store {
         Ok(n)
     }
 
-    /// Adds artifact ROW (its build job enters).
+    /// Keeps artifact ROW (its build is claimed, or its pins or last use changed).
     pub fn put_artifact(&mut self, row: &ArtifactRow) -> villa::Result<()> {
         self.c
             .execute(
-                "insert or replace into job_artifact(key, builder, body) values (?1, ?2, ?3)",
-                (&row.key, &row.builder, encode(row)?),
+                "insert or replace into job_artifact(key, role, builder, body) values (?1, ?2, ?3, ?4)",
+                (&row.key, row.role.name(), &row.builder, encode(row)?),
             )
             .map_err(db)?;
         Ok(())
     }
 
-    /// Artifact KEY's row.
-    pub fn artifact_row(&self, key: &str) -> Option<ArtifactRow> {
+    /// Artifact KEY's row in ROLE.
+    pub fn artifact_row(&self, key: &str, role: Role) -> Option<ArtifactRow> {
         let body: String = self
             .c
-            .query_row("select body from job_artifact where key = ?1", [key], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "select body from job_artifact where key = ?1 and role = ?2",
+                [key, role.name()],
+                |r| r.get(0),
+            )
             .ok()?;
         decode(&body).ok()
     }
 
-    /// Every artifact's row, by key.
+    /// Every artifact's row, by key and role.
     pub fn artifact_rows(&self) -> Vec<ArtifactRow> {
         let read = || -> villa::Result<Vec<ArtifactRow>> {
             let mut st = self
                 .c
-                .prepare("select body from job_artifact order by key")
+                .prepare("select body from job_artifact order by key, role")
                 .map_err(db)?;
             let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
             rows.map(|r| decode(&r.map_err(db)?)).collect()
@@ -495,10 +518,10 @@ impl Store {
         read().unwrap_or_default()
     }
 
-    /// Where artifact KEY is: present where its builder passed (unless evicted there), building while its builder
-    /// lives, else absent.
-    pub fn artifact(&self, key: &str) -> Artifact {
-        let Some(row) = self.artifact_row(key) else {
+    /// Where artifact KEY built in ROLE is: present where its builder passed (unless evicted there), building while its
+    /// builder lives, else absent (never built, failed, or its builder pruned).
+    pub fn artifact(&self, key: &str, role: Role) -> Artifact {
+        let Some(row) = self.artifact_row(key, role) else {
             return Artifact::Absent;
         };
         let Some(b) = self.get(&row.builder) else {
@@ -517,15 +540,37 @@ impl Store {
         }
     }
 
-    /// The machines that hold every artifact JOB uses (their intersection); none when it uses none the store has a row
-    /// of (an artifact made before its build was a job of the store's is the queue's artifact index's to place).
+    /// The machine a build of KEY that serves a consumer of ROLE is present on ([`serving`]: the best role first), with
+    /// that build's row.
+    pub fn present(&self, key: &str, role: Role) -> Option<(String, ArtifactRow)> {
+        serving(role)
+            .iter()
+            .find_map(|r| match self.artifact(key, *r) {
+                Artifact::Present(m) => Some((m, self.artifact_row(key, *r)?)),
+                _ => None,
+            })
+    }
+
+    /// The machines that hold every artifact JOB uses that the store has a row of for its role (no artifact moves
+    /// between machines): the job runs there or nowhere (an empty set: they are on different machines, or one is
+    /// gone). None when it uses none the store has a row of.
     pub fn hosts_of(&self, job: &Job) -> Option<BTreeSet<String>> {
+        self.hosts_for(&job.spec)
+    }
+
+    /// [`Store::hosts_of`] for a job of SPEC.
+    pub fn hosts_for(&self, spec: &forseti::JobSpec) -> Option<BTreeSet<String>> {
         let mut all: Option<BTreeSet<String>> = None;
-        for k in job.uses().iter().filter(|k| self.artifact_row(k).is_some()) {
-            let here: BTreeSet<String> = match self.artifact(k) {
-                Artifact::Present(m) => [m].into(),
-                _ => BTreeSet::new(),
-            };
+        let role = spec.role;
+        for k in spec.artifacts.iter().map(|a| a.key.0.clone()) {
+            if !serving(role)
+                .iter()
+                .any(|r| self.artifact_row(&k, *r).is_some())
+            {
+                continue;
+            }
+            let here: BTreeSet<String> =
+                self.present(&k, role).map(|(m, _)| m).into_iter().collect();
             all = Some(match all {
                 None => here,
                 Some(a) => a.intersection(&here).cloned().collect(),
@@ -534,13 +579,13 @@ impl Store {
         all
     }
 
-    /// Artifact KEY was evicted on MACHINE.
+    /// Artifact KEY was evicted on MACHINE (whichever role built it there).
     pub fn evicted(&mut self, key: &str, machine: &str) -> villa::Result<()> {
-        let Some(mut row) = self.artifact_row(key) else {
-            return Ok(());
-        };
-        row.evicted_on.insert(machine.to_string());
-        self.put_artifact(&row)
+        for mut row in self.artifact_rows().into_iter().filter(|r| r.key == key) {
+            row.evicted_on.insert(machine.to_string());
+            self.put_artifact(&row)?;
+        }
+        Ok(())
     }
 }
 

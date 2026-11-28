@@ -9,7 +9,7 @@
 //! [`Queue::on_link`]; its verdicts, losses and late results are the store's events, and go to the job layer as
 //! [`Outcome`]s.
 
-use super::artifacts::{self, ArtifactIndex};
+use super::artifacts;
 use super::attempts::{self, Effect, Event as AEvent, Listed, Rows};
 use super::health::{self, Facts, StrikeCtx, Strikes};
 use super::job::{self as jb, Class, End, Held, How, Job as QJob, Phase, Refusal, Site, Why};
@@ -668,8 +668,6 @@ struct St {
     drain_off: BTreeMap<String, u64>,
     drain_gave_up: BTreeSet<String>,
     drain_evicted: BTreeSet<String>,
-    /// The artifacts that exist or are being built (`artifacts`, migration 14).
-    artifacts: ArtifactIndex,
     /// The per-unit pass records (`pass_records`, migration 17).
     records: super::records::Records,
     /// When the pass records are next pruned (seconds since the epoch; daily).
@@ -680,8 +678,8 @@ struct St {
     unit_lists: BTreeMap<(String, String, String), (String, String)>,
     /// The checks under way, the jobs in flight by identity and the author's recent passes ([`super::checks`]).
     checks: super::checks::Checks,
-    /// What each waiting job waits for, when that changed and what was said ([`super::waits`]).
-    waitlog: super::waits::WaitLog,
+    /// What the announcements said last of each waiting job ([`super::waits::Said`]); its waits are the store's.
+    said: super::waits::Said,
     /// The resource graph at the last look, its events, and when they were last pruned ([`super::graph`]).
     graph: super::graph::Graph,
     graph_events: Vec<super::graph::Event>,
@@ -737,13 +735,12 @@ impl St {
             drain_off: Default::default(),
             drain_gave_up: Default::default(),
             drain_evicted: Default::default(),
-            artifacts: Default::default(),
             records: Default::default(),
             records_next: 0,
             unit_runs: Default::default(),
             unit_lists: Default::default(),
             checks: Default::default(),
-            waitlog: Default::default(),
+            said: Default::default(),
             graph: Default::default(),
             graph_events: vec![],
             graph_pruned: 0,
@@ -819,18 +816,9 @@ impl St {
         }
     }
 
-    /// Job ID ended with VERDICT (the store's [`jb::Effect::Ended`]): what its end means for its artifact and checks.
+    /// Job ID ended with VERDICT (the store's [`jb::Effect::Ended`]): what its end means for the checks (an artifact
+    /// job's end is its artifact's: present where it passed, else absent, [`jb::Store::artifact`]).
     fn on_end(&mut self, id: &str, verdict: &forseti::Verdict) {
-        // an artifact job that passed is present where it ran; any other end clears its build
-        self.artifacts.job_ended(
-            &JobId(id.to_string()),
-            matches!(
-                verdict,
-                forseti::Verdict::Pass | forseti::Verdict::Cached(_)
-            ),
-            0,
-            crate::clock::wall_secs() as u64,
-        );
         self.note_check_end(id, verdict);
     }
 
@@ -838,33 +826,15 @@ impl St {
     /// red, so it is never answered), and every check whose last stage this was is ready to be told.
     fn note_check_end(&mut self, id: &str, verdict: &forseti::Verdict) {
         let now = crate::clock::wall_secs() as u64;
-        let (machine, started) = self
-            .store
-            .get(id)
-            .map(|j| {
-                (
-                    j.phase
-                        .site()
-                        .map(|s| s.name().to_string())
-                        .unwrap_or_default(),
-                    j.submitted,
-                )
-            })
-            .unwrap_or_default();
-        let rows = self.rows.get(id).map(Rows::union).unwrap_or_default();
-        let ran = rows.len() as u32;
-        let failed = rows
-            .values()
-            .filter(|r| !matches!(r.verdict.as_str(), "pass" | "skip" | "skipped"))
-            .count() as u32;
-        let tests = (ran > 0).then_some((ran, failed));
-        if let Some((identity, forseti::Role::Author)) = self.checks.identity_of(id) {
+        let (ran, failed) = self.counts(id);
+        let pack = self.store.get(id).and_then(|j| j.place.pack.clone());
+        if let Some(p) = pack.filter(|p| p.role == forseti::Role::Author) {
             let pass = matches!(
                 verdict,
                 forseti::Verdict::Pass | forseti::Verdict::Cached(_)
             );
             self.checks.record(
-                &identity,
+                &p.identity,
                 id,
                 forseti::cachekey::Counts {
                     ran,
@@ -877,18 +847,68 @@ impl St {
                 now,
             );
         }
-        let ends = self.checks.ended(
-            id,
-            super::checks::JobEnd {
-                verdict: verdict.clone(),
-                tests,
-                machine,
-                started,
-                ended: now,
-                log: None,
-            },
-        );
+        // the checks are taken out while each stage's end is read from the rest of the state
+        let mut checks = std::mem::take(&mut self.checks);
+        let ends = checks.ended(id, &|job| self.stage_end(job));
+        self.checks = checks;
         self.check_ends.extend(ends);
+    }
+
+    /// Job ID's test rows: how many ran and how many of them did not pass.
+    fn counts(&self, id: &str) -> (u32, u32) {
+        let rows = self.rows.get(id).map(Rows::union).unwrap_or_default();
+        let failed = rows
+            .values()
+            .filter(|r| !matches!(r.verdict.as_str(), "pass" | "skip" | "skipped"))
+            .count() as u32;
+        (rows.len() as u32, failed)
+    }
+
+    /// How job ID ended, as its check's stage row says it, read from the store: its end, the machine its last attempt
+    /// ran on and when that attempt started (its phase history); none while it goes on.
+    pub(super) fn stage_end(&self, id: &str) -> Option<super::checks::JobEnd> {
+        let j = self.store.get(id)?;
+        let end = j.phase.ended()?.clone();
+        let events = self.store.events(id);
+        let machine = events
+            .iter()
+            .rev()
+            .find_map(|e| e.phase.site().map(|s| s.name().to_string()))
+            .unwrap_or_default();
+        let started = events
+            .iter()
+            .rev()
+            .find(|e| matches!(e.phase, Phase::Running { .. }))
+            .map_or(j.submitted, |e| e.at);
+        let (ran, failed) = self.counts(id);
+        Some(super::checks::JobEnd {
+            verdict: end.verdict,
+            tests: (ran > 0).then_some((ran, failed)),
+            machine,
+            started,
+            ended: end.at,
+            log: None,
+        })
+    }
+
+    /// The store's jobs in flight that carry a stage's identity: what a job of that identity joins.
+    pub(super) fn in_flight(&self) -> Vec<super::checks::InFlight> {
+        self.store
+            .live()
+            .into_iter()
+            .filter_map(|j| {
+                let p = j.place.pack.as_ref()?;
+                Some(super::checks::InFlight {
+                    identity: p.identity.clone(),
+                    role: p.role,
+                    job: super::checks::LiveJob {
+                        id: j.id.clone(),
+                        by: j.session.clone(),
+                        at: j.submitted,
+                    },
+                })
+            })
+            .collect()
     }
 
     /// The machine-local paths SPEC holds exclusively: its `state`, and the folders of its `locked` caches
@@ -1040,8 +1060,6 @@ pub struct Kept {
     pub history: Vec<HistRow>,
     /// The machine the user moved each recorded session's next jobs to (`asession.machine`): (session, machine).
     pub prefs: Vec<(String, String)>,
-    /// The artifact index's rows (`artifacts`).
-    pub artifacts: Vec<artifacts::Row>,
     /// The pass records (`pass_records`).
     pub records: Vec<super::records::Record>,
     /// The unit lists of the stages' last runs (`pass_units`).
@@ -1050,7 +1068,7 @@ pub struct Kept {
     pub graph: Vec<super::graph::Event>,
 }
 
-/// What `rq_rows`, `rq_history`, `artifacts` and `pass_records` hold.
+/// What `rq_rows`, `rq_history` and `pass_records` hold.
 pub async fn kept(db: &urdr::Handle) -> Kept {
     let rows = db
         .read(|c| {
@@ -1132,67 +1150,6 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
             tracing::warn!("runners: the sessions' machines in runtime.db: {e}");
             vec![]
         });
-    let artifacts = db
-        .read(|c| {
-            let mut st = c.prepare(
-                "select key, role, project, kind, use_, route, runner, job, state, size, made, last_used, pins \
-                 from artifacts",
-            )?;
-            let rows = st
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, Option<String>>(5)?,
-                        r.get::<_, Option<String>>(6)?,
-                        r.get::<_, Option<String>>(7)?,
-                        r.get::<_, String>(8)?,
-                        r.get::<_, i64>(9)?,
-                        r.get::<_, i64>(10)?,
-                        r.get::<_, i64>(11)?,
-                        r.get::<_, String>(12)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("runners: the artifacts in runtime.db: {e}");
-            vec![]
-        })
-        .into_iter()
-        .filter_map(
-            |(key, role, project, kind, use_, route, runner, job, state, size, made, used, pins)| {
-                Some(artifacts::Row {
-                    key: forseti::ArtifactKey(key),
-                    role: match role.as_str() {
-                        "gate" => forseti::Role::Gate,
-                        "author" => forseti::Role::Author,
-                        _ => return None,
-                    },
-                    project: forseti::ProjectId(project),
-                    kind,
-                    use_,
-                    route,
-                    runner,
-                    job: job.map(JobId),
-                    state: artifacts::State::from_name(&state)?,
-                    size: size.max(0) as u64,
-                    made: made.max(0) as u64,
-                    last_used: used.max(0) as u64,
-                    pins: pins
-                        .split('\n')
-                        .filter(|p| !p.is_empty())
-                        .map(String::from)
-                        .collect(),
-                })
-            },
-        )
-        .collect();
     let records = db
         .read(|c| {
             let mut st = c.prepare(
@@ -1278,7 +1235,6 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
         rows,
         history,
         prefs,
-        artifacts,
         records,
         unit_lists,
         graph,
@@ -2281,11 +2237,6 @@ impl Queue {
         for (sid, machine) in k.prefs {
             st.prefs.insert(sid, Machine::parse(Some(&machine)));
         }
-        // a build whose job did not come back with the hub is cleared; one whose job did keeps its row
-        let live: Vec<JobId> = st.store.live().into_iter().map(|j| JobId(j.id)).collect();
-        st.artifacts = ArtifactIndex::load(k.artifacts);
-        st.artifacts.restore(&live);
-        self.flush_artifacts(&mut st);
         st.records = super::records::Records::load(k.records);
         let now = crate::clock::wall_secs() as u64;
         st.records.prune(now);
@@ -2566,25 +2517,15 @@ impl Queue {
         {
             let mut st = self.lock();
             for u in s.spec.artifacts.clone() {
-                let mut want =
-                    st.artifacts
-                        .want(&u.key, &s.spec.project, s.spec.role, &u.kind, &u.use_, now);
-                // a build row whose job the store holds no longer live (it left without an end) builds nothing: never
-                // wait on it, build again
-                if let artifacts::Want::Building { job } = &want
-                    && st.job(&job.0).is_none()
-                    && !st.entering.contains(&job.0)
-                {
-                    st.artifacts.failed(&u.key);
-                    want = st.artifacts.want(
-                        &u.key,
-                        &s.spec.project,
-                        s.spec.role,
-                        &u.kind,
-                        &u.use_,
-                        now,
-                    );
-                }
+                let st = &mut *st;
+                let want = artifacts::want(
+                    &mut st.store,
+                    &st.entering,
+                    &u,
+                    &s.spec.project,
+                    s.spec.role,
+                    now,
+                );
                 match want {
                     artifacts::Want::Present { .. } => {}
                     artifacts::Want::Building { job } => s.spec.needs.push(job),
@@ -2640,22 +2581,7 @@ impl Queue {
                                 );
                                 b.kind = jb::Kind::Build;
                                 b.builds = Some(u.key.0.clone());
-                                let row = jb::ArtifactRow {
-                                    key: u.key.0.clone(),
-                                    kind: u.kind.clone(),
-                                    size: 0,
-                                    builder: job.0.clone(),
-                                    evicted_on: BTreeSet::new(),
-                                    pins: vec![],
-                                    last_used: now,
-                                };
-                                if let Err(e) = st.store.put_artifact(&row) {
-                                    tracing::warn!(
-                                        "runners: artifact {}: {}",
-                                        row.key,
-                                        e.message()
-                                    );
-                                }
+                                b.spec.role = s.spec.role;
                                 let end = End {
                                     verdict: forseti::Verdict::Infra(text.clone()),
                                     at: now,
@@ -2665,7 +2591,7 @@ impl Queue {
                                     }),
                                 };
                                 match st.store.submit_ended(b, end) {
-                                    Ok(fx) => self.carry(&mut st, fx, None, now, &mut out),
+                                    Ok(fx) => self.carry(st, fx, None, now, &mut out),
                                     Err(e) => {
                                         tracing::warn!("runners: job {}: {}", job.0, e.message())
                                     }
@@ -2675,7 +2601,6 @@ impl Queue {
                     }
                 }
             }
-            self.flush_artifacts(&mut st);
             st.outbox.extend(out);
         }
         // the builds first: the store takes a job only once every job it needs is in it
@@ -2683,14 +2608,15 @@ impl Queue {
             self.enter(b, now);
         }
         let mut st = self.lock();
-        if let Some(p) = &s.place.pack {
-            st.checks
-                .enter(&s.id, &p.identity, p.role, s.session.clone(), now);
-        }
         let j = new_job(&s, now);
-        if let Some(key) = j.builds.clone() {
+        // a build its consumer claimed has its row ([`artifacts::want`]); one entered by itself claims its own
+        if let Some(key) = j.builds.clone()
+            && st.store.artifact_row(&key, j.spec.role).is_none()
+        {
             let row = jb::ArtifactRow {
                 key,
+                role: j.spec.role,
+                project: j.spec.project.0.clone(),
                 kind: s
                     .spec
                     .derived
@@ -2698,10 +2624,11 @@ impl Queue {
                     .as_ref()
                     .map(|b| b.kind.clone())
                     .unwrap_or_default(),
+                use_: String::new(),
                 size: 0,
                 builder: j.id.clone(),
                 evicted_on: BTreeSet::new(),
-                pins: vec![],
+                pins: BTreeSet::new(),
                 last_used: now,
             };
             if let Err(e) = st.store.put_artifact(&row) {
@@ -2717,46 +2644,6 @@ impl Queue {
             Err(e) => tracing::warn!("runners: job {}: {}", s.id, e.message()),
         }
         st.outbox.extend(out);
-    }
-
-    /// Writes what the artifact index changed to `runtime.db`.
-    fn flush_artifacts(&self, st: &mut St) {
-        for change in st.artifacts.take_changes() {
-            self.persist(Box::new(move |c| {
-                match change {
-                    artifacts::Change::Put(r) => {
-                        let pins: Vec<&str> = r.pins.iter().map(String::as_str).collect();
-                        c.execute(
-                            "insert or replace into artifacts(key, role, project, kind, use_, route, runner, job, \
-                             state, size, made, last_used, pins) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
-                             ?11, ?12, ?13)",
-                            (
-                                r.key.0,
-                                r.role.name(),
-                                r.project.0,
-                                r.kind,
-                                r.use_,
-                                r.route,
-                                r.runner,
-                                r.job.map(|j| j.0),
-                                r.state.name(),
-                                r.size as i64,
-                                r.made as i64,
-                                r.last_used as i64,
-                                pins.join("\n"),
-                            ),
-                        )?;
-                    }
-                    artifacts::Change::Delete(key, role) => {
-                        c.execute(
-                            "delete from artifacts where key = ?1 and role = ?2",
-                            (key.0, role.name()),
-                        )?;
-                    }
-                }
-                Ok(())
-            }));
-        }
     }
 
     /// Wakes the queue's tick: a job may wait.

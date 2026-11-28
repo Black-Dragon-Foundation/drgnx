@@ -1,20 +1,22 @@
-//! The artifact index (`runtime.db` table `artifacts`, migration 14): which artifacts exist, where, and which job is
-//! building one. Pure: the queue holds it under its own lock and persists what [`ArtifactIndex::take_changes`] returns.
+//! The artifacts: which exist, where, and which job builds one. They are the job store's (`job_artifact`, one row per
+//! key and role): where an artifact is comes from its builder's phase ([`Store::artifact`]), and nothing here keeps a
+//! copy. These are the queue's rules over those rows, run under the queue's lock.
 //!
-//! - **One build per key.** [`ArtifactIndex::want`] runs under the queue's lock and answers from the index: present,
-//!   building (the consumer waits through `needs`), or create (the caller makes the job). Two consumers of one key
-//!   never make two jobs: the second finds the first's `Building` row. The row is written before the lock is released
-//!   (lock, then recheck: the check and the insert are one step).
-//! - **Roles.** The role is not in the key. A `gate` consumer matches only `gate` rows, so a build an author's run made
-//!   (from a tip pack) never serves a gate; a miss makes a gate build of the same key. An `author` consumer matches
-//!   either, preferring the gate's. An artifact job takes its consumer's role, so it builds in that role's folder.
-//! - **A failed or cancelled build** clears its `Building` row and fails its consumers as infra
-//!   ([`failure_text`]), through `needs` as any failed need does; a restart clears every `Building` row whose job is
-//!   gone ([`ArtifactIndex::restore`]).
+//! - **One build per key.** [`want`] answers from the store: present, building (the consumer waits through `needs`),
+//!   or create (the caller makes the job, and names it among the jobs entering until the store has it). Two consumers
+//!   of one key never make two jobs: the second finds the first's row with its builder live or entering.
+//! - **Roles.** The role is not in the key. A `gate` consumer takes only a `gate` build, so a build an author's run made
+//!   (from a tip pack) never serves a gate; a miss makes a gate build of the same key. An `author` consumer takes
+//!   either, preferring the gate's ([`super::job::serving`]). An artifact job takes its consumer's role, so it builds
+//!   in that role's folder.
+//! - **A failed or cancelled build** is absent at once (its builder ended without a pass), and its consumers end as
+//!   infra through `needs` ([`failure_text`]); a restart ends the builds the hub lost with it the same way.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use forseti::{ArtifactKey, JobId, JobSpec, ProjectId, Role};
+use forseti::{ArtifactKey, ArtifactUse, JobId, ProjectId, Role};
+
+use super::job::{Artifact, ArtifactRow, Store, serving};
 
 /// What a consumer's lookup found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,60 +27,6 @@ pub enum Want {
     Building { job: JobId },
     /// None exists and none is building: the caller makes this job, and the consumer needs it.
     Create { job: JobId },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    Building,
-    Present,
-}
-
-impl State {
-    pub fn name(self) -> &'static str {
-        match self {
-            State::Building => "building",
-            State::Present => "present",
-        }
-    }
-
-    pub fn from_name(s: &str) -> Option<State> {
-        match s {
-            "building" => Some(State::Building),
-            "present" => Some(State::Present),
-            _ => None,
-        }
-    }
-}
-
-/// One row of the table.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Row {
-    pub key: ArtifactKey,
-    pub role: Role,
-    pub project: ProjectId,
-    /// `image` or `command`.
-    pub kind: String,
-    /// The first use that asked for it: `ro`, `seed`, `image` or `toolchain`.
-    pub use_: String,
-    /// Always none: the registry route is not built.
-    pub route: Option<String>,
-    /// The runner that holds it (present) or builds it (building, once started).
-    pub runner: Option<String>,
-    /// The building job.
-    pub job: Option<JobId>,
-    pub state: State,
-    pub size: u64,
-    pub made: u64,
-    pub last_used: u64,
-    /// Why it may not go: each pin's reason.
-    pub pins: BTreeSet<String>,
-}
-
-/// What changed, for the queue to write.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Change {
-    Put(Row),
-    Delete(ArtifactKey, Role),
 }
 
 /// The text a consumer of a failed artifact ends with (`infra: …` is added where the verdict is shown).
@@ -97,278 +45,120 @@ pub fn job_id(key: &ArtifactKey, role: Role) -> JobId {
     JobId(format!("art{}{}", short(key), role.name()))
 }
 
-/// How many failed builds the index remembers by job, for the text their consumers end with.
-const LOST_KEPT: usize = 256;
-
-#[derive(Debug, Default)]
-pub struct ArtifactIndex {
-    rows: BTreeMap<(ArtifactKey, Role), Row>,
-    changes: Vec<Change>,
-    /// The builds that failed, by job: `(kind, key)`. A consumer that reaches the queue's tick after its artifact's
-    /// row is gone still names what failed.
-    lost: BTreeMap<JobId, (String, ArtifactKey)>,
+fn warn(e: &villa::Error) {
+    tracing::warn!("runners: an artifact's row: {}", e.message());
 }
 
-impl ArtifactIndex {
-    /// The index as the database kept it.
-    pub fn load(rows: Vec<Row>) -> ArtifactIndex {
-        ArtifactIndex {
-            rows: rows
-                .into_iter()
-                .map(|r| ((r.key.clone(), r.role), r))
-                .collect(),
-            changes: vec![],
-            lost: BTreeMap::new(),
+/// The artifact of use U for a consumer of ROLE in PROJECT at NOW. ENTERING are the jobs made but not yet in the store
+/// (a build claimed a moment ago is building). A present one's last use is NOW; a create claims the row.
+pub fn want(
+    store: &mut Store,
+    entering: &BTreeSet<String>,
+    u: &ArtifactUse,
+    project: &ProjectId,
+    role: Role,
+    now: u64,
+) -> Want {
+    let key = &u.key;
+    if let Some((runner, mut row)) = store.present(&key.0, role) {
+        let built = row.role;
+        row.last_used = now;
+        if let Err(e) = store.put_artifact(&row) {
+            warn(&e);
         }
-    }
-
-    /// What changed since the last call.
-    pub fn take_changes(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.changes)
-    }
-
-    pub fn rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows.values()
-    }
-
-    fn put(&mut self, row: Row) {
-        self.changes.push(Change::Put(row.clone()));
-        self.rows.insert((row.key.clone(), row.role), row);
-    }
-
-    /// The artifact KEY for a consumer of ROLE in PROJECT, as KIND for USE_ at NOW.
-    pub fn want(
-        &mut self,
-        key: &ArtifactKey,
-        project: &ProjectId,
-        role: Role,
-        kind: &str,
-        use_: &str,
-        now: u64,
-    ) -> Want {
-        // the roles whose rows may serve this consumer, best first
-        let order: &[Role] = match role {
-            Role::Gate => &[Role::Gate],
-            Role::Author => &[Role::Gate, Role::Author],
+        return Want::Present {
+            runner,
+            role: built,
         };
-        let at = |r: Role| (key.clone(), r);
-        for r in order {
-            if let Some(row) = self.rows.get(&at(*r))
-                && row.state == State::Present
-                && let Some(runner) = row.runner.clone()
-            {
-                let mut row = row.clone();
-                row.last_used = now;
-                self.put(row);
-                return Want::Present { runner, role: *r };
-            }
-        }
-        for r in order {
-            if let Some(row) = self.rows.get(&at(*r))
-                && row.state == State::Building
-                && let Some(job) = row.job.clone()
-            {
-                return Want::Building { job };
-            }
-        }
-        // the recheck above and this insert are one step under the queue's lock
-        let job = job_id(key, role);
-        self.put(Row {
-            key: key.clone(),
-            role,
-            project: project.clone(),
-            kind: kind.to_string(),
-            use_: use_.to_string(),
-            route: None,
-            runner: None,
-            job: Some(job.clone()),
-            state: State::Building,
-            size: 0,
-            made: 0,
-            last_used: now,
-            pins: BTreeSet::new(),
-        });
-        Want::Create { job }
     }
-
-    /// The artifact job JOB started on RUNNER.
-    pub fn running_on(&mut self, job: &JobId, runner: &str) {
-        let hit = self
-            .rows
-            .values()
-            .find(|r| r.job.as_ref() == Some(job) && r.state == State::Building)
-            .cloned();
-        if let Some(mut row) = hit {
-            row.runner = Some(runner.to_string());
-            self.put(row);
-        }
-    }
-
-    /// KEY was built in ROLE on RUNNER: SIZE bytes, at NOW.
-    pub fn built(&mut self, key: &ArtifactKey, role: Role, runner: &str, size: u64, now: u64) {
-        if let Some(row) = self.rows.get(&(key.clone(), role)).cloned() {
-            self.put(Row {
-                runner: Some(runner.to_string()),
-                job: None,
-                state: State::Present,
-                size,
-                made: now,
-                last_used: now,
-                ..row
-            });
-        }
-    }
-
-    /// KEY's build failed or was cancelled: its `Building` rows go (a present row stays).
-    pub fn failed(&mut self, key: &ArtifactKey) {
-        let gone: Vec<(ArtifactKey, Role)> = self
-            .rows
-            .iter()
-            .filter(|((k, _), r)| k == key && r.state == State::Building)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in gone {
-            if let Some(row) = self.rows.remove(&id)
-                && let Some(job) = row.job
-            {
-                self.lost.insert(job, (row.kind, row.key));
-            }
-            self.changes.push(Change::Delete(id.0, id.1));
-        }
-        while self.lost.len() > LOST_KEPT {
-            let Some(first) = self.lost.keys().next().cloned() else {
-                break;
+    for r in serving(role) {
+        let Some(row) = store.artifact_row(&key.0, *r) else {
+            continue;
+        };
+        if entering.contains(&row.builder)
+            || matches!(store.artifact(&key.0, *r), Artifact::Building(_))
+        {
+            return Want::Building {
+                job: JobId(row.builder),
             };
-            self.lost.remove(&first);
         }
     }
-
-    /// The artifact JOB builds (or built and failed), as `(kind, key)`: what the failure text names.
-    pub fn of_job(&self, job: &JobId) -> Option<(String, ArtifactKey)> {
-        self.rows
-            .values()
-            .find(|r| r.job.as_ref() == Some(job))
-            .map(|r| (r.kind.clone(), r.key.clone()))
-            .or_else(|| self.lost.get(job).cloned())
+    // the lookup above and this claim are one step under the queue's lock
+    let job = job_id(key, role);
+    let pins = store
+        .artifact_row(&key.0, role)
+        .map(|r| r.pins)
+        .unwrap_or_default();
+    let row = ArtifactRow {
+        key: key.0.clone(),
+        role,
+        project: project.0.clone(),
+        kind: u.kind.clone(),
+        use_: u.use_.clone(),
+        size: 0,
+        builder: job.0.clone(),
+        evicted_on: BTreeSet::new(),
+        pins,
+        last_used: now,
+    };
+    if let Err(e) = store.put_artifact(&row) {
+        warn(&e);
     }
+    Want::Create { job }
+}
 
-    /// Artifact job JOB ended: it passed (the artifact is present on the runner it ran on, SIZE bytes) or it did not
-    /// (its build row goes). A job that builds no artifact changes nothing.
-    pub fn job_ended(&mut self, job: &JobId, passed: bool, size: u64, now: u64) {
-        let Some(row) = self
-            .rows
-            .values()
-            .find(|r| r.job.as_ref() == Some(job) && r.state == State::Building)
-            .cloned()
-        else {
-            return;
-        };
-        match (passed, row.runner.clone()) {
-            (true, Some(runner)) => self.built(&row.key, row.role, &runner, size, now),
-            _ => self.failed(&row.key),
-        }
-    }
-
-    /// KEY was read at NOW (the last-used time the guard's ages read).
-    pub fn used(&mut self, key: &ArtifactKey, now: u64) {
-        let hit: Vec<Row> = self
-            .rows
-            .values()
-            .filter(|r| &r.key == key && r.state == State::Present)
-            .cloned()
-            .collect();
-        for mut row in hit {
-            row.last_used = now;
-            self.put(row);
-        }
-    }
-
-    /// Keeps KEY for WHY (a task's open evidence, the user's pin): the guard never removes a pinned key.
-    pub fn pin(&mut self, key: &ArtifactKey, why: &str) {
-        let hit: Vec<Row> = self
-            .rows
-            .values()
-            .filter(|r| &r.key == key)
-            .cloned()
-            .collect();
-        for mut row in hit {
-            if row.pins.insert(why.to_string()) {
-                self.put(row);
-            }
-        }
-    }
-
-    pub fn unpin(&mut self, key: &ArtifactKey, why: &str) {
-        let hit: Vec<Row> = self
-            .rows
-            .values()
-            .filter(|r| &r.key == key)
-            .cloned()
-            .collect();
-        for mut row in hit {
-            if row.pins.remove(why) {
-                self.put(row);
-            }
-        }
-    }
-
-    /// Lets go of every pin whose reason IS says is gone; how many went.
-    pub fn unpin_where(&mut self, is: impl Fn(&str) -> bool) -> u32 {
-        let mut n = 0;
-        let hit: Vec<Row> = self
-            .rows
-            .values()
-            .filter(|r| r.pins.iter().any(|w| is(w)))
-            .cloned()
-            .collect();
-        for mut row in hit {
-            let before = row.pins.len();
-            row.pins.retain(|w| !is(w));
-            n += (before - row.pins.len()) as u32;
-            self.put(row);
-        }
-        n
-    }
-
-    /// The keys QUEUED jobs use: the guard never removes one.
-    pub fn needed(&self, queued: &[JobSpec]) -> BTreeSet<ArtifactKey> {
-        queued
-            .iter()
-            .flat_map(|s| s.artifacts.iter().map(|a| a.key.clone()))
-            .collect()
-    }
-
-    /// After a hub restart: a `Building` row whose job is not among LIVE_JOBS (it died with the hub) is cleared.
-    pub fn restore(&mut self, live_jobs: &[JobId]) {
-        let gone: Vec<(ArtifactKey, Role)> = self
-            .rows
-            .iter()
-            .filter(|(_, r)| {
-                r.state == State::Building && !r.job.as_ref().is_some_and(|j| live_jobs.contains(j))
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in gone {
-            self.rows.remove(&id);
-            self.changes.push(Change::Delete(id.0, id.1));
-        }
-    }
-
-    /// The runner a present KEY is on, for placement affinity, with its size: the bytes a runner lacks without it.
-    pub fn present_on(&self, key: &ArtifactKey) -> Option<(String, u64)> {
-        [Role::Gate, Role::Author].iter().find_map(|r| {
-            self.rows
-                .get(&(key.clone(), *r))
-                .filter(|row| row.state == State::Present)
-                .and_then(|row| row.runner.clone().map(|n| (n, row.size)))
+/// The rows of the artifacts that exist or are being built, with where each is (a failed or evicted one is absent and
+/// left out).
+pub fn listed(store: &Store) -> Vec<(ArtifactRow, Artifact)> {
+    store
+        .artifact_rows()
+        .into_iter()
+        .map(|r| {
+            let at = store.artifact(&r.key, r.role);
+            (r, at)
         })
+        .filter(|(_, at)| *at != Artifact::Absent)
+        .collect()
+}
+
+/// Keeps KEY for WHY (ON; a task's open evidence, the user's pin), or lets go of that pin: the guard never removes a
+/// pinned key.
+pub fn pin(store: &mut Store, key: &str, why: &str, on: bool) {
+    for mut row in store.artifact_rows().into_iter().filter(|r| r.key == key) {
+        let changed = if on {
+            row.pins.insert(why.to_string())
+        } else {
+            row.pins.remove(why)
+        };
+        if changed && let Err(e) = store.put_artifact(&row) {
+            warn(&e);
+        }
     }
+}
+
+/// Lets go of every pin whose reason IS says is gone; how many went.
+pub fn unpin_where(store: &mut Store, is: impl Fn(&str) -> bool) -> u32 {
+    let mut n = 0;
+    for mut row in store.artifact_rows() {
+        let before = row.pins.len();
+        row.pins.retain(|w| !is(w));
+        if row.pins.len() == before {
+            continue;
+        }
+        n += (before - row.pins.len()) as u32;
+        if let Err(e) = store.put_artifact(&row) {
+            warn(&e);
+        }
+    }
+    n
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runners::queue::blank_spec;
+    use crate::runners::job::testkit::{ctx, job, store};
+    use crate::runners::job::{Event, Kind, Site};
+    use forseti::Verdict;
 
     fn key(c: char) -> ArtifactKey {
         ArtifactKey(c.to_string().repeat(64))
@@ -378,31 +168,73 @@ mod tests {
         ProjectId::default()
     }
 
-    // [D] pure: the second consumer of a key finds the first's building row and waits for its job
+    fn use_of(c: char, kind: &str, use_: &str) -> ArtifactUse {
+        ArtifactUse {
+            name: format!("a-{c}"),
+            kind: kind.into(),
+            use_: use_.into(),
+            key: key(c),
+            route: None,
+            build: None,
+        }
+    }
+
+    /// A command artifact read-only.
+    fn cmd(c: char) -> ArtifactUse {
+        use_of(c, "command", "ro")
+    }
+
+    fn img(c: char) -> ArtifactUse {
+        use_of(c, "image", "image")
+    }
+
+    fn pins_of(s: &Store, c: char) -> BTreeSet<String> {
+        s.artifact_row(&key(c).0, Role::Author).unwrap().pins
+    }
+
+    /// Build job JOB of KEY in ROLE enters the store and runs on RUNNER to VERDICT.
+    fn ran(s: &mut Store, job_: &JobId, key: &ArtifactKey, role: Role, runner: &str, v: Verdict) {
+        let mut b = job(&job_.0, &[]);
+        b.kind = Kind::Build;
+        b.builds = Some(key.0.clone());
+        b.spec.role = role;
+        s.submit(b, &ctx(100)).unwrap();
+        let site = Site::Runner(runner.into());
+        s.apply(&job_.0, Event::Placed { site, attempt: 1 }, &ctx(101))
+            .unwrap();
+        s.apply(&job_.0, Event::Accepted, &ctx(101)).unwrap();
+        s.apply(&job_.0, Event::Verdict(v), &ctx(102)).unwrap();
+    }
+
+    fn none() -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+
+    // [D] pure (temp runtime.db): the second consumer of a key finds the first's claim and waits for its job
     #[test]
     fn two_submits_of_one_key_make_one_job() {
-        let mut ix = ArtifactIndex::default();
-        let first = ix.want(&key('a'), &pid(), Role::Author, "command", "ro", 1);
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        let first = want(&mut s, &none(), &cmd('a'), &pid(), Role::Author, 1);
         let Want::Create { job } = first else {
             panic!("{first:?}")
         };
-        let second = ix.want(&key('a'), &pid(), Role::Author, "command", "ro", 2);
+        let entering = BTreeSet::from([job.0.clone()]);
+        let second = want(&mut s, &entering, &cmd('a'), &pid(), Role::Author, 2);
         assert_eq!(second, Want::Building { job });
-        assert_eq!(ix.rows().count(), 1);
+        assert_eq!(s.artifact_rows().len(), 1);
     }
 
-    // [D] pure: a present artifact is where its runner is, and the index counts what a runner lacks without it
+    // [D] pure (temp runtime.db): a present artifact is where its build ran, and a use of it is its last use
     #[test]
     fn a_present_artifact_gives_affinity() {
-        let mut ix = ArtifactIndex::default();
-        let Want::Create { job } = ix.want(&key('a'), &pid(), Role::Author, "image", "image", 1)
-        else {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        let Want::Create { job } = want(&mut s, &none(), &img('a'), &pid(), Role::Author, 1) else {
             panic!()
         };
-        ix.running_on(&job, "r2");
-        ix.job_ended(&job, true, 4096, 10);
-        assert_eq!(ix.present_on(&key('a')), Some(("r2".into(), 4096)));
-        let w = ix.want(&key('a'), &pid(), Role::Author, "image", "image", 11);
+        ran(&mut s, &job, &key('a'), Role::Author, "r2", Verdict::Pass);
+        let w = want(&mut s, &none(), &img('a'), &pid(), Role::Author, 11);
         assert_eq!(
             w,
             Want::Present {
@@ -410,25 +242,25 @@ mod tests {
                 role: Role::Author
             }
         );
-        assert_eq!(ix.present_on(&key('b')), None);
+        assert_eq!(
+            s.artifact_row(&key('a').0, Role::Author).unwrap().last_used,
+            11
+        );
+        assert!(s.present(&key('b').0, Role::Author).is_none());
     }
 
-    // [D] pure: a build that fails clears its row, so the next consumer builds again; the consumers wait through needs
+    // [D] pure (temp runtime.db): a build that fails is absent at once, so the next consumer builds again
     #[test]
     fn a_failed_artifact_fails_its_waiters_as_infra() {
-        let mut ix = ArtifactIndex::default();
-        let Want::Create { job } = ix.want(&key('a'), &pid(), Role::Author, "command", "ro", 1)
-        else {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        let Want::Create { job } = want(&mut s, &none(), &cmd('a'), &pid(), Role::Author, 1) else {
             panic!()
         };
-        assert_eq!(ix.of_job(&job), Some(("command".into(), key('a'))));
-        ix.running_on(&job, "r1");
-        ix.job_ended(&job, false, 0, 5);
-        assert_eq!(ix.rows().count(), 0);
-        // the consumers still name what failed after its row is gone
-        assert_eq!(ix.of_job(&job), Some(("command".into(), key('a'))));
+        ran(&mut s, &job, &key('a'), Role::Author, "r1", Verdict::Red);
+        assert!(listed(&s).is_empty());
         assert!(matches!(
-            ix.want(&key('a'), &pid(), Role::Author, "command", "ro", 6),
+            want(&mut s, &none(), &cmd('a'), &pid(), Role::Author, 6),
             Want::Create { .. }
         ));
         assert_eq!(
@@ -437,57 +269,62 @@ mod tests {
         );
     }
 
-    // [D] pure: a cancelled build (the job ended without a pass) is a failed one
+    // [D] pure (temp runtime.db): a cancelled build (the job ended without a pass) is a failed one
     #[test]
     fn a_cancelled_artifact_job_fails_its_waiters_as_infra() {
-        let mut ix = ArtifactIndex::default();
-        let Want::Create { job } = ix.want(&key('c'), &pid(), Role::Gate, "image", "image", 1)
-        else {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        let Want::Create { job } = want(&mut s, &none(), &img('c'), &pid(), Role::Gate, 1) else {
             panic!()
         };
-        // never started on a runner, then cancelled: no pass without a runner
-        ix.job_ended(&job, true, 1, 2);
-        assert_eq!(
-            ix.rows().count(),
-            0,
-            "a pass that never ran anywhere is no artifact"
+        ran(
+            &mut s,
+            &job,
+            &key('c'),
+            Role::Gate,
+            "r1",
+            Verdict::Cancelled,
         );
+        assert!(listed(&s).is_empty(), "a cancelled build is no artifact");
     }
 
-    // [D] pure (Review Focus 1, 2): a hub restart clears the building rows whose job is gone, and keeps the live ones
+    // [D] pure (temp runtime.db; Review Focus 1, 2): a claim whose job never reached the store (the hub stopped in
+    // between) builds nothing: the next consumer claims it again; a live builder is waited for
     #[test]
-    fn a_building_row_without_its_job_is_cleared_on_restore() {
-        let mut ix = ArtifactIndex::default();
-        let Want::Create { job: live } =
-            ix.want(&key('a'), &pid(), Role::Author, "command", "ro", 1)
+    fn a_claim_without_its_job_is_claimed_again() {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        let Want::Create { job: dead } = want(&mut s, &none(), &cmd('b'), &pid(), Role::Author, 1)
         else {
             panic!()
         };
-        let Want::Create { job: dead } =
-            ix.want(&key('b'), &pid(), Role::Author, "command", "ro", 1)
-        else {
-            panic!()
-        };
-        let mut reloaded = ArtifactIndex::load(ix.rows().cloned().collect());
-        reloaded.restore(std::slice::from_ref(&live));
         assert_eq!(
-            reloaded.want(&key('a'), &pid(), Role::Author, "command", "ro", 2),
+            want(&mut s, &none(), &cmd('b'), &pid(), Role::Author, 2),
+            Want::Create { job: dead }
+        );
+        let Want::Create { job: live } = want(&mut s, &none(), &cmd('a'), &pid(), Role::Author, 1)
+        else {
+            panic!()
+        };
+        let mut b = job(&live.0, &[]);
+        b.kind = Kind::Build;
+        s.submit(b, &ctx(100)).unwrap();
+        assert_eq!(
+            want(&mut s, &none(), &cmd('a'), &pid(), Role::Author, 2),
             Want::Building { job: live }
         );
-        assert_eq!(reloaded.of_job(&dead), None);
     }
 
-    // [D] pure: an author's build never serves a gate; a gate rebuilds under its own role
+    // [D] pure (temp runtime.db): an author's build never serves a gate; a gate rebuilds under its own role
     #[test]
     fn a_gate_rebuilds_an_artifact_an_author_run_built() {
-        let mut ix = ArtifactIndex::default();
-        let Want::Create { job } = ix.want(&key('a'), &pid(), Role::Author, "command", "ro", 1)
-        else {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        let Want::Create { job } = want(&mut s, &none(), &cmd('a'), &pid(), Role::Author, 1) else {
             panic!()
         };
-        ix.running_on(&job, "r1");
-        ix.job_ended(&job, true, 10, 2);
-        let gate = ix.want(&key('a'), &pid(), Role::Gate, "command", "ro", 3);
+        ran(&mut s, &job, &key('a'), Role::Author, "r1", Verdict::Pass);
+        let gate = want(&mut s, &none(), &cmd('a'), &pid(), Role::Gate, 3);
         let Want::Create { job: gate_job } = gate else {
             panic!("a gate reused an author's build: {gate:?}")
         };
@@ -504,18 +341,17 @@ mod tests {
         }
     }
 
-    // [D] pure: an author's run takes a gate build, preferring it
+    // [D] pure (temp runtime.db): an author's run takes a gate build, preferring it
     #[test]
     fn an_author_run_reuses_a_gate_build() {
-        let mut ix = ArtifactIndex::default();
-        let Want::Create { job } = ix.want(&key('a'), &pid(), Role::Gate, "command", "ro", 1)
-        else {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        let Want::Create { job } = want(&mut s, &none(), &cmd('a'), &pid(), Role::Gate, 1) else {
             panic!()
         };
-        ix.running_on(&job, "r1");
-        ix.job_ended(&job, true, 10, 2);
+        ran(&mut s, &job, &key('a'), Role::Gate, "r1", Verdict::Pass);
         assert_eq!(
-            ix.want(&key('a'), &pid(), Role::Author, "command", "ro", 3),
+            want(&mut s, &none(), &cmd('a'), &pid(), Role::Author, 3),
             Want::Present {
                 runner: "r1".into(),
                 role: Role::Gate
@@ -523,41 +359,33 @@ mod tests {
         );
     }
 
-    // [D] pure: two gate consumers of one key share one gate job
+    // [D] pure (temp runtime.db): two gate consumers of one key share one gate job
     #[test]
     fn two_gate_consumers_of_one_key_make_one_gate_job() {
-        let mut ix = ArtifactIndex::default();
-        let a = ix.want(&key('a'), &pid(), Role::Gate, "command", "ro", 1);
-        let b = ix.want(&key('a'), &pid(), Role::Gate, "command", "ro", 2);
-        let (Want::Create { job }, Want::Building { job: again }) = (a, b) else {
-            panic!()
-        };
-        assert_eq!(job, again);
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        let a = want(&mut s, &none(), &cmd('a'), &pid(), Role::Gate, 1);
+        let Want::Create { job } = a else { panic!() };
+        let entering = BTreeSet::from([job.0.clone()]);
+        let b = want(&mut s, &entering, &cmd('a'), &pid(), Role::Gate, 2);
+        assert_eq!(b, Want::Building { job });
     }
 
-    // [D] pure: pins keep a key; the keys queued jobs use are needed
+    // [D] pure (temp runtime.db): pins keep a key, and a retired reason lets go of its pins only
     #[test]
-    fn pins_and_needed_keys() {
-        let mut ix = ArtifactIndex::default();
-        let Want::Create { job } = ix.want(&key('a'), &pid(), Role::Author, "command", "ro", 1)
-        else {
+    fn pins_keep_a_key() {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        let Want::Create { job } = want(&mut s, &none(), &cmd('a'), &pid(), Role::Author, 1) else {
             panic!()
         };
-        ix.running_on(&job, "r1");
-        ix.job_ended(&job, true, 10, 2);
-        ix.pin(&key('a'), "task t1");
-        assert!(ix.rows().next().unwrap().pins.contains("task t1"));
-        ix.unpin(&key('a'), "task t1");
-        assert!(ix.rows().next().unwrap().pins.is_empty());
-        let mut s = blank_spec("j");
-        s.artifacts.push(forseti::ArtifactUse {
-            name: "build".into(),
-            kind: "command".into(),
-            use_: "ro".into(),
-            key: key('a'),
-            route: None,
-            build: None,
-        });
-        assert_eq!(ix.needed(&[s, blank_spec("k")]), BTreeSet::from([key('a')]));
+        ran(&mut s, &job, &key('a'), Role::Author, "r1", Verdict::Pass);
+        pin(&mut s, &key('a').0, "task t1", true);
+        pin(&mut s, &key('a').0, "user", true);
+        assert!(pins_of(&s, 'a').contains("task t1"));
+        pin(&mut s, &key('a').0, "task t1", false);
+        assert_eq!(pins_of(&s, 'a'), BTreeSet::from(["user".to_string()]));
+        assert_eq!(unpin_where(&mut s, |w| w == "user"), 1);
+        assert!(pins_of(&s, 'a').is_empty());
     }
 }

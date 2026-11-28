@@ -64,11 +64,14 @@ impl Queue {
     /// result): its verdict, and for a consumer of an artifact whose build failed, that artifact named.
     fn end_result(st: &St, end: &End) -> Value {
         if let How::Need { job, .. } = &end.how
-            && let Some(key) = st.store.get(job).and_then(|b| b.builds)
+            && let Some((key, role)) = st
+                .store
+                .get(job)
+                .and_then(|b| Some((b.builds?, b.spec.role)))
         {
             let kind = st
                 .store
-                .artifact_row(&key)
+                .artifact_row(&key, role)
                 .map(|r| r.kind)
                 .unwrap_or_default();
             let text = artifacts::failure_text(

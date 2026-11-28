@@ -55,11 +55,14 @@ pub fn build(id: &str, key: &str) -> (Job, ArtifactRow) {
     j.builds = Some(key.into());
     let row = ArtifactRow {
         key: key.into(),
+        role: j.spec.role,
+        project: String::new(),
         kind: "image".into(),
+        use_: "image".into(),
         size: 0,
         builder: id.into(),
         evicted_on: Default::default(),
-        pins: vec![],
+        pins: Default::default(),
         last_used: 100,
     };
     (j, row)

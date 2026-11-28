@@ -1,199 +1,79 @@
 //! The operator's view of waits (Task 33): what a waiting job says when its wait starts, changes and goes on, the wait
-//! history in `runtime.db` (`rq_wait`, migration 18) that `jobs why` shows, a waiter's place line, and the stuck report a
-//! guard stop leaves as a file.
+//! history `jobs why` shows (a view of the job store's phase history, `job_event`), a waiter's place line, and the
+//! stuck report a guard stop leaves as a file.
 //!
-//! The log is pure: it is told what each waiting job waits for and when, and answers with what to say and which rows
-//! to keep. The queue feeds it; the storage functions take a connection, so a test runs them on a fresh `runtime.db`.
+//! Both are pure. A job's waits are read off its phase history ([`rows`]); the queue keeps no wait of its own. What the
+//! announcements said last is the one thing kept beside the store ([`Said`]): it is no job's state, only what the user
+//! was told, and a job leaves it when it no longer waits.
 
+use super::job::render::kind;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// How often a wait that goes on is said again, seconds (the user, 2026-11-06).
 pub const REPEAT_S: u64 = 300;
 
-/// How long the history keeps a wait after it ended, seconds.
-pub const KEEP_S: u64 = 14 * 24 * 3600;
-
-/// One wait of one job, as `rq_wait` keeps it.
+/// One wait of one job, as its phase history has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaitRow {
-    pub job: String,
     /// When it began (epoch seconds).
     pub at: u64,
-    /// What it waited for, in words that do not change with the numbers in them.
-    pub kind: String,
     /// The reason as it was when the wait began.
     pub reason: String,
     /// When it ended; none while it goes on.
     pub ended: Option<u64>,
 }
 
-/// What a reason text is about: the text without its digits, so "needs 8000 MiB, 4000 free" and "needs 8000 MiB, 4100
-/// free" are one kind and a move to "the machine is on battery" is another.
-pub fn kind_of(reason: &str) -> String {
-    let bare: String = reason
-        .chars()
-        .map(|c| if c.is_ascii_digit() { ' ' } else { c })
-        .collect();
-    bare.split_whitespace().collect::<Vec<_>>().join(" ")
+/// A job's waits from its phase HISTORY (each step's time, and its wait's words when it was queued then; none when it
+/// was not), oldest first: steps of one kind ([`kind`]) are one wait, which ends at the next step of another.
+pub fn rows(history: &[(u64, Option<String>)]) -> Vec<WaitRow> {
+    let mut out: Vec<WaitRow> = vec![];
+    for (at, text) in history {
+        if let Some(open) = out.last_mut().filter(|r| r.ended.is_none()) {
+            if text.as_deref().map(kind) == Some(kind(&open.reason)) {
+                continue;
+            }
+            open.ended = Some(*at);
+        }
+        if let Some(t) = text {
+            out.push(WaitRow {
+                at: *at,
+                reason: t.clone(),
+                ended: None,
+            });
+        }
+    }
+    out
 }
 
-/// What one look at a waiting job came to: the line to say (if any) and the rows to write.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Seen {
-    pub say: Option<String>,
-    pub rows: Vec<WaitRow>,
-}
-
-struct Open {
-    at: u64,
-    kind: String,
-    reason: String,
-    said: u64,
-}
-
-/// The most closed waits kept in memory per job (the database keeps them all for 14 days).
-const RECENT: usize = 8;
-
-/// The waits that go on now, and each job's last closed ones (what `why` shows without a read of the database).
+/// What the announcements said last of each waiting job: the kind of its wait and when.
 #[derive(Default)]
-pub struct WaitLog {
-    open: BTreeMap<String, Open>,
-    closed: BTreeMap<String, Vec<WaitRow>>,
+pub struct Said {
+    last: BTreeMap<String, (String, u64)>,
 }
 
-impl WaitLog {
-    /// JOB waits for REASON at NOW. The first look says it (start), a look at another kind says it again (change), and
-    /// a wait that goes on is said every [`REPEAT_S`] seconds.
-    pub fn observe(&mut self, job: &str, reason: &str, now: u64) -> Seen {
-        let kind = kind_of(reason);
-        match self.open.get_mut(job) {
-            None => {
-                self.open.insert(
-                    job.to_string(),
-                    Open {
-                        at: now,
-                        kind: kind.clone(),
-                        reason: reason.to_string(),
-                        said: now,
-                    },
-                );
-                Seen {
-                    say: Some(format!("job {job} waits: {reason}")),
-                    rows: vec![row(job, now, &kind, reason, None)],
-                }
-            }
-            Some(o) if o.kind != kind => {
-                let closed = row(job, o.at, &o.kind, &o.reason, Some(now));
-                *o = Open {
-                    at: now,
-                    kind: kind.clone(),
-                    reason: reason.to_string(),
-                    said: now,
-                };
-                let list = self.closed.entry(job.to_string()).or_default();
-                list.push(closed.clone());
-                if list.len() > RECENT {
-                    list.remove(0);
-                }
-                Seen {
-                    say: Some(format!("job {job} now waits: {reason}")),
-                    rows: vec![closed, row(job, now, &kind, reason, None)],
-                }
-            }
-            Some(o) if now.saturating_sub(o.said) >= REPEAT_S => {
-                o.said = now;
-                Seen {
-                    say: Some(format!(
-                        "job {job} still waits ({} min): {reason}",
-                        now.saturating_sub(o.at) / 60
-                    )),
-                    rows: vec![],
-                }
-            }
-            Some(_) => Seen::default(),
-        }
+impl Said {
+    /// JOB waits for REASON since SINCE, at NOW: the line to say, if any. A wait not said yet is said (start), one of
+    /// another kind is said again (change), and one that goes on is said every [`REPEAT_S`] seconds.
+    pub fn say(&mut self, job: &str, reason: &str, since: u64, now: u64) -> Option<String> {
+        let k = kind(reason);
+        let line = match self.last.get(job) {
+            None => format!("job {job} waits: {reason}"),
+            Some((was, _)) if *was != k => format!("job {job} now waits: {reason}"),
+            Some((_, said)) if now.saturating_sub(*said) >= REPEAT_S => format!(
+                "job {job} still waits ({} min): {reason}",
+                now.saturating_sub(since) / 60
+            ),
+            Some(_) => return None,
+        };
+        self.last.insert(job.to_string(), (k, now));
+        Some(line)
     }
 
-    /// JOB no longer waits at NOW (it started, or ended): its open wait is closed.
-    pub fn end(&mut self, job: &str, now: u64) -> Option<WaitRow> {
-        let closed = self
-            .open
-            .remove(job)
-            .map(|o| row(job, o.at, &o.kind, &o.reason, Some(now)))?;
-        let list = self.closed.entry(job.to_string()).or_default();
-        list.push(closed.clone());
-        if list.len() > RECENT {
-            list.remove(0);
-        }
-        Some(closed)
+    /// Only the jobs of WAITING still wait: the rest leave (a job that waits again later is a start again).
+    pub fn retain(&mut self, waiting: &[String]) {
+        self.last.retain(|j, _| waiting.contains(j));
     }
-
-    /// JOB's closed waits, then the one that goes on, as `jobs why` words them.
-    pub fn lines(&self, job: &str, now: u64) -> Vec<String> {
-        let mut rows = self.closed.get(job).cloned().unwrap_or_default();
-        if let Some(o) = self.open.get(job) {
-            rows.push(row(job, o.at, &o.kind, &o.reason, None));
-        }
-        history_lines(&rows, now)
-    }
-
-    /// The jobs whose wait goes on.
-    pub fn open_jobs(&self) -> Vec<String> {
-        self.open.keys().cloned().collect()
-    }
-
-    /// Forgets the jobs not in LIVE (their rows are in the database).
-    pub fn retain(&mut self, live: &[String]) {
-        self.closed.retain(|j, _| live.contains(j));
-    }
-}
-
-fn row(job: &str, at: u64, kind: &str, reason: &str, ended: Option<u64>) -> WaitRow {
-    WaitRow {
-        job: job.to_string(),
-        at,
-        kind: kind.to_string(),
-        reason: reason.to_string(),
-        ended,
-    }
-}
-
-/// Keeps ROWS (an open wait is written again when it closes).
-pub fn save(c: &urdr::Connection, rows: &[WaitRow]) -> Result<(), urdr::Error> {
-    for r in rows {
-        c.execute(
-            "insert or replace into rq_wait(job, at, kind, reason, ended) values (?1, ?2, ?3, ?4, ?5)",
-            (&r.job, r.at as i64, &r.kind, &r.reason, r.ended.map(|e| e as i64)),
-        )?;
-    }
-    Ok(())
-}
-
-/// JOB's waits, oldest first.
-pub fn history(c: &urdr::Connection, job: &str) -> Result<Vec<WaitRow>, urdr::Error> {
-    let mut st =
-        c.prepare("select job, at, kind, reason, ended from rq_wait where job = ?1 order by at")?;
-    let rows = st
-        .query_map([job], |r| {
-            Ok(WaitRow {
-                job: r.get(0)?,
-                at: r.get::<_, i64>(1)?.max(0) as u64,
-                kind: r.get(2)?,
-                reason: r.get(3)?,
-                ended: r.get::<_, Option<i64>>(4)?.map(|e| e.max(0) as u64),
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
-}
-
-/// Drops the waits that ended more than [`KEEP_S`] before NOW.
-pub fn prune(c: &urdr::Connection, now: u64) -> Result<usize, urdr::Error> {
-    Ok(c.execute(
-        "delete from rq_wait where ended is not null and ended < ?1",
-        [now.saturating_sub(KEEP_S) as i64],
-    )?)
 }
 
 /// `jobs why`'s history lines: each wait with its length ("waited 12 min for ...", "waits since ...").
@@ -302,81 +182,61 @@ pub fn write_report(
 mod tests {
     use super::*;
 
-    fn db(dir: &Path) -> urdr::Connection {
-        let (store, _h) = crate::runtime_db::open(dir).unwrap();
-        store.shutdown();
-        urdr::Connection::open(dir.join("runtime.db")).unwrap()
-    }
-
     /// [D] pure: a wait is said when it starts, when its kind changes and every five minutes while it lasts, and not
-    /// in between; a change of numbers inside one kind is no change.
+    /// in between; a change of numbers inside one kind is no change; a job that stopped waiting starts again.
     #[test]
     fn a_wait_is_announced_at_start_on_a_change_and_every_five_minutes() {
-        let mut w = WaitLog::default();
-        let s = w.observe("j1", "needs 8000 MiB, 1000 free", 1000);
+        let mut w = Said::default();
         assert_eq!(
-            s.say.as_deref(),
+            w.say("j1", "needs 8000 MiB, 1000 free", 1000, 1000)
+                .as_deref(),
             Some("job j1 waits: needs 8000 MiB, 1000 free")
         );
-        assert_eq!(s.rows.len(), 1);
         // the numbers move, the kind does not: silent
+        assert_eq!(w.say("j1", "needs 8000 MiB, 2000 free", 1000, 1060), None);
+        // a new kind: said
         assert_eq!(
-            w.observe("j1", "needs 8000 MiB, 2000 free", 1060),
-            Seen::default()
-        );
-        // a new kind: said, and the old row closes
-        let s = w.observe("j1", "the machine is on battery", 1100);
-        assert_eq!(
-            s.say.as_deref(),
+            w.say("j1", "the machine is on battery", 1100, 1100)
+                .as_deref(),
             Some("job j1 now waits: the machine is on battery")
         );
-        assert_eq!(s.rows[0].ended, Some(1100));
-        assert_eq!(s.rows[1].ended, None);
         // five minutes after the last saying: again, with the length of the wait
-        assert_eq!(w.observe("j1", "the machine is on battery", 1399).say, None);
-        let s = w.observe("j1", "the machine is on battery", 1400);
+        assert_eq!(w.say("j1", "the machine is on battery", 1100, 1399), None);
         assert_eq!(
-            s.say.as_deref(),
+            w.say("j1", "the machine is on battery", 1100, 1400)
+                .as_deref(),
             Some("job j1 still waits (5 min): the machine is on battery")
         );
-        // ended: its last row closes, and the next wait is a start again
-        let closed = w.end("j1", 1500).unwrap();
-        assert_eq!((closed.at, closed.ended), (1100, Some(1500)));
-        assert!(w.observe("j1", "x", 1600).say.unwrap().contains("waits:"));
+        // it no longer waits: the next wait is a start again
+        w.retain(&[]);
+        assert!(w.say("j1", "x", 1600, 1600).unwrap().contains("waits:"));
     }
 
-    /// [D] a fresh runtime.db: the history keeps each wait, `why` reads it back oldest first, and the 14-day prune
-    /// drops only waits that ended before it.
+    /// [D] pure: a job's waits are its phase history's queued steps, one per kind, each ended by the next step of
+    /// another kind (or by the job leaving the queue); `why` words them oldest first.
     #[test]
-    fn the_wait_history_is_kept_and_pruned() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        let mut w = WaitLog::default();
-        let mut all = w.observe("j", "needs 100 MiB", 100).rows;
-        all.extend(w.observe("j", "the machine is on battery", 200).rows);
-        all.extend(w.end("j", 300));
-        save(&c, &all).unwrap();
-        let h = history(&c, "j").unwrap();
-        assert_eq!(h.len(), 2);
-        assert_eq!((h[0].at, h[0].ended), (100, Some(200)));
-        assert_eq!((h[1].at, h[1].ended), (200, Some(300)));
+    fn the_wait_history_is_read_off_the_phase_history() {
+        let w = |t: &str| Some(t.to_string());
+        let history = [
+            (100, w("needs 100 MiB")),
+            (150, w("needs 120 MiB")),
+            (200, w("the machine is on battery")),
+            (300, None),
+            (400, w("r1: unreachable")),
+        ];
+        let r = rows(&history);
         assert_eq!(
-            history_lines(&h, 400),
+            r.iter().map(|r| (r.at, r.ended)).collect::<Vec<_>>(),
+            [(100, Some(200)), (200, Some(300)), (400, None)]
+        );
+        assert_eq!(
+            history_lines(&r, 460),
             [
                 "waited 1 min for: needs 100 MiB",
-                "waited 1 min for: the machine is on battery"
+                "waited 1 min for: the machine is on battery",
+                "waiting for 1 min: r1: unreachable"
             ]
         );
-        // an open wait is never pruned
-        let mut open = w.observe("k", "needs 5 MiB", 150).rows;
-        save(&c, &open.split_off(0)).unwrap();
-        assert_eq!(
-            prune(&c, 300 + KEEP_S - 1).unwrap(),
-            1,
-            "only the one ended before the cut"
-        );
-        assert_eq!(prune(&c, 300 + KEEP_S + 1).unwrap(), 1);
-        assert_eq!(history(&c, "k").unwrap().len(), 1);
     }
 
     /// [D] pure: places count oldest first and the head's need is said to everyone behind it.

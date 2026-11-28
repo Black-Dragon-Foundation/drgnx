@@ -1569,36 +1569,50 @@ fn priority_of_is_the_designs_table() {
         }
     }
 }
-fn present(key: &str, kind: &str, runner: &str, size: u64) -> artifacts::Row {
-    artifacts::Row {
-        key: forseti::ArtifactKey(key.into()),
+/// Artifact KEY of KIND, SIZE bytes, built on RUNNER: its row, and where its build passed.
+fn present(key: &str, kind: &str, runner: &str, size: u64) -> (jb::ArtifactRow, String) {
+    let row = jb::ArtifactRow {
+        key: key.into(),
         role: forseti::Role::Author,
-        project: forseti::ProjectId("p".into()),
+        project: "p".into(),
         kind: kind.into(),
         use_: "ro".into(),
-        route: None,
-        runner: Some(runner.into()),
-        job: None,
-        state: artifacts::State::Present,
         size,
-        made: 1,
-        last_used: 2,
+        builder: format!("b{}", &key[..8]),
+        evicted_on: BTreeSet::new(),
         pins: BTreeSet::new(),
-    }
+        last_used: 2,
+    };
+    (row, runner.into())
 }
 
-fn with_artifacts(rows: Vec<artifacts::Row>) -> (tempfile::TempDir, Arc<Queue>) {
+/// A queue whose store holds ROWS, each present where its build job passed.
+fn with_artifacts(rows: Vec<(jb::ArtifactRow, String)>) -> (tempfile::TempDir, Arc<Queue>) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
-    q.restore_kept(Kept {
-        rows: vec![],
-        history: vec![],
-        prefs: vec![],
-        artifacts: rows,
-        records: vec![],
-        unit_lists: vec![],
-        graph: vec![],
-    });
+    {
+        let mut st = q.lock();
+        for (row, runner) in rows {
+            let ctx = jb::testkit::ctx(1);
+            let mut b = jb::testkit::job(&row.builder, &[]);
+            b.kind = jb::Kind::Build;
+            b.builds = Some(row.key.clone());
+            st.store.put_artifact(&row).unwrap();
+            st.store.submit(b, &ctx).unwrap();
+            let site = if runner == LOCAL {
+                jb::Site::Local
+            } else {
+                jb::Site::Runner(runner)
+            };
+            for ev in [
+                jb::Event::Placed { site, attempt: 1 },
+                jb::Event::Accepted,
+                jb::Event::Verdict(forseti::Verdict::Pass),
+            ] {
+                st.store.apply(&row.builder, ev, &ctx).unwrap();
+            }
+        }
+    }
     (dir, q)
 }
 
@@ -1656,8 +1670,8 @@ fn retire_lets_go_of_the_pins_a_worktree_held() {
     let (_d, q) = with_artifacts(vec![present(&a, "image", "box", 9)]);
     {
         let mut st = q.lock();
-        st.artifacts.pin(&forseti::ArtifactKey(a.clone()), "/w/one");
-        st.artifacts.pin(&forseti::ArtifactKey(a.clone()), "user");
+        artifacts::pin(&mut st.store, &a, "/w/one", true);
+        artifacts::pin(&mut st.store, &a, "user", true);
     }
     assert_eq!(q.retire(&["/w/two".into()]), 0);
     assert_eq!(q.retire(&["/w/one".into()]), 1);
