@@ -298,7 +298,7 @@ fn a_wait_on_machines_ends_at_its_deadline_naming_each() {
     let Phase::Ready { deadline, .. } = &p else {
         panic!("it waits: {p:?}");
     };
-    assert_eq!(*deadline, Some(101 + LIMIT_S));
+    assert_eq!(*deadline, Some(100 + LIMIT_S));
     let waiting = super::phase::Job { phase: p, ..j };
     let (p, _) = transition(&waiting, &Event::Clock, &ctx(102 + LIMIT_S)).unwrap();
     assert!(
