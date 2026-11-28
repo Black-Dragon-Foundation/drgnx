@@ -572,8 +572,11 @@ fn judge_run(
         Verdict::Red if disturbed => {
             Verdict::Suspect("disturbed: paused or evicted while it ran".into())
         }
-        // a report the preset names and the stage did not write: the stage's red, said in its log
-        Verdict::Pass if missing.is_some() => Verdict::Red,
+        // a report the preset names and the stage did not write: said in its log, and the stage's red when it must show
+        // rows (every stage of a preset carries the report; a build or a lint never writes one)
+        Verdict::Pass if missing.is_some() && spec.expect.min_ran.is_some_and(|n| n > 0) => {
+            Verdict::Red
+        }
         v => v,
     };
     let infra = match &verdict {

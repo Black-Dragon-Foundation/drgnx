@@ -5773,8 +5773,9 @@ stage gets the same over the worktree, so a run never changes the tree whose key
   (`/work/DIR/target`, `overlay::output_inside`), where the tool writes it by default whatever its point; `{out:NAME}`
   names the same place. So the build stage's `build/` is the next stage's.
 - **The report** (the preset's `[results] report`, `Derived::report`) is read where the stage wrote it: the upper
-  folder, or the output folder it is under. A report the preset names that the stage did not write makes its pass red,
-  the log naming the file.
+  folder, or the output folder it is under. A report the preset names that the stage did not write is said in the log,
+  naming the file, and makes its pass red when the stage must show rows (`Expect::min_ran`); every stage of a preset
+  carries the report, and a build or a lint never writes it, so otherwise the exit decides.
 - **Disk.** The layer is under the attempt folder, so the disk watch counts it; past the job's `disk_gib` the job stops
   as `infra: disk` whatever the free space.
 

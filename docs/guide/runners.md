@@ -12,7 +12,8 @@ of its own on the runner's disk, so nothing it writes reaches your tree, another
 the layer is removed when the stage ends and counts against the stage's `disk_gib`. The build folders your toolchain's
 preset declares (`target`, `node_modules`, `build`) are kept between runs on that runner and shared by the stages of
 one toolchain, so a test stage finds what its build stage built. A stage whose preset names a report (`junit.xml`) and
-that ends without writing it fails, its log naming the file. A stage that must change your tree says `writes` in the
+that ends without writing it says so in its log, naming the file; it fails when it must show rows (`min_ran`), and
+otherwise its exit code decides (a build or a lint of that preset never writes the report). A stage that must change your tree says `writes` in the
 project file and gets a private copy whose changes come back.
 
 ## Upgrades
