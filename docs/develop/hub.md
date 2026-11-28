@@ -914,10 +914,11 @@ in the same transaction as the change they record:
   settles the card with choice `raise` and `data.raised` in one write (a second raise is refused), then
   `Budgets::raise` merges the new limits over the scope's other units and keeps a joint scope joint. What still holds
   a session is `Budgets::holder_of_session`: the nearest scope on its chain whose own limit its spend has reached. A
-  free session of the card is sent the wheel's no-change give ("Continue.", key `wheel:resumed`) through
-  `Agents::resume_paused`, which does nothing to a session the user's wheel holds (a pause cancels the turn, so a
-  queue delivery alone would leave it idle); a job's card then resumes the job through `fallback::resume`, unless a
-  scope above its run still holds it. `fallback::resume` skips every session a holder still holds.
+  free session of the card has the budget's pause of its running turn dropped (`Agents::drop_pending`) and the
+  budget's hold on its queue lifted by its owner (`Agents::lift_budget`); with `resume` the wheel's no-change give
+  ("Continue.", key `wheel:resumed`) goes first (a pause cancels the turn, so a lift alone would leave it idle), and
+  another source's hold (the user's wheel, a Stop) still holds it; a job's card then resumes the job through
+  `fallback::resume`, unless a scope above its run still holds it. `fallback::resume` skips every session a holder still holds.
 - **Retention:** the hub's housekeeping runs the daily prune (`norn::write::prune`): by age once a
   day, and on every call the row cap.
 
