@@ -45,8 +45,9 @@ the tool's own exact-match flag goes in the stage's `run` before the argv item `
 
 - `default-pipeline = "quick"` (top level) names the pipeline `jobs check` runs when no stage word is given.
 - `tools = ["sh", "cargo"]` (top level for every stage, and on a stage for its own) lists programs the stage's image must
-  have. The runner looks each up before the command starts; a missing one ends the job with 127 and
-  `toolcheck: the image has no cargo` in its log, not a confusing failure later.
+  have. Whichever machine runs the stage (this one or a runner) looks each up in the stage's image before its command
+  starts, whatever command that is (a stage split into units runs only the units that need it); a missing one ends
+  the job with 127 and `toolcheck: the image has no cargo` in its log, not a confusing failure later.
 - `wall-min = 60` is a stage's wall-clock limit in minutes (a stage's `timebox` wins when both are set). It is
   scheduling-only: it never changes a key.
 

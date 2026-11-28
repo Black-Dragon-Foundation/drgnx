@@ -336,23 +336,6 @@ fn wall_min(c: &Canon) -> Option<u64> {
     }
 }
 
-/// ARGV behind a look for each of TOOLS on the image's path: a missing one ends the job with 127, saying which, before
-/// the command starts.
-pub fn toolcheck_argv(tools: &[String], argv: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = [
-        "sh",
-        "-c",
-        "for t in $1; do command -v \"$t\" >/dev/null 2>&1 || { echo \"toolcheck: the image has no $t\" >&2; exit 127; }; done; shift; exec \"$@\"",
-        "toolcheck",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    out.push(tools.join(" "));
-    out.extend(argv);
-    out
-}
-
 fn steps_of(c: &Canon) -> Vec<Vec<String>> {
     match c.get("steps") {
         Some(Canon::List(l)) => l
@@ -686,15 +669,14 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         }
         (None, true) => {}
     }
-    // the programs the stage's image must have (the pack's, then the stage's own): looked up before the command starts
+    // the programs the stage's image must have (the pack's, then the stage's own): the job's own, looked up in its image
+    // before its command by whichever machine runs it (`forseti::toolcheck`), whatever command a units plan puts there
+    let mut tools: Vec<String> = vec![];
     if !e.host {
-        let mut tools = found.pack.tools.clone();
+        tools = found.pack.tools.clone();
         tools.extend(strs(&canon, "tools"));
         tools.sort();
         tools.dedup();
-        if !tools.is_empty() {
-            argv = toolcheck_argv(&tools, argv);
-        }
     }
     let timing = str_of(&canon, "lane").as_deref() == Some("timing");
     let class = e.class;
@@ -711,6 +693,10 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     ];
     if timing {
         flags.push("lane:timing".into());
+    }
+    // a pass with a toolcheck is not one without
+    if !tools.is_empty() {
+        flags.push(format!("tools:{}", tools.join(",")));
     }
     let toolchain = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
     let ident = if timing || cx.req.fresh {
@@ -746,6 +732,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         expand: true,
         io_heavy: class == Class::IoHeavy,
         host: e.host,
+        tools,
         tmp_disk: e.tmp_disk,
         git_ro: str_of(&canon, "git").as_deref() == Some("ro"),
         unit_mib: match canon.get("unit-mib") {

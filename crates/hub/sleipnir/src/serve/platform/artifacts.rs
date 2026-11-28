@@ -283,11 +283,14 @@ pub(super) fn prepare(
         ctx.out = Some(OUT_INSIDE.into());
         out = Some(part);
     }
-    // the argv and the variables
+    // the argv and the variables; the job's tools are looked up in its image before its command, whatever command it is
+    // now (the pack's, or a units plan's)
     let argv = match build {
         Some(b) => command::container_argv(&b.steps, &ctx)?,
-        None if spec.derived.expand => expand::expand(&spec.command, &ctx)?,
-        None => spec.command.clone(),
+        None if spec.derived.expand => {
+            forseti::toolcheck::argv(&spec.derived.tools, expand::expand(&spec.command, &ctx)?)
+        }
+        None => forseti::toolcheck::argv(&spec.derived.tools, spec.command.clone()),
     };
     let mut pairs: Vec<(String, String)> = vec![];
     for c in &spec.derived.caches {

@@ -58,6 +58,13 @@ jobs, features, and `others`, the other schedulers' reservations.
 `Limits::with_io_pct(pct)` sets the IO limit from the runner's `--io-pct` (the desktop passes 35). `Limits::fixed_slots(n)`
 admits by count only, for a hub with no Linux probe (macOS). jobq fills `Limits` from its own configuration.
 
+**The toolcheck** (`toolcheck`): `Derived::tools` are the programs a job's image must have (its project file's
+`tools`). They are the job's, not its command's: each executor runs the job's final command through
+`toolcheck::argv(tools, argv)`, the hub's own container jobs at launch (`exec::running`) and a runner's in
+`serve::platform::artifacts::prepare`. So a command a units plan put in place of the pack's is checked too, and a
+missing tool ends the job with 127 and `toolcheck: the image has no NAME`
+(`a_runner_stage_whose_image_lacks_a_tool_ends_with_the_toolcheck`).
+
 ## The disk (`disk`)
 
 The editing-model design's §4.8, as rules the runner's guard (`sleipnir::sync::guard`) and the hub's register
@@ -288,7 +295,9 @@ warm, disk_gib }` (`disk_gib`: its build dir plus outputs, measured by the runne
   (`dialect::class_of`: `all`, `prefix`, `alt`, `other`; two dialects never share a key) and the tree's
   size bucket (`Derived::tree_bucket`, `floor(log2(MiB))` of the frozen tree, set by the hub at submit); or else the
   command with paths normalised (the job's tree and any `.claude/worktrees/<name>` path become `{tree}`, a
-  `.claude/tmp` path `{tmp}`), so one command run from two worktrees has one history. Two selections of one class
+  `.claude/tmp` path `{tmp}`), so one command run from two worktrees has one history. Both end with the job's project:
+  two projects' stages of one name are two histories, so one's fast runs never size another's time box
+  (`two_projects_with_one_suite_keep_their_own_history`). Two selections of one class
   share an expected time and memory; a tree ten times bigger keeps its own.
 - **`expected(rows, other, speed_ratio, suite_default)`**: the median time of the last 5 undisturbed runs on this
   machine, with their mean CPU and the p95 of their peak memory; else the same from other machines' rows, the time ×

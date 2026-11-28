@@ -372,6 +372,12 @@ impl Inner {
     ) -> Result<(), Refusal> {
         // a suite whose rows a runner may split runs here whole
         spec.argv = local_argv(&spec.argv, spec.place.suite.as_ref());
+        // a stage's tools are looked up in its image before its command, as a runner does (`forseti::toolcheck`)
+        if spec.container.is_some()
+            && let Some(p) = &spec.place.pack
+        {
+            spec.argv = forseti::toolcheck::argv(&p.derived.tools, spec.argv);
+        }
         let name = self.hooks.systemd.then(|| unit::unit_name(id));
         let mut relay = None;
         // a keyed command job asks the hub for its keys on a socket of its own, through drgnx-key in front of it; a
