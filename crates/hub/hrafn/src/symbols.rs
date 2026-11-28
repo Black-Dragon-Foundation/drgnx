@@ -366,13 +366,13 @@ pub async fn find(store: &CodeStore, view: View, f: &Find) -> Result<Found, Symb
                     doc1: r.doc1,
                     container,
                     class: r.class,
-                    blob: String::new(),
+                    blob: r.blob,
                 });
             }
             Ok(Found {
                 matched,
                 hits,
-                epoch: 0,
+                epoch: crate::snapshot::read_epoch(c)?,
             })
         })
         .await?;
@@ -490,8 +490,8 @@ pub async fn outline(store: &CodeStore, view: View, path: &str) -> Result<Outlin
                 entries: entries(c, &path, &blob)?,
                 path: path.clone(),
                 lang,
-                blob: String::new(),
-                epoch: 0,
+                epoch: crate::snapshot::read_epoch(c)?,
+                blob,
             }))
         })
         .await?;

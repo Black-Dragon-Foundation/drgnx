@@ -290,29 +290,22 @@ fn branch_switch_embeds_only_the_diff() {
     })
 }
 
-/// Pattern D (Task 12). A schema-7 store (vectors in its own `vec` table) opens at schema 8 without that table, and
-/// every key is embedded again into the cache.
+/// Pattern D (no migrations before the launch). A store of another schema version (here an old one, with its vectors
+/// in its own `vec` table) is not migrated: it is made anew at the schema's version, and the next pass rebuilds it
+/// from the tree, every key embedded again into the cache.
 #[test]
-fn v8_drops_vec_and_reembeds() {
+fn a_store_of_another_schema_is_rebuilt() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("old.db");
         {
             let c = rusqlite::Connection::open(&file).unwrap();
-            c.execute_batch("create table meta(key text primary key, value text not null)")
-                .unwrap();
-            for (v, sql) in hrafn::MIGRATIONS.iter().filter(|(v, _)| *v <= 7) {
-                c.execute_batch(sql).unwrap();
-                c.execute(
-                    "insert or replace into meta(key, value) values ('schema', ?1)",
-                    [v.to_string()],
-                )
-                .unwrap();
-            }
-            c.execute(
-                "insert into vec(model, kind, dims, key, bits, vec, scale, last_used)
-                 values ('m', 0, 4, x'00', 8, x'00', 1.0, 1)",
-                [],
+            c.execute_batch(
+                "create table meta(key text primary key, value text not null);
+                 insert into meta(key, value) values ('schema', '7');
+                 create table vec(model text, kind integer, dims integer, key blob, bits integer, vec blob,
+                   scale real, last_used integer);
+                 insert into vec values ('m', 0, 4, x'00', 8, x'00', 1.0, 1);",
             )
             .unwrap();
         }
@@ -331,8 +324,8 @@ fn v8_drops_vec_and_reembeds() {
             })
             .await
             .unwrap();
-        // migrated to the last schema (v8 dropped `vec`)
-        let latest = hrafn::schema::MIGRATIONS.last().unwrap().0.to_string();
+        // made anew: the schema's version, and nothing of the old file
+        let latest = hrafn::schema::SCHEMA_VERSION.to_string();
         assert_eq!((tables, schema), (0, Some(latest)));
         let cache = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
         let tree = Tree::new(&[("a.el", A), ("b.el", B)]);

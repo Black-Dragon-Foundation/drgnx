@@ -6,12 +6,13 @@
 //! is for reads: its closures run with `query_only` set, so a read that tries to write fails. The methods below that
 //! write (`put_file`, `write_file`, `tree_mark`, …) are shapes of one [`Change`] each.
 
-use crate::schema::MIGRATIONS;
+use crate::schema::{MIGRATIONS, SCHEMA_VERSION};
 use crate::snapshot::{Change, Content, Outcome};
 use crate::tree::View;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::fmt;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use urdr::{Handle, Mode, Store, StoreSpec};
@@ -262,10 +263,37 @@ pub(crate) fn ensure_vc(c: &Connection, attached: &Attached, path: &Path) -> rus
     Ok(())
 }
 
+/// The store at PATH removed (with its WAL and shared-memory files) when its schema is not [`SCHEMA_VERSION`] (an
+/// unreadable one counts as another), so it is made anew.
+fn rebuild_if_other_schema(path: &Path) -> Result<(), StoreError> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let found = urdr::open_readonly(path)
+        .ok()
+        .and_then(|c| urdr::meta(&c, "schema").ok().flatten());
+    if found.as_deref() == Some(SCHEMA_VERSION.to_string().as_str()) {
+        return Ok(());
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let dir = eitri::open_path(dir, eitri::Kind::Dir).map_err(|e| StoreError::Io(e.into()))?;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut leaf = name.to_os_string();
+        leaf.push(suffix);
+        eitri::remove_beneath(dir.fd.as_fd(), Path::new(&leaf))
+            .map_err(|e| StoreError::Io(e.into()))?;
+    }
+    Ok(())
+}
+
 impl CodeStore {
-    /// Open (creating and migrating) the store at `path`, WAL, mode 0600. The binary passes
-    /// `<state>/code/<project-id>.db`.
+    /// Open (creating) the store at `path`, WAL, mode 0600. The binary passes `<state>/code/<project-id>.db`. A store
+    /// of another schema version is not migrated: it is removed and made anew, and the next pass rebuilds it from the
+    /// tree (no migrations before the launch; [`crate::schema`]).
     pub fn open(path: &Path) -> Result<CodeStore, StoreError> {
+        rebuild_if_other_schema(path)?;
         let (store, handle) = Store::spawn(StoreSpec {
             path: path.to_path_buf(),
             mode: Mode::ReadWrite {

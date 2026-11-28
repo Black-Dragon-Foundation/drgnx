@@ -36,9 +36,9 @@ fn file(path: &str) -> FileRow {
     }
 }
 
-/// The schema the store's last migration makes.
+/// The schema's version.
 fn latest() -> String {
-    hrafn::schema::MIGRATIONS.last().unwrap().0.to_string()
+    hrafn::schema::SCHEMA_VERSION.to_string()
 }
 
 #[test]
