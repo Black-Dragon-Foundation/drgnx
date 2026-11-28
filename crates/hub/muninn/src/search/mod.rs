@@ -264,7 +264,7 @@ impl Search {
                     engine::KeepWarm::OnDemand => format!("the engine ({} on {device})", gguf.id),
                 },
                 ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
-                ubatch: engine::UBATCH,
+                ubatch: hrafn_embed::models::QWEN3_MAX_TOKENS,
                 idle: engine::IDLE,
                 selfcheck: gguf
                     .selfcheck()

@@ -1768,10 +1768,12 @@ hub's clock) without one, and started again, once, when it dies inside a request
   spec's whole context (8,192) when the device's free memory and `search.vram-limit` allow it, so a longer request goes
   to the running engine: a start (process, model, self-check) cost 543 ms on an RX 7900 XTX against 22 ms for one
   text's embed, and made one edit's tier 2 take 622 ms (Hrafn Task 33). Without the memory, CTX is the longest text
-  rounded up to 512 and a request that needs more starts the engine again with more. UB, the physical batch, is one
-  request's tokens (`engine::UBATCH`, 2,048), at most CTX: at the whole context the first index of 277 chunks took
-  13.9 s on the RX 7900 XTX against 7.6 s. A longer text goes alone, and llama.cpp splits it over physical batches
-  (last-token pooling allows that). Vectors come back in the caller's order, normalised.
+  rounded up to 512 and a request that needs more starts the engine again with more. UB, the physical batch, is
+  `engine::PHYSICAL_BATCH` (2,048 real tokens), at most CTX: at the whole context the first index of 277 chunks took
+  13.9 s on the RX 7900 XTX against 7.6 s. The hub's `ubatch` (a request's budget) is the whole context, and it counts
+  a token per byte, so a request holds fewer real tokens; a longer request or text is split over physical batches by
+  llama.cpp (last-token pooling allows that). That index took 6.2 s so, against 7.2 s at 2,048 a request. Vectors come
+  back in the caller's order, normalised.
 - **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
   tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question is being
   embedded, so a question waits for at most the one document request in flight. A search on a hub whose entity pass

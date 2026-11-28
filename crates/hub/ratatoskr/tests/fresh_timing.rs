@@ -12,7 +12,8 @@
 //! Run it alone on the machine's GPU: `cargo test -p ratatoskr --features test-hooks --test timing --release --
 //! --ignored --nocapture --test-threads 1 fresh_timing::`, with `DRGNX_TEST_ENGINE` (the engine's `llama-server`),
 //! `DRGNX_TEST_GGUF` (the default model's GGUF) and `DRGNX_TEST_DEVICE` (the llama.cpp device: `ROCm0`, `CUDA0`);
-//! `DRGNX_TEST_CORPUS` names the corpus folder when the binary runs away from the checkout it was built in.
+//! `DRGNX_TEST_CORPUS` names the corpus folder when the binary runs away from the checkout it was built in, and
+//! `DRGNX_TEST_REQUEST_TOKENS` one request's token budget when it is to be compared with the hub's.
 
 use hrafn::{Query, Scope, missing, search};
 use ratatoskr::search::EMBED_TEXT_VERSION;
@@ -87,7 +88,10 @@ fn engine() -> Arc<LocalEngine> {
         record: (gguf.record)(EMBED_TEXT_VERSION),
         label: format!("the engine ({} on the row's device)", gguf.id),
         ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
-        ubatch: ratatoskr::search::engine::UBATCH,
+        ubatch: std::env::var("DRGNX_TEST_REQUEST_TOKENS")
+            .map_or(hrafn_embed::models::QWEN3_MAX_TOKENS, |v| {
+                v.parse().unwrap()
+            }),
         idle: ratatoskr::search::engine::IDLE,
         selfcheck: gguf
             .selfcheck()

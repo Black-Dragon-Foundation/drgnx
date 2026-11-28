@@ -8,9 +8,11 @@
 //!   device's free memory and `search.vram-limit` allow it, so a longer request later goes to the running process (a
 //!   start costs the process, the model and the self-check: 543 ms on an RX 7900 XTX, against 22 ms for one text's
 //!   embed). Else it is the longest text of the request rounded up to 512, and a request that needs more starts it again
-//!   with more. UB, the physical batch, is the spec's `ubatch` (one request's tokens, [`UBATCH`]), at most CTX: a physical
-//!   batch of the whole context made the first index 1.8 times slower (13.9 s against 7.6 s for 277 chunks on the RX
-//!   7900 XTX). A longer text goes alone, and llama.cpp splits it over physical batches (last-token pooling allows it).
+//!   with more. UB, the physical batch, is [`PHYSICAL_BATCH`] real tokens, at most CTX: a physical batch of the whole
+//!   context made the first index 1.8 times slower (13.9 s against 7.6 s for 277 chunks on the RX 7900 XTX). A request
+//!   longer than UB, or one long text, is split over physical batches by llama.cpp (last-token pooling allows it). The
+//!   hub's requests hold up to the whole context (a token counted per byte): 6.2 s for that index, against 7.2 s at
+//!   2,048 a request (fewer requests, the same physical batch).
 //! - **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
 //!   tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question's is: a
 //!   question waits for at most the one document request in flight, never for a queue of them.
@@ -47,9 +49,8 @@ pub const IDLE: Duration = Duration::from_secs(300);
 pub const ENGINE_BATCH: usize = 32;
 /// The context is a multiple of this.
 const CTX_STEP: u32 = 512;
-/// The tokens of one request and the engine's physical batch (`-ub`): small enough that a question behind one request
-/// waits little, large enough for a batch of typical chunks (the module's doc).
-pub const UBATCH: u32 = 2048;
+/// The engine's physical batch (`-ub`), in real tokens (the module's doc).
+pub const PHYSICAL_BATCH: u32 = 2048;
 /// The least cosine of the self-check's vector to its reference.
 pub const SELFCHECK_MIN: f32 = 0.99;
 /// The tokens a text gets beyond its own (the end-of-text token that last-token pooling reads, and one spare).
@@ -96,7 +97,8 @@ pub struct EngineSpec {
     pub label: String,
     /// The largest context it is started with.
     pub ctx: u32,
-    /// The tokens of one request (one batch of texts).
+    /// The tokens of one request (one batch of texts), a token counted per byte; the hub's is the whole context (the
+    /// module's doc). Not the engine's physical batch, which is [`PHYSICAL_BATCH`].
     pub ubatch: u32,
     pub idle: Duration,
     /// None: no check (a test's engine).
@@ -507,7 +509,7 @@ impl LocalEngine {
             need
         };
         let ctx_arg = ctx.to_string();
-        let ub_arg = s.ubatch.min(ctx).to_string();
+        let ub_arg = PHYSICAL_BATCH.min(ctx).to_string();
         let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
         let threads = s.limits.threads(ncpu).map(|t| t.to_string());
         let mut args: Vec<OsString> = [

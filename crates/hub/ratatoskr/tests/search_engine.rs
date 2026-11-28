@@ -295,16 +295,16 @@ fn a_device_short_of_memory_starts_at_the_batch_context() {
 }
 
 /// Hrafn batch 3's re-measure: started at `-ub 8192`, the whole context, the first index of 277 chunks took 13.9 s on
-/// the RX 7900 XTX against 7.6 s at the batch's own context. The physical batch is one request's tokens; the logical
-/// batch and the context stay whole, and a text past the physical batch goes alone (llama.cpp splits a sequence when
-/// the pooling is the last token's).
+/// the RX 7900 XTX against 7.6 s at the batch's own context. The physical batch is 2,048 tokens; the logical batch and
+/// the context stay whole, and a request or a text past the physical batch is split by llama.cpp (it may split a
+/// sequence when the pooling is the last token's).
 #[test]
 fn the_physical_batch_is_one_request_not_the_whole_context() {
     on_hub_runtime(async {
         let r = Rig::new(&[]);
         let mut spec = r.spec();
         spec.record.max_tokens = 4096;
-        spec.ubatch = 2048;
+        spec.ubatch = 4096;
         let e = LocalEngine::new(spec);
         let long = "y".repeat(3000);
         e.embed_docs(&[long.clone(), "a short one".into()])
@@ -318,11 +318,11 @@ fn the_physical_batch_is_one_request_not_the_whole_context() {
         assert_eq!(
             flag_after(args, "-ub").as_deref(),
             Some("2048"),
-            "the physical batch is a request's tokens, not the whole context: {args:?}"
+            "the physical batch is 2,048 tokens, not the whole context: {args:?}"
         );
         assert!(
-            r.embeds().iter().any(|b| *b == vec![long.clone()]),
-            "the long text went alone: {:?}",
+            r.embeds().iter().any(|b| b.contains(&long)),
+            "the long text was embedded, uncut: {:?}",
             r.embeds().iter().map(Vec::len).collect::<Vec<_>>()
         );
         e.close().await;
