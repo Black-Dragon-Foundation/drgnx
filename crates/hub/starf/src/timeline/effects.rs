@@ -171,47 +171,16 @@ fn remote_refs(store: &Path, commit: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// The session's jobs that run or wait: the hub's own (by the session that started each), then the job store's live
-/// jobs (`runtime.db`'s `job` table), each named with where it runs: the runner its phase names, or here.
+/// The session's jobs that run or wait, each once, named with where it is (`queued`, `on RUNNER`, `here`): the job
+/// layer's view of the job store (`Live::places`), no reading of its own.
 async fn jobs(front: &dyn Host, sid: &str) -> Vec<String> {
-    let mut out: Vec<String> = front
+    front
         .exec()
         .live()
-        .ids(sid)
+        .places(sid)
         .into_iter()
-        .map(|id| format!("{id} (here)"))
-        .collect();
-    let Some(db) = front.agents().db() else {
-        return out;
-    };
-    let s = sid.to_owned();
-    let rows: Vec<(String, String, Option<String>)> = db
-        .read(move |c| {
-            let mut st = c.prepare(
-                "select id, phase, coalesce(json_extract(body, '$.phase.Offered.runner'), \
-                 json_extract(body, '$.phase.Detached.runner'), json_extract(body, '$.phase.Running.site.Runner'), \
-                 json_extract(body, '$.phase.Stopping.site.Runner')) from job \
-                 where json_extract(body, '$.session') = ?1 and phase != 'ended' order by id",
-            )?;
-            let rows = st.query_map([&s], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        })
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!(sid, "the queue's jobs are not read: {e}");
-            Vec::new()
-        });
-    for (id, state, runner) in rows {
-        let line = match (state.as_str(), runner) {
-            ("held" | "ready", _) => format!("{id} (queued)"),
-            (_, Some(r)) => format!("{id} (on {r})"),
-            _ => format!("{id} (here)"),
-        };
-        if !out.contains(&line) {
-            out.push(line);
-        }
-    }
-    out
+        .map(|(id, at)| format!("{id} ({at})"))
+        .collect()
 }
 
 /// What reverting to T cannot undo.

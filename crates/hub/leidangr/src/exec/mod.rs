@@ -214,6 +214,37 @@ impl Live {
     pub fn ids(&self, session: &str) -> Vec<String> {
         self.jobs(session).into_iter().map(|(id, ..)| id).collect()
     }
+
+    /// The jobs SESSION started that wait or run, by id, each once with where it is as the job store says: `queued`
+    /// (not placed yet), `on RUNNER`, or `here`.
+    pub fn places(&self, session: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .jobs
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|i| i.list(Some(session), true))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| {
+                let at = match (r.status, r.machine) {
+                    (ExecStatus::Queued, _) => "queued".to_string(),
+                    (_, Some(m)) if m != queue::LOCAL => format!("on {m}"),
+                    _ => "here".to_string(),
+                };
+                (r.id, at)
+            })
+            .collect();
+        #[cfg(any(test, feature = "test-support"))]
+        out.extend(
+            saman::lock(&self.started)
+                .iter()
+                .filter(|(_, s)| s == session)
+                .map(|(id, _)| (id.clone(), "here".to_string())),
+        );
+        out.sort();
+        out.dedup_by(|a, b| a.0 == b.0);
+        out
+    }
 }
 
 /// A job's slice folder by job id ([`Hooks::guard_slice`]).

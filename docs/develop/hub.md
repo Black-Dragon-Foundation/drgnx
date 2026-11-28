@@ -1116,8 +1116,9 @@ A revert takes an agent's work back to one of its steps: the files, the decision
   `acted` on, its decisions after the step that another decision depends on (`decisions/effects`' computed
   dependents), the tasks it filed and the settings it changed (txs of the session; a setting through
   `mcp:settings_change`), its commits already merged into its job's `job/<job>` branch, what the steps after it spent
-  (cost by unit and tokens), and its jobs that run or wait: the hub's own (`exec::Live`), then the job store's live
-  jobs (`runtime.db`'s `job` table), each named with where it runs (the runner its phase names, or here).
+  (cost by unit and tokens), and its jobs that run or wait, each once, from the job layer's view of the job store
+  (`exec::Live::places`; no reading of its own): `ID (queued)` while the store holds it unplaced, `ID (on RUNNER)`, or
+  `ID (here)`.
 - **When it must become a fork** (`timeline::effects::blocked(front, dependents, sid)` → `[Blocked {decision, commit,
   session, branch}]`): a dependent commit of another session that the integration branch already holds (`git
   merge-base --is-ancestor` in the commit's trusted store; the branch is the session's `job/<job>`, or for a session

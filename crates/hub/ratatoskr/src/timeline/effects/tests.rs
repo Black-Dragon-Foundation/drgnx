@@ -317,31 +317,6 @@ fn lists_running_jobs() {
     })
 }
 
-#[test]
-fn lists_queued_and_remote_jobs() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = tempfile::tempdir().unwrap();
-    let f = front_in(dir.path());
-    let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
-    f.core.agents.open_store(db.clone());
-    step(&f, "s1", 1, 0.0, None, 0).await;
-    db.write(|c| {
-        Ok(c.execute_batch(
-            "insert into job (id, phase, body) values \
-             ('q1', 'ready', '{\"session\": \"s1\", \"phase\": {\"Ready\": {}}}'), \
-             ('r1', 'running', '{\"session\": \"s1\", \"phase\": {\"Running\": {\"site\": {\"Runner\": \"box\"}}}}'), \
-             ('h1', 'running', '{\"session\": \"s1\", \"phase\": {\"Running\": {\"site\": \"Local\"}}}'), \
-             ('e1', 'ended', '{\"session\": \"s1\", \"phase\": {\"Ended\": {}}}'), \
-             ('q2', 'ready', '{\"session\": \"s2\", \"phase\": {\"Ready\": {}}}');",
-        )?)
-    })
-    .await
-    .unwrap();
-    let e = of(&f, &target("s1", 1)).await.unwrap();
-    assert_eq!(e.jobs_running, ["h1 (here)", "q1 (queued)", "r1 (on box)"]);
-})
-}
-
 /// Session S1's decision with a commit on line 3 of a file, and a later commit by AUTHOR on the same line, with its
 /// own decision, both on the repository's branch: the second depends on the first.
 async fn dependent_on_top(f: &Front, d: &Path, author: &str) -> (i64, i64, String) {

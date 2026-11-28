@@ -1369,6 +1369,38 @@ fn a_job_on_a_full_machine_is_queued_and_starts_when_a_slot_frees() {
     })
 }
 
+/// The session's jobs as the timeline names them (`Live::places`): a job the store holds unplaced is listed once, as
+/// `queued`, and the running one as `here` (they were once read twice, from the job folders and from the store's table,
+/// and a queued job showed both as `here` and as `queued`).
+#[test]
+fn a_queued_job_is_listed_once_as_queued() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = one_slot(d.path());
+        let gate = d.path().join("gate");
+        let first = r
+            .start(agents(
+                d.path(),
+                &format!("while [ ! -e {} ]; do sleep 0.05; done", gate.display()),
+            ))
+            .await
+            .unwrap();
+        let second = r.start(agents(d.path(), "echo second")).await.unwrap();
+        assert!(r.is_queued(&second));
+        let mut want = vec![
+            (first.clone(), "here".to_string()),
+            (second.clone(), "queued".to_string()),
+        ];
+        want.sort();
+        assert_eq!(r.live().places("S1"), want);
+        assert!(r.live().places("S2").is_empty());
+        crate::fsio::write(&gate, "").unwrap();
+        assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
+        assert_eq!(ended(&r, &second).await.status, ExecStatus::Done);
+        assert!(r.live().places("S1").is_empty());
+    })
+}
+
 /// S6: a queued job stopped while it waits never starts; one queued when the hub went away starts under the next.
 #[test]
 fn a_queued_job_can_be_stopped_and_survives_a_restart() {
