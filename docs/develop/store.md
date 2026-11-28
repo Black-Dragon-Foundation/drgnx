@@ -850,6 +850,13 @@ is `Ready { 16 }` and one above it is read-only. Tests: `tests/entity_vec_finger
 (`migrate16_drops_label_rows_keeps_hex_rows`, through the real opening rule) and, in ratatoskr,
 `search_prefer::entity_round_writes_fingerprint_hex`.
 
+## Schema 17: the lifecycles' rows (work tracking w5)
+
+`norn::migrate17` moves a schema-16 file to 17 in one `BEGIN IMMEDIATE` transaction (a crash leaves 16). For now it only
+sets `schema = 17`, so the steps after it start from it; the w5 lifecycle (`norn::lifecycle`) fills the step in place
+with the rewrite of the old rows into each kind's state. A file of schema 17 is `Ready { 17 }` and one above it is
+read-only. Test: `migrate17::tests::sixteen_moves_to_seventeen_once`.
+
 ## Parsed entities (Task 15a)
 
 The tracker scan reads plans, specs, ledgers and git; what it finds reaches the graph through two front methods
