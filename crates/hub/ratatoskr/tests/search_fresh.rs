@@ -515,8 +515,10 @@ fn a_watcher_set_while_tier2_waits_still_embeds_the_save() {
             s.tier2 == Tier2::Idle
         })
         .await;
-        // every task parked: tier 2 is in its wait, unwatched, before the watcher comes
-        clock::advance(Duration::from_millis(1)).await;
+        // every task parked (the barrier, not an advance: one waits only for the tasks it woke): tier 2 is in its wait,
+        // unwatched, before the watcher comes
+        let left = clock::barrier().await;
+        assert!(left.is_empty(), "every task parked: {left:?}");
         let tx = watched(&fx.p);
         append(&fx.root, "core/alpha.el", SUITCASE);
         tx.send(saved("core/alpha.el")).unwrap();

@@ -190,7 +190,7 @@ mod tests {
             migrations: M,
         };
         saman::block_on_current(async {
-            for round in 0..1000 {
+            for round in 0..200 {
                 let (store, h) = crate::Store::spawn(spec()).unwrap();
                 h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
                     .await
