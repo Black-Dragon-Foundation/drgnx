@@ -1377,25 +1377,29 @@ async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answe
                 // a file or symbol nobody recorded yet: made as a bare entity of the project (the caller has one: a
                 // caller without is refused above), so the note has an end
                 Err(WriteError::Refused(_)) if code => {
-                    let kind = if about.starts_with("file:") {
-                        "file"
-                    } else {
-                        "symbol"
+                    // each kind named as a literal (skuld's `task_births` reads a row's kind)
+                    let symbol = entity::EntityNew {
+                        id: about.clone(),
+                        kind: "symbol".into(),
+                        project: c2.project,
+                        title: Some(about.clone()),
+                        status: None,
+                        body: None,
+                        priority: None,
+                        assignee: None,
+                        data: json!({}),
+                        origin: Origin::Inferred,
+                        source: None,
                     };
                     entity::create(
                         tx,
-                        entity::EntityNew {
-                            id: about.clone(),
-                            kind: kind.into(),
-                            project: c2.project,
-                            title: Some(about.clone()),
-                            status: None,
-                            body: None,
-                            priority: None,
-                            assignee: None,
-                            data: json!({}),
-                            origin: Origin::Inferred,
-                            source: None,
+                        if about.starts_with("file:") {
+                            entity::EntityNew {
+                                kind: "file".into(),
+                                ..symbol
+                            }
+                        } else {
+                            symbol
                         },
                     )?
                 }

@@ -101,24 +101,49 @@ pub fn file(
     for f in &r.followups.0 {
         let area = f.area.as_ref().map(|a| a.as_str().to_owned());
         let todo = area.as_deref() == Some("deferred");
-        let kind = if todo { "todo" } else { "task" };
-        let id = crate::tracker::new_id(tx, kind, t.project)?;
-        let e = entity::create(
-            tx,
-            EntityNew {
-                id: id.clone(),
-                kind: kind.into(),
-                project: t.project,
-                title: Some(f.title.as_str().to_owned()),
-                status: Some("open".into()),
-                body: None,
-                priority: None,
-                assignee: None,
-                data: json!({"area": area, "from_report_of": task}),
-                origin: Origin::Recorded,
-                source: None,
-            },
-        )?;
+        let title = Some(f.title.as_str().to_owned());
+        let data = json!({"area": area, "from_report_of": task});
+        // a deferred follow-up is a todo; any other is a task, born as every tracker task is
+        let e = if todo {
+            let id = crate::tracker::new_id(tx, "todo", t.project)?;
+            entity::create(
+                tx,
+                EntityNew {
+                    id,
+                    kind: "todo".into(),
+                    project: t.project,
+                    title,
+                    status: Some("open".into()),
+                    body: None,
+                    priority: None,
+                    assignee: None,
+                    data,
+                    origin: Origin::Recorded,
+                    source: None,
+                },
+            )?
+        } else {
+            let id = crate::tracker::new_id(tx, "task", t.project)?;
+            let caller = crate::lifecycle::caller_of(tx);
+            crate::lifecycle::task::create(
+                tx,
+                crate::lifecycle::task::Birth {
+                    id,
+                    project: t.project,
+                    title,
+                    body: None,
+                    priority: None,
+                    data,
+                    parent: None,
+                    source: None,
+                    from: crate::lifecycle::task::BirthFrom::Tracker,
+                },
+                &caller,
+            )
+            .map_err(urdr::graph::WriteError::from)?
+            .0
+        };
+        let id = e.id.clone();
         link::add(
             tx,
             e.n,

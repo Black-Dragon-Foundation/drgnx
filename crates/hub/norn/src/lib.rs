@@ -33,6 +33,7 @@ pub mod migrate8;
 pub mod migrate9;
 pub mod options;
 pub mod parsed;
+pub mod plan;
 pub mod privacy;
 pub mod project;
 pub mod read;

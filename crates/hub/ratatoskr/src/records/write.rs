@@ -592,6 +592,50 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    /// B1, B2: a plan's new tasks are born (their `data.state`, their event row) under a plan its writer made, each
+    /// under it by the link writer's `parent_of`.
+    #[test]
+    fn a_plans_new_tasks_are_born() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let u = user(&f);
+            let got = crate::runner::effects::write_plan_as(
+                &f.db,
+                &u.meta,
+                &plan_params(json!({"project": null})),
+                &u.scope,
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.tasks.len(), 2);
+            for t in got.tasks {
+                let (id, plan) = (t.id.clone(), got.plan.clone());
+                let (state, events, under): (String, i64, i64) = f
+                    .db
+                    .read(move |c| {
+                        Ok(c.query_row(
+                            "select json_type(e.data, '$.state'), \
+                               (select count(*) from event v where v.kind = 'task' and v.task = e.id \
+                                and json_extract(v.data, '$.op') = 'create'), \
+                               (select count(*) from link l join entity p on p.n = l.src where p.id = ?2 \
+                                and l.kind = 'parent_of' and l.dst = e.n) \
+                             from entity e where e.id = ?1",
+                            (&id, &plan),
+                            |r| Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get(1)?, r.get(2)?)),
+                        )?)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    (state.as_str(), events, under),
+                    ("object", 1, 1),
+                    "{}",
+                    t.id
+                );
+            }
+        })
+    }
+
     #[test]
     fn a_new_plan_with_a_path_has_its_view_file() {
         saman::block_on_current(async move {

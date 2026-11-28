@@ -43,7 +43,7 @@ struct Fx {
     config: PathBuf,
     _db: CoordDb,
     writer: WriterHandle,
-    /// A plan outside `~/org` that names the reading list as its spec.
+    /// A plan file outside `~/org` whose todo names the reading list.
     plan: String,
 }
 
@@ -79,7 +79,8 @@ impl Fx {
         Arc::new(DenyList::load(&self.home, &self.config))
     }
 
-    /// The scan's put: the reading list as a spec (its title the canary) and the plan that names it.
+    /// The scan's put: the reading list as a spec (its title the canary) and a todo of the plan file that names it (a
+    /// plan's own head is the records importer's, never the scan's).
     async fn put_spec(&self) {
         let deny = self.list();
         let (r, p) = (
@@ -90,9 +91,9 @@ impl Fx {
             {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
              "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY, "data": {"path": r, "line": 1}}]},
             {"source": {"kind": "file", "path": p}, "mtime": 2.0,
-             "entities": [{"id": format!("plan:{p}"), "kind": "plan", "title": "P", "status": "open",
+             "entities": [{"id": format!("todo:{p}#1"), "kind": "todo", "title": "P",
                            "data": {"path": p, "line": 1}}],
-             "links": [{"src": format!("plan:{p}"), "kind": "derives", "dst": format!("spec:{r}")}]}
+             "links": [{"src": format!("todo:{p}#1"), "kind": "relates", "dst": format!("spec:{r}")}]}
         ]}))
         .unwrap();
         let a = self
@@ -219,7 +220,7 @@ fn revoke_excises_what_came_in() {
         );
         assert!(!backup.exists());
         assert!(export.exists() && stray.exists());
-        // the spec retired and excised, its link from the plan retired, its file forgotten; the plan stays
+        // the spec retired and excised, its link from the todo retired, its file forgotten; the todo stays
         let spec = format!("spec:{}", f.reading().display());
         let retired: bool = f
             .ro()
@@ -232,7 +233,7 @@ fn revoke_excises_what_came_in() {
         assert!(retired);
         assert_eq!(
             f.count(&format!(
-                "select count(*) from link where tx_to = {SENTINEL} and kind = 'derives'"
+                "select count(*) from link where tx_to = {SENTINEL} and kind = 'relates'"
             )),
             0
         );
@@ -241,7 +242,7 @@ fn revoke_excises_what_came_in() {
             0
         );
         assert_eq!(
-            f.count("select count(*) from entity where kind = 'plan' and retired_tx is null"),
+            f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
             1
         );
         assert_eq!(
@@ -448,10 +449,10 @@ fn an_added_deny_entry_excises_what_came_in() {
         f.deny_entries(json!([{"kind": "folder", "path": docs}]));
         let r = apply(&f.writer, f.list()).await.unwrap();
         assert_eq!(r.denied_added.len(), 1);
-        // the plan under the denied folder goes; the reading list stays opted in
+        // the todo under the denied folder goes; the reading list stays opted in
         assert_eq!(r.excised, 1);
         assert_eq!(
-            f.count("select count(*) from entity where kind = 'plan' and retired_tx is null"),
+            f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
             0
         );
         // a deny file with a mistake keeps the built-ins and drops every opt-in: the reading list goes too
