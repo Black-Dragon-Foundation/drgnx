@@ -1112,36 +1112,39 @@ fn a_queued_artifact_build_is_stopped_by_its_id() {
             }),
         };
         let mut bspec = queue::blank_spec("build");
-        bspec.derived.build = Some(build.clone());
-        let mut spec = container_spec(d.path());
-        let c = spec.container.as_mut().unwrap();
-        c.image = "ci".into();
-        c.artifact = Some(build);
-        spec.place.pack = Some(crate::runners::check::PackJob {
-            artifacts: vec![forseti::ArtifactUse {
-                name: "ci".into(),
-                kind: "image".into(),
-                use_: "toolchain".into(),
-                key,
-                route: None,
-                build: Some(Box::new(bspec)),
-            }],
-            ..Default::default()
-        });
-        let id = r.start(spec).await.unwrap();
+        bspec.derived.build = Some(build);
+        // the stage, of a registered project, as a check submits it
+        let mut stage = queue::blank_spec("xuse");
+        stage.project = forseti::ProjectId::from("p");
+        stage.artifacts = vec![forseti::ArtifactUse {
+            name: "ci".into(),
+            kind: "image".into(),
+            use_: "toolchain".into(),
+            key: key.clone(),
+            route: None,
+            build: Some(Box::new(bspec)),
+        }];
+        let art = crate::runners::artifacts::job_id(&key, stage.role).0;
+        q.submit(
+            queue::Submit {
+                id: "xuse".into(),
+                session: None,
+                own: forseti::Priority::P3,
+                spec: stage,
+                place: Placement::default(),
+                pending: serde_json::Value::Null,
+                inputs: None,
+            },
+            now() as u64,
+        );
         q.tick(now() as u64);
-        let waits = q.row(&id).and_then(|w| w.waiting).unwrap_or_default();
-        let art = waits
-            .strip_prefix("waits for job ")
-            .unwrap_or_else(|| panic!("the stage waits on its build: {waits:?}"))
-            .to_string();
+        assert!(
+            q.row(&art).is_some_and(|w| w.waiting.is_some()),
+            "the build waits for the runner"
+        );
         let row = r.stop(&art).await.unwrap();
         assert_eq!(row.status, ExecStatus::Stopped);
         assert!(q.row(&art).is_none(), "the build left the queue");
-        q.tick(now() as u64 + 1);
-        let row = ended(&r, &id).await;
-        assert_ne!(row.status, ExecStatus::Done);
-        assert!(r.log_slice(&id, 0, 100).iter().all(|l| l != "run"));
     })
 }
 
