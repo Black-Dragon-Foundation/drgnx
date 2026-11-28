@@ -463,7 +463,10 @@ root, role}`; the guard keeps the kind the user's, and `bindings::role_for` coun
   (`outside::own_record`).
 - **`record_decision`** of a bound agent takes no `task`, must name its sources and an origin of `from-brief` or
   `needs-user`, replaces only a decision it recorded itself, and asks the matrix's `graph.change` on its own record
-  (`Hub::gate`); its decision is always proposed.
+  (`Hub::gate`); its decision is always proposed. `needs-user` (a decision the user made) is the manager's alone (a
+  bound `manager`; anyone else is refused, nothing written) and quotes the user's words among its sources
+  (`{"said": "…"}`, at most 2,000 bytes). Decisions are rendered as views under the org folder's
+  `docs/decisions/<repo>/NNNN-<slug>.md` ([records.md](records.md), "Decisions as views").
 - An id that is its pid alone (`ext:KIND:PID`, no start time) owns no record, so a later process given that pid
   inherits nothing; `outside/bind` refuses a binding entity another writer made (it would never count).
 - Two bridges of one process share an id: the latest attach still connected is the one the table answers (its folder

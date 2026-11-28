@@ -396,6 +396,16 @@ answers the head, every section (`key`, `id`, `heading`, `body`, `conflict`), th
 - **Known limit:** an agent that edits a record file directly (file tools) is read by the sync as a hand edit, outside
   the matrix. Agents are told to write through `records_write` and `plan_write`.
 
+## Decisions as views
+
+Every live decision (`decision:N`, as `record_decision` made it) is rendered as a file under the org folder:
+`docs/decisions/<repo>/NNNN-<slug>.md` (`stjorn::records::render::render_decision`), where `<repo>` is the repository
+under the org folder the decision's `paths` name first, else the org folder's own name. The file holds the title, the
+status, kind, origin, author, task and paths, the reason, and the sources (the user's words quoted). The follower
+renders them after a write, once the user adopted the org's views (the org folder is the one above the views'
+`docs/`); with no adopted view nothing is rendered. A file is replaced atomically, only when its bytes change, so
+Hrafn indexes each decision like any doc. These files are views only: an edit of one is not read back.
+
 ## Comment anchors
 
 A paragraph comment's thread (hub.md, "Paragraph comments") keeps where it sits as its `comments_on` link's data,

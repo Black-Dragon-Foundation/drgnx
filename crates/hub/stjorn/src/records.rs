@@ -2516,7 +2516,8 @@ pub async fn resolve_core(
 }
 
 /// The follower: after every write of the front's methods, [`DEBOUNCE`] of quiet, then every file is synced (a graph
-/// change reaches its file, a hand edit its records) and the editors hear of each write.
+/// change reaches its file, a hand edit its records), the editors hear of each write, and the decisions are rendered
+/// as their views ([`render::render_decisions`]).
 pub async fn follow(front: Arc<dyn Host>) {
     let signals = front.writer().signals.clone();
     // the views against their last renders first: an edit made while the hub was down is applied now
@@ -2539,6 +2540,10 @@ pub async fn follow(front: Arc<dyn Host>) {
                 }
             }
             Err(e) => tracing::warn!("records: {}", e.message),
+        }
+        // the decisions' views (work tracking §5.8): a recorded or changed decision is a doc Hrafn indexes
+        if let Err(e) = render::render_decisions(&front.writer().db).await {
+            tracing::warn!("records: decisions not rendered: {}", e.message());
         }
     }
 }

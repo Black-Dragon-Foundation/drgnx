@@ -236,11 +236,14 @@ pub fn links(c: &Conclusion, prev: Option<&Conclusion>, steps: &[StepWithDetail]
                         && overlaps(*lines, d.line_start, d.line_end)
                 }
                 Source::Url { url } => kind(s) == Some("fetch") && d.url.as_deref() == Some(url),
+                // the user's words are no step of the session's
+                Source::Said { .. } => false,
             }
         });
         match hit {
             Some(s) if !out.named.contains(&s.id) => out.named.push(s.id),
             Some(_) => {}
+            None if matches!(src, Source::Said { .. }) => {}
             None => out.unmatched.push(src.clone()),
         }
     }
@@ -526,11 +529,19 @@ fn wire_source(s: &Source) -> wire::ConclusionSource {
             path: Some(path.clone()),
             lines: *lines,
             url: None,
+            said: None,
         },
         Source::Url { url } => wire::ConclusionSource {
             path: None,
             lines: None,
             url: Some(url.clone()),
+            said: None,
+        },
+        Source::Said { said } => wire::ConclusionSource {
+            path: None,
+            lines: None,
+            url: None,
+            said: Some(said.clone()),
         },
     }
 }

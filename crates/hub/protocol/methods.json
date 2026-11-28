@@ -49755,7 +49755,7 @@
           },
           "ConclusionSource": {
             "additionalProperties": false,
-            "description": "What a conclusion rests on: a file with optional lines, or a page.",
+            "description": "What a conclusion rests on: a file with optional lines, a page, or the user's words.",
             "properties": {
               "lines": {
                 "description": "First and last line, 1-based.",
@@ -49772,6 +49772,13 @@
                 ]
               },
               "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "said": {
+                "description": "The user's words, quoted (a decision of the user's).",
                 "type": [
                   "string",
                   "null"

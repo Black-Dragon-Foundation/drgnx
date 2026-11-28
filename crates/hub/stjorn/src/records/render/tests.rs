@@ -129,3 +129,35 @@ fn a_decision_renders_to_its_view_file() {
         assert!(!again.written, "{again:?}");
     })
 }
+
+/// Pattern D. The follower's pass renders the decisions under the org folder the adopted views are in, and nothing
+/// while no view is adopted (there is no org folder to write into).
+#[test]
+fn decisions_render_where_the_views_are() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let user = urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test");
+        f.db.write(user, |tx| {
+            let d = norn::write::decisions::Decide {
+                kind: "build".into(),
+                subject: "Warm targets".into(),
+                reason: Some("r".into()),
+                author: "ext:claude:42-abcdef".into(),
+                ..Default::default()
+            };
+            norn::write::decisions::decide(tx, d, 1000.0)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(render_decisions(&f.db).await.unwrap(), 0);
+        adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        assert_eq!(render_decisions(&f.db).await.unwrap(), 1);
+        let file = f.root.join(format!(
+            "docs/decisions/{}/0001-warm-targets.md",
+            f.root.file_name().unwrap().to_string_lossy()
+        ));
+        assert!(file.is_file(), "{}", file.display());
+        assert_eq!(render_decisions(&f.db).await.unwrap(), 0, "unchanged");
+    })
+}

@@ -312,6 +312,25 @@ async fn record_decision(
             "origin is from-brief, own or needs-user, not {o:?}"
         ));
     }
+    // the user's decisions are the manager's to record (work tracking §5.8), with the user's words as a source
+    if args.origin.as_deref() == Some("needs-user") {
+        if who.outside_role() != Some(crate::matrix::Role::Manager) {
+            return Err(
+                "only the manager records the user's decisions (needs-user): record yours from-brief, or ask the manager"
+                    .into(),
+            );
+        }
+        if !args
+            .sources
+            .iter()
+            .flatten()
+            .any(|s| matches!(s, crate::write::work::Source::Said { .. }))
+        {
+            return Err(
+                "a needs-user decision quotes the user's words among its sources ({\"said\": \"…\"})".into(),
+            );
+        }
+    }
     if bound {
         match args.origin.as_deref() {
             Some("from-brief" | "needs-user") => {}
