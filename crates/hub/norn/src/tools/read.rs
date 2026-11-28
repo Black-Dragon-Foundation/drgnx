@@ -370,14 +370,47 @@ type Pair = (usize, usize);
 struct WorkRow {
     id: String,
     title: Option<String>,
+    /// The plan's view file.
     path: Option<String>,
+    /// The plan's own status (from its tasks').
     status: Option<String>,
-    tasks: Pair,
+    counts: Counts,
     steps: Pair,
 }
 
-/// `drgnx-work-counts` of PLAN, as the row's `tasks` and `steps`.
-fn counts(tx: &Tx, plan: &str) -> Result<(Pair, Pair), CoordError> {
+/// A plan's tasks by status.  `done` counts every closed task (done, accepted, dropped, superseded: nothing left to
+/// do); `waiting` also those that need input and the parked ones; `all` is every task.
+#[derive(Serialize, Default, Debug, PartialEq, Eq)]
+struct Counts {
+    done: usize,
+    in_review: usize,
+    blocked: usize,
+    waiting: usize,
+    running: usize,
+    open: usize,
+    all: usize,
+}
+
+impl Counts {
+    fn of<'a>(statuses: impl Iterator<Item = Option<&'a str>>) -> Counts {
+        let mut c = Counts::default();
+        for s in statuses {
+            c.all += 1;
+            match s.unwrap_or("open") {
+                "done" | "accepted" | "dropped" | "superseded" => c.done += 1,
+                "in-review" => c.in_review += 1,
+                "blocked" => c.blocked += 1,
+                "waiting" | "needs-input" | "parked" => c.waiting += 1,
+                "running" => c.running += 1,
+                _ => c.open += 1,
+            }
+        }
+        c
+    }
+}
+
+/// `drgnx-work-counts` of PLAN: its tasks by status, and its steps as `[done, all]`.
+fn counts(tx: &Tx, plan: &str) -> Result<(Counts, Pair), CoordError> {
     let kids = children(tx, plan)?;
     let is = |n: &Node, kind: &str| n.kind.as_deref() == Some(kind);
     let is_done = |n: &Node| n.status.as_deref() == Some("done");
@@ -395,7 +428,10 @@ fn counts(tx: &Tx, plan: &str) -> Result<(Pair, Pair), CoordError> {
     let steps = done_of(task_kids.iter().filter(|n| is(n, "step")), |n| {
         is_done(n) || n.parent.as_deref().is_some_and(|p| done_tasks.contains(&p))
     });
-    Ok((done_of(task_nodes.iter().copied(), is_done), steps))
+    Ok((
+        Counts::of(task_nodes.iter().map(|n| n.status.as_deref())),
+        steps,
+    ))
 }
 
 /// The most plans a page of `work_status` holds.
@@ -449,13 +485,13 @@ fn status_rows(
     let more = plans.len() > offset + limit;
     let mut rows = Vec::new();
     for p in plans.into_iter().skip(offset).take(limit) {
-        let (tasks, steps) = counts(tx, &p.id)?;
+        let (counts, steps) = counts(tx, &p.id)?;
         rows.push(WorkRow {
             id: p.id,
             title: p.title,
             path: p.path,
             status: p.status,
-            tasks,
+            counts,
             steps,
         });
     }
@@ -467,7 +503,7 @@ struct WorkStatus;
 impl CoordTool for WorkStatus {
     type Args = WorkStatusArgs;
     const NAME: &'static str = "work_status";
-    const DESCRIPTION: &'static str = "The work tracker's plans, paged: id, title, path, status and tasks and steps as [done, all]; default the plans not done (status: a word or all; limit, cursor, path_prefix)";
+    const DESCRIPTION: &'static str = "The work tracker's plans, paged: id, title, path, status, counts (tasks by status) and steps as [done, all]; default the plans not done (status: a word or all; limit, cursor, path_prefix)";
 
     fn run<'a>(
         &'a self,

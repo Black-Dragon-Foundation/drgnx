@@ -1,0 +1,10 @@
+{"scenario": "records/a-view-edit-is-watched", "requires": ["v1", "test-hooks"], "doc": "the hub watches its adopted views: the user's hand edit of a task's status in a plan view reaches the task's record with nobody asking (no records/status call), and the view keeps the edit."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/plans/drgnx/p.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"dry_run": false, "adopted": [{"path": "$ROOT/org/docs/plans/drgnx/p.md"}]}}}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** blocked — on the desktop\n\n- [ ] x\n"}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "graph/sql", "params": {"sql": "select status from entity where kind = 'task' and json_extract(data, '$.number') = '1' and retired_tx is null", "params": []}}, "expect": {"id": 2, "result": {"rows": [["blocked"]]}}, "within_ms": 15000, "every_ms": 300}
+{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "**Status:** blocked — on the desktop\n"}

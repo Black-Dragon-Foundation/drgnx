@@ -35790,6 +35790,193 @@
       "classes": [
         "user"
       ],
+      "doc": "plans, specs and decision records adopted once: the records become the source and each file their view (a file with a status word that maps to none is refused, every problem named)",
+      "name": "records/adopt",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "dry_run": {
+            "description": "Read and report, write nothing.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "paths": {
+            "description": "The plans, specs and decision records to adopt as views.",
+            "items": {
+              "$ref": "#/$defs/AbsPath"
+            },
+            "type": "array"
+          },
+          "root": {
+            "$ref": "#/$defs/AbsPath",
+            "description": "The org folder the files lie under."
+          }
+        },
+        "required": [
+          "root",
+          "paths"
+        ],
+        "title": "AdoptParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "AdoptProblem": {
+            "additionalProperties": false,
+            "description": "What keeps a file from being adopted: the file, the task (when one), the line (1-based) and why.",
+            "properties": {
+              "file": {
+                "type": "string"
+              },
+              "line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "message": {
+                "type": "string"
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "file",
+              "line",
+              "message"
+            ],
+            "type": "object"
+          },
+          "AdoptedFile": {
+            "additionalProperties": false,
+            "description": "One file adopted: its head entity and how many pieces it holds (none and 0 on a dry run).",
+            "properties": {
+              "entity": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "pieces": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "path",
+              "pieces"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "adopted": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/AdoptedFile"
+            },
+            "type": "array"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "problems": {
+            "default": [],
+            "description": "A file with a problem is not adopted.",
+            "items": {
+              "$ref": "#/$defs/AdoptProblem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dry_run"
+        ],
+        "title": "AdoptReport",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "view files a shell command is about to change, claimed for 120 s: the watcher does not apply that change (a rule note, then the render)",
+      "name": "records/claim",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "Who runs the command (an agent's id), for the note.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paths": {
+            "description": "The view files a command is about to change.",
+            "items": {
+              "$ref": "#/$defs/AbsPath"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "title": "ClaimParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "views": {
+            "description": "How many of the paths are views (the others are no one's).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "views"
+        ],
+        "title": "Claimed",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "a conflicted record: the file's text and the graph's version",
       "name": "records/conflict",
       "params": {
@@ -36443,6 +36630,60 @@
           }
         },
         "title": "Views",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the adopted views: each file, the entity it shows, the digest of its last render",
+      "name": "records/views",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "AdoptedView": {
+            "additionalProperties": false,
+            "description": "One adopted view: its file, the entity it shows and the digest of its last render.",
+            "properties": {
+              "entity": {
+                "type": "string"
+              },
+              "last_render": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "entity"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "views": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/AdoptedView"
+            },
+            "type": "array"
+          }
+        },
+        "title": "AdoptedViews",
         "type": "object"
       },
       "writes": false

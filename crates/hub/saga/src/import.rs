@@ -236,6 +236,13 @@ pub fn ops(doc: &AnyDoc, source: &std::path::Path) -> Vec<GraphOp> {
                 op.task = Some(meta_of(t));
                 op.parent = Some(0);
             }
+            // the plan's own status, from its tasks' (`work_status` shows it)
+            let own = crate::record::plan_status(
+                o.ops[1..]
+                    .iter()
+                    .map(|t| t.status.as_deref().unwrap_or("open")),
+            );
+            o.ops[0].status = Some(own.to_owned());
             let rest: String = p
                 .rest
                 .iter()

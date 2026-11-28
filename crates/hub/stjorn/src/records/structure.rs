@@ -47,7 +47,7 @@ pub struct Applied {
 const USER_ONLY: &str = "it changes a field only the user may set";
 
 /// A method's error as the seam's.
-fn villa_of(e: Error) -> villa::Error {
+pub(super) fn villa_of(e: Error) -> villa::Error {
     match e.code {
         ErrorCode::NotAllowed => villa::Error::refused(e.message),
         ErrorCode::InvalidParams => villa::Error::invalid(e.message),
@@ -126,7 +126,7 @@ pub async fn render(db: &CoordDb, file: &Path) -> villa::Result<String> {
 }
 
 /// The kind of record a file is by its path alone (a file the graph has no pieces of yet).
-fn kind_by_path(file: &Path) -> Option<RecordKind> {
+pub(super) fn kind_by_path(file: &Path) -> Option<RecordKind> {
     let name = file.file_name()?.to_str()?;
     match name {
         "DEFERRED.md" => return Some(RecordKind::Deferred),
@@ -163,7 +163,20 @@ pub(super) async fn apply_text_as(
 ) -> villa::Result<Applied> {
     let live = super::pieces(db, file).await.map_err(villa_of)?;
     let ops = ops_of(kind, file, text, &live)?;
-    let data: Vec<Value> = ops.iter().map(|o| data_of(o, file, kind)).collect();
+    // an adopted file's pieces keep their mark (`records.view`), new ones get it
+    let view = live
+        .iter()
+        .any(|p| p.data["records"]["view"] == json!(true));
+    let data: Vec<Value> = ops
+        .iter()
+        .map(|o| {
+            let mut d = data_of(o, file, kind);
+            if view {
+                d["records"]["view"] = json!(true);
+            }
+            d
+        })
+        .collect();
     let class = meta.class;
     let (ops, data) = (Arc::new(ops), Arc::new(data));
     // read first: a write with nothing to do would still add a `tx` row
@@ -688,6 +701,8 @@ mod tests {
             let mut names: Vec<String> = std::fs::read_dir(&dir)
                 .unwrap()
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                // a `.rs` file there is a fixture's generator (`runners_like.rs`), no corpus text
+                .filter(|n| !n.ends_with(".rs"))
                 .collect();
             names.sort();
             assert!(names.len() >= 10, "{names:?}");
