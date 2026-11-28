@@ -828,11 +828,15 @@ struct Read {
     /// A generated-file marker among its first lines.
     marked: bool,
     size: u64,
+    /// The sha256 of the bytes read.
+    digest: [u8; 32],
 }
 
 impl Read {
     fn of(path: &str, blob: String, bytes: &[u8]) -> Read {
+        use sha2::Digest;
         Read {
+            digest: sha2::Sha256::digest(bytes).into(),
             blob,
             // a `.h` is judged on its text, the others on a `#!` line at most
             lang: lang_of(
@@ -853,7 +857,7 @@ impl Read {
             embed,
             lang: self.lang,
             size: self.size,
-            digest: None,
+            digest: Some(self.digest),
             blob: self.blob,
             path,
         }

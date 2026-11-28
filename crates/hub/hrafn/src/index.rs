@@ -11,12 +11,14 @@ use crate::cache::VectorCache;
 use crate::chunk::{BUDGET, CHUNKER_VERSION, PARSE_VERSION, chunk_file_refs, embed_text_and_key};
 use crate::files::Listed;
 use crate::memo;
+use crate::state::{Cause, IndexState, Pass};
 use crate::store::{
     ChunkIn, CodeStore, FileRow, KeyKind, RefIn, StoreError, SymbolIn, content_ids, path_key,
     path_text, remove_file_row, sweep_all, write_version,
 };
 use crate::tree::{View, transition};
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::UNIX_EPOCH;
@@ -218,11 +220,13 @@ pub fn built_refs(l: &Listed, bytes: &[u8]) -> (Vec<ChunkIn>, Vec<SymbolIn>, Vec
 /// Tier 1: rows rebuilt only for the files of `listed` whose blob changed (all of them after a chunker change), and
 /// dropped for the files no longer listed; one transaction per batch of files. `read` gives a listed file's bytes
 /// (the hub's reads go through `eitri`); a file that cannot be read any more is dropped like a gone one. `caches` are
-/// those of the fingerprints tier 2 fills, for `keys_missing`.
+/// those of the fingerprints tier 2 fills, for `keys_missing`. This is [`crate::state::apply`] with a pass of no
+/// cause of its own (a startup's, now, with no commit), which the hub's passes name.
 ///
 /// Every write is by content: a file's base row is replaced, its `(path, blob)` is chunked only when no row (a
 /// worktree's) has its content already, and the pair the row named before is swept only when no worktree still names
 /// it. A chunker change clears every worktree's rows first (they re-seed), so all content is written by the new one.
+/// Each batch's transaction holds whole files: their rows, content and path keys.
 ///
 /// The writes run with a page cache of [`TIER1_CACHE_KIB`]: a file's references go into the name index all over it, and
 /// the default cache (2 MB) made that index most of tier 1's cost of references. The cache size is put back after,
@@ -233,17 +237,38 @@ pub async fn refresh(
     read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
     caches: &[&VectorCache],
 ) -> Result<Refresh, StoreError> {
-    Ok(refresh_naming(store, listed, read, caches).await?.0)
+    let pass = Pass {
+        cause: Cause::Startup,
+        head: None,
+        at: now_secs().saturating_mul(1000),
+    };
+    crate::state::apply(store, Ok(listed.to_vec()), read, caches, &pass).await
 }
 
-/// [`refresh`], and the paths whose rows it wrote (a file read and chunked, or a stored pair reused; not a file gone),
-/// in the listing's order: what an edit changed (Hrafn Task 34's dirty set). A rebuild (a new chunker, parse or
-/// grammar) names none: every file is written, and that is the backlog's, not an edit's.
+/// [`refresh`] as PASS, and the paths whose rows it wrote (a file read and chunked, or a stored pair reused; not a file
+/// gone), in the listing's order. A rebuild (a new chunker, parse or grammar) names none: every file is written, and
+/// that is the backlog's, not an edit's.
 pub async fn refresh_naming(
     store: &CodeStore,
     listed: &[Listed],
     read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
     caches: &[&VectorCache],
+) -> Result<(Refresh, Vec<String>), StoreError> {
+    let p = Pass {
+        cause: Cause::Startup,
+        head: None,
+        at: now_secs().saturating_mul(1000),
+    };
+    pass(store, listed, read, caches, &p).await
+}
+
+/// [`refresh_naming`] as PASS.
+pub(crate) async fn pass(
+    store: &CodeStore,
+    listed: &[Listed],
+    read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
+    caches: &[&VectorCache],
+    pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
     let before: i64 = store
         .handle()
@@ -253,7 +278,7 @@ pub async fn refresh_naming(
             Ok(v)
         })
         .await?;
-    let out = refresh_files(store, listed, read, caches).await;
+    let out = refresh_files(store, listed, read, caches, pass).await;
     store
         .handle()
         .read(move |c| {
@@ -283,20 +308,28 @@ async fn refresh_files(
     listed: &[Listed],
     read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
     caches: &[&VectorCache],
+    pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
     let stamp = crate::chunk::lang_stamp();
-    let (known, flags, chunker, parse, langs) = store
+    let since = pass.at;
+    // the pass is `Building` from its first transaction on: a kill from here on resumes it at the next open
+    let (known, flags, chunker, parse, langs, (dirty, served)) = store
         .handle()
-        .read(|c| {
+        .write(move |c| {
+            crate::state::write_state(c, &IndexState::Building { since })?;
             Ok((
                 known_blobs(c)?,
                 known_flags(c)?,
                 urdr::meta(c, META_CHUNKER)?,
                 urdr::meta(c, META_PARSE)?,
                 urdr::meta(c, META_LANGS)?,
+                crate::state::dirty_causes(c)?,
             ))
         })
         .await?;
+    // a file an edit changed is fresh after its pass: its dirty row's cause says, else the pass's
+    let edited = |p: &str| dirty.get(p).copied().unwrap_or(pass.cause) == Cause::Edit;
+    let stamp_of = |p: &str| edited(p).then_some(pass.at);
     // a new parse rebuilds like a new chunker; the chunks' keys stay, so the vectors do too
     let rebuild = chunker.as_deref() != Some(CHUNKER_VERSION.to_string().as_str())
         || parse.as_deref() != Some(PARSE_VERSION.to_string().as_str())
@@ -348,19 +381,37 @@ async fn refresh_files(
             })
             .await?
     };
+    // the files whose bytes read now are not the ones their listing hashed: written since, so left for the next pass
+    let mut moved: Vec<String> = Vec::new();
+    // L's bytes, when the listing hashed these (none: written since it listed them)
+    let take = |l: &Listed, bytes: Vec<u8>| -> Option<Vec<u8>> {
+        let same = l
+            .digest
+            .is_none_or(|d| <[u8; 32]>::from(Sha256::digest(&bytes)) == d);
+        same.then_some(bytes)
+    };
     for batch in changed.chunks(FILE_BATCH) {
         let mut pending = Vec::with_capacity(batch.len());
+        let mut marks: Vec<(String, Cause)> = Vec::new();
         for l in batch {
             if stored.contains(&l.path) {
                 pending.push(Pending::Reuse(row_of(l)));
                 continue;
             }
-            match read(&l.path) {
-                Ok(bytes) => pending.push(Pending::Built(built(l, &bytes))),
+            match read(&l.path).map(|b| take(l, b)) {
+                Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes))),
+                Ok(None) => {
+                    let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
+                    marks.push((l.path.clone(), cause));
+                }
                 Err(_) if known.contains_key(&l.path) => gone.push(l.path.clone()),
                 Err(_) => {}
             }
         }
+        let stamps: HashMap<String, Option<i64>> = batch
+            .iter()
+            .map(|l| (l.path.clone(), stamp_of(&l.path)))
+            .collect();
         // a reused pair swept since it was looked up: read and chunked after all
         loop {
             out.files_changed += pending.len() as u32;
@@ -371,9 +422,17 @@ async fn refresh_files(
                     Pending::Reuse(_) => 0,
                 })
                 .sum::<u32>();
+            moved.extend(marks.iter().map(|m| m.0.clone()));
+            let (stamps, now_marks, at) = (stamps.clone(), std::mem::take(&mut marks), pass.at);
             let missed = store
                 .handle()
-                .write(move |c| write_base(c, &pending, rebuild))
+                .write(move |c| {
+                    let missed = write_base(c, &pending, rebuild, &stamps)?;
+                    for (p, cause) in &now_marks {
+                        crate::state::mark(c, p, *cause, at)?;
+                    }
+                    Ok(missed)
+                })
                 .await?;
             if missed.is_empty() {
                 break;
@@ -381,8 +440,12 @@ async fn refresh_files(
             out.files_changed -= missed.len() as u32;
             pending = Vec::new();
             for l in batch.iter().filter(|l| missed.contains(&l.path)) {
-                match read(&l.path) {
-                    Ok(bytes) => pending.push(Pending::Built(built(l, &bytes))),
+                match read(&l.path).map(|b| take(l, b)) {
+                    Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes))),
+                    Ok(None) => {
+                        let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
+                        marks.push((l.path.clone(), cause));
+                    }
                     Err(_) => gone.push(l.path.clone()),
                 }
             }
@@ -391,38 +454,47 @@ async fn refresh_files(
     let named: Vec<String> = if rebuild {
         Vec::new()
     } else {
-        let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
+        let skip: HashSet<&str> = gone.iter().chain(&moved).map(String::as_str).collect();
         changed
             .iter()
-            .filter(|l| !gone.contains(l.path.as_str()))
+            .filter(|l| !skip.contains(l.path.as_str()))
             .map(|l| l.path.clone())
             .collect()
     };
-    if !gone.is_empty() {
-        out.files_changed += gone.len() as u32;
-        store
-            .handle()
-            .write(move |c| {
-                for p in &gone {
-                    transition(c, p, None)?;
-                    remove_file_row(c, 0, p)?;
+    out.files_changed += gone.len() as u32;
+    let (p, head) = (pass.clone(), pass.head.clone());
+    let stamp = stamp.clone();
+    // the last transaction: the gone files, the rebuild's stamps, the commit, and the dirty rows the pass served
+    store
+        .handle()
+        .write(move |c| {
+            for p in &gone {
+                transition(c, p, None)?;
+                remove_file_row(c, 0, p)?;
+            }
+            sync_keys_of(c, &gone)?;
+            if rebuild {
+                sync_path_keys(c)?;
+                for (k, v) in [
+                    (META_CHUNKER, CHUNKER_VERSION.to_string()),
+                    (META_PARSE, PARSE_VERSION.to_string()),
+                    (META_LANGS, stamp),
+                ] {
+                    c.execute(
+                        "insert or replace into meta(key, value) values (?1, ?2)",
+                        params![k, v],
+                    )?;
                 }
-                Ok(())
-            })
-            .await?;
-    }
-    if rebuild || out.files_changed > 0 {
-        store.handle().write(sync_path_keys).await?;
-    }
-    if rebuild {
-        store
-            .meta_set(META_CHUNKER, &CHUNKER_VERSION.to_string())
-            .await?;
-        store
-            .meta_set(META_PARSE, &PARSE_VERSION.to_string())
-            .await?;
-        store.meta_set(META_LANGS, &stamp).await?;
-    }
+            }
+            if let Some(h) = &head {
+                c.execute(
+                    "insert or replace into meta(key, value) values (?1, ?2)",
+                    params![META_BUILT_FROM, h],
+                )?;
+            }
+            crate::state::end_pass(c, served, &p)
+        })
+        .await?;
     for cache in caches {
         let n: i64 = store
             .attach_cache(cache.path(), |c| {
@@ -725,11 +797,19 @@ async fn window_of(
 }
 
 /// One batch of base writes in one transaction, each with its transition of every tree first (so the old content a
-/// tree now names is not swept). The paths whose content was to be reused but is gone: nothing was written for them.
-fn write_base(c: &Connection, pending: &[Pending], rebuild: bool) -> urdr::Result<Vec<String>> {
+/// tree now names is not swept), its edit stamp (STAMPS: the pass's time for a file an edit changed) and its path keys.
+/// The paths whose content was to be reused but is gone: nothing was written for them.
+fn write_base(
+    c: &Connection,
+    pending: &[Pending],
+    rebuild: bool,
+    stamps: &HashMap<String, Option<i64>>,
+) -> urdr::Result<Vec<String>> {
     let mut missed = Vec::new();
+    let mut written = Vec::with_capacity(pending.len());
+    let mut stamp = c.prepare("update file set edit_at = ?2 where tree = 0 and path = ?1")?;
     for p in pending {
-        match p {
+        let path = match p {
             Pending::Reuse(row) => {
                 let blob = row.blob.as_deref().unwrap_or_default();
                 if content_ids(c, &row.path, blob)?.is_empty() {
@@ -738,6 +818,7 @@ fn write_base(c: &Connection, pending: &[Pending], rebuild: bool) -> urdr::Resul
                 }
                 transition(c, &row.path, row.blob.as_deref())?;
                 write_version(c, 0, row, None, false)?;
+                &row.path
             }
             Pending::Built(b) => {
                 transition(c, &b.row.path, b.row.blob.as_deref())?;
@@ -748,10 +829,52 @@ fn write_base(c: &Connection, pending: &[Pending], rebuild: bool) -> urdr::Resul
                     Some((&b.chunks, &b.symbols, &b.refs)),
                     rebuild || b.force,
                 )?;
+                &b.row.path
             }
+        };
+        stamp.execute(params![path, stamps.get(path).copied().flatten()])?;
+        written.push(path.clone());
+    }
+    sync_keys_of(c, &written)?;
+    Ok(missed)
+}
+
+/// The `path_key` rows of PATHS (and their directories) made what the base's file rows call for, inside the caller's
+/// transaction: [`sync_path_keys`] for the paths a batch touched.
+fn sync_keys_of(c: &Connection, paths: &[String]) -> urdr::Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut wants_file = c.prepare(
+        "select exists(select 1 from file where tree = 0 and path = ?1 and blob is not null and generated = 0)",
+    )?;
+    // a directory is wanted while a wanted file is below it (the paths between `dir/` and `dir0`, '0' following '/')
+    let mut wants_dir = c.prepare(
+        "select exists(select 1 from file where tree = 0 and path > ?1 and path < ?2
+                         and blob is not null and generated = 0)",
+    )?;
+    let mut insert = c.prepare("insert or ignore into path_key(path, key) values (?1, ?2)")?;
+    let mut delete = c.prepare("delete from path_key where path = ?1")?;
+    let mut dirs: HashSet<String> = HashSet::new();
+    for p in paths {
+        if wants_file.query_row([p], |r| r.get::<_, bool>(0))? {
+            insert.execute(params![p, path_key(p).as_slice()])?;
+        } else {
+            delete.execute([p])?;
+        }
+        for (i, _) in p.match_indices('/') {
+            dirs.insert(p[..=i].to_string());
         }
     }
-    Ok(missed)
+    for d in dirs {
+        let end = format!("{}0", &d[..d.len() - 1]);
+        if wants_dir.query_row(params![d, end], |r| r.get::<_, bool>(0))? {
+            insert.execute(params![d, path_key(&d).as_slice()])?;
+        } else {
+            delete.execute([&d])?;
+        }
+    }
+    Ok(())
 }
 
 /// Every worktree's rows dropped and the content only they named swept; the trees are marked `stale`, so they

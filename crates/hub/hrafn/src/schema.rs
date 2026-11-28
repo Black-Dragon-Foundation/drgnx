@@ -94,7 +94,33 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
     (6, V6),
     (7, V7),
     (8, V8),
+    (9, V9),
 ];
+
+/// Schema v9 (Hrafn batch 5, one owner per state; `state.rs`): tier 1's state is the store's.
+///
+/// - `dirty`: the paths changed on disk and not yet written, each with its cause, its time (milliseconds) and an edit
+///   stamp; tier 1 alone writes it. A gone file is the absence of its `file` row, not a state of it.
+/// - `file.edit_at`: when an edit's pass wrote the base row (none: another cause wrote it); fresh is a query on it.
+/// - `key_state`: the keys a source refused alone, per fingerprint, with why and when they are tried again (none: never).
+const V9: &str = "
+create table dirty(
+  path text primary key,
+  cause text not null,
+  at integer not null,
+  seq integer not null
+) without rowid;
+alter table file add column edit_at integer;
+create table key_state(
+  fp text not null,
+  kind integer not null,
+  key blob not null,
+  reason text not null,
+  attempts integer not null,
+  next_try integer,
+  primary key(fp, kind, key)
+) without rowid;
+";
 
 /// Schema v8 (Hrafn redesign Task 12): the vectors live in the machine-wide cache (`cache::VectorCache`, one file per
 /// fingerprint), so the store keeps keys only: `vec` goes (its index with it), and every key is embedded again into
