@@ -371,7 +371,11 @@ fn paths(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> 
 /// ([`KEY_CHUNKS_SQL`]) only for a vector that can enter the best SCAN, not for each of them: a lookup per vector was
 /// 160 ms of the 180 at 50,000 chunks. (A join of `chunk` with the vectors and `c.id in (select min(id) … group by
 /// key)` made SQLite probe a list once per vector: 37 s for 16,000 chunks.)
-pub const NEAREST_SQL: &str = "select key, vec from vc.chunk_vec";
+pub const NEAREST_SQL: &str = "select key, vec, last_used from vc.chunk_vec";
+
+/// The cache's chunk vectors written (or held again) since `last_used` ?1, by the `last_used` index: what a query
+/// appends to the sign bits it holds (Task 37).
+pub const NEWER_SQL: &str = "select key, vec, last_used from vc.chunk_vec where last_used > ?1";
 
 /// The store's own embeddable chunk keys, one pass over the key index.
 pub const REPO_KEYS_SQL: &str = "select distinct key from chunk where embed = 1";
@@ -412,8 +416,8 @@ fn dot8(blob: &[u8], bytes: usize, qints: &[i8], scale: f64) -> f64 {
 /// The nearest chunks of MODEL to the query vector V: Hamming over the chunk vectors' sign bits for the best SCAN
 /// keys, each key resolved to every place the view sees its text, then each place scored by
 /// `dot8(q, chunk) + PATH_WEIGHT · dot8(q, its path) + DIR_WEIGHT · the best dot8(q, a directory of it)` (the weights
-/// are the query's; a path without a vector adds nothing) and the best RERANKED kept. The sign bits are read from the
-/// store once per change of it (`memo.rs`); a path's and its directories' terms once per query.
+/// are the query's; a path without a vector adds nothing) and the best RERANKED kept. The sign bits are read whole once
+/// and then follow each change ([`follow`], `memo.rs`); a path's and its directories' terms are read once per query.
 fn nearest(
     c: &Connection,
     memo: &mut Memo,
@@ -430,13 +434,15 @@ fn nearest(
     let candidates: Vec<(usize, [u8; 32])>;
     {
         let memo = memo.at(c)?;
-        if !memo
-            .signs
-            .as_ref()
-            .is_some_and(|s| s.model == model && s.dims == v.len() && s.bytes == bytes)
-        {
-            memo.signs = Some(signs(c, model, v.len(), bytes)?);
-            memo.sign_loads += 1;
+        let behind = std::mem::take(&mut memo.behind);
+        match memo.signs.as_mut() {
+            Some(s) if s.model == model && s.dims == v.len() && s.bytes == bytes => {
+                follow(c, s, behind)?;
+            }
+            _ => {
+                memo.signs = Some(signs(c, model, v.len(), bytes)?);
+                memo.sign_loads += 1;
+            }
         }
         let signs = memo.signs.as_ref().expect("filled above");
         let mut located = c.prepare(KEY_CHUNKS_SQL)?;
@@ -542,35 +548,72 @@ fn signs(c: &Connection, model: &str, dims: usize, bytes: usize) -> rusqlite::Re
         bytes,
         keys: Vec::new(),
         bits: Vec::new(),
-    };
-    let ours: HashSet<[u8; 32]> = {
-        let mut st = c.prepare(REPO_KEYS_SQL)?;
-        let keys = st.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
-        let mut set = HashSet::new();
-        for k in keys {
-            if let Ok(k) = <[u8; 32]>::try_from(k?.as_slice()) {
-                set.insert(k);
-            }
-        }
-        set
+        ours: repo_keys(c)?,
+        have: HashSet::new(),
+        mark: 0,
     };
     let mut st = c.prepare(NEAREST_SQL)?;
-    let mut rows = st.query([])?;
+    append(&mut out, st.query([])?)?;
+    Ok(out)
+}
+
+/// The store's embeddable keys ([`REPO_KEYS_SQL`]).
+fn repo_keys(c: &Connection) -> rusqlite::Result<HashSet<[u8; 32]>> {
+    let mut st = c.prepare(REPO_KEYS_SQL)?;
+    let keys = st.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+    let mut set = HashSet::new();
+    for k in keys {
+        if let Ok(k) = <[u8; 32]>::try_from(k?.as_slice()) {
+            set.insert(k);
+        }
+    }
+    Ok(set)
+}
+
+/// The rows `(key, vec, last_used)` of the store's keys and S's size appended to S, its mark moved past them.
+fn append(s: &mut Signs, mut rows: rusqlite::Rows<'_>) -> rusqlite::Result<()> {
     while let Some(r) = rows.next()? {
+        s.mark = s.mark.max(r.get(2)?);
         let blob = r.get_ref(1)?.as_blob()?;
-        if blob.len() != bytes + dims {
+        if blob.len() != s.bytes + s.dims {
             continue;
         }
         let Ok(key) = <[u8; 32]>::try_from(r.get_ref(0)?.as_blob()?) else {
             continue;
         };
-        if !ours.contains(&key) {
-            continue;
+        if s.ours.contains(&key) {
+            s.push(key, blob);
         }
-        out.keys.push(key);
-        out.bits.extend_from_slice(&blob[..bytes]);
     }
-    Ok(out)
+    Ok(())
+}
+
+/// S brought up to what moved (BEHIND) without reading every vector again (Task 37): after a store write its keys are
+/// read again (one pass over the key index), those that went are dropped and those that came are looked up in the cache
+/// (one probe each); after the
+/// cache's writer committed, the vectors past S's mark are appended. A vector the cache dropped (unheld, collected)
+/// stays until the next whole read; the re-rank's probe finds none and skips it.
+fn follow(c: &Connection, s: &mut Signs, behind: crate::memo::Behind) -> rusqlite::Result<()> {
+    if behind.store {
+        let ours = repo_keys(c)?;
+        // a key of ours with no vector yet is not looked up again: its vector, when written, is past the mark
+        let came: Vec<[u8; 32]> = ours.difference(&s.ours).copied().collect();
+        s.ours = ours;
+        s.keep_ours();
+        let mut probe = c.prepare(VEC_SQL)?;
+        for key in came {
+            let blob: Option<Vec<u8>> = probe.query_row([&key[..]], |r| r.get(0)).optional()?;
+            if let Some(blob) = blob.filter(|b| b.len() == s.bytes + s.dims) {
+                s.push(key, &blob);
+            }
+        }
+    }
+    if behind.cache {
+        let mut st = c.prepare(NEWER_SQL)?;
+        let mark = s.mark;
+        append(s, st.query([mark])?)?;
+    }
+    Ok(())
 }
 
 /// The keyword ranking (?1 the MATCH, ?2 how many), on the FTS index alone: every match is scored (with shared content,
