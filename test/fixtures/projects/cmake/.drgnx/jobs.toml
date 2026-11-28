@@ -1,5 +1,6 @@
 jobs = 1
 project = "fixture-cmake"
+default-pipeline = "all"
 
 [toolchains.gcc]
 image = "docker.io/library/gcc:14@sha256:f375269b730513536aa99b37f5386a39592e45e6e3fa7d29de3aa4d7610290b1"
@@ -26,6 +27,9 @@ toolchain = "gcc"
 run = ["sh", "-c", "cmake -S . -B build-lint -DCMAKE_C_FLAGS=-Werror"]
 inputs = ["CMakeLists.txt", "src/**"]
 class = "light"
+
+[pipelines]
+all = ["build", "test", "lint"]
 
 [gate]
 stages = ["build", "test", "lint"]

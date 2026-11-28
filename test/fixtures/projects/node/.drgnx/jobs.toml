@@ -1,5 +1,6 @@
 jobs = 1
 project = "fixture-node"
+default-pipeline = "all"
 
 [toolchains.node]
 image = "docker.io/library/node:22@sha256:81ad3f93f122008a146891525948c689cfd8e9ff9f8cb8445cc95991d7a0251c"
@@ -27,6 +28,9 @@ toolchain = "node"
 run = ["pnpm", "-r", "lint"]
 inputs = ["packages/**"]
 class = "light"
+
+[pipelines]
+all = ["build", "test", "lint"]
 
 [gate]
 stages = ["build", "test", "lint"]

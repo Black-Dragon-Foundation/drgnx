@@ -1,5 +1,6 @@
 jobs = 1
 project = "fixture-rust"
+default-pipeline = "all"
 
 [toolchains.rust]
 image = "docker.io/library/rust:1.95@sha256:443dd9a3260cf23c22fc05051dd5661dd7b4028d3d25dbaffab6563b63c3539c"
@@ -29,6 +30,9 @@ toolchain = "rust"
 run = ["cargo", "clippy", "--workspace"]
 inputs = ["Cargo.toml", "crates/**"]
 class = "light"
+
+[pipelines]
+all = ["build", "test", "lint"]
 
 [gate]
 stages = ["build", "test", "lint"]

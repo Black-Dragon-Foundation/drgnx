@@ -1,5 +1,6 @@
 jobs = 1
 project = "fixture-go"
+default-pipeline = "all"
 
 [toolchains.go]
 image = "docker.io/library/golang:1.24@sha256:46fdd02b6cbcd624a4087ea298e4c8505e5d400c4ee5181e4dd06e2297d647ae"
@@ -27,6 +28,9 @@ toolchain = "go"
 run = ["go", "vet", "./..."]
 inputs = ["go.mod", "**/*.go"]
 class = "light"
+
+[pipelines]
+all = ["build", "test", "lint"]
 
 [gate]
 stages = ["build", "test", "lint"]
