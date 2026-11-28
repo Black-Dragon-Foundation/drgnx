@@ -388,7 +388,12 @@ async fn run(input: &Value) -> Replayed {
         let name = c["fn"].as_str().unwrap().to_owned();
         let args = c["args"].clone();
         let now = c.get("now").and_then(Value::as_f64);
-        let meta = TxMeta::new("hub", Class::System, format!("parity:{name}"));
+        // a card's settle is the user's answer (an ask is settled by the user only); every other call the hub's
+        let meta = if name == "drgnx-coord-card-settle" {
+            TxMeta::new("user", Class::User, format!("parity:{name}"))
+        } else {
+            TxMeta::new("hub", Class::System, format!("parity:{name}"))
+        };
         let taken = clock;
         let (value, back) = db
             .write(meta, move |tx| {

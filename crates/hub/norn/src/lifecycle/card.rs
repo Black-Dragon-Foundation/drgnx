@@ -279,8 +279,9 @@ pub fn read(conn: &urdr::Connection, id: i64) -> Result<State, Refused> {
 }
 
 /// Whether CALLER may send EVENT to a card of KIND asked by ASKER: a settle of a [`USER_SETTLES`] kind is the
-/// user's or the hub's (an `accept-level` card's the user's alone), never an agent's; a follow-up's result the user's or the hub's (it runs for the settle); an `accept-level` card is withdrawn
-/// by the user, the hub or the agent that asked.
+/// user's alone (the hub's own tx included: the user's answer comes through the user's connection); a follow-up's
+/// result the user's or the hub's (it runs for the settle); an `accept-level` card is withdrawn by the user, the hub
+/// or the agent that asked.
 fn may(
     event: &Event,
     kind: Option<&str>,
@@ -289,12 +290,8 @@ fn may(
 ) -> Result<(), Refused> {
     use urdr::graph::Class;
     match event {
-        // an acceptance level is the user's alone; the others the user's or the hub's own door (never an agent's)
-        Event::Settle { .. } if kind == Some("accept-level") && caller.class != Class::User => {
-            Err(Refused::UserOnly { event: "settle" })
-        }
         Event::Settle { .. }
-            if kind.is_some_and(|k| USER_SETTLES.contains(&k)) && !super::user_or_hub(caller) =>
+            if kind.is_some_and(|k| USER_SETTLES.contains(&k)) && caller.class != Class::User =>
         {
             Err(Refused::UserOnly { event: "settle" })
         }

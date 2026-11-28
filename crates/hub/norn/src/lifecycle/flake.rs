@@ -141,10 +141,12 @@ pub const EXITS: &[Exit] = &[
         event: "wontfix",
         to: &["wontfix"],
     },
+    // a failure after the fix goes back to its owner; the same run reported again (its `last_run`: a re-delivery of
+    // evidence already counted, maybe from before the fix) changes nothing, here and from proved
     Exit {
         from: "fixed",
         event: "failed",
-        to: &["owned"],
+        to: &["owned", "fixed"],
     },
     Exit {
         from: "fixed",
@@ -164,7 +166,7 @@ pub const EXITS: &[Exit] = &[
     Exit {
         from: "proved",
         event: "failed",
-        to: &["open"],
+        to: &["open", "proved"],
     },
     Exit {
         from: "wontfix",

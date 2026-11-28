@@ -566,7 +566,8 @@ mod tests {
     #[test]
     fn an_ask_card_is_a_question_and_settling_answers_it_once() {
         let mut c = db7();
-        let mut tx = tx_of(&mut c);
+        // the user answers an ask (`norn::lifecycle::card::USER_SETTLES`): the user's tx
+        let mut tx = tx_as(&mut c, "user", urdr::graph::Class::User);
         let id = card_create(&mut tx, card("ask"), 1.0).unwrap();
         let reference: i64 = tx
             .sql()
