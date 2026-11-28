@@ -202,6 +202,28 @@ impl GitIgnore {
     }
 }
 
+/// The folder whose git rules the file at PATH answers to: ROOT when given (a mirror's), else the repository holding it.
+pub(super) fn rules_root(root: Option<&Path>, path: &Path) -> Option<PathBuf> {
+    root.map(Path::to_path_buf).or_else(|| {
+        path.ancestors()
+            .skip(1)
+            .find(|a| a.join(".git").exists())
+            .map(Path::to_path_buf)
+    })
+}
+
+/// Whether the file at PATH is git-ignored now under ROOT ([`rules_root`]); a file under no such folder, or a root
+/// whose rules cannot be read, says no.
+pub(super) fn git_ignored(root: Option<&Path>, path: &Path) -> bool {
+    let Some(root) = rules_root(root, path) else {
+        return false;
+    };
+    let Ok(rel) = path.strip_prefix(&root) else {
+        return false;
+    };
+    GitIgnore::load(&root).is_ok_and(|g| g.ignored(rel, false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

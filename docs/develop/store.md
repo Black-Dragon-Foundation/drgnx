@@ -495,7 +495,9 @@ arguments.
   bumps it when the grants' highest `updated_tx` moved since the last look, so a change made by another path (a
   revert, an import) still ends older scopes at the next scope computed on that file. A scope holding a grant that
   has since expired is not valid either. The user's scope does not depend on grants and stays valid.
-- **Grants** are entities of kind `grant` (`grant:<8 base36>`, no project), `status` `active` or `revoked`, `data
+- **Grants** are entities of kind `grant` (`grant:<8 base36>`, no project), `status` their lifecycle's word
+  (`norn::lifecycle::grant`: `active`, `spent` by the one change of the card it was made for, `revoked` by the user,
+  `expired`: stored by the hub's timer, then retired), `data
   {who: {project: N} | {profile: NAME} | {session: SID}, what: {project: N} | "*" | {task: N}, access: "read" |
   "edit-user-tasks", expires?}`. A row that does not parse opens nothing.
   - `create(tx, who, what, access, expires)`: a `read` grant opens a project or `*`; an `edit-user-tasks` grant a
@@ -510,7 +512,10 @@ arguments.
     `graph.change` card: `who` `{session: "ext:…"}`, `what` `{matrix: "graph.change", change: {method, record,
     digest}}` (`grants::Change`), with `expires`. The gate lets one call of exactly that change through and spends the
     card (`cards::matrix_card_spend`).
-  - `revoke(tx, id)` sets `revoked`; false when there was no active grant.
+  - `revoke(tx, id)` sets `revoked` (the user only); false when there was no active grant. `spend(tx, id, card)`
+    sets a settings card's "Allow once" grant `spent` once its change was proposed. Making, editing and revoking are
+    the user's; the guard lets the `hub` actor write a stored grant too (its timer expires and retires them), never
+    make one, and refuses imports and scans.
   - `list(conn, &caller, &Filter { who, active }, now)`: the user sees every grant; an agent or ext caller only the
     grants whose `who` is its own (others would name other projects).
   - A `task-write` grant (`create_task_write`, `edit`; the user's, refused for any other class): `who` also
@@ -660,7 +665,7 @@ result. What the rule answers for the file it finds:
 
 | The file | The answer |
 |---|---|
-| missing (or empty) | made at schema 7 and moved to `norn::store::SCHEMA` (the last step's, `S` below): schema 6's tables, then shaped as a migrated file is, so both have the same schema |
+| missing (or empty) | made at schema 7 and moved to `norn::store::SCHEMA` (the last step's, `S` below; 19 now): schema 6's tables, then shaped as a migrated file is, so both have the same schema |
 | schema 6 | migrated (below), then moved to 8 and on to `S`, then `Ready { S }` |
 | schema 7 to `S` − 1 | moved one schema at a time to `S` (next sections), then `Ready { S }` |
 | schema `S` | `Ready { S }` |
@@ -850,15 +855,40 @@ is `Ready { 16 }` and one above it is read-only. Tests: `tests/entity_vec_finger
 (`migrate16_drops_label_rows_keeps_hex_rows`, through the real opening rule) and, in ratatoskr,
 `search_prefer::entity_round_writes_fingerprint_hex`.
 
-## The entity vectors' skips (`norn::migrate17`; Hrafn batch 5, F6)
+## Schema 17: the lifecycles' rows (work tracking w5)
+
+`norn::migrate17` moves a schema-16 file to 17 in one `BEGIN IMMEDIATE` transaction (a crash leaves 16): each
+lifecycle kind's state moves into its row's `status` and `data.state` (`norn::lifecycle`, the one store each kind
+reads), written through urdr in one hub tx (`migrate17`), so the rows' history keeps the move. Rows in a form no
+state reads move to the nearest state that says so: a `blocked` task, or a `waiting` one that names nothing, is
+`open` (`data.blocked` goes: dependencies are `blocks` links); a merge queued before merges named their repository is
+refused (manual), or landed with its sha; a lane's `current` becomes its state's `task`, a waiting one's wait its
+`waits_for`; a flake's `owner`, `commit` and `greens` become its state's (a fixed flake's proof starts again); a
+revoked grant was revoked by the user; a withdrawn card says it was withdrawn before cards kept a reason. A file of
+schema 17 is `Ready { 17 }` and one above it is read-only. Tests: `migrate17::tests`.
+
+## Schema 18: record mirrors are rows
+
+`norn::migrate18` moves a schema-17 file to 18 in one `BEGIN IMMEDIATE` transaction (a crash leaves 17). It makes
+`mirror` (one row per file the hub writes from its records: `path`, `head`, `kind`, `root`, the state's word in
+`state` and its fields in `data`), `mirror_edit` (an edit's bytes, stored before anything is applied), `mirror_claim`
+(an agent's open claim on a file) and `held_copy` (the personal-notes copies held for the user's answer). Every adopted
+file (a `records-adopted:` key and pieces marked `records.view`) becomes a `clean` row, its render's digest, history
+and piece stamps taken from its `records-rendered:` key; the pieces' mark becomes `data.records.mirror`; the three-way
+merge's `data.records.conflict` flags go; the kv keys `records-adopted:`, `records-rendered:`, `records-base:` and
+`records-view:` go. Nothing else holds a mirror's state (`docs/develop/records.md`). A file of schema 18 is
+`Ready { 18 }` and one above it is read-only. Test: `migrate18::tests::an_adopted_file_becomes_a_clean_mirror_row_once`.
+
+## Schema 19: the entity vectors' skips (`norn::migrate19`; Hrafn batch 5, F6)
 
 An entity the personal-notes deny-list keeps from the provider was listed as stale by every round and counted as denied
 for ever. `entity_vec_skip(n, model, ver, reason)` records it once: entity `n` at version `ver` is not sent to the
 fingerprint `model` (`reason` is `denied`). `urdr::graph::search::vec_stale` passes over an entity whose skip row names
 its current version, so an edited entity is looked at again; the row holds no text. Its one writer is the entity round
 (`muninn::embed::fill_chain`, through `urdr::graph::search::vec_skip`); an entity gone between the round's two reads is
-neither sent nor counted. The step (the one after `migrate16`, `norn::store::SCHEMA` after it) makes the table in one
-`BEGIN IMMEDIATE` transaction; a new file has it from `GRAPH_DDL` already (`create table if not exists`). Tests:
+neither sent nor counted. `norn::migrate19` moves a schema-18 file to 19, making the table in one `BEGIN IMMEDIATE`
+transaction (a crash leaves 18); a new file has it from `GRAPH_DDL` already (`create table if not exists`). A file of
+schema 19 is `Ready { 19 }` and one above it is read-only. Tests:
 `search_prefer::f6_a_denied_entity_is_recorded_and_not_listed_again`, and the opening rule's rows against
 `norn::store::SCHEMA`.
 

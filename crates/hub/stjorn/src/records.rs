@@ -1,20 +1,21 @@
-//! Records (`docs/develop/records.md`): a project's record files adopted into the graph (the files and the store
-//! backed up first, then `saga`'s graph operations with `Origin::Imported`, then the notice), and kept in step with it
-//! both ways by [`Views::sync`]: a three-way merge per piece against what the hub last wrote or read, under a lock
-//! per file, re-reading the file just before the rename.  After each sync the paragraph comments on the file's records
-//! find their paragraphs again (`work::comments::reanchor`).  A hand edit is applied; a piece both sides changed keeps
-//! the file's text and is flagged until it is resolved.  The hub never commits the files.
+//! Records (`docs/develop/records.md`): a project's record files read into the graph (the files and the store backed
+//! up first, then `saga`'s graph operations with `Origin::Imported`, then the notice).  One regime per file: an
+//! imported file is the truth and is read one way, never written by the hub ([`Mirrors::sync`]); an adopted file is a
+//! mirror of its records, written from them and its hand edits applied through its row ([`mirror`]).  After each sync
+//! the paragraph comments on the file's records find their paragraphs again (`work::comments::reanchor`).  The hub
+//! never commits the files.
 
 pub mod adopt;
 pub mod disk;
 mod ignore;
+pub mod mirror;
 pub mod moves;
 mod paths;
 pub mod read;
 pub mod render;
 pub mod runs;
 pub mod structure;
-pub mod watch;
+pub mod worker;
 pub mod write;
 
 use crate::coord::fail;
@@ -26,71 +27,30 @@ use norn::deny::{DenyList, RootVerdict, Verdict};
 use norn::store::CoordDb;
 use runstav::methods::records::{
     ByPath, Conflict, ForgetRootParams, Forgotten, ImportParams, ImportReport, ImportedFile, Keep,
-    RecordKind, RecordsConflict, RecordsNotice, ResolveParams, Resolved, SkipWhy, Skipped,
-    ViewStatus, ViewWritten, Views as ViewsAnswer,
+    RecordKind, RecordsNotice, ResolveParams, Resolved, SkipWhy, Skipped, ViewStatus,
+    Views as ViewsAnswer,
 };
 use runstav::wire::{Error, ErrorCode};
 use saga::import::{self, AnyDoc, GraphOp};
-use saga::merge::{self, Base};
 use saga::{status, view};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use structure::{apply_acts, diff, link_structure};
 use urdr::graph::entity::{self, Changes, EntityNew, Origin};
 use urdr::graph::link;
 use urdr::graph::{Class, TxMeta};
 
-/// The quiet time after the last change of a file's records (or of the file) before the two are merged.
+/// The quiet time after the last write of the front's methods before the follower's pass.
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
-
-/// How many times a merge starts over when the file changed while it ran, before the file is left `busy` until the
-/// next change.
-const TRIES: usize = 3;
-
-/// How many of a piece's last texts the base remembers (a stale editor save brings back one of them).
-const BASE_KEEP: usize = 8;
 
 /// A record file bigger than this is skipped and listed (by its size; it is never read).
 pub const MAX_RECORD_BYTES: u64 = 2 * 1024 * 1024;
 
-/// What a sync of one file did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Flush {
-    /// The file was written; its hash.
-    Written(String),
-    /// The file already had the merged text.
-    Unchanged,
-    /// The file is not rewritten before its project's notice went out.
-    Waiting,
-    /// The file kept changing while the merge ran: tried again at the next change.
-    Busy,
-}
-
-/// The graph's pieces of a file, by id: what the hub last wrote or read of each.
-type Bases = HashMap<String, Base>;
-
-/// A hook the tests run between a merge's read of the file and its write.
-#[cfg(test)]
-type BeforeWrite = Arc<dyn Fn(&Path) + Send + Sync>;
-
-#[derive(Default)]
-struct State {
-    /// Path -> (hash of the text the hub last wrote or read, when).
-    written: HashMap<PathBuf, (String, f64)>,
-    /// Path -> the base of every piece.
-    bases: HashMap<PathBuf, Bases>,
-    /// Path -> its lock: one merge of a file at a time.
-    gates: HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>,
-    timers: HashMap<PathBuf, crate::clock::Spawned<()>>,
-    #[cfg(test)]
-    before_write: Option<BeforeWrite>,
-}
-
 /// What a file's paragraph comments do after it synced: find their paragraphs again (`work::comments::reanchor`, above
-/// this crate; the hub sets it once with [`Views::set_reanchor`]).
+/// this crate; the hub sets it once with [`Mirrors::set_reanchor`]).
 pub type Reanchor = Arc<
     dyn for<'a> Fn(
             &'a CoordDb,
@@ -105,10 +65,11 @@ pub type Reanchor = Arc<
         + Sync,
 >;
 
-/// The files kept in step and what the hub knows of each.  Cheap to clone.
+/// The records' bindings: what an imported file's read runs after it, and the settings `records.adopt` lives in.  It
+/// holds no file's state: an imported file is read from disk each time, a mirror's state is its row
+/// ([`mirror`]).  Cheap to clone.
 #[derive(Default, Clone)]
-pub struct Views {
-    state: Arc<Mutex<State>>,
+pub struct Mirrors {
     reanchor: Arc<std::sync::OnceLock<Reanchor>>,
     /// The hub's settings, for `records.adopt` (the hub binds them once; unbound, every folder is adopted).
     settings: Arc<std::sync::OnceLock<Arc<hattr::Settings>>>,
@@ -128,10 +89,6 @@ fn err(msg: impl ToString) -> Error {
 
 fn meta() -> TxMeta {
     TxMeta::new("hub", Class::System, "records")
-}
-
-fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
-    saman::lock(m)
 }
 
 fn kind_name(k: RecordKind) -> String {
@@ -674,32 +631,36 @@ impl Piece {
 
 /// The live pieces of the file at PATH from the graph, in order.
 async fn pieces(db: &CoordDb, path: &Path) -> Result<Vec<Piece>, Error> {
+    let path = path.to_path_buf();
+    db.read(move |c| Ok(pieces_in(c, &path)?))
+        .await
+        .map_err(fail)
+}
+
+/// [`pieces`] on CONN (a read, or a write transaction's connection).
+fn pieces_in(conn: &urdr::Connection, path: &Path) -> Result<Vec<Piece>, urdr::SqliteError> {
     let key = import::source_key(path);
-    db.read(move |c| {
-        let mut st = c.prepare(
-            "select n, id, kind, status, coalesce(body, ''), data, ver from entity \
-             where source = ?1 and retired_tx is null order by json_extract(data, '$.records.seq'), n",
-        )?;
-        let rows = st
-            .query_map([&key], |r| {
-                let data: String = r.get(5)?;
-                let data: Value = serde_json::from_str(&data).unwrap_or_default();
-                Ok(Piece {
-                    n: r.get(0)?,
-                    id: r.get(1)?,
-                    kind: r.get(2)?,
-                    role: data["records"]["role"].as_str().unwrap_or("").to_owned(),
-                    status: r.get(3)?,
-                    body: r.get(4)?,
-                    ver: r.get(6)?,
-                    data,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    })
-    .await
-    .map_err(fail)
+    let mut st = conn.prepare(
+        "select n, id, kind, status, coalesce(body, ''), data, ver from entity \
+         where source = ?1 and retired_tx is null order by json_extract(data, '$.records.seq'), n",
+    )?;
+    let rows = st
+        .query_map([&key], |r| {
+            let data: String = r.get(5)?;
+            let data: Value = serde_json::from_str(&data).unwrap_or_default();
+            Ok(Piece {
+                n: r.get(0)?,
+                id: r.get(1)?,
+                kind: r.get(2)?,
+                role: data["records"]["role"].as_str().unwrap_or("").to_owned(),
+                status: r.get(3)?,
+                body: r.get(4)?,
+                ver: r.get(6)?,
+                data,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 /// The kind of the file at PATH, from its pieces (none when the graph has none).
@@ -708,62 +669,21 @@ fn kind_in(ps: &[Piece]) -> Option<RecordKind> {
         .find_map(|p| p.data["records"]["kind"].as_str().and_then(kind_of))
 }
 
-/// Graph statuses written into the text of their pieces (a graph-only change reaches the file): true when a body
-/// changed.
-async fn sync_bodies(db: &CoordDb, path: &Path) -> Result<bool, Error> {
-    let mut ups = Vec::new();
-    for p in pieces(db, path).await? {
-        if let Some(want) = &p.status
-            && let Some(b) = status::with_status(&p.kind, &p.role, &p.body, want)
-            && b != p.body
-        {
-            ups.push((p.n, b));
-        }
-    }
-    if ups.is_empty() {
-        return Ok(false);
-    }
-    db.write(meta(), move |tx| {
-        for (n, b) in ups {
-            entity::update(
-                tx,
-                n,
-                None,
-                Changes {
-                    body: Some(Some(b)),
-                    ..Default::default()
-                },
-            )?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(fail)?;
-    Ok(true)
-}
-
 pub use stofn::fsio::write_atomic;
 
-/// What the records tell the editors.
+/// What the records tell the editors (a mirror's moves are `mirror-state`, the worker's).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
-    Written(ViewWritten),
     Notice(RecordsNotice),
-    Conflict(RecordsConflict),
 }
 
 impl ViewEvent {
     /// The event's name and body, as broadcast.
     pub fn parts(&self) -> (&'static str, Value) {
         match self {
-            ViewEvent::Written(w) => ("view-written", serde_json::to_value(w).unwrap_or_default()),
             ViewEvent::Notice(n) => (
                 "records-notice",
                 serde_json::to_value(n).unwrap_or_default(),
-            ),
-            ViewEvent::Conflict(c) => (
-                "records-conflict",
-                serde_json::to_value(c).unwrap_or_default(),
             ),
         }
     }
@@ -804,10 +724,6 @@ async fn kv_set(db: &CoordDb, key: String, value: Option<String>) -> Result<(), 
     kv_put(db, vec![(key, value)]).await
 }
 
-pub fn adopted_key(path: &Path) -> String {
-    format!("records-adopted:{}", path.to_string_lossy())
-}
-
 /// The files the last full import of ROOT skipped (`[Skipped]` as JSON).
 fn skipped_key(root: &Path) -> String {
     format!("records-skipped:{}", root.to_string_lossy())
@@ -815,8 +731,8 @@ fn skipped_key(root: &Path) -> String {
 
 /// Whether ROOT may be adopted: `records.adopt` is on for its project, and neither it nor a folder above it was
 /// forgotten (the project-local files of the settings say so).
-async fn adopt_on(views: &Views, root: &Path) -> Result<bool, Error> {
-    let Some(settings) = views.settings.get().cloned() else {
+async fn adopt_on(mirrors: &Mirrors, root: &Path) -> Result<bool, Error> {
+    let Some(settings) = mirrors.settings.get().cloned() else {
         return Ok(true);
     };
     let root = lexical(root);
@@ -826,8 +742,8 @@ async fn adopt_on(views: &Views, root: &Path) -> Result<bool, Error> {
 }
 
 /// The folders below ROOT that were forgotten (`records.adopt` off): an import of ROOT leaves them alone.
-async fn forgotten_below(views: &Views, root: &Path) -> Result<Vec<PathBuf>, Error> {
-    let Some(settings) = views.settings.get().cloned() else {
+async fn forgotten_below(mirrors: &Mirrors, root: &Path) -> Result<Vec<PathBuf>, Error> {
+    let Some(settings) = mirrors.settings.get().cloned() else {
         return Ok(Vec::new());
     };
     let root = lexical(root);
@@ -842,16 +758,20 @@ async fn forgotten_below(views: &Views, root: &Path) -> Result<Vec<PathBuf>, Err
     .map_err(|e| err(format!("records.adopt: {e}")))
 }
 
-/// The records of the file at PATH retired, with the links and rulings it made, and its marks dropped (so it is adopted
-/// afresh if it comes back).  How many of its pieces were live.
+/// The records of the file at PATH retired, with the links and rulings it made (so it is read afresh if it comes back);
+/// a mirror ends first (its row detached, the file left as it is).  How many of its pieces were live.
 async fn forget_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
+    if mirror::head(db, path)
+        .await
+        .map_err(structure::wire_of)?
+        .is_some()
+    {
+        mirror::forget(db, path, mirror::DetachWhy::Forgot)
+            .await
+            .map_err(structure::wire_of)?;
+    }
     let p = path.to_string_lossy().into_owned();
     let source = import::source_key(path);
-    let marks = [
-        adopted_key(path),
-        format!("records-base:{p}"),
-        format!("records-view:{p}"),
-    ];
     db.write(meta(), move |tx| {
         let live: Vec<i64> = {
             let mut q = tx
@@ -874,51 +794,65 @@ async fn forget_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
         for n in rulings {
             entity::retire(tx, n)?;
         }
-        for k in &marks {
-            tx.sql().execute("delete from kv where key = ?1", [k])?;
-        }
         Ok(live.len() as u64)
     })
     .await
     .map_err(fail)
 }
 
-/// The records of ROOT that went: a file the import adopted before, under ROOT, that is not there now (deleted), or is a
-/// plan, spec or ledger no longer found (a spec no plan names any more) has its entities retired, and is adopted again
+/// Every file the graph holds live records of, sorted.
+async fn record_files(db: &CoordDb) -> Result<Vec<PathBuf>, Error> {
+    db.read(|c| {
+        let mut q = c.prepare(
+            "select distinct json_extract(data, '$.records.file') from entity \
+             where source like 'records:%' and retired_tx is null order by 1",
+        )?;
+        let files = q
+            .query_map([], |r| r.get::<_, Option<String>>(0))?
+            .filter_map(|r| r.transpose())
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(files.into_iter().map(PathBuf::from).collect())
+    })
+    .await
+    .map_err(fail)
+}
+
+/// The records of ROOT that went: a file the graph holds records of, under ROOT, that is not there now (deleted), or is
+/// a plan, spec or ledger no longer found (a spec no plan names any more) has its entities retired, and is read again
 /// if it comes back (`a-rescan-forgets-what-left`).  A file the import now skips (SKIPS: too big, git-ignored) goes
-/// too, its text untouched.  The board and the other named files are never forgotten here otherwise.
+/// too, its text untouched; a mirror among them is detached for that reason first.  A deleted mirror is not forgotten
+/// (its move renders it again).  The board and the other named files are never forgotten here otherwise.
 async fn forget_gone(
     db: &CoordDb,
     root: &Path,
     found: &[Found],
     skips: &[Skipped],
 ) -> Result<(), Error> {
-    let keys: Vec<String> = db
-        .read(|c| {
-            let mut q = c.prepare("select key from kv where key like 'records-adopted:%'")?;
-            Ok(q.query_map([], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?)
-        })
-        .await
-        .map_err(fail)?;
-    for key in keys {
-        let Some(p) = key.strip_prefix("records-adopted:") else {
-            continue;
-        };
-        let path = PathBuf::from(p);
+    for path in record_files(db).await? {
         if !path.starts_with(root) || found.iter().any(|f| f.path == path) {
             continue;
         }
-        // a view's records are the source: a deleted view is written again (the watcher), never forgotten
-        if adopt::is_view(db, &path)
+        let p = path.to_string_lossy();
+        let skip = skips.iter().find(|s| s.path == p);
+        if mirror::head(db, &path)
             .await
             .map_err(structure::wire_of)?
+            .is_some()
         {
-            continue;
+            let Some(s) = skip else {
+                continue;
+            };
+            let why = match s.why {
+                SkipWhy::TooBig => mirror::DetachWhy::TooBig,
+                SkipWhy::GitIgnored => mirror::DetachWhy::Ignored,
+            };
+            mirror::forget(db, &path, why)
+                .await
+                .map_err(structure::wire_of)?;
         }
         let kind = kind_in(&pieces(db, &path).await?);
         let leaves = !path.exists()
-            || skips.iter().any(|s| s.path == p)
+            || skip.is_some()
             || matches!(
                 kind,
                 Some(RecordKind::Specs | RecordKind::Plans | RecordKind::Ledgers)
@@ -938,112 +872,18 @@ async fn forget_gone(
     Ok(())
 }
 
-/// The notice listing the file at PATH went out: the hub may rewrite it.
-async fn noticed(db: &CoordDb, path: &Path) -> Result<bool, Error> {
-    let key = adopted_key(path);
-    db.read(move |c| Ok(kv_get(c, &key).is_some()))
-        .await
-        .map_err(fail)
-}
-
-/// Whether the file at PATH, adopted under a root (the mark holds it), is git-ignored there now.  A mark without a
-/// root (a file adopted through a write) or a root whose rules cannot be read says no.
+/// Whether the file at PATH is git-ignored now ([`ignore::git_ignored`], under a mirror's root when it has one).
 async fn ignored_now(db: &CoordDb, path: &Path) -> Result<bool, Error> {
-    let key = adopted_key(path);
-    let root = db
-        .read(move |c| Ok(kv_get(c, &key)))
+    let root = mirror::root_of(db, path)
         .await
-        .map_err(fail)?
-        .map(PathBuf::from)
-        .filter(|r| r.is_absolute());
-    let Some(root) = root else {
-        return Ok(false);
-    };
-    let Ok(rel) = path.strip_prefix(&root) else {
-        return Ok(false);
-    };
-    Ok(GitIgnore::load(&root).is_ok_and(|g| g.ignored(rel, false)))
+        .map_err(structure::wire_of)?;
+    Ok(ignore::git_ignored(root.as_deref(), path))
 }
 
-fn base_json(b: &Bases) -> String {
-    let m: serde_json::Map<String, Value> = b
-        .iter()
-        .map(|(id, b)| (id.clone(), json!([b.ver, b.hashes])))
-        .collect();
-    Value::Object(m).to_string()
-}
+/// One imported file read at a time: two reads of one file never land out of order.
+static READ_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn base_of_json(s: &str) -> Bases {
-    let v: Value = serde_json::from_str(s).unwrap_or_default();
-    v.as_object()
-        .map(|m| {
-            m.iter()
-                .map(|(id, b)| {
-                    (
-                        id.clone(),
-                        Base {
-                            ver: b[0].as_i64().unwrap_or(0),
-                            hashes: b[1]
-                                .as_array()
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(|h| h.as_str().map(str::to_owned))
-                                        .collect()
-                                })
-                                .unwrap_or_default(),
-                        },
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// OLD with each piece of IDS now at its text in TEXTS (newest first, the last [`BASE_KEEP`] kept), at the versions
-/// in VERS; the pieces in HOLD (conflicted) keep their old base, and pieces not in IDS are dropped.
-fn next_base(
-    old: &Bases,
-    ids: &[String],
-    texts: &[String],
-    vers: &HashMap<String, i64>,
-    hold: &HashSet<String>,
-) -> Bases {
-    let mut out = Bases::new();
-    for (id, text) in ids.iter().zip(texts) {
-        let prev = old.get(id);
-        if hold.contains(id) {
-            if let Some(b) = prev {
-                out.insert(id.clone(), b.clone());
-            }
-            continue;
-        }
-        let h = merge::digest_piece(text);
-        let mut hashes = vec![h.clone()];
-        hashes.extend(
-            prev.map(|b| b.hashes.clone())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|x| *x != h),
-        );
-        hashes.truncate(BASE_KEEP);
-        out.insert(
-            id.clone(),
-            Base {
-                ver: vers.get(id).copied().unwrap_or(0),
-                hashes,
-            },
-        );
-    }
-    // a conflicted piece the file deleted keeps its base too
-    for id in hold {
-        if let (false, Some(b)) = (out.contains_key(id), old.get(id)) {
-            out.insert(id.clone(), b.clone());
-        }
-    }
-    out
-}
-
-impl Views {
+impl Mirrors {
     /// After each sync, the file's paragraph comments find their paragraphs again through R (set once).
     pub fn set_reanchor(&self, r: Reanchor) {
         crate::soft::done(self.reanchor.set(r).map_err(|_| "set twice"), "records");
@@ -1054,102 +894,13 @@ impl Views {
         crate::soft::done(self.settings.set(s).map_err(|_| "set twice"), "records");
     }
 
-    /// The file at PATH differs from what the hub last wrote or read there (false when it knows nothing of it yet).
-    pub fn changed(&self, path: &Path) -> bool {
-        let last = lock(&self.state).written.get(path).map(|w| w.0.clone());
-        match (last, crate::fsio::read_to_string(path)) {
-            (Some(h), Ok(t)) => view::digest(&t) != h,
-            (Some(_), Err(_)) => true,
-            (None, _) => false,
-        }
-    }
-
-    fn gate(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
-        lock(&self.state)
-            .gates
-            .entry(path.to_path_buf())
-            .or_default()
-            .clone()
-    }
-
-    /// The bases of the file at PATH: kept in memory, from the store after a restart (`kv`, `records-base:PATH`).
-    async fn bases(&self, db: &CoordDb, path: &Path) -> Result<Bases, Error> {
-        if let Some(b) = lock(&self.state).bases.get(path) {
-            return Ok(b.clone());
-        }
-        let key = format!("records-base:{}", path.to_string_lossy());
-        let (b, w) = db
-            .read(move |c| {
-                Ok((
-                    kv_get(c, &key),
-                    kv_get(c, &key.replacen("records-base:", "records-view:", 1)),
-                ))
-            })
-            .await
-            .map_err(fail)?;
-        let b = b.map(|s| base_of_json(&s)).unwrap_or_default();
-        let mut st = lock(&self.state);
-        st.bases.insert(path.to_path_buf(), b.clone());
-        if let Some(w) = w {
-            st.written.entry(path.to_path_buf()).or_insert((w, 0.0));
-        }
-        Ok(b)
-    }
-
-    /// BASE (and HASH, the file's text now) kept for PATH, in memory and, when either changed, in the store.
-    async fn keep(
-        &self,
-        db: &CoordDb,
-        path: &Path,
-        base: Bases,
-        hash: String,
-    ) -> Result<(), Error> {
-        let (old_b, old_w) = {
-            let st = lock(&self.state);
-            (
-                st.bases.get(path).cloned(),
-                st.written.get(path).map(|w| w.0.clone()),
-            )
-        };
-        let p = path.to_string_lossy();
-        let mut pairs = Vec::new();
-        if old_b.as_ref() != Some(&base) {
-            pairs.push((format!("records-base:{p}"), Some(base_json(&base))));
-        }
-        if old_w.as_deref() != Some(hash.as_str()) {
-            pairs.push((format!("records-view:{p}"), Some(hash.clone())));
-        }
-        {
-            let mut st = lock(&self.state);
-            st.bases.insert(path.to_path_buf(), base);
-            st.written.insert(path.to_path_buf(), (hash, now()));
-        }
-        kv_put(db, pairs).await
-    }
-
-    #[cfg(test)]
-    fn hook(&self) -> Option<BeforeWrite> {
-        lock(&self.state).before_write.clone()
-    }
-
-    /// The file at PATH and its records merged, both ways (`docs/develop/records.md`, "Keeping files and records in
-    /// step"): the file is read, parsed and merged piece by piece with the graph against the base; the graph takes
-    /// the file's changes and the file the graph's, a piece both changed keeps the file's text and is flagged; the
-    /// file is re-read just before the rename and the merge starts over when it changed ([`TRIES`] times, then
-    /// `busy`).  Also how many graph changes it made, and the records it newly flagged.
-    pub async fn sync(&self, db: &CoordDb, path: &Path) -> Result<(Flush, u64), Error> {
-        let (f, acts, _) = self.sync_flagged(db, path).await?;
-        Ok((f, acts))
-    }
-
-    /// [`Views::sync`], with the ids it newly flagged.  A plan and its ledger (`<plan>.ledger.md`) are two files that
-    /// say one thing: whichever synced, the plan's tasks' `ledger` data is read from the ledger again.
-    async fn sync_flagged(
-        &self,
-        db: &CoordDb,
-        path: &Path,
-    ) -> Result<(Flush, u64, Vec<String>), Error> {
-        let r = self.sync_inner(db, path).await?;
+    /// The imported file at PATH read into its records, one way (`docs/develop/records.md`, "Imported files"): the
+    /// file is the truth, its text parsed and the graph made to hold it; the hub never writes it.  A mirror is not
+    /// read here (its moves are [`mirror`]'s), nor a file past [`MAX_RECORD_BYTES`] or git-ignored now (the next full
+    /// import forgets it).  A plan and its ledger (`<plan>.ledger.md`) are two files that say one thing: whichever was
+    /// read, the plan's tasks' `ledger` data is read from the ledger again.  How many graph changes it made.
+    pub async fn sync(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
+        let acts = self.read_one(db, path).await?;
         // the branches a ledger's branch counts as merged into (`work.integration-branches`; unbound: main or master)
         let branches = self.settings.get().map_or_else(
             || vec!["main".to_owned(), "master".to_owned()],
@@ -1164,167 +915,40 @@ impl Views {
         {
             tracing::warn!(path = %path.display(), "comments not re-anchored: {e}");
         }
-        Ok(r)
+        Ok(acts)
     }
 
-    async fn sync_inner(
-        &self,
-        db: &CoordDb,
-        path: &Path,
-    ) -> Result<(Flush, u64, Vec<String>), Error> {
-        let gate = self.gate(path);
-        let _held = gate.lock().await;
-        // a file that grew past the limit is never read or rewritten; the next full import forgets it
-        // and so is one that became git-ignored since it was adopted
+    /// [`Mirrors::sync`]'s read of the file into its records, one read at a time.
+    async fn read_one(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
+        let _q = READ_QUEUE.lock().await;
         if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
             || ignored_now(db, path).await?
-        {
-            return Ok((Flush::Unchanged, 0, Vec::new()));
-        }
-        // an adopted file is a view of its records: no merge, the watcher's rules (the file is the user's edit or the
-        // hub's render), then the render
-        if adopt::is_view(db, path).await.map_err(structure::wire_of)? {
-            let digest = |p: &Path| {
-                crate::fsio::read_to_string(p)
-                    .ok()
-                    .map(|t| view::digest(&t))
-            };
-            let was = digest(path);
-            watch::on_view_changed(db, path)
+            || mirror::head(db, path)
                 .await
-                .map_err(structure::wire_of)?;
-            return Ok(match digest(path) {
-                Some(h) if Some(&h) != was.as_ref() => (Flush::Written(h), 0, Vec::new()),
-                _ => (Flush::Unchanged, 0, Vec::new()),
-            });
+                .map_err(structure::wire_of)?
+                .is_some()
+        {
+            return Ok(0);
         }
-        sync_bodies(db, path).await?;
         let Some(kind) = kind_in(&pieces(db, path).await?) else {
-            return Ok((Flush::Unchanged, 0, Vec::new()));
+            return Ok(0);
         };
-        let may_write = noticed(db, path).await?;
-        let mut base = self.bases(db, path).await?;
-        let mut acts = 0;
-        let mut flagged: Vec<String> = Vec::new();
-        for _ in 0..TRIES {
-            // a missing file retires nothing: its records stay until the project forgets them
-            let Ok(raw) = crate::fsio::read_to_string(path) else {
-                return Ok((Flush::Unchanged, acts, flagged));
-            };
-            let live = pieces(db, path).await?;
-            let ops = structure::ops_of(kind, path, &raw, &live).map_err(structure::wire_of)?;
-            let lv: Vec<merge::Live> = live
-                .iter()
-                .map(|p| merge::Live {
-                    id: p.id.clone(),
-                    ver: p.ver,
-                    body: p.body.clone(),
-                    seq: p.seq().unwrap_or(0) as u32,
-                })
-                .collect();
-            let m = merge::merge(&ops, &base, &lv);
-            for id in &m.conflicts {
-                let was = live
-                    .iter()
-                    .find(|p| p.id == *id)
-                    .is_some_and(|p| !p.data["records"]["conflict"].is_null());
-                if !was && !flagged.contains(id) {
-                    flagged.push(id.clone());
-                }
-            }
-            acts += structure::apply_merged(db, path, kind, &ops, &m, &live).await?;
-            let vers: HashMap<String, i64> = pieces(db, path)
-                .await?
-                .into_iter()
-                .map(|p| (p.id, p.ver))
-                .collect();
-            let hold: HashSet<String> = m.conflicts.iter().cloned().collect();
-            let (ids, bodies): (Vec<String>, Vec<String>) =
-                ops.iter().map(|o| (o.id.clone(), o.body.clone())).unzip();
-            // what the file holds now, which the graph has taken
-            let on_disk = next_base(&base, &ids, &bodies, &vers, &hold);
-            if m.text == raw {
-                self.keep(db, path, on_disk, view::digest(&raw)).await?;
-                return Ok((Flush::Unchanged, acts, flagged));
-            }
-            if !may_write {
-                self.keep(db, path, on_disk, view::digest(&raw)).await?;
-                return Ok((Flush::Waiting, acts, flagged));
-            }
-            #[cfg(test)]
-            if let Some(h) = self.hook() {
-                h(path);
-            }
-            if crate::fsio::read_to_string(path).ok().as_deref() != Some(raw.as_str()) {
-                base = on_disk;
-                continue;
-            }
-            write_atomic(path, &m.text).map_err(|e| err(format!("{}: {e}", path.display())))?;
-            let hash = view::digest(&m.text);
-            let written = next_base(&base, &m.order, &m.parts, &vers, &hold);
-            self.keep(db, path, written, hash.clone()).await?;
-            return Ok((Flush::Written(hash), acts, flagged));
-        }
-        let h = crate::fsio::read_to_string(path)
-            .map(|t| view::digest(&t))
-            .unwrap_or_default();
-        self.keep(db, path, base, h).await?;
-        Ok((Flush::Busy, acts, flagged))
+        // a missing file retires nothing: its records stay until the project forgets them
+        let Ok(raw) = crate::fsio::read_to_string(path) else {
+            return Ok(0);
+        };
+        let a = structure::apply_text_as(db, path, kind, &raw, meta())
+            .await
+            .map_err(structure::wire_of)?;
+        Ok((a.created.len() + a.updated.len() + a.retired.len()) as u64)
     }
 
-    /// What a sync of PATH came to, as the events to send: the write, and the records it newly flagged.
-    fn events_of(path: &Path, kind: RecordKind, f: &Flush, flagged: Vec<String>) -> Vec<ViewEvent> {
-        let mut out = Vec::new();
-        if let Flush::Written(hash) = f {
-            out.push(ViewEvent::Written(ViewWritten {
-                path: path.to_string_lossy().into_owned(),
-                kind,
-                hash: hash.clone(),
-            }));
+    /// Every imported file the graph knows, read now.
+    pub async fn sync_all(&self, db: &CoordDb) -> Result<(), Error> {
+        for path in record_files(db).await? {
+            self.sync(db, &path).await?;
         }
-        if !flagged.is_empty() {
-            out.push(ViewEvent::Conflict(RecordsConflict {
-                path: path.to_string_lossy().into_owned(),
-                ids: flagged,
-            }));
-        }
-        out
-    }
-
-    /// Every file the graph knows, synced now.
-    pub async fn sync_all(&self, db: &CoordDb) -> Result<Vec<ViewEvent>, Error> {
-        let mut events = Vec::new();
-        for v in status_core(db, self, None).await?.views {
-            let path = PathBuf::from(&v.path);
-            let (f, _, flagged) = self.sync_flagged(db, &path).await?;
-            events.extend(Self::events_of(&path, v.kind, &f, flagged));
-        }
-        Ok(events)
-    }
-
-    /// The file at PATH (or its records) changed: merge the two after [`DEBOUNCE`] of quiet.  EMIT hears each write.
-    pub fn on_change(
-        &self,
-        db: CoordDb,
-        path: PathBuf,
-        emit: Arc<dyn Fn(ViewEvent) + Send + Sync>,
-    ) {
-        let me = self.clone();
-        let p = path.clone();
-        let h = crate::clock::spawn("records:debounce", async move {
-            crate::clock::sleep(DEBOUNCE).await;
-            let kind = kind_in(&pieces(&db, &p).await.unwrap_or_default());
-            if let Ok((f, _, flagged)) = me.sync_flagged(&db, &p).await
-                && let Some(k) = kind
-            {
-                for e in Self::events_of(&p, k, &f, flagged) {
-                    emit(e);
-                }
-            }
-        });
-        if let Some(old) = lock(&self.state).timers.insert(path, h) {
-            old.abort();
-        }
+        Ok(())
     }
 }
 
@@ -2393,190 +2017,83 @@ async fn ledger_commits(
     .map_err(fail)
 }
 
-/// The conflicted record ID: its file, its file text and the graph's version.
+/// The held mirror a record ID is a piece of: its file, the held bytes and the graph's text of the record.
 async fn conflict_of(db: &CoordDb, id: &str) -> Result<Conflict, Error> {
     let id = id.to_owned();
     let e = db
         .read(move |c| Ok(entity::by_id(c, &id)?))
         .await
         .map_err(fail)?
-        .filter(|e| e.retired_tx.is_none() || !e.data["records"]["conflict"].is_null())
+        .filter(|e| e.retired_tx.is_none())
         .ok_or_else(|| err("no such record"))?;
-    let c = &e.data["records"]["conflict"];
-    if c.is_null() {
-        return Err(err(format!("{} is not in conflict", e.id)));
-    }
+    let path = e.data["records"]["file"].as_str().unwrap_or("").to_owned();
+    let held = match mirror::state(db, Path::new(&path))
+        .await
+        .map_err(structure::wire_of)?
+    {
+        Some(mirror::State::Held { edit, .. }) => edit,
+        _ => return Err(err(format!("{} is not in a held mirror", e.id))),
+    };
+    let bytes = mirror::edits(db, Path::new(&path))
+        .await
+        .map_err(structure::wire_of)?
+        .into_iter()
+        .find(|x| x.id == held)
+        .ok_or_else(|| err(format!("{path}: the held edit is gone")))?;
     Ok(Conflict {
         id: e.id.clone(),
-        path: e.data["records"]["file"].as_str().unwrap_or("").to_owned(),
-        file: c["file"].as_str().unwrap_or("").to_owned(),
+        path,
+        file: bytes.text,
         graph: e.body.clone().unwrap_or_default(),
-        at: c["at"].as_f64().unwrap_or(0.0),
+        at: bytes.at,
     })
 }
 
-/// Resolve the conflicted record ID: KEEP the file's text (it becomes the record's) or the graph's version (written
-/// back into the file).  Then the file is synced.
+/// Resolve the held mirror record ID is in: KEEP the file's bytes (applied as the user's: `mine`) or the graph's
+/// records (the file rendered again from them, the bytes kept as a discarded edit).  The mirror's state after it.
 pub async fn resolve_core(
     db: &CoordDb,
-    views: &Views,
     id: &str,
     keep: Keep,
-) -> Result<(Resolved, Vec<ViewEvent>), Error> {
+) -> Result<(Resolved, mirror::State), Error> {
     let c = conflict_of(db, id).await?;
-    let path = PathBuf::from(&c.path);
-    {
-        let gate = views.gate(&path);
-        let _held = gate.lock().await;
-        let mut base = views.bases(db, &path).await?;
-        let deleted = c.file.is_empty();
-        let (rid, file_text) = (c.id.clone(), c.file.clone());
-        db.write(meta(), move |tx| {
-            let Some(e) = entity::by_id(tx.sql(), &rid)? else {
-                return Ok(());
-            };
-            let clear = json!({"records": {"conflict": null}});
-            match (keep, deleted) {
-                (Keep::File, true) => {
-                    entity::update(
-                        tx,
-                        e.n,
-                        None,
-                        Changes {
-                            data_patch: Some(clear),
-                            ..Default::default()
-                        },
-                    )?;
-                    entity::retire(tx, e.n)?;
-                }
-                (Keep::File, false) => {
-                    let st = status::status_of(
-                        &e.kind,
-                        e.data["records"]["role"].as_str().unwrap_or(""),
-                        &file_text,
-                    );
-                    entity::update(
-                        tx,
-                        e.n,
-                        None,
-                        Changes {
-                            body: Some(Some(file_text)),
-                            status: st.map(Some),
-                            data_patch: Some(clear),
-                            ..Default::default()
-                        },
-                    )?;
-                }
-                (Keep::Graph, _) => {
-                    entity::update(
-                        tx,
-                        e.n,
-                        None,
-                        Changes {
-                            data_patch: Some(clear),
-                            ..Default::default()
-                        },
-                    )?;
-                }
-            }
-            Ok(())
-        })
+    let r = match keep {
+        Keep::File => mirror::Resolution::Mine,
+        Keep::Graph => mirror::Resolution::Record,
+    };
+    let s = mirror::resolve(db, Path::new(&c.path), r)
         .await
-        .map_err(fail)?;
-        // the base now says the file's text was seen: the file is unchanged since, so the side kept wins
-        if deleted {
-            base.remove(&c.id);
-        } else {
-            let b = base.entry(c.id.clone()).or_default();
-            let h = merge::digest_piece(&c.file);
-            b.hashes.retain(|x| *x != h);
-            b.hashes.insert(0, h);
-            b.hashes.truncate(BASE_KEEP);
-        }
-        let w = lock(&views.state)
-            .written
-            .get(&path)
-            .map(|w| w.0.clone())
-            .unwrap_or_default();
-        views.keep(db, &path, base, w).await?;
-    }
-    let (f, _, flagged) = views.sync_flagged(db, &path).await?;
-    let kind = kind_in(&pieces(db, &path).await?);
-    let events = kind
-        .map(|k| Views::events_of(&path, k, &f, flagged))
-        .unwrap_or_default();
+        .map_err(structure::wire_of)?;
     Ok((
         Resolved {
             id: c.id,
             keep,
             path: c.path,
         },
-        events,
+        s,
     ))
 }
 
-/// The follower: after every write of the front's methods, [`DEBOUNCE`] of quiet, then every file is synced (a graph
-/// change reaches its file, a hand edit its records), the editors hear of each write, and the decisions are rendered
-/// as their views ([`render::render_decisions`]).
-pub async fn follow(front: Arc<dyn Host>) {
-    let signals = front.writer().signals.clone();
-    // the views against their last renders first: an edit made while the hub was down is applied now
-    if let Err(e) = watch::reconcile_all(&front.writer().db).await {
-        tracing::warn!("records: views not reconciled at start: {}", e.message());
+/// The follower's pass, a quiet [`DEBOUNCE`] after the front's writes (the mirrors' task, `ratatoskr::records::watch`,
+/// waits for it and runs it in order with the OS's events): every mirror told its records may have changed (a clean one is
+/// rendered when they did; each move broadcast as `mirror-state`), and the decisions rendered as their mirrors.
+pub async fn pass(front: &dyn Host) {
+    let db = &front.writer().db;
+    // the decisions' mirrors (work tracking §5.8): a recorded or changed decision is a doc Hrafn indexes
+    if let Err(e) = render::render_decisions(db).await {
+        tracing::warn!("records: decisions not rendered: {}", e.message());
     }
-    loop {
-        signals.records.notified().await;
-        loop {
-            tokio::select! {
-                () = signals.records.notified() => {}
-                () = crate::clock::sleep(DEBOUNCE) => break,
-            }
+    let live = match mirror::live(db).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("records: mirrors not read: {}", e.message());
+            return;
         }
-        match front.records().sync_all(&front.writer().db).await {
-            Ok(events) => {
-                for e in events {
-                    let (name, body) = e.parts();
-                    front.broadcast(name, body);
-                }
-            }
-            Err(e) => tracing::warn!("records: {}", e.message),
-        }
-        // the decisions' views (work tracking §5.8): a recorded or changed decision is a doc Hrafn indexes
-        if let Err(e) = render::render_decisions(&front.writer().db).await {
-            tracing::warn!("records: decisions not rendered: {}", e.message());
-        }
-    }
-}
-
-/// How often the view watcher looks at the adopted views' files.
-const VIEW_POLL: Duration = Duration::from_secs(2);
-
-/// The view watcher, the caller of [`Views::on_change`] for adopted views: every [`VIEW_POLL`] each view file's size
-/// and mtime, and a file that changed (or went) is synced after [`DEBOUNCE`] (the watcher's rules, `watch.rs`).  A poll
-/// of a few dozen stats, so it needs no project watcher on the org folder (which would index it).
-pub async fn watch_views(front: Arc<dyn Host>) {
-    let mut seen: HashMap<PathBuf, Option<(u64, std::time::SystemTime)>> = HashMap::new();
-    loop {
-        crate::clock::sleep(VIEW_POLL).await;
-        let db = front.writer().db.clone();
-        let Ok(views) = adopt::views(&db).await else {
-            continue;
-        };
-        for v in views {
-            let now = std::fs::metadata(&v.path)
-                .ok()
-                .and_then(|m| Some((m.len(), m.modified().ok()?)));
-            // a view seen for the first time is looked at too: it may have been edited since its adoption
-            let changed = seen.get(&v.path) != Some(&now);
-            seen.insert(v.path.clone(), now);
-            if changed {
-                let f = front.clone();
-                let emit: Arc<dyn Fn(ViewEvent) + Send + Sync> = Arc::new(move |e: ViewEvent| {
-                    let (name, body) = e.parts();
-                    f.broadcast(name, body);
-                });
-                front.records().on_change(db.clone(), v.path, emit);
-            }
+    };
+    for path in live {
+        match mirror::records_changed(db, &path).await {
+            Ok(s) => front.broadcast("mirror-state", worker::state_body(&path, &s)),
+            Err(e) => tracing::warn!(path = %path.display(), "records: {}", e.message()),
         }
     }
 }
@@ -2593,9 +2110,9 @@ async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
     .map_err(fail)
 }
 
-/// The adoption of ROOT's record files: on the first one the files and the graph store are backed up and the notice
-/// goes out (EMIT) before anything is rewritten; files the graph does not have yet are imported (their text as the
-/// records), the others merged ([`Views::sync`]).  A dry run reads and counts.
+/// The import of ROOT's record files: when a file is new to the graph the files and the graph store are backed up and
+/// the notice goes out (EMIT); files the graph does not have yet are imported (their text as the records), the others
+/// read again one way ([`Mirrors::sync`]); a mirror is left to its moves.  A dry run reads and counts.
 /// What an import tells and asks: who hears its events, and the deny-list that keeps the user's notes out.
 #[derive(Clone, Copy)]
 pub struct Ears<'a> {
@@ -2610,7 +2127,7 @@ pub const PERSONAL_NOTES_REFUSAL: &str =
 #[allow(clippy::too_many_arguments)] // the plan's signature: ROOT, the kind filter, the one file, the flags
 pub async fn import_core(
     db: &CoordDb,
-    views: &Views,
+    mirrors: &Mirrors,
     hub: &Path,
     root: &Path,
     only: Option<RecordKind>,
@@ -2627,7 +2144,7 @@ pub async fn import_core(
         return Err(err(PERSONAL_NOTES_REFUSAL));
     }
     // "not for this project": a root (or a folder of one) whose `records.adopt` is off adopts nothing
-    if !adopt_on(views, root).await? {
+    if !adopt_on(mirrors, root).await? {
         return Err(refuse(format!(
             "records.adopt is off for {} (records/forget-root); import with adopt: true to adopt it again",
             root.display()
@@ -2639,7 +2156,7 @@ pub async fn import_core(
     let git = GitIgnore::load(root).map_err(err)?;
     let (mut found, mut skips) = discover(root, only, &ign, &git);
     // a folder below the root that was forgotten stays forgotten: nothing under it is adopted or listed as skipped
-    let forgotten = forgotten_below(views, root).await?;
+    let forgotten = forgotten_below(mirrors, root).await?;
     found.retain(|f| !forgotten.iter().any(|g| f.path.starts_with(g)));
     skips.retain(|s| !forgotten.iter().any(|g| Path::new(&s.path).starts_with(g)));
     if let Some(one) = one {
@@ -2676,13 +2193,14 @@ pub async fn import_core(
             || v == Verdict::OptedIn
             || (board_only && f.kind == RecordKind::Board && v == Verdict::Board)
     });
+    // a file the graph holds no records of yet is new: the import backs up and tells of it
     let mut fresh = Vec::new();
     for f in &found {
-        if !noticed(db, &f.path).await? {
+        if pieces(db, &f.path).await?.is_empty() {
             fresh.push(f);
         }
     }
-    // the first adoption of a file backs up (every call, a backup of everything: opening Work imports each time)
+    // the first import of a file backs up (every call, a backup of everything: opening Work imports each time)
     let backup_dir = if dry || fresh.is_empty() {
         None
     } else {
@@ -2692,35 +2210,29 @@ pub async fn import_core(
         }
         Some(dir)
     };
-    // an adopted file is a view of its records: the walker reads it no more (the watcher takes the user's edits)
+    // a mirror is written from its records: the walker reads it no more (the OS watch takes its edits)
     let mut adopted = HashSet::new();
     for f in &found {
-        if adopt::is_view(db, &f.path)
+        if adopt::is_mirror(db, &f.path)
             .await
             .map_err(structure::wire_of)?
         {
             adopted.insert(f.path.clone());
         }
     }
+    let is_fresh = |p: &Path| fresh.iter().any(|f| f.path == p);
     let mut files = Vec::new();
     for f in &found {
-        let has = !pieces(db, &f.path).await?.is_empty();
-        if adopted.contains(&f.path) {
-            files.push(ImportedFile {
-                path: f.path.to_string_lossy().into_owned(),
-                kind: f.kind,
-                entity: pieces(db, &f.path).await?.first().map(|p| p.id.clone()),
-                entities: 0,
-                ops: 0,
-            });
-        } else if dry || !has {
-            let back = !noticed(db, &f.path).await?;
-            files.push(import_one(db, f, dry, back, meta()).await?);
+        let held = pieces(db, &f.path).await?;
+        // a mirror, or an imported file the graph holds already, is listed as it is (the one-way read below takes an
+        // imported file's edits); a new file, or any file in a dry run, is imported
+        if !adopted.contains(&f.path) && (dry || held.is_empty()) {
+            files.push(import_one(db, f, dry, is_fresh(&f.path), meta()).await?);
         } else {
             files.push(ImportedFile {
                 path: f.path.to_string_lossy().into_owned(),
                 kind: f.kind,
-                entity: pieces(db, &f.path).await?.first().map(|p| p.id.clone()),
+                entity: held.first().map(|p| p.id.clone()),
                 entities: 0,
                 ops: 0,
             });
@@ -2746,30 +2258,14 @@ pub async fn import_core(
                 .as_ref()
                 .map(|d| d.to_string_lossy().into_owned()),
         }));
-        kv_put(
-            db,
-            fresh
-                .iter()
-                .map(|f| {
-                    (
-                        adopted_key(&f.path),
-                        Some(root.to_string_lossy().into_owned()),
-                    )
-                })
-                .collect(),
-        )
-        .await?;
     }
     for (f, row) in found.iter().zip(files.iter_mut()) {
         if adopted.contains(&f.path) {
             continue;
         }
-        let (fl, acts, flagged) = views.sync_flagged(db, &f.path).await?;
+        let acts = mirrors.sync(db, &f.path).await?;
         row.entities += acts;
         row.ops += acts;
-        for e in Views::events_of(&f.path, f.kind, &fl, flagged) {
-            emit(e);
-        }
     }
     if only.is_none() && one.is_none() {
         let list = (!skips.is_empty()).then(|| json!(skips).to_string());
@@ -2801,10 +2297,11 @@ fn status_warnings(found: &[Found]) -> Vec<String> {
     out
 }
 
-/// The files the graph knows, and where each stands.
+/// The files the graph knows, and where each stands: an imported file by its bytes now, a mirror from its row (the
+/// digest it was rendered at, whether the file differs from it, and its head when it is held).
 pub async fn status_core(
     db: &CoordDb,
-    views: &Views,
+    _mirrors: &Mirrors,
     only: Option<&Path>,
 ) -> Result<ViewsAnswer, Error> {
     let rows: Vec<(String, String)> = db
@@ -2819,7 +2316,7 @@ pub async fn status_core(
         })
         .await
         .map_err(fail)?;
-    let mut by_file: Vec<(PathBuf, RecordKind, String, Vec<String>)> = Vec::new();
+    let mut by_file: Vec<(PathBuf, RecordKind, String)> = Vec::new();
     for (id, data) in rows {
         let d: Value = serde_json::from_str(&data).unwrap_or_default();
         let (Some(file), Some(kind)) = (
@@ -2829,37 +2326,33 @@ pub async fn status_core(
             continue;
         };
         let path = PathBuf::from(file);
-        if only.is_some_and(|o| o != path) {
+        if only.is_some_and(|o| o != path) || by_file.iter().any(|v| v.0 == path) {
             continue;
         }
-        let conflicted = !d["records"]["conflict"].is_null();
-        match by_file.iter_mut().find(|v| v.0 == path) {
-            Some(v) => {
-                if conflicted {
-                    v.3.push(id);
-                }
-            }
-            None => {
-                let c = if conflicted {
-                    vec![id.clone()]
-                } else {
-                    Vec::new()
-                };
-                by_file.push((path, kind, id, c));
-            }
-        }
+        by_file.push((path, kind, id));
     }
     let mut out = Vec::new();
-    for (path, kind, entity, conflicts) in by_file {
-        views.bases(db, &path).await?;
-        let last = lock(&views.state).written.get(&path).cloned();
+    for (path, kind, entity) in by_file {
+        let now = crate::fsio::read_to_string(&path)
+            .ok()
+            .map(|t| view::digest(&t));
+        let (hash, changed, conflicts) =
+            match mirror::state(db, &path).await.map_err(structure::wire_of)? {
+                Some(mirror::State::Clean { rendered, .. }) => {
+                    let changed = now.as_ref() != Some(&rendered);
+                    (Some(rendered), changed, Vec::new())
+                }
+                Some(mirror::State::Held { .. }) => (now, true, vec![entity.clone()]),
+                Some(mirror::State::Detached { .. }) | None => (now, false, Vec::new()),
+                Some(_) => (now, true, Vec::new()),
+            };
         out.push(ViewStatus {
             path: path.to_string_lossy().into_owned(),
             kind,
             entity,
-            written: last.as_ref().map(|l| l.1).filter(|t| *t > 0.0),
-            changed: last.is_some() && views.changed(&path),
-            hash: last.map(|l| l.0),
+            written: None,
+            changed,
+            hash,
             conflicts,
         });
     }
@@ -2967,6 +2460,10 @@ pub async fn adopt_files(
     )
     .await
     .map_err(structure::wire_of)?;
+    if !dry && !r.adopted.is_empty() {
+        // new mirrors: the mirrors' task watches their folders from its next pass
+        f.writer().signals.records.notify_one();
+    }
     problems.extend(r.problems.into_iter().map(|x| AdoptProblem {
         file: x.file,
         task: x.task,
@@ -2988,74 +2485,132 @@ pub async fn adopt_files(
     })
 }
 
-/// `records/views`: every adopted view.
-pub async fn adopted_views(
-    f: &dyn Host,
-    _: &Caller,
-    _: runstav::methods::Empty,
-) -> Result<runstav::methods::records::AdoptedViews, Error> {
-    use runstav::methods::records::{AdoptedView, AdoptedViews};
-    let vs = adopt::views(&f.writer().db)
-        .await
-        .map_err(structure::wire_of)?;
-    Ok(AdoptedViews {
-        views: vs
-            .into_iter()
-            .map(|v| AdoptedView {
-                path: v.path.to_string_lossy().into_owned(),
-                entity: v.entity,
-                last_render: v.last_render,
-            })
-            .collect(),
+/// PATH's mirror row as the wire shows it.
+async fn mirror_row(
+    db: &CoordDb,
+    path: &Path,
+    state: &mirror::State,
+) -> Result<runstav::methods::records::MirrorRow, Error> {
+    Ok(runstav::methods::records::MirrorRow {
+        path: path.to_string_lossy().into_owned(),
+        entity: mirror::head(db, path).await.map_err(structure::wire_of)?,
+        state: state.word().into(),
+        reason: state.reason().map(str::to_owned),
+        last_render: match state {
+            mirror::State::Clean { rendered, .. } => Some(rendered.clone()),
+            _ => None,
+        },
     })
 }
 
-/// `records/claim`: the view files among PATHS claimed for [`watch::CLAIM_SECS`] (an edit event with `claim: true`,
-/// as `report_edit` with `claim` writes one): the watcher does not apply the change it sees then.
+/// `records/mirrors`: every mirror, from its row (its state, a held one's reason, its last render when clean).
+pub async fn mirrors(
+    f: &dyn Host,
+    _: &Caller,
+    _: runstav::methods::Empty,
+) -> Result<runstav::methods::records::Mirrors, Error> {
+    let db = &f.writer().db;
+    let mut mirrors = Vec::new();
+    for (path, state) in mirror::all(db).await.map_err(structure::wire_of)? {
+        mirrors.push(mirror_row(db, &path, &state).await?);
+    }
+    Ok(runstav::methods::records::Mirrors { mirrors })
+}
+
+/// `records/saved`: the user saved the mirror files PATHS by hand (the editor's save): each change is seen as the
+/// user's, through the mirrors' worker; the answer is each mirror's row after it.  A path that is no mirror is left
+/// out.
+pub async fn saved(
+    f: &dyn Host,
+    _: &Caller,
+    p: runstav::methods::records::SavedParams,
+) -> Result<runstav::methods::records::Mirrors, Error> {
+    let db = f.writer().db.clone();
+    // the worker's moves are told once the saves are taken (the broadcast is the host's, the worker's emit is 'static)
+    let told: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let w = worker::Worker::start(db.clone(), hub_dir(f)?, {
+        let told = told.clone();
+        Arc::new(move |name: &str, body| saman::lock(&told).push((name.to_owned(), body)))
+    });
+    let mut mirrors = Vec::new();
+    for a in &p.paths {
+        let path = lexical(Path::new(a.as_str()));
+        if mirror::state(&db, &path)
+            .await
+            .map_err(structure::wire_of)?
+            .is_none()
+        {
+            continue;
+        }
+        let s = w
+            .send(
+                &path,
+                mirror::Event::FileSeen {
+                    author: mirror::Author::User,
+                },
+            )
+            .await
+            .map_err(structure::wire_of)?;
+        mirrors.push(mirror_row(&db, &path, &s).await?);
+    }
+    let heard = std::mem::take(&mut *saman::lock(&told));
+    for (name, body) in heard {
+        f.broadcast(&name, body);
+    }
+    Ok(runstav::methods::records::Mirrors { mirrors })
+}
+
+/// `records/claim`: AGENT's claim on the mirrors among PATHS, opened before its command runs (a `mirror_claim` row,
+/// [`mirror::claim_open`]): a change seen while it is open is the agent's, and held.  It ends on the release, the
+/// agent's session end or a hub restart, never by time.
 pub async fn claim(
     f: &dyn Host,
     _: &Caller,
     p: runstav::methods::records::ClaimParams,
 ) -> Result<runstav::methods::records::Claimed, Error> {
+    let paths: Vec<PathBuf> = p
+        .paths
+        .iter()
+        .map(|a| lexical(Path::new(a.as_str())))
+        .collect();
+    let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
+    let mirrors = mirror::claim_open(&f.writer().db, &agent, &paths)
+        .await
+        .map_err(structure::wire_of)?;
+    Ok(runstav::methods::records::Claimed { mirrors })
+}
+
+/// `records/release`: AGENT's command on PATHS ended (the hook after it, [`mirror::claim_release`]): its claims end, and
+/// a change it made that the hub has not seen yet is seen now, as the agent's.  No paths: the agent's session ended,
+/// and every claim it still holds ends ([`mirror::claims_end`]).
+pub async fn release(
+    f: &dyn Host,
+    _: &Caller,
+    p: runstav::methods::records::ClaimParams,
+) -> Result<runstav::methods::records::Claimed, Error> {
+    let paths: Vec<PathBuf> = p
+        .paths
+        .iter()
+        .map(|a| lexical(Path::new(a.as_str())))
+        .collect();
+    let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
     let db = &f.writer().db;
-    let mut rel = Vec::new();
-    for a in &p.paths {
-        let path = lexical(Path::new(a.as_str()));
-        if adopt::is_view(db, &path)
+    if paths.is_empty() {
+        let mirrors = mirror::claims_end(db, &agent)
             .await
-            .map_err(structure::wire_of)?
-        {
-            rel.push(
-                path.strip_prefix("/")
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+            .map_err(structure::wire_of)?;
+        return Ok(runstav::methods::records::Claimed { mirrors });
+    }
+    let mirrors = mirror::claim_release(db, &agent, &paths)
+        .await
+        .map_err(structure::wire_of)?;
+    // a change the release saw moved its mirror: every released mirror's state is told
+    for p in &paths {
+        if let Some(s) = mirror::state(db, p).await.map_err(structure::wire_of)? {
+            f.broadcast("mirror-state", worker::state_body(p, &s));
         }
     }
-    let views = rel.len() as u64;
-    if !rel.is_empty() {
-        let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
-        db.write(meta(), move |tx| {
-            norn::write::event::event(
-                tx,
-                norn::write::event::Event {
-                    at: crate::clock::wall_secs(),
-                    agent: Some(agent),
-                    job: None,
-                    task: None,
-                    kind: norn::write::event::EventKind::Edit,
-                    summary: "claim".into(),
-                    data: Some(json!({"root": "/", "paths": rel, "claim": true})),
-                    turn: false,
-                },
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(fail)?;
-    }
-    Ok(runstav::methods::records::Claimed { views })
+    Ok(runstav::methods::records::Claimed { mirrors })
 }
 
 /// `records/edited`: files an outside agent's tool changed, as its hook reports them (work tracking §5.7).
@@ -3144,11 +2699,8 @@ pub async fn edited(
 }
 
 pub async fn status(f: &dyn Host, _: &Caller, p: ByPath) -> Result<ViewsAnswer, Error> {
-    // an edit is read when somebody looks
-    for e in f.records().sync_all(&f.writer().db).await? {
-        let (name, body) = e.parts();
-        f.broadcast(name, body);
-    }
+    // an imported file's edit is read when somebody looks
+    f.records().sync_all(&f.writer().db).await?;
     status_core(
         &f.writer().db,
         f.records(),
@@ -3157,58 +2709,25 @@ pub async fn status(f: &dyn Host, _: &Caller, p: ByPath) -> Result<ViewsAnswer, 
     .await
 }
 
-/// "Not for this project": every record of a file under ROOT retired (with the links and rulings it made, and its
-/// marks), and ROOT's `records.adopt` turned off; the files are never touched.
+/// "Not for this project": every record of a file under ROOT retired (with the links and rulings it made), every
+/// mirror there detached, and ROOT's `records.adopt` turned off; the files are never touched.
 pub async fn forget_root_core(
     db: &CoordDb,
-    views: &Views,
+    mirrors: &Mirrors,
     root: &Path,
 ) -> Result<Forgotten, Error> {
     let root = lexical(root);
-    // the files the graph holds records of under ROOT, and the ones adopted there
-    let under = root.clone();
-    let files: Vec<PathBuf> = db
-        .read(move |c| {
-            let mut out: Vec<String> = {
-                let mut q = c.prepare(
-                    "select distinct json_extract(data, '$.records.file') from entity \
-                     where source like 'records:%' and retired_tx is null",
-                )?;
-                q.query_map([], |r| r.get::<_, Option<String>>(0))?
-                    .filter_map(|r| r.transpose())
-                    .collect::<Result<_, _>>()?
-            };
-            let mut q = c.prepare("select key from kv where key like 'records-adopted:%'")?;
-            for k in q.query_map([], |r| r.get::<_, String>(0))? {
-                if let Some(p) = k?.strip_prefix("records-adopted:") {
-                    out.push(p.to_owned());
-                }
-            }
-            out.sort();
-            out.dedup();
-            Ok(out
-                .into_iter()
-                .map(PathBuf::from)
-                .filter(|p| p.starts_with(&under))
-                .collect())
-        })
-        .await
-        .map_err(fail)?;
+    // the files the graph holds records of under ROOT, and the mirrors there
+    let mut files: Vec<PathBuf> = record_files(db).await?;
+    files.extend(mirror::live(db).await.map_err(structure::wire_of)?);
+    files.retain(|p| p.starts_with(&root));
+    files.sort();
+    files.dedup();
     let mut pieces = 0;
     for f in &files {
         pieces += forget_file(db, f).await?;
     }
-    {
-        let mut st = lock(&views.state);
-        for f in &files {
-            st.bases.remove(f);
-            st.written.remove(f);
-            if let Some(t) = st.timers.remove(f) {
-                t.abort();
-            }
-        }
-    }
-    set_adopt(views, &root, false).await?;
+    set_adopt(mirrors, &root, false).await?;
     kv_set(db, skipped_key(&root), None).await?;
     Ok(Forgotten {
         pieces,
@@ -3218,8 +2737,8 @@ pub async fn forget_root_core(
 
 /// ROOT's `records.adopt` (the project-local file of its project): off after `records/forget-root`, on again by
 /// `records/import {adopt: true}`.
-pub async fn set_adopt(views: &Views, root: &Path, on: bool) -> Result<(), Error> {
-    let Some(settings) = views.settings.get().cloned() else {
+pub async fn set_adopt(mirrors: &Mirrors, root: &Path, on: bool) -> Result<(), Error> {
+    let Some(settings) = mirrors.settings.get().cloned() else {
         return Err(refuse("the hub's settings are not bound to the records"));
     };
     let root = lexical(root);
@@ -3248,11 +2767,8 @@ pub async fn conflict(
 }
 
 pub async fn resolve(f: &dyn Host, _: &Caller, p: ResolveParams) -> Result<Resolved, Error> {
-    let (r, events) = resolve_core(&f.writer().db, f.records(), p.id.as_str(), p.keep).await?;
-    for e in events {
-        let (name, body) = e.parts();
-        f.broadcast(name, body);
-    }
+    let (r, s) = resolve_core(&f.writer().db, p.id.as_str(), p.keep).await?;
+    f.broadcast("mirror-state", worker::state_body(Path::new(&r.path), &s));
     Ok(r)
 }
 
@@ -3348,22 +2864,19 @@ async fn tool_call(
         Gate::Never(why) => return Err(refuse(why)),
     }
     // a field only the user sets stays the user's: an agent may keep the graph's version, not the file's
-    if keep_file && merge::touches_user_only(&c.file) {
+    if keep_file && saga::user_only::touches_user_only(&c.file) {
         return Err(refuse(
             "the file's text changes a field only the user may set; the user resolves it",
         ));
     }
     let keep = if keep_file { Keep::File } else { Keep::Graph };
-    let (r, events) = resolve_core(db, f.records(), &id, keep).await?;
-    for e in events {
-        let (name, body) = e.parts();
-        f.broadcast(name, body);
-    }
+    let (r, s) = resolve_core(db, &id, keep).await?;
+    f.broadcast("mirror-state", worker::state_body(Path::new(&r.path), &s));
     Ok(json!(r).to_string())
 }
 
-/// The records' fixture: an org folder of saga's fixture files, a work db and the views (for stjorn's tests and
-/// ratatoskr's, which build a hub front).
+/// The records' fixture: an org folder of saga's fixture files, a work db and the records' bindings (for stjorn's
+/// tests and ratatoskr's, which build a hub front).
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture {
     use super::*;
@@ -3396,9 +2909,9 @@ pub mod fixture {
         pub root: PathBuf,
         pub hub: PathBuf,
         pub db: CoordDb,
-        pub views: Views,
+        pub mirrors: Mirrors,
         pub deny: DenyList,
-        /// The settings the views read `records.adopt` from, over `<dir>/config`.
+        /// The settings the records read `records.adopt` from, over `<dir>/config`.
         pub settings: Arc<hattr::Settings>,
         pub _store: urdr::Store,
     }
@@ -3417,13 +2930,13 @@ pub mod fixture {
         let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
         let settings = Arc::new(hattr::Settings::new());
         settings.open(config.clone(), runtime);
-        let views = Views::default();
-        views.bind_settings(settings.clone());
+        let mirrors = Mirrors::default();
+        mirrors.bind_settings(settings.clone());
         Fix {
             hub: dir.path().join("hub"),
             root,
             db,
-            views,
+            mirrors,
             deny: DenyList::load(&dir.path().join("home"), &config),
             settings,
             _store,
@@ -3440,12 +2953,12 @@ pub mod fixture {
             only: Option<RecordKind>,
             dry: bool,
         ) -> (ImportReport, Vec<ViewEvent>) {
-            let heard = Arc::new(Mutex::new(Vec::new()));
+            let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
             let h = heard.clone();
             let emit = move |e: ViewEvent| saman::lock(&h).push(e);
             let r = import_core(
                 &self.db,
-                &self.views,
+                &self.mirrors,
                 &self.hub,
                 &self.root,
                 only,
@@ -3461,8 +2974,9 @@ pub mod fixture {
             let heard = saman::lock(&heard).clone();
             (r, heard)
         }
-        pub async fn sync(&self, p: &Path) -> Flush {
-            self.views.sync(&self.db, p).await.unwrap().0
+        /// The imported file at P read again; how many graph changes it made.
+        pub async fn sync(&self, p: &Path) -> u64 {
+            self.mirrors.sync(&self.db, p).await.unwrap()
         }
         pub async fn count(&self, sql: &'static str) -> i64 {
             self.db
@@ -3474,2500 +2988,4 @@ pub mod fixture {
 }
 
 #[cfg(test)]
-pub mod tests {
-    pub use super::fixture::{FILES, Fix, fix};
-    use super::*;
-
-    /// ROOT's git rules, as the importer reads them.
-    fn git_rules(root: &Path) -> GitIgnore {
-        GitIgnore::load(root).unwrap()
-    }
-
-    const TX: &str = "select count(*) from tx";
-    const RECS: &str = "select count(*) from entity where source like 'records:%'";
-
-    #[test]
-    fn import_then_view_equals_the_file() {
-        saman::block_on_current(async move {
-            let f = fix();
-            f.import(None, false).await;
-            f.import(Some(RecordKind::Board), false).await;
-            for (rel, text) in FILES {
-                let written = crate::fsio::read_to_string(f.root.join(rel)).unwrap();
-                assert_eq!(written, text, "{rel}: adopting rewrites nothing");
-            }
-        })
-    }
-
-    #[test]
-    fn an_imported_plan_reads_with_its_tasks() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let rel = "docs/plans/drgnx/q.md";
-            crate::fsio::write(
-            f.root.join(rel),
-            "# Q plan\n\n**Repo:** ../../..\n\n### Task 1: first\n\n**Role:** implement\n\n- [ ] **Step 1: a**\n\n\
-             ### Task 2: second\n\n**Depends:** Task 1\n\n### Task 3b: third\n\n**Depends:** Task 1, Task 2\n",
-        )
-        .unwrap();
-            f.import(Some(RecordKind::Plans), false).await;
-            // the plan entity with its tasks under it, by number, and each task's waits (what plan_read and job/propose read)
-            let q = "select p.id, t.data from link l join entity p on p.n = l.src join entity t on t.n = l.dst \
-                 where l.kind = 'parent_of' and p.title = 'Q plan' and l.tx_to = ?1 order by l.id";
-            let rows: Vec<(String, String)> =
-                f.db.read(move |c| {
-                    let mut st = c.prepare(q)?;
-                    let r = st
-                        .query_map([urdr::graph::schema::SENTINEL], |r| {
-                            Ok((r.get(0)?, r.get(1)?))
-                        })?
-                        .collect::<Result<_, _>>()?;
-                    Ok(r)
-                })
-                .await
-                .unwrap();
-            assert_eq!(rows.len(), 3);
-            let numbers: Vec<String> = rows
-                .iter()
-                .map(|(_, d)| {
-                    serde_json::from_str::<Value>(d).unwrap()["number"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned()
-                })
-                .collect();
-            assert_eq!(numbers, ["1", "2", "3b"]);
-            let deps: Vec<(String, String)> = f
-            .db
-            .read(|c| {
-                let mut st = c.prepare(
-                    "select json_extract(a.data, '$.number'), json_extract(b.data, '$.number') from link l \
-                     join entity a on a.n = l.src join entity b on b.n = l.dst \
-                     where l.kind = 'blocks' and l.tx_to = ?1 order by 2, 1",
-                )?;
-                let r = st
-                    .query_map([urdr::graph::schema::SENTINEL], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<Result<_, _>>()?;
-                Ok(r)
-            })
-            .await
-            .unwrap();
-            assert_eq!(
-                deps,
-                [
-                    ("1".into(), "2".into()),
-                    ("1".into(), "3b".into()),
-                    ("2".into(), "3b".into())
-                ]
-            );
-            let repo: String =
-                f.db.read(|c| {
-                    Ok(c.query_row(
-                        "select json_extract(data, '$.repo') from entity where title = 'Q plan'",
-                        [],
-                        |r| r.get(0),
-                    )?)
-                })
-                .await
-                .unwrap();
-            assert!(repo.ends_with("docs/plans/drgnx/../../.."), "{repo}");
-            // importing again links nothing twice
-            let again = f.import(Some(RecordKind::Plans), false).await;
-            assert!(again.files.iter().all(|x| x.ops == 0));
-        })
-    }
-
-    #[test]
-    fn import_is_idempotent() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let first = f.import(None, false).await;
-            assert!(first.files.iter().all(|x| x.ops > 0));
-            let (txs, ents) = (f.count(TX).await, f.count(RECS).await);
-            let again = f.import(None, false).await;
-            assert!(
-                again.files.iter().all(|x| x.ops == 0 && x.entities == 0),
-                "{again:?}"
-            );
-            assert_eq!((f.count(TX).await, f.count(RECS).await), (txs, ents));
-        })
-    }
-
-    #[test]
-    fn the_backup_is_written_first() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let r = f.import(None, false).await;
-            let b = PathBuf::from(r.backup.unwrap());
-            assert!(b.starts_with(f.hub.join("records-backup")));
-            for (rel, text) in FILES.iter().filter(|(r, _)| *r != "board.org") {
-                assert_eq!(
-                    crate::fsio::read_to_string(b.join(rel)).unwrap(),
-                    *text,
-                    "{rel}"
-                );
-            }
-            assert!(
-                !b.join("board.org").exists(),
-                "board.org is not imported unless named"
-            );
-            // the first adoption copies the graph store too, a readable SQLite file
-            assert!(
-                rusqlite_open(&b.join("work.db")) > 0,
-                "the store copy has its tables"
-            );
-            // opening Work imports every time: a second import with nothing new backs nothing up (a backup of every
-            // record file per open would fill the disk), and one with a new file backs up again, never over the first
-            let r2 = f.import(None, false).await;
-            assert!(r2.backup.is_none(), "{:?}", r2.backup);
-            std::fs::create_dir_all(f.root.join("docs/specs")).unwrap();
-            crate::fsio::write(f.root.join("docs/specs/new.md"), "# New spec\n\nText.\n").unwrap();
-            let r3 = f.import(None, false).await;
-            assert_ne!(r3.backup.unwrap(), b.to_string_lossy());
-        })
-    }
-
-    #[test]
-    fn dry_run_writes_nothing() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let txs = f.count(TX).await;
-            let r = f.import(None, true).await;
-            assert!(r.dry_run && r.backup.is_none());
-            assert!(r.files.iter().all(|x| x.ops > 0));
-            for (rel, text) in FILES {
-                assert_eq!(crate::fsio::read_to_string(f.root.join(rel)).unwrap(), text);
-            }
-            assert!(!f.hub.exists());
-            assert_eq!((f.count(TX).await, f.count(RECS).await), (txs, 0));
-        })
-    }
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = crate::proc::Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    #[test]
-    fn the_hub_never_commits() {
-        saman::block_on_current(async move {
-            let f = fix();
-            git(&f.root, &["init", "-q"]);
-            git(&f.root, &["add", "-A"]);
-            git(&f.root, &["commit", "-q", "-m", "records"]);
-            let (log, index) = (
-                git(&f.root, &["log", "--format=%H"]),
-                std::fs::read(f.root.join(".git/index")).unwrap(),
-            );
-            f.import(None, false).await;
-            // a changed file, imported again: the graph changes and the view is rewritten
-            let p = f.root.join("DEFERRED.md");
-            let t = crate::fsio::read_to_string(&p).unwrap();
-            crate::fsio::write(&p, format!("{t}\nmore\n")).unwrap();
-            f.import(None, false).await;
-            assert_eq!(git(&f.root, &["log", "--format=%H"]), log);
-            assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
-        })
-    }
-
-    // ---- statuses, files that follow the graph, hand edits and conflicts ----
-
-    async fn imported(f: &Fix) -> PathBuf {
-        f.import(None, false).await;
-        f.root.join("DEFERRED.md")
-    }
-
-    /// P's text with FROM replaced by TO, written back.  Returns the new text.
-    fn edit(p: &Path, from: &str, to: &str) -> String {
-        let t = crate::fsio::read_to_string(p).unwrap();
-        assert!(t.contains(from), "{from:?} not in the view");
-        let n = t.replacen(from, to, 1);
-        crate::fsio::write(p, &n).unwrap();
-        n
-    }
-
-    async fn row_status(f: &Fix, like: &'static str) -> String {
-        f.db.read(move |c| {
-            Ok(c.query_row(
-                "select status from entity where kind = 'todo' and title like ?1",
-                [like],
-                |r| r.get::<_, String>(0),
-            )?)
-        })
-        .await
-        .unwrap()
-    }
-
-    async fn set_row(f: &Fix, like: &'static str, ch: Changes) {
-        f.db.write(meta(), move |tx| {
-            let id = tx.sql().query_row(
-                "select id from entity where kind = 'todo' and title like ?1",
-                [like],
-                |r| r.get::<_, String>(0),
-            )?;
-            let n = entity::by_id(tx.sql(), &id)?.unwrap().n;
-            entity::update(tx, n, None, ch)?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    }
-
-    #[test]
-    fn statuses_are_the_graphs_words() {
-        saman::block_on_current(async move {
-            let f = fix();
-            f.import(None, false).await;
-            let all: Vec<String> = f
-            .db
-            .read(|c| {
-                let mut st = c.prepare(
-                    "select distinct status from entity where source like 'records:%' and status is not null",
-                )?;
-                Ok(st
-                    .query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()?)
-            })
-            .await
-            .unwrap();
-            assert!(!all.is_empty());
-            for s in &all {
-                assert!(status::STATUSES.contains(&s.as_str()), "{s}");
-            }
-            assert_eq!(row_status(&f, "M1-1%").await, "done");
-            assert_eq!(row_status(&f, "M1-2%").await, "open");
-            assert_eq!(row_status(&f, "M2-1%").await, "done");
-        })
-    }
-
-    /// A task's `data.ledger` (as text), or "none".
-    async fn ledger_of(f: &Fix, number: &'static str) -> String {
-        f.db.read(move |c| {
-            Ok(c.query_row(
-                "select coalesce(json_extract(data, '$.ledger'), 'none') from entity \
-                 where kind = 'task' and json_extract(data, '$.number') = ?1 and retired_tx is null \
-                 and json_extract(data, '$.records.file') like '%/pair.md'",
-                [number],
-                |r| r.get::<_, String>(0),
-            )?)
-        })
-        .await
-        .unwrap()
-    }
-
-    /// The scan's other ledger: `.superpowers/sdd/<plan>/progress.md`, named for its plan by its first line (a path
-    /// relative to the repository, here the project root).  Found by the import, it marks its plan's tasks as a
-    /// `X.ledger.md` beside the plan does (the Lisp scan's `drgnx-work--classify` and `drgnx-work--ledger-plan`).
-    #[test]
-    fn an_sdd_progress_ledger_is_named_for_its_plan_by_its_first_line() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let plan = "# Pair\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [x] b\n";
-            let pp = f.root.join("docs/plans/drgnx/pair.md");
-            crate::fsio::write(&pp, plan).unwrap();
-            let dir = f.root.join(".superpowers/sdd/pair");
-            std::fs::create_dir_all(&dir).unwrap();
-            crate::fsio::write(
-            dir.join("progress.md"),
-            "# SDD ledger — plan: docs/plans/drgnx/pair.md\nTask 1: complete (commit abc1234, tests ok)\n",
-        )
-        .unwrap();
-            // a progress.md outside .superpowers/sdd is no ledger
-            std::fs::create_dir_all(f.root.join("notes")).unwrap();
-            crate::fsio::write(
-            f.root.join("notes/progress.md"),
-            "# SDD ledger — plan: docs/plans/drgnx/pair.md\nTask 2: complete (commit 1234567)\n",
-        )
-        .unwrap();
-            f.import(None, false).await;
-            let one: Value = serde_json::from_str(&ledger_of(&f, "1").await).unwrap();
-            assert_eq!(one["done"], true, "{one}");
-            assert_eq!(one["commits"], json!(["abc1234"]));
-            assert!(
-                one["file"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with(".superpowers/sdd/pair/progress.md"),
-                "{one}"
-            );
-            assert_eq!(ledger_of(&f, "2").await, "none");
-            // the plan's text is untouched
-            assert_eq!(crate::fsio::read_to_string(&pp).unwrap(), plan);
-        })
-    }
-
-    /// `(title, parent's role and number)` of the live rulings, by title.
-    async fn rulings(f: &Fix) -> Vec<(String, String, String)> {
-        f.db.read(|c| {
-            let mut q = c.prepare(
-                "select r.title, coalesce(p.kind, ''), coalesce(json_extract(p.data, '$.number'), json_extract(p.data, '$.role'), '') \
-                 from entity r left join link l on l.dst = r.n and l.kind = 'parent_of' and l.tx_to = ?1 \
-                 left join entity p on p.n = l.src where r.kind = 'ruling' and r.retired_tx is null order by r.title",
-            )?;
-            let rows = q
-                .query_map([urdr::graph::schema::SENTINEL], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .unwrap()
-    }
-
-    /// `Ruling:` lines of a ledger (bare, or after `Task N...: `) are rulings under their task, else under the plan;
-    /// one that goes from the ledger is retired (`drgnx-work--parse-ledger`).
-    #[test]
-    fn a_ledgers_ruling_lines_are_rulings_under_their_task_or_plan() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let plan = "# Pair\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [ ] b\n";
-            let (pp, lp) = (
-                f.root.join("docs/plans/drgnx/pair.md"),
-                f.root.join("docs/plans/drgnx/pair.ledger.md"),
-            );
-            crate::fsio::write(&pp, plan).unwrap();
-            crate::fsio::write(
-            &lp,
-            "# SDD ledger — plan: pair.md\nRuling: the tables stay\nTask 2 (b): Ruling: no cache\nTask 9: Ruling: no such task\n",
-        )
-        .unwrap();
-            f.import(None, false).await;
-            let got = rulings(&f).await;
-            let titles: Vec<&str> = got.iter().map(|r| r.0.as_str()).collect();
-            assert_eq!(
-                titles,
-                ["no cache", "no such task", "the tables stay"],
-                "{got:?}"
-            );
-            // a ruling under a task the plan has is under that task; any other is under the plan's head
-            assert_eq!(got[0].1, "task", "{got:?}");
-            assert_eq!(got[0].2, "2", "{got:?}");
-            assert_eq!(got[1].1, got[2].1, "{got:?}");
-            assert_ne!(got[1].1, "task", "{got:?}");
-            // the line goes: its ruling is retired, the others stay, a second import changes nothing
-            crate::fsio::write(
-                &lp,
-                "# SDD ledger — plan: pair.md\nRuling: the tables stay\n",
-            )
-            .unwrap();
-            f.import(None, false).await;
-            let got = rulings(&f).await;
-            assert_eq!(got.len(), 1, "{got:?}");
-            assert_eq!(got[0].0, "the tables stay");
-        })
-    }
-
-    /// The plans' board items: a board TODO whose `:PLAN_FILE:` names a plan the import holds is `parent_of`-linked from
-    /// that plan (a relative name is read from the nearest `:PROJECT_ROOT:` above it); drop the property and the link
-    /// is retired (`drgnx-work--parse-board`).
-    #[test]
-    fn a_board_todo_with_a_plan_file_is_linked_from_its_plan() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let pp = f.root.join("docs/plans/drgnx/pair.md");
-            crate::fsio::write(&pp, "# Pair\n\n### Task 1: one\n\n- [ ] a\n").unwrap();
-            let board = |plan_line: &str| {
-                format!(
-                    "* Proj\n:PROPERTIES:\n:PROJECT_ROOT: {}\n:END:\n** TODO build it\n:PROPERTIES:\n{plan_line}:END:\n** TODO unrelated\n** TODO absolute\n:PROPERTIES:\n:PLAN_FILE: {}\n:END:\n",
-                    f.root.display(),
-                    pp.display()
-                )
-            };
-            let bp = f.root.join("board.org");
-            crate::fsio::write(&bp, board(":PLAN_FILE: docs/plans/drgnx/pair.md\n")).unwrap();
-            f.import(Some(RecordKind::Plans), false).await;
-            f.import(Some(RecordKind::Board), false).await;
-            let linked = |f: &Fix| {
-                let q = "select e.title from link l join entity p on p.n = l.src join entity e on e.n = l.dst \
-                     where l.kind = 'parent_of' and l.tx_to = ?1 and p.title = 'Pair' and e.kind = 'task' \
-                     and json_extract(e.data, '$.records.role') = 'item' order by e.title";
-                let db = f.db.clone();
-                async move {
-                    db.read(move |c| {
-                        let mut st = c.prepare(q)?;
-                        let r = st
-                            .query_map([urdr::graph::schema::SENTINEL], |r| r.get::<_, String>(0))?
-                            .collect::<Result<Vec<_>, _>>()?;
-                        Ok(r)
-                    })
-                    .await
-                    .unwrap()
-                }
-            };
-            assert_eq!(linked(&f).await, ["absolute", "build it"]);
-            // a second import writes nothing, and the property going retires its link
-            let again = f.import(Some(RecordKind::Board), false).await;
-            assert!(again.files.iter().all(|x| x.ops == 0), "{again:?}");
-            crate::fsio::write(&bp, board("")).unwrap();
-            f.import(Some(RecordKind::Board), false).await;
-            assert_eq!(linked(&f).await, ["absolute"]);
-        })
-    }
-
-    /// The files the import finds in a tree that holds what the Lisp scan's walk met: plans and specs outside `docs/`, a
-    /// markdown with no task headings, files under each skipped folder, a link, a folder past the depth, and a linked
-    /// worktree (only its ledgers count).  The expected list is what `drgnx-work--walk` and `drgnx-work--classify`
-    /// returned on this same tree.
-    #[test]
-    fn discover_finds_what_the_lisp_walk_found() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("proj");
-        let w = |rel: &str, text: &str| {
-            let p = root.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            crate::fsio::write(p, text).unwrap();
-        };
-        let plan = "# P\n\n### Task 1: a\n\n- [ ] x\n";
-        let ledger = "# SDD ledger — plan: x.md\n";
-        w("a/plans/x.md", plan);
-        w("a/plans/no-tasks.md", "# Only prose\n");
-        w(
-            "a/plans/fenced.md",
-            "# F\n\n```\n### Task 1: in a fence\n```\n",
-        );
-        w("a/plans/x.ledger.md", ledger);
-        w("b/specs/s.md", "# S\n");
-        w("b/notes/n.md", plan);
-        w("c/d/e/plans/deep.md", plan);
-        // a file 7 folders down is read, one 8 down is not (the walk's depth is 7)
-        w("l1/l2/l3/l4/l5/l6/plans/seven.md", plan);
-        w("l1/l2/l3/l4/l5/l6/l7/plans/eight.md", plan);
-        for skipped in [
-            ".git",
-            "node_modules",
-            "eln-cache",
-            "elpa",
-            "target",
-            "dist",
-            "build",
-        ] {
-            w(&format!("{skipped}/plans/hidden.md"), plan);
-        }
-        w(".claude/tmp/plans/tmp.md", plan);
-        w(".claude/plans/kept.md", plan);
-        w(".superpowers/sdd/x/progress.md", ledger);
-        w("notes/progress.md", ledger);
-        // a linked worktree (its .git is a file): only its ledgers count
-        w("wt/.git", "gitdir: /elsewhere\n");
-        w("wt/plans/copy.md", plan);
-        w("wt/docs/plans/copy2.md", plan);
-        w("wt/docs/plans/copy.ledger.md", ledger);
-        // a link is not followed
-        std::fs::create_dir_all(dir.path().join("outside/plans")).unwrap();
-        crate::fsio::write(dir.path().join("outside/plans/o.md"), plan).unwrap();
-        std::os::unix::fs::symlink(dir.path().join("outside"), root.join("linked")).unwrap();
-        let mut got: Vec<String> = discover(
-            &root,
-            None,
-            &Ignore::load(&root).unwrap(),
-            &git_rules(&root),
-        )
-        .0
-        .into_iter()
-        .map(|f| {
-            format!(
-                "{} {}",
-                f.path.strip_prefix(&root).unwrap().display(),
-                f.parse
-            )
-        })
-        .collect();
-        got.sort();
-        let want = [
-            ".claude/plans/kept.md plan",
-            ".superpowers/sdd/x/progress.md ledger",
-            "a/plans/x.ledger.md ledger",
-            "a/plans/x.md plan",
-            "b/specs/s.md spec",
-            "c/d/e/plans/deep.md plan",
-            "l1/l2/l3/l4/l5/l6/plans/seven.md plan",
-            "wt/docs/plans/copy.ledger.md ledger",
-        ];
-        assert_eq!(got, want, "{got:#?}");
-    }
-
-    #[test]
-    fn a_ledger_marks_its_plans_tasks_without_ticking_the_plan() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let plan = "# Pair\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [x] b\n\n### Task 3: three\n\n- [ ] c\n";
-            let ledger = "# SDD ledger — plan: pair.md\nTask 1: complete (commit abc1234, tests ok)\nTask 2: complete (commits 1111111..2222222)\n";
-            let (pp, lp) = (
-                f.root.join("docs/plans/drgnx/pair.md"),
-                f.root.join("docs/plans/drgnx/pair.ledger.md"),
-            );
-            crate::fsio::write(&pp, plan).unwrap();
-            crate::fsio::write(&lp, ledger).unwrap();
-            f.import(Some(RecordKind::Plans), false).await;
-            f.import(Some(RecordKind::Ledgers), false).await;
-            // task 1: the ledger is ahead of its unchecked steps; task 2: both agree; task 3: unmarked
-            let one: Value = serde_json::from_str(&ledger_of(&f, "1").await).unwrap();
-            assert_eq!(one["done"], true);
-            assert_eq!(one["ahead"], true);
-            assert_eq!(one["commits"], json!(["abc1234"]));
-            let two: Value = serde_json::from_str(&ledger_of(&f, "2").await).unwrap();
-            assert_eq!(
-                (two["done"].clone(), two["ahead"].clone()),
-                (json!(true), json!(false))
-            );
-            assert_eq!(two["commits"], json!(["1111111", "2222222"]));
-            assert_eq!(ledger_of(&f, "3").await, "none");
-            // the ledger never ticks the plan's boxes, and a second import changes nothing
-            assert_eq!(crate::fsio::read_to_string(&pp).unwrap(), plan);
-            let again = f.import(None, false).await;
-            assert!(
-                again
-                    .files
-                    .iter()
-                    .filter(|r| r.path.contains("/pair"))
-                    .all(|r| r.ops == 0),
-                "{again:?}"
-            );
-            // the ledger loses its first line: that task has no mark any more, found by a sync of the ledger alone
-            crate::fsio::write(
-                &lp,
-                "# SDD ledger — plan: pair.md\nTask 2: complete (commits 1111111..2222222)\n",
-            )
-            .unwrap();
-            f.sync(&lp).await;
-            assert_eq!(ledger_of(&f, "1").await, "none");
-            assert_ne!(ledger_of(&f, "2").await, "none");
-        })
-    }
-
-    /// The live `implements` links: (commit id, task title, origin, source).
-    async fn implements_of(f: &Fix) -> Vec<(String, String, String, String)> {
-        f.db.read(|c| {
-            let mut st = c.prepare(
-                "select a.id, t.title, l.origin, l.source from link l join entity a on a.n = l.src \
-                 join entity t on t.n = l.dst where l.kind = 'implements' and l.tx_to = ?1 \
-                 and a.retired_tx is null and t.retired_tx is null",
-            )?;
-            Ok(st
-                .query_map([urdr::graph::schema::SENTINEL], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?)
-        })
-        .await
-        .unwrap()
-    }
-
-    #[test]
-    fn a_ledgers_commits_become_implements_links_of_the_importers_task() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let repo = f.root.clone();
-            let git = |args: &[&str]| {
-                let o = crate::proc::Command::new("git")
-                    .arg("-C")
-                    .arg(&repo)
-                    .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
-                    .args(args)
-                    .output()
-                    .unwrap();
-                assert!(o.status.success(), "git {args:?}: {o:?}");
-                String::from_utf8_lossy(&o.stdout).trim().to_owned()
-            };
-            git(&["init", "-q"]);
-            crate::fsio::write(repo.join("a"), "1").unwrap();
-            git(&["add", "-A"]);
-            git(&["commit", "-q", "-m", "first"]);
-            let first = git(&["rev-parse", "HEAD"]);
-            crate::fsio::write(repo.join("a"), "2").unwrap();
-            git(&["commit", "-q", "-am", "second"]);
-            let second = git(&["rev-parse", "HEAD"]);
-            let plan = "# Pair\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [ ] b\n";
-            let ledger = format!(
-                "# SDD ledger — plan: pair.md\nTask 1: complete (commits {}..{}, tests ok)\n",
-                &first[..9],
-                &second[..9]
-            );
-            let (pp, lp) = (
-                f.root.join("docs/plans/drgnx/pair.md"),
-                f.root.join("docs/plans/drgnx/pair.ledger.md"),
-            );
-            crate::fsio::write(&pp, plan).unwrap();
-            crate::fsio::write(&lp, &ledger).unwrap();
-            f.import(Some(RecordKind::Plans), false).await;
-            f.import(Some(RecordKind::Ledgers), false).await;
-            // the range A..B is the commits after A up to B: the second commit, on task 1, from the ledger
-            let got = implements_of(&f).await;
-            assert_eq!(got.len(), 1, "{got:?}");
-            assert_eq!(got[0].0, format!("commit:{second}"));
-            assert!(got[0].1.starts_with("1 "), "{got:?}");
-            assert_eq!(got[0].2, "inferred");
-            assert_eq!(got[0].3, lp.to_string_lossy());
-            // a second import asks nothing and changes nothing
-            f.import(None, false).await;
-            assert_eq!(implements_of(&f).await.len(), 1);
-            // the ledger no longer names it: the link goes
-            crate::fsio::write(&lp, "# SDD ledger — plan: pair.md\n").unwrap();
-            f.sync(&lp).await;
-            assert!(implements_of(&f).await.is_empty());
-        })
-    }
-
-    fn gitc(repo: &Path, args: &[&str]) -> String {
-        let o = crate::proc::Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "git {args:?}: {o:?}");
-        String::from_utf8_lossy(&o.stdout).trim().to_owned()
-    }
-
-    /// `(plan title, spec title)` of every live `derives` link.
-    async fn derives_of(f: &Fix) -> Vec<(String, String)> {
-        f.db.read(|c| {
-            let mut st = c.prepare(
-                "select p.title, s.title from link l join entity p on p.n = l.src join entity s on s.n = l.dst \
-                 where l.kind = 'derives' and l.tx_to = ?1 and p.retired_tx is null and s.retired_tx is null \
-                 order by 1, 2",
-            )?;
-            Ok(st
-                .query_map([urdr::graph::schema::SENTINEL], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?)
-        })
-        .await
-        .unwrap()
-    }
-
-    /// A spec two plans name is derived by both; a plan with no spec derives nothing and stays a root
-    /// (`plans-without-a-spec-and-specs-of-two-plans`).
-    #[test]
-    fn a_spec_of_two_plans_and_a_plan_without_one() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let w = |rel: &str, text: &str| {
-                let p = f.root.join(rel);
-                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-                crate::fsio::write(p, text).unwrap();
-            };
-            w("docs/specs/drgnx/s.md", "# The spec\n");
-            w(
-                "docs/plans/drgnx/one.md",
-                "# One\n\n**Spec:** `docs/specs/drgnx/s.md`\n\n### Task 1: a\n\n- [ ] x\n",
-            );
-            w(
-                "docs/plans/drgnx/two.md",
-                "# Two\n\n**Spec:** `docs/specs/drgnx/s.md`\n\n### Task 1: a\n\n- [ ] x\n",
-            );
-            w(
-                "docs/plans/drgnx/lone.md",
-                "# Lone\n\n### Task 1: a\n\n- [ ] x\n",
-            );
-            f.import(None, false).await;
-            let got = derives_of(&f).await;
-            assert!(got.contains(&("One".into(), "The spec".into())), "{got:?}");
-            assert!(got.contains(&("Two".into(), "The spec".into())), "{got:?}");
-            assert!(!got.iter().any(|(p, _)| p == "Lone"), "{got:?}");
-        })
-    }
-
-    /// A plan task's status line is its status; a word that is no status stays text, the ticks decide, and the import
-    /// report names the file, the task and the word.
-    #[test]
-    fn a_status_line_sets_the_status_and_an_unknown_word_is_reported() {
-        saman::block_on_current(async move {
-            let f = fix();
-            crate::fsio::write(
-            f.root.join("docs/plans/drgnx/lines.md"),
-            "# Lines\n\n### Task 1: a\n\n**Status:** blocked \u{2014} waits\n\n- [ ] a\n\n### Task 2: b\n\n**Status:** wibble\n\n- [ ] a\n\n### Task 3: c\n\n**Status:** accepted\n\nProse.\n",
-        )
-        .unwrap();
-            let r = f.import(None, false).await;
-            let status = |n: &'static str| {
-                let db = f.db.clone();
-                async move {
-                    db.read(move |c| {
-                    Ok(c.query_row(
-                        "select coalesce(status, '') from entity where kind = 'task' and retired_tx is null \
-                         and json_extract(data, '$.number') = ?1 and json_extract(data, '$.records.file') like '%/lines.md'",
-                        [n],
-                        |r| r.get::<_, String>(0),
-                    )?)
-                })
-                .await
-                .unwrap()
-                }
-            };
-            assert_eq!(status("1").await, "blocked");
-            assert_eq!(status("2").await, "open");
-            assert_eq!(status("3").await, "accepted");
-            assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
-            assert!(
-                r.warnings[0].contains("lines.md")
-                    && r.warnings[0].contains("task 2")
-                    && r.warnings[0].contains("wibble"),
-                "{:?}",
-                r.warnings
-            );
-        })
-    }
-
-    /// A task whose steps are all ticked is done, one with an open step is not (`steps-of-a-completed-task-count-as-done`).
-    #[test]
-    fn a_task_with_every_step_ticked_is_done() {
-        saman::block_on_current(async move {
-            let f = fix();
-            crate::fsio::write(
-            f.root.join("docs/plans/drgnx/steps.md"),
-            "# Steps\n\n### Task 1: all\n\n- [x] a\n- [x] b\n\n### Task 2: some\n\n- [x] a\n- [ ] b\n",
-        )
-        .unwrap();
-            f.import(None, false).await;
-            let status = |n: &'static str| {
-                let db = f.db.clone();
-                async move {
-                    db.read(move |c| {
-                    Ok(c.query_row(
-                        "select coalesce(status, '') from entity where kind = 'task' and retired_tx is null \
-                         and json_extract(data, '$.number') = ?1 and json_extract(data, '$.records.file') like '%/steps.md'",
-                        [n],
-                        |r| r.get::<_, String>(0),
-                    )?)
-                })
-                .await
-                .unwrap()
-                }
-            };
-            assert_eq!(status("1").await, "done");
-            assert_ne!(status("2").await, "done");
-        })
-    }
-
-    /// A repository with two commits, a plan of two tasks, and a ledger marking task 1 with the second commit; the
-    /// commits' shas and the ledger's path.
-    async fn two_commit_fix(f: &Fix, ledger_name: &str) -> (String, String, PathBuf) {
-        let repo = f.root.clone();
-        gitc(&repo, &["init", "-q"]);
-        crate::fsio::write(repo.join("a"), "1").unwrap();
-        gitc(&repo, &["add", "-A"]);
-        gitc(&repo, &["commit", "-q", "-m", "first"]);
-        let first = gitc(&repo, &["rev-parse", "HEAD"]);
-        crate::fsio::write(repo.join("a"), "2").unwrap();
-        gitc(&repo, &["commit", "-q", "-am", "second"]);
-        let second = gitc(&repo, &["rev-parse", "HEAD"]);
-        crate::fsio::write(
-            f.root.join("docs/plans/drgnx/pair.md"),
-            "# Pair\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [ ] b\n",
-        )
-        .unwrap();
-        let lp = f.root.join("docs/plans/drgnx").join(ledger_name);
-        crate::fsio::write(
-            &lp,
-            format!(
-                "# SDD ledger — plan: pair.md\nTask 1: complete (commits {}..{}, tests ok)\n",
-                &first[..9],
-                &second[..9]
-            ),
-        )
-        .unwrap();
-        (first, second, lp)
-    }
-
-    /// A link the hub recorded (origin recorded: a job's commit, a user's) is never retired by a ledger that stops
-    /// naming a commit: only the links the ledger made are its to retire (`a-ledger-never-downgrades-a-recorded-link`).
-    #[test]
-    fn a_ledger_never_retires_a_recorded_link() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let (_first, second, lp) = two_commit_fix(&f, "pair.ledger.md").await;
-            f.import(None, false).await;
-            // the commit is recorded as well: a link of origin recorded, with the hub as its source
-            let id = format!("commit:{second}");
-            f.db.write(meta(), move |tx| {
-                let c = entity::by_id(tx.sql(), &id)?.unwrap().n;
-                let t: i64 = tx.sql().query_row(
-                    "select dst from link where src = ?1 and kind = 'implements' and tx_to = ?2",
-                    (c, urdr::graph::schema::SENTINEL),
-                    |r| r.get(0),
-                )?;
-                link::add(tx, c, "implements", t, None, Origin::Recorded, Some("job"))?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-            crate::fsio::write(&lp, "# SDD ledger — plan: pair.md\n").unwrap();
-            f.sync(&lp).await;
-            let got = implements_of(&f).await;
-            assert_eq!(got.len(), 1, "{got:?}");
-            assert_eq!(got[0].2, "recorded", "{got:?}");
-        })
-    }
-
-    /// A commit two ledgers name keeps its link from the one that still does when the other stops
-    /// (`a-commit-two-ledgers-name-stays-when-either-goes`).
-    #[test]
-    fn a_commit_two_ledgers_name_stays_when_either_goes() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let (_first, second, lp) = two_commit_fix(&f, "pair.ledger.md").await;
-            let sdd = f.root.join(".superpowers/sdd/pair");
-            std::fs::create_dir_all(&sdd).unwrap();
-            let text = crate::fsio::read_to_string(&lp).unwrap();
-            let named = text.replacen(
-                "plan: pair.md",
-                &format!(
-                    "plan: {}",
-                    f.root.join("docs/plans/drgnx/pair.md").display()
-                ),
-                1,
-            );
-            crate::fsio::write(sdd.join("progress.md"), named).unwrap();
-            f.import(None, false).await;
-            let got = implements_of(&f).await;
-            assert_eq!(got.len(), 1, "one link (a link has one source): {got:?}");
-            crate::fsio::write(&lp, "# SDD ledger — plan: pair.md\n").unwrap();
-            f.sync(&lp).await;
-            let got = implements_of(&f).await;
-            assert_eq!(got.len(), 1, "{got:?}");
-            assert!(
-                got[0].3.ends_with(".superpowers/sdd/pair/progress.md"),
-                "{got:?}"
-            );
-            assert_eq!(got[0].0, format!("commit:{second}"));
-        })
-    }
-
-    /// Live entities (not retired) whose source is FILE's.
-    async fn live_of(f: &Fix, file: &Path) -> i64 {
-        let key = saga::import::source_key(file);
-        f.db.read(move |c| {
-            Ok(c.query_row(
-                "select count(*) from entity where source = ?1 and retired_tx is null",
-                [&key],
-                |r| r.get::<_, i64>(0),
-            )?)
-        })
-        .await
-        .unwrap()
-    }
-
-    /// A file that left (deleted, or no longer a record) is forgotten: its entities are retired
-    /// (`a-rescan-reads-only-what-changed-and-forgets-what-left`).
-    #[test]
-    fn a_file_that_left_is_forgotten() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let p = f.root.join("docs/plans/drgnx/gone.md");
-            crate::fsio::write(&p, "# Gone\n\n### Task 1: a\n\n- [ ] x\n").unwrap();
-            f.import(None, false).await;
-            assert!(live_of(&f, &p).await > 0);
-            std::fs::remove_file(&p).unwrap();
-            f.import(None, false).await;
-            assert_eq!(live_of(&f, &p).await, 0);
-        })
-    }
-
-    /// A file written again within the clock tick of its last read (the same size and time) is read again: the
-    /// hash of its text decides (`a-file-changed-while-it-is-read-is-read-again`).
-    #[test]
-    fn a_file_changed_inside_one_tick_is_read_again() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let p = f.root.join("docs/plans/drgnx/tick.md");
-            crate::fsio::write(&p, "# Tick\n\n### Task 1: a\n\n- [ ] x\n").unwrap();
-            f.import(None, false).await;
-            let before = std::fs::metadata(&p).unwrap().modified().unwrap();
-            crate::fsio::write(&p, "# Tick\n\n### Task 1: b\n\n- [ ] x\n").unwrap();
-            eitri::open_existing(&p)
-                .map_err(std::io::Error::from)
-                .unwrap()
-                .set_modified(before)
-                .unwrap();
-            f.views.sync_all(&f.db).await.unwrap();
-            let title: String =
-                f.db.read(|c| {
-                    Ok(c.query_row(
-                        "select title from entity where kind = 'task' and retired_tx is null \
-                     and json_extract(data, '$.records.file') like '%/tick.md'",
-                        [],
-                        |r| r.get(0),
-                    )?)
-                })
-                .await
-                .unwrap();
-            assert!(title.contains('b'), "{title}");
-        })
-    }
-
-    /// `(task number, stale)` of the live tasks of `pair.md`.
-    async fn stale_of(f: &Fix) -> Vec<(String, String)> {
-        f.db.read(|c| {
-            let mut q = c.prepare(
-                "select json_extract(data, '$.number'), cast(coalesce(json_extract(data, '$.stale'), 'no') as text) from entity \
-                 where kind = 'task' and retired_tx is null and json_extract(data, '$.records.file') like '%/pair.md' \
-                 order by 1",
-            )?;
-            Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?)
-        })
-        .await
-        .unwrap()
-    }
-
-    /// A range git does not have marks its task stale, never wrong; commits no branch reaches any more (a rebase,
-    /// an amend) are gone and their tasks stale until reachable again
-    /// (`a-range-git-no-longer-has-is-stale-never-wrong`, `rewritten-commits-turn-stale-on-the-next-scan`).
-    #[test]
-    fn a_range_git_lost_and_rewritten_commits_make_a_task_stale() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let (first, second, lp) = two_commit_fix(&f, "pair.ledger.md").await;
-            let _only_when_used_elsewhere = (&first, &second);
-            f.import(None, false).await;
-            assert_eq!(
-                stale_of(&f).await,
-                [("1".into(), "no".into()), ("2".into(), "no".into())]
-            );
-            // the commits are rewritten away: unreachable from every ref
-            gitc(&f.root, &["reset", "-q", "--hard", &first]);
-            f.sync(&lp).await;
-            assert_eq!(
-                stale_of(&f).await,
-                [("1".into(), "1".into()), ("2".into(), "no".into())]
-            );
-            // reachable again: the task is current
-            gitc(&f.root, &["reset", "-q", "--hard", &second]);
-            f.sync(&lp).await;
-            assert_eq!(
-                stale_of(&f).await,
-                [("1".into(), "no".into()), ("2".into(), "no".into())]
-            );
-            // a range git never had: stale at once
-            crate::fsio::write(
-                &lp,
-                "# SDD ledger — plan: pair.md\nTask 2: complete (commits 1111111..2222222)\n",
-            )
-            .unwrap();
-            f.sync(&lp).await;
-            assert_eq!(
-                stale_of(&f).await,
-                [("1".into(), "no".into()), ("2".into(), "1".into())]
-            );
-        })
-    }
-
-    /// A ledger that goes (its worktree removed) takes its own links with it and keeps what was recorded; its plan is
-    /// read again from what is left (`a-removed-worktree-re-reads-its-plan-and-keeps-recorded-commits`).
-    #[test]
-    fn a_ledger_that_goes_keeps_what_was_recorded() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let (_first, second, lp) = two_commit_fix(&f, "pair.ledger.md").await;
-            f.import(None, false).await;
-            let id = format!("commit:{second}");
-            f.db.write(meta(), move |tx| {
-                let c = entity::by_id(tx.sql(), &id)?.unwrap().n;
-                let t: i64 = tx.sql().query_row(
-                    "select dst from link where src = ?1 and kind = 'implements' and tx_to = ?2",
-                    (c, urdr::graph::schema::SENTINEL),
-                    |r| r.get(0),
-                )?;
-                link::add(tx, c, "implements", t, None, Origin::Recorded, Some("job"))?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-            std::fs::remove_file(&lp).unwrap();
-            // the plan alone is read again (a hub change event, not an import): the marks of the ledger that went are gone
-            f.sync(&f.root.join("docs/plans/drgnx/pair.md")).await;
-            assert_eq!(ledger_of(&f, "1").await, "none");
-            f.import(None, false).await;
-            f.views.sync_all(&f.db).await.unwrap();
-            let got = implements_of(&f).await;
-            assert_eq!(got.len(), 1, "{got:?}");
-            assert_eq!(got[0].2, "recorded", "{got:?}");
-            // and the plan no longer says its tasks are marked
-            assert_eq!(ledger_of(&f, "1").await, "none");
-        })
-    }
-
-    /// A plan whose spec is deleted is a root again; a spec outside `specs/` is read while a plan names it and goes
-    /// with its last plan; a spec of a sub-repository (named from the plan's own root) is found
-    /// (`a-plan-whose-spec-is-deleted-becomes-a-root`, `a-spec-outside-specs-is-read-again-and-goes-with-its-last-plan`,
-    /// `a-single-commit-and-a-spec-in-a-sub-repository`).
-    #[test]
-    fn a_spec_outside_specs_follows_its_plans() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let w = |rel: &str, text: &str| {
-                let p = f.root.join(rel);
-                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-                crate::fsio::write(p, text).unwrap();
-            };
-            w("sub/docs/design/s.md", "# Loose spec\n");
-            w(
-                "sub/docs/plans/x.md",
-                "# Sub plan\n\n**Spec:** `docs/design/s.md`\n\n### Task 1: a\n\n- [ ] x\n",
-            );
-            f.import(None, false).await;
-            assert_eq!(
-                derives_of(&f).await,
-                [("Sub plan".to_owned(), "Loose spec".to_owned())]
-            );
-            // the spec is deleted: the plan is a root
-            std::fs::remove_file(f.root.join("sub/docs/design/s.md")).unwrap();
-            f.import(None, false).await;
-            assert!(derives_of(&f).await.is_empty());
-            // back again, then the plan goes: the spec goes with its last plan
-            w("sub/docs/design/s.md", "# Loose spec\n");
-            f.import(None, false).await;
-            assert_eq!(derives_of(&f).await.len(), 1);
-            std::fs::remove_file(f.root.join("sub/docs/plans/x.md")).unwrap();
-            f.import(None, false).await;
-            assert_eq!(live_of(&f, &f.root.join("sub/docs/design/s.md")).await, 0);
-        })
-    }
-
-    /// A project inside `~/org` is refused whatever was opted in: the user's personal notes are never read, and nothing
-    /// of them reaches the graph (`a-root-inside-org-is-refused`).
-    #[test]
-    fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let home = f._dir.path().join("home");
-            let proj = home.join("org/proj");
-            std::fs::create_dir_all(proj.join("docs/plans")).unwrap();
-            crate::fsio::write(
-                proj.join("docs/plans/p.md"),
-                "# P\n\n### Task 1: a\n\n- [ ] x\n",
-            )
-            .unwrap();
-            let deny = DenyList::load(&home, &f._dir.path().join("config"));
-            let heard = |_e: ViewEvent| {};
-            let got = import_core(
-                &f.db,
-                &f.views,
-                &f.hub,
-                &proj,
-                None,
-                None,
-                false,
-                Ears {
-                    emit: &heard,
-                    deny: &deny,
-                },
-            )
-            .await;
-            assert_eq!(got.unwrap_err().message, PERSONAL_NOTES_REFUSAL);
-            assert_eq!(f.count(RECS).await, 0);
-            // a project outside it is read
-            let ok = import_core(
-                &f.db,
-                &f.views,
-                &f.hub,
-                &f.root,
-                None,
-                None,
-                false,
-                Ears {
-                    emit: &heard,
-                    deny: &deny,
-                },
-            )
-            .await;
-            assert!(ok.is_ok());
-        })
-    }
-
-    /// A spec a plan names inside the user's `~/org` (by its path, or through a link) is not read: the hard tier
-    /// denies the file whatever names it (`a-spec-into-org-is-not-sent`, `a-spec-symlink-into-org-is-not-sent`).
-    #[test]
-    fn a_spec_a_plan_names_inside_org_is_never_read() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let home = f._dir.path().join("home");
-            std::fs::create_dir_all(home.join("org")).unwrap();
-            let secret = home.join("org/secret.md");
-            crate::fsio::write(&secret, "# Secret spec\n").unwrap();
-            std::fs::create_dir_all(f.root.join("docs/specs")).unwrap();
-            std::os::unix::fs::symlink(&secret, f.root.join("docs/specs/link.md")).unwrap();
-            crate::fsio::write(
-                f.root.join("docs/plans/drgnx/named.md"),
-                format!(
-                    "# Names it\n\n**Spec:** `{}`\n\n### Task 1: a\n\n- [ ] x\n",
-                    secret.display()
-                ),
-            )
-            .unwrap();
-            let deny = DenyList::load(&home, &f._dir.path().join("config"));
-            let heard = |_e: ViewEvent| {};
-            import_core(
-                &f.db,
-                &f.views,
-                &f.hub,
-                &f.root,
-                None,
-                None,
-                false,
-                Ears {
-                    emit: &heard,
-                    deny: &deny,
-                },
-            )
-            .await
-            .unwrap();
-            let titles: Vec<String> =
-            f.db.read(|c| {
-                // a piece without a title (a step, a body) is null: the spec's text would be in either column
-                let mut q = c.prepare(
-                    "select coalesce(title, '') || ' ' || coalesce(body, '') from entity where retired_tx is null",
-                )?;
-                Ok(q.query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<Result<_, _>>()?)
-            })
-            .await
-            .unwrap();
-            assert!(titles.iter().all(|t| !t.contains("Secret")), "{titles:?}");
-            assert!(
-                titles.iter().any(|t| t.starts_with("Names it ")),
-                "{titles:?}"
-            );
-        })
-    }
-
-    /// A spec in `~/org` the user opted in (`personal-notes-allow.json`) and a plan names is read, as any spec is
-    /// (`an-opted-in-spec-in-org-is-read`); the hard tier around it still holds.
-    #[test]
-    fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
-        saman::block_on_current(async move {
-            use std::os::unix::fs::PermissionsExt;
-            let f = fix();
-            let home = f._dir.path().join("home");
-            std::fs::create_dir_all(home.join("org")).unwrap();
-            let reading = home.join("org/reading.md");
-            crate::fsio::write(&reading, "# Reading spec\n").unwrap();
-            let config = f._dir.path().join("config");
-            std::fs::create_dir_all(&config).unwrap();
-            let allow = config.join("personal-notes-allow.json");
-            crate::fsio::write(
-                &allow,
-                serde_json::json!({"version": 1, "paths": [reading]}).to_string(),
-            )
-            .unwrap();
-            std::fs::set_permissions(&allow, std::fs::Permissions::from_mode(0o600)).unwrap();
-            crate::fsio::write(
-                f.root.join("docs/plans/drgnx/reads.md"),
-                format!(
-                    "# Reads it\n\n**Spec:** `{}`\n\n### Task 1: a\n\n- [ ] x\n",
-                    reading.display()
-                ),
-            )
-            .unwrap();
-            let deny = DenyList::load(&home, &config);
-            assert_eq!(deny.check(&reading), Verdict::OptedIn);
-            let heard = |_e: ViewEvent| {};
-            import_core(
-                &f.db,
-                &f.views,
-                &f.hub,
-                &f.root,
-                None,
-                None,
-                false,
-                Ears {
-                    emit: &heard,
-                    deny: &deny,
-                },
-            )
-            .await
-            .unwrap();
-            let got = derives_of(&f).await;
-            assert!(
-                got.contains(&("Reads it".into(), "Reading spec".into())),
-                "{got:?}"
-            );
-        })
-    }
-
-    /// A spec a plan names in Org (`.org`) is followed as a Markdown one is (`an-org-spec-is-followed`).
-    #[test]
-    fn an_org_spec_a_plan_names_is_followed() {
-        saman::block_on_current(async move {
-            let f = fix();
-            std::fs::create_dir_all(f.root.join("notes")).unwrap();
-            crate::fsio::write(f.root.join("notes/s.org"), "# Org spec\n").unwrap();
-            crate::fsio::write(
-                f.root.join("docs/plans/drgnx/org.md"),
-                "# Org plan\n\n**Spec:** `notes/s.org`\n\n### Task 1: a\n\n- [ ] x\n",
-            )
-            .unwrap();
-            f.import(None, false).await;
-            let got = derives_of(&f).await;
-            assert!(
-                got.contains(&("Org plan".into(), "Org spec".into())),
-                "{got:?}"
-            );
-        })
-    }
-
-    /// A spec outside the root keeps its text: its backup goes under `outside/` in the backup folder, never onto the
-    /// file itself, and the spec's title and body are what the file says (`a-spec-outside-the-root-keeps-its-text`).
-    #[test]
-    fn a_spec_outside_the_root_keeps_its_text_and_is_backed_up_beside() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let elsewhere = f._dir.path().join("elsewhere/s.md");
-            std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
-            crate::fsio::write(&elsewhere, "# Far spec\n\nIts text.\n").unwrap();
-            crate::fsio::write(
-                f.root.join("docs/plans/drgnx/far.md"),
-                format!(
-                    "# Far plan\n\n**Spec:** `{}`\n\n### Task 1: a\n\n- [ ] x\n",
-                    elsewhere.display()
-                ),
-            )
-            .unwrap();
-            let report = f.import(None, false).await;
-            assert_eq!(
-                crate::fsio::read_to_string(&elsewhere).unwrap(),
-                "# Far spec\n\nIts text.\n"
-            );
-            let backup = PathBuf::from(report.backup.expect("a first import backs up"));
-            let copy = backup
-                .join("outside")
-                .join(elsewhere.strip_prefix("/").unwrap());
-            assert_eq!(
-                crate::fsio::read_to_string(&copy).unwrap(),
-                "# Far spec\n\nIts text.\n"
-            );
-            let got = derives_of(&f).await;
-            assert!(
-                got.contains(&("Far plan".into(), "Far spec".into())),
-                "{got:?}"
-            );
-        })
-    }
-
-    /// A backup target that is not inside the backup folder, or is its own source, stops the backup before anything is
-    /// written (and with it the import): a path inside the root by its text that climbs to `/` through enough `..`
-    /// would be backed up onto the file itself (`a-backup-onto-its-source-is-refused`).
-    #[test]
-    fn a_backup_onto_its_source_is_refused_and_writes_nothing() {
-        let f = fix();
-        let elsewhere = f._dir.path().join("elsewhere/s.md");
-        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
-        crate::fsio::write(&elsewhere, "# Far spec\n\nIts text.\n").unwrap();
-        let climbing = f
-            .root
-            .join("docs")
-            .join("../".repeat(64))
-            .join(elsewhere.strip_prefix("/").unwrap());
-        let plan = f.root.join("docs/plans/drgnx/p.md");
-        let found = [
-            found(plan, RecordKind::Plans),
-            found(climbing, RecordKind::Specs),
-        ];
-        assert!(backup(&f.hub, &f.root, &found, 0.0).is_err());
-        assert_eq!(
-            crate::fsio::read_to_string(&elsewhere).unwrap(),
-            "# Far spec\n\nIts text.\n"
-        );
-        assert!(!f.hub.join("records-backup").exists());
-    }
-
-    /// A spec a plan names through `..` is the record of its plain path, the one a scan finds
-    /// (`a-spec-named-through-dot-dot-is-its-plain-path`).
-    #[test]
-    fn a_spec_named_through_dot_dot_is_its_plain_path() {
-        saman::block_on_current(async move {
-            let f = fix();
-            std::fs::create_dir_all(f.root.join("notes")).unwrap();
-            crate::fsio::write(f.root.join("notes/s.md"), "# Dot spec\n").unwrap();
-            crate::fsio::write(
-                f.root.join("docs/plans/drgnx/dot.md"),
-                "# Dot plan\n\n**Spec:** `../../../notes/s.md`\n\n### Task 1: a\n\n- [ ] x\n",
-            )
-            .unwrap();
-            f.import(None, false).await;
-            let file = f.root.join("notes/s.md").to_string_lossy().into_owned();
-            let n: i64 =
-                f.db.read(move |c| {
-                    Ok(c.query_row(
-                        "select count(*) from entity where kind = 'spec' and retired_tx is null \
-                     and json_extract(data, '$.records.file') = ?1",
-                        [file],
-                        |r| r.get(0),
-                    )?)
-                })
-                .await
-                .unwrap();
-            assert_eq!(n, 1);
-            let got = derives_of(&f).await;
-            assert!(
-                got.contains(&("Dot plan".into(), "Dot spec".into())),
-                "{got:?}"
-            );
-        })
-    }
-
-    /// The one file of `~/org` the product reads is `board.org` (named by `only: board`): its items are imported,
-    /// nothing else of `~/org` is, and a full import of `~/org` stays refused.
-    #[test]
-    fn the_board_in_the_users_org_is_read_and_nothing_else_of_it() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let home = f._dir.path().join("home");
-            let org = home.join("org");
-            std::fs::create_dir_all(org.join("docs/plans")).unwrap();
-            crate::fsio::write(
-                org.join("docs/plans/p.md"),
-                "# P\n\n### Task 1: a\n\n- [ ] x\n",
-            )
-            .unwrap();
-            crate::fsio::write(org.join("notes.org"), "* private\n").unwrap();
-            crate::fsio::write(org.join("board.org"), "* TODO a board item\n").unwrap();
-            let deny = DenyList::load(&home, &f._dir.path().join("config"));
-            let heard = |_e: ViewEvent| {};
-            let full = import_core(
-                &f.db,
-                &f.views,
-                &f.hub,
-                &org,
-                None,
-                None,
-                false,
-                Ears {
-                    emit: &heard,
-                    deny: &deny,
-                },
-            )
-            .await;
-            assert_eq!(full.unwrap_err().message, PERSONAL_NOTES_REFUSAL);
-            let got = import_core(
-                &f.db,
-                &f.views,
-                &f.hub,
-                &org,
-                Some(RecordKind::Board),
-                None,
-                false,
-                Ears {
-                    emit: &heard,
-                    deny: &deny,
-                },
-            )
-            .await
-            .unwrap();
-            assert_eq!(got.files.len(), 1, "{got:?}");
-            assert!(got.files[0].path.ends_with("org/board.org"));
-            assert!(live_of(&f, &org.join("board.org")).await > 0);
-            assert_eq!(live_of(&f, &org.join("docs/plans/p.md")).await, 0);
-            assert_eq!(live_of(&f, &org.join("notes.org")).await, 0);
-        })
-    }
-
-    /// `### Task 14b:` is a task of its own, not Task 14; `### Task A1 (now): …` is one; a heading inside a code fence
-    /// is none, and nor are the steps in it
-    /// (`task-headings-14b-and-a1-are-tasks-and-fenced-ones-are-not`).
-    #[test]
-    fn task_headings_14b_and_a1_are_tasks_and_fenced_ones_are_not() {
-        saman::block_on_current(async move {
-            let f = fix();
-            crate::fsio::write(
-            f.root.join("docs/plans/drgnx/heads.md"),
-            "# Plan\n\n### Task 14: fourteen\n- [ ] a\n\n### Task 14b: between\n- [ ] b\n\n\
-             ### Task A1 (now): lettered\n- [ ] c\n\n```\n### Task 99: only an example\n- [ ] x\n```\n",
-        )
-        .unwrap();
-            f.import(None, false).await;
-            let numbers: Vec<String> = f
-            .db
-            .read(|c| {
-                let mut q = c.prepare(
-                    "select json_extract(data, '$.number') from entity where kind = 'task' and retired_tx is null \
-                     and json_extract(data, '$.records.file') like '%/heads.md' order by 1",
-                )?;
-                Ok(q.query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<Result<_, _>>()?)
-            })
-            .await
-            .unwrap();
-            assert_eq!(numbers, ["14", "14b", "A1"]);
-            let steps: i64 =
-                f.db.read(|c| {
-                    Ok(c.query_row(
-                        "select coalesce(sum(json_array_length(data, '$.steps')), 0) from entity \
-                     where kind = 'task' and retired_tx is null \
-                     and json_extract(data, '$.records.file') like '%/heads.md'",
-                        [],
-                        |r| r.get(0),
-                    )?)
-                })
-                .await
-                .unwrap();
-            assert_eq!(steps, 3);
-        })
-    }
-
-    /// A root that is itself named `plans` or `specs` classifies by the paths under it alone
-    /// (`a-root-inside-a-specs-or-plans-directory-classifies-by-its-own-paths`).
-    #[test]
-    fn a_root_named_plans_classifies_by_its_own_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("plans");
-        std::fs::create_dir_all(root.join("notes")).unwrap();
-        crate::fsio::write(root.join("notes/n.md"), "# Notes\n\n### Task 1: a\n").unwrap();
-        std::fs::create_dir_all(root.join("sub/plans")).unwrap();
-        crate::fsio::write(root.join("sub/plans/p.md"), "# P\n\n### Task 1: a\n").unwrap();
-        let got: Vec<String> = discover(
-            &root,
-            None,
-            &Ignore::load(&root).unwrap(),
-            &git_rules(&root),
-        )
-        .0
-        .into_iter()
-        .map(|f| f.path.strip_prefix(&root).unwrap().display().to_string())
-        .collect();
-        // the root's own name counts for nothing: only sub/plans/p.md is under a plans/ folder
-        assert_eq!(got, ["sub/plans/p.md"], "{got:?}");
-    }
-
-    /// The head of the plan `pair.md`'s `data.git`, as text (or "none").
-    async fn git_of(f: &Fix) -> String {
-        f.db.read(|c| {
-            Ok(c.query_row(
-                "select coalesce(json_extract(data, '$.git'), 'none') from entity \
-                 where kind = 'plan' and json_extract(data, '$.records.role') = 'head' \
-                 and json_extract(data, '$.records.file') like '%/pair.md'",
-                [],
-                |r| r.get::<_, String>(0),
-            )?)
-        })
-        .await
-        .unwrap()
-    }
-
-    #[test]
-    fn a_ledger_in_a_linked_worktree_gives_its_plan_the_branch_and_whether_it_is_merged() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let repo = f.root.clone();
-            let git = |dir: &Path, args: &[&str]| {
-                let o = crate::proc::Command::new("git")
-                    .arg("-C")
-                    .arg(dir)
-                    .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
-                    .args(args)
-                    .output()
-                    .unwrap();
-                assert!(o.status.success(), "git {args:?}: {o:?}");
-            };
-            git(&repo, &["init", "-q", "-b", "main"]);
-            crate::fsio::write(repo.join("a"), "1").unwrap();
-            git(&repo, &["add", "-A"]);
-            git(&repo, &["commit", "-q", "-m", "first"]);
-            let wt = f.root.parent().unwrap().join("wt");
-            git(
-                &repo,
-                &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
-            );
-            let dir = wt.join("docs/plans/drgnx");
-            std::fs::create_dir_all(&dir).unwrap();
-            let (pp, lp) = (dir.join("pair.md"), dir.join("pair.ledger.md"));
-            crate::fsio::write(&pp, "# Pair\n\n### Task 1: one\n\n- [ ] a\n").unwrap();
-            crate::fsio::write(&lp, "# SDD ledger — plan: pair.md\n").unwrap();
-            let heard = |_e: ViewEvent| {};
-            import_core(
-                &f.db,
-                &f.views,
-                &f.hub,
-                &wt,
-                Some(RecordKind::Plans),
-                None,
-                false,
-                Ears {
-                    emit: &heard,
-                    deny: &f.deny,
-                },
-            )
-            .await
-            .unwrap();
-            import_core(
-                &f.db,
-                &f.views,
-                &f.hub,
-                &wt,
-                Some(RecordKind::Ledgers),
-                None,
-                false,
-                Ears {
-                    emit: &heard,
-                    deny: &f.deny,
-                },
-            )
-            .await
-            .unwrap();
-            let g: Value = serde_json::from_str(&git_of(&f).await).unwrap();
-            assert_eq!(g["branch"], "feat");
-            assert_eq!(g["merged"], false, "{g}");
-            assert!(
-                g["worktree"].as_str().is_some_and(|w| w.ends_with("/wt")),
-                "{g}"
-            );
-            let on = f
-            .count(
-                "select count(*) from link l join entity b on b.n = l.dst join entity a on a.n = l.src \
-                 where l.kind = 'on_branch' and l.tx_to = 4611686018427387904 and b.kind = 'branch' \
-                 and b.title = 'feat' and json_extract(a.data, '$.records.file') like '%/pair.md'",
-            )
-            .await;
-            assert_eq!(on, 1);
-            // every task done by the ledger, and feat has nothing main lacks: merged
-            crate::fsio::write(
-                &lp,
-                "# SDD ledger — plan: pair.md\nTask 1: complete (tests ok)\n",
-            )
-            .unwrap();
-            f.sync(&lp).await;
-            let g: Value = serde_json::from_str(&git_of(&f).await).unwrap();
-            assert_eq!(g["merged"], true, "{g}");
-            // a commit on feat that main lacks: not merged
-            crate::fsio::write(wt.join("b"), "2").unwrap();
-            git(&wt, &["add", "-A"]);
-            git(&wt, &["commit", "-q", "-m", "more"]);
-            f.sync(&lp).await;
-            let g: Value = serde_json::from_str(&git_of(&f).await).unwrap();
-            assert_eq!(g["merged"], false, "{g}");
-        })
-    }
-
-    #[test]
-    fn a_graph_status_change_rewrites_the_view() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let p = imported(&f).await;
-            set_row(
-                &f,
-                "M2-1%",
-                Changes {
-                    status: Some(Some("open".into())),
-                    ..Default::default()
-                },
-            )
-            .await;
-            assert!(matches!(f.sync(&p).await, Flush::Written(_)));
-            let t = crate::fsio::read_to_string(&p).unwrap();
-            assert!(t.contains("bold** text | open |"), "{t}");
-            // the other rows are as they were, and the file imports back to the same graph
-            assert!(t.contains("| fixed in M2 |"));
-            let again = f.import(Some(RecordKind::Deferred), false).await;
-            assert!(again.files.iter().all(|x| x.ops == 0), "{again:?}");
-        })
-    }
-
-    fn rusqlite_open(p: &Path) -> i64 {
-        let c = urdr::Connection::open(p).unwrap();
-        c.query_row(
-            "select count(*) from sqlite_master where type = 'table'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
-    }
-
-    async fn row_body(f: &Fix, like: &'static str) -> String {
-        f.db.read(move |c| {
-            Ok(c.query_row(
-                "select body from entity where kind = 'todo' and title like ?1 and retired_tx is null",
-                [like],
-                |r| r.get::<_, String>(0),
-            )?)
-        })
-        .await
-        .unwrap()
-    }
-
-    async fn conflicts(f: &Fix, p: &Path) -> Vec<String> {
-        status_core(&f.db, &f.views, Some(p))
-            .await
-            .unwrap()
-            .views
-            .into_iter()
-            .flat_map(|v| v.conflicts)
-            .collect()
-    }
-
-    async fn row_id(f: &Fix, like: &'static str) -> String {
-        f.db.read(move |c| {
-            Ok(c.query_row(
-                "select id from entity where kind = 'todo' and title like ?1 and retired_tx is null",
-                [like],
-                |r| r.get::<_, String>(0),
-            )?)
-        })
-        .await
-        .unwrap()
-    }
-
-    fn closed() -> Changes {
-        Changes {
-            status: Some(Some("open".into())),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_hand_edit_survives_a_regeneration() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let p = imported(&f).await;
-            // someone edits a row in the file while the graph reopens another
-            edit(
-                &p,
-                "Retry budget is hard-coded",
-                "Retry budget is a setting",
-            );
-            set_row(&f, "M2-1%", closed()).await;
-            assert!(matches!(f.sync(&p).await, Flush::Written(_)));
-            let t = crate::fsio::read_to_string(&p).unwrap();
-            assert!(
-                t.contains("Retry budget is a setting"),
-                "the hand edit stays: {t}"
-            );
-            assert!(
-                t.contains("bold** text | open |"),
-                "the graph's change lands: {t}"
-            );
-            assert!(
-                row_body(&f, "M1-2%").await.contains("is a setting"),
-                "the graph took the edit"
-            );
-            assert!(conflicts(&f, &p).await.is_empty());
-            // and nothing more to do
-            assert_eq!(f.sync(&p).await, Flush::Unchanged);
-        })
-    }
-
-    #[test]
-    fn two_writers_on_different_pieces_lose_nothing() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let p = imported(&f).await;
-            // a file writer adds a row while the graph closes another
-            edit(
-                &p,
-                "| M2-1 |",
-                "| M1-3 | sync | A row added by hand | open |\n| M2-1 |",
-            );
-            set_row(&f, "M2-1%", closed()).await;
-            f.sync(&p).await;
-            let t = crate::fsio::read_to_string(&p).unwrap();
-            assert!(
-                t.contains("| M1-3 | sync | A row added by hand | open |"),
-                "{t}"
-            );
-            assert!(t.contains("bold** text | open |"), "{t}");
-            assert_eq!(
-                row_status(&f, "M1-3%").await,
-                "open",
-                "the new row is a record"
-            );
-            // the file changes again between the merge's read and its write: the merge starts over and keeps it
-            set_row(&f, "M1-1%", closed()).await;
-            let late = p.clone();
-            lock(&f.views.state).before_write = Some(Arc::new(move |_| {
-                let t = crate::fsio::read_to_string(&late).unwrap();
-                if !t.contains("written meanwhile") {
-                    crate::fsio::write(
-                        &late,
-                        t.replace("Closing note", "Closing note written meanwhile"),
-                    )
-                    .unwrap();
-                }
-            }));
-            assert!(matches!(f.sync(&p).await, Flush::Written(_)));
-            let t = crate::fsio::read_to_string(&p).unwrap();
-            assert!(
-                t.contains("written meanwhile"),
-                "the late edit is kept: {t}"
-            );
-            assert!(
-                t.contains("shown as `a\\|b` | open |"),
-                "the graph's change too: {t}"
-            );
-        })
-    }
-
-    #[test]
-    fn the_same_piece_on_both_sides_keeps_the_file_and_flags_it() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let p = imported(&f).await;
-            // (a one-line row: the graph's status reaches its text)
-            set_row(&f, "M1-1%", closed()).await;
-            let mine = edit(&p, "A failed `measure`", "A failed measure, edited by hand");
-            let (_, _, flagged) = f.views.sync_flagged(&f.db, &p).await.unwrap();
-            assert_eq!(flagged.len(), 1, "the new conflict is told once");
-            assert_eq!(
-                crate::fsio::read_to_string(&p).unwrap(),
-                mine,
-                "the file's text is kept"
-            );
-            let id = row_id(&f, "M1-1%").await;
-            assert_eq!(conflicts(&f, &p).await, std::slice::from_ref(&id));
-            assert!(
-                row_body(&f, "M1-1%").await.contains("A failed `measure`"),
-                "the graph keeps its own"
-            );
-            let c = conflict_of(&f.db, &id).await.unwrap();
-            assert!(
-                c.file.contains("edited by hand") && c.graph.contains("| open |"),
-                "{c:?}"
-            );
-            // a second sync changes nothing, loses nothing and tells nothing again
-            assert!(f.views.sync_flagged(&f.db, &p).await.unwrap().2.is_empty());
-            assert_eq!(crate::fsio::read_to_string(&p).unwrap(), mine);
-            // keep the graph's: written back into the file, flag cleared
-            resolve_core(&f.db, &f.views, &id, Keep::Graph)
-                .await
-                .unwrap();
-            let t = crate::fsio::read_to_string(&p).unwrap();
-            assert!(
-                t.contains("A failed `measure`") && t.contains("`a\\|b` | open |"),
-                "{t}"
-            );
-            assert!(conflicts(&f, &p).await.is_empty());
-            // again, and keep the file's this time
-            set_row(
-                &f,
-                "M1-1%",
-                Changes {
-                    status: Some(Some("done".into())),
-                    ..Default::default()
-                },
-            )
-            .await;
-            edit(&p, "A failed `measure`", "A failed thing, the file wins");
-            f.sync(&p).await;
-            assert_eq!(conflicts(&f, &p).await, std::slice::from_ref(&id));
-            resolve_core(&f.db, &f.views, &id, Keep::File)
-                .await
-                .unwrap();
-            assert!(row_body(&f, "M1-1%").await.contains("the file wins"));
-            assert!(
-                crate::fsio::read_to_string(&p)
-                    .unwrap()
-                    .contains("the file wins")
-            );
-            assert!(conflicts(&f, &p).await.is_empty());
-        })
-    }
-
-    #[test]
-    fn a_stale_editor_save_is_flagged_not_applied() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let p = imported(&f).await;
-            let old = crate::fsio::read_to_string(&p).unwrap();
-            set_row(&f, "M2-1%", closed()).await;
-            assert!(matches!(f.sync(&p).await, Flush::Written(_)));
-            // an editor that loaded the file before that write saves it
-            crate::fsio::write(&p, &old).unwrap();
-            f.sync(&p).await;
-            assert_eq!(
-                row_status(&f, "M2-1%").await,
-                "open",
-                "the graph's change is not undone"
-            );
-            assert_eq!(conflicts(&f, &p).await, [row_id(&f, "M2-1%").await]);
-            assert_eq!(
-                crate::fsio::read_to_string(&p).unwrap(),
-                old,
-                "the file is kept"
-            );
-        })
-    }
-
-    #[test]
-    fn an_insert_in_the_middle_of_a_plan_keeps_every_id_and_link() {
-        saman::block_on_current(async move {
-            let f = fix();
-            f.import(None, false).await;
-            let p = f.root.join("docs/plans/drgnx/p.md");
-            const IDS: &str =
-                "select id from entity where kind = 'task' and retired_tx is null order by id";
-            const LINKS: &str = "select count(*) from link where kind = 'parent_of' and tx_to = 4611686018427387904"; // urdr's SENTINEL, 1 << 62
-            async fn ids(f: &Fix) -> Result<Vec<String>, norn::store::CoordError> {
-                f.db.read(|c| {
-                    let mut st = c.prepare(IDS)?;
-                    Ok(st
-                        .query_map([], |r| r.get::<_, String>(0))?
-                        .collect::<Result<Vec<_>, _>>()?)
-                })
-                .await
-            }
-            let before: Vec<String> = ids(&f).await.unwrap();
-            let links = f.count(LINKS).await;
-            edit(
-                &p,
-                "## Task 1: `basket`",
-                "## Task 0b: a task added in the middle\n\n- [ ] **Step 1: do it**\n\n## Task 1: `basket`",
-            );
-            f.sync(&p).await;
-            let after: Vec<String> = ids(&f).await.unwrap();
-            assert_eq!(after.len(), before.len() + 1);
-            assert!(
-                before.iter().all(|i| after.contains(i)),
-                "every task keeps its id"
-            );
-            assert_eq!(f.count(LINKS).await, links + 1);
-        })
-    }
-
-    #[test]
-    fn adoption_alone_writes_no_byte() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let stamp = |f: &Fix| -> Vec<(String, std::time::SystemTime)> {
-                FILES
-                    .iter()
-                    .map(|(rel, _)| {
-                        let p = f.root.join(rel);
-                        (
-                            crate::fsio::read_to_string(&p).unwrap(),
-                            std::fs::metadata(&p).unwrap().modified().unwrap(),
-                        )
-                    })
-                    .collect()
-            };
-            let before = stamp(&f);
-            let (r, heard) = f.import_heard(None, false).await;
-            assert_eq!(stamp(&f), before);
-            // the notice went out once, listing the files, with the backup
-            let notices: Vec<&RecordsNotice> = heard
-                .iter()
-                .filter_map(|e| match e {
-                    ViewEvent::Notice(n) => Some(n),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(notices.len(), 1);
-            assert_eq!(notices[0].files.len(), r.files.len());
-            assert_eq!(notices[0].backup, r.backup);
-            let (_, again) = f.import_heard(None, false).await;
-            assert!(again.is_empty(), "{again:?}");
-        })
-    }
-
-    #[test]
-    fn no_rewrite_before_the_notice() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let p = imported(&f).await;
-            kv_put(&f.db, vec![(adopted_key(&p), None)]).await.unwrap();
-            let before = crate::fsio::read_to_string(&p).unwrap();
-            set_row(&f, "M2-1%", closed()).await;
-            assert_eq!(f.sync(&p).await, Flush::Waiting);
-            assert_eq!(crate::fsio::read_to_string(&p).unwrap(), before);
-        })
-    }
-
-    #[test]
-    fn a_hub_restart_reads_its_own_writes_as_its_own() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let p = imported(&f).await;
-            set_row(&f, "M2-1%", closed()).await;
-            assert!(matches!(f.sync(&p).await, Flush::Written(_)));
-            let written = crate::fsio::read_to_string(&p).unwrap();
-            // a new hub: the bases come from the store
-            let fresh = Views::default();
-            assert_eq!(fresh.sync(&f.db, &p).await.unwrap().0, Flush::Unchanged);
-            assert_eq!(crate::fsio::read_to_string(&p).unwrap(), written);
-            assert!(conflicts(&f, &p).await.is_empty());
-            assert!(!fresh.changed(&p));
-        })
-    }
-
-    // ---- the importer's ignore list (.drgnx/records.toml) ----
-
-    const PLAN: &str = "# P\n\n### Task 1: a\n\n- [ ] x\n";
-
-    fn put(f: &Fix, rel: &str, text: &str) {
-        let p = f.root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        crate::fsio::write(p, text).unwrap();
-    }
-
-    fn found_rels(f: &Fix) -> Vec<String> {
-        let mut v: Vec<String> = discover(
-            &f.root,
-            None,
-            &Ignore::load(&f.root).unwrap(),
-            &git_rules(&f.root),
-        )
-        .0
-        .into_iter()
-        .map(|x| x.path.strip_prefix(&f.root).unwrap().display().to_string())
-        .collect();
-        v.sort();
-        v
-    }
-
-    #[test]
-    fn archive_is_skipped_by_default() {
-        let f = fix();
-        put(&f, "archive/docs/plans/x.md", PLAN);
-        put(&f, "docs/plans/y.md", PLAN);
-        let got = found_rels(&f);
-        assert!(got.contains(&"docs/plans/y.md".to_owned()), "{got:?}");
-        assert!(!got.iter().any(|p| p.starts_with("archive/")), "{got:?}");
-    }
-
-    #[test]
-    fn records_toml_ignore_lines_are_gitignore() {
-        let f = fix();
-        put(
-            &f,
-            ".drgnx/records.toml",
-            "ignore = [\"docs/specs/old/**\", \"!docs/specs/old/keep.md\"]\n",
-        );
-        put(&f, "docs/specs/old/a.md", "# A\n");
-        put(&f, "docs/specs/old/keep.md", "# Keep\n");
-        let got = found_rels(&f);
-        assert!(
-            got.contains(&"docs/specs/old/keep.md".to_owned()),
-            "{got:?}"
-        );
-        assert!(!got.contains(&"docs/specs/old/a.md".to_owned()), "{got:?}");
-    }
-
-    #[test]
-    fn a_negated_archive_is_imported() {
-        let f = fix();
-        put(&f, ".drgnx/records.toml", "ignore = [\"!archive/\"]\n");
-        put(&f, "archive/docs/plans/x.md", PLAN);
-        let got = found_rels(&f);
-        assert!(
-            got.contains(&"archive/docs/plans/x.md".to_owned()),
-            "{got:?}"
-        );
-    }
-
-    #[test]
-    fn an_ignored_file_already_adopted_is_forgotten() {
-        saman::block_on_current(async move {
-            let f = fix();
-            f.import(None, false).await;
-            let live = "select count(*) from entity where source like 'records:%' and retired_tx is null \
-                    and json_extract(data, '$.records.file') like '%/docs/plans/drgnx/p.md'";
-            assert!(f.count(live).await > 0);
-            put(
-                &f,
-                ".drgnx/records.toml",
-                "ignore = [\"docs/plans/drgnx/p.md\"]\n",
-            );
-            f.import(None, false).await;
-            assert_eq!(f.count(live).await, 0);
-        })
-    }
-
-    #[test]
-    fn a_bad_records_toml_fails_the_import_and_writes_nothing() {
-        saman::block_on_current(async move {
-            for text in ["nope = 1\n", &format!("# {}\n", "x".repeat(65 * 1024))] {
-                let f = fix();
-                put(&f, ".drgnx/records.toml", text);
-                let before = f.count(TX).await;
-                let heard = |_e: ViewEvent| {};
-                let e = import_core(
-                    &f.db,
-                    &f.views,
-                    &f.hub,
-                    &f.root,
-                    None,
-                    None,
-                    false,
-                    Ears {
-                        emit: &heard,
-                        deny: &f.deny,
-                    },
-                )
-                .await
-                .unwrap_err();
-                assert!(e.message.contains(".drgnx/records.toml"), "{}", e.message);
-                assert_eq!(f.count(TX).await, before);
-                assert!(!f.hub.join("records-backup").exists());
-            }
-        })
-    }
-
-    // ---- one file: `--path` ----
-
-    async fn import_path(f: &Fix, one: &Path) -> Result<ImportReport, Error> {
-        let heard = |_e: ViewEvent| {};
-        import_core(
-            &f.db,
-            &f.views,
-            &f.hub,
-            &f.root,
-            None,
-            Some(one),
-            false,
-            Ears {
-                emit: &heard,
-                deny: &f.deny,
-            },
-        )
-        .await
-    }
-
-    #[test]
-    fn import_path_reads_only_that_file() {
-        saman::block_on_current(async move {
-            let f = fix();
-            put(&f, "docs/plans/x/a.md", PLAN);
-            put(&f, "docs/plans/x/b.md", "# B\n\n### Task 1: b\n\n- [ ] y\n");
-            let r = import_path(&f, &f.root.join("docs/plans/x/a.md"))
-                .await
-                .unwrap();
-            assert_eq!(r.files.len(), 1, "{:?}", r.files);
-            assert!(r.files[0].path.ends_with("docs/plans/x/a.md"));
-            let of = |name: &'static str| match name {
-                "a" => {
-                    "select count(*) from entity where source like 'records:%' and json_extract(data, '$.records.file') like '%/x/a.md'"
-                }
-                _ => {
-                    "select count(*) from entity where source like 'records:%' and json_extract(data, '$.records.file') like '%/x/b.md'"
-                }
-            };
-            assert!(f.count(of("a")).await > 0);
-            assert_eq!(f.count(of("b")).await, 0);
-        })
-    }
-
-    #[test]
-    fn a_path_outside_the_root_is_refused() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let other = f._dir.path().join("elsewhere/docs/plans/x/a.md");
-            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
-            crate::fsio::write(&other, PLAN).unwrap();
-            for p in [other, f.root.join("docs/plans/../../../org2/a.md")] {
-                let e = import_path(&f, &p).await.unwrap_err();
-                assert!(e.message.contains("is not under"), "{}", e.message);
-            }
-            assert_eq!(f.count(RECS).await, 0);
-        })
-    }
-
-    #[test]
-    fn a_path_that_is_no_record_is_refused() {
-        saman::block_on_current(async move {
-            let f = fix();
-            put(&f, "src/main.rs", "fn main() {}\n");
-            let e = import_path(&f, &f.root.join("src/main.rs"))
-                .await
-                .unwrap_err();
-            assert!(e.message.contains("is not a record file"), "{}", e.message);
-        })
-    }
-
-    #[test]
-    fn an_ignored_path_is_refused() {
-        saman::block_on_current(async move {
-            let f = fix();
-            put(&f, "archive/docs/plans/x.md", PLAN);
-            let e = import_path(&f, &f.root.join("archive/docs/plans/x.md"))
-                .await
-                .unwrap_err();
-            assert!(
-                e.message.contains("is ignored by .drgnx/records.toml"),
-                "{}",
-                e.message
-            );
-            assert_eq!(f.count(RECS).await, 0);
-        })
-    }
-
-    // ---- the importer's limits: big files and git-ignored files ----
-
-    async fn skipped_of(f: &Fix) -> Vec<(String, SkipWhy)> {
-        status_core(&f.db, &f.views, None)
-            .await
-            .unwrap()
-            .skipped
-            .into_iter()
-            .map(|s| {
-                let rel = Path::new(&s.path).strip_prefix(&f.root).unwrap();
-                (rel.display().to_string(), s.why)
-            })
-            .collect()
-    }
-
-    async fn live_under(f: &Fix, rel: &str) -> i64 {
-        live_of(f, &f.root.join(rel)).await
-    }
-
-    /// PLAN padded past 2 MiB with lines of a task's text.
-    fn big_plan() -> String {
-        let mut t = PLAN.to_owned();
-        while (t.len() as u64) <= 3 * 1024 * 1024 {
-            t.push_str("- [ ] a step that makes the plan bigger than the limit\n");
-        }
-        t
-    }
-
-    #[test]
-    fn a_3_mib_plan_is_skipped_and_listed() {
-        saman::block_on_current(async move {
-            let f = fix();
-            put(&f, "docs/plans/x/big.md", &big_plan());
-            put(&f, "docs/plans/x/small.md", PLAN);
-            f.import(None, false).await;
-            assert_eq!(live_under(&f, "docs/plans/x/big.md").await, 0);
-            assert!(live_under(&f, "docs/plans/x/small.md").await > 0);
-            assert_eq!(
-                skipped_of(&f).await,
-                [("docs/plans/x/big.md".to_owned(), SkipWhy::TooBig)]
-            );
-        })
-    }
-
-    #[test]
-    fn a_gitignored_spec_is_skipped_and_listed() {
-        saman::block_on_current(async move {
-            let f = fix();
-            put(&f, ".gitignore", "docs/specs/secret.md\n");
-            put(&f, "docs/specs/secret.md", "# Secret\n");
-            put(&f, "docs/specs/open.md", "# Open\n");
-            f.import(None, false).await;
-            assert_eq!(live_under(&f, "docs/specs/secret.md").await, 0);
-            assert!(live_under(&f, "docs/specs/open.md").await > 0);
-            assert_eq!(
-                skipped_of(&f).await,
-                [("docs/specs/secret.md".to_owned(), SkipWhy::GitIgnored)]
-            );
-        })
-    }
-
-    #[test]
-    fn a_negated_gitignore_line_imports_the_file() {
-        saman::block_on_current(async move {
-            let f = fix();
-            put(&f, ".gitignore", "docs/specs/*.md\n!docs/specs/keep.md\n");
-            put(&f, "docs/specs/keep.md", "# Keep\n");
-            put(&f, "docs/specs/drop.md", "# Drop\n");
-            f.import(None, false).await;
-            assert!(live_under(&f, "docs/specs/keep.md").await > 0);
-            assert_eq!(live_under(&f, "docs/specs/drop.md").await, 0);
-            assert_eq!(
-                skipped_of(&f).await,
-                [("docs/specs/drop.md".to_owned(), SkipWhy::GitIgnored)]
-            );
-        })
-    }
-
-    /// RF5: an adopted plan that grows past the limit is never synced again, and the next full import forgets it.
-    #[test]
-    fn an_adopted_file_that_grows_past_the_limit_is_forgotten_not_rewritten() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let rel = "docs/plans/x/grows.md";
-            put(&f, rel, PLAN);
-            f.import(None, false).await;
-            assert!(live_under(&f, rel).await > 0);
-            let p = f.root.join(rel);
-            // the graph changes the plan's task, which a sync would write into the file
-            let id: String =
-                f.db.read(|c| {
-                    Ok(c.query_row(
-                        "select id from entity where kind = 'task' and retired_tx is null \
-                         and json_extract(data, '$.records.file') like '%/grows.md'",
-                        [],
-                        |r| r.get(0),
-                    )?)
-                })
-                .await
-                .unwrap();
-            f.db.write(meta(), move |tx| {
-                let e = entity::by_id(tx.sql(), &id)?.expect("the task");
-                entity::update(tx, e.n, None, closed())?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-            let big = big_plan();
-            put(&f, rel, &big);
-            f.views.sync_all(&f.db).await.unwrap();
-            assert_eq!(
-                crate::fsio::read_to_string(&p).unwrap(),
-                big,
-                "never rewritten"
-            );
-            f.import(None, false).await;
-            assert_eq!(live_under(&f, rel).await, 0, "forgotten");
-            assert_eq!(skipped_of(&f).await, [(rel.to_owned(), SkipWhy::TooBig)]);
-            assert_eq!(
-                crate::fsio::read_to_string(&p).unwrap(),
-                big,
-                "never rewritten"
-            );
-        })
-    }
-
-    /// RF5: an adopted plan that became git-ignored is never rewritten by a sync, and the next full import forgets it
-    /// as it does a file that grew too big.
-    #[test]
-    fn an_adopted_file_that_became_git_ignored_is_not_rewritten() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let rel = "docs/plans/x/ign.md";
-            put(&f, rel, PLAN);
-            f.import(None, false).await;
-            assert!(live_under(&f, rel).await > 0);
-            let p = f.root.join(rel);
-            let id: String =
-                f.db.read(|c| {
-                    Ok(c.query_row(
-                        "select id from entity where kind = 'task' and retired_tx is null \
-                         and json_extract(data, '$.records.file') like '%/ign.md'",
-                        [],
-                        |r| r.get(0),
-                    )?)
-                })
-                .await
-                .unwrap();
-            f.db.write(meta(), move |tx| {
-                let e = entity::by_id(tx.sql(), &id)?.expect("the task");
-                let done = Changes {
-                    status: Some(Some("done".into())),
-                    ..Default::default()
-                };
-                entity::update(tx, e.n, None, done)?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-            assert_eq!(crate::fsio::read_to_string(&p).unwrap(), PLAN);
-            put(&f, ".gitignore", "docs/plans/x/ign.md\n");
-            f.views.sync_all(&f.db).await.unwrap();
-            assert_eq!(
-                crate::fsio::read_to_string(&p).unwrap(),
-                PLAN,
-                "never rewritten"
-            );
-            f.import(None, false).await;
-            assert_eq!(live_under(&f, rel).await, 0, "forgotten");
-            assert_eq!(
-                skipped_of(&f).await,
-                [(rel.to_owned(), SkipWhy::GitIgnored)]
-            );
-            assert_eq!(crate::fsio::read_to_string(&p).unwrap(), PLAN);
-        })
-    }
-
-    // ---- "not for this project": forget-root and records.adopt ----
-
-    /// Every file under DIR: its bytes and its mtime.
-    fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
-        let mut out = Vec::new();
-        let mut todo = vec![dir.to_path_buf()];
-        while let Some(d) = todo.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
-                let p = e.path();
-                let m = std::fs::symlink_metadata(&p).unwrap();
-                if m.is_dir() {
-                    todo.push(p);
-                } else {
-                    out.push((p.clone(), std::fs::read(&p).unwrap(), m.modified().unwrap()));
-                }
-            }
-        }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        out
-    }
-
-    const LIVE_RECS: &str =
-        "select count(*) from entity where source like 'records:%' and retired_tx is null";
-
-    #[test]
-    fn forget_root_retires_and_leaves_every_file_alone() {
-        saman::block_on_current(async move {
-            let f = fix();
-            f.import(None, false).await;
-            let live = f.count(LIVE_RECS).await;
-            assert!(live > 0);
-            let before = snapshot(&f.root);
-            let g = forget_root_core(&f.db, &f.views, &f.root).await.unwrap();
-            assert_eq!(g.pieces, live as u64, "{g:?}");
-            assert_eq!(g.files, 4, "{g:?}");
-            assert_eq!(f.count(LIVE_RECS).await, 0);
-            assert!(
-                status_core(&f.db, &f.views, None)
-                    .await
-                    .unwrap()
-                    .views
-                    .is_empty()
-            );
-            // nothing that follows touches a file either
-            f.views.sync_all(&f.db).await.unwrap();
-            assert_eq!(snapshot(&f.root), before);
-        })
-    }
-
-    /// RF4: a folder below the import root that was forgotten stays forgotten when the root is imported.
-    #[test]
-    fn a_parent_root_import_skips_a_forgotten_folder_below_it() {
-        saman::block_on_current(async move {
-            let f = fix();
-            f.import(None, false).await;
-            let kept = live_under(&f, "DEFERRED.md").await;
-            assert!(kept > 0 && live_under(&f, "docs/plans/drgnx/p.md").await > 0);
-            forget_root_core(&f.db, &f.views, &f.root.join("docs"))
-                .await
-                .unwrap();
-            assert_eq!(live_under(&f, "docs/plans/drgnx/p.md").await, 0);
-            let (r, heard) = f.import_heard(None, false).await;
-            assert_eq!(live_under(&f, "docs/plans/drgnx/p.md").await, 0, "{r:?}");
-            assert_eq!(live_under(&f, "DEFERRED.md").await, kept);
-            assert!(r.backup.is_none(), "nothing was adopted: {r:?}");
-            assert!(
-                !heard.iter().any(|e| matches!(e, ViewEvent::Notice(_))),
-                "and no notice"
-            );
-            assert!(
-                skipped_of(&f).await.is_empty(),
-                "a forgotten folder is not a skip"
-            );
-        })
-    }
-
-    async fn import_result(f: &Fix) -> Result<ImportReport, Error> {
-        let heard = |_e: ViewEvent| {};
-        import_core(
-            &f.db,
-            &f.views,
-            &f.hub,
-            &f.root,
-            None,
-            None,
-            false,
-            Ears {
-                emit: &heard,
-                deny: &f.deny,
-            },
-        )
-        .await
-    }
-
-    #[test]
-    fn an_import_of_a_forgotten_root_adopts_nothing_while_adopt_is_off() {
-        saman::block_on_current(async move {
-            let f = fix();
-            f.import(None, false).await;
-            forget_root_core(&f.db, &f.views, &f.root).await.unwrap();
-            let e = import_result(&f).await.unwrap_err();
-            assert_eq!(e.code, ErrorCode::NotAllowed, "{}", e.message);
-            assert!(e.message.contains("records.adopt"), "{}", e.message);
-            assert_eq!(f.count(LIVE_RECS).await, 0);
-            // a folder inside the root is the root's project too
-            let sub = f.root.join("docs");
-            let heard = |_e: ViewEvent| {};
-            let e = import_core(
-                &f.db,
-                &f.views,
-                &f.hub,
-                &sub,
-                None,
-                None,
-                false,
-                Ears {
-                    emit: &heard,
-                    deny: &f.deny,
-                },
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(e.code, ErrorCode::NotAllowed, "{}", e.message);
-            assert_eq!(f.count(LIVE_RECS).await, 0);
-        })
-    }
-
-    /// After forget-root the project-local file holds `adopt = false` (beside the `# root` line that names the folder)
-    /// and the repository is unchanged.
-    #[test]
-    fn forget_root_writes_the_project_local_file_and_leaves_the_repository() {
-        saman::block_on_current(async move {
-            let f = fix();
-            f.import(None, false).await;
-            let before = snapshot(&f.root);
-            forget_root_core(&f.db, &f.views, &f.root).await.unwrap();
-            assert_eq!(snapshot(&f.root), before, "the repository is unchanged");
-            assert_eq!(
-                f.settings.project_local_value(&f.root, "records.adopt"),
-                Some(serde_json::json!(false))
-            );
-            let projects = f._dir.path().join("config/projects");
-            let files: Vec<PathBuf> = std::fs::read_dir(&projects)
-                .unwrap()
-                .flatten()
-                .map(|e| e.path().join("settings.toml"))
-                .collect();
-            assert_eq!(files.len(), 1, "{files:?}");
-            let text = crate::fsio::read_to_string(&files[0]).unwrap();
-            assert!(text.contains("# root = "), "{text}");
-            assert!(text.contains("adopt = false"), "{text}");
-            assert_eq!(f.settings.forgotten_roots().len(), 1);
-        })
-    }
-
-    /// `records.adopt` is a team's choice, so a repository's own `.drgnx/settings.toml` may turn it off.
-    #[test]
-    fn a_repositorys_own_file_can_turn_adopt_off() {
-        saman::block_on_current(async move {
-            let f = fix();
-            let own = f.root.join(".drgnx");
-            std::fs::create_dir_all(&own).unwrap();
-            crate::fsio::write(own.join("settings.toml"), "[records]\nadopt = false\n").unwrap();
-            f.settings.serve(&f.root).unwrap();
-            let e = import_result(&f).await.unwrap_err();
-            assert_eq!(e.code, ErrorCode::NotAllowed, "{}", e.message);
-            assert!(e.message.contains("records.adopt"), "{}", e.message);
-        })
-    }
-
-    #[test]
-    fn adopt_on_again_imports_the_root_afresh() {
-        saman::block_on_current(async move {
-            let f = fix();
-            f.import(None, false).await;
-            let live = f.count(LIVE_RECS).await;
-            forget_root_core(&f.db, &f.views, &f.root).await.unwrap();
-            let before = snapshot(&f.root);
-            set_adopt(&f.views, &f.root, true).await.unwrap();
-            let (r, heard) = f.import_heard(None, false).await;
-            assert!(r.backup.is_some(), "a fresh adoption backs up first: {r:?}");
-            assert!(
-                heard.iter().any(|e| matches!(e, ViewEvent::Notice(_))),
-                "and sends the notice again"
-            );
-            assert_eq!(f.count(LIVE_RECS).await, live);
-            assert_eq!(snapshot(&f.root), before);
-        })
-    }
-}
+pub mod tests;

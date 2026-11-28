@@ -454,6 +454,8 @@ pub fn write_plan(
                 .filter(|e| e.kind == "plan" && e.retired_tx.is_none())
                 .ok_or_else(|| CoordError::Refused(format!("no plan {}", id.as_str())))?;
             scope.allows_ent(tx.sql(), &e)?;
+            // a plan of a file only imported is its file's: adopt it first
+            norn::tracker::ops::piece_writable(&e)?;
             if let Some(base) = p.base_version {
                 let now = version(tx.sql(), e.n)?;
                 if now > base {
@@ -604,14 +606,15 @@ pub fn write_plan(
                         .as_ref()
                         .map(|t| Some(format!("{number} {}", t.as_str())));
                 }
-                entity::update(
+                // the status through the task's lifecycle (refused for a task of a file only imported)
+                norn::tracker::ops::write_plan_task(
                     tx,
-                    e.n,
-                    None,
+                    &e,
+                    w.status.as_ref().map(|s| s.as_str()),
+                    w.reason.as_ref().map(|r| r.as_str()),
                     Changes {
                         title,
                         body,
-                        status: w.status.as_ref().map(|s| Some(s.as_str().to_owned())),
                         data_patch: Some(Value::Object(data)),
                         ..Changes::default()
                     },
@@ -658,9 +661,7 @@ pub fn write_plan(
         let Some(deps) = &w.blocks else { continue };
         let task = task_by_number(tx.sql(), plan.n, w.number.as_str())?
             .ok_or_else(|| CoordError::Refused(format!("no task {}", w.number.as_str())))?;
-        for old in srcs(tx.sql(), task.n, "blocks")? {
-            link::retire(tx, old, "blocks", task.n)?;
-        }
+        let mut wanted = Vec::new();
         for d in &deps.0 {
             let dep = task_by_number(tx.sql(), plan.n, d.as_str())?.ok_or_else(|| {
                 CoordError::Refused(format!(
@@ -675,8 +676,10 @@ pub fn write_plan(
                     w.number.as_str()
                 )));
             }
-            link::add(tx, dep.n, "blocks", task.n, None, Origin::Recorded, None)?;
+            wanted.push(dep);
         }
+        // through the tracker's link writer: the links kept stay, a cycle is refused, the notices go out
+        norn::tracker::ops::write_plan_blocks(tx, &task, &wanted)?;
     }
     Ok(PlanWritten {
         plan: plan.id,

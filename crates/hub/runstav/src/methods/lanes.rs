@@ -42,8 +42,11 @@ pub struct LaneRow {
     pub last_run: Option<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub waits_for: Vec<String>,
-    /// `working`, `waiting`, `paused` or `idle`.
+    /// `working`, `waiting`, `paused`, `idle` or `closed`.
     pub state: String,
+    /// What a waiting lane waits on, why it is paused or why it closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -77,13 +80,16 @@ pub struct FlakeRow {
     pub count: u32,
     #[serde(default)]
     pub owner: Option<String>,
-    /// `open`, `owned`, `fixed` or `proved`.
+    /// `open`, `owned`, `fixed`, `proved` or `wontfix`.
     pub state: String,
-    /// Fixed: the commit of the fix.
+    /// Fixed or proved: the commit of the fix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
-    /// Green runs since the fix.
+    /// Green runs with the fix in their tree since it was fixed.
     pub greens: u32,
+    /// Won't fix: why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -99,8 +105,10 @@ pub struct Flakes {
 pub enum FlakeWrite {
     /// The flake of TEST is OWNER's to fix.
     Own { test: String, owner: String },
-    /// The flake of TEST was fixed at COMMIT: its proof runs start.
+    /// The flake of TEST was fixed at COMMIT: its proof runs start (green runs whose tree has COMMIT).
     Fixed { test: String, commit: String },
+    /// The flake of TEST will not be fixed, for REASON (never empty): it ends.
+    Wontfix { test: String, reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -129,7 +137,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "flakes/write", FlakesWrite(FlakeWrite) -> FlakeWritten,
             classes: [User], writes: true,
-            doc: "the flake register changed: own a flake, or mark it fixed at a commit (proved by its green runs)",
+            doc: "the flake register changed: own a flake, mark it fixed at a commit (proved by green runs with the fix), or won't fix with a reason",
         ),
     ]
 }

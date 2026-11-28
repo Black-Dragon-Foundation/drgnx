@@ -26,9 +26,10 @@ use crate::coord::fail;
 use crate::hook_points;
 use crate::host::Host;
 use crate::matrix_gate::Gate;
+use norn::lifecycle::card::FollowUpResult;
 use norn::read::cards::Card;
 use norn::read::tasks::Task;
-use norn::write::cards::{CardSet, card_set, card_settle};
+use norn::write::cards::{CardSet, card_follow_up, card_set, card_settle, card_settle_pending};
 use norn::write::decisions::{Decide, decide};
 use norn::write::event::{Event, EventKind, event};
 use norn::write::messages::{Send, mark, send};
@@ -1578,7 +1579,6 @@ async fn patch_card(
                 CardSet {
                     title: None,
                     data: Some(Value::Object(data)),
-                    state: None,
                 },
                 now(),
             )
@@ -1857,7 +1857,7 @@ pub async fn card_act(
     if !actions_of(&kind, &data).contains(&action) {
         return Err(invalid(format!("Card {cid} has no action {action}")));
     }
-    if card.state.as_deref() != Some("open") {
+    if !norn::read::cards::waits_on_the_user(&card) {
         return Err(invalid(format!("Card {cid} is already settled")));
     }
     if kind == "hook"
@@ -1894,35 +1894,33 @@ pub async fn card_act(
         .writer()
         .write(caller, "cards/settle", {
             let action = action.clone();
-            move |tx| card_settle(tx, cid, &action, now())
+            move |tx| card_settle_pending(tx, cid, &action, now())
         })
         .await
         .map_err(fail)?;
     if !settled {
         return Err(invalid(format!("Card {cid} is already settled")));
     }
-    if let Err(e) = act(front, caller, &l, &card, &action, &p.arg).await {
-        // it did not happen: still the user's
-        crate::soft::done(
-            front
-                .writer()
-                .write(caller, "cards/settle", move |tx| {
-                    card_set(
-                        tx,
-                        cid,
-                        CardSet {
-                            title: None,
-                            data: None,
-                            state: Some("open".into()),
-                        },
-                        now(),
-                    )
-                })
-                .await,
-            "review",
-        );
-        return Err(e);
-    }
+    // the action is the settle's follow-up: done, or failed (the card then waits on the user again, with why)
+    let acted = act(front, caller, &l, &card, &action, &p.arg).await;
+    let result = match &acted {
+        Ok(_) => FollowUpResult::Done,
+        Err(e) => FollowUpResult::Failed(
+            norn::lifecycle::Reason::new(&e.message)
+                .or_else(|_| norn::lifecycle::Reason::new("the action failed"))
+                .map_err(|e| invalid(e.to_string()))?,
+        ),
+    };
+    crate::soft::done(
+        front
+            .writer()
+            .write(caller, "cards/settle", move |tx| {
+                card_follow_up(tx, cid, result.clone(), now())
+            })
+            .await,
+        "review",
+    );
+    acted?;
     if let Some(m) = data.get("message").and_then(Value::as_i64) {
         crate::soft::done(
             front

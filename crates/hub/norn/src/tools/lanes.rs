@@ -41,12 +41,19 @@ impl CoordTool for LaneRead {
                     .read(move |c| Ok(lanes::get(c, &id)?))
                     .await
                     .map_err(|e| e.to_string())?;
+                let lane = lane.map(|l| l.to_json());
                 return Ok(json!({"lane": lane, "brief": brief}).to_string());
             }
             let plan = args.plan;
             coord
                 .db()
-                .read(move |c| Ok(json!({"lanes": lanes::list(c, plan.as_deref())?})))
+                .read(move |c| {
+                    let all: Vec<serde_json::Value> = lanes::list(c, plan.as_deref())?
+                        .iter()
+                        .map(lanes::Lane::to_json)
+                        .collect();
+                    Ok(json!({ "lanes": all }))
+                })
                 .await
                 .map(|v| v.to_string())
                 .map_err(|e| e.to_string())
@@ -100,7 +107,13 @@ impl CoordTool for FlakeRead {
         Box::pin(async move {
             coord
                 .db()
-                .read(|c| Ok(json!({"flakes": flakes::list(c)?})))
+                .read(|c| {
+                    let all: Vec<serde_json::Value> = flakes::list(c)?
+                        .iter()
+                        .map(flakes::Flake::to_json)
+                        .collect();
+                    Ok(json!({ "flakes": all }))
+                })
                 .await
                 .map(|v| v.to_string())
                 .map_err(|e| e.to_string())

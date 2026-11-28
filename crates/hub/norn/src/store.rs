@@ -22,7 +22,7 @@ use urdr::graph::{TxMeta, WriteError};
 use urdr::{Handle, Mode, Store, StoreSpec};
 
 /// The schema the store writes: the last step's.
-pub const SCHEMA: u32 = crate::migrate17::SCHEMA;
+pub const SCHEMA: u32 = crate::migrate19::SCHEMA;
 
 /// What a read closure sees: the connection (read-only).
 pub type Tx = urdr::Connection;
@@ -345,10 +345,30 @@ pub(crate) mod tests {
     /// A fresh in-memory database as the opening rule leaves it ([`SCHEMA`]) for a writer's unit tests (`tx_of`
     /// makes the transaction).  The name is from schema 7.
     pub(crate) fn db7() -> urdr::Connection {
+        let mut c = db18();
+        assert!(crate::migrate19::upgrade(&mut c).unwrap());
+        c
+    }
+
+    /// A fresh in-memory database at schema 18, before the entity vectors' skips.
+    pub(crate) fn db18() -> urdr::Connection {
+        let mut c = db17();
+        assert!(crate::migrate18::upgrade(&mut c).unwrap());
+        c
+    }
+
+    /// A fresh in-memory database at schema 17, before the record mirrors' rows.
+    pub(crate) fn db17() -> urdr::Connection {
+        let mut c = db16();
+        assert!(crate::migrate17::upgrade(&mut c).unwrap());
+        c
+    }
+
+    /// A fresh in-memory database at schema 16, before the lifecycles' rows.
+    pub(crate) fn db16() -> urdr::Connection {
         let mut c = db14();
         assert!(crate::migrate15::upgrade(&mut c).unwrap());
         assert!(crate::migrate16::upgrade(&mut c).unwrap());
-        assert!(crate::migrate17::upgrade(&mut c).unwrap());
         c
     }
 

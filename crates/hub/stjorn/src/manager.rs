@@ -589,7 +589,6 @@ async fn say_rotated(f: &dyn Host, role: Role, card: i64, ok: bool) {
     let set = norn::write::cards::CardSet {
         title: Some(title.to_owned()),
         data: None,
-        state: None,
     };
     let at = now();
     let r = f

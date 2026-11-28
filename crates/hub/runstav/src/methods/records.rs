@@ -180,13 +180,17 @@ pub struct Resolved {
     pub path: String,
 }
 
-/// The `records-conflict` event: records of a file both its file and the graph changed, newly flagged.
+/// The `mirror-state` event: a mirror moved (one per move).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RecordsConflict {
+pub struct MirrorState {
     pub path: String,
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub ids: Vec<String>,
+    /// `rendering`, `clean`, `applying`, `held` or `detached`.
+    pub state: String,
+    /// Why a held mirror waits (`agent-wrote`, `parse`, `piece-conflict`, `looks-like-checkout`, `needs-confirm`,
+    /// `read-only`, `blocked`); none otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The `records-notice` event: a project's record files were adopted, once per root; the hub rewrites none of them
@@ -200,15 +204,6 @@ pub struct RecordsNotice {
     /// Where the files and the graph store were copied first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
-}
-
-/// The `view-written` event.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ViewWritten {
-    pub path: String,
-    pub kind: RecordKind,
-    pub hash: String,
 }
 
 /// What a written record is.
@@ -366,37 +361,54 @@ pub struct AdoptReport {
     pub problems: Vec<AdoptProblem>,
 }
 
-/// One adopted view: its file, the entity it shows and the digest of its last render.
+/// One mirror, from its row: its file, the entity it shows (none once detached), its state, why it waits when held,
+/// and the digest of its last render when it is clean.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AdoptedView {
+pub struct MirrorRow {
     pub path: String,
-    pub entity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    /// `rendering`, `clean`, `applying`, `held` or `detached`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_render: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AdoptedViews {
+pub struct Mirrors {
     #[serde(default, deserialize_with = "null_as_empty")]
-    pub views: Vec<AdoptedView>,
+    pub mirrors: Vec<MirrorRow>,
 }
 
+/// `records/saved`: mirror files the user saved by hand (the editor's save, the user's own command).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SavedParams {
+    pub paths: Vec<AbsPath>,
+}
+
+/// `records/claim` and `records/release`: the files a command is about to change, or has changed, and who runs it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct ClaimParams {
-    /// The view files a command is about to change.
+    /// The mirror files a command is about to change (claim), or changed (release; none: the agent's session ended,
+    /// and all its claims end).
+    #[serde(default)]
     pub paths: Vec<AbsPath>,
-    /// Who runs the command (an agent's id), for the note.
+    /// Who runs the command (an agent's id): a claim and its release name the same one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 }
 
+/// A claim opened or released: it lasts until its release, the agent's session end or a hub restart, never by time.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Claimed {
-    /// How many of the paths are views (the others are no one's).
-    pub views: u64,
+    /// How many of the paths are mirrors whose claim was opened (claim) or ended (release); the others are no one's.
+    pub mirrors: u64,
 }
 
 /// What made an edit (`report_edit`'s `tool`, `records/edited`).
@@ -504,14 +516,24 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "plans, specs and decision records adopted once: the records become the source and each file their view (a file with a status word that maps to none is refused, every problem named)",
         ),
         method!(
-            "records/views", RecordsViews(Empty) -> AdoptedViews,
+            "records/mirrors", RecordsMirrors(Empty) -> Mirrors,
             classes: [User], writes: false,
-            doc: "the adopted views: each file, the entity it shows, the digest of its last render",
+            doc: "every mirror from its row: the file, the entity it shows, its state (rendering, clean, applying, held, detached), why a held one waits, the digest of its last render",
+        ),
+        method!(
+            "records/saved", RecordsSaved(SavedParams) -> Mirrors,
+            classes: [User], writes: true,
+            doc: "mirror files the user saved by hand: each change is the user's (applied, or held only for a text that does not parse, a conflict or a checkout), answered with the mirrors' rows after it",
         ),
         method!(
             "records/claim", RecordsClaim(ClaimParams) -> Claimed,
             classes: [User], writes: true,
-            doc: "view files a shell command is about to change, claimed for 120 s: the watcher does not apply that change (a rule note, then the render)",
+            doc: "mirror files a shell command is about to change, claimed until its release (records/release), the agent's session end or a hub restart, never by time: a change seen while the claim is open is the agent's and held with its bytes",
+        ),
+        method!(
+            "records/release", RecordsRelease(ClaimParams) -> Claimed,
+            classes: [User], writes: true,
+            doc: "a shell command on mirror files ended: its claims end, and a change it made that the hub has not seen yet is seen as the agent's; with no paths the agent's session ended and all its claims end",
         ),
         method!(
             "records/edited", RecordsEdited(EditedParams) -> Edited,

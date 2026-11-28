@@ -1209,7 +1209,6 @@ pub async fn raise_card(
                         CardSet {
                             title: Some(t.clone()),
                             data: Some(Value::Object(merged.clone())),
-                            state: None,
                         },
                         now(),
                     )

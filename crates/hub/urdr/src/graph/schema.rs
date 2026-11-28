@@ -6,7 +6,7 @@
 /// `entity_vec_skip` (Hrafn batch 5, F6): entity N at version VER is not sent to the fingerprint MODEL, and why
 /// (`denied`: the deny-list keeps it from the provider). `search::vec_stale` passes over an entity whose row names its
 /// current version. Idempotent (`if not exists`): a new file has it from [`GRAPH_DDL`], an older work.db gets it from
-/// its schema step (`norn::migrate17`).
+/// its schema step (`norn::migrate19`).
 macro_rules! entity_vec_skip_ddl {
     () => {
         "
