@@ -36638,6 +36638,125 @@
       "classes": [
         "user"
       ],
+      "doc": "files an outside agent's tool changed (a hook's report): an edit event with the tool, touched links from the lane whose worktree holds each file, and an optional rule note on that lane",
+      "name": "records/edited",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          },
+          "EditTool": {
+            "description": "What made an edit (`report_edit`'s `tool`, `records/edited`).",
+            "oneOf": [
+              {
+                "const": "edit",
+                "description": "An editor tool changed part of a file.",
+                "type": "string"
+              },
+              {
+                "const": "write",
+                "description": "A file written whole.",
+                "type": "string"
+              },
+              {
+                "const": "shell",
+                "description": "A shell command.",
+                "type": "string"
+              },
+              {
+                "const": "script",
+                "description": "A script (`sed -i`, `perl -i`, a program that rewrites files).",
+                "type": "string"
+              },
+              {
+                "const": "formatter",
+                "description": "A formatter (`cargo fmt`).",
+                "type": "string"
+              },
+              {
+                "const": "generator",
+                "description": "A registered generator (`methods.json`, the settings reference).",
+                "type": "string"
+              }
+            ]
+          },
+          "Text": {
+            "description": "a text: at most 64 KiB (65536 characters)",
+            "maxLength": 65536,
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "Who made the edit (an agent's id), for the event.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Text"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A rule note on the lane of the paths (a shell command changed a source file)."
+          },
+          "paths": {
+            "description": "The files a tool changed (each under a lane's worktree to be linked to it).",
+            "items": {
+              "$ref": "#/$defs/AbsPath"
+            },
+            "type": "array"
+          },
+          "tool": {
+            "$ref": "#/$defs/EditTool"
+          }
+        },
+        "required": [
+          "paths",
+          "tool"
+        ],
+        "title": "EditedParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "noted": {
+            "description": "The lane the note went on.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "touched": {
+            "description": "How many of the paths were linked to a lane (`touched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "touched"
+        ],
+        "title": "Edited",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "not for this project: the root's records retired and its records.adopt turned off (an import refuses it until adopt: true); the files are never touched",
       "name": "records/forget-root",
       "params": {

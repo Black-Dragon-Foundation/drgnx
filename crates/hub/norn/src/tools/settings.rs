@@ -1230,7 +1230,8 @@ mod tests {
                 )
                 .await;
             assert!(out.structured["pending"].is_i64(), "{}", out.text);
-            // an outside agent never changes a setting, grant or not
+            // an outside agent never changes a setting by itself, grant or not: the user answers a card (work tracking
+            // §5.11)
             w.grant(
                 Who::Session("ext:claude:1-ab".into()),
                 What::OptionsGlobal,
@@ -1251,8 +1252,9 @@ mod tests {
                     change("global", "fill-column", "50"),
                 )
                 .await;
-            assert!(out.err, "{}", out.text);
-            assert_eq!(out.text, options::SETTINGS_ARE_THE_USERS);
+            assert!(!out.err, "{}", out.text);
+            assert!(out.text.contains("asks the user"), "{}", out.text);
+            assert!(out.structured["pending"].is_null(), "{}", out.text);
             // no identity: read-only
             let out = w
                 .call(

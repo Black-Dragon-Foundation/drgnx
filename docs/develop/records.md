@@ -433,7 +433,8 @@ Hrafn indexes each decision like any doc. These files are views only: an edit of
 - `forecast_days`: the open tasks' estimates times the plan's calibration, the sum of its closed tasks' actuals over
   their estimates (1 with no closed task that has both);
 - `critical_path`: the longest chain of open tasks through `blocks` links (blocker first) by calibrated estimate; a
-  cycle is cut where it closes, and of equal chains the first in the plan's order wins.
+  cycle is cut where it closes, and of equal chains the first in the plan's order wins; absent when no open task has
+  an estimate.
 
 The calibration is per plan: the plan's own closed tasks are the history it learns from.
 

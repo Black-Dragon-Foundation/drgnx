@@ -83,7 +83,12 @@ pub fn of_plan(
         .iter()
         .map(|(id, e)| (id.clone(), e.unwrap_or(0.0) * factor))
         .collect();
-    let critical_path = critical_path(&weights, &blocks(c)?);
+    // with no estimate among the open tasks no chain is longer than another: no path
+    let critical_path = if forecast_days.is_some() {
+        critical_path(&weights, &blocks(c)?)
+    } else {
+        Vec::new()
+    };
     Ok(PlanActuals {
         estimate_days: estimate_sum,
         actual_days: days(actual),

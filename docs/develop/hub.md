@@ -1608,6 +1608,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `records/adopt` | user | `{dry_run?: boolean, ledgers?: boolean, paths: [AbsPath], root: AbsPath}` | `{adopted?: [AdoptedFile], dry_run: boolean, problems?: [AdoptProblem]}` | yes |
 | `records/claim` | user | `{agent?: string, paths: [AbsPath]}` | `{views: natnum}` | yes |
 | `records/conflict` | user | `{id: Id}` | `{at: number, file: string, graph: string, id: string, path: string}` | no |
+| `records/edited` | user | `{agent?: string, note?: Text, paths: [AbsPath], tool: "edit" \| "write" \| "shell" \| "script" \| "formatter" \| "generator"}` | `{noted?: string, touched: natnum}` | yes |
 | `records/forget-root` | user | `{root: AbsPath}` | `{files: natnum, pieces: natnum}` | yes |
 | `records/import` | user | `{adopt?: boolean, dry_run?: boolean, only?: "specs" \| "plans" \| "ledgers" \| "deferred" \| "build-board" \| "board" \| "decisions", path?: AbsPath, root: AbsPath}` | `{backup?: string, dry_run: boolean, files?: [ImportedFile], warnings?: [string]}` | yes |
 | `records/read` | user | `{record: string}` | `RecordView` | no |

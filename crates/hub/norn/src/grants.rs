@@ -1650,7 +1650,8 @@ mod tests {
         );
 
         // Kind `option` (Urdr Task 10b): the user writes any well-formed id; an agent only under a matching
-        // `options` grant, never a deny-listed name; every other class never.
+        // `options` grant, never a deny-listed name; an outside agent only under its card's own grant; every other
+        // class never.
         let (pa, pb) = (bare(&conn, a), bare(&conn, b));
         let ids = [
             "option:global:fill-column".to_string(),
@@ -1878,11 +1879,12 @@ mod tests {
                 new_at("option:global:agents.hook-rules".into(), None),
                 Err(options::DENIED),
             ),
+            // an outside agent is checked as an agent, but only its card's own grant covers it (work tracking §5.11)
             (
                 "an outside agent with a grant",
                 ext,
                 new_at(ids[0].clone(), None),
-                Err(options::SETTINGS_ARE_THE_USERS),
+                Err(options::NO_GRANT),
             ),
             (
                 "the hub",
@@ -2026,7 +2028,7 @@ mod tests {
                 "an outside agent's tx with the scan's tool",
                 ext_scan,
                 parsed_at(format!("option:shared/{pa}:fill-column"), Some(a)),
-                Err(options::SETTINGS_ARE_THE_USERS),
+                Err(options::NO_GRANT),
             ),
             (
                 "control: put-parsed, its shared id",

@@ -677,6 +677,8 @@ struct ReportEditArgs {
     /// Paths are views a command changed: not applied
     claim: Option<bool>,
     /// What made the edit: edit, write, shell, script, formatter or generator
+    // listed as a string: the words are in the description, and another word is refused when the call is read
+    #[schemars(with = "Option<String>")]
     tool: Option<runstav::methods::records::EditTool>,
 }
 
