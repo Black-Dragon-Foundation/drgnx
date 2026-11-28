@@ -9,10 +9,13 @@
 //! |---|---|---|---|---|
 //! | claude, P | `P/.mcp.json` | `P/.claude/settings.json` | `P/.claude/skills/NAME/SKILL.md` | `P/CLAUDE.md` |
 //! | claude, user | `~/.claude.json` | `~/.claude/settings.json` | `~/.claude/skills/…` | `~/.claude/CLAUDE.md` |
-//! | opencode, P | `P/opencode.json` | `P/.opencode/plugin/drgnx-hook.js` | `P/.opencode/drgnx/NAME.md` (its `instructions`) | `P/AGENTS.md` |
-//! | opencode, user | `~/.config/opencode/opencode.json` | `…/plugin/drgnx-hook.js` | `…/drgnx/NAME.md` | `…/AGENTS.md` |
+//! | opencode, P | `P/opencode.json` | `P/.opencode/plugin/drgnx-hook.js` | in the block | `P/AGENTS.md` |
+//! | opencode, user | `~/.config/opencode/opencode.json` | `…/plugin/drgnx-hook.js` | in the block | `…/AGENTS.md` |
 //! | zed, P | `P/.zed/settings.json` | none (Zed has no hooks) | in the block | `P/AGENTS.md` |
 //! | zed, user | `~/.config/zed/settings.json` | none | none (Zed keeps user rules in its library) | none |
+//!
+//! opencode and Zed both read `AGENTS.md`, so a project's `AGENTS.md` holds one block for both, the same text from
+//! either setup; a removal leaves it while the other kind is still set up.
 
 use std::path::{Path, PathBuf};
 
@@ -21,9 +24,8 @@ use serde_json::{Map, Value, json};
 use super::hook::Served;
 use super::texts::TEXTS;
 
-/// The managed block's first line in an instructions file.
-pub const BEGIN: &str =
-    "<!-- drgnx:begin (ratatoskr agents setup writes this block; --remove takes it out) -->";
+/// How the managed block's first line in an instructions file starts; the line goes on with the block's name.
+pub const BEGIN: &str = "<!-- drgnx:begin";
 /// Its last line.
 pub const END: &str = "<!-- drgnx:end -->";
 
@@ -111,12 +113,10 @@ struct Wanted {
     /// The file that holds them, and the key (`mcpServers`, `mcp`, `context_servers`).
     servers_file: PathBuf,
     servers_key: &'static str,
-    /// Text files written whole: path and text (skills, instructions, the opencode plugin).
+    /// Text files written whole: path and text (skills, the opencode plugin).
     files: Vec<(PathBuf, String)>,
     /// Claude's settings file and the hook command, if the kind has a hook in settings.
     hook: Option<(PathBuf, String)>,
-    /// opencode's `instructions` entries.
-    instructions: Vec<String>,
     /// The instructions file and the block, if any.
     block: Option<(PathBuf, String)>,
 }
@@ -201,8 +201,7 @@ impl Setup {
                         })
                         .collect(),
                     hook: Some((dot.join("settings.json"), self.hook_command())),
-                    instructions: Vec::new(),
-                    block: Some((block_file, block(&skills_block()))),
+                    block: Some((block_file, block(CLAUDE_BLOCK, &skills_block()))),
                 }
             }
             Kind::Opencode => {
@@ -210,31 +209,9 @@ impl Setup {
                     Some(p) => p.join(".opencode"),
                     None => self.home.join(".config/opencode"),
                 };
-                let texts_dir = dir.join("drgnx");
                 let (servers_file, block_file) = match &base {
                     Some(p) => (p.join("opencode.json"), p.join("AGENTS.md")),
                     None => (dir.join("opencode.json"), dir.join("AGENTS.md")),
-                };
-                let entry = |t: &str| match &base {
-                    Some(_) => format!(".opencode/drgnx/{t}.md"),
-                    None => texts_dir.join(format!("{t}.md")).display().to_string(),
-                };
-                let mut files: Vec<(PathBuf, String)> = TEXTS
-                    .iter()
-                    .map(|t| {
-                        (
-                            texts_dir.join(format!("{}.md", t.name)),
-                            t.body().to_owned(),
-                        )
-                    })
-                    .collect();
-                files.push((
-                    dir.join("plugin").join("drgnx-hook.js"),
-                    opencode_plugin(&self.hook_command()),
-                ));
-                let where_ = match &base {
-                    Some(_) => "`.opencode/drgnx/`".to_owned(),
-                    None => format!("`{}`", texts_dir.display()),
                 };
                 Wanted {
                     servers: servers_of(|bin, args| {
@@ -244,10 +221,12 @@ impl Setup {
                     }),
                     servers_file,
                     servers_key: "mcp",
-                    files,
+                    files: vec![(
+                        dir.join("plugin").join("drgnx-hook.js"),
+                        opencode_plugin(&self.hook_command()),
+                    )],
                     hook: None,
-                    instructions: TEXTS.iter().map(|t| entry(t.name)).collect(),
-                    block: Some((block_file, block(&texts_block(&where_)))),
+                    block: Some((block_file, block(AGENTS_BLOCK, &bodies_block()))),
                 }
             }
             Kind::Zed => {
@@ -263,28 +242,63 @@ impl Setup {
                     servers_key: "context_servers",
                     files: Vec::new(),
                     hook: None,
-                    instructions: Vec::new(),
                     block: base
                         .as_ref()
-                        .map(|p| (p.join("AGENTS.md"), block(&bodies_block()))),
+                        .map(|p| (p.join("AGENTS.md"), block(AGENTS_BLOCK, &bodies_block()))),
                 }
             }
         }
     }
+
+    /// The other kind that reads this one's block, when it is set up in the same scope: opencode and Zed share a
+    /// project's `AGENTS.md`.
+    fn shares_block_with(&self) -> villa::Result<bool> {
+        let other = match self.kind {
+            Kind::Opencode => Kind::Zed,
+            Kind::Zed => Kind::Opencode,
+            Kind::Claude => return Ok(false),
+        };
+        let o = Setup {
+            kind: other,
+            ..self.clone()
+        };
+        let file = |w: Wanted| w.block.map(|(p, _)| p);
+        if file(o.wanted()) != file(self.wanted()) {
+            return Ok(false);
+        }
+        serves(&o)
+    }
 }
 
-/// TEXT between the markers, each on its own line.
-fn block(text: &str) -> String {
-    format!("{BEGIN}\n{}\n{END}\n", text.trim_end())
+/// Whether S's kind is set up in its scope: drgnx's search server is in the kind's servers file.
+fn serves(s: &Setup) -> villa::Result<bool> {
+    let w = s.wanted();
+    let (_, m) = read_json(&w.servers_file)?;
+    Ok(m.get(w.servers_key)
+        .and_then(|v| v.get("drgnx-search"))
+        .is_some())
 }
 
-const BLOCK_HEAD: &str = "## drgnx\n\nThis project's code and docs are served by drgnx's search (the MCP servers `drgnx-search` \
-and `drgnx-code`) and its work tools (`drgnx-work`). A shell hook refuses a grep, sed or cat lookup that one of these \
-tools answers better, and names the call to make instead.";
+/// The block Claude Code reads (`CLAUDE.md`).
+const CLAUDE_BLOCK: &str = "claude";
+/// The block opencode and Zed both read (`AGENTS.md`): one text, whichever of them writes it.
+const AGENTS_BLOCK: &str = "agents, for opencode and Zed";
+
+/// TEXT between the markers, each on its own line; the first names the block.
+fn block(name: &str, text: &str) -> String {
+    format!(
+        "{BEGIN} {name} (ratatoskr agents setup writes this block; --remove takes it out) -->\n{}\n{END}\n",
+        text.trim_end()
+    )
+}
+
+const SERVED: &str = "## drgnx\n\nThis project's code and docs are served by drgnx's search (the MCP servers `drgnx-search` \
+and `drgnx-code`) and its work tools (`drgnx-work`).";
 
 fn skills_block() -> String {
     let mut s = format!(
-        "{BLOCK_HEAD}\n\nBefore a lookup, an edit or a wait, read the skill that fits:\n\n"
+        "{SERVED} A shell hook refuses a grep, sed or cat lookup that one of these tools answers better, and names the \
+call to make instead.\n\nBefore a lookup, an edit or a wait, read the skill that fits:\n\n"
     );
     for t in TEXTS {
         s.push_str(&format!("- `{}`: {}\n", t.name, t.description()));
@@ -292,16 +306,12 @@ fn skills_block() -> String {
     s
 }
 
-fn texts_block(dir: &str) -> String {
-    let mut s = format!("{BLOCK_HEAD}\n\nThe rules are in {dir}, one file each:\n\n");
-    for t in TEXTS {
-        s.push_str(&format!("- `{}`: {}\n", t.name, t.description()));
-    }
-    s
-}
-
+/// The shared block: the texts themselves, since Zed has no skills and opencode reads `AGENTS.md` anyway.
 fn bodies_block() -> String {
-    let mut s = format!("{BLOCK_HEAD}\n");
+    let mut s = format!(
+        "{SERVED} Where the agent has a shell hook (opencode's), it refuses a grep, sed or cat lookup that one of these \
+tools answers better, and names the call to make instead.\n"
+    );
     for t in TEXTS {
         s.push('\n');
         s.push_str(t.body().trim());
@@ -490,21 +500,6 @@ pub fn plan(s: &Setup) -> villa::Result<Vec<Change>> {
             servers.insert(name.clone(), entry.clone());
         }
     }
-    if !w.instructions.is_empty() {
-        let list = m
-            .entry("instructions".to_owned())
-            .or_insert_with(|| json!([]));
-        if !list.is_array() {
-            *list = json!([]);
-        }
-        let list = list.as_array_mut().expect("a list");
-        for i in &w.instructions {
-            if !list.iter().any(|v| v.as_str() == Some(i)) {
-                what.push(format!("add the instructions {i}"));
-                list.push(json!(i));
-            }
-        }
-    }
     if !what.is_empty() {
         out.extend(change(
             &w.servers_file,
@@ -597,6 +592,8 @@ pub fn plan_remove(s: &Setup) -> villa::Result<Vec<Change>> {
     for (p, _) in &w.files {
         files_old.push(read(p)?);
     }
+    // the other kind still reads the shared block: it stays
+    let block_shared = s.shares_block_with()?;
 
     if let Some(old) = &old {
         let mut what = Vec::new();
@@ -616,19 +613,6 @@ pub fn plan_remove(s: &Setup) -> villa::Result<Vec<Change>> {
             }
         }
         drop_empty(&mut m, w.servers_key);
-        if let Some(list) = m.get_mut("instructions").and_then(Value::as_array_mut) {
-            let before = list.len();
-            list.retain(|v| {
-                !v.as_str()
-                    .is_some_and(|i| w.instructions.iter().any(|x| x == i))
-            });
-            if list.len() != before {
-                what.push("remove drgnx's instructions".into());
-            }
-        }
-        if !w.instructions.is_empty() {
-            drop_empty(&mut m, "instructions");
-        }
         if !what.is_empty() {
             let new = (!m.is_empty()).then(|| json_text(&m));
             out.extend(change(&w.servers_file, Some(old), new, what));
@@ -674,6 +658,7 @@ pub fn plan_remove(s: &Setup) -> villa::Result<Vec<Change>> {
 
     if let (Some((p, _)), Some(old)) = (&w.block, &block_old)
         && old.contains(BEGIN)
+        && !block_shared
     {
         let rest = without_block(old);
         let new = (!rest.trim().is_empty()).then_some(rest);
@@ -757,17 +742,13 @@ pub fn report(home: &Path, project: Option<&Path>, bin: &Path) -> Vec<String> {
             };
             // set up = drgnx's search server is in the kind's file (opencode and Zed share AGENTS.md, so the block
             // says nothing); the code servers come from the hub, so only the rest is compared
-            let w = s.wanted();
-            let set_up = match read_json(&w.servers_file) {
-                Ok((_, m)) => m
-                    .get(w.servers_key)
-                    .and_then(|v| v.get("drgnx-search"))
-                    .is_some(),
+            let set_up = match serves(&s) {
+                Ok(b) => b,
                 Err(_) => {
                     out.push(format!(
                         "agents: {} in {where_}: {} does not read (ratatoskr agents setup --kind {} {flag} --check)",
                         kind.name(),
-                        w.servers_file.display(),
+                        s.wanted().servers_file.display(),
                         kind.name()
                     ));
                     continue;

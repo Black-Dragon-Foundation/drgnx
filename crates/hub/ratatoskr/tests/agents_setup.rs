@@ -242,25 +242,23 @@ fn opencode_gets_its_servers_plugin_and_instructions() {
         c["mcp"]["drgnx-search"],
         json!({"type": "local", "command": [BIN, "search", "mcp", proj], "enabled": true})
     );
-    let ins: Vec<&str> = c["instructions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert_eq!(ins[0], "docs/mine.md");
-    for t in TEXTS {
-        let rel = format!(".opencode/drgnx/{}.md", t.name);
-        assert!(ins.contains(&rel.as_str()), "{ins:?}");
-        assert_eq!(read(&p.proj.join(&rel)), t.body());
-    }
+    assert_eq!(c["instructions"], json!(["docs/mine.md"]), "the user's own");
     let plugin = read(&p.proj.join(".opencode/plugin/drgnx-hook.js"));
     assert!(
         plugin.contains("agents hook pre-bash --kind opencode") && plugin.contains(BIN),
         "{plugin}"
     );
-    assert!(block(&read(&p.proj.join("AGENTS.md"))).contains(".opencode/drgnx"));
+    let agents = read(&p.proj.join("AGENTS.md"));
+    let b = block(&agents);
+    for t in TEXTS {
+        assert!(
+            b.contains(t.body().trim()),
+            "opencode reads AGENTS.md: the block holds {}",
+            t.name
+        );
+    }
     remove(&s);
+    assert!(!p.proj.join("AGENTS.md").exists());
     assert_eq!(
         json_of(&conf),
         json!({"model": "x/y", "mcp": {"mine": {"type": "local", "command": ["x"]}}, "instructions": ["docs/mine.md"]})

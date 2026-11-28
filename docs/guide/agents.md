@@ -28,8 +28,8 @@ What each CLI gets:
 |---|---|---|---|---|
 | Claude Code, project | `.mcp.json` | `.claude/settings.json` | `.claude/skills/drgnx-*/SKILL.md` | `CLAUDE.md` |
 | Claude Code, `--user` | `~/.claude.json` | `~/.claude/settings.json` | `~/.claude/skills/` | `~/.claude/CLAUDE.md` |
-| opencode, project | `opencode.json` | `.opencode/plugin/drgnx-hook.js` | `.opencode/drgnx/*.md`, named in `instructions` | `AGENTS.md` |
-| opencode, `--user` | `~/.config/opencode/opencode.json` | its `plugin/drgnx-hook.js` | its `drgnx/*.md` | its `AGENTS.md` |
+| opencode, project | `opencode.json` | `.opencode/plugin/drgnx-hook.js` | in the block | `AGENTS.md` |
+| opencode, `--user` | `~/.config/opencode/opencode.json` | its `plugin/drgnx-hook.js` | in the block | its `AGENTS.md` |
 | Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | in the block | `AGENTS.md` |
 | Zed, `--user` | `~/.config/zed/settings.json` | none | none (Zed keeps your rules in its Rules Library) | none |
 
@@ -38,7 +38,9 @@ What each CLI gets:
   several. `drgnx-work` is the hub's work tools (`ratatoskr mcp-bridge --outside`).
 - **The rules** are four texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait` and
   `drgnx-knowledge`.
-- opencode and Zed both read `AGENTS.md`. When a project sets up both, the block holds the last one's text.
+- opencode and Zed both read `AGENTS.md`, so they share one block there (`<!-- drgnx:begin agents, for opencode and
+  Zed … -->`) with the same text from either setup. Setting up the second changes nothing in it, and `--remove` for
+  one leaves it while the other is still set up.
 
 `ratatoskr doctor` says, for each CLI set up in your user files or in the folder you run it in, whether its kit is
 current, and names `ratatoskr agents setup` when none is.
