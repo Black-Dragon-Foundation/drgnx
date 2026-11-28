@@ -241,9 +241,12 @@ pub async fn propose(
 
 // ------------------------------------------------------------------------------------------------- the access card
 
-/// The `data` of the access card CALLER's CHANGE makes (PROJECT: its project as the user knows it).
+/// The `data` of the access card CALLER's CHANGE makes (PROJECT: its project as the user knows it).  An outside
+/// agent's card (`class: ext`) is answered once or refused: no grant of it outlives the card (work tracking §5.11).
 pub fn card_data(caller: &Caller, change: &Change, project: &str) -> Value {
+    let outside = caller.class == Class::Ext;
     json!({
+        "class": if outside { "ext" } else { "agent" },
         "session": caller.session.clone().unwrap_or_else(|| caller.actor.clone()),
         "profile": caller.profile,
         "job": caller.job,
@@ -256,12 +259,16 @@ pub fn card_data(caller: &Caller, change: &Change, project: &str) -> Value {
             "reason": change.reason,
             "root": change.root,
         },
-        "choices": CARD_CHOICES,
+        "choices": if outside { &OUTSIDE_CARD_CHOICES[..] } else { &CARD_CHOICES[..] },
     })
 }
 
+/// An outside agent's settings card's choices: allow this change once, or deny.
+pub const OUTSIDE_CARD_CHOICES: [&str; 2] = ["once", "refuse"];
+
 /// A settings access card's DATA as the agent that asked and its change, checked again ([`check_change`]); `None`
-/// when the card is not a settings card. The caller is always of class agent: an outside agent never gets a card.
+/// when the card is not a settings card. The caller is of class agent (`agent:<session>`), or of class ext for an
+/// outside agent's card (`class: ext`; actor and session its `ext:` name).
 pub fn card_request(data: &Value) -> Option<villa::Result<(Caller, Change)>> {
     card_text(data).map(|r| r.map_err(villa::Error::invalid))
 }
@@ -283,9 +290,17 @@ fn card_text(data: &Value) -> Option<Result<(Caller, Change), String>> {
         let scope = scope_of(&text(s, "scope")?)?;
         let (name, value, reason) = (text(s, "name")?, text(s, "value")?, text(s, "reason")?);
         check_change(&name, &value, &reason)?;
+        let outside = data["class"].as_str() == Some("ext");
+        if outside && !session.starts_with("ext:") {
+            return Err("an outside agent's card names no outside agent".into());
+        }
         let caller = Caller {
-            class: Class::Agent,
-            actor: format!("agent:{session}"),
+            class: if outside { Class::Ext } else { Class::Agent },
+            actor: if outside {
+                session.to_owned()
+            } else {
+                format!("agent:{session}")
+            },
             session: Some(session.to_owned()),
             profile: data["profile"].as_str().map(str::to_owned),
             job: data["job"].as_str().map(str::to_owned),
@@ -332,6 +347,13 @@ async fn card(coord: &Coord, caller: &Caller, change: &Change, now: f64) -> Resu
             };
             let profile = c.profile.clone().unwrap_or_else(|| "no profile".into());
             let shown = runstav::text::one_line(&ch.value, 80, false);
+            // the value it has now, as the store records it (null: never set through the store)
+            let (id, _) = id_for(tx.sql(), &c, ch.scope, &ch.name)?;
+            let old = entity::by_id(tx.sql(), &id)?
+                .filter(|e| e.retired_tx.is_none())
+                .map_or(Value::Null, |e| e.data["value"].clone());
+            let mut data = card_data(&c, &ch, &mine);
+            data["old"] = old;
             card_create(
                 tx,
                 NewCard {
@@ -343,7 +365,7 @@ async fn card(coord: &Coord, caller: &Caller, change: &Change, now: f64) -> Resu
                         ch.name,
                         ch.scope.as_str()
                     )),
-                    data: Some(card_data(&c, &ch, &mine)),
+                    data: Some(data),
                 },
                 now,
             )

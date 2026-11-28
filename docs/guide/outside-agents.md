@@ -42,7 +42,15 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   refuses that call for the same window, so a no given by mistake is undone by waiting: after the window the
   agent's retry makes a new card you can answer again.
 - It never marks a task done (unless you gave it a `status.done` write grant, below), approves a record, pushes,
-  merges, starts or steers agents, spends, or changes settings, whatever the matrix says for its role.
+  merges, starts or steers agents, or spends, whatever the matrix says for its role.
+- It never changes a setting by itself. Its `settings_change` makes a card ("ext:claude:… asks to set fill-column to
+  100") with the setting, the old and new value, the scope and its reason; nothing changes until you answer with
+  `ratatoskr card settle CARD once` (the change goes to the editor as the agent's, which you can undo) or `refuse`.
+  Every change asks again: no grant of yours lets one through without a card. Security settings (the deny-list) are
+  refused outright, with no card.
+- Only an agent you bound as `manager` records your decisions (`record_decision` with `origin: needs-user` and your
+  words quoted as a source); they stay proposed until you accept them, and each becomes a file under
+  `docs/decisions/<repo>/` that search finds.
 - It never runs drgnx jobs: you start those, and drgnx's own agents run them.
 - Its decisions are always proposals, and each names where it comes from.
 - It reads the merge queue with `queue_read`; only an agent you bound as `manager` changes it with `queue_write` (add

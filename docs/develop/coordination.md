@@ -467,6 +467,14 @@ root, role}`; the guard keeps the kind the user's, and `bindings::role_for` coun
   bound `manager`; anyone else is refused, nothing written) and quotes the user's words among its sources
   (`{"said": "…"}`, at most 2,000 bytes). Decisions are rendered as views under the org folder's
   `docs/decisions/<repo>/NNNN-<slug>.md` ([records.md](records.md), "Decisions as views").
+- **`settings_change`** of an outside agent is always a card the user answers (work tracking §5.11): the change is
+  checked as an agent's (the deny-list and the security settings first, refused with no card; then the scope), but no
+  grant covers it except the "Allow once" grant its own card makes (`options::may_write_keyed`: a grant without a card
+  never counts for class `ext`). The card's data says `class: ext`, the setting, its value, the value it has now
+  (`old`, null when the store never set it), the scope and the agent's reason, and offers `once` or `refuse`; `session`
+  is refused at the settle, so no grant outlives the card. `once` proposes the change to the editor as the agent's
+  (actor and session its `ext:…` id, class `ext`), as any agent's allowed change is; `refuse` changes nothing. The
+  agent hears either in its inbox.
 - An id that is its pid alone (`ext:KIND:PID`, no start time) owns no record, so a later process given that pid
   inherits nothing; `outside/bind` refuses a binding entity another writer made (it would never count).
 - Two bridges of one process share an id: the latest attach still connected is the one the table answers (its folder
