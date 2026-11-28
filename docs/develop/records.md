@@ -245,25 +245,32 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
   The answer is `{shared: [{path, a, b, verdict}]}` in path order, each use `{use: now|uncommitted|future|moved, …}`.
   The verdict is `trivial` for generated or append-only files (`methods.json`, `class-matrix.json`, `hub.md`,
   `Cargo.lock`, a `lib.rs` both branches change by `mod` lines only), else `conflict`.
-- **Lanes** (`norn::write::lanes`): one `lane` entity per plan and lane name (`lane:<12 hex>`), `data {plan, name,
-  agent, branch, worktree, base, head, uncommitted, owns, current, next_step, last_run, waits_for}`, its status
-  `working | waiting | paused | idle`. The outside tool `lane_write` (a bound agent; its own identity is the lane's
-  agent) creates or updates one; a new lane names its branch, worktree and base, and owns what the plan's `Owns`
-  table gives its name unless it says otherwise. On every git event the ref watcher refreshes each lane's `head` and
-  `uncommitted` count. `lanes/list {plan?}` and `lane_read {plan}` list them; `lanes/brief {lane}` and
+- **Lanes** (`norn::write::lanes`, their lifecycle `norn::lifecycle::lane`): one `lane` entity per plan and lane name
+  (`lane:<12 hex>`), `data {plan, name, agent, branch, worktree, base, head, uncommitted, owns, next_step, last_run,
+  waits_for, state}`, its status `working | waiting | paused | idle | closed` and `data.state` the state's fields
+  (`task` while working, `on` while waiting, `why` while paused or closed: merged, abandoned with a reason, or its
+  worktree gone). Only the lane's agent, the user or the hub moves it; a waiting or paused lane says why (`reason`), and
+  a closed one takes no more changes (name a new lane). The outside tool `lane_write` (a bound agent; its own identity
+  is the lane's agent) creates or updates one; a new lane names its branch, worktree and base, and owns what the plan's
+  `Owns` table gives its name unless it says otherwise. On every git event the ref watcher refreshes each open lane's
+  `head` and `uncommitted` count, and closes a lane whose worktree folder is gone; a git that cannot answer changes
+  nothing. `lanes/list {plan?}` and `lane_read {plan}` list them; `lanes/brief {lane}` and
   `lane_read {lane}` answer the **resume brief** (`starf::work::brief`): the lane, its plan and wave, branch,
   worktree, base and head, the uncommitted count, what it owns, its current task and next step, its last run with
   the run's verdict, what it waits for, and the last notes about it. CLI: `ratatoskr lane list [--plan P]`,
   `ratatoskr lane brief LANE`.
-- **Flakes** (`norn::write::flakes`, `stjorn::flakes`): one `flake` entity per test row (`flake:<12 hex>`), `data
-  {test, first_run, last_run, count, owner, greens, commit?}`, status `open | owned | fixed | proved`. A run's
-  failing test row is a flake when its lane's branch did not touch it: a conformance case whose file
-  (`test/conformance/<row>.jsonl`) it did not change, or a test of a package (`crates/<area>/<pkg>/…`) it did not
-  change. A row a gate holds as flaky (failed, then passed on the same tree) is one too. `flakes/write {op: own,
-  test, owner}` and `{op: fixed, test, commit}` (the user) take it on; after a fix each passing run counts, and
-  `work.flake-proof-runs` (3) of them prove it. A failure after a fix opens it again (owned, when it had an owner).
-  `flakes/list` and the outside tool `flake_read` list them; CLI: `ratatoskr flake list|own TEST OWNER|fixed TEST
-  COMMIT`.
+- **Flakes** (`norn::write::flakes`, `stjorn::flakes`, their lifecycle `norn::lifecycle::flake`): one `flake` entity
+  per test row (`flake:<12 hex>`), `data {test, first_run, last_run, count, state}`, status `open | owned | fixed |
+  proved | wontfix` (`data.state`: the runs, the owner `who`, the fix `commit` with `since`, `by` and its proving
+  `runs`, a won't-fix `why`). A run's failing test row is a flake when its lane's branch did not touch it: a
+  conformance case whose file (`test/conformance/<row>.jsonl`) it did not change, or a test of a package
+  (`crates/<area>/<pkg>/…`) it did not change. When git cannot say what the branch changed, no row is judged. A row a
+  gate holds as flaky (failed, then passed on the same tree) is one too. `flakes/write {op: own, test, owner}`,
+  `{op: fixed, test, commit}` and `{op: wontfix, test, reason}` (the user) take it on; after a fix only a passing run
+  whose lane worktree has the fix commit counts, and `work.flake-proof-runs` (3) of them prove it. A fix with no
+  proving run in 14 days goes back to its owner, as does a failure after the fix; a failure after it was proved opens
+  it again. `flakes/list` and the outside tool `flake_read` list them; CLI: `ratatoskr flake list|own TEST OWNER|fixed
+  TEST COMMIT|wontfix TEST REASON`.
 
 ## Wait points and the merge queue
 
@@ -272,14 +279,23 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
   `{wait: "landed"}`. The ready query (`norn::tracker::ready_sql`) clears a status wait when the blocker reaches that
   status or closes, and a landed wait only when a `merge` that carries the blocker is `landed`; a plain `blocks` waits
   for a close.
-- **The merge queue** (`norn::write::merges`): one `merge` entity per branch and target (`merge:<12 hex>`), status
-  `queued → gating → ready → landed | refused`, `data {branch, head, target, tasks, waits_for, position, gate_run?,
-  sha?, at?, reason?}`. `ready` needs a `run` with `verdict = "pass"` on the merge's head; a new head sends a gating or
-  ready merge back to queued. Doors: `queue/list`, `queue/write {op: add|order|gating|ready|refuse}` (the user;
-  `ratatoskr queue list|add|order|refuse`), and the outside tools `queue_read`, `queue_write` (a bound manager).
+- **The merge queue** (`norn::write::merges`, its lifecycle `norn::lifecycle::merge`): one `merge` entity per
+  repository, branch and target and generation (`merge:<12 hex>-<generation>`; the repository is the common git dir,
+  so every worktree of a repository names the same one), status `queued → gating → ready → landed | refused`, `data
+  {repo, branch, target, generation, tasks, waits_for, position, state}` with `data.state` the state's fields (the
+  `head`; the gate `run` and `since` while gating or ready; the landed `sha` and `at`; the refusal `why`: manual with
+  a reason, branch gone, target not watched, superseded, gate red with its run, or timeout). Queuing a pair again
+  after it landed or was refused makes the next generation; the old one stays as it ended, and a pair has one open
+  merge at a time. `ready` needs a `run` with `verdict = "pass"` on the merge's head; a new head sends a merge back to
+  queued; a gating or ready merge not landed in 24 h is refused (timeout). Landing or refusing a merge tells the tasks
+  that wait on it. Doors: `queue/list`, `queue/write {op: add|order|gating|ready|refuse}` (the user; `add` names its
+  `repo`, `ratatoskr queue list|add [--repo DIR]|order|refuse`), and the outside tools `queue_read`, `queue_write` (a
+  bound manager; `repo` defaults to the agent's home folder). A merge into a target that is not one of
+  `work.integration-branches` is refused at once (target not watched).
 - **The ref watcher** (`stjorn::refs`): a reader of the project's watcher; on a git event it checks each open merge
-  into one of `work.integration-branches` (`git merge-base --is-ancestor HEAD TARGET`), lands it at the target's head
-  or moves it to its branch's new head. A landed merge whose head left its target stays landed with one `rule` note.
+  of that repository into one of `work.integration-branches` (`git merge-base --is-ancestor HEAD TARGET`), lands it
+  at the target's head, moves it to its branch's new head, or refuses it when its branch is gone or its target is no
+  longer watched. A landed merge whose head left its target stays landed with one `rule` note.
   It watches the integration branches' refs themselves (`refs/heads/<branch>` in the repository's git dir, the
   watcher's `Ref` event), so a merge made in a worktree the hub does not watch lands at once too.
   A ledger's branch counts as merged once it is in one of the same branches.

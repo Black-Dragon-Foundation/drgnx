@@ -22,8 +22,9 @@ pub(crate) struct Fx {
 }
 
 impl Fx {
+    /// A hub whose `work.only-user-closes` is off (a test that wants it unset sets the thread's answer to none).
     pub(crate) fn new() -> Fx {
-        TEST_ONLY_USER_CLOSES.with(|c| c.set(None));
+        TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(false)));
         let mut c = db7();
         let a = project(&mut c, "alpha");
         let b = project(&mut c, "beta");
@@ -1135,7 +1136,7 @@ fn split_children_and_replace() {
     }
     // The original waits for its parts.
     assert!(!is_ready(&fx.c, n, now_secs()).unwrap());
-    // Replace: the original dropped, duplicates to the parts.
+    // Replace: the original superseded by its first part (the lifecycle's `split` exit), duplicates to the parts.
     let u = fx.task(&a, "wrong shape");
     let ver = fx.ver(&u);
     let TaskAnswer::Done { parts, .. } = ok(fx.run(
@@ -1149,7 +1150,13 @@ fn split_children_and_replace() {
     )) else {
         unreachable!()
     };
-    assert_eq!(fx.ent(&u).status.as_deref(), Some("dropped"));
+    assert_eq!(fx.ent(&u).status.as_deref(), Some("superseded"));
+    assert_eq!(
+        crate::lifecycle::task::read(&fx.c, &u),
+        Ok(crate::lifecycle::task::State::Superseded {
+            by: parts[0].clone()
+        })
+    );
     let (un, pn) = (fx.n(&u), fx.n(&parts[0]));
     assert_eq!(
         fx.count(&format!(
@@ -2026,7 +2033,7 @@ fn a_write_in_another_project_needs_a_grant_naming_it() {
 
 impl Fx {
     /// A task piece of a record file as the records importer makes it (no project, origin `imported`): VIEW marks the
-    /// file adopted (`data.records.view`).  Its `n`.
+    /// file adopted (`data.records.mirror`).  Its `n`.
     fn piece(&mut self, id: &str, status: &str, view: bool, assignee: Option<&str>) -> i64 {
         let (id, status, assignee) = (
             id.to_owned(),
@@ -2045,7 +2052,7 @@ impl Fx {
                     body: Some("### Task 1: x\n".into()),
                     priority: None,
                     assignee,
-                    data: json!({"records": {"view": view, "seq": 1}}),
+                    data: json!({"records": {"mirror": view, "seq": 1}}),
                     origin: Origin::Imported,
                     source: Some("records:f".into()),
                 },
@@ -2207,7 +2214,7 @@ fn a_landed_wait_does_not_clear_on_status_alone() {
     );
     let m = crate::write::merges::tests::queued(&mut fx, "task/b", "b1", &["task:rec-b-2"], &[]);
     fx.write(TxMeta::new("hub", Class::System, "refs"), |tx| {
-        crate::write::merges::land(tx, &m, "c0ffee", 100)
+        crate::write::merges::land(tx, &m, "c0ffee", 100.0)
     });
     assert!(fx.ready_ids().contains(&"task:rec-a-3".to_owned()));
 }

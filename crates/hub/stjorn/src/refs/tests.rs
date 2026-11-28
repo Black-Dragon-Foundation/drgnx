@@ -4,7 +4,8 @@
 
 use super::*;
 use crate::records::fixture::fix;
-use norn::write::merges::{self, MergeState, NewMerge};
+use norn::lifecycle::merge::{RefuseWhy, State as MergeState};
+use norn::write::merges::{self, NewMerge};
 use std::path::PathBuf;
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -55,18 +56,23 @@ fn merge_into(r: &Path, branch: &str, into: &str) -> String {
     git(r, &["rev-parse", "HEAD"])
 }
 
-async fn queue(db: &CoordDb, target: &str, head: &str) -> String {
+/// A merge of `task/a` at HEAD into TARGET in the repository R, queued while TARGET is watched.
+async fn queue(db: &CoordDb, r: &Path, target: &str, head: &str) -> String {
     let m = NewMerge {
+        repo: repo_of(r).expect("a repository"),
         branch: "task/a".into(),
         head: head.into(),
         target: target.into(),
-        tasks: vec!["task:x".into()],
+        tasks: vec![],
         waits_for: vec![],
     };
     let u = norn::scope::Caller::user();
-    db.write(u.tx_meta("test"), move |tx| Ok(merges::add(tx, &u, m)?))
-        .await
-        .unwrap()
+    let watched = vec![target.to_owned()];
+    db.write(u.tx_meta("test"), move |tx| {
+        Ok(merges::add(tx, &u, m, &watched)?)
+    })
+    .await
+    .unwrap()
 }
 
 async fn state(db: &CoordDb, id: &str) -> MergeState {
@@ -91,10 +97,10 @@ fn a_merged_branch_marks_its_merge_landed() {
     saman::block_on_current(async move {
         let f = fix();
         let (r, head) = repo(f._dir.path());
-        let id = queue(&f.db, "rel/0.1.0", &head).await;
+        let id = queue(&f.db, &r, "rel/0.1.0", &head).await;
         // not merged yet: nothing lands (rel is an ancestor of the branch, not the other way round)
         assert_eq!(on_git_event(&f.db, &r, &branches()).await.unwrap(), []);
-        assert_eq!(state(&f.db, &id).await, MergeState::Queued);
+        assert!(matches!(state(&f.db, &id).await, MergeState::Queued { .. }));
         let sha = merge_into(&r, "task/a", "rel/0.1.0");
         let landed = on_git_event(&f.db, &r, &branches()).await.unwrap();
         assert_eq!(
@@ -103,7 +109,7 @@ fn a_merged_branch_marks_its_merge_landed() {
                 merge: id.clone(),
                 target: "rel/0.1.0".into(),
                 sha: sha.clone(),
-                tasks: vec!["task:x".into()],
+                tasks: vec![],
             }]
         );
         assert!(
@@ -115,15 +121,43 @@ fn a_merged_branch_marks_its_merge_landed() {
     })
 }
 
+/// A merge into a branch that is no longer an integration branch lands nothing: it is refused, since it never could.
 #[test]
 fn a_merge_into_a_non_integration_branch_lands_nothing() {
     saman::block_on_current(async move {
         let f = fix();
         let (r, head) = repo(f._dir.path());
-        let id = queue(&f.db, "next", &head).await;
+        let id = queue(&f.db, &r, "next", &head).await;
         merge_into(&r, "task/a", "next");
         assert_eq!(on_git_event(&f.db, &r, &branches()).await.unwrap(), []);
-        assert_eq!(state(&f.db, &id).await, MergeState::Queued);
+        assert_eq!(
+            state(&f.db, &id).await,
+            MergeState::Refused {
+                why: RefuseWhy::TargetNotWatched
+            }
+        );
+    })
+}
+
+/// C2: a merge queued in another repository is never moved by this one's refs, though its branch name is here too.
+#[test]
+fn another_repositorys_merge_is_left_alone() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let (r, head) = repo(f._dir.path());
+        let other = f._dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let (o, _) = repo(&other);
+        let id = queue(&f.db, &o, "rel/0.1.0", "0123abcd").await;
+        merge_into(&r, "task/a", "rel/0.1.0");
+        assert_eq!(on_git_event(&f.db, &r, &branches()).await.unwrap(), []);
+        assert_eq!(
+            state(&f.db, &id).await,
+            MergeState::Queued {
+                head: "0123abcd".into()
+            },
+            "{head} is this repository's"
+        );
     })
 }
 
@@ -132,7 +166,7 @@ fn a_branch_moving_back_keeps_landed_and_warns() {
     saman::block_on_current(async move {
         let f = fix();
         let (r, head) = repo(f._dir.path());
-        let id = queue(&f.db, "rel/0.1.0", &head).await;
+        let id = queue(&f.db, &r, "rel/0.1.0", &head).await;
         let sha = merge_into(&r, "task/a", "rel/0.1.0");
         assert_eq!(on_git_event(&f.db, &r, &branches()).await.unwrap().len(), 1);
         // rel is reset to before the merge

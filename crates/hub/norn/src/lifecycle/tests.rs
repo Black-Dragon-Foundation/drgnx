@@ -513,14 +513,14 @@ proptest! {
         let mut fx = Fx::new();
         let user = fx.user(fx.a);
         let h = hub();
-        // a settings card's follow-up runs outside the settle's tx; an ask has none
-        let id = card(&mut fx, if settings { "settings" } else { "ask" });
+        // a settings card's (kind `access`) follow-up runs outside the settle's tx, so its settle says so; an ask has none
+        let id = card(&mut fx, if settings { "access" } else { "ask" });
         let mut state = card::read(&fx.c, id);
         prop_assert_eq!(state.clone(), Ok(card::State::Open));
         for e in steps {
             let (who, ev) = match e {
-                0 => (user.clone(), Event::Settle { choice: "yes".into() }),
-                1 => (h.clone(), Event::Settle { choice: "yes".into() }),
+                0 => (user.clone(), Event::Settle { choice: "yes".into(), pending: settings }),
+                1 => (h.clone(), Event::Settle { choice: "yes".into(), pending: settings }),
                 2 => (h.clone(), Event::FollowUp(FollowUpResult::Done)),
                 3 => (h.clone(), Event::FollowUp(FollowUpResult::Failed(reason("the file is read-only")))),
                 _ => (h.clone(), Event::Withdraw { why: card::WithdrawWhy::AskerGone }),
@@ -764,6 +764,48 @@ fn an_in_review_task_is_not_claimed_when_its_lease_ends() {
     assert!(got.is_err(), "{got:?}");
 }
 
+/// A piece of a record file that was imported but not adopted is read-only: a claim is refused with the typed
+/// refusal, whose text names `records adopt`; once the file is adopted (`data.records.mirror`) the claim goes through.
+#[test]
+fn an_imported_unadopted_piece_is_read_only() {
+    let mut fx = Fx::new();
+    let a = fx.agent("a");
+    let t = fx.task(&a, "t");
+    let n = fx.ent(&t).n;
+    let mark = |fx: &mut Fx, mirror: bool| {
+        fx.write(TxMeta::new("user", Class::User, "test"), |tx| {
+            entity::update(
+                tx,
+                n,
+                None,
+                entity::Changes {
+                    data_patch: Some(
+                        json!({"records": {"file": "docs/plans/p.md", "mirror": mirror}}),
+                    ),
+                    ..entity::Changes::default()
+                },
+            )
+            .map(|_| ())
+        })
+    };
+    mark(&mut fx, false);
+    let got = fx.run(&a, TaskOp::Claim { id: t.clone() });
+    let text = format!("{got:?}");
+    assert!(
+        got.is_err() && text.contains("records adopt docs/plans/p.md"),
+        "{text}"
+    );
+    let e = fx.ent(&t);
+    assert_eq!(
+        task::imported_not_adopted(&e),
+        Some(Refused::ImportedNotAdopted {
+            file: "docs/plans/p.md".into()
+        })
+    );
+    mark(&mut fx, true);
+    fx.claim(&a, &t);
+}
+
 /// C7: reassign never reopens a closed task.
 #[test]
 fn reassign_of_a_done_task_is_refused() {
@@ -967,6 +1009,7 @@ fn a_settle_goes_through_the_card_transition() {
             id,
             card::Event::Settle {
                 choice: "yes".into(),
+                pending: false,
             },
             &user,
         )

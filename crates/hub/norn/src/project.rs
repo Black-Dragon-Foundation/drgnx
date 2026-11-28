@@ -65,6 +65,21 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> GitAnswer {
     git_at(&program.path, dir, args, GIT_TIMEOUT)
 }
 
+/// The repository DIR is in, as a merge names it: its common git dir, absolute and canonical (one per clone, whatever
+/// worktree of it asks); `Ok(None)` outside a repository. Blocking (git).
+pub fn repo_of(dir: &Path) -> villa::Result<Option<String>> {
+    let Some(common) = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?
+    else {
+        return Ok(None);
+    };
+    let p = std::fs::canonicalize(common.trim())
+        .map_err(|e| villa::Error::internal(format!("the git dir {}: {e}", common.trim())))?;
+    Ok(Some(p.to_string_lossy().into_owned()))
+}
+
 fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAnswer {
     use draugr::git::{GitCall, Place, command};
     let fail = |what: String| {

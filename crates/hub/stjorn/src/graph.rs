@@ -29,6 +29,7 @@ use crate::coord::{self, Writer};
 use crate::dispatch::Caller;
 use norn::deny::{DenyList, may_export, may_import};
 use norn::grants::{self, Access, What, Who};
+use norn::lifecycle::card::FollowUpResult;
 use norn::parsed;
 use norn::project::{self, ProjectCache};
 use norn::scope::{self, Caller as StoreCaller};
@@ -1391,7 +1392,13 @@ fn settle_setting(
             "an outside agent's setting change is allowed once, card by card: answer once or refuse",
         ));
     }
-    if !cards::card_settle(tx, card, choice, now)? {
+    // an allowed change is proposed after this tx commits: its result is the card's follow-up ([`allow`])
+    let settled = if request.is_some() {
+        cards::card_settle_pending(tx, card, choice, now)?
+    } else {
+        cards::card_settle(tx, card, choice, now)?
+    };
+    if !settled {
         return Ok((false, None));
     }
     let session = d["session"].as_str().unwrap_or_default().to_owned();
@@ -1458,7 +1465,8 @@ fn settle_setting(
 }
 
 /// After a settings card's `once` or `session` (A): the agent's change proposed to the editor (not waited for: the
-/// editor that settled the card answers it), then a `once` grant revoked. A failure goes to the agent as a message.
+/// editor that settled the card answers it), then a `once` grant spent, and the card's follow-up done or failed (a
+/// failed one waits on the user again, with why). A failure goes to the agent as a message too.
 async fn allow(w: &Writer, tools: Option<&Coord>, caller: &Caller, a: Allowed, now: f64) {
     // a `once` grant covers only this proposal (its request key), never the agent's own next change
     let req = a.once.then(|| norn::options::card_req(a.card));
@@ -1474,8 +1482,17 @@ async fn allow(w: &Writer, tools: Option<&Coord>, caller: &Caller, a: Allowed, n
     let r = w
         .write(caller, "cards/settle", move |tx| {
             if once {
-                grants::revoke(tx, &grant)?;
+                grants::spend(tx, &grant, card)?;
             }
+            let result = match failed.as_deref() {
+                None => FollowUpResult::Done,
+                Some(e) => FollowUpResult::Failed(
+                    norn::lifecycle::Reason::new(e)
+                        .or_else(|_| norn::lifecycle::Reason::new("it could not be proposed"))
+                        .map_err(|r| CoordError::Refused(r.to_string()))?,
+                ),
+            };
+            cards::card_follow_up(tx, card, result, now)?;
             if let Some(e) = failed {
                 messages::send(
                     tx,
@@ -1608,11 +1625,10 @@ fn settle_browser(
             format!("allowed ({choice}; grant {}): try again", g.id)
         }
         None => {
-            let mut marked = d.clone();
-            marked["refused"] = json!(true);
+            // after the settle: the stored data (its `state` too) gets the mark
             tx.sql().execute(
-                "update card set data = ?1 where id = ?2",
-                (marked.to_string(), card),
+                "update card set data = json_set(data, '$.refused', json('true')) where id = ?1",
+                [card],
             )?;
             "refused".to_owned()
         }
