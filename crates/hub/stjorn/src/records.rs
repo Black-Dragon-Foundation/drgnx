@@ -8,6 +8,7 @@
 pub mod adopt;
 pub mod disk;
 mod ignore;
+pub mod mirror;
 pub mod moves;
 mod paths;
 pub mod read;
@@ -15,6 +16,7 @@ pub mod render;
 pub mod runs;
 pub mod structure;
 pub mod watch;
+pub mod worker;
 pub mod write;
 
 use crate::coord::fail;

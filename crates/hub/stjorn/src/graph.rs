@@ -17,6 +17,9 @@
 //! - **Errors** as the front's other writes: a refusal is `invalid-params` with its text, a newer file `schema`, the
 //!   rest `internal`; what only the user may do, asked by another class, is `not-allowed`.
 
+mod copies;
+mod follow_ups;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -2554,6 +2557,36 @@ mod tests {
         })
     }
 
+    /// F12: the copies a revoke found are the store's (`held_copy`), not the process's: a restart offers them again.
+    #[test]
+    fn held_copies_survive_a_restart() {
+        saman::block_on_current(async move {
+            let race = Race::new().await;
+            let r = race.reading().to_string_lossy().into_owned();
+            let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
+                {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
+                 "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY,
+                               "data": {"path": r, "line": 1}}]}
+            ]}))
+            .unwrap();
+            put_parsed(&race.w, &race.coord, p).await.unwrap();
+            let backup = race.dir.path().join("backup/old.db");
+            std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+            crate::fsio::write(&backup, format!("row {CANARY} end")).unwrap();
+            let dirs = StoreDirs {
+                home: race.home.clone(),
+                config: race.config.clone(),
+                hub: race.dir.path().join("hub"),
+            };
+            race.allow(&[]);
+            let p = serde_json::from_value(json!({"reload": true})).unwrap();
+            privacy(&race.w, &race.coord, Some(&dirs), p).await.unwrap();
+            // a new process: only the store remembers
+            let again = CoordDb::spawn(race.dir.path().join("work.db"));
+            assert_eq!(copies::held(&again).await.unwrap(), vec![backup]);
+        })
+    }
+
     /// The revoke race (call 8), the scan's half: a `graph/put-parsed` that resolved its projects before the opt-in
     /// was revoked writes after the revoke's excise. It reads the deny-list inside the writer, so it stores nothing
     /// of the file. Held by the test seam between resolve and write, never by a wait.
@@ -3552,6 +3585,25 @@ mod tests {
             let again = settle(&w, &user(), card, "session".into(), at).await;
             assert_eq!(again.unwrap(), json!({"settled": false}));
             assert_eq!(grants_now(&w).await.len(), 2);
+        })
+    }
+
+    /// F12: a crash between a settings card's settle and its proposal loses nothing: the card stays settled with its
+    /// follow-up pending, and the hub's start finishes it once.
+    #[test]
+    fn an_allowed_card_proposes_after_a_crash() {
+        saman::block_on_current(async move {
+            let (_dir, w, _, _) = fixture().await;
+            let card = setting_card(&w, "global", "fill-column").await;
+            follow_ups::crash_before_follow_up();
+            settle(&w, &user(), card, "session".into(), now())
+                .await
+                .unwrap();
+            let tried = "select count(*) from message where text like '%allowed, but it could not be proposed%'";
+            assert_eq!(count(&w, tried).await, 0, "the follow-up did not run");
+            assert_eq!(follow_ups::on_start(&w, None).await, 1);
+            assert_eq!(count(&w, tried).await, 1);
+            assert_eq!(follow_ups::on_start(&w, None).await, 0, "once");
         })
     }
 

@@ -707,9 +707,10 @@ mod tests {
             );
         })
     }
-    /// A task of a plan file the import adopted is set done through `plans/write`: its status and its ticks in the file.
+    /// A task of a plan file that is imported and not adopted is the file's: `plans/write` refuses it (adopt the file to
+    /// write it through the tools), and neither the file nor the task changes.
     #[test]
-    fn an_imported_plans_task_is_set_done_through_plans_write() {
+    fn an_imported_plans_task_is_read_only_until_adopted() {
         saman::block_on_current(async move {
             let f = fix();
             let user = user(&f);
@@ -735,16 +736,14 @@ mod tests {
             {"number": "1", "status": "done",
              "steps": [{"done": true, "text": "a"}, {"done": true, "text": "b"}]}]}))
             .unwrap();
-            crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
-                .await
-                .unwrap();
-            f.sync(&p).await;
-            let text = crate::fsio::read_to_string(&p).unwrap();
+            let before = crate::fsio::read_to_string(&p).unwrap();
+            let r = crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
+                .await;
             assert!(
-                text.contains("- [x] a") && text.contains("- [x] b"),
-                "{text}"
+                matches!(&r, Err(e) if e.message.contains("records adopt")),
+                "an imported, unadopted plan is its file's: {r:?}"
             );
-            assert!(text.contains("- [ ] c"), "task 2 is untouched: {text}");
+            assert_eq!(crate::fsio::read_to_string(&p).unwrap(), before);
             let status = |n: &'static str| {
                 let db = f.db.clone();
                 async move {
@@ -760,8 +759,28 @@ mod tests {
                 .unwrap()
                 }
             };
-            assert_eq!(status("1").await, "done");
-            assert_ne!(status("2").await, "done");
+            assert_ne!(status("1").await, "done");
+        })
+    }
+
+    /// A spec made by `records/write` is a mirror from its creation: its row is clean, and no `records-*` kv key holds
+    /// any of its state.
+    #[test]
+    fn a_spec_from_records_write_is_a_mirror() {
+        saman::block_on_current(async move {
+            let f = fix();
+            created(&f).await;
+            let s = stjorn::records::mirror::state(&f.db, &file_of(&f))
+                .await
+                .unwrap();
+            assert!(
+                matches!(s, Some(stjorn::records::mirror::State::Clean { .. })),
+                "{s:?}"
+            );
+            let keys = f
+                .count("select count(*) from kv where key like 'records-%'")
+                .await;
+            assert_eq!(keys, 0);
         })
     }
 }

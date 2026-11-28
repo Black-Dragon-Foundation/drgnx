@@ -1,0 +1,642 @@
+//! A mirror's lifecycle, one row per finding of the records state review: no hand edit is lost, who wrote a change is
+//! a claim (never a time window), a render never overwrites bytes it did not read, conflicts are by text, one move is
+//! one transaction, and a restart reads the mirror row only.
+//! test-pattern: D (a temp org folder and work.db; the file written as the user or an agent would, then the mirror's
+//! move called).
+
+use super::*;
+use crate::records::adopt::tests::{SMALL, adopted, one, set_field, set_status, status, task_id};
+use crate::records::fixture::{Fix, fix};
+use urdr::graph::entity::{self, Changes};
+use urdr::graph::{Class, TxMeta};
+
+const REL: &str = "docs/plans/drgnx/v.md";
+const AGENT: &str = "ext:claude:1-ab";
+
+/// The file at P with FROM replaced by TO (a save): the new text.
+fn edit(p: &Path, from: &str, to: &str) -> String {
+    let text = crate::fsio::read_to_string(p).unwrap();
+    assert!(text.contains(from), "{from:?} in {text:?}");
+    let new = text.replacen(from, to, 1);
+    crate::fsio::write(p, &new).unwrap();
+    new
+}
+
+fn text(p: &Path) -> String {
+    crate::fsio::read_to_string(p).unwrap()
+}
+
+async fn now(f: &Fix, p: &Path) -> Option<State> {
+    state(&f.db, p).await.unwrap()
+}
+
+/// The body of task NUMBER of the plan at P.
+async fn body(f: &Fix, p: &Path, number: &str) -> String {
+    let id = task_id(f, p, number).await;
+    one(f, "select body from entity where id = ?1", vec![id]).await
+}
+
+/// Task ID set to STATUS by the hub, as a tool would (for a hook, which has no fixture).
+async fn hub_status(db: CoordDb, id: String, status: &'static str) {
+    db.write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+        let e = entity::by_id(tx.sql(), &id)?.unwrap();
+        entity::update(
+            tx,
+            e.n,
+            None,
+            Changes {
+                status: Some(Some(status.to_owned())),
+                ..Default::default()
+            },
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+fn is_clean(s: &Option<State>) -> bool {
+    matches!(s, Some(State::Clean { .. }))
+}
+
+/// Pattern D. F1, the refused path: a text that does not parse is held with its bytes; the file is not rewritten.
+#[test]
+fn a_refused_edit_keeps_the_file_and_its_bytes() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let mine = edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** wibble — built",
+        );
+        let s = file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert!(
+            matches!(&s, State::Held { why: HoldReason::Parse { problems }, .. }
+                if problems.iter().any(|x| x.message.contains("wibble"))),
+            "{s:?}"
+        );
+        assert_eq!(text(&p), mine, "the file keeps the user's bytes");
+        let held = edits(&f.db, &p).await.unwrap();
+        assert!(
+            held.iter().any(|e| e.kind == "held" && e.text == mine),
+            "{held:?}"
+        );
+        assert_eq!(status(&f, &p, "1").await, "in-review");
+    })
+}
+
+/// Pattern D. F1, the claim path: once the agent's command released its claim, the next change is not the agent's.
+#[test]
+fn a_user_edit_after_the_agents_release_is_the_users() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        assert_eq!(
+            claim_open(&f.db, AGENT, std::slice::from_ref(&p))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            claim_release(&f.db, AGENT, std::slice::from_ref(&p))
+                .await
+                .unwrap(),
+            1
+        );
+        edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** waiting — on B2",
+        );
+        let who = author_of(&f.db, &p).await.unwrap();
+        assert_eq!(who, Author::Unattributed);
+        let s = file_seen(&f.db, &p, who).await.unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        assert_eq!(status(&f, &p, "1").await, "waiting");
+        assert!(
+            text(&p).contains("**Status:** waiting — on B2"),
+            "{}",
+            text(&p)
+        );
+    })
+}
+
+/// Pattern D. F1, the checkout path: bytes equal to an older render (an untick that brings one back) are held, not
+/// silently overwritten and not silently applied.
+#[test]
+fn an_untick_equal_to_an_older_render_is_held() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let old = text(&p);
+        set_status(&f, &p, "1", "blocked").await;
+        let s = records_changed(&f.db, &p).await.unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        assert_ne!(text(&p), old);
+        crate::fsio::write(&p, &old).unwrap();
+        let s = file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert!(
+            matches!(
+                s,
+                State::Held {
+                    why: HoldReason::LooksLikeCheckout { .. },
+                    ..
+                }
+            ),
+            "{s:?}"
+        );
+        assert_eq!(text(&p), old, "the bytes stay");
+        assert_eq!(status(&f, &p, "1").await, "blocked");
+    })
+}
+
+/// Pattern D. F2: a field only the user may set, changed with no claim and no word from the user, waits for the user's
+/// confirm (a card); the user's `mine` applies it.
+#[test]
+fn an_unclaimed_done_waits_for_the_users_confirm() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let mine = edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** done — merged",
+        );
+        let s = file_seen(&f.db, &p, Author::Unattributed).await.unwrap();
+        assert!(
+            matches!(&s, State::Held { why: HoldReason::NeedsConfirm { fields, card }, .. }
+                if fields.iter().any(|x| x == "status") && card.is_some()),
+            "{s:?}"
+        );
+        assert_eq!(status(&f, &p, "1").await, "in-review");
+        assert_eq!(text(&p), mine);
+        let s = resolve(&f.db, &p, Resolution::Mine).await.unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        assert_eq!(status(&f, &p, "1").await, "done");
+    })
+}
+
+/// Pattern D. F2: a change seen while an agent's claim is open is the agent's: held with its bytes, nothing applied.
+#[test]
+fn a_claimed_change_is_held_as_the_agents() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        claim_open(&f.db, AGENT, std::slice::from_ref(&p))
+            .await
+            .unwrap();
+        let theirs = edit(&p, "**Status:** review — built", "**Status:** done — sed");
+        let who = author_of(&f.db, &p).await.unwrap();
+        assert!(
+            matches!(&who, Author::Agent { agent, .. } if agent == AGENT),
+            "{who:?}"
+        );
+        let s = file_seen(&f.db, &p, who).await.unwrap();
+        assert!(
+            matches!(&s, State::Held { why: HoldReason::AgentWrote { agent, .. }, .. } if agent == AGENT),
+            "{s:?}"
+        );
+        assert_eq!(text(&p), theirs);
+        assert_eq!(status(&f, &p, "1").await, "in-review");
+    })
+}
+
+/// Pattern D. M1: a claim holds until its release, however long the command runs; no window ends it.
+#[test]
+fn a_claim_ends_on_release_not_time() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        claim_open(&f.db, AGENT, std::slice::from_ref(&p))
+            .await
+            .unwrap();
+        // the claim's row says when it was opened; a long command is as old as it likes
+        f.db.write(TxMeta::new("hub", Class::System, "test"), |tx| {
+            tx.sql()
+                .execute("update mirror_claim set at = at - 86400", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let who = author_of(&f.db, &p).await.unwrap();
+        assert!(matches!(who, Author::Agent { .. }), "{who:?}");
+        claim_release(&f.db, AGENT, std::slice::from_ref(&p))
+            .await
+            .unwrap();
+        assert_eq!(author_of(&f.db, &p).await.unwrap(), Author::Unattributed);
+    })
+}
+
+/// Pattern D. F3: a save that lands while the render writes is never lost: the displaced bytes are the user's edit,
+/// applied, and the render comes after it.
+#[test]
+fn a_save_raced_by_the_render_is_kept() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        set_status(&f, &p, "1", "blocked").await;
+        let q = p.clone();
+        on_step(&p, Step::BeforeSwap, move || {
+            let q = q.clone();
+            async move {
+                let t = crate::fsio::read_to_string(&q).unwrap();
+                crate::fsio::write(&q, t.replacen("- [ ] y", "- [ ] y and z", 1)).unwrap();
+                Hook::Go
+            }
+        });
+        records_changed(&f.db, &p).await.unwrap();
+        assert!(body(&f, &p, "2").await.contains("- [ ] y and z"));
+        assert_eq!(status(&f, &p, "1").await, "blocked");
+        let t = text(&p);
+        assert!(
+            t.contains("- [ ] y and z") && t.contains("**Status:** blocked"),
+            "{t}"
+        );
+        assert!(is_clean(&now(&f, &p).await));
+    })
+}
+
+/// Pattern D. F3 and M2: the worker runs the moves of one mirror one after the other, whoever sends them.
+#[test]
+fn reconcile_and_a_watch_event_run_in_order() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let w = crate::records::worker::Worker::start(
+            f.db.clone(),
+            f.hub.clone(),
+            std::sync::Arc::new(|_: &str, _: serde_json::Value| {}),
+        );
+        set_status(&f, &p, "1", "blocked").await;
+        edit(&p, "- [ ] y", "- [ ] y and z");
+        let (a, b) = tokio::join!(
+            w.send(&p, Event::RecordsChanged),
+            w.send(
+                &p,
+                Event::FileSeen {
+                    author: Author::User
+                }
+            )
+        );
+        a.unwrap();
+        b.unwrap();
+        assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
+        assert!(edits(&f.db, &p).await.unwrap().is_empty());
+        assert!(body(&f, &p, "2").await.contains("y and z"));
+        let t = text(&p);
+        assert!(
+            t.contains("y and z") && t.contains("**Status:** blocked"),
+            "{t}"
+        );
+    })
+}
+
+/// Pattern D. F4: a record change that lands after the render's snapshot is not reverted by the next edit (the render's
+/// text and its stamps are one snapshot).
+#[test]
+fn a_record_change_mid_render_is_not_reverted() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        set_status(&f, &p, "1", "waiting").await;
+        let (db, id2) = (f.db.clone(), task_id(&f, &p, "2").await);
+        on_step(&p, Step::RenderingCommitted, move || {
+            let (db, id2) = (db.clone(), id2.clone());
+            async move {
+                hub_status(db, id2, "blocked").await;
+                Hook::Go
+            }
+        });
+        records_changed(&f.db, &p).await.unwrap();
+        edit(&p, "- [ ] x", "- [ ] x, fixed");
+        file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert_eq!(status(&f, &p, "2").await, "blocked");
+        assert!(body(&f, &p, "1").await.contains("x, fixed"));
+        assert!(is_clean(&now(&f, &p).await));
+    })
+}
+
+/// Pattern D. F5: a version bump with the same text (a ledger mark) is no conflict: the user's typo fix applies.
+#[test]
+fn a_typo_fix_after_a_ledger_mark_applies() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        set_field(
+            &f,
+            &p,
+            "1",
+            Changes {
+                data_patch: Some(serde_json::json!({"ledger": {"marked": true}})),
+                ..Default::default()
+            },
+        )
+        .await;
+        edit(&p, "- [ ] x", "- [ ] x, fixed");
+        let s = file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        assert!(body(&f, &p, "1").await.contains("x, fixed"));
+    })
+}
+
+/// Pattern D. F6: a record change that lands after the edit's bytes are stored and before its apply is kept.
+#[test]
+fn a_record_change_before_the_apply_is_kept() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let (db, id2) = (f.db.clone(), task_id(&f, &p, "2").await);
+        on_step(&p, Step::EditStored, move || {
+            let (db, id2) = (db.clone(), id2.clone());
+            async move {
+                hub_status(db, id2, "blocked").await;
+                Hook::Go
+            }
+        });
+        edit(&p, "- [ ] x", "- [ ] x, fixed");
+        file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert_eq!(status(&f, &p, "2").await, "blocked");
+        assert!(body(&f, &p, "1").await.contains("x, fixed"));
+        assert!(text(&p).contains("x, fixed"));
+    })
+}
+
+/// Pattern D. F7: a crash after the edit is stored loses nothing: the restart applies it, and its notice goes out once
+/// (the apply and its notices are one transaction; a second restart changes nothing).
+#[test]
+fn a_crash_in_the_apply_loses_no_notice() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        set_field(
+            &f,
+            &p,
+            "2",
+            Changes {
+                assignee: Some(Some("agent:c".into())),
+                ..Default::default()
+            },
+        )
+        .await;
+        records_changed(&f.db, &p).await.unwrap();
+        on_step(&p, Step::EditStored, || async { Hook::Crash });
+        edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** done — merged",
+        );
+        assert!(file_seen(&f.db, &p, Author::User).await.is_err(), "a crash");
+        restart(&f.db).await.unwrap();
+        restart(&f.db).await.unwrap();
+        assert_eq!(status(&f, &p, "1").await, "done");
+        let told = one(
+            &f,
+            "select cast(count(*) as text) from message where recipient = ?1 and text like '%now ready%'",
+            vec!["agent:c".into()],
+        )
+        .await;
+        assert_eq!(told, "1");
+        assert!(is_clean(&now(&f, &p).await));
+    })
+}
+
+/// Pattern D. F8: a mirror is its row: adoption leaves no `records-*` kv keys, and the restart answers from the rows.
+#[test]
+fn a_restart_reads_only_the_view_row() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let keys = one(
+            &f,
+            "select cast(count(*) as text) from kv where key like ?1",
+            vec!["records-%".into()],
+        )
+        .await;
+        assert_eq!(keys, "0");
+        assert!(is_clean(&now(&f, &p).await));
+        let all = restart(&f.db).await.unwrap();
+        assert!(
+            all.iter()
+                .any(|(q, s)| *q == p && matches!(s, State::Clean { .. })),
+            "{all:?}"
+        );
+    })
+}
+
+/// Pattern D. F9: every move is stored as the mirror's state and told to the editors as one `mirror-state`.
+#[test]
+fn every_outcome_is_stored_and_broadcast() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let h = heard.clone();
+        let w = crate::records::worker::Worker::start(
+            f.db.clone(),
+            f.hub.clone(),
+            std::sync::Arc::new(move |name: &str, body: serde_json::Value| {
+                saman::lock(&h).push((name.to_owned(), body));
+            }),
+        );
+        edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** wibble — built",
+        );
+        w.send(
+            &p,
+            Event::FileSeen {
+                author: Author::User,
+            },
+        )
+        .await
+        .unwrap();
+        let heard = saman::lock(&heard).clone();
+        let shown = p.to_string_lossy().into_owned();
+        assert!(
+            heard.iter().any(|(n, b)| n == "mirror-state"
+                && b["path"] == shown.as_str()
+                && b["state"] == "held"
+                && b["reason"] == "parse"),
+            "{heard:?}"
+        );
+        assert!(matches!(now(&f, &p).await, Some(State::Held { .. })));
+    })
+}
+
+/// Pattern D. F10: a crash after the new bytes are in place and before the render commits is no edit at the restart.
+#[test]
+fn a_crash_after_the_swap_is_not_an_edit() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        set_status(&f, &p, "1", "blocked").await;
+        on_step(&p, Step::Swapped, || async { Hook::Crash });
+        assert!(records_changed(&f.db, &p).await.is_err(), "a crash");
+        restart(&f.db).await.unwrap();
+        assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
+        assert!(edits(&f.db, &p).await.unwrap().is_empty());
+        assert_eq!(status(&f, &p, "1").await, "blocked");
+        assert!(text(&p).contains("**Status:** blocked"));
+    })
+}
+
+/// A decision recorded as the user would, and its mirror written: the file's path.
+async fn decision_mirror(f: &Fix) -> PathBuf {
+    f.db.write(TxMeta::new("user", Class::User, "test"), |tx| {
+        let d = norn::write::decisions::Decide {
+            kind: "build".into(),
+            subject: "Warm targets".into(),
+            reason: Some("A warm target builds fast.".into()),
+            author: "ext:claude:42-abcdef".into(),
+            ..Default::default()
+        };
+        norn::write::decisions::decide(tx, d, 1000.0)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    crate::records::render::render_decision(&f.db, &f.root, 1)
+        .await
+        .unwrap()
+        .path
+}
+
+/// Pattern D. F11: a hand edit of a decision's mirror is held with its bytes (a decision changes through its tools).
+#[test]
+fn a_decision_mirror_edit_is_held() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = decision_mirror(&f).await;
+        let mine = edit(
+            &p,
+            "A warm target builds fast.",
+            "A warm target builds fast, mostly.",
+        );
+        let s = file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert!(
+            matches!(
+                s,
+                State::Held {
+                    why: HoldReason::ReadOnly,
+                    ..
+                }
+            ),
+            "{s:?}"
+        );
+        assert_eq!(text(&p), mine);
+    })
+}
+
+/// Pattern D. F11: the walker never imports a decision's mirror as a record of its own.
+#[test]
+fn a_decision_mirror_is_not_imported() {
+    saman::block_on_current(async move {
+        let f = fix();
+        decision_mirror(&f).await;
+        f.import(None, false).await;
+        let from_mirror = one(
+            &f,
+            "select cast(count(*) as text) from entity where retired_tx is null \
+             and json_extract(data, '$.records.file') like ?1",
+            vec!["%/docs/decisions/%".into()],
+        )
+        .await;
+        assert_eq!(from_mirror, "0");
+        assert!(matches!(
+            now(&f, &f.root.join("docs/decisions/org/0001-warm-targets.md")).await,
+            Some(State::Clean { .. })
+        ));
+    })
+}
+
+/// Pattern D. A `**Status:** blocked — REASON` goes to the task's lifecycle: a reason naming nothing is held with the
+/// lifecycle's refusal; one naming a task makes the task wait on it.
+#[test]
+fn a_blocked_status_line_becomes_waiting_or_held() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** blocked — on nothing in particular",
+        );
+        let s = file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert!(
+            matches!(&s, State::Held { why: HoldReason::Blocked { task, refused }, .. }
+                if task == "1" && refused.contains("on nothing in particular")),
+            "{s:?}"
+        );
+        resolve(&f.db, &p, Resolution::Record).await.unwrap();
+        edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** blocked — Task 2",
+        );
+        let s = file_seen(&f.db, &p, Author::User).await.unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        assert_eq!(status(&f, &p, "1").await, "waiting");
+    })
+}
+
+/// Pattern D. Forget ends a mirror from any state, held included, and its bytes stay where they were.
+#[test]
+fn forget_ends_a_held_mirror_and_keeps_its_bytes() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, REL, SMALL).await;
+        let mine = edit(
+            &p,
+            "**Status:** review — built",
+            "**Status:** wibble — built",
+        );
+        file_seen(&f.db, &p, Author::User).await.unwrap();
+        let s = forget(&f.db, &p, DetachWhy::Forgot).await.unwrap();
+        assert!(
+            matches!(
+                s,
+                State::Detached {
+                    why: DetachWhy::Forgot
+                }
+            ),
+            "{s:?}"
+        );
+        assert_eq!(text(&p), mine);
+        assert!(
+            edits(&f.db, &p)
+                .await
+                .unwrap()
+                .iter()
+                .any(|e| e.text == mine),
+            "the held bytes stay stored"
+        );
+    })
+}
+
+/// Pattern D. The exit table names every state's ways out, and every non-terminal state has one the user can take.
+#[test]
+fn every_state_has_its_exits() {
+    for from in ["rendering", "clean", "applying", "held"] {
+        assert!(
+            EXITS.iter().any(|e| e.from == from && e.event == "forget"),
+            "{from}: forget"
+        );
+    }
+    assert!(
+        EXITS
+            .iter()
+            .any(|e| e.from == "held" && e.event == "resolve")
+    );
+    assert!(
+        EXITS
+            .iter()
+            .any(|e| e.from == "detached" && e.event == "adopt")
+    );
+    assert!(
+        !EXITS
+            .iter()
+            .any(|e| e.from == "detached" && e.event != "adopt")
+    );
+}

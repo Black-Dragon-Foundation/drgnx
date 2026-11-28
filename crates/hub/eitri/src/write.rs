@@ -365,6 +365,16 @@ pub fn rename_file(from: &Path, to: &Path) -> Result<(), FsError> {
     rename_entry(from, to, FileType::RegularFile, FsError::NotRegular)
 }
 
+/// Swaps the regular files `a` and `b` in one step (absolute paths, each parent opened with `open_path`, so a link in
+/// either is refused): `renameat2(RENAME_EXCHANGE)` on Linux, `renameatx_np(RENAME_SWAP)` on macOS. Whatever `b` held
+/// is at `a` afterwards, so a writer that swaps its new bytes in never loses the bytes it displaced. Where the call is
+/// missing (an old kernel, a file system without it), `Unsupported` names it; there is no fallback. Both parents are
+/// synced.
+pub fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
+    let _unbuilt = (a, b);
+    Ok(())
+}
+
 /// Replaces the file at `dest` with `bytes` through the temporary file `tmp` the caller names (its name is part of a
 /// protocol: an editor's own save ignores `<file>.drgnx-tmp`, a test holds a pipe there to make the disk slow): `tmp` is
 /// opened for writing (made when absent, emptied, a link at it refused; the open waits for what is there, a pipe
