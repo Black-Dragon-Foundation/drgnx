@@ -1720,6 +1720,58 @@ fn reattach_ends_a_networked_job() {
     crate::soft::done(adopted.wait(), "tests");
 }
 
+/// After a restart the queue is put back in the background; a read of the jobs waits for it ([`Runner::restored`]). On a
+/// single-threaded runtime nothing of the restore has run when `open` returns, so a read that did not wait would see a
+/// queued job the queue does not hold yet (no `waiting`, no priority): the order is forced, not left to the clock.
+#[test]
+fn a_read_after_a_restart_waits_for_the_queue_to_be_put_back() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = running_meta("xq", None, 1, None);
+    m.queued = true;
+    m.pid = None;
+    m.kind = "other".into();
+    m.image = None;
+    m.argv = vec!["sleep".into(), "60".into()];
+    m.cwd = d.path().display().to_string();
+    let dir = d.path().join("exec").join(&m.id);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::fsio::write(dir.join("meta.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+    let pending = Pending::of(&spec(
+        Starter::User,
+        d.path(),
+        "sleep 60",
+        Duration::from_secs(120),
+    ));
+    crate::fsio::write(
+        dir.join("pending.json"),
+        serde_json::to_vec(&pending).unwrap(),
+    )
+    .unwrap();
+    saman::block_on_current(async move {
+        let r = Runner::default();
+        r.open(d.path().join("exec"), hooks());
+        let q = r.queue().expect("open");
+        assert!(q.row("xq").is_none(), "the restore has not run yet");
+        r.restored().await;
+        assert!(
+            q.row("xq").is_some(),
+            "the queue holds the job once restored"
+        );
+        crate::soft::done(r.stop("xq").await.map(|_| ()), "tests");
+    });
+}
+
+/// A hub with no folder of jobs has nothing to put back: a read does not wait for it.
+#[test]
+fn a_hub_with_no_jobs_folder_is_restored_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    saman::block_on_current(async move {
+        let r = Runner::default();
+        r.open(d.path().join("exec"), hooks());
+        r.restored().await;
+    });
+}
+
 /// A meta written before `relay` existed reads, as a job without one.
 #[test]
 fn meta_without_relay_still_reads() {

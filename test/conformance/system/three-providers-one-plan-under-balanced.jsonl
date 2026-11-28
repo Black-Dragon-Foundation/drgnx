@@ -20,6 +20,9 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$capture:job", "status": "running"}}, "within_ms": 10000}
 {"do": "connect", "conn": "q", "hub": "h"}
 {"do": "expect_silent", "conn": "q", "for_ms": 10000}
+{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"session": {"profile": "mock-claude", "job": "$job"}}}, "within_ms": 60000}
+{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"session": {"profile": "mock-gemini", "job": "$job"}}}, "within_ms": 60000}
+{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"session": {"profile": "mock-gw", "job": "$job"}}}, "within_ms": 60000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/list"}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"sessions": {"$contains": [{"id": "$capture:wc", "profile": "mock-claude", "role": "worker", "job": "$job"}, {"id": "$capture:wg", "profile": "mock-gemini", "role": "worker", "job": "$job"}, {"id": "$capture:wa", "profile": "mock-gw", "role": "worker", "job": "$job"}]}}}, "within_ms": 60000}
 {"do": "file", "path": "$ROOT/c.log", "contains": "\"answer\":\"allow_once\"", "within_ms": 60000}
