@@ -2584,16 +2584,24 @@ impl<W: Write> Serve<W> {
             self.release_pool(p, &result);
         }
         if meta.spec.derived.build.is_some() {
-            // an artifact build's output is committed only when the job passed (a failure leaves nothing)
+            // an artifact build's output is committed only when the job passed (a failure leaves nothing); a key the
+            // store held already is the same artifact, so the pass stands, with its reason
             let passed = result["verdict"].as_str() == Some("Pass");
-            if let Err(e) = self.platform.artifact_done(dir, &meta.spec, passed)
-                && let Some(o) = result.as_object_mut()
-            {
-                note("artifact commit", Err::<(), _>(&e));
-                if passed {
-                    o.insert("verdict".into(), serde_json::json!({ "Infra": "artifact" }));
-                    o.insert("infra".into(), serde_json::json!("infra: artifact"));
+            match (
+                self.platform.artifact_done(dir, &meta.spec, passed),
+                result.as_object_mut(),
+            ) {
+                (Err(e), Some(o)) => {
+                    note("artifact commit", Err::<(), _>(&e));
+                    if passed {
+                        o.insert("verdict".into(), serde_json::json!({ "Infra": "artifact" }));
+                        o.insert("infra".into(), serde_json::json!("infra: artifact"));
+                    }
                 }
+                (Ok(platform::ArtifactEnd::AlreadyPresent), Some(o)) if passed => {
+                    o.insert("reason".into(), serde_json::json!("already-present"));
+                }
+                _ => {}
             }
         }
         if self.give_back(&meta.r, dir, &meta.spec) == Next::Stop {

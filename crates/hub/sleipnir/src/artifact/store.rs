@@ -3,6 +3,9 @@
 //! - **Parts.** A build writes `<name>.part` ([`Store::begin`]) and [`PartDir::commit`] renames it into place, so a
 //!   half-made artifact is never at a name [`Store::path`] answers. A part that is dropped without a commit (a failed
 //!   build) is removed; one left by a crash is replaced by the next `begin` of that key.
+//! - **Presence.** The store is the one owner of whether a key is here: `begin` (and `resume`) of a committed key
+//!   answers [`Begun::Present`], and the build is the same artifact (a key names its content), used as it is and never
+//!   committed again. The hub's view of where an artifact is derives from what its builds answered.
 //! - **Read-only.** A committed artifact's files lose their write bits; a job mounts the folder read-only on top.
 //! - **Register.** Commit adds the artifact to the disk register as an `Artifact` item, id
 //!   [`forseti::artifact::item_id`], owned by the project. The guard keeps it while the hub's pins name it active, and
@@ -116,10 +119,7 @@ impl Store {
         let dir = self.dir();
         let done = dir.join(Self::name(project, role, kind, key));
         if done.exists() {
-            return Err(villa::Error::conflict(format!(
-                "the artifact {} is committed already",
-                key.0
-            )));
+            return Ok(Begun::Present(done));
         }
         let part = done.with_file_name(format!(
             "{}.part",
@@ -143,14 +143,15 @@ impl Store {
     }
 
     /// The part [`PartDir::release`] left for KEY of PROJECT in ROLE, taken up again to commit or drop: the build ran in
-    /// another process, so the part outlives the `begin` that made it.
+    /// another process, so the part outlives the `begin` that made it. A key with no part that is committed answers
+    /// [`Begun::Present`]: its `begin` found it there.
     pub fn resume(
         &self,
         project: &str,
         role: Role,
         kind: &str,
         key: &ArtifactKey,
-    ) -> villa::Result<PartDir> {
+    ) -> villa::Result<Begun> {
         Self::check(kind, key)?;
         let done = self.dir().join(Self::name(project, role, kind, key));
         let part = done.with_file_name(format!(
@@ -160,19 +161,22 @@ impl Store {
                 .unwrap_or_default()
         ));
         if !part.is_dir() {
+            if done.exists() {
+                return Ok(Begun::Present(done));
+            }
             return Err(villa::Error::not_found(format!(
                 "no part of the artifact {} is being built",
                 key.0
             )));
         }
-        Ok(PartDir {
+        Ok(Begun::Part(PartDir {
             part,
             done,
             project: project.to_string(),
             role,
             key: key.clone(),
             committed: false,
-        })
+        }))
     }
 
     /// The folder of the committed artifact KEY of PROJECT in ROLE; none while it is only a part, or absent.
@@ -360,10 +364,16 @@ mod tests {
         let done = again
             .resume("p", Role::Gate, "command", &k)
             .unwrap()
+            .part()
+            .unwrap()
             .commit(&mut reg, 3)
             .unwrap();
         assert!(done.join("f").exists());
-        assert!(again.resume("p", Role::Gate, "command", &k).is_err());
+        // once committed, its part is gone: resume answers where the artifact is
+        assert!(
+            matches!(again.resume("p", Role::Gate, "command", &k), Ok(Begun::Present(at)) if at == done)
+        );
+        assert!(again.resume("p", Role::Gate, "command", &key('8')).is_err());
     }
 
     // [D] tmpfs root

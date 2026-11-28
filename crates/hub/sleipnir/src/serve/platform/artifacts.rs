@@ -16,7 +16,7 @@ use forseti::{ArtifactKey, ArtifactUse, Grant, JobSpec, Role};
 
 use crate::artifact::expand::{self, Ctx};
 use crate::artifact::image::{self, RECORD, Recorded};
-use crate::artifact::store::Store;
+use crate::artifact::store::{Begun, Store};
 use crate::artifact::{command, name_ok};
 use crate::linux::podman::{
     ART_INSIDE, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE, OutputMount, RunnerArgs,
@@ -270,10 +270,16 @@ pub(super) fn prepare(
     let build = spec.derived.build.as_ref();
     let mut out = None;
     if let Some(b) = build {
-        let part = store
-            .begin(project, spec.role, "command", &b.key)?
-            .part()?
-            .release();
+        let part = match store.begin(project, spec.role, "command", &b.key)? {
+            Begun::Part(p) => p.release(),
+            // the key is here already: the build writes a folder of its attempt's, which [`done`] never commits
+            Begun::Present(_) => {
+                let spare = dir.join(OUTPUTS_DIR).join("present");
+                std::fs::create_dir_all(&spare)
+                    .map_err(|e| villa::Error::io(format!("{}: {e}", spare.display())))?;
+                spare
+            }
+        };
         ctx.out = Some(OUT_INSIDE.into());
         out = Some(part);
     }
@@ -466,7 +472,8 @@ fn image_job(
     Ok(argv)
 }
 
-/// An artifact build ended: PASSED (the job's verdict) commits what it made into the store, else drops it.
+/// An artifact build ended: PASSED (the job's verdict) commits what it made into the store, else drops it. A key the
+/// store holds already answers [`super::ArtifactEnd::AlreadyPresent`] and leaves the store as it is.
 pub(super) fn done(
     root: &Path,
     dir: &Path,
@@ -482,7 +489,9 @@ pub(super) fn done(
     let now = epoch_s();
     match b.kind.as_str() {
         "command" => {
-            let part = store.resume(project, spec.role, "command", &b.key)?;
+            let Begun::Part(part) = store.resume(project, spec.role, "command", &b.key)? else {
+                return Ok(super::ArtifactEnd::AlreadyPresent);
+            };
             command::finish(
                 part,
                 passed,
@@ -493,7 +502,9 @@ pub(super) fn done(
             )?;
         }
         "image" => {
-            let part = store.begin(project, spec.role, "image", &b.key)?.part()?;
+            let Begun::Part(part) = store.begin(project, spec.role, "image", &b.key)? else {
+                return Ok(super::ArtifactEnd::AlreadyPresent);
+            };
             if !passed {
                 return Ok(super::ArtifactEnd::Committed);
             }

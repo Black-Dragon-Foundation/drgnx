@@ -747,6 +747,11 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   committed key is never written again. A commit registers a `DiskItem` (`artifact:<role>:<project>:<key>`, kind
   `Artifact`, private-keys trust) with the disk register; the hub pins the ids its queued jobs (pinned) and running jobs
   (active) use (`forseti::artifact::item_ids`), so the guard never plans them out from under a job.
+- **Presence has one owner: the runner's store.** `Store::begin` (and `resume`) of a key that is committed answers
+  `Begun::Present`. A key names its content, so a second build of it is the same artifact: it is used as it is, never
+  committed again, and the job passes with `reason: already-present` in its result (`ArtifactEnd::AlreadyPresent`),
+  never infra. A command build of such a key writes a spare folder of its attempt's. This is the case after the hub's
+  own view was lost (an upgrade that drops it rebuilds what the runners hold), and the hub's view follows the passes.
 - **`command`** (`artifact::command`): the steps run in order in one container job whose `{out}` is the part folder; a
   non-zero step stops the rest and nothing is committed. `keep = { from, paths }` copies only matching regular files
   (no `..`, no absolute path). The job's verdict decides: `Platform::artifact_done` commits on a pass and drops the
