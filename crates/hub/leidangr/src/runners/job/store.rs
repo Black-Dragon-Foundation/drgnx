@@ -54,10 +54,24 @@ pub enum Artifact {
 /// The `kv` key prefix of a runner's [`Health`].
 const HEALTH_KV: &str = "runner-health/";
 
-/// One transaction's rows: the jobs it wrote.
+/// One transaction's rows: the jobs it wrote, and the `synchronous` level its commit ran at (1 NORMAL, 2 FULL; read
+/// in the tests only, else 0).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Write {
     pub put: Vec<Job>,
+    pub sync: i64,
+}
+
+/// The `synchronous` level a commit on C runs at now (the tests read it; elsewhere 0).
+#[cfg(test)]
+fn sync_of(c: &urdr::Connection) -> i64 {
+    c.pragma_query_value(None, "synchronous", |r| r.get::<_, i64>(0))
+        .unwrap_or(-1)
+}
+
+#[cfg(not(test))]
+fn sync_of(_c: &urdr::Connection) -> i64 {
+    0
 }
 
 /// One row of a job's phase history (`job_event`): when its phase (or the reason in it) changed, and to what.
@@ -300,8 +314,12 @@ impl Store {
             .map_err(db)?;
         }
         put(&tx, &job, None, ctx.now)?;
+        let sync = sync_of(&tx);
         tx.commit().map_err(db)?;
-        self.wrote(Write { put: vec![job] });
+        self.wrote(Write {
+            put: vec![job],
+            sync,
+        });
         Ok(fx)
     }
 
@@ -343,8 +361,12 @@ impl Store {
         tx.execute("delete from job_event where job = ?1", [&job.id])
             .map_err(db)?;
         put(&tx, &job, None, at)?;
+        let sync = sync_of(&tx);
         tx.commit().map_err(db)?;
-        self.wrote(Write { put: vec![job] });
+        self.wrote(Write {
+            put: vec![job],
+            sync,
+        });
         Ok(fx)
     }
 
@@ -387,6 +409,7 @@ impl Store {
         put(&self.c, &j, Some(&was_phase), 0)?;
         self.wrote(Write {
             put: vec![j.clone()],
+            sync: sync_of(&self.c),
         });
         Ok(j)
     }
@@ -494,9 +517,10 @@ impl Store {
             }
             written.push(j);
         }
+        let sync = sync_of(&tx);
         tx.commit().map_err(db)?;
         if !written.is_empty() {
-            self.wrote(Write { put: written });
+            self.wrote(Write { put: written, sync });
         }
         Ok(out)
     }

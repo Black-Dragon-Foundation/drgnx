@@ -24,6 +24,39 @@ fn running_on(s: &mut Store, id: &str, runner: &str, now: u64) {
     s.apply(id, Event::Accepted, &ctx(now)).unwrap();
 }
 
+// [D] tmpfs file (docs/develop/hub.md, "Runners: the job store", durability): the commits are NORMAL, and the one an
+// outward, at-most-once effect follows (a placing: the launch here, the offer sent to a runner) is FULL, durable before
+// the effect runs. So after a power loss the hub holds every job a runner can report (its placing reached the disk
+// before the runner heard of it); what a power loss may drop (an entry, why a job was placed, an acceptance) was
+// followed by nothing outward. One fsync a start, not three (w5f: 29 ms a start).
+#[test]
+fn only_a_placing_commits_durably_and_before_its_effect() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    s.submit(job("xa", &[]), &ctx(100)).unwrap();
+    s.submit(job("xb", &[]), &ctx(100)).unwrap();
+    let levels = |s: &mut Store| -> Vec<i64> { s.take_writes().iter().map(|w| w.sync).collect() };
+    assert_eq!(levels(&mut s), [1, 1], "an entry is NORMAL");
+    placed(&mut s, "xa", Site::Local, 101);
+    placed(&mut s, "xb", Site::Runner("r1".into()), 101);
+    assert_eq!(levels(&mut s), [2, 2], "a placing is FULL");
+    s.apply("xb", Event::Accepted, &ctx(102)).unwrap();
+    s.edit("xa", |j| j.placed_why = None).unwrap();
+    assert_eq!(
+        levels(&mut s),
+        [1, 1],
+        "the connection is NORMAL again after a placing"
+    );
+    // what the runner reports is in the file a restarted hub reads
+    let r = reload(t.path());
+    assert_eq!(
+        r.get("xb")
+            .and_then(|j| j.phase.runner().map(str::to_string))
+            .as_deref(),
+        Some("r1")
+    );
+}
+
 /// A store whose build job of artifact KEY passed on RUNNER.
 fn built_on(s: &mut Store, id: &str, key: &str, runner: &str) {
     let (b, row) = build(id, key);
