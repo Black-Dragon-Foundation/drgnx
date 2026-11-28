@@ -461,7 +461,7 @@ fn handle(
             Ok(Done::of(v, out))
         }
         HookEvent::Stop => {
-            let listed: Vec<String> = Vec::new();
+            let listed: Vec<String> = setting(&mut c, "agents.hook-stop-decisions", project)?;
             let transcript = input["transcript_path"].as_str().unwrap_or_default();
             if session.is_empty() || transcript.is_empty() || !events::stop_asked(input, &listed) {
                 return Ok(Done::allow());
@@ -529,9 +529,9 @@ fn context(c: &mut Client, env: &Env, kind: &str, project: &Path) -> villa::Resu
         served,
         exempt: Exempt::new(&globs)?,
         kind: kind.to_owned(),
-        search_relaxed: relaxed == "relaxed-mutated",
-        local_builds_denied: builds == "deny-mutated",
-        check_command: String::new(),
+        search_relaxed: relaxed == "relaxed",
+        local_builds_denied: builds == "deny",
+        check_command: shell.check_command,
         remote: shell.remote,
     })
 }
