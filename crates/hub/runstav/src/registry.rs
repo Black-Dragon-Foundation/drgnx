@@ -400,6 +400,8 @@ mod tests {
             "agents/kill",
             "agents/pause",
             "agents/permission",
+            // a session that exited or was closed: its agent starts again
+            "agents/resume",
             "agents/send",
             "agents/start",
             "agents/stop",

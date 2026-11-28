@@ -249,6 +249,65 @@
             ],
             "type": "object"
           },
+          "Ended": {
+            "additionalProperties": false,
+            "description": "Why a session ended.",
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/EndedReason"
+              },
+              "why": {
+                "description": "What the reason names: the lock's refusal, the last launch's failure, the profile that is gone.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          "EndedReason": {
+            "oneOf": [
+              {
+                "const": "user-stop",
+                "description": "`agents/stop` with no turn running.",
+                "type": "string"
+              },
+              {
+                "const": "user-kill",
+                "description": "`agents/kill`.",
+                "type": "string"
+              },
+              {
+                "const": "lock-broken",
+                "description": "Its agent switched to a mode its lock refuses.",
+                "type": "string"
+              },
+              {
+                "const": "agent-exit",
+                "description": "Its agent exited (`agents.after-exit = end`, or the user ended it after the exit).",
+                "type": "string"
+              },
+              {
+                "const": "resume-failed",
+                "description": "Its agent would not come back after its retries.",
+                "type": "string"
+              },
+              {
+                "const": "profile-gone",
+                "description": "Its agent profile is gone.",
+                "type": "string"
+              },
+              {
+                "const": "unreadable",
+                "description": "Its row could not be read back.",
+                "type": "string"
+              }
+            ]
+          },
           "Hooked": {
             "additionalProperties": false,
             "description": "The tool kinds a session's `before-tool` hooks and rules subscribe to, by how each reaches them: through the\npermission seam (the lock makes the agent ask), through the adapter's `_drgnx/before_tool`, or not at all (the\nagent runs them without asking). Fixed at the session's start; never faked.",
@@ -468,6 +527,17 @@
                   "null"
                 ]
               },
+              "ended": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Ended"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why it ended, once it has (its row is a tombstone then): the last snapshot an editor gets of it."
+              },
               "enforced": {
                 "type": [
                   "boolean",
@@ -669,6 +739,14 @@
                   {
                     "type": "null"
                   }
+                ]
+              },
+              "since": {
+                "description": "When it entered its current state (seconds since the epoch), as its row keeps it: the same after a hub restart\nthat keeps the state.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
                 ]
               },
               "status": {
@@ -7069,6 +7147,65 @@
             ],
             "type": "object"
           },
+          "Ended": {
+            "additionalProperties": false,
+            "description": "Why a session ended.",
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/EndedReason"
+              },
+              "why": {
+                "description": "What the reason names: the lock's refusal, the last launch's failure, the profile that is gone.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          "EndedReason": {
+            "oneOf": [
+              {
+                "const": "user-stop",
+                "description": "`agents/stop` with no turn running.",
+                "type": "string"
+              },
+              {
+                "const": "user-kill",
+                "description": "`agents/kill`.",
+                "type": "string"
+              },
+              {
+                "const": "lock-broken",
+                "description": "Its agent switched to a mode its lock refuses.",
+                "type": "string"
+              },
+              {
+                "const": "agent-exit",
+                "description": "Its agent exited (`agents.after-exit = end`, or the user ended it after the exit).",
+                "type": "string"
+              },
+              {
+                "const": "resume-failed",
+                "description": "Its agent would not come back after its retries.",
+                "type": "string"
+              },
+              {
+                "const": "profile-gone",
+                "description": "Its agent profile is gone.",
+                "type": "string"
+              },
+              {
+                "const": "unreadable",
+                "description": "Its row could not be read back.",
+                "type": "string"
+              }
+            ]
+          },
           "Entry": {
             "additionalProperties": true,
             "description": "One transcript entry: its `type`, and the rest as the backend sent it (ACP's fields; phase 5 types them).",
@@ -7318,6 +7455,17 @@
                   "null"
                 ]
               },
+              "ended": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Ended"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why it ended, once it has (its row is a tombstone then): the last snapshot an editor gets of it."
+              },
               "enforced": {
                 "type": [
                   "boolean",
@@ -7519,6 +7667,14 @@
                   {
                     "type": "null"
                   }
+                ]
+              },
+              "since": {
+                "description": "When it entered its current state (seconds since the epoch), as its row keeps it: the same after a hub restart\nthat keeps the state.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
                 ]
               },
               "status": {
@@ -8897,6 +9053,65 @@
             ],
             "type": "object"
           },
+          "Ended": {
+            "additionalProperties": false,
+            "description": "Why a session ended.",
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/EndedReason"
+              },
+              "why": {
+                "description": "What the reason names: the lock's refusal, the last launch's failure, the profile that is gone.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          "EndedReason": {
+            "oneOf": [
+              {
+                "const": "user-stop",
+                "description": "`agents/stop` with no turn running.",
+                "type": "string"
+              },
+              {
+                "const": "user-kill",
+                "description": "`agents/kill`.",
+                "type": "string"
+              },
+              {
+                "const": "lock-broken",
+                "description": "Its agent switched to a mode its lock refuses.",
+                "type": "string"
+              },
+              {
+                "const": "agent-exit",
+                "description": "Its agent exited (`agents.after-exit = end`, or the user ended it after the exit).",
+                "type": "string"
+              },
+              {
+                "const": "resume-failed",
+                "description": "Its agent would not come back after its retries.",
+                "type": "string"
+              },
+              {
+                "const": "profile-gone",
+                "description": "Its agent profile is gone.",
+                "type": "string"
+              },
+              {
+                "const": "unreadable",
+                "description": "Its row could not be read back.",
+                "type": "string"
+              }
+            ]
+          },
           "Hooked": {
             "additionalProperties": false,
             "description": "The tool kinds a session's `before-tool` hooks and rules subscribe to, by how each reaches them: through the\npermission seam (the lock makes the agent ask), through the adapter's `_drgnx/before_tool`, or not at all (the\nagent runs them without asking). Fixed at the session's start; never faked.",
@@ -9116,6 +9331,17 @@
                   "null"
                 ]
               },
+              "ended": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Ended"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why it ended, once it has (its row is a tombstone then): the last snapshot an editor gets of it."
+              },
               "enforced": {
                 "type": [
                   "boolean",
@@ -9317,6 +9543,14 @@
                   {
                     "type": "null"
                   }
+                ]
+              },
+              "since": {
+                "description": "When it entered its current state (seconds since the epoch), as its row keeps it: the same after a hub restart\nthat keeps the state.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
                 ]
               },
               "status": {
@@ -10187,6 +10421,40 @@
         "type": "object"
       },
       "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "a session whose agent exited (or that was closed on a job) starts its agent again on the same transcript",
+      "name": "agents/resume",
+      "params": {
+        "$defs": {
+          "Id": {
+            "description": "an id: ASCII letters, digits and ._:+- (not first), at most 128",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:+-]*$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ById",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "boolean",
+        "type": "boolean"
+      },
+      "writes": true
     },
     {
       "classes": [
