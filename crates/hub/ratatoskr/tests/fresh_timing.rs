@@ -11,7 +11,8 @@
 //! It prints its figures and asserts only that the vector query finds the new text: the figures set the budgets.
 //! Run it alone on the machine's GPU: `cargo test -p ratatoskr --features test-hooks --test timing --release --
 //! --ignored --nocapture --test-threads 1 fresh_timing::`, with `DRGNX_TEST_ENGINE` (the engine's `llama-server`),
-//! `DRGNX_TEST_GGUF` (the default model's GGUF) and `DRGNX_TEST_DEVICE` (the llama.cpp device: `ROCm0`, `CUDA0`).
+//! `DRGNX_TEST_GGUF` (the default model's GGUF) and `DRGNX_TEST_DEVICE` (the llama.cpp device: `ROCm0`, `CUDA0`);
+//! `DRGNX_TEST_CORPUS` names the corpus folder when the binary runs away from the checkout it was built in.
 
 use hrafn::{Query, Scope, missing, search};
 use ratatoskr::search::EMBED_TEXT_VERSION;
@@ -47,9 +48,13 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(st.success(), "git {args:?}");
 }
 
-/// A git repository at DIR of this checkout's `crates/hub/hrafn/src` (its `.rs` files, as `src/…`).
+/// A git repository at DIR of this checkout's `crates/hub/hrafn/src` (its `.rs` files, as `src/…`), or of
+/// `DRGNX_TEST_CORPUS` when set (a binary built in a container runs elsewhere, where its build path does not exist).
 fn corpus(dir: &Path) -> Vec<String> {
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrafn/src");
+    let from = std::env::var_os("DRGNX_TEST_CORPUS").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrafn/src"),
+        PathBuf::from,
+    );
     let mut stack = vec![from.clone()];
     let mut files = Vec::new();
     while let Some(d) = stack.pop() {
