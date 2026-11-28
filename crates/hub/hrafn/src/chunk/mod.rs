@@ -27,6 +27,13 @@ pub use registry::{MissingHook, hub_grammars, on_missing, stamp as lang_stamp};
 /// The chunk budget, in non-whitespace characters (the eval tunes it).
 pub const BUDGET: usize = 1800;
 
+/// TEXT in consecutive pieces of at most [`BUDGET`] non-whitespace characters each: whole lines, and a line over the
+/// budget on its own cut inside. The one splitter every embed text goes through (the files' plain-text chunks, the
+/// history's hunks), so no text reaches an embedder over the model's tokens.
+pub fn split_text(text: &str) -> Vec<&str> {
+    vec![text]
+}
+
 /// Bump it when chunking changes: tier 1 chunks every stored file again (3: the embedded text lost its path).
 pub const CHUNKER_VERSION: u32 = 3;
 

@@ -300,6 +300,62 @@ fn a_wide_commit_keeps_its_file_list_and_says_it_cut() {
     })
 }
 
+/// Non-whitespace characters of TEXT (the chunk budget's unit).
+fn nws(text: &str) -> usize {
+    text.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+/// The recall@5 run of 2026-11-29: a hunk of one line of 32,000 tokens (a minified file) went to the engine whole and
+/// stopped the history's backfill ("a text of 32624 tokens is over the model's 8192"). Every history text goes
+/// through the chunker's one splitter: a hunk over the budget is split into keys under it, together the whole hunk,
+/// and an oversized message is embedded as its first piece. Every key fills, and nothing is lacking after.
+#[test]
+fn an_oversized_hunk_and_message_are_split_under_the_budget() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let state = tempfile::tempdir().unwrap();
+        let caches = Caches::shared(state.path());
+        let r = Repo::new();
+        let line: String = (0..40_000)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        r.write("dist/app.min.js", &format!("{line}\n"));
+        let body = "word ".repeat(8_000);
+        let sha = r.commit(&format!("ship the bundle\n\n{body}"));
+        let (h, f) = (open_history(&r, state.path()), filter(&r));
+        h.sync(&f, T0, None).await.unwrap();
+        let texts = lacking(&h, &caches).await;
+        let budget = hrafn::chunk::BUDGET;
+        for t in &texts {
+            assert!(
+                nws(t) <= budget,
+                "a text of {} over the budget {budget}",
+                nws(t)
+            );
+        }
+        let hunk: usize = texts
+            .iter()
+            .filter(|t| !t.starts_with("ship the bundle"))
+            .map(|t| nws(t))
+            .sum();
+        assert_eq!(
+            hunk, 40_001,
+            "the hunk's pieces are the whole hunk (its `+` too)"
+        );
+        assert!(
+            texts.iter().any(|t| t.starts_with("ship the bundle")),
+            "the message is embedded (its first piece)"
+        );
+        let view = h.commit(&sha, None).await.unwrap().unwrap();
+        assert_eq!(
+            view.body.trim(),
+            body.trim(),
+            "the store keeps the whole message"
+        );
+        fill(&h, &caches).await;
+        assert!(lacking(&h, &caches).await.is_empty(), "every key filled");
+    })
+}
+
 /// 27a. A merge's message and file list are indexed, and its conflict resolution (the diff against both parents), not
 /// what the merge brought in from the side.
 #[test]
