@@ -2317,16 +2317,28 @@ impl<W: Write> Serve<W> {
     /// A cleanup pass ([`Platform::cleanup_pass`]), on a thread of its own when the loop has its events: one at a time,
     /// and one asked for while a pass runs runs when that one ends ([`Event::Cleaned`]).
     fn cleanup(&mut self) {
+        if self.cleaning {
+            self.clean_again = true;
+            return;
+        }
         let owner = cleanup::Owner {
             hub_id: &self.cfg.hub_id,
             prefix: &self.cfg.prefix,
             own_bundle: &self.bundle,
         };
         let pass = self.platform.cleanup_pass(&self.cfg.root, &owner);
-        // stub: the pass runs in the loop
-        pass();
-        if let Some(tx) = &self.events {
-            saman::delivered(tx.send(Event::Cleaned), "cleanup end");
+        match self.events.clone() {
+            Some(tx) => {
+                let started = saman::spawn_thread("serve-cleanup", move || {
+                    pass();
+                    saman::delivered(tx.send(Event::Cleaned), "cleanup end");
+                });
+                match started {
+                    Ok(_) => self.cleaning = true,
+                    Err(e) => crate::eline!("sleipnir serve: serve-cleanup: {e}"),
+                }
+            }
+            None => pass(),
         }
     }
 

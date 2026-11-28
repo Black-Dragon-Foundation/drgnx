@@ -637,6 +637,10 @@ jobserver. The jobserver is one fifo (`<root>/jobserver/pool`) that a job whose 
 machine can give the pool (its budget plus what the pool's jobs hold), less the cores a refused P1-P2 offer needs, at
 least 1. A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
 return them, so no work is killed. `tests/jobserver_cargo.rs` runs a real build against a pool that grows mid-build.
+The tokens that exist are written beside the fifo (`pool.total`) at every change. A `serve` started again while jobs
+of the one before still run (`Pool::open(dir, alive)`) drains the fifo and counts the recorded total less what it
+drained: the tokens those jobs hold, read back as they return them, so the pool never grows past its target. With no
+such job alive it counts none.
 
 IO is a budget too. Each running job's `IOWeight` follows its priority (`forseti::io::weight_of`: 1000, 500, 200, 100,
 50), set through systemd like the CPU weight. Weights act only under `io.cost` or BFQ: `linux::io::probe` reads which
@@ -1151,7 +1155,10 @@ is marked `disturbed` first. After the ladder, `ready` grows the jobs near their
 resizing, above).
 
 **The cleanup**, at start, at every job end, at every `done` and every ten minutes (`CLEANUP_EVERY`), removes only what is this hub's
-(`serve::cleanup::plan`, pure):
+(`serve::cleanup::plan`, pure). Its pass (`Platform::cleanup_pass`: `podman ps`, the unit and slice lists, the folder
+scan and the removals, each up to 30 s on a busy machine) runs on a thread of its own (`serve-cleanup`), never in the
+loop that answers pings and frames: a pass inline once kept a runner under load silent past the hub's 45 s. One pass
+runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). What it removes:
 
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
   container (`<prefix>-<id>`) before its relay sidecar (`<prefix>-px-<id>`): `linux::podman::leftovers`, the sweep the

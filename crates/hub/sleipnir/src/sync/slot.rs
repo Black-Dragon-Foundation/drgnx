@@ -4,7 +4,9 @@
 //!
 //! - `<root>/slots/<id>/`: the checkout, which jobs see read-only;
 //! - `<root>/slots-git/<id>/`: its git dir (index, config, locks), borrowing objects from the mirror;
-//! - `<root>/slots-target/<id>/`: its `CARGO_TARGET_DIR`.
+//! - `<root>/slots-target/<id>/`: the older layout's build folder. No job mounts or writes it: build output is a job's
+//!   declared outputs, from the pool (`sync::outputs`). The guard registers what is left there idle and removes it,
+//!   under the slot's locks.
 //!
 //! An update first deletes, never follows, every `.git` in the slot. It then builds the wanted index (the commit
 //! plus the overlay) in a temporary index and moves the checkout to it with `read-tree --reset -u`: git rewrites only
