@@ -764,6 +764,48 @@ fn an_in_review_task_is_not_claimed_when_its_lease_ends() {
     assert!(got.is_err(), "{got:?}");
 }
 
+/// A piece of a record file that was imported but not adopted is read-only: a claim is refused with the typed
+/// refusal, whose text names `records adopt`; once the file is adopted (`data.records.mirror`) the claim goes through.
+#[test]
+fn an_imported_unadopted_piece_is_read_only() {
+    let mut fx = Fx::new();
+    let a = fx.agent("a");
+    let t = fx.task(&a, "t");
+    let n = fx.ent(&t).n;
+    let mark = |fx: &mut Fx, mirror: bool| {
+        fx.write(TxMeta::new("user", Class::User, "test"), |tx| {
+            entity::update(
+                tx,
+                n,
+                None,
+                entity::Changes {
+                    data_patch: Some(
+                        json!({"records": {"file": "docs/plans/p.md", "mirror": mirror}}),
+                    ),
+                    ..entity::Changes::default()
+                },
+            )
+            .map(|_| ())
+        })
+    };
+    mark(&mut fx, false);
+    let got = fx.run(&a, TaskOp::Claim { id: t.clone() });
+    let text = format!("{got:?}");
+    assert!(
+        got.is_err() && text.contains("records adopt docs/plans/p.md"),
+        "{text}"
+    );
+    let e = fx.ent(&t);
+    assert_eq!(
+        task::imported_not_adopted(&e),
+        Some(Refused::ImportedNotAdopted {
+            file: "docs/plans/p.md".into()
+        })
+    );
+    mark(&mut fx, true);
+    fx.claim(&a, &t);
+}
+
 /// C7: reassign never reopens a closed task.
 #[test]
 fn reassign_of_a_done_task_is_refused() {
