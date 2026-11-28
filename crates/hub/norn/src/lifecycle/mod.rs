@@ -1,0 +1,142 @@
+//! The lifecycles of norn's entities: one state type per kind, its exits, and one `transition` per kind that is the
+//! only writer of that state (`drgnx/AGENTS.md`, "State: one owner, one writer").
+//!
+//! - **Store:** the urdr `entity` row (`task`, `merge`, `lane`, `flake`, `grant`) or the `card` row. Its `status`
+//!   column is the state's word and `data.state` its typed fields; nothing else holds the state.
+//! - **One writer:** `<kind>::transition(tx, id, event, caller)`, in the caller's tx, with the event row and the
+//!   notices in that same tx. The event is checked against the state's exits ([`Exit`]) and the caller's class.
+//! - **Parsing:** `<kind>::of` answers [`Corrupt`] for a row it cannot read; there is no fallback state.
+//! - **Bounds:** every open state has a stored bound (`until`, `since`) or waits only on the user; the hub's timer
+//!   fires the bound as an event.
+
+pub mod card;
+pub mod flake;
+pub mod grant;
+pub mod lane;
+pub mod merge;
+pub mod task;
+
+use std::fmt;
+
+use urdr::graph::WriteError;
+
+/// One row of a kind's exit table: from the state FROM, the event EVENT may lead to one of TO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exit {
+    pub from: &'static str,
+    pub event: &'static str,
+    pub to: &'static [&'static str],
+}
+
+/// The states of TABLE that event EVENT may lead to from FROM; empty when it has no exit there.
+pub fn exits(table: &[Exit], from: &str, event: &str) -> &'static [&'static str] {
+    table
+        .iter()
+        .find(|e| e.from == from && e.event == event)
+        .map_or(&[], |e| e.to)
+}
+
+/// A reason: never empty, one paragraph at most ([`crate::tracker::TEXT_MAX`] characters).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reason(String);
+
+impl Reason {
+    /// TEXT as a reason; refused when it is empty or too long.
+    pub fn new(text: &str) -> Result<Reason, Refused> {
+        let t = text.trim();
+        if t.is_empty() || t.chars().count() > crate::tracker::TEXT_MAX {
+            return Err(Refused::NoReason);
+        }
+        Ok(Reason(t.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A row whose state cannot be read: reported by name, refused for writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Corrupt {
+    pub kind: &'static str,
+    pub id: String,
+    /// The `status` word as stored.
+    pub word: String,
+    /// What is wrong with it.
+    pub why: String,
+}
+
+/// Why a transition was refused: typed, so a view can say it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refused {
+    /// The state has no exit for the event.
+    NoExit {
+        kind: &'static str,
+        from: &'static str,
+        event: &'static str,
+    },
+    /// The event needs the user's class.
+    UserOnly { event: &'static str },
+    /// The event needs the owner (a task's holder, a lane's agent, a card's asker).
+    NotOwner { owner: String },
+    /// No such entity (or not in the caller's scope).
+    Missing { kind: &'static str, id: String },
+    /// A reason was needed and none (or an empty one) was given.
+    NoReason,
+    /// `**Status:** blocked — REASON` names no task, no merge and not the user, so it maps to no state.
+    BlockedOnNothing { reason: String },
+    /// The event names a task, merge, card or run that is not one (or not live).
+    BadTarget { what: &'static str, id: String },
+    /// The row cannot be read.
+    Corrupt(Corrupt),
+    /// The store failed.
+    Store(WriteError),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::NoExit { kind, from, event } => {
+                write!(f, "a {kind} that is {from} has no `{event}`")
+            }
+            Refused::UserOnly { event } => write!(f, "only the user may `{event}`"),
+            Refused::NotOwner { owner } => write!(f, "only {owner} may change this"),
+            Refused::Missing { kind, id } => write!(f, "no such {kind}: {id}"),
+            Refused::NoReason => f.write_str("a reason is needed"),
+            Refused::BlockedOnNothing { reason } => write!(
+                f,
+                "\"blocked — {reason}\" names no task, merge or the user: say what it waits on"
+            ),
+            Refused::BadTarget { what, id } => write!(f, "{id} is not a live {what}"),
+            Refused::Corrupt(c) => write!(
+                f,
+                "{} {} cannot be read (status {:?}: {})",
+                c.kind, c.id, c.word, c.why
+            ),
+            Refused::Store(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl From<WriteError> for Refused {
+    fn from(e: WriteError) -> Self {
+        Refused::Store(e)
+    }
+}
+
+impl From<urdr::SqliteError> for Refused {
+    fn from(e: urdr::SqliteError) -> Self {
+        Refused::Store(WriteError::from(e))
+    }
+}
+
+impl From<Refused> for WriteError {
+    fn from(r: Refused) -> Self {
+        match r {
+            Refused::Store(e) => e,
+            other => WriteError::Refused(other.to_string()),
+        }
+    }
+}
