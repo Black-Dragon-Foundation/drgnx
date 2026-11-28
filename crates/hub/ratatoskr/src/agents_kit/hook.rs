@@ -137,7 +137,7 @@ impl Context {
     }
 
     /// P as an absolute path from D (`~` is the home; `.` and `..` folded, as the shell's `cd` does).
-    pub(super) fn norm(&self, d: &str, p: &str) -> String {
+    pub fn norm(&self, d: &str, p: &str) -> String {
         let p = if p == "~" {
             self.home.display().to_string()
         } else if let Some(rest) = p.strip_prefix("~/") {

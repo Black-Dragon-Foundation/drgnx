@@ -125,6 +125,9 @@ fn sh(word: &str) -> String {
     }
 }
 
+/// One hook entry of Claude's settings: the agent's event, the tool matcher if any, and the command.
+type HookEntry = (&'static str, Option<&'static str>, String);
+
 /// What one setup writes, before it is compared with what is there.
 struct Wanted {
     /// The servers: name and entry, in the kind's own shape.
@@ -135,7 +138,7 @@ struct Wanted {
     /// Text files written whole: path and text (skills, the opencode plugin).
     files: Vec<(PathBuf, String)>,
     /// Claude's settings file and the hook entries `(agent event, matcher, command)`, if the kind has hooks in settings.
-    hook: Option<(PathBuf, Vec<(&'static str, Option<&'static str>, String)>)>,
+    hook: Option<(PathBuf, Vec<HookEntry>)>,
     /// The instructions file and the block, if any.
     block: Option<(PathBuf, String)>,
 }
