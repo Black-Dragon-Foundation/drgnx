@@ -4632,6 +4632,14 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   passing ends its consumer as infra) in one transaction; an event the phase can't take is refused and nothing is
   written. `submit` refuses a need the store doesn't hold (never read as met). An ended job stays in the table
   (`prune` drops those older than `jobs.ended-days`), so a consumer submitted later reads its end.
+- **Durability** (data-flow design §8.1: an outward effect never runs before its commit is durable): the store's own
+  connection is WAL with `synchronous = NORMAL`, so the file is whole after any crash and a power loss may drop only
+  the last commits. The one commit an outward, at-most-once effect follows, a `Placed` (the launch here, the offer sent
+  to a runner, a server's start), is made at `synchronous = FULL` (`Durable`), and its fsync carries the commits before
+  it. So a runner never reports a job that a hub back from a power loss doesn't hold, and what a power loss may drop
+  (an entry, why a job was placed, an acceptance) was followed by nothing outward: the restart story holds. One fsync a
+  start, where every commit at FULL made three (29 ms a start against 5). Test:
+  `only_a_placing_commits_durably_and_before_its_effect` [D].
 - **Artifacts** (`job_artifact`): each key and role's row names its build job, where it was evicted, its pins and last
   use. Where an artifact is is a view of its builder's phase: present where it passed (unless evicted there), building
   while it lives, else absent. A job runs only where every artifact it uses is (`Store::hosts_of`, the intersection;

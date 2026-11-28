@@ -25,6 +25,10 @@ trust, profile, features, island and IO limit stay as they were, and nothing nee
 `old bundle:` line saying why. Fix the cause, then run `drgnx runner upgrade NAME` to copy it again now. The old
 bundle's folder goes at the runner's next cleanup.
 
+The upgrade to the hub's job store (this release) starts it empty: jobs queued at the upgrade are lost (start them
+again), and the hub builds each artifact again the first time a job needs it. On a runner that holds the artifact already,
+the build passes and the runner keeps its copy (`already-present`).
+
 `drgnx runner upgrade NAME` lets the runner's jobs finish first: no new job goes there, and the upgrade waits for the
 ones running, up to 30 minutes. If any still run after that, the upgrade is refused and names them, and the runner
 keeps its old bundle and takes jobs again. Stopping the command (Ctrl-C) puts the runner back the same way.

@@ -62,6 +62,27 @@ pub struct Write {
     pub sync: i64,
 }
 
+/// The commit an outward, at-most-once effect follows (a placing: the launch here, the offer sent to a runner) is
+/// durable before the effect runs (data-flow design §8.1): `synchronous = FULL` while this lives, NORMAL again after.
+/// Its fsync carries the NORMAL commits before it too. So a runner never reports a job a hub that lost power doesn't
+/// hold, and what a power loss may drop was followed by nothing outward (the restart story holds).
+struct Durable<'a>(&'a urdr::Connection);
+
+impl<'a> Durable<'a> {
+    fn on(c: &'a urdr::Connection) -> villa::Result<Durable<'a>> {
+        c.pragma_update(None, "synchronous", "FULL").map_err(db)?;
+        Ok(Durable(c))
+    }
+}
+
+impl Drop for Durable<'_> {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.pragma_update(None, "synchronous", "NORMAL") {
+            tracing::warn!("runtime.db: synchronous back to NORMAL: {e}");
+        }
+    }
+}
+
 /// The `synchronous` level a commit on C runs at now (the tests read it; elsewhere 0).
 #[cfg(test)]
 fn sync_of(c: &urdr::Connection) -> i64 {
@@ -124,13 +145,15 @@ fn put(tx: &urdr::Connection, j: &Job, was: Option<&Phase>, at: u64) -> villa::R
 }
 
 impl Store {
-    /// The store on the `runtime.db` at PATH (made and migrated when needed).
+    /// The store on the `runtime.db` at PATH (made and migrated when needed). Its commits are WAL with `synchronous =
+    /// NORMAL`: the file is whole after any crash, and a power loss may drop the last commits; the one an outward
+    /// effect follows is made durable first ([`Durable`]).
     pub fn open(path: &Path) -> villa::Result<Store> {
         let c = urdr::open_store(&urdr::StoreSpec {
             path: path.to_path_buf(),
             mode: urdr::Mode::ReadWrite {
                 file_mode: 0o600,
-                synchronous_full: true,
+                synchronous_full: false,
             },
             migrations: vitni::runtime_db::MIGRATIONS,
         })
@@ -481,6 +504,11 @@ impl Store {
                 site.name()
             )));
         }
+        // a placing is followed by its launch or its offer: durable first
+        let _durable = match &ev {
+            Event::Placed { .. } => Some(Durable::on(&self.c)?),
+            _ => None,
+        };
         let tx = self.c.unchecked_transaction().map_err(db)?;
         let mut out = vec![];
         let mut written = vec![];
