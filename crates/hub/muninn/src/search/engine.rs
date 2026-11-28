@@ -1126,6 +1126,13 @@ impl Owner {
     /// Fills the free slots until nothing more can move: a waiting question first, then the next document request
     /// while no question is in flight or waiting, and a start when a job needs one and no request is in flight.
     fn schedule(&mut self, w: &mut Slots, ptx: &mpsc::UnboundedSender<Progress>) {
+        // the hold is the waiting document request's: one whose caller gave up leaves none, even when its going is
+        // read after the next command (the select's order)
+        if self.held().is_some() && !w.doc.as_ref().is_some_and(|d| !d.answer.is_closed()) {
+            w.doc = None;
+            w.doc_step = None;
+            self.set_held(None);
+        }
         loop {
             if w.start.is_some() {
                 return;
