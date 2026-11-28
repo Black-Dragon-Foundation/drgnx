@@ -316,11 +316,12 @@ pub fn answer(
     let Some(keys) = uc.keys(stage, &units) else {
         return Answer::off();
     };
-    // a gate stage whose whole-tree record is missing runs whole, whatever its units have
+    // a gate stage whose whole-tree record is missing, or older than the stage's max-age, runs whole, whatever its
+    // units have
     let whole_missing = uc.whole_if_missing
-        && uc
-            .whole_key(stage)
-            .is_some_and(|k| have(passkey::PROJECT, &k).is_none());
+        && uc.whole_key(stage).is_some_and(|k| {
+            have(passkey::PROJECT, &k).is_none_or(|at| !passkey::fresh_enough(at, now, uc.max_age))
+        });
     let fresh = fresh || whole_missing;
     let plan = passkey::plan(&PlanIn {
         keys: Some(&keys),
