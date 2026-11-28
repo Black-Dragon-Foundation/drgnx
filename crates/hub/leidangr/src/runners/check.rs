@@ -769,14 +769,12 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     };
     // a gate's records must satisfy `jobs green`, which takes a record within the gate's `max-age` of the stage: the
     // check keeps them to the same age, so a stage green finds too old runs again instead of skipping on it
-    let gate_age = (cx.req.role == forseti::Role::Gate)
+    let gate_entry = (cx.req.role == forseti::Role::Gate)
         .then(|| super::green::gate_stages(&found.pack).ok())
         .flatten()
-        .and_then(|g| {
-            g.into_iter()
-                .find(|(s, _)| *s == w.stage)
-                .and_then(|(_, a)| a)
-        });
+        .and_then(|g| g.into_iter().find(|(s, _)| *s == w.stage));
+    let gate_age = gate_entry.as_ref().and_then(|(_, a)| *a);
+    let in_gate = gate_entry.is_some();
     let job = PackJob {
         stage: w.stage.clone(),
         check: cx.req.check.to_string(),
@@ -819,6 +817,9 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 };
+                // a gate stage with `key-paths` is asked for its whole-tree record: a run that finds it missing runs
+                // every unit, so `jobs green --run` makes what green asks for
+                u.whole_if_missing = in_gate;
                 u
             })
         },

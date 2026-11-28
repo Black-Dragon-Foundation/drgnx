@@ -133,6 +133,8 @@ pub struct LocalRunner {
     warned: AtomicBool,
     /// The jobs' folder: its file system is the disk the guard keeps.
     root: PathBuf,
+    /// Where the power supplies are read from when the probe is down (`/sys`).
+    sys_root: PathBuf,
     /// When the ladder last stopped a job (seconds since the epoch; 0: never).
     last_kill: AtomicU64,
     /// The runner settings that change admission here, read at every try so a change reaches the jobs already waiting
@@ -172,6 +174,20 @@ impl LocalRunner {
         match own.with_max_job_mib((ceiling > 0).then_some(ceiling)) {
             Ok(l) => l,
             Err(_) => own,
+        }
+    }
+
+    /// Whether this machine is on mains power now, read from the power supplies without a probe (true when they can't
+    /// be read, as on a desktop); the probe-less fallback applies the battery rule with it.
+    fn on_ac(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            sleipnir::linux::probe::power_at(&self.sys_root).on_ac
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _only_when_used_elsewhere = &self.sys_root;
+            true
         }
     }
 
@@ -258,6 +274,7 @@ impl LocalRunner {
             probe,
             warned: AtomicBool::new(false),
             root: folder.to_path_buf(),
+            sys_root: PathBuf::from("/sys"),
             last_kill: AtomicU64::new(0),
             battery_ok: AtomicBool::new(false),
             heavy_until: AtomicU64::new(0),
@@ -391,13 +408,9 @@ impl LocalRunner {
         }
         // the count admits, but the laptop's own rules hold: light jobs only, the battery rule, its ceiling
         self.note_degraded();
-        admit_on(
-            job,
-            eff,
-            exp,
-            &counted(running, last, now),
-            &self.fallback_limits(),
-        )
+        let mut m = counted(running, last, now);
+        m.on_ac = self.on_ac();
+        admit_on(job, eff, exp, &m, &self.fallback_limits())
     }
 
     #[cfg(target_os = "linux")]
@@ -587,10 +600,14 @@ pub fn admit_on(
     let budget = forseti::budget(m, limits);
     forseti::admit(job, eff, exp, m, &budget, limits)?;
     Ok(if limits.fixed_slots.is_some() {
+        // the runner's per-job ceiling holds under a count too
+        let cap = limits
+            .max_job_mib
+            .map_or(job.spec.mem_mib.max, |c| job.spec.mem_mib.max.min(c));
         Grant {
             cores: job.spec.cores.min,
-            mem_cap_mib: job.spec.mem_mib.max,
-            reserve_mib: job.spec.mem_mib.min,
+            mem_cap_mib: cap,
+            reserve_mib: job.spec.mem_mib.min.min(cap),
         }
     } else {
         forseti::admit::size_capped(job, exp, &budget, 1, limits.max_job_mib)
@@ -770,6 +787,78 @@ mod tests {
         r.note_degraded();
         let line = r.degraded().expect("the machine says its probe is down");
         assert!(line.contains("light"), "{line}");
+    }
+
+    /// [D] pure (Review 22 second pass, nit 4): with the probe down the battery rule reads the real power supplies, so a
+    /// laptop on battery holds a job, and on mains takes it
+    #[test]
+    fn a_down_probe_still_holds_jobs_on_battery() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = LocalRunner::new(Admission::Live, dir.path());
+        #[cfg(target_os = "linux")]
+        {
+            r.probe = None;
+        }
+        let sys = dir.path().join("sys");
+        for (name, kind, online) in [("BAT0", "Battery", None), ("AC", "Mains", Some("0"))] {
+            let p = sys.join("class/power_supply").join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            crate::fsio::write(p.join("type"), format!("{kind}\n")).unwrap();
+            if let Some(o) = online {
+                crate::fsio::write(p.join("online"), format!("{o}\n")).unwrap();
+            }
+        }
+        r.sys_root = sys.clone();
+        let admit = |r: &LocalRunner| {
+            r.admit(
+                &job(),
+                Priority::P3,
+                &unknown(),
+                &[],
+                LastStart::default(),
+                1000,
+            )
+        };
+        assert_eq!(admit(&r), Err(WaitReason::OnBattery));
+        crate::fsio::write(sys.join("class/power_supply/AC/online"), "1\n").unwrap();
+        assert!(admit(&r).is_ok());
+    }
+
+    /// [D] pure (Review 22 second pass, nit 4): under a count the per-job ceiling caps the grant, and the reserve never
+    /// passes the cap
+    #[test]
+    fn a_counted_grant_never_passes_the_per_job_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = LocalRunner::new(Admission::Live, dir.path());
+        r.set_max_job_mib(Some(2048));
+        let mut j = job();
+        j.spec.mem_mib = forseti::Range {
+            min: 1024,
+            max: 8192,
+        };
+        let g = admit_on(
+            &j,
+            Priority::P3,
+            &unknown(),
+            &laptop(1000),
+            &r.fallback_limits(),
+        )
+        .unwrap();
+        assert_eq!(g.mem_cap_mib, 2048);
+        assert!(g.reserve_mib <= 2048);
+        j.spec.mem_mib = forseti::Range {
+            min: 4096,
+            max: 8192,
+        };
+        let g = admit_on(
+            &j,
+            Priority::P3,
+            &unknown(),
+            &laptop(1000),
+            &r.fallback_limits(),
+        )
+        .unwrap();
+        assert_eq!((g.mem_cap_mib, g.reserve_mib), (2048, 2048));
     }
 
     /// [D] pure (Task 33): the ladder's line names its level and the jobs it guards

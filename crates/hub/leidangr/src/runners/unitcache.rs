@@ -47,6 +47,10 @@ pub struct UnitCache {
     pub template: Vec<String>,
     /// The check asked for rows (`STAGE=A,B`): the stage never skips or records.
     pub filtered: bool,
+    /// A gate stage: when its whole-tree record (a stage with `key-paths`) is missing, every unit runs and is recorded,
+    /// so the record `jobs green` asks for gets written.
+    #[serde(default)]
+    pub whole_if_missing: bool,
     /// The tree the keys are of (the frozen tree's key): what the unit list is stored under.
     pub tree_key: String,
     /// `(path, git blob id)` of the frozen tree's files, for the keys; not stored.
@@ -196,6 +200,7 @@ impl UnitCache {
             },
             template: template.to_vec(),
             filtered,
+            whole_if_missing: false,
             tree_key: tree_key.to_string(),
             files: Some(files),
         })
@@ -311,6 +316,12 @@ pub fn answer(
     let Some(keys) = uc.keys(stage, &units) else {
         return Answer::off();
     };
+    // a gate stage whose whole-tree record is missing runs whole, whatever its units have
+    let whole_missing = uc.whole_if_missing
+        && uc
+            .whole_key(stage)
+            .is_some_and(|k| have(passkey::PROJECT, &k).is_none());
+    let fresh = fresh || whole_missing;
     let plan = passkey::plan(&PlanIn {
         keys: Some(&keys),
         fresh,
@@ -434,15 +445,18 @@ pub fn rows_of(result: &serde_json::Value) -> Vec<Row> {
             a.iter()
                 .filter_map(|r| {
                     let name = r["name"].as_str()?;
-                    let verdict = match r["verdict"].as_str()? {
-                        "pass" => RowVerdict::Pass,
-                        "fail" => RowVerdict::Fail,
-                        _ => RowVerdict::Skip,
+                    // a verdict is a pass or a skip only when it says so: `crash` and anything unknown fail the row,
+                    // so a unit with such a row is never recorded
+                    let (verdict, class) = match r["verdict"].as_str()? {
+                        "pass" => (RowVerdict::Pass, None),
+                        "skip" => (RowVerdict::Skip, None),
+                        "crash" => (RowVerdict::Fail, Some(forseti::RowClass::Crash)),
+                        _ => (RowVerdict::Fail, None),
                     };
                     Some(Row {
                         name: name.to_string(),
                         verdict,
-                        class: None,
+                        class,
                         missing: vec![],
                         excerpt: None,
                         classname: None,
@@ -615,6 +629,71 @@ mod tests {
             .run
             .unwrap();
         assert!(plain.whole.is_none());
+    }
+
+    /// [D] pure (Review 22 second pass, blocker): a `crash` row, or one with a verdict nobody knows, fails its row, so
+    /// its unit is not recorded, even in a job that ended red with the other rows passing
+    #[test]
+    fn a_crashed_row_keeps_its_unit_unrecorded() {
+        let uc = cache(tree(), false);
+        let none = |_: &str, _: &str| None;
+        let run = answer(&uc, "nextest", METADATA, false, 1, &none)
+            .run
+            .unwrap();
+        let (a, b) = (run.units[0].name.clone(), run.units[1].name.clone());
+        let result = serde_json::json!({"rows": [
+            {"name": format!("{a}::t"), "verdict": "pass"},
+            {"name": format!("{b}::t"), "verdict": "pass"},
+            {"name": format!("{b}::segv"), "verdict": "crash"},
+            {"name": format!("{a}::s"), "verdict": "skip"},
+        ]});
+        let rows = rows_of(&result);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.verdict == RowVerdict::Fail)
+                .count(),
+            1
+        );
+        let got = recordable(&run, &rows, false, &[]);
+        assert!(got.iter().any(|(u, _, _)| *u == a), "{got:?}");
+        assert!(!got.iter().any(|(u, _, _)| *u == b), "{got:?}");
+        let odd = serde_json::json!({"rows": [{"name": format!("{a}::t"), "verdict": "weird"}]});
+        assert_eq!(rows_of(&odd)[0].verdict, RowVerdict::Fail);
+    }
+
+    /// [D] pure (Review 22 second pass, should-fix): a gate stage's run with the whole-tree record missing runs every
+    /// unit and records them and the whole tree; with the record there it is the partial plan as before
+    #[test]
+    fn a_gate_run_without_the_whole_record_runs_everything() {
+        let mut uc = claimed(tree());
+        uc.whole_if_missing = true;
+        let whole = uc.whole_key("conformance").unwrap();
+        let units = read_units("lines", METADATA).unwrap();
+        let keys = uc.keys("conformance", &units).unwrap();
+        let first = units[0].name.clone();
+        // every unit has a record, the whole tree has none
+        let units_only = |u: &str, k: &str| {
+            (u != "." && keys.get(u).map(String::as_str) == Some(k)).then_some(5)
+        };
+        let a = answer(&uc, "conformance", METADATA, false, 10, &units_only);
+        let run = a.run.unwrap();
+        assert!(!a.skip, "a gate with no whole record never skips");
+        assert_eq!(run.record.len(), run.units.len());
+        assert!(run.cached.is_empty());
+        // the whole record there: every unit recorded too, so the stage is cached
+        let all = |_: &str, _: &str| Some(5);
+        assert!(answer(&uc, "conformance", METADATA, false, 10, &all).skip);
+        // not a gate stage: the old plan, a recorded unit is left out
+        uc.whole_if_missing = false;
+        let only_first = |u: &str, k: &str| {
+            (u == first && keys.get(u).map(String::as_str) == Some(k)).then_some(5)
+        };
+        let b = answer(&uc, "conformance", METADATA, false, 10, &only_first)
+            .run
+            .unwrap();
+        assert!(!b.record.contains(&first));
+        assert!(!whole.is_empty());
     }
 
     /// [D] a pass records every unit it ran; a red run only the units whose rows all passed.

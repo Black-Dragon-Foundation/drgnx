@@ -259,29 +259,7 @@ impl Probe {
     /// The power supplies: whether one is a battery, and whether the machine is on mains power (true with no supply
     /// at all, as a desktop is).
     pub fn power(&self) -> Power {
-        let mut p = Power {
-            battery: false,
-            on_ac: true,
-        };
-        let mut mains_online = false;
-        let Ok(dir) = fs::read_dir(self.sys_root.join("class/power_supply")) else {
-            return p;
-        };
-        for e in dir.flatten() {
-            let read = |f: &str| {
-                // `class/power_supply/NAME` is a link into the device tree
-                crate::fsio::read_sys_to_string(&self.sys_root, e.path().join(f))
-                    .map(|s| s.trim().to_string())
-            };
-            match read("type").as_deref() {
-                Ok("Battery") => p.battery = true,
-                Ok("Mains") | Ok("USB") => mains_online |= read("online").is_ok_and(|s| s == "1"),
-                _ => {}
-            }
-        }
-        // with a battery, mains power counts only when a supply says it is online
-        p.on_ac = !p.battery || mains_online;
-        p
+        power_at(&self.sys_root)
     }
 
     /// The CPUs online, as the kernel lists them (`0-7,16`).
@@ -698,6 +676,34 @@ impl PsiTrigger {
 pub struct Power {
     pub battery: bool,
     pub on_ac: bool,
+}
+
+/// The power supplies under SYS_ROOT (`/sys`): whether one is a battery, and whether the machine is on mains power
+/// (true with no supply at all, as a desktop is).
+pub fn power_at(sys_root: &std::path::Path) -> Power {
+    let mut p = Power {
+        battery: false,
+        on_ac: true,
+    };
+    let mut mains_online = false;
+    let Ok(dir) = fs::read_dir(sys_root.join("class/power_supply")) else {
+        return p;
+    };
+    for e in dir.flatten() {
+        let read = |f: &str| {
+            // `class/power_supply/NAME` is a link into the device tree
+            crate::fsio::read_sys_to_string(sys_root, e.path().join(f))
+                .map(|s| s.trim().to_string())
+        };
+        match read("type").as_deref() {
+            Ok("Battery") => p.battery = true,
+            Ok("Mains") | Ok("USB") => mains_online |= read("online").is_ok_and(|s| s == "1"),
+            _ => {}
+        }
+    }
+    // with a battery, mains power counts only when a supply says it is online
+    p.on_ac = !p.battery || mains_online;
+    p
 }
 
 /// The runner folder's filesystem, in whole GB.
