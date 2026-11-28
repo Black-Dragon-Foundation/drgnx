@@ -118,6 +118,11 @@ By default the fastest GPU runs. When more usable GPUs exist, `doctor` lists the
 `"all"`, `"top:2"` or `"ids:CUDA0,CUDA1"`. Each runs its own engine on its own device, and batches go to each by its
 measured speed. `CUDA_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` are respected.
 
+On an NVIDIA card the engine's release has no compiled kernels for (an RTX 2060, Turing, is one), the driver compiles
+them on first use and keeps them in `~/.nv/ComputeCache`. The first index after an install or a driver update waits
+for that once: about 70 s on an RTX 2060 Max-Q, the GPU idle meanwhile. Later starts read the cache: the same first
+index then took 23 s (12 chunks a second).
+
 ### The notice for more GPUs
 
 When Hrafn finds usable GPUs beyond the fastest, the editor shows one notice, once for that set of GPUs. It names them and offers
