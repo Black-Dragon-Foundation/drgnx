@@ -230,7 +230,7 @@ impl Session {
 
     /// Take grant ID back (`agents/grants/revoke`): the hub asks again for a matching request from now on.
     pub async fn revoke_grant(&self, id: &str) -> Result<runstav::methods::agents::Revoked, Error> {
-        let live = life::process(&lock(&self.state).row.life).is_some();
+        let live = life::process(&lock(&self.state).life()).is_some();
         let (g, out) = self
             .grants
             .revoke(id, live)

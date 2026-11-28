@@ -344,6 +344,12 @@ pub enum Event {
     JobsRunning,
     /// A timer an [`Effect::Arm`] set is due.
     Due(Timer),
+    /// What the process's turn core keeps (its turn, queue and holds) goes to the row, to be written: a step the core
+    /// took outside a transition (a wheel's take, a Stop's deadline) reaches the store this way.
+    Persist,
+    /// The launch under way is told ITEM first (a fork's summary, a fresh start's notice), the queue held when HOLD
+    /// (a summary that waits for the user's message).
+    Told { item: Option<Queued>, hold: bool },
 }
 
 /// The timers a session arms.
@@ -601,8 +607,13 @@ fn prompt(
 
 fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Policy) -> Vec<Effect> {
     match ev {
-        // with no process, the core is the last one's, parked (nothing starts on it): what it keeps goes to the row,
-        // for the next process's core
+        // with no process the row holds the queue: the event goes through a parked core made from it (nothing starts
+        // on it), and what that keeps goes back to the row, for the next process's core
+        Event::Turn(ev) if process(&row.life).is_none() => {
+            let mut parked = core_of(row);
+            parked.park();
+            through_core(row, &mut parked, ev, now, policy)
+        }
         Event::Turn(ev) => through_core(row, core, ev, now, policy),
         Event::JobsRunning => {
             if process(&row.life).is_none() || core.status() != SessionStatus::Idle {
@@ -790,6 +801,26 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             row.life = Life::Closed {
                 why: CloseWhy::Detached,
             };
+            Vec::new()
+        }
+        Event::Persist => {
+            if process(&row.life).is_some() {
+                row.turn = core.mark();
+                row.holds = core.holds();
+                row.queue = core.kept();
+            }
+            Vec::new()
+        }
+        Event::Told { item, hold } => {
+            if !matches!(row.life, Life::Starting { .. } | Life::Resuming { .. }) {
+                return Vec::new();
+            }
+            if let Some(item) = item {
+                row.queue.push_front(item);
+            }
+            if hold {
+                row.holds.insert(Hold::UserStop);
+            }
             Vec::new()
         }
     }

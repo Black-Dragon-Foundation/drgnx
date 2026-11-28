@@ -302,13 +302,32 @@ pub(super) async fn last_step(db: &norn::store::CoordDb, sid: &str) -> i64 {
     .unwrap_or(0)
 }
 
-/// The row a launch lands on: FROM's own, when it is resuming (a resume in the hub, a swap); else KEPT, the row a
-/// restart reads back, through the restart rules at NOW (none kept: a new session's).  None when it is not to launch.
-fn launch_row(from: Option<&Arc<Session>>, kept: Option<life::Row>, now: u64) -> Option<life::Row> {
+/// The row cell a launch lands on, and its epoch: FROM's own cell (no copy: what reaches FROM while the launch runs is
+/// in it), when it is resuming (a resume in the hub, a swap); else a cell of KEPT, the row a restart reads back,
+/// through the restart rules at NOW (none kept: a new session's).  None when it is not to launch.
+fn launch_row(
+    from: Option<&Arc<Session>>,
+    kept: Option<life::Row>,
+    now: u64,
+) -> Option<(Arc<Mutex<life::Row>>, u64)> {
+    let epoch_of = |r: &life::Row| match r.life {
+        life::Life::Starting { epoch } | life::Life::Resuming { epoch, .. } => Some(epoch),
+        _ => None,
+    };
     if let Some(s) = from {
-        let r = s.row();
-        return matches!(r.life, life::Life::Resuming { .. }).then_some(r);
+        let cell = s.row_cell();
+        let epoch = matches!(lock(&cell).life, life::Life::Resuming { .. })
+            .then(|| epoch_of(&lock(&cell)))
+            .flatten()?;
+        return Some((cell, epoch));
     }
+    let r = launch_kept(kept, now)?;
+    let epoch = epoch_of(&r)?;
+    Some((Arc::new(Mutex::new(r)), epoch))
+}
+
+/// KEPT through the restart rules at NOW (none kept: a new session's row); none when it is not to launch.
+fn launch_kept(kept: Option<life::Row>, now: u64) -> Option<life::Row> {
     let Some(kept) = kept else {
         return Some(life::Row::new());
     };
@@ -364,15 +383,11 @@ pub async fn relaunch(
         ),
         None => (Value::Null, None),
     };
-    let Some(life_row) = launch_row(from.as_ref(), kept_row, now_ms()) else {
+    let Some((cell, epoch)) = launch_row(from.as_ref(), kept_row, now_ms()) else {
         return Err(invalid(
             "sid",
             format!("session {sid} is not waiting to launch"),
         ));
-    };
-    let epoch = match life_row.life {
-        life::Life::Starting { epoch } | life::Life::Resuming { epoch, .. } => epoch,
-        _ => 0,
     };
     // a worker a manager started gets back what the manager delegated, before its first tool call
     if parent.is_some() {
@@ -555,19 +570,26 @@ pub async fn relaunch(
     // the queue and the holds as the row keeps them (a restart's through its rules: a pause on a turn that is gone
     // drops with it, a wheel being taken is held), what it is told first at the queue's front (a fork's, a fresh
     // start's), held when a fork's summary waits for the user's message; the core is made from it as the launch lands
-    let mut life_row = life_row;
-    if let Some(text) = told {
-        life_row.queue.push_front(Queued {
-            text,
-            origin: Origin::Hub,
-            steer: false,
-            key: None,
-        });
-    }
-    if hold {
-        life_row.holds.insert(life::Hold::UserStop);
-    }
-    let first = s.landed(life_row);
+    let told = told.map(|text| Queued {
+        text,
+        origin: Origin::Hub,
+        steer: false,
+        key: None,
+    });
+    let Some(first) = s.landed(cell, epoch, told, hold) else {
+        // a stop or a kill reached the session while its agent launched: the session has ended, and the process
+        // that came up goes with no session to serve
+        tracing::info!(
+            sid,
+            epoch,
+            "the session ended while it launched; its new process goes"
+        );
+        s.end_launched().await;
+        return Err(invalid(
+            "sid",
+            format!("session {sid} ended while it launched"),
+        ));
+    };
     // the user held its wheel when the hub ended: still held, from the same snapshot
     if lock(&s.state).core.wheel().is_some() {
         s.pair.hold(&sid, true);
@@ -669,10 +691,13 @@ async fn join(
         {
             return Ok(s);
         }
-        if !matches!(
-            old.row().life,
+        // the row is shared: the launch has landed on it before the hub's table has its object
+        let life = old.row().life;
+        let pending = matches!(
+            life,
             life::Life::Starting { .. } | life::Life::Resuming { .. }
-        ) {
+        ) || life::process(&life).is_some_and(|e| e >= epoch);
+        if !pending {
             return Err(internal(format!("session {} cannot be resumed", old.id)));
         }
         if watch.changed().await.is_err() {

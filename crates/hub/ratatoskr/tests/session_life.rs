@@ -2,14 +2,15 @@
 //!
 //! A session's life (`einherjar::session::life`) over random sequences of what happens to a session: the user's sends,
 //! stops, kills and pauses, the agent's answers and exits, launches that land or fail, wakes, swaps, broken locks,
-//! timers and hub restarts, under every `agents.after-exit`.  The invariants of the state rule (every non-terminal
+//! timers and hub restarts, under every `agents.after-exit`; whatever reaches the session while a launch is under way
+//! (the resume window: a send, a stop, a kill, what the launch is told) lands in its one row.  The invariants of the state rule (every non-terminal
 //! state has a reason, everything settles at an end or a user wait, stop works from every state, restart is
 //! idempotent, each cleanup list runs once) hold after every step.  Here, not in einherjar, so that the property test
 //! uses the workspace's proptest without a new dependency.
 
 use einherjar::session::life::{
     AfterExit, AgentExit, Effect, EndReason, Event, LaunchFail, Life, Policy, RELAUNCH_WINDOW,
-    ResumeCause, Row, Stamp, SwapKind, WaitsOn, core_of, restart, transition, waiting_on,
+    ResumeCause, Row, Stamp, SwapKind, WaitsOn, core_of, process, restart, transition, waiting_on,
 };
 use einherjar::session::turn_core::{HoldSource, KillWhy, TurnCore, TurnEffect, TurnEvent};
 use fylgja::queue::{Origin, Queued};
@@ -45,6 +46,12 @@ enum Op {
     Detach,
     Reattach,
     LockBroken,
+    /// A launch under way is told something first (a fork's summary, held when HOLD).
+    Told {
+        hold: bool,
+    },
+    /// The core's turn, queue and holds written to the row.
+    Persist,
     Tick(u32),
     FireTimers,
     Restart,
@@ -71,6 +78,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Detach),
         1 => Just(Op::Reattach),
         1 => Just(Op::LockBroken),
+        1 => any::<bool>().prop_map(|hold| Op::Told { hold }),
+        1 => Just(Op::Persist),
         2 => (0u32..2_000_000).prop_map(Op::Tick),
         2 => Just(Op::FireTimers),
         1 => Just(Op::Restart),
@@ -311,6 +320,11 @@ impl Model {
             Op::Detach => self.apply(Event::Detach(SwapKind::Rewind)),
             Op::Reattach => self.apply(Event::Reattach),
             Op::LockBroken => self.apply(Event::LockBroken("mode".into())),
+            Op::Told { hold } => self.apply(Event::Told {
+                item: Some(item("told", Origin::Hub, None)),
+                hold,
+            }),
+            Op::Persist => self.apply(Event::Persist),
             Op::Tick(ms) => {
                 self.now += u64::from(ms);
                 Ok(())
@@ -393,6 +407,14 @@ impl Model {
             return Err(format!(
                 "{recent} relaunches over the limit {}",
                 self.policy.relaunch_limit
+            ));
+        }
+        // 5. the resume window: a process runs exactly when the row says one does (a launch that lands after a stop or
+        // a kill installs nothing, and the shell ends its process)
+        if self.running != process(life) {
+            return Err(format!(
+                "a process of {:?} runs, the row says {life:?}",
+                self.running
             ));
         }
         // 6. each cleanup list once where it is due, nothing after the end

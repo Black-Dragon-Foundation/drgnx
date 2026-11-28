@@ -46,6 +46,15 @@ impl Session {
         self.changed();
     }
 
+    /// A launch landed on a row that no longer waits on it (a stop or a kill came first, and ended the session with its
+    /// lists): its process's list, the group at once, so no process is left over, and what its object took as it was
+    /// made ([`super::spawn::assemble`]: the identity, the budget scope) given back.  The row is not touched.
+    pub(super) async fn end_launched(self: &Arc<Self>) {
+        self.process_gone(Going::Killed).await;
+        self.identities.free(&self.id);
+        self.budgets.unenroll(&self.scope());
+    }
+
     /// What is bound to its process, gone.
     async fn process_gone(self: &Arc<Self>, going: Going) {
         match going {

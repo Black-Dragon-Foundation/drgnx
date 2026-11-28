@@ -276,7 +276,7 @@ impl Session {
                     let (gone, ending, stop_due) = {
                         let st = lock(&self.state);
                         (
-                            life::process(&st.row.life).is_none(),
+                            life::process(&st.life()).is_none(),
                             st.core.ending(),
                             st.core.stop_killed(),
                         )
@@ -443,6 +443,9 @@ impl Session {
         key: Option<String>,
         only_free: bool,
     ) -> Result<bool, Error> {
+        if let Some(newer) = self.newer() {
+            return newer.prompt_with(text, origin, key, only_free);
+        }
         let fx = self.turn_event(TurnEvent::Send {
             item: Queued {
                 text,

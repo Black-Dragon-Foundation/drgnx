@@ -8,11 +8,12 @@ impl State {
         State {
             core: TurnCore::new(),
             // the state of a launched process (assemble's): a launch sets the row it lands on ([`Session::landed`])
-            row: life::Row {
+            row: Arc::new(Mutex::new(life::Row {
                 life: life::Life::Live { epoch: 1 },
                 ..life::Row::new()
-            },
+            })),
             policy: life::Policy::default(),
+            epoch: 1,
             tool_ended: false,
             flushed: 0,
             unsent_at: None,
@@ -298,10 +299,33 @@ impl State {
         self.life_step(life::Event::Turn(ev))
     }
 
+    /// The session's row as it stands (lock order: `State`, held by the caller, then the row).
+    pub(super) fn row(&self) -> life::Row {
+        lock(&self.row).clone()
+    }
+
+    /// Where the session is now.
+    pub(super) fn life(&self) -> life::Life {
+        lock(&self.row).life.clone()
+    }
+
+    /// This object's process is not the one the row runs now: an older launch's, a newer one has landed.
+    pub(super) fn stale(&self) -> bool {
+        life::process(&lock(&self.row).life).is_some_and(|e| e != self.epoch)
+    }
+
     /// EV through the session's one writer ([`life::transition`]): the row and the core changed together, the core's
     /// effects done as [`State::turn_step`]'s, the rest for the shell.  An ended session refuses as an exited one does.
+    /// A [`State::stale`] object's step changes nothing (the shell hands the user's events to the newer one).
     pub(super) fn life_step(&mut self, ev: life::Event) -> Stepped {
-        let fx = life::transition(&mut self.row, &mut self.core, ev, now_ms(), &self.policy);
+        // lock order: `State` (held by the caller), then the row
+        let fx = {
+            let mut row = lock(&self.row);
+            if life::process(&row.life).is_some_and(|e| e != self.epoch) {
+                return Stepped::default();
+            }
+            life::transition(&mut row, &mut self.core, ev, now_ms(), &self.policy)
+        };
         let (mut turn, mut rest) = (Vec::new(), Vec::new());
         for e in fx {
             match e {
