@@ -134,6 +134,39 @@ fn check(wt: &Path, tag: &str) -> (i32, String, String) {
     (rc, text, summary)
 }
 
+/// `jobs check WT --json` (no words): each stage of the check it started, with the job that answers it. A stage whose
+/// tree has a pass is answered by that pass's job, so a check whose every job is an earlier check's runs nothing.
+fn started(wt: &Path, tag: &str) -> Vec<(String, String)> {
+    let (rc, text) = run(
+        wt,
+        &ratatoskr(),
+        &[
+            "jobs",
+            "check",
+            wt.to_str().unwrap(),
+            &format!("tag={tag}"),
+            "--json",
+        ],
+    );
+    assert_eq!(rc, 0, "{text}");
+    let line = text
+        .lines()
+        .find(|l| l.starts_with('{'))
+        .unwrap_or_else(|| panic!("no answer: {text}"));
+    let v: serde_json::Value = serde_json::from_str(line).unwrap();
+    v["stages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no stages: {line}"))
+        .iter()
+        .map(|s| {
+            (
+                s["stage"].as_str().unwrap_or_default().to_string(),
+                s["job"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
 /// A one-line change to FILE of the fixture, as a comment (`prefix` the language's).
 fn touch(wt: &Path, file: &str, prefix: &str) {
     let p = wt.join(file);
@@ -171,17 +204,20 @@ fn edit(wt: &Path, file: &str, from: &str, to: &str) {
 fn end_to_end(name: &str, edit: (&str, &str)) {
     let tmp = tempfile::tempdir().unwrap();
     let wt = repo(name, tmp.path());
+    // the check's jobs, then the check followed to its end (it joins them)
+    let first = started(&wt, "fx0");
     let (rc, text, summary) = check(&wt, "fx1");
     assert_eq!(rc, 0, "{name}: {text}\n{summary}");
     assert!(
         summary.lines().count() > 0 && summary.lines().all(|l| l.ends_with("rc=0")),
         "{name}: every stage ends rc=0:\n{summary}"
     );
-    let (rc, text, _) = check(&wt, "fx2");
-    assert_eq!(rc, 0, "{name}: {text}");
-    assert!(
-        text.contains("0 ran"),
-        "{name}: the second check runs nothing:\n{text}"
+    // the second check runs nothing: every stage is answered by the first check's job
+    assert!(!first.is_empty(), "{name}: the check has stages");
+    assert_eq!(
+        started(&wt, "fx2"),
+        first,
+        "{name}: the second check's stages are the first's jobs"
     );
     let green = |wt: &Path| run(wt, &ratatoskr(), &["jobs", "green", wt.to_str().unwrap()]);
     let (rc, text) = green(&wt);
