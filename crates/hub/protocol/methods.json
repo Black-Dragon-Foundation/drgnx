@@ -40515,6 +40515,421 @@
       "classes": [
         "user"
       ],
+      "doc": "one commit of a project's history: its message, author, files (with how history keeps each) and hunks; a sha it does not have is an error on sha",
+      "name": "search/commit",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`search/commit`: one commit of a project's history, by its sha or a prefix of four or more characters that names\none; with `query`, only the hunks that hold one of its words (all when none does).",
+        "properties": {
+          "query": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "$ref": "#/$defs/AbsPath"
+          },
+          "sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "root",
+          "sha"
+        ],
+        "title": "CommitParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "CommitFile": {
+            "additionalProperties": false,
+            "description": "A file of a commit and how history keeps it (`embed`, `keyword`: rows without vectors, `names`: listed only).",
+            "properties": {
+              "old_path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "status": {
+                "description": "`A`, `M`, `D` or `R`.",
+                "type": "string"
+              },
+              "treat": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "treat"
+            ],
+            "type": "object"
+          },
+          "CommitHunk": {
+            "additionalProperties": false,
+            "description": "One hunk of a commit: its changed lines (`+`/`-` prefixed) and where they are in the new file.",
+            "properties": {
+              "line_end": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "line_start": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "line_start",
+              "line_end",
+              "text"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "cut": {
+            "description": "A commit of more than 200 files: its hunks are of its first 50 files only.",
+            "type": "boolean"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/$defs/CommitFile"
+            },
+            "type": "array"
+          },
+          "hunks": {
+            "items": {
+              "$ref": "#/$defs/CommitHunk"
+            },
+            "type": "array"
+          },
+          "merge": {
+            "type": "boolean"
+          },
+          "sha": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "time": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sha",
+          "subject",
+          "body",
+          "author",
+          "time",
+          "merge",
+          "cut",
+          "files",
+          "hunks"
+        ],
+        "title": "CommitAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "a project's history searched: commits ranked over their messages and hunks (keyword, vector, path), or narrowed to a file through its renames, a definition's life, an author or a time; each with its best hunk and, when the work graph has it, its task",
+      "name": "search/commits",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`search/commits`: a question to a project's history (Hrafn §11B). Every field narrows it; with no `query` the\ncommits come newest first (a `symbol`'s life oldest first).",
+        "properties": {
+          "author": {
+            "description": "Part of the author's name, any case.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exact": {
+            "description": "With `symbol`: git's own line history of the definition (`git log -L :symbol:file`, the file `path` or where\nthe symbol last was), at most 50 commits, newest first.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "k": {
+            "description": "The most commits (default 10, at most 100).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "The commits that touched this file (relative to ROOT), through its renames.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "query": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "description": "Only the commits this branch or tag reaches (none for a name the repository does not have).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "$ref": "#/$defs/AbsPath"
+          },
+          "since": {
+            "description": "Author time, seconds since the epoch, inclusive.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "symbol": {
+            "description": "The life of a definition of this name: the commits that added, changed or removed it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "title": "CommitsParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "CommitHitWire": {
+            "additionalProperties": false,
+            "description": "One commit of a `search/commits` answer.",
+            "properties": {
+              "author": {
+                "type": "string"
+              },
+              "change": {
+                "description": "A symbol's life: `added`, `changed` or `removed`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "hunk": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CommitHunk"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The hunk that matched best."
+              },
+              "path": {
+                "description": "The file's path in that commit, for a `path` or `symbol` question.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "plan": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "routes": {
+                "description": "The routes that found it: `keyword`, `vector`, `path`, `symbol`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "score": {
+                "format": "double",
+                "type": "number"
+              },
+              "session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sha": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "task": {
+                "description": "The work graph's task, plan and session of the commit, when it has them.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "time": {
+                "description": "Author time, seconds since the epoch.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "sha",
+              "subject",
+              "time",
+              "author",
+              "score",
+              "routes"
+            ],
+            "type": "object"
+          },
+          "CommitHunk": {
+            "additionalProperties": false,
+            "description": "One hunk of a commit: its changed lines (`+`/`-` prefixed) and where they are in the new file.",
+            "properties": {
+              "line_end": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "line_start": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "line_start",
+              "line_end",
+              "text"
+            ],
+            "type": "object"
+          },
+          "HistoryState": {
+            "additionalProperties": false,
+            "description": "The history index's state.",
+            "properties": {
+              "commits": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "missing": {
+                "description": "Vectors still to make (the keyword and path routes answer meanwhile).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "waiting": {
+                "description": "Why they wait, in the words of the file index's state.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "commits",
+              "missing"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "commits": {
+            "items": {
+              "$ref": "#/$defs/CommitHitWire"
+            },
+            "type": "array"
+          },
+          "history": {
+            "$ref": "#/$defs/HistoryState"
+          }
+        },
+        "required": [
+          "commits",
+          "history"
+        ],
+        "title": "CommitsAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "delete a root's index (confirm must be true): its store, its packs and the vectors no other root holds; recorded with its reason; the user's, never an MCP tool's",
       "name": "search/delete",
       "params": {
@@ -40839,6 +41254,13 @@
             "description": "The tree of this branch instead of the folder's own.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "history": {
+            "description": "The history's rows and vectors too (off by default: a commit message can name people and machines).",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -44067,11 +44489,24 @@
                 "type": "null"
               }
             ],
-            "description": "Default `auto`."
+            "description": "Default `auto` (`exact` with NAMES)."
           },
           "name": {
-            "description": "A name, a prefix, part of a name or a regular expression, 1 to 200 characters.",
-            "type": "string"
+            "description": "A name, a prefix, part of a name or a regular expression, 1 to 200 characters. NAME or NAMES, not both.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "names": {
+            "description": "Several names, 1 to 20 of 1 to 200 characters, each answered on its own (`by_name`); the match defaults to\n`exact` for them.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "path": {
             "description": "Only files this glob (relative to ROOT) matches.",
@@ -44096,8 +44531,7 @@
           }
         },
         "required": [
-          "root",
-          "name"
+          "root"
         ],
         "title": "SymbolsParams",
         "type": "object"
@@ -44236,11 +44670,45 @@
               "class"
             ],
             "type": "object"
+          },
+          "SymbolsOfName": {
+            "additionalProperties": false,
+            "description": "The definitions of one of `search/symbols`' NAMES.",
+            "properties": {
+              "matched": {
+                "$ref": "#/$defs/NameMatch"
+              },
+              "name": {
+                "type": "string"
+              },
+              "symbols": {
+                "items": {
+                  "$ref": "#/$defs/SymbolHit"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "matched",
+              "symbols"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "by_name": {
+            "description": "With NAMES: one group per name, in their order; a name with no definition has none.",
+            "items": {
+              "$ref": "#/$defs/SymbolsOfName"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "fresh": {
             "$ref": "#/$defs/Fresh"
           },
@@ -44249,6 +44717,7 @@
             "description": "The match that answered (never `auto`)."
           },
           "symbols": {
+            "description": "With NAMES: every group's hits, in the order of the names.",
             "items": {
               "$ref": "#/$defs/SymbolHit"
             },
@@ -44338,8 +44807,21 @@
             ]
           },
           "name": {
-            "description": "1 to 200 characters.",
-            "type": "string"
+            "description": "1 to 200 characters. NAME or NAMES, not both.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "names": {
+            "description": "Several names, 1 to 20 of 1 to 200 characters, each answered on its own (`by_name`).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "root": {
             "$ref": "#/$defs/AbsPath"
@@ -44357,8 +44839,7 @@
           }
         },
         "required": [
-          "root",
-          "name"
+          "root"
         ],
         "title": "UsagesParams",
         "type": "object"
@@ -44516,13 +44997,50 @@
               "rank"
             ],
             "type": "object"
+          },
+          "UsagesOfName": {
+            "additionalProperties": false,
+            "description": "Where one of `search/usages`' NAMES is defined and used.",
+            "properties": {
+              "defined": {
+                "items": {
+                  "$ref": "#/$defs/SymbolHit"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "usages": {
+                "items": {
+                  "$ref": "#/$defs/Usage"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "defined",
+              "usages"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "by_name": {
+            "description": "With NAMES: one group per name, in their order.",
+            "items": {
+              "$ref": "#/$defs/UsagesOfName"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "defined": {
-            "description": "Where the name is defined (exact).",
+            "description": "Where the name is defined (exact). With NAMES: every group's, in the order of the names.",
             "items": {
               "$ref": "#/$defs/SymbolHit"
             },

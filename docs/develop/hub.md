@@ -1634,10 +1634,12 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `say/end` | user | `{id: Id}` | `boolean` | yes |
 | `say/revise` | user | `{id: Id, text: Text}` | `boolean` | yes |
 | `say/start` | user | `{profile?: string, project?: Id, repo: AbsPath, text: Text}` | `{id: string}` | yes |
+| `search/commit` | user | `{query?: string, root: AbsPath, sha: string}` | `CommitAnswer` | no |
+| `search/commits` | user | `{author?: string, exact?: boolean, k?: natnum, path?: string, query?: string, ref?: string, root: AbsPath, since?: integer, symbol?: string, until?: integer}` | `{commits: [CommitHitWire], history: HistoryState}` | no |
 | `search/delete` | user | `{confirm: boolean, root: AbsPath}` | `{bytes: natnum, packs: natnum, root: string, vectors: natnum}` | yes |
 | `search/embed-retry` | user | `{}` | `boolean` | no |
 | `search/embedders` | user | `{}` | `{builtin: BuiltinInfo, chain?: [ChainEntry], prefer?: string, servers: [ServerInfo]}` | no |
-| `search/export` | user | `{all_trees?: boolean, branch?: string, out?: AbsPath, root: AbsPath}` | `{keys: natnum, path: AbsPath, sha256: string, warning: string}` | yes |
+| `search/export` | user | `{all_trees?: boolean, branch?: string, history?: boolean, out?: AbsPath, root: AbsPath}` | `{keys: natnum, path: AbsPath, sha256: string, warning: string}` | yes |
 | `search/extra-gpus` | user | `{answer: "use" \| "dismiss"}` | `{changed: boolean, gpus: [string]}` | yes |
 | `search/forget-pin` | user | `{provider: string}` | `boolean` | yes |
 | `search/import` | user | `{file: AbsPath, keep_all?: boolean, root?: AbsPath}` | `ImportAnswer` | yes |
@@ -1658,9 +1660,9 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/status` | user | `{root: AbsPath}` | `StatusAnswer` | no |
 | `search/stop` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/symbol-at` | user | `{file: string, line: natnum, root: AbsPath}` | `{name?: string}` | no |
-| `search/symbols` | user | `{base?: boolean, k?: natnum, kind?: [string], match?: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", name: string, path?: string, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{fresh: Fresh, matched: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", symbols: [SymbolHit]}` | no |
+| `search/symbols` | user | `{base?: boolean, k?: natnum, kind?: [string], match?: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", name?: string, names?: [string], path?: string, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{by_name?: [SymbolsOfName], fresh: Fresh, matched: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", symbols: [SymbolHit]}` | no |
 | `search/typing` | user | `{}` | `{}` | no |
-| `search/usages` | user | `{base?: boolean, k?: natnum, name: string, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{defined: [SymbolHit], fresh: Fresh, usages: [Usage]}` | no |
+| `search/usages` | user | `{base?: boolean, k?: natnum, name?: string, names?: [string], root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{by_name?: [UsagesOfName], defined: [SymbolHit], fresh: Fresh, usages: [Usage]}` | no |
 | `search/why` | user | `{path: string, root: AbsPath}` | `{layer: "builtin" \| "repo" \| "user", list: "include" \| "ignore" \| "no-embed" \| "default", rule?: string, verdict: "index" \| "no-embed" \| "ignored"}` | no |
 | `settings/confirm` | user | `{error?: string, ok: boolean, tx: natnum}` | `{state: "accepted" \| "reverted" \| "blocked"}` | yes |
 | `settings/explained` | user | `{req: natnum, settings: [JsonObject]}` | `boolean` | no |

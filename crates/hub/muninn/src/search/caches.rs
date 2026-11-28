@@ -77,6 +77,10 @@ impl Caches {
         for store in repo_stores(&self.state) {
             c.register(&store).await?;
         }
+        // a project's history holds its commits' keys like a store (`<state>/history/<id>.db`)
+        for stem in db_stems(&self.state.join("history")) {
+            c.register(&super::history::holder_id(&stem)).await?;
+        }
         open.insert(hex, c.clone());
         Ok(c)
     }
@@ -153,7 +157,12 @@ impl Caches {
 
 /// The ids (file stems) of STATE's repo stores, `<state>/code/*.db`.
 fn repo_stores(state: &Path) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(state.join("code")) else {
+    db_stems(&state.join("code"))
+}
+
+/// The stems of the `*.db` files in DIR, sorted.
+fn db_stems(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out: Vec<String> = rd

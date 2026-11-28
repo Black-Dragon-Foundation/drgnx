@@ -12,6 +12,8 @@
 //!   the MCP `repo_map` tool prints it.
 //! - `search usages ROOT NAME [--scope S] [-k N] [--json]`: `search/usages`, printed as the MCP `find_usages` tool
 //!   prints it.
+//! - `search commits ROOT [WORD…] [--path P] [--symbol NAME] [--author A] [-k N] [--json]`: `search/commits`, the
+//!   project's history, printed as the MCP `commits` tool prints it.
 //! - `search mcp [ROOT]`: the MCP search tools on stdio, pinned to ROOT (the working folder by default); their questions
 //!   go to the hub. Outside agents run it (`docs/guide/agents.md`).
 //!
@@ -30,7 +32,8 @@ use serde_json::json;
 use crate::cli::ENSURE_TIMEOUT;
 use crate::client::Client;
 use crate::search::mcp::{
-    Backend, SearchCtx, render, render_map, render_outline, render_symbols, render_usages,
+    Backend, SearchCtx, render, render_commits, render_map, render_outline, render_symbols,
+    render_usages,
 };
 
 /// How long one call to the hub may take: a first query builds the index.
@@ -89,12 +92,24 @@ pub enum SearchCommand {
         k: Option<u32>,
         json: bool,
     },
+    /// ROOT's history (`search/commits`): QUERY words and the narrowing options.
+    Commits {
+        root: PathBuf,
+        query: Option<String>,
+        path: Option<String>,
+        symbol: Option<String>,
+        author: Option<String>,
+        k: Option<u32>,
+        json: bool,
+    },
     /// A vector pack of the repo's vectors (`search/export`).
     Export {
         root: PathBuf,
         out: Option<PathBuf>,
         branch: Option<String>,
         all_trees: bool,
+        /// `--history`: the history's rows and vectors too.
+        history: bool,
     },
     /// A vector pack merged into the machine's cache (`search/import`).
     Import {
@@ -206,6 +221,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
     if name == "eval" {
         return crate::eval_cli::parse(p.raw_args().map_err(e)?.collect()).map(SearchCommand::Eval);
     }
+    if name == "commits" {
+        return parse_commits(p);
+    }
     if ![
         "index", "query", "mcp", "symbols", "outline", "why", "map", "usages", "export", "import",
         "download",
@@ -218,6 +236,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
     let (mut mode, mut kinds, mut glob, mut docs) = (None, Vec::new(), None, true);
     let (mut budget, mut focus, mut names) = (None, Vec::new(), Vec::new());
     let (mut out, mut branch, mut all_trees, mut keep_all) = (None, None, false, false);
+    let mut history = false;
     let mut consent: Option<u64> = None;
     let asks = matches!(name.as_str(), "query" | "symbols" | "usages");
     let mut words: Vec<String> = Vec::new();
@@ -230,6 +249,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
                 branch = Some(p.value().map_err(e)?.string().map_err(e)?)
             }
             Long("all-trees") if name == "export" => all_trees = true,
+            Long("history") if name == "export" => history = true,
             Long("keep-all") if name == "import" => keep_all = true,
             Long("consent-bytes") if name == "download" => {
                 consent = Some(p.value().map_err(e)?.parse().map_err(e)?);
@@ -425,6 +445,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
                 out,
                 branch,
                 all_trees,
+                history,
             }
         }
         "download" => {
@@ -738,6 +759,51 @@ pub fn render_import(a: &w::ImportAnswer) -> String {
 }
 
 /// METHOD's answer A as the MCP tool prints it (`search/index`'s as data); PARAMS are the call's.
+/// `search commits ROOT [WORD…] [--path P] [--symbol NAME] [--author A] [-k N] [--json]`.
+fn parse_commits(mut p: lexopt::Parser) -> villa::Result<SearchCommand> {
+    use lexopt::Arg::{Long, Short, Value as Word};
+    use lexopt::ValueExt;
+    let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
+    let (mut path, mut symbol, mut author, mut k, mut json) = (None, None, None, None, false);
+    let mut words: Vec<String> = Vec::new();
+    while let Some(arg) = p.next().map_err(e)? {
+        match arg {
+            Long("path") => path = Some(p.value().map_err(e)?.string().map_err(e)?),
+            Long("symbol") => symbol = Some(p.value().map_err(e)?.string().map_err(e)?),
+            Long("author") => author = Some(p.value().map_err(e)?.string().map_err(e)?),
+            Long("json") => json = true,
+            Short('k') => {
+                let n: u32 = p.value().map_err(e)?.parse().map_err(e)?;
+                if !(1..=100).contains(&n) {
+                    return Err(villa::Error::invalid("-k is 1 to 100"));
+                }
+                k = Some(n);
+            }
+            Word(v) => words.push(v.string().map_err(e)?),
+            other => return Err(villa::Error::invalid(other.unexpected().to_string())),
+        }
+    }
+    let mut words = words.into_iter();
+    let root = words
+        .next()
+        .ok_or_else(|| villa::Error::invalid("search commits needs a project root"))?;
+    let query: Vec<String> = words.collect();
+    if query.is_empty() && path.is_none() && symbol.is_none() && author.is_none() {
+        return Err(villa::Error::invalid(
+            "search commits needs a question, --path, --symbol or --author",
+        ));
+    }
+    Ok(SearchCommand::Commits {
+        root: root.into(),
+        query: (!query.is_empty()).then(|| query.join(" ")),
+        path,
+        symbol,
+        author,
+        k,
+        json,
+    })
+}
+
 fn text(
     method: &str,
     params: &serde_json::Value,
@@ -771,6 +837,7 @@ fn text(
             params["name"].as_str().unwrap_or_default(),
             &serde_json::from_value(a)?,
         ),
+        "search/commits" => render_commits(&serde_json::from_value(a)?),
         _ => format!("{a}\n"),
     })
 }
@@ -836,6 +903,7 @@ pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
             out,
             branch,
             all_trees,
+            history,
         } => {
             let mut p = json!({"root": absolute(&cwd, root)});
             if let Some(o) = out {
@@ -846,6 +914,9 @@ pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
             }
             if *all_trees {
                 p["all_trees"] = json!(true);
+            }
+            if *history {
+                p["history"] = json!(true);
             }
             ("search/export", p, false)
         }
@@ -970,6 +1041,29 @@ pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
                 p["k"] = json!(k);
             }
             ("search/usages", p, *json)
+        }
+        SearchCommand::Commits {
+            root,
+            query,
+            path,
+            symbol,
+            author,
+            k,
+            json,
+        } => {
+            let mut p = json!({"root": absolute(&cwd, root)});
+            for (key, v) in [
+                ("query", json!(query)),
+                ("path", json!(path)),
+                ("symbol", json!(symbol)),
+                ("author", json!(author)),
+                ("k", json!(k)),
+            ] {
+                if !v.is_null() {
+                    p[key] = v;
+                }
+            }
+            ("search/commits", p, *json)
         }
     };
     let answer = Client::user(env, Duration::from_secs(5))
@@ -1140,6 +1234,27 @@ mod tests {
     }
 
     #[test]
+    fn commits_parse() {
+        assert_eq!(
+            p(&[
+                "commits", "/r", "why", "is", "it", "--path", "a.rs", "-k", "3", "--json"
+            ])
+            .unwrap(),
+            SearchCommand::Commits {
+                root: "/r".into(),
+                query: Some("why is it".into()),
+                path: Some("a.rs".into()),
+                symbol: None,
+                author: None,
+                k: Some(3),
+                json: true
+            }
+        );
+        assert!(p(&["commits", "/r"]).is_err(), "nothing to ask");
+        assert!(p(&["commits"]).is_err());
+    }
+
+    #[test]
     fn export_and_import_parse() {
         assert_eq!(
             p(&["export", "/r", "--out", "/o.pack", "--branch", "main"]).unwrap(),
@@ -1147,16 +1262,18 @@ mod tests {
                 root: "/r".into(),
                 out: Some("/o.pack".into()),
                 branch: Some("main".into()),
-                all_trees: false
+                all_trees: false,
+                history: false
             }
         );
         assert_eq!(
-            p(&["export", "/r", "--all-trees"]).unwrap(),
+            p(&["export", "/r", "--all-trees", "--history"]).unwrap(),
             SearchCommand::Export {
                 root: "/r".into(),
                 out: None,
                 branch: None,
-                all_trees: true
+                all_trees: true,
+                history: true
             }
         );
         assert_eq!(

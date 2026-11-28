@@ -22,6 +22,7 @@
 //!   [`Status`].
 
 use super::caches::Caches;
+use super::history::{Filter, History, HistoryStatus, SyncReport};
 use super::manage::{META_STATE, PauseWhy, RootState, UserState};
 use super::sources::{ChainEntry, DocSource, Slot, Source, SourceChain, run_pass_with};
 use super::{DocEmbedder, power};
@@ -194,6 +195,12 @@ impl From<io::Error> for ProjectError {
     }
 }
 
+impl From<villa::Error> for ProjectError {
+    fn from(e: villa::Error) -> Self {
+        ProjectError::Io(io::Error::other(e.to_string()))
+    }
+}
+
 /// What tier 2 is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tier2 {
@@ -311,6 +318,10 @@ struct Inner {
     watch_budget: Mutex<Option<usize>>,
     /// What the base's last listing read: the next reads and hashes only the files whose status moved.
     listing: Mutex<hrafn::files::Snapshot>,
+    /// The project's history index (§11B), opened on first use.
+    history: tokio::sync::OnceCell<Arc<History>>,
+    /// The fingerprints (hex) whose cache holds the history's keys as of its last read.
+    history_held: Mutex<HashSet<String>>,
     #[cfg(feature = "test-hooks")]
     permits: Option<Arc<tokio::sync::Semaphore>>,
 }
@@ -432,6 +443,8 @@ impl Project {
                 swept: Mutex::new(None),
                 watch_budget: Mutex::new(None),
                 listing: Mutex::new(Default::default()),
+                history: tokio::sync::OnceCell::new(),
+                history_held: Mutex::new(HashSet::new()),
                 #[cfg(feature = "test-hooks")]
                 permits: spec.test_permits,
             }),
@@ -1051,7 +1064,66 @@ impl Project {
         hrafn::reset(&self.inner.store).await?;
         self.refresh_now().await
     }
+
+    /// The project's history index (`<state>/history/<id>.db`), opened on first use.
+    pub async fn history(&self) -> Result<Arc<History>, ProjectError> {
+        self.inner.history().await
+    }
+
+    /// Reads the commits the refs gained since the last read (history, Hrafn redesign §11B) under §11's rules as the
+    /// checkout has them now, drops the commits gone longer than the grace, and holds the history's keys in each
+    /// proved model's cache; tier 2 then embeds what is missing.
+    pub async fn history_sync(&self) -> Result<SyncReport, ProjectError> {
+        let h = self.inner.history().await?;
+        let inner = self.inner.clone();
+        let allow: Arc<dyn Fn(&str) -> bool + Send + Sync> =
+            Arc::new(move |p: &str| inner.allowed(p));
+        let (base, user) = (self.inner.base.clone(), self.inner.config.user.clone());
+        let filter = clock::blocking(move || Filter::read(&base, &user, allow))
+            .await
+            .map_err(io::Error::other)??;
+        let report = h.sync(&filter, clock::wall_secs() as i64, None).await?;
+        {
+            let mut held = saman::lock(&self.inner.history_held);
+            held.clear();
+        }
+        for c in self.inner.models().await? {
+            self.inner.history_hold(&h, &c).await?;
+        }
+        self.inner.wake.notify_one();
+        Ok(report)
+    }
+
+    /// The history index's state: its commits, the vectors it still lacks in the proved models' caches (all its keys
+    /// when no model is proved), and why they wait, in the file index's words.
+    pub async fn history_status(&self) -> Result<HistoryStatus, ProjectError> {
+        let h = self.inner.history().await?;
+        let commits = h.counts().await?.commits;
+        let models = self.inner.models().await?;
+        let missing = if models.is_empty() {
+            h.missing_count(None, HISTORY_COUNT_CAP).await?
+        } else {
+            let mut n = 0;
+            for c in &models {
+                n += h.missing_count(Some(c), HISTORY_COUNT_CAP).await?;
+            }
+            n
+        };
+        let waiting = (missing > 0)
+            .then(|| self.state().why().map(|w| w.text()))
+            .flatten();
+        Ok(HistoryStatus {
+            commits,
+            missing,
+            waiting,
+        })
+    }
 }
+
+/// Keys of the history one tier-2 round asks a slot for.
+const HISTORY_BATCH: usize = 64;
+/// The most missing history keys [`Project::history_status`] counts.
+const HISTORY_COUNT_CAP: usize = 100_000;
 
 /// The store's meta key naming the checkout its base was built from.
 pub const META_BASE_ROOT: &str = "base_root";
@@ -1505,6 +1577,40 @@ impl Inner {
         Ok(cache)
     }
 
+    async fn history(&self) -> Result<Arc<History>, ProjectError> {
+        let h = self
+            .history
+            .get_or_try_init(|| async {
+                let path = super::history::history_path(&self.state_dir, &self.id);
+                let root = self.root.clone();
+                let h = clock::blocking(move || History::open(&path, &root))
+                    .await
+                    .map_err(io::Error::other)??;
+                Ok::<_, ProjectError>(Arc::new(h))
+            })
+            .await?;
+        Ok(h.clone())
+    }
+
+    /// The history's keys held in CACHE (once per history read and fingerprint).
+    async fn history_hold(&self, h: &History, cache: &VectorCache) -> Result<(), ProjectError> {
+        let done = {
+            let held = saman::lock(&self.history_held);
+            held.contains(cache.fp_hex())
+        };
+        if !done {
+            h.hold(cache, (clock::wall_secs() * 1000.0) as i64).await?;
+            let mut held = saman::lock(&self.history_held);
+            held.insert(cache.fp_hex().to_string());
+        }
+        Ok(())
+    }
+
+    /// The history, when it has been opened (a project nobody asked about history of has none to fill).
+    fn history_opened(&self) -> Option<Arc<History>> {
+        self.history.get().cloned()
+    }
+
     fn user(&self) -> UserState {
         {
             let u = saman::lock(&self.user);
@@ -1719,8 +1825,27 @@ impl Inner {
                         continue;
                     }
                     Ok(out) => {
-                        if let Some(why) = out.down {
-                            self.publish(Tier2::Failed(why));
+                        // the files have nothing left this pass: the history's commits, through the same chains and
+                        // gates (§11B)
+                        match self.history_pass(&mut slots).await {
+                            Ok(b) if b.embedded > 0 => {
+                                self.publish(Tier2::Running);
+                                sent = true;
+                            }
+                            Ok(b) if b.held => {
+                                self.publish(hold.unwrap_or(Tier2::Battery));
+                                tokio::select! {
+                                    () = self.wake.notified() => {}
+                                    () = clock::sleep(POWER_POLL) => {}
+                                }
+                                continue;
+                            }
+                            Ok(b) => {
+                                if let Some(why) = out.down.or(b.waiting) {
+                                    self.publish(Tier2::Failed(why));
+                                }
+                            }
+                            Err(err) => self.publish(Tier2::Failed(err.to_string())),
                         }
                     }
                     Err(err) => self.publish(Tier2::Failed(err.to_string())),
@@ -1747,6 +1872,20 @@ impl Inner {
         }
     }
 
+    /// One round of the history's backfill over SLOTS (nothing when the history was never opened).
+    async fn history_pass(
+        &self,
+        slots: &mut [Slot],
+    ) -> Result<super::history::Backfill, ProjectError> {
+        let Some(h) = self.history_opened() else {
+            return Ok(Default::default());
+        };
+        for s in slots.iter() {
+            self.history_hold(&h, &s.cache).await?;
+        }
+        Ok(h.backfill(slots, clock::now(), HISTORY_BATCH).await?)
+    }
+
     /// Waits until a wake finds a key missing for a source that answers, or until DUE (a source that is down is
     /// asked again when its backoff is over). A wake is only a hint: `Notify` keeps one sent while tier 2 was not
     /// waiting (a refresh, `index now` read before its wake), so one that finds nothing to do leaves tier 2 where it
@@ -1767,6 +1906,13 @@ impl Inner {
                 if let Ok(id) = e.probe().await
                     && let Ok(cache) = self.cache_held(&id).await
                     && !matches!(hrafn::missing(&self.store, &cache, 1).await, Ok(k) if k.is_empty())
+                {
+                    return;
+                }
+                // the history's keys wake it too
+                if let (Ok(id), Some(h)) = (e.probe().await, self.history_opened())
+                    && let Ok(cache) = self.cache_held(&id).await
+                    && !matches!(h.missing(&cache, 1).await, Ok(k) if k.is_empty())
                 {
                     return;
                 }

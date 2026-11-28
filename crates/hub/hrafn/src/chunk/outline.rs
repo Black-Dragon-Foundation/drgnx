@@ -129,6 +129,98 @@ fn sections(flavor: Flavor, text: &str, lines: &[(usize, usize)]) -> Vec<Section
     out
 }
 
+/// The level of a setext underline (`===` is 1, `---` is 2): a line of one of those characters only, at least one, up
+/// to three spaces before it.
+fn setext_level(line: &str) -> Option<usize> {
+    let t = line.trim_end();
+    let lead = t.len() - t.trim_start().len();
+    let t = t.trim_start();
+    if lead > 3 || t.is_empty() {
+        return None;
+    }
+    if t.bytes().all(|b| b == b'=') {
+        Some(1)
+    } else if t.bytes().all(|b| b == b'-') {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// A markdown file's headings as symbols (kind `heading`, Task 28): ATX (`#`–`######`) and setext (a paragraph line
+/// underlined with `===` or `---`; a `---` after a blank line is a rule). Each runs to the next heading of the same or a
+/// higher level; lines inside a fence are none. Its signature is the heading line as written (a setext heading's
+/// title line); its chunk is the one that holds its first line.
+fn md_headings(
+    text: &str,
+    lines: &[(usize, usize)],
+    index: &Lines,
+    chunks: &[Chunk],
+) -> Vec<Symbol> {
+    // (start, level, title, sig)
+    let mut found: Vec<(usize, usize, String, String)> = Vec::new();
+    let mut open: Option<&str> = None;
+    // the line before, when it can be a setext title: a paragraph line, not a heading, not inside a fence
+    let mut prev: Option<(usize, &str)> = None;
+    // a front matter block (`---` on the first line to the next `---`) holds no headings
+    let mut front = text.starts_with("---\n");
+    for (i, &(s, e)) in lines.iter().enumerate() {
+        let line = &text[s..e];
+        if front {
+            front = i == 0 || line.trim_end() != "---";
+            continue;
+        }
+        if let Some(o) = open {
+            if block_end(Flavor::Markdown, line, o) {
+                open = None;
+            }
+            prev = None;
+            continue;
+        }
+        if block_start(Flavor::Markdown, line).is_some() {
+            open = Some(line);
+            prev = None;
+            continue;
+        }
+        if let Some((level, title)) = heading(Flavor::Markdown, line) {
+            found.push((s, level, title, line.trim_end().to_string()));
+            prev = None;
+            continue;
+        }
+        if let (Some((ps, pl)), Some(level)) = (prev, setext_level(line)) {
+            let title = pl.trim().to_string();
+            found.push((ps, level, title.clone(), title));
+            prev = None;
+            continue;
+        }
+        prev = (!line.trim().is_empty()).then_some((s, line));
+    }
+    let mut out = Vec::with_capacity(found.len());
+    for (i, (start, level, name, sig)) in found.iter().enumerate() {
+        let end = found[i + 1..]
+            .iter()
+            .find(|(_, l, _, _)| l <= level)
+            .map_or(text.len(), |(s, _, _, _)| *s);
+        let chunk = chunks
+            .iter()
+            .rposition(|c| c.start as usize <= *start)
+            .unwrap_or(0);
+        out.push(Symbol {
+            name: name.clone(),
+            kind: "heading".into(),
+            start: *start as u32,
+            end: end as u32,
+            chunk: chunk as u32,
+            definer: "heading".into(),
+            doc1: None,
+            line_start: index.line_of(*start),
+            line_end: index.line_of(end.saturating_sub(1).max(*start)),
+            sig: sig.clone(),
+        });
+    }
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BlockKind {
     Para,
@@ -341,5 +433,9 @@ pub(super) fn chunk(
             ));
         }
     }
-    (chunks, Vec::new())
+    let symbols = match flavor {
+        Flavor::Markdown => md_headings(text, &lines, &line_index, &chunks),
+        Flavor::Org => Vec::new(),
+    };
+    (chunks, symbols)
 }

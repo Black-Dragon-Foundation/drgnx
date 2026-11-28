@@ -5,7 +5,8 @@ indexes on the CPU unless you say so.
 
 ## Agents that work in a worktree
 
-An agent's search tools (`search`, `symbols`, `outline`, `repo_map`, `find_usages`) answer for the project folder the
+An agent's search tools (`search`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`) answer for the
+project folder the
 agent started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
 to get answers from the worktree: its uncommitted and branch changes over the base, and the last line says "worktree: N
 files differ from the base". Only a worktree that `git worktree list` names for the project is accepted; any other path
@@ -18,6 +19,46 @@ words and vectors still answer, but symbols say "no definitions", and `ratatoskr
 for each one missing. Build them once with `ratatoskr packs install` (it needs git, the network and a C compiler, and
 takes a few minutes), then restart the hub (`ratatoskr stop`, then `ratatoskr ensure`). The index parses its files
 again by itself; nothing needs an edit.
+
+## Markdown headings are definitions
+
+A markdown file's headings need no grammar: `outline` of a `.md` file lists them, nested by level, each from its line
+to the next heading of the same or a higher level. Both forms count: `#` to `######`, and a line underlined with `===`
+or `---` (a `---` after a blank line is a rule, and a `#` line inside a fenced block is code). `symbols` finds them as
+kind `heading` by their text, so `symbols name="Task 23" match=prefix scope=docs` gives a plan's task and its lines.
+
+## Several names in one call
+
+`symbols` and `find_usages` take `names`, a list of up to 20, instead of `name`: each is answered under its own name, in
+the order given, and one with no definition says `not found`. For `symbols` the match is exact unless `match` says
+otherwise. `match=regex` with `^(a|b|c)$` works too, as one list of hits.
+
+## Asking about the history
+
+Hrafn also indexes a project's commits: their messages, the lines they changed, and which definitions each one added,
+changed or removed. Agents ask with the `commits` tool, or with `search` and `scope: history`:
+
+- a question (`query`): "why is TEI off" finds the commit that turned it off, with the hunk that did it;
+- `path`: the commits that touched a file, newest first, through its renames;
+- `symbol`: a definition's life, oldest first (`added`, `changed`, `removed`); with `exact: true`, git's own line
+  history of it (`git log -L`), at most 50 commits;
+- `author`, `since` and `until` (seconds), and `ref` (a branch or tag) narrow any of them.
+
+The `commit` tool shows one commit: its message, its files and its changed lines (with `query`, only the hunks that hold
+one of its words). From a terminal: `ratatoskr search commits ROOT why is TEI off`, or `--path`, `--symbol`, `--author`.
+
+What is kept follows the file index's rules. A file your `.drgnx/search.toml` or `search.rules` ignores, or marks
+`no-embed`, is found by its words but gets no vectors; a lock, vendored, generated or secret-named file is listed by name
+only. A merge keeps its file list and how it resolved conflicts, not what it brought in. A commit of more than 200 files
+keeps its whole list and the changed lines of its first 50 files.
+
+The local branches and tags are read; each new commit is read once. A commit that no branch or tag reaches any more (a
+rebase, a deleted branch) stays 14 days, then goes. Its vectors are made by the same engine, under the same pauses
+(battery, load, the disk floor, your pause) as the files', after them; until then the words and paths still answer, and
+the last line says how many vectors wait and why.
+
+A vector pack holds the history only when exported with `--history` (a commit message can name people and machines). On
+import, rows of commits your clone does not have are dropped with their vectors.
 
 ## The download and its total
 

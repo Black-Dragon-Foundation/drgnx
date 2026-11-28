@@ -1089,6 +1089,8 @@ impl Front {
             | Params::SearchWhy(_)
             | Params::SearchMap(_)
             | Params::SearchUsages(_)
+            | Params::SearchCommits(_)
+            | Params::SearchCommit(_)
             | Params::SearchRecent(_)
             | Params::SearchSavedList(_)
             | Params::SearchSavedPut(_)

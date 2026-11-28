@@ -291,6 +291,8 @@
   "search/why": ["user"],
   "search/map": ["user"],
   "search/usages": ["user"],
+  "search/commits": ["user"],
+  "search/commit": ["user"],
   "search/recent": ["user"],
   "search/saved/list": ["user"],
   "search/saved/put": ["user"],
