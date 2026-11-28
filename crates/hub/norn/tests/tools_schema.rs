@@ -95,8 +95,8 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// and a plan task took a status `reason` (user doors, Task 3b: 70 bytes); 17,686 when `my_grants` joined the tracker
 /// set (hub flakes: 321 bytes); 17,810 when `task_read get` read a note by its id, `work_status` named its counts and
 /// `report_edit` took `claim` (work tracking, Tasks 0, 5 and 7: 124 bytes); 17,945 when `task_write`'s link took
-/// `wait` (work tracking, Task 8: 135 bytes).
-const BUDGET_BYTES: usize = 17_945;
+/// `wait` (work tracking, Task 8: 135 bytes); 18,071 when `graph_read` took `op=overlap` (Task 13: 126 bytes).
+const BUDGET_BYTES: usize = 18_071;
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
 /// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7).
 const BUDGET_BYTES_16: usize = 10_171;
