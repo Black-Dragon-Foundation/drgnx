@@ -576,9 +576,77 @@ fn the_hook_command_asks_the_running_hub() {
     // a folder no root covers is no business of the hook
     let other = json!({"tool_input": {"command": "grep -n 'fn alpha' /etc/x.rs"}, "cwd": proj});
     assert_eq!(run(&other), (0, String::new()));
+    // the exempt paths are the hub's setting (its default names `logs`)
+    let logs = json!({"tool_input": {"command": format!("grep -n 'fn alpha' {}/logs/x.rs", repo.display())},
+                      "cwd": proj});
+    assert_eq!(
+        run(&logs),
+        (0, String::new()),
+        "exempt by agents.hook-exempt"
+    );
     let logged = ratatoskr::fsio::read_to_string(log::path(&state)).unwrap();
     assert!(
         logged.contains("\"session\":\"s-hook\"") && logged.contains("deny-def"),
         "{logged}"
+    );
+}
+
+/// A git worktree of a served repository is guarded too, wherever it lives, and the refusal names it.
+#[test]
+fn the_hook_command_guards_a_repositorys_worktree() {
+    let root = support::Root::new();
+    let proj = root.dir.path().join("h/proj");
+    let repo = proj.join("app");
+    let wt = root.dir.path().join("h/elsewhere/wt");
+    std::fs::create_dir_all(&repo).unwrap();
+    ratatoskr::fsio::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
+    let git = |args: &[&str]| {
+        let st = ratatoskr::proc::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "one"]);
+    git(&["worktree", "add", "-q", wt.to_str().unwrap()]);
+    let mut hub = support::Hub::start(&root, 1);
+    hub.wait_ready(&root.socket());
+    let mut c = support::Client::open(&root.socket());
+    c.hello(&root.socket());
+    c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
+    let (a, _) = c.answer(1);
+    assert!(a.get("error").is_none(), "{a}");
+    let input_file = root.dir.path().join("t/hook-input.json");
+    let cmd = format!("grep -n 'fn alpha' {}/x.rs", wt.display());
+    ratatoskr::fsio::write(
+        &input_file,
+        json!({"tool_input": {"command": cmd}, "cwd": proj}).to_string(),
+    )
+    .unwrap();
+    let child = ratatoskr::proc::Command::new(support::BIN)
+        .args(["agents", "hook", "pre-bash", "--project"])
+        .arg(&proj)
+        .env_clear()
+        .envs(root.vars())
+        .spawn(
+            ratatoskr::proc::Io::file(std::fs::File::open(&input_file).unwrap()),
+            ratatoskr::proc::Io::Pipe,
+            ratatoskr::proc::Io::Null,
+        )
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let why = v["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        why.contains("mcp__drgnx-code__symbols name=\"alpha\"") && why.contains("worktree=\""),
+        "{why}"
     );
 }
