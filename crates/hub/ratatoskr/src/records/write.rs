@@ -702,7 +702,10 @@ mod tests {
             crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
                 .await
                 .unwrap();
-            f.sync(&p).await;
+            // the follower's pass (`records::pass`): the mirror told its records changed
+            crate::records::mirror::records_changed(&f.db, &p)
+                .await
+                .unwrap();
             let text = crate::fsio::read_to_string(&p).unwrap();
             assert!(text.contains("### Task 1: first, renamed"), "{text}");
             assert!(text.contains("Do it differently."), "{text}");

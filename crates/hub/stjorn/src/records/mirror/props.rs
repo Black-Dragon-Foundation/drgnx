@@ -166,6 +166,8 @@ fn random_sequences_keep_the_mirror_promises() {
                         why: DetachWhy::Forgot,
                     }),
                 };
+                // a crash planned at a step this move never reached did not happen: it must not fire in the restart
+                saman::lock(&HOOKS).retain(|(q, ..)| q != &p);
                 if crash || r.is_err() {
                     // what a crash left is finished by the start, from the rows alone
                     restart(&f.db).await.unwrap();
