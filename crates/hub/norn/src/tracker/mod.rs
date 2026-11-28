@@ -452,7 +452,7 @@ pub fn accept_close(
 
 /// The op's `event` (kind `task`; `event.task` is the entity id, so excise blanks it with the task), through the one
 /// event writer.
-fn task_event(
+pub(crate) fn task_event(
     tx: &mut Tx<'_>,
     caller: &Caller,
     summary: &str,
@@ -480,9 +480,9 @@ fn task_event(
 }
 
 /// The ready tasks in SCOPE with all of LABELS (computed over `link_in`, never stored): open tracker tasks and tasks of
-/// an adopted view (`data.records.view`: the records are the source, the file their view), or claimed
-/// ones whose lease ran out) with no open `blocks` into them, no open `parent_of` child and no live lease, by
-/// priority then age, at most LIMIT.
+/// an adopted mirror (`data.records.mirror`: the records are the source, the file their mirror), or held ones whose
+/// lease ran out, with no open `blocks` into them, no open `parent_of` child and no live lease
+/// ([`crate::lifecycle::task::ready`]), by priority then age, at most LIMIT.
 pub fn ready(
     conn: &Connection,
     scope: &StoreScope,
@@ -499,12 +499,12 @@ pub fn ready(
     };
     let sql = format!(
         "select e.n from entity e where e.kind = 'task' and e.retired_tx is null \
-         and (e.origin = 'recorded' or json_extract(e.data, '$.records.view') = 1) \
+         and (e.origin = 'recorded' or json_extract(e.data, '$.records.mirror') = 1) \
          and json_extract(e.data, '$.job') is null{within} and {} \
          and not exists (select 1 from json_each(?2) w \
                          where w.value not in (select value from json_each(e.data, '$.labels'))) \
          order by coalesce(e.priority, 1000000), e.n limit ?3",
-        ready_sql()
+        crate::lifecycle::task::ready_sql()
     );
     let mut stmt = conn.prepare(&sql)?;
     let ns: Vec<i64> = stmt
@@ -520,38 +520,9 @@ pub fn ready(
     Ok(out)
 }
 
-/// The readiness condition on the entity `e` at the time `?1`.  A `blocks` link holds until its blocker closes; a wait
-/// point (the link's `data.wait`) until the blocker reaches its `status` (or closes), or, for `landed`, until a merge
-/// that carries the blocker landed (its status alone never clears it).
-fn ready_sql() -> String {
-    format!(
-        "(e.status = 'open' or (e.status = 'claimed' and e.lease_until <= ?1)) \
-         and (e.lease_holder is null or e.lease_until is null or e.lease_until <= ?1) \
-         and not exists (select 1 from link l join entity b on b.n = l.src \
-                         where l.dst = e.n and l.kind = 'blocks' and l.tx_to = {SENTINEL} and b.retired_tx is null \
-                         and case coalesce(json_extract(l.data, '$.wait'), '') \
-                           when 'landed' then not exists (select 1 from entity m where m.kind = 'merge' \
-                             and m.retired_tx is null and m.status = 'landed' \
-                             and exists (select 1 from json_each(m.data, '$.tasks') t where t.value = b.id)) \
-                           when 'status' then coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') \
-                             and coalesce(b.status, '') <> coalesce(json_extract(l.data, '$.status'), '') \
-                           else coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') end) \
-         and not exists (select 1 from link l join entity c on c.n = l.dst \
-                         where l.src = e.n and l.kind = 'parent_of' and l.tx_to = {SENTINEL} \
-                         and c.retired_tx is null and coalesce(c.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded'))"
-    )
-}
-
-/// Whether entity N is ready at NOW.
+/// Whether entity N is ready at NOW ([`crate::lifecycle::task::ready`], the one readiness fn).
 pub(crate) fn is_ready(conn: &Connection, n: i64, now: f64) -> Result<bool, urdr::SqliteError> {
-    conn.query_row(
-        &format!(
-            "select exists (select 1 from entity e where e.n = ?2 and {})",
-            ready_sql()
-        ),
-        (now, n),
-        |r| r.get(0),
-    )
+    crate::lifecycle::task::ready(conn, n, now)
 }
 
 fn now_secs() -> f64 {
@@ -627,7 +598,8 @@ type OnlyUserCloses = std::sync::Arc<dyn Fn(Option<&std::path::Path>) -> bool + 
 static ONLY_USER_CLOSES: std::sync::Mutex<Option<OnlyUserCloses>> = std::sync::Mutex::new(None);
 
 /// Where the answer to "does only the user close tasks?" comes from: the hub's settings, by the project's folder.
-/// Until the hub sets it (and in a process that never does) the answer is no.
+/// Until the hub sets it (and in a process that never does) the answer is yes: an unknown setting fails closed, so an
+/// agent's done is a proposal to the user, never a close.
 pub fn set_only_user_closes_source(
     f: impl Fn(Option<&std::path::Path>) -> bool + Send + Sync + 'static,
 ) {
@@ -660,7 +632,7 @@ pub(crate) fn only_user_closes(
         None => None,
     };
     let source = saman::lock(&ONLY_USER_CLOSES).clone();
-    Ok(source.is_some_and(|f| f(folder.as_deref())))
+    Ok(source.is_none_or(|f| f(folder.as_deref())))
 }
 
 /// Whether E's lease is held and not run out at NOW.
@@ -737,6 +709,9 @@ pub(crate) fn writable_task(
             _ => return Err(err),
         },
     };
+    if let Some(r) = crate::lifecycle::task::imported_not_adopted(&e) {
+        return Err(r.into());
+    }
     if is_parsed(&e) {
         return Err(from_a_file(&e, full));
     }

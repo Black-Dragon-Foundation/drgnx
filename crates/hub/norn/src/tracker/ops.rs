@@ -2,19 +2,21 @@
 //! adds the op's event. Times are the tx's (`tx.at()`).
 
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Lease, Origin, Update};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin, Update};
 use urdr::graph::link;
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, Tx, WriteError};
 
 use super::notices;
 use super::{
-    CLOSED, LEASE_SECS, LostHow, STATUSES, TaskAnswer, clean_labels, clean_text, clean_title,
-    creator, from_a_file, is_parsed, is_ready, job_of, labels_of, live, new_id, of_a_job,
-    only_user_closes, refused, user_made, visible, writable_task,
+    LostHow, STATUSES, TaskAnswer, clean_labels, clean_text, clean_title, creator, from_a_file,
+    is_parsed, is_ready, job_of, labels_of, live, new_id, of_a_job, only_user_closes, refused,
+    user_made, visible, writable_task,
 };
 use crate::grants;
 use crate::kinds;
+use crate::lifecycle::task::{self, Wrote};
+use crate::lifecycle::{Reason, Refused};
 use crate::scope::Caller;
 use crate::write::notices::{Close, close_card};
 
@@ -136,15 +138,6 @@ fn fence(
     }))
 }
 
-/// A lease with no holder (the epoch kept, for the next claim to move on).
-fn cleared(e: &Ent, bump: bool) -> Lease {
-    Lease {
-        holder: None,
-        epoch: e.lease.epoch + i64::from(bump),
-        until: None,
-    }
-}
-
 /// A `note` about E (kind KIND: `progress`, `handoff`, `reassign`; the view watcher's `rule` and `records-conflict`),
 /// linked `about` → E: its id. The text passes the secret check and the cut; an empty one makes nothing.
 pub fn add_note(
@@ -176,6 +169,85 @@ pub fn add_note(
     )?;
     link::add(tx, note.n, "about", e.n, None, Origin::Recorded, None)?;
     Ok(Some(id))
+}
+
+/// The lifecycle event an `update`'s status S asks for, from E's state ([`crate::lifecycle::task`]): `None` when E
+/// is in it already. `waiting`, `needs-input` and `blocked` name nothing to wait on, so an update cannot set them.
+fn status_event(tx: &Tx<'_>, e: &Ent, s: &str) -> Result<Option<task::Event>, WriteError> {
+    use task::{Close as As, Event as Ev, State as St};
+    let from = task::of_ent(e).map_err(|c| WriteError::from(Refused::Corrupt(c)))?;
+    if from.word() == s {
+        return Ok(None);
+    }
+    let note = || reason(&format!("set {s}"), "set");
+    Ok(Some(match s {
+        "open" => match from {
+            St::Claimed { .. } | St::Running { .. } => Ev::Release { note: note()? },
+            St::Waiting { .. } => Ev::WaitCleared,
+            St::NeedsInput { card } => Ev::Answered { card },
+            St::InReview { .. } => Ev::Reassign {
+                to: e.assignee.clone(),
+                note: note()?,
+            },
+            _ => Ev::Reopen,
+        },
+        "running" => Ev::Start,
+        "in-review" => Ev::Review,
+        "done" => Ev::Close { as_: As::Done },
+        "accepted" => Ev::Close { as_: As::Accepted },
+        "parked" => Ev::Close { as_: As::Parked },
+        "dropped" => Ev::Close {
+            as_: As::Dropped(note()?),
+        },
+        "superseded" => {
+            let by: String = tx.sql().query_row(
+                &format!(
+                    "select s.id from link l join entity s on s.n = l.src where l.kind = 'supersedes' \
+                     and l.dst = ?1 and l.tx_to = {SENTINEL} order by l.tx_from desc limit 1"
+                ),
+                [e.n],
+                |r| r.get(0),
+            )?;
+            Ev::Close {
+                as_: As::Superseded { by },
+            }
+        }
+        other => {
+            return Err(refused(format!(
+                "{other} is not set by an update: it says what the task waits on. Link its blocker \
+                 (task_write op=link kind=blocks), ask the user (ask_user), or write `**Status:** blocked — <a task, \
+                 a merge or the user>` in its plan"
+            )));
+        }
+    }))
+}
+
+/// E's status changed (E is the row before): the tasks it frees hear of it ([`notices::on_status_changed`]).
+fn status_changed(tx: &mut Tx<'_>, caller: &Caller, e: &Ent) -> Result<(), WriteError> {
+    let new = reload(tx, e)?.status.unwrap_or_default();
+    let old = e.status.clone().unwrap_or_default();
+    notices::on_status_changed(tx, caller, e.n, &old, &new)
+}
+
+/// E after EVENT by CALLER with EXTRA in the same write ([`task::write`]): its version (a write without an expected
+/// version never conflicts).
+fn moved(
+    tx: &mut Tx<'_>,
+    e: &Ent,
+    event: task::Event,
+    caller: &Caller,
+    extra: Changes,
+) -> Result<i64, WriteError> {
+    let now = tx.at();
+    Ok(match task::write(tx, e, event, caller, extra, None, now)? {
+        Wrote::Done { ver, .. } | Wrote::Conflict { ver, .. } => ver,
+    })
+}
+
+/// TEXT (cut to [`super::TEXT_MAX`]) as an event's reason; FALLBACK when it is empty.
+fn reason(text: &str, fallback: &str) -> Result<Reason, WriteError> {
+    let cut = runstav::text::cut(text, super::TEXT_MAX).0;
+    Ok(Reason::new(&cut).or_else(|_| Reason::new(fallback))?)
 }
 
 /// A required note.
@@ -230,7 +302,8 @@ fn session_entity(tx: &mut Tx<'_>, caller: &Caller) -> Result<Option<i64>, Write
 /// Why E cannot be claimed: its status, its open blockers, its open parts.
 fn not_ready(tx: &Tx<'_>, e: &Ent) -> Result<WriteError, WriteError> {
     let status = e.status.as_deref().unwrap_or("");
-    if status != "open" {
+    // a held task whose lease ran out is claimed like an open one
+    if !matches!(status, "open" | "claimed" | "running") {
         return Ok(refused(format!(
             "{} is {status}, not open: only an open task is claimed",
             e.id
@@ -428,7 +501,10 @@ pub fn update(
         .map(|a| clean_text("acceptance", a))
         .transpose()?;
     let status = if propose { None } else { f.status.clone() };
-    let closes = status.as_deref().is_some_and(|s| CLOSED.contains(&s));
+    let event = match status.as_deref() {
+        Some(s) => status_event(tx, &e, s)?,
+        None => None,
+    };
     let mut fields: Vec<&str> = Vec::new();
     let mut changes = Changes::default();
     if let Some(t) = title {
@@ -447,22 +523,26 @@ pub fn update(
         changes.data_patch = Some(json!({ "acceptance": a }));
         fields.push("acceptance");
     }
-    if let Some(s) = &status {
-        changes.status = Some(Some(s.clone()));
-        fields.push("status");
-        if closes && e.lease.holder.is_some() {
-            changes.lease = Some(cleared(&e, false));
+    let ver = match event {
+        Some(ev) => {
+            fields.push("status");
+            match task::write(tx, &e, ev, caller, changes, Some(ver), now)? {
+                Wrote::Done { ver, .. } => ver,
+                Wrote::Conflict { ver, changed_since } => {
+                    return Ok(conflict(&e, ver, changed_since));
+                }
+            }
         }
-    }
-    let ver = match apply(tx, &e, Some(ver), changes)? {
-        Ok(v) => v,
-        Err(c) => return Ok(c),
+        None => match apply(tx, &e, Some(ver), changes)? {
+            Ok(v) => v,
+            Err(c) => return Ok(c),
+        },
     };
     if !fields.is_empty() {
         notices::changed(tx, caller, &e, &fields, None, None)?;
     }
-    if closes {
-        notices::now_ready(tx, caller, e.n)?;
+    if fields.contains(&"status") {
+        status_changed(tx, caller, &e)?;
     }
     if propose {
         return propose_close(tx, caller, &reload(tx, &e)?, None);
@@ -515,19 +595,16 @@ pub fn accept_close(
         return Err(refused("only the user accepts a close"));
     }
     let e = writable_task(tx, caller, id, false, &[])?;
-    let mut changes = Changes {
-        status: Some(Some("done".into())),
-        ..Changes::default()
+    let close = task::Event::Close {
+        as_: task::Close::Done,
     };
-    if e.lease.holder.is_some() {
-        changes.lease = Some(cleared(&e, false));
-    }
-    let ver = match apply(tx, &e, Some(ver), changes)? {
-        Ok(v) => v,
-        Err(c) => return Ok(c),
+    let now = tx.at();
+    let ver = match task::write(tx, &e, close, caller, Changes::default(), Some(ver), now)? {
+        Wrote::Done { ver, .. } => ver,
+        Wrote::Conflict { ver, changed_since } => return Ok(conflict(&e, ver, changed_since)),
     };
     notices::changed(tx, caller, &e, &["status"], None, None)?;
-    notices::now_ready(tx, caller, e.n)?;
+    status_changed(tx, caller, &e)?;
     Ok(done(&e, ver, None))
 }
 
@@ -550,26 +627,12 @@ pub fn claim(tx: &mut Tx<'_>, caller: &Caller, id: &str) -> Result<TaskAnswer, W
         });
     }
     let expired = e.lease.holder.is_some();
-    if !expired && !is_ready(tx.sql(), e.n, now)? {
+    // the one readiness check, whether the task was open or its lease ran out (C6)
+    if !is_ready(tx.sql(), e.n, now)? {
         return Err(not_ready(tx, &e)?);
     }
     let epoch = e.lease.epoch + 1;
-    let mut changes = Changes {
-        status: Some(Some("claimed".into())),
-        assignee: Some(Some(caller.actor.clone())),
-        lease: Some(Lease {
-            holder: Some(caller.actor.clone()),
-            epoch,
-            until: Some(now + LEASE_SECS),
-        }),
-        ..Changes::default()
-    };
-    if expired {
-        changes.data_patch = Some(json!({"lease_end": {
-            "epoch": e.lease.epoch, "how": "reclaimed", "by": caller.actor, "tx": tx.id(), "note": null,
-        }}));
-    }
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(tx, &e, task::Event::Claim, caller, Changes::default())?;
     if let Some(s) = session_entity(tx, caller)? {
         link::add(tx, s, "works_on", e.n, None, Origin::Recorded, None)?;
     }
@@ -589,14 +652,7 @@ pub fn heartbeat(
     if let Some(lost) = fence(tx, caller, &e, lease)? {
         return Ok(lost);
     }
-    let changes = Changes {
-        lease: Some(Lease {
-            until: Some(tx.at() + LEASE_SECS),
-            ..e.lease.clone()
-        }),
-        ..Changes::default()
-    };
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(tx, &e, task::Event::Heartbeat, caller, Changes::default())?;
     Ok(done(&e, ver, Some(lease)))
 }
 
@@ -612,17 +668,20 @@ pub fn release(
     if let Some(lost) = fence(tx, caller, &e, lease)? {
         return Ok(lost);
     }
+    let why = reason(note.unwrap_or(""), "released")?;
     let note = match note {
         Some(t) => add_note(tx, &e, "progress", t)?,
         None => None,
     };
-    let changes = Changes {
-        status: Some(Some("open".into())),
-        lease: Some(cleared(&e, false)),
-        ..Changes::default()
-    };
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(
+        tx,
+        &e,
+        task::Event::Release { note: why },
+        caller,
+        Changes::default(),
+    )?;
     notices::changed(tx, caller, &e, &["status"], note.as_deref(), None)?;
+    status_changed(tx, caller, &e)?;
     Ok(done(&e, ver, None))
 }
 
@@ -641,14 +700,15 @@ pub fn handoff(
     }
     need_note(note, "a handoff")?;
     check_to(&to)?;
+    let why = reason(note, "handed off")?;
     let note = add_note(tx, &e, "handoff", note)?;
-    let changes = Changes {
-        status: Some(Some("open".into())),
-        assignee: Some(to),
-        lease: Some(cleared(&e, false)),
-        ..Changes::default()
-    };
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(
+        tx,
+        &e,
+        task::Event::Handoff { to, note: why },
+        caller,
+        Changes::default(),
+    )?;
     notices::changed(
         tx,
         caller,
@@ -676,19 +736,22 @@ pub fn reassign(
     if let Some(c) = check_ver(tx, &e, ver)? {
         return Ok(c);
     }
+    let why = reason(note, "reassigned")?;
     let note = add_note(tx, &e, "reassign", note)?;
-    let mut changes = Changes {
-        status: Some(Some("open".into())),
-        assignee: Some(to),
-        lease: Some(cleared(&e, true)),
-        ..Changes::default()
-    };
+    let mut changes = Changes::default();
     if e.lease.holder.is_some() {
         changes.data_patch = Some(json!({"lease_end": {
             "epoch": e.lease.epoch, "how": "reassign", "by": caller.actor, "tx": tx.id(), "note": note,
         }}));
     }
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(
+        tx,
+        &e,
+        task::Event::Reassign { to, note: why },
+        caller,
+        changes,
+    )?;
+    status_changed(tx, caller, &e)?;
     let says = e.lease.holder.is_some().then_some("lease lost");
     notices::changed(
         tx,
@@ -781,14 +844,17 @@ pub fn split(
     }
     let mut ver = ver;
     if replace {
-        let changes = Changes {
-            status: Some(Some("dropped".into())),
-            lease: e.lease.holder.is_some().then(|| cleared(&e, false)),
-            ..Changes::default()
-        };
-        ver = apply(tx, &e, None, changes)?.unwrap_or(ver);
+        ver = moved(
+            tx,
+            &e,
+            task::Event::Split {
+                parts: made.clone(),
+            },
+            caller,
+            Changes::default(),
+        )?;
         notices::changed(tx, caller, &e, &["status", "parts"], None, None)?;
-        notices::now_ready(tx, caller, e.n)?;
+        status_changed(tx, caller, &e)?;
     } else {
         notices::changed(tx, caller, &e, &["parts"], None, None)?;
     }
@@ -838,19 +904,20 @@ pub fn complete(
         Some(t) => add_note(tx, &e, "progress", t)?,
         None => None,
     };
-    let changes = Changes {
-        status: Some(Some(status.into())),
-        lease: Some(cleared(&e, false)),
-        ..Changes::default()
+    // an agent's complete is a review; done (the user's own, or by a grant) closes it
+    let event = if status == "done" && caller.class != Class::User {
+        task::Event::Close {
+            as_: task::Close::Done,
+        }
+    } else {
+        task::Event::Complete
     };
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(tx, &e, event, caller, Changes::default())?;
     notices::changed(tx, caller, &e, &["status"], note.as_deref(), None)?;
     if let Some(maker) = creator(tx, &e)? {
         notices::tell(tx, caller, &e, &maker, &["status"], note.as_deref(), None)?;
     }
-    if CLOSED.contains(&status) {
-        notices::now_ready(tx, caller, e.n)?;
-    }
+    status_changed(tx, caller, &e)?;
     Ok(done(&e, ver, None))
 }
 
@@ -918,9 +985,13 @@ fn ends(
             names.join(", ")
         )));
     };
-    // an adopted file's tasks are records the file only shows: they link like tracker tasks (wait points across plans)
-    let view = |e: &Ent| e.kind == "task" && e.data["records"]["view"] == json!(true);
+    // an adopted file's tasks are records the file only mirrors: they link like tracker tasks (wait points across
+    // plans); an imported file's, not adopted, are read-only
+    let view = |e: &Ent| e.kind == "task" && e.data["records"]["mirror"] == json!(true);
     let (s, full) = visible(tx, caller, src, "entity")?;
+    if let Some(r) = crate::lifecycle::task::imported_not_adopted(&s) {
+        return Err(r.into());
+    }
     if is_parsed(&s) && !view(&s) {
         return Err(from_a_file(&s, full));
     }

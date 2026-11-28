@@ -23,6 +23,8 @@ use std::fmt;
 
 use urdr::graph::WriteError;
 
+use crate::scope::Caller;
+
 /// One row of a kind's exit table: from the state FROM, the event EVENT may lead to one of TO.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit {
@@ -45,13 +47,79 @@ pub(crate) fn row(
     kind: &'static str,
     id: &str,
 ) -> Result<(String, serde_json::Value), Refused> {
-    let e = urdr::graph::entity::by_id(conn, id)?
+    let e = live(conn, kind, id)?;
+    Ok((e.status.unwrap_or_default(), e.data))
+}
+
+/// The live entity ID of KIND.
+pub(crate) fn live(
+    conn: &urdr::Connection,
+    kind: &'static str,
+    id: &str,
+) -> Result<urdr::graph::entity::Ent, Refused> {
+    urdr::graph::entity::by_id(conn, id)?
         .filter(|e| e.kind == kind && e.retired_tx.is_none())
         .ok_or_else(|| Refused::Missing {
             kind,
             id: id.to_owned(),
-        })?;
-    Ok((e.status.unwrap_or_default(), e.data))
+        })
+}
+
+/// Event EVENT from FROM in TABLE (of KIND): the states it may lead to, or [`Refused::NoExit`].
+pub(crate) fn exit(
+    table: &[Exit],
+    kind: &'static str,
+    from: &'static str,
+    event: &'static str,
+) -> Result<&'static [&'static str], Refused> {
+    let to = exits(table, from, event);
+    if to.is_empty() {
+        return Err(Refused::NoExit { kind, from, event });
+    }
+    Ok(to)
+}
+
+/// The writer of TX as a caller (the transitions a writer module makes for its own tx).
+pub(crate) fn caller_of(tx: &urdr::graph::Tx<'_>) -> Caller {
+    let m = tx.meta();
+    Caller {
+        class: m.class,
+        actor: m.actor.clone(),
+        session: m.session.clone(),
+        profile: m.profile.clone(),
+        job: m.job.clone(),
+        project: m.project,
+    }
+}
+
+/// The hub's own caller (its timer, its watchers).
+pub(crate) fn hub() -> Caller {
+    Caller {
+        class: urdr::graph::Class::System,
+        actor: "hub".into(),
+        ..Caller::user()
+    }
+}
+
+/// Whether CALLER is the user or the hub.
+pub(crate) fn user_or_hub(caller: &Caller) -> bool {
+    matches!(
+        caller.class,
+        urdr::graph::Class::User | urdr::graph::Class::System
+    )
+}
+
+/// The `data.state` object of STATE's FIELDS: every key of KEYS, null when the state has no such field, so a
+/// merge-patch (RFC 7396) of it leaves no field of the state before.
+pub(crate) fn state_patch(keys: &[&str], fields: serde_json::Value) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for k in keys {
+        m.insert(
+            (*k).to_owned(),
+            fields.get(*k).cloned().unwrap_or(serde_json::Value::Null),
+        );
+    }
+    serde_json::Value::Object(m)
 }
 
 /// A reason: never empty, one paragraph at most ([`crate::tracker::TEXT_MAX`] characters).
@@ -105,6 +173,12 @@ pub enum Refused {
     BlockedOnNothing { reason: String },
     /// The event names a task, merge, card or run that is not one (or not live).
     BadTarget { what: &'static str, id: String },
+    /// The task is not ready (an open blocker, an open part, a live lease).
+    NotReady { id: String },
+    /// The bound the event fires on has not passed yet.
+    NotYet { until: f64 },
+    /// A piece of a record file that was imported but not adopted: read-only until its file is adopted.
+    ImportedNotAdopted { file: String },
     /// The row cannot be read.
     Corrupt(Corrupt),
     /// The store failed.
@@ -126,6 +200,13 @@ impl fmt::Display for Refused {
                 "\"blocked — {reason}\" names no task, merge or the user: say what it waits on"
             ),
             Refused::BadTarget { what, id } => write!(f, "{id} is not a live {what}"),
+            Refused::NotReady { id } => write!(f, "{id} is not ready"),
+            Refused::NotYet { until } => write!(f, "its bound ({until}) has not passed"),
+            Refused::ImportedNotAdopted { file } => write!(
+                f,
+                "this task is a piece of {file}, imported but not adopted: it is read-only until you adopt the file \
+                 (`records adopt {file}`)"
+            ),
             Refused::Corrupt(c) => write!(
                 f,
                 "{} {} cannot be read (status {:?}: {})",
