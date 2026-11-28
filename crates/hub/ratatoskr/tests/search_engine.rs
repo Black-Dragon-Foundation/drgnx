@@ -393,6 +393,78 @@ fn a_question_waits_for_at_most_the_one_request_in_flight() {
     });
 }
 
+/// A question behind a long background request (the user's hub: a search timed out three times in a row) answers within
+/// `QUESTION_WAIT` on the hub's clock, an error that says why, so the search goes on with its other lists; the
+/// background request still ends. Forced: the mock holds the document request until the test lets it go.
+#[test]
+fn a_question_behind_a_long_background_request_answers_within_its_wait() {
+    on_hub_runtime(async {
+        let r = Rig::new(&["--serial", "--hold-dir", "{dir}"]);
+        let mut spec = r.spec();
+        spec.ubatch = 16;
+        let e = std::sync::Arc::new(LocalEngine::new(spec));
+        let a = {
+            let (e, t) = (e.clone(), texts(&["slow a1"]));
+            clock::spawn("test:entity-pass", async move { e.embed_docs(&t).await })
+        };
+        skuld::wait_until("the background request came", 30, || {
+            r.arrivals().iter().any(|b| b[0] == "slow a1").then_some(())
+        });
+        let question = "where is the timer";
+        let q = {
+            let e = e.clone();
+            clock::spawn("test:question", async move {
+                e.embed_query(question, None).await
+            })
+        };
+        skuld::wait_until("the question came", 30, || {
+            r.arrivals().iter().any(|b| b[0] == question).then_some(())
+        });
+        clock::advance(ratatoskr::search::engine::QUESTION_WAIT).await;
+        skuld::wait_until("the question answered within its wait", 30, || {
+            q.is_finished().then_some(())
+        });
+        let why = q.await.unwrap().unwrap_err().0;
+        assert!(why.contains("did not answer the question within"), "{why}");
+        ratatoskr::fsio::write(r.dir.path().join("go-1"), "").unwrap();
+        assert_eq!(
+            a.await.unwrap().unwrap().len(),
+            1,
+            "the background request ended"
+        );
+        e.close().await;
+    });
+}
+
+/// A question never waits on a held device (a game, video memory another program took): it answers at once with the
+/// reason, and the search goes on with its other lists.
+#[test]
+fn a_question_on_a_held_device_answers_at_once_with_the_reason() {
+    use std::sync::Arc;
+    on_hub_runtime(async {
+        let r = rig_with_devices(ROCM_ONE);
+        let mut spec = r.spec();
+        spec.device = Some("ROCm0".into());
+        spec.hold = Some(Arc::new(|_device, _own| {
+            Some("game (pid 9) uses the GPU".to_owned())
+        }));
+        let e = Arc::new(LocalEngine::new(spec));
+        let q = {
+            let e = e.clone();
+            clock::spawn("test:question", async move {
+                e.embed_query("where is the timer", None).await
+            })
+        };
+        skuld::wait_until("the question answered at once", 30, || {
+            q.is_finished().then_some(())
+        });
+        let why = q.await.unwrap().unwrap_err().0;
+        assert!(why.contains("game (pid 9)"), "{why}");
+        assert!(r.embeds().is_empty(), "nothing was sent: {:?}", r.embeds());
+        e.close().await;
+    });
+}
+
 /// Hrafn Task 36: `search.engine.keep-warm = always` keeps the engine up past its idle time (a cold start was 543 ms on
 /// the RX 7900 XTX and 1.7 s on an RTX 2060 laptop, a warm question 8 and 12 ms).
 #[test]

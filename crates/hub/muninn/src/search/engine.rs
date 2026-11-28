@@ -59,6 +59,9 @@ const SPECIAL_TOKENS: usize = 2;
 const START_WAIT: Duration = Duration::from_secs(120);
 /// How often a start looks for the port line and the loaded model.
 const START_POLL: Duration = Duration::from_millis(20);
+/// How long a question's request may take, on the hub's clock, before the question is answered with an error (the
+/// module's doc, "Questions first").
+pub const QUESTION_WAIT: Duration = Duration::from_secs(1);
 /// How long one request may take.
 const REQUEST_WAIT: Duration = Duration::from_secs(600);
 /// After a request broke off, how long the process has to be seen gone before the break counts as the engine's answer.
