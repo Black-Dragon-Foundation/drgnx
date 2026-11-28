@@ -117,6 +117,11 @@ pub fn refusal(machine: &str, reason: WaitReason, class: Class) -> Refusal {
     }
 }
 
+/// EV to job ID, which its phase may not take: whether the store took it (a refusal changes nothing).
+pub fn tried(s: &mut Store, id: &str, ev: super::transition::Event, ctx: &Ctx) -> bool {
+    s.apply(id, ev, ctx).is_ok()
+}
+
 /// The store on a new `runtime.db` in DIR, every migration run.
 pub fn store(dir: &Path) -> Store {
     Store::open(&dir.join("runtime.db")).unwrap()

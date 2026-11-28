@@ -239,6 +239,14 @@ impl Store {
             .collect())
     }
 
+    /// How many `kv` rows the file holds (the tests read it: the runners' state is not in `kv`).
+    #[cfg(test)]
+    pub(super) fn kv_count(&self) -> i64 {
+        self.c
+            .query_row("select count(*) from kv", [], |r| r.get(0))
+            .unwrap_or(-1)
+    }
+
     /// The transactions made since the last call, in order.
     #[cfg(test)]
     pub fn take_writes(&mut self) -> Vec<Write> {

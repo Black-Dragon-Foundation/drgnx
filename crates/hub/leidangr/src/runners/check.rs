@@ -72,6 +72,10 @@ pub struct PackJob {
     /// The stage's `machine`: a runner's name, or `local`; none: anywhere allowed ([`PackJob::pinned`]).
     #[serde(default)]
     pub machine: Option<String>,
+    /// The stage's one identity, built once here ([`forseti::stage::StageId`]): what a job of it joins, what a pass of
+    /// it is kept under, where it may be placed (its arch).
+    #[serde(default)]
+    pub stage_id: forseti::stage::StageId,
 }
 
 impl PackJob {
@@ -805,6 +809,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         env,
         dir: str_of(&canon, "dir"),
         machine: str_of(&canon, "machine"),
+        stage_id: forseti::stage::StageId::default(),
         // a timing run measures, so it never skips
         units: if timing {
             None
@@ -1181,6 +1186,33 @@ full = ["after", "unit", "perf"]
         );
         let e = plan_image(&f, "ci-x:latest", &["unit"]).unwrap_err();
         assert!(e.to_string().contains("@sha256:"), "{e}");
+    }
+
+    /// [D] pure (runners rebuild, item 1; the latent bug of the old whole-stage reuse: a stage's `env` was in no
+    /// identity, so a stage whose `env` changed was reused): the stage's one identity is built once in the plan, from the
+    /// resolved canon, so a changed `env`, a role or an environment stamp is another identity, and the same plan twice
+    /// is one
+    #[test]
+    fn a_stage_whose_env_changed_has_another_stage_id() {
+        let id = |env: &str, role: Role, stamp: &str| {
+            let text = pack_text(D).replace(
+                "run = [\"true\"]\nclass = \"light\"",
+                &format!("run = [\"true\"]\nclass = \"light\"\nenv = {{ A = \"{env}\" }}"),
+            );
+            let f = jobpack::discover(role, &Text(text)).unwrap().unwrap();
+            plan_with(&f, role, false, stamp, &["lint"]).unwrap()[0]
+                .job
+                .stage_id
+                .clone()
+        };
+        let base = id("1", Role::Author, "stamp-a");
+        assert_eq!(base.stage, "lint");
+        assert_eq!(base.role, Role::Author);
+        assert_eq!(base.digest(), id("1", Role::Author, "stamp-a").digest());
+        assert_ne!(base.digest(), id("2", Role::Author, "stamp-a").digest());
+        assert_ne!(base.digest(), id("1", Role::Gate, "stamp-a").digest());
+        assert_ne!(base.digest(), id("1", Role::Author, "stamp-b").digest());
+        assert!(!base.digest().is_empty());
     }
 
     fn plan(w: &[&str]) -> Vec<Planned> {

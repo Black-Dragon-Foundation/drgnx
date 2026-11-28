@@ -121,6 +121,14 @@ pub struct AttemptInfo {
     pub log_offset: u64,
 }
 
+/// One artifact a runner holds, in its `inventory`: its key and the role it was built in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub key: String,
+    #[serde(default)]
+    pub role: forseti::Role,
+}
+
 /// What a host is, once it meets the runner contract (`linux::probe::contract`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -581,6 +589,21 @@ pub enum Frame {
         order: Option<u64>,
         #[serde(default)]
         done: Vec<forseti::disk::Evicted>,
+    },
+
+    // ---- artifact presence (the runner owns what it holds; the hub keeps this as live state)
+    /// runner → hub, right after `hello-ok`: every artifact it holds, so a hub whose store was reset learns presence
+    /// without rebuilding anything.
+    Inventory {
+        #[serde(default)]
+        artifacts: Vec<Held>,
+    },
+    /// runner → hub: it committed artifact KEY, built in ROLE (its build job's end says so too; this is the runner's own
+    /// word).
+    Committed {
+        key: String,
+        #[serde(default)]
+        role: forseti::Role,
     },
 
     // ---- resource telemetry (Task 38; `docs/develop/sleipnir.md`, "Resource telemetry")

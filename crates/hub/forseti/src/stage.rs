@@ -20,7 +20,7 @@ use crate::passkey::{self, Extras, StageKey, UnitDef};
 
 /// What a stage's unit keys read besides its identity: the files its `inputs` and `key-ignore` pick, and the extras the
 /// project file adds.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeyCfg {
     /// The stage has a `units` command: its keys need the unit list a job of it listed.
     pub lists: bool,
@@ -30,7 +30,7 @@ pub struct KeyCfg {
 }
 
 /// A stage's identity.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StageId {
     pub project: String,
     pub role: Role,

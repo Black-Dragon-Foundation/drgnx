@@ -326,6 +326,7 @@ async fn placement(
         unregistered: None,
         pack_overlay: false,
         pack: None,
+        arch: None,
     })
 }
 

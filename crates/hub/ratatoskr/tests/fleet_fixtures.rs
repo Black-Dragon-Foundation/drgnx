@@ -125,6 +125,8 @@ fn check(wt: &Path, tag: &str) -> (i32, String, String) {
             "check",
             wt.to_str().unwrap(),
             &format!("tag={tag}"),
+            "--role",
+            "gate",
             "--wait",
             "--out",
             out.to_str().unwrap(),
@@ -145,6 +147,8 @@ fn started(wt: &Path, tag: &str) -> Vec<(String, String)> {
             "check",
             wt.to_str().unwrap(),
             &format!("tag={tag}"),
+            "--role",
+            "gate",
             "--json",
         ],
     );

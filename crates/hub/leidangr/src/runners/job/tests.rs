@@ -463,3 +463,36 @@ fn a_wait_names_every_machine() {
         "{text:?}"
     );
 }
+
+// [D] pure (runners rebuild, item 6; the restart story of a canary): a health check's canary is worth no reattach. A
+// hub that starts again ends it, whatever its runner says, and the runner's next check makes a new one; every other job
+// there goes on detached
+#[test]
+fn a_canary_ends_at_a_restart_and_a_command_there_is_adopted() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    let mut canary = job("xc0", &[]);
+    canary.kind = super::phase::Kind::Canary;
+    s.submit(canary, &ctx(100)).unwrap();
+    s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+    running_on(&mut s, "xc0", "r1", 101);
+    running_on(&mut s, "xj0", "r1", 101);
+    let mut s = reload(t.path());
+    s.restart(&|_| true, &ctx(200)).unwrap();
+    let end = phase(&s, "xc0");
+    assert!(
+        matches!(
+            end,
+            Phase::Ended(End {
+                verdict: Verdict::Infra(_),
+                ..
+            })
+        ),
+        "{end:?}"
+    );
+    assert!(matches!(phase(&s, "xj0"), Phase::Detached { .. }));
+    // a second restart changes nothing
+    let before = s.jobs();
+    s.restart(&|_| true, &ctx(201)).unwrap();
+    assert_eq!(s.jobs(), before);
+}

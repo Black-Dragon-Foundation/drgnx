@@ -210,6 +210,28 @@ impl Queue {
         st.store.get(id)?.phase.ended().cloned()
     }
 
+    /// The machine here's `units` frame (runners rebuild, item 3: local is a runner): job ID's listing TEXT, answered as
+    /// a runner's is, from the passes the store holds (`(argv, skip)`: the units that must run, or nothing to run).
+    /// None: the job keeps no passes per unit, or its listing could not be keyed.
+    pub fn units_here(
+        &self,
+        id: &str,
+        text: &str,
+        now: u64,
+    ) -> Option<(Option<Vec<String>>, bool)> {
+        let _stub = (id, text, now, &self.local);
+        None
+    }
+
+    /// Job ID's attempt here ended as RESULT says (its verdict and rows, as a runner's `finished` frame gives them): the
+    /// one end every job takes, here or on a runner: the store's end with the passes of the units that passed, its
+    /// history row and what the job layer is told. The job's end as the store keeps it.
+    pub fn finish_here(&self, id: &str, result: &Value, now: u64) -> Option<End> {
+        let verdict = verdict_of(result)?;
+        let wall_s = result.get("wall_s").and_then(Value::as_f64).unwrap_or(0.0);
+        self.ended_here(id, verdict, wall_s, now)
+    }
+
     /// Job ID's process here exited, or it never started (its slot dropped): its room goes with the store's end. One
     /// that left without a verdict ([`Queue::ran_here`]: stopped, timed out, never started) ends cancelled for the
     /// jobs that need it; one still queued is stopped. Its reservation file, what other schedulers read of it, goes

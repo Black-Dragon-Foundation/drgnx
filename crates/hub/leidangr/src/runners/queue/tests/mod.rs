@@ -1327,11 +1327,37 @@ async fn plans_heard(
     panic!("the link to {runner} ended");
 }
 
-/// A job of stage `nextest` that keeps a pass record per unit (`u1` and `u2`, each with one file).
-fn unit_job(id: &str) -> Submit {
+/// The identity of the stage `nextest` of the unit jobs, in ROLE: x86_64, listing its units.
+fn unit_stage(role: forseti::Role) -> forseti::stage::StageId {
+    forseti::stage::StageId {
+        project: String::new(),
+        role,
+        stage: "nextest".into(),
+        entry_hash: "e".into(),
+        toolchain: "tc".into(),
+        env_stamp: "s".into(),
+        arch: "x86_64".into(),
+        key: forseti::stage::KeyCfg {
+            lists: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// The files of the unit jobs' tree.
+fn unit_files() -> Vec<(String, String)> {
+    vec![("u1/f".into(), "b1".into()), ("u2/f".into(), "b2".into())]
+}
+
+/// A job of stage `nextest` that keeps a pass per unit (`u1` and `u2`, each with one file), in ROLE.
+fn unit_job_as(id: &str, role: forseti::Role) -> Submit {
     let mut s = job(id, Priority::P3, 64);
+    s.spec.role = role;
     s.place.pack = Some(super::super::check::PackJob {
         stage: "nextest".into(),
+        role,
+        stage_id: unit_stage(role),
         units: Some(super::super::unitcache::UnitCache {
             list: vec!["units".into()],
             reader: "lines".into(),
@@ -1358,7 +1384,20 @@ async fn listed_plan(
     err: Option<&str>,
     mark: u64,
 ) -> (JobRef, Value) {
-    q.submit(unit_job(id), 100);
+    listed_plan_as(q, heard, id, forseti::Role::Author, text, err, mark).await
+}
+
+/// [`listed_plan`] for a job in ROLE.
+async fn listed_plan_as(
+    q: &Queue,
+    heard: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+    id: &str,
+    role: forseti::Role,
+    text: &str,
+    err: Option<&str>,
+    mark: u64,
+) -> (JobRef, Value) {
+    q.submit(unit_job_as(id, role), 100);
     q.tick(100);
     let r = current(q, id);
     admitted(q, "r1", &r, 64, 100);
@@ -1389,6 +1428,144 @@ fn passed(q: &Queue, r: &JobRef, rows: &[&str]) {
         },
         110,
     );
+}
+
+/// What `jobs green` asks of the queue's store for the unit jobs' stage in ROLE at their tree: the units without a pass.
+fn missing(q: &Queue, role: forseti::Role, now: u64) -> Option<Vec<String>> {
+    q.lock()
+        .store
+        .green(&unit_stage(role), "t1", &unit_files(), now, None)
+}
+
+// [D] pure (a link fed by hand; runners rebuild, item 2): a gate's pass on a runner is in the job store, written in the
+// transaction that ended the job, and `jobs green` reads it: the fixture's cause 5 (the records were an author's, green
+// asked a gate's) cannot happen when the pass is the job's own. An author's pass is no gate's
+#[test]
+fn a_gate_runs_pass_is_in_the_store_and_green_reads_it() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        let (mut heard, _answer) = add_heard(&q, "r1");
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        let text = "u1 u1\nu2 u2\n";
+        let (r, _) = listed_plan_as(&q, &mut heard, "x1", forseti::Role::Gate, text, None, 1).await;
+        assert_eq!(
+            missing(&q, forseti::Role::Gate, 110),
+            Some(vec!["u1".to_string(), "u2".to_string()]),
+            "listed, not run"
+        );
+        passed(&q, &r, &["u1::t", "u2::t"]);
+        assert_eq!(missing(&q, forseti::Role::Gate, 120), Some(vec![]));
+        assert_eq!(
+            missing(&q, forseti::Role::Author, 120),
+            None,
+            "an author asks its own stage: no job of it ran"
+        );
+    })
+}
+
+// [D] pure (runners rebuild, items 2 and 3): a gate run on this machine turns green as a runner's does: the local job
+// lists its units and ends through the same end, so `jobs green` is 0 after it (the old local end wrote history only)
+#[test]
+fn a_local_gate_run_turns_green() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        q.submit(unit_job_as("x1", forseti::Role::Gate), 100);
+        assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+        let plan = q.units_here("x1", "u1 u1\nu2 u2\n", 101);
+        assert_eq!(
+            plan,
+            Some((
+                Some(vec![
+                    "run".into(),
+                    "--package=u1".into(),
+                    "--package=u2".into()
+                ]),
+                false
+            ))
+        );
+        let result = json!({"verdict": "Pass", "wall_s": 1.0, "rows": [
+            {"name": "u1::t", "verdict": "pass"}, {"name": "u2::t", "verdict": "pass"}]});
+        let end = q.finish_here("x1", &result, 110).expect("the job ended");
+        assert_eq!(end.verdict, forseti::Verdict::Pass);
+        assert_eq!(missing(&q, forseti::Role::Gate, 120), Some(vec![]));
+    })
+}
+
+// [D] pure (links fed by hand; runners rebuild, the cross-path test): the same job run on a runner and run here ends the
+// same: the same verdict, the same passes at the same keys, one history row each
+#[test]
+fn the_same_job_run_here_and_on_a_runner_ends_the_same() {
+    saman::block_on_current(async move {
+        let text = "u1 u1\nu2 u2\n";
+        let rows =
+            json!([{"name": "u1::t", "verdict": "pass"}, {"name": "u2::t", "verdict": "pass"}]);
+        // on a runner
+        let dir_r = tempfile::tempdir().unwrap();
+        let (qr, _rx) = test_queue(dir_r.path(), None, true);
+        let (mut heard, _answer) = add_heard(&qr, "r1");
+        hello(&qr, "r1", true, 100);
+        ready(&qr, "r1", 8000, &[], &[], 100);
+        let (r, _) =
+            listed_plan_as(&qr, &mut heard, "x1", forseti::Role::Gate, text, None, 1).await;
+        passed(&qr, &r, &["u1::t", "u2::t"]);
+        // here
+        let dir_l = tempfile::tempdir().unwrap();
+        let (ql, _rx) = test_queue(dir_l.path(), None, false);
+        ql.submit(unit_job_as("x1", forseti::Role::Gate), 100);
+        assert_eq!(ql.tick(100).starts, vec!["x1".to_string()]);
+        ql.units_here("x1", text, 101);
+        let result = json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows});
+        ql.finish_here("x1", &result, 110);
+        let id = unit_stage(forseti::Role::Gate);
+        let keys = id.unit_keys(
+            &[
+                forseti::passkey::UnitDef {
+                    name: "u1".into(),
+                    dir: "u1".into(),
+                    deps: vec![],
+                },
+                forseti::passkey::UnitDef {
+                    name: "u2".into(),
+                    dir: "u2".into(),
+                    deps: vec![],
+                },
+            ],
+            &unit_files(),
+        );
+        let (sr, sl) = (qr.lock(), ql.lock());
+        assert_eq!(
+            sr.store
+                .get("x1")
+                .unwrap()
+                .phase
+                .ended()
+                .map(|e| e.verdict.clone()),
+            sl.store
+                .get("x1")
+                .unwrap()
+                .phase
+                .ended()
+                .map(|e| e.verdict.clone()),
+        );
+        for u in ["u1", "u2"] {
+            let (a, b) = (
+                sr.store.pass(&id.digest(), u, &keys[u]),
+                sl.store.pass(&id.digest(), u, &keys[u]),
+            );
+            assert!(a.is_some(), "the runner's pass of {u}");
+            assert_eq!(a.map(|p| p.0), b.map(|p| p.0), "the same job's pass of {u}");
+        }
+        let key = |s: &St| forseti::history_key(&s.store.get("x1").unwrap().spec);
+        assert_eq!(sr.history_of(&key(&sr)).len(), 1);
+        assert_eq!(sl.history_of(&key(&sl)).len(), 1);
+        assert_eq!(
+            sr.history_of(&key(&sr))[0].verdict,
+            sl.history_of(&key(&sl))[0].verdict
+        );
+    })
 }
 
 // [D] pure (a link fed by hand): a runner's listing is answered with the units that have no record; a pass records
@@ -1585,6 +1762,91 @@ fn a_runner_with_the_jobs_slot_and_image_wins_a_tie() {
         q.submit(j, 100);
         q.tick(100);
         assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some("r2"));
+    })
+}
+
+// [D] pure (links fed by hand; runners rebuild, item 1): the arch a stage's identity names is a placement constraint,
+// the plan's choice: the job goes to a runner of that arch and to no other, whatever the hub's own is. A stage nobody's
+// arch fits waits naming it, and its pass is recorded under the arch it ran on
+#[test]
+fn a_job_for_an_arch_is_placed_only_on_a_runner_of_that_arch() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        two_runners(&q, 100);
+        q.lock().runners.get_mut("r2").unwrap().r.arch = "aarch64".into();
+        let mut j = job("x1", Priority::P3, 64);
+        j.place.arch = Some("aarch64".into());
+        q.submit(j, 100);
+        q.tick(100);
+        // by name alone it would be r1
+        assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some("r2"));
+        let mut k = job("x2", Priority::P3, 64);
+        k.place.arch = Some("x86_64".into());
+        q.submit(k, 101);
+        q.tick(101);
+        assert_eq!(q.row("x2").unwrap().machine.as_deref(), Some("r1"));
+        // an arch no machine has: it waits, and says why
+        let mut n = job("x3", Priority::P3, 64);
+        n.place.arch = Some("riscv64".into());
+        q.submit(n, 102);
+        q.tick(102);
+        let row = q.row("x3").unwrap();
+        assert_eq!(row.machine, None, "{row:?}");
+        assert!(
+            row.waiting
+                .as_deref()
+                .is_some_and(|w| w.contains("riscv64")),
+            "{row:?}"
+        );
+    })
+}
+
+// [D] pure (links fed by hand; runners rebuild, item 5): the runner owns what it holds. Its `inventory` after the hello,
+// its `committed` frames and its evictions are the hub's whole knowledge of presence: a hub whose store was reset has no
+// build history and still places a consumer where its artifact is
+#[test]
+fn a_reset_hub_learns_presence_from_a_runners_inventory_and_frames() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        let held = |k: &str| sleipnir::proto::Held {
+            key: k.into(),
+            role: forseti::Role::Author,
+        };
+        let present = |k: &str| q.lock().store.artifact(k, forseti::Role::Author);
+        frame(
+            &q,
+            "r1",
+            Frame::Inventory {
+                artifacts: vec![held("k0")],
+            },
+            101,
+        );
+        assert_eq!(present("k0"), jb::Artifact::Present("r1".into()));
+        frame(
+            &q,
+            "r1",
+            Frame::Committed {
+                key: "k1".into(),
+                role: forseti::Role::Author,
+            },
+            102,
+        );
+        assert_eq!(present("k1"), jb::Artifact::Present("r1".into()));
+        // it says hello again, now holding only k1: what it no longer holds is gone from the hub's view
+        frame(
+            &q,
+            "r1",
+            Frame::Inventory {
+                artifacts: vec![held("k1")],
+            },
+            103,
+        );
+        assert_eq!(present("k0"), jb::Artifact::Absent);
+        assert_eq!(present("k1"), jb::Artifact::Present("r1".into()));
     })
 }
 

@@ -191,6 +191,10 @@ pub struct Placement {
     /// What the job's pack entry declares (a check's stage, [`super::check::PackJob`]): the hub puts it in the job's
     /// scheduler spec. None: the job is a command.
     pub pack: Option<super::check::PackJob>,
+    /// The architecture it runs on (`x86_64`, `aarch64`): the plan's choice, as a stage's identity names it
+    /// ([`forseti::stage::StageId::arch`]). Placement takes a machine of that arch and no other; none: any.
+    #[serde(default)]
+    pub arch: Option<String>,
 }
 
 /// The argv item that stands for the selector of the rows an attempt runs: the whole item is replaced by the dialect's
@@ -262,6 +266,7 @@ impl Default for Placement {
             unregistered: None,
             pack_overlay: false,
             pack: None,
+            arch: None,
         }
     }
 }

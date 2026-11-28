@@ -11,8 +11,8 @@ pub mod telemetry;
 
 pub use codec::{CodecError, FrameReader, FrameWriter, MAX_CHUNK, MAX_LINE};
 pub use frame::{
-    AttemptInfo, AttemptState, Facts, Frame, JobRef, Key, KeyValue, ManifestEntry, Missing, Nonce,
-    Sha256,
+    AttemptInfo, AttemptState, Facts, Frame, Held, JobRef, Key, KeyValue, ManifestEntry, Missing,
+    Nonce, Sha256,
 };
 
 /// The protocol's version. A hub and a runner of different versions don't talk: the hub copies its own bundle to

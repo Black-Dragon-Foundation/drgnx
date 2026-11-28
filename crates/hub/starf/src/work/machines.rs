@@ -42,7 +42,22 @@ struct Reported {
     expires: f64,
 }
 
+/// A reporting machine's lease: the one state a report has. A report grants [`Lease::Held`] until a time; the sweep
+/// that finds the time passed moves it to [`Lease::Expired`], the typed exit (the machine leaves the list), and a later
+/// report grants a new lease.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lease {
+    Held { until: f64 },
+    Expired { at: f64 },
+}
+
 impl Registry {
+    /// Machine M's lease: none for a machine that never reported (and for `local` and the runners, which hold none).
+    pub fn lease(&self, m: &str) -> Option<Lease> {
+        let _stub = m;
+        None
+    }
+
     /// R stands from NOW for its ttl; a second report for the machine replaces the first.
     pub fn report(&mut self, r: MachineReport, now: f64) {
         self.remote.insert(
@@ -358,6 +373,26 @@ mod tests {
         reg.report(r("laptop", 100.0), 5.0);
         assert!(reg.expire(50.0).is_empty());
         assert_eq!(reg.list()[1].machine, "laptop");
+    }
+
+    /// [D] pure: a report is a lease; its end is a typed exit, once; a later report grants a new lease.
+    #[test]
+    fn a_report_is_a_lease_that_ends_in_a_typed_expired_exit() {
+        let mut reg = Registry::default();
+        assert_eq!(reg.lease("desktop"), None, "never reported");
+        reg.report(r("desktop", 30.0), 100.0);
+        assert_eq!(reg.lease("desktop"), Some(Lease::Held { until: 130.0 }));
+        assert!(reg.expire(129.0).is_empty());
+        assert_eq!(reg.lease("desktop"), Some(Lease::Held { until: 130.0 }));
+        assert_eq!(reg.expire(131.0), ["desktop"]);
+        assert_eq!(reg.lease("desktop"), Some(Lease::Expired { at: 131.0 }));
+        assert_eq!(reg.list().len(), 1, "an expired machine is not listed");
+        assert!(reg.expire(140.0).is_empty(), "it expires once");
+        assert_eq!(reg.lease("desktop"), Some(Lease::Expired { at: 131.0 }));
+        reg.report(r("desktop", 30.0), 150.0);
+        assert_eq!(reg.lease("desktop"), Some(Lease::Held { until: 180.0 }));
+        assert_eq!(reg.list().len(), 2);
+        assert_eq!(reg.lease("local"), None, "local holds no lease");
     }
 
     /// Pattern D: the runners follow `local`, never expire, and a report under a runner's name isn't listed twice.

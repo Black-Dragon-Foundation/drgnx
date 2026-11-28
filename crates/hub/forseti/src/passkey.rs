@@ -31,7 +31,7 @@ pub fn entry_hash(text: &str) -> String {
 }
 
 /// A unit a preset's `[units]` lists: its name, its directory (relative to the project root) and the units it uses.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UnitDef {
     pub name: String,
     pub dir: String,
@@ -40,7 +40,7 @@ pub struct UnitDef {
 
 /// The project file's extras for a stage's keys (the shell's `RC_EXTRA_DEPS`, `RC_WHOLE_TREE`, `RC_GLOBAL_DIRS` and
 /// `RC_EXTRA_FILES`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Extras {
     /// `(unit, dependency)`: an edge the unit lister does not know.
     pub deps: Vec<(String, String)>,
