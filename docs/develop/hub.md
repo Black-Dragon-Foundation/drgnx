@@ -4911,10 +4911,15 @@ benched runner as `RunnerState::Benched`, which `forseti`'s filter keeps every j
 a `probe` frame (its `probe-result`: the contract's missing items, `check_limits`, the free disk), a canary attempt
 offered straight to the runner (job `health<runner><at>`, letters and digits as a runner takes a job id, `true` in
 `RemoteRunner.image`, priority 1, no grace;
-offered again 2 s after a refusal; its verdict never reaches the job layer), and the runner's clock from its last `ping`
-(`LinkEvent::Clock`, the runner's `at` against the hub's time). `judge(Facts)` passes only when all hold: the probe
+offered again 2 s after a refusal; its verdict never reaches the job layer), and the runner's clock from its last `pong`
+(`LinkEvent::Clock`). The clock is read NTP-style, in ms: the hub's `ping` carries its send time `ms` (t0), the
+runner's `pong` echoes it and adds its own `now_ms`, and the session stamps t1 as it reads the pong (never at a tick
+or when the queue handles the event). The skew is `now_ms - (t0 + t1) / 2`, sure to within `(t1 - t0) / 2`
+(`health::skew_of`), so a slow link is never read as a skew. `judge(Facts)` passes only when all hold: the probe
 answered with nothing missing and no `check_limits` failure, 20 GB free (and 10 % where the size is known), the canary
-`Pass`, the clock within 2 s (`CLOCK_SKEW_S`); else it names every part that failed. It judges once every answer is in,
+`Pass`, the clock within 2 s (`CLOCK_SKEW_S`) once the uncertainty is taken off; else it names every part that failed.
+A reading less sure than 5 s (`CLOCK_JUDGE_MAX_MS`) judges nothing: the check logs that it can't judge the clock
+(`health::clock_note`) and never benches for it. It judges once every answer is in,
 or after 120 s (`CHECK_WAIT_S`) with what it has. A pass clears the strikes and returns a benched runner to rotation; a
 failure is a strike (`health check: …`). `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
 `Queue::unbench(name)` is the user's override (the `runners/unbench` method is the registry's).

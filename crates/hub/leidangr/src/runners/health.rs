@@ -30,17 +30,24 @@ pub struct Skew {
 
 /// The skew of a runner that answered at RUNNER_MS (its clock) a ping the hub sent at SENT_MS and heard back at
 /// BACK_MS (the hub's clock at the pong's receipt): the runner's time against the midpoint of the two.
-pub fn skew_of(_sent_ms: u64, runner_ms: u64, back_ms: u64) -> Skew {
-    // stub: the old reading, the runner's time against the receipt
+pub fn skew_of(sent_ms: u64, runner_ms: u64, back_ms: u64) -> Skew {
+    let half = back_ms.saturating_sub(sent_ms) / 2;
     Skew {
-        ms: runner_ms as i64 - back_ms as i64,
-        within_ms: 0,
+        ms: runner_ms as i64 - (sent_ms + half) as i64,
+        within_ms: half,
     }
 }
 
 /// What the check says of a clock it could not judge (a round trip too long to tell a skew from the link's delay).
-pub fn clock_note(_f: &Facts) -> Option<String> {
-    None
+pub fn clock_note(f: &Facts) -> Option<String> {
+    match f.skew {
+        Some(s) if s.within_ms > CLOCK_JUDGE_MAX_MS => Some(format!(
+            "can't judge the runner's clock: a {:.1} s round trip (at most {} s to judge)",
+            (s.within_ms * 2) as f64 / 1000.0,
+            CLOCK_JUDGE_MAX_MS * 2 / 1000
+        )),
+        _ => None,
+    }
 }
 /// The disk that stays free on a runner: at least this many GB, and [`DISK_FLOOR_PCT`] of its filesystem.
 pub const DISK_FLOOR_GB: u64 = 20;
@@ -228,11 +235,16 @@ pub fn judge(f: &Facts) -> villa::Result<()> {
     }
     match f.skew {
         None => failed.push("the runner's clock wasn't read".into()),
-        // stub: the uncertainty is not read
-        Some(s) if s.ms.unsigned_abs() > CLOCK_SKEW_S as u64 * 1000 => failed.push(format!(
-            "the runner's clock is {:.1} s off the hub's (at most {CLOCK_SKEW_S} s)",
-            s.ms as f64 / 1000.0
-        )),
+        // too unsure to judge: `clock_note` says so, and it is never a failure
+        Some(s) if s.within_ms > CLOCK_JUDGE_MAX_MS => {}
+        // off by more than the limit even at the near end of what the round trip allows
+        Some(s) if s.ms.unsigned_abs().saturating_sub(s.within_ms) > CLOCK_SKEW_S as u64 * 1000 => {
+            failed.push(format!(
+                "the runner's clock is {:.1} s off the hub's (±{:.1} s; at most {CLOCK_SKEW_S} s)",
+                s.ms as f64 / 1000.0,
+                s.within_ms as f64 / 1000.0
+            ))
+        }
         Some(_) => {}
     }
     if failed.is_empty() {

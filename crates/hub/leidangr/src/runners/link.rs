@@ -1,6 +1,7 @@
 //! A runner's link session (docs/develop/hub.md, "Runners: attempts"): the protocol over a runner's [`Channels`].
 //!
-//! [`Session`] reads frames from the control channel and writes the hub's, pings every 10 s, and calls the link lost
+//! [`Session`] reads frames from the control channel and writes the hub's, pings every 10 s (each `pong` reads the
+//! runner's clock NTP-style: [`super::health::skew_of`]), and calls the link lost
 //! after 45 s without a frame or at an EOF without `bye`. A `log` frame is appended to the attempt's log at the hub's
 //! offset ([`append_at`]), and only for an attempt [`Route`] accepts (placed on that runner, with its nonce); every
 //! other frame goes to the hub as a [`LinkEvent`].
@@ -218,25 +219,32 @@ async fn read_loop(
             Ok(Err(e)) => break format!("the channel: {e}"),
             Ok(Ok(Some(f))) => f,
         };
+        // the frame's receipt: a pong's t1, stamped before anything else is done with it
+        let got_ms = wall_ms();
         match f {
+            // the runner's ping only keeps the link alive; its clock is read from its pong to the hub's
             Frame::Ping { at, ms } => {
-                let now_ms = wall_ms();
-                crate::soft::done(out.send(Frame::Pong { at, ms, now_ms }), "out send");
-                // stub: the old reading, the runner's ping against its handling
-                if at > 0 {
+                crate::soft::done(
+                    out.send(Frame::Pong {
+                        at,
+                        ms,
+                        now_ms: got_ms,
+                    }),
+                    "out send",
+                );
+            }
+            Frame::Pong { ms, now_ms, .. } => {
+                if ms > 0 && now_ms > 0 {
                     crate::soft::done(
                         events.send(LinkEvent::Clock {
                             runner: runner.clone(),
-                            skew: super::health::Skew {
-                                ms: at as i64 * 1000 - now_ms as i64,
-                                within_ms: 0,
-                            },
+                            skew: super::health::skew_of(ms, now_ms, got_ms),
                         }),
                         "events send",
                     );
                 }
             }
-            Frame::Pong { .. } | Frame::Unknown => {}
+            Frame::Unknown => {}
             Frame::Bye { .. } => {
                 crate::soft::done(events.send(LinkEvent::Bye { runner }), "events send");
                 return;
