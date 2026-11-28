@@ -406,6 +406,20 @@ renders them after a write, once the user adopted the org's views (the org folde
 `docs/`); with no adopted view nothing is rendered. A file is replaced atomically, only when its bytes change, so
 Hrafn indexes each decision like any doc. These files are views only: an edit of one is not read back.
 
+## Estimates and actuals
+
+`work_status` adds four fields per plan (`norn::read::actuals`):
+- `estimate_days`: the sum of its tasks' `data.estimate_days` (absent when none has one);
+- `actual_days`: the time spent so far, in days of wall time: each lane version that was `working` with the task as
+  its `current`, from that version's tx to the next one's (the current version to now), plus each run `ran_for` the
+  task (`data.started` to `data.ended`);
+- `forecast_days`: the open tasks' estimates times the plan's calibration, the sum of its closed tasks' actuals over
+  their estimates (1 with no closed task that has both);
+- `critical_path`: the longest chain of open tasks through `blocks` links (blocker first) by calibrated estimate; a
+  cycle is cut where it closes, and of equal chains the first in the plan's order wins.
+
+The calibration is per plan: the plan's own closed tasks are the history it learns from.
+
 ## Comment anchors
 
 A paragraph comment's thread (hub.md, "Paragraph comments") keeps where it sits as its `comments_on` link's data,
