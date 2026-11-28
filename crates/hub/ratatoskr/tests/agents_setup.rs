@@ -324,6 +324,40 @@ fn opencode_and_zed_share_one_block_in_agents_md() {
     assert_eq!(read(&agents), "# Mine\n");
 }
 
+/// The design text (one owner per state, fresh over cached, stop patching) ships in the kit: a Claude Code setup's dry
+/// run lists its skill and names it in the block, and the shared `AGENTS.md` block of an opencode setup holds its body.
+#[test]
+fn the_design_text_is_in_the_kit() {
+    let p = place();
+    let claude = setup::plan(&project(&p, Kind::Claude, BIN)).unwrap();
+    let shown = setup::render(&claude);
+    assert!(
+        shown.contains(".claude/skills/drgnx-design/SKILL.md"),
+        "{shown}"
+    );
+    let md = claude
+        .iter()
+        .find(|c| c.path.ends_with("CLAUDE.md"))
+        .and_then(|c| c.text.clone())
+        .unwrap();
+    assert!(block(&md).contains("`drgnx-design`"), "{md}");
+    let open = setup::plan(&project(&p, Kind::Opencode, BIN)).unwrap();
+    let agents = open
+        .iter()
+        .find(|c| c.path.ends_with("AGENTS.md"))
+        .and_then(|c| c.text.clone())
+        .unwrap();
+    let b = block(&agents);
+    for want in [
+        "# Design: one owner per state, fresh over cached, stop patching",
+        "## One owner, one writer",
+        "## Fresh over cached",
+        "## Stop patching",
+    ] {
+        assert!(b.contains(want), "{want:?} in {agents}");
+    }
+}
+
 /// `ratatoskr doctor`'s lines: none set up, current, then out of date after the binary moved.
 #[test]
 fn the_doctor_says_whether_the_kit_is_current() {

@@ -346,12 +346,13 @@ mod tests {
         write_core(&f.db, &f.views, &user(f), p).await.unwrap()
     }
 
-    const ALL_DESIGN: [&str; 6] = [
+    const ALL_DESIGN: [&str; 7] = [
         "Intent",
         "Goals, non-goals and anti-goals",
         "Constraints",
         "Approaches",
         "Design",
+        "State ownership",
         "Decisions",
     ];
 
@@ -437,6 +438,35 @@ mod tests {
             assert!(text.contains("**Status:** draft"), "{text}");
             reviewed(&f, &r.record).await;
             write_core(&f.db, &f.views, &user(&f), propose(&r, json!([])))
+                .await
+                .unwrap();
+            let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            assert!(text.contains("**Status:** proposed"), "{text}");
+        })
+    }
+
+    /// A reviewed design spec with every other section is not proposed without its "State ownership" section (each
+    /// entity with a lifecycle: its store, its one writer, its states with their reasons and exits, what a restart does
+    /// to each; `drgnx/AGENTS.md`, "State: one owner, one writer"); with it added, it is.
+    #[test]
+    fn proposed_needs_a_state_ownership_section() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let without: Vec<&str> = ALL_DESIGN
+                .iter()
+                .copied()
+                .filter(|h| *h != "State ownership")
+                .collect();
+            let r = design_draft(&f, &without).await;
+            reviewed(&f, &r.record).await;
+            let e = write_core(&f.db, &f.views, &user(&f), propose(&r, json!([])))
+                .await
+                .unwrap_err();
+            assert!(e.message.contains("state-ownership"), "{}", e.message);
+            let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            assert!(text.contains("**Status:** draft"), "{text}");
+            let owned = json!([{"heading": "State ownership", "body": "A menu: the view's store, one writer.\n"}]);
+            write_core(&f.db, &f.views, &user(&f), propose(&r, owned))
                 .await
                 .unwrap();
             let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
