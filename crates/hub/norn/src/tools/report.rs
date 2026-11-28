@@ -674,8 +674,7 @@ struct ReportEditArgs {
     paths: Strings,
     /// What you changed, one line
     summary: Option<String>,
-    /// A view file of the hub's records that a command changed (the org folder's shell hook): the view watcher does
-    /// not apply the change
+    /// Paths are views a command changed: not applied
     claim: Option<bool>,
 }
 
@@ -780,7 +779,6 @@ async fn report_edit(
         return Err("paths is required: the files you changed (an array, or one per line)".into());
     }
     let root = path_text(&root);
-    let _claim_stub = args.claim;
     let kept = fitting(&root, &paths);
     let n = paths.len();
     let e = Event {
@@ -792,7 +790,14 @@ async fn report_edit(
         summary: args
             .summary
             .unwrap_or_else(|| format!("{n} file{}", if n > 1 { "s" } else { "" })),
-        data: Some(edit_data(&root, kept, n - kept.len())),
+        data: Some({
+            let mut d = edit_data(&root, kept, n - kept.len());
+            // the view watcher does not apply a change to a view file an agent claimed
+            if args.claim == Some(true) {
+                d["claim"] = json!(true);
+            }
+            d
+        }),
         turn: false,
     };
     let id = event_add_best_effort(coord.db(), who.tx_meta("mcp:report_edit"), e)
