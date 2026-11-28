@@ -623,12 +623,13 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             root,
             paths,
             dry_run,
-            ledgers: _,
+            ledgers,
         } => {
-            let a = hub(
-                "records/adopt",
-                json!({"root": root, "paths": paths, "dry_run": dry_run}),
-            )?;
+            let mut params = json!({"root": root, "paths": paths, "dry_run": dry_run});
+            if *ledgers {
+                params["ledgers"] = json!(true);
+            }
+            let a = hub("records/adopt", params)?;
             let mut out = String::new();
             for f in a["adopted"].as_array().into_iter().flatten() {
                 out.push_str(&format!(

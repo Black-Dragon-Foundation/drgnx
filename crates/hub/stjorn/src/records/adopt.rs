@@ -79,7 +79,7 @@ pub async fn adopt(
     root: &Path,
     paths: &[PathBuf],
     dry_run: bool,
-    _ledgers: bool,
+    ledgers: bool,
 ) -> villa::Result<AdoptReport> {
     let mut report = AdoptReport::default();
     for path in paths {
@@ -87,6 +87,19 @@ pub async fn adopt(
             report
                 .problems
                 .push(whole(path, format!("not under {}", root.display())));
+            continue;
+        }
+        let ledger_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".ledger.md"));
+        if ledger_name && !ledgers {
+            report.problems.push(whole(
+                path,
+                "a ledger is not adopted until the user turns that on \
+                 (`ratatoskr records adopt --ledgers`)"
+                    .into(),
+            ));
             continue;
         }
         let Some(kind) = structure::kind_by_path(path) else {

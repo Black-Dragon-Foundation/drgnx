@@ -183,8 +183,8 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
 An **adopted** plan, spec or decision record is no longer merged with its file: its records are the source, and the
 file is their view (`stjorn::records::{adopt, render, watch}`).
 
-- **Adopting, once.** `records/adopt {root, paths, dry_run?}` (the user; `ratatoskr records adopt PATH… [--root ORG]
-  [--dry-run]`) parses each file into records (statuses through `saga::status::adopt_status`: `review` becomes
+- **Adopting, once.** `records/adopt {root, paths, dry_run?, ledgers?}` (the user; `ratatoskr records adopt PATH…
+  [--root ORG] [--dry-run] [--ledgers]`) parses each file into records (statuses through `saga::status::adopt_status`: `review` becomes
   `in-review`, every synonym is mapped) and marks every piece `data.records.view = true`. A file with a word that maps
   to no status is not adopted: the report names the file, the task, the line and the word, and the CLI exits 1. A
   file the personal-notes rule denies is refused unread. `records/views` (`ratatoskr records views [--json]`) lists the
@@ -218,7 +218,9 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
   `Session::write_file`) or a project chat's pair door; both ask `adopt::view_refusal` first, and a view is refused
   (`-32000`) with the tools that change its records.
 - **Ledgers.** A plan's `<x>.ledger.md` adopts too: its head and sections are notes (`data.kind = "ledger"`), each
-  `about` the head of the plan `<x>.md`, and the view renders from them byte for byte.
+  `about` the head of the plan `<x>.md`, and the view renders from them byte for byte. Ledgers are not adopted until
+  the user turns that on: `records/adopt` refuses a `*.ledger.md` by its name, the problem naming the option, unless
+  `ledgers: true` (`ratatoskr records adopt --ledgers`) asks for them.
 
 ## Wait points and the merge queue
 
