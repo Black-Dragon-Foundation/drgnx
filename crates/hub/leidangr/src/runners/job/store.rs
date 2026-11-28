@@ -505,7 +505,7 @@ impl Store {
             )));
         }
         // a placing is followed by its launch or its offer: durable first
-        let _durable = match &ev {
+        let durable = match &ev {
             Event::Placed { .. } => Some(Durable::on(&self.c)?),
             _ => None,
         };
@@ -547,6 +547,7 @@ impl Store {
         }
         let sync = sync_of(&tx);
         tx.commit().map_err(db)?;
+        drop(durable);
         if !written.is_empty() {
             self.wrote(Write { put: written, sync });
         }
