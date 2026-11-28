@@ -74,8 +74,9 @@ pub fn weight(name: &str, n: u32, definers: usize, named: bool) -> f64 {
     (n as f64).sqrt() * m
 }
 
-/// The view's files (`?1` the view's tree).
-pub const FILES_SQL: &str = "select f.path, f.blob, f.class from file f where f.blob is not null
+/// The view's parsed files (`?1` the view's tree); a file listed unparsed has no definitions or references.
+pub const FILES_SQL: &str =
+    "select f.path, f.blob, f.class from file f where f.blob is not null and f.parsed = 1
   and f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)";
 
 impl Graph {

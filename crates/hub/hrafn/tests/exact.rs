@@ -120,6 +120,8 @@ fn finds_every_line_a_line_scan_finds() {
                 ("a.rs".to_string(), 3),
                 ("b/c.md".to_string(), 1),
                 ("big.txt".to_string(), big_line),
+                // smart case: `NEEDLE` and `needle` are two matches on one line, one hit each
+                ("gen/out.rs".to_string(), 1),
                 ("gen/out.rs".to_string(), 1),
             ]
         );

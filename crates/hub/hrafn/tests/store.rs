@@ -1,4 +1,4 @@
-use hrafn::{ChunkIn, CodeStore, FileRow, KeyKind, SymbolIn, chunk_key, encode_symbol};
+use hrafn::{ChunkIn, CodeStore, KeyKind, SymbolIn, chunk_key, encode_symbol};
 
 fn chunk(text: &str, symbols: &str, body: &str) -> ChunkIn {
     ChunkIn {
@@ -21,19 +21,6 @@ async fn count(s: &CodeStore, sql: &'static str) -> i64 {
         .read(move |c| Ok(c.query_row(sql, [], |r| r.get::<_, i64>(0))?))
         .await
         .unwrap()
-}
-
-fn file(path: &str) -> FileRow {
-    FileRow {
-        path: path.into(),
-        blob: Some("b".into()),
-        class: "code".into(),
-        lang: "elisp".into(),
-        generated: false,
-        size: 3,
-        indexed_at: 1,
-        parsed: true,
-    }
 }
 
 /// The schema's version.
@@ -85,7 +72,10 @@ fn reopen_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("p.db");
         let s = CodeStore::open(&p).unwrap();
-        s.put_file(file("a.el")).await.unwrap();
+        // a parsed row comes with its content (the snapshot owner refuses one without)
+        s.replace_chunks("a.el", "b", vec![chunk("x", "", "alpha")], vec![])
+            .await
+            .unwrap();
         s.meta_set("chunker_version", "1").await.unwrap();
         saman::spawn_blocking("hrafn-test", move || s.shutdown())
             .await
@@ -152,7 +142,6 @@ fn fts_row_deleted_with_chunk() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
-        s.put_file(file("a.el")).await.unwrap();
         let sym = SymbolIn {
             name: "foo-bar".into(),
             kind: "function".into(),

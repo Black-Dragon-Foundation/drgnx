@@ -1184,7 +1184,8 @@ fn editing_search_toml_takes_effect_at_the_next_refresh() {
         let toml = f.root.join(".drgnx/search.toml");
         std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
         ratatoskr::fsio::write(&toml, "ignore = [\"core/f1.el\"]\n").unwrap();
-        assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
+        // f1 goes, and the dot path itself comes in as an unparsed row
+        assert_eq!(p.refresh_now().await.unwrap().files_changed, 2);
         let n = base_names(&p).await;
         assert!(!n.contains(&"f1-run".to_string()), "{n:?}");
         assert!(n.contains(&"f0-run".to_string()) && n.contains(&"f2-run".to_string()));
@@ -1193,7 +1194,8 @@ fn editing_search_toml_takes_effect_at_the_next_refresh() {
         let e = p.refresh_now().await.unwrap_err();
         assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
         std::fs::remove_file(&toml).unwrap();
-        assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
+        // f1 back, the rules file gone
+        assert_eq!(p.refresh_now().await.unwrap().files_changed, 2);
         assert!(base_names(&p).await.contains(&"f1-run".to_string()));
     })
 }

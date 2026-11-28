@@ -289,7 +289,8 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys.len(), 4, "{schema}");
+    // query, scope, k, worktree and the exact modes' mode, case, word, include_ignored and lang
+    assert_eq!(keys.len(), 9, "{schema}");
     assert!(
         !keys.contains(&"root") && !keys.contains(&"path"),
         "{schema}"
@@ -1041,14 +1042,22 @@ fn usages_page_by_an_epoch_cursor() {
     ratatoskr::fsio::write(dir.join("use/d.el"), "(drgnx-hub-call 2)\n").unwrap();
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "two"]);
-    let three = call(
-        &mut c,
-        3,
-        "search/query",
-        json!({"root": dir, "text": "drgnx-hub-call", "mode": "text"}),
-    );
-    assert!(three["result"].is_object(), "{three}");
-    let old = page(&mut c, 4, Some(&cur));
+    // the watch refreshes the base: the new file is in a later snapshot
+    let mut id = 2;
+    skuld::wait_until("the commit is indexed", FAILED_AFTER.as_secs(), || {
+        id += 1;
+        let a = call(
+            &mut c,
+            id,
+            "search/query",
+            json!({"root": dir, "text": "drgnx-hub-call", "mode": "text"}),
+        );
+        a["result"]["exact"]
+            .as_array()
+            .is_some_and(|x| x.iter().any(|h| h["path"] == "use/d.el"))
+            .then_some(())
+    });
+    let old = page(&mut c, id + 1, Some(&cur));
     assert_eq!(old["error"]["code"], "invalid-params", "{old}");
     assert_eq!(old["error"]["path"], "cursor", "{old}");
 }

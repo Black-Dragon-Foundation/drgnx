@@ -220,8 +220,12 @@ fn run(dir: &Path, cfg: &Config) -> std::io::Result<Vec<Listed>> {
     list(dir, &GitCli, cfg, &allow_all)
 }
 
+/// The parsed paths (dot paths and marked-generated files are listed unparsed, outside the rules these tests set).
 fn names(l: &[Listed]) -> Vec<&str> {
-    l.iter().map(|x| x.path.as_str()).collect()
+    l.iter()
+        .filter(|x| x.parsed)
+        .map(|x| x.path.as_str())
+        .collect()
 }
 
 fn user(rules: RuleSet) -> Config {
@@ -392,7 +396,11 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     let mut snap = Snapshot::default();
     let cfg = Config::default();
     let l = files::list_with(d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
-    let rows: Vec<(&str, bool)> = l.iter().map(|x| (x.path.as_str(), x.embed)).collect();
+    let rows: Vec<(&str, bool)> = l
+        .iter()
+        .filter(|x| x.parsed)
+        .map(|x| (x.path.as_str(), x.embed))
+        .collect();
     assert_eq!(
         rows,
         [

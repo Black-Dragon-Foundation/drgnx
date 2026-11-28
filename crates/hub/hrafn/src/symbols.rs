@@ -465,7 +465,8 @@ pub fn outline_text(path: &str, text: &str) -> Option<(crate::Lang, Vec<OutlineE
     Some((lang, nest(all)))
 }
 
-/// PATH's definitions in VIEW, in file order, each with the number of definitions around it.
+/// PATH's definitions in VIEW, in file order, each with the number of definitions around it. A file listed unparsed
+/// (a dot path, a secret name, a big or marked-generated file) is not indexed here.
 pub async fn outline(store: &CodeStore, view: View, path: &str) -> Result<Outline, SymbolsError> {
     let path = path.to_string();
     let v = view.tree();
@@ -474,7 +475,7 @@ pub async fn outline(store: &CodeStore, view: View, path: &str) -> Result<Outlin
         .read(move |c| {
             let file: Option<(String, String)> = {
                 let mut q = c.prepare(
-                    "select f.lang, f.blob from file f where f.path = ?1 and f.blob is not null
+                    "select f.lang, f.blob from file f where f.path = ?1 and f.blob is not null and f.parsed = 1
                        and f.tree = (select max(o.tree) from file o where o.tree in (0, ?2) and o.path = ?1)",
                 )?;
                 let mut it = q.query(params![path, v])?;

@@ -129,6 +129,20 @@ async fn rows(s: &CodeStore) -> BTreeMap<String, String> {
         .unwrap()
 }
 
+/// TREE's own rows: path to blob, None a tombstone.
+async fn tree_rows(s: &CodeStore, t: hrafn::TreeId) -> BTreeMap<String, Option<String>> {
+    s.handle()
+        .read(move |c| {
+            let mut st = c.prepare("select path, blob from file where tree = ?1")?;
+            let rows = st
+                .query_map([t.0], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap()
+}
+
 fn open(path: &Path) -> CodeStore {
     CodeStore::open(path).unwrap()
 }
@@ -388,14 +402,22 @@ async fn run_snapshots(events: Vec<Sev>) {
         // the base's snapshot is its rows; the tree's is the base under the tree's own rows
         let rows = rows(&s).await;
         assert_eq!(of(&base), rows, "the base's snapshot is the store");
+        // the tree's rows: its own writes, and the old content a base move left it (the base transition)
         let mut want = rows.clone();
-        for (p, b) in &own {
+        for (p, b) in tree_rows(&s, t).await {
             match b {
-                Some(b) => want.insert(p.clone(), b.clone()),
-                None => want.remove(p),
+                Some(b) => want.insert(p, b),
+                None => want.remove(&p),
             };
         }
         assert_eq!(of(&tree), want, "the tree's snapshot is base + its rows");
+        for (p, b) in &own {
+            assert_eq!(
+                of(&tree).get(p),
+                b.as_ref(),
+                "the worktree's own write of {p}"
+            );
+        }
         if of(&base) != before_base || of(&tree) != before_tree {
             assert!(epoch > last, "a published change moves the epoch");
         }

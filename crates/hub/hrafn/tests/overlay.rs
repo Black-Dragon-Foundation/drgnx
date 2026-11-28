@@ -153,14 +153,14 @@ impl Fixture {
         out
     }
 
-    /// Every `(path, blob)` a row names has its chunks.
+    /// Every `(path, blob)` a parsed row names has its chunks (an unparsed row, a dot path or a big file, has none).
     async fn content_complete(&self) -> Result<(), String> {
         let missing: Vec<(i64, String, String)> = self
             .store
             .handle()
             .read(|c| {
                 let mut st = c.prepare(
-                    "select f.tree, f.path, f.blob from file f where f.blob is not null and not exists
+                    "select f.tree, f.path, f.blob from file f where f.blob is not null and f.parsed = 1 and not exists
                        (select 1 from chunk c where c.path = f.path and c.blob = f.blob)",
                 )?;
                 Ok(st
@@ -347,8 +347,8 @@ async fn chunk_ids(s: &CodeStore, path: &str, blob: &str) -> Vec<i64> {
         .unwrap()
 }
 
-/// Pattern D. Admission runs on each view's own bytes: p over 1 MiB in T but not in the base is a tombstone in T; q
-/// over 1 MiB in the base but not in T is a row.
+/// Pattern D. Admission runs on each view's own bytes: p over 1 MiB in T but not in the base is an unparsed row naming
+/// T's bytes; q over 1 MiB in the base but not in T is a parsed row.
 #[test]
 fn content_admission_per_view() {
     saman::block_on_current(async {
@@ -362,9 +362,11 @@ fn content_admission_per_view() {
         write(&f.t, &[("p.txt", &big), ("q.txt", "small q\n")]);
         overlay::seed(&f.cx(&GitCli)).await.unwrap();
         let rows = f.rows().await;
-        assert_eq!(rows.get("p.txt"), Some(&None), "{rows:?}");
+        let raw = git_out(&f.t, &["hash-object", "--no-filters", "p.txt"]);
+        assert_eq!(rows.get("p.txt"), Some(&Some(raw)), "{rows:?}");
         assert!(matches!(rows.get("q.txt"), Some(Some(_))), "{rows:?}");
         f.at_invariant().await.unwrap();
+        f.content_complete().await.unwrap();
     })
 }
 

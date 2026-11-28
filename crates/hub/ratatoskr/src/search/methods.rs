@@ -1016,7 +1016,7 @@ impl Hub {
                 .unwrap_or(true);
         let snap = p.store().snapshot(of.view).await.map_err(internal)?;
         let root = of.root.clone();
-        let found = saman::spawn_blocking("hrafn-exact", move || {
+        let found = crate::clock::blocking(move || {
             let door = hrafn::door::door(hrafn::DoorKind::for_tree(touched));
             match &pattern {
                 Some(pat) => hrafn::exact::scan_pattern(&snap, &root, door.as_ref(), pat, &eq),
