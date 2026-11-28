@@ -18008,6 +18008,15 @@
             ],
             "description": "The machine: `auto` (the default: whichever allowed machine finishes it first), `local`, or a runner's name."
           },
+          "mem_mib": {
+            "description": "The memory the scheduler reserves for the job, MiB (1 to 1048576; the user's jobs only): the job's expected peak,\nfor a container job too, whose unit takes no cap of its own (`jobs run --mem`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "memory_max": {
             "description": "The most memory the job's unit may use, in systemd's syntax (`512M`, `2G`; the user's jobs only).",
             "maxLength": 16,
@@ -29954,6 +29963,14 @@
           "fresh": {
             "description": "Every job runs again: nothing is joined or reused.",
             "type": "boolean"
+          },
+          "image": {
+            "description": "`jobs check --image`: the toolchain image of every stage that runs in one, a reference by digest\n(`NAME@sha256:HEX`), instead of the project file's.",
+            "maxLength": 256,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "role": {
             "anyOf": [

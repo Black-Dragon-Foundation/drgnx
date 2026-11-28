@@ -188,6 +188,30 @@ pub fn register(
     Ok(())
 }
 
+/// The disk register's ids of the caches a job mounts (`cache:<path under the runner folder>`): what the runner's pass
+/// and the hub's pins keep while the job runs. ID is the attempt's (`<job>.<attempt>`: a private cache is its own).
+pub fn item_ids(
+    project: &str,
+    trust: JobTrust,
+    role: Role,
+    id: &str,
+    suite_caches: &[SuiteCache],
+) -> Vec<String> {
+    let none = Path::new("");
+    suite_caches
+        .iter()
+        .map(|c| {
+            let rel = match c.sharing {
+                Sharing::Shared | Sharing::Locked => dir(none, project, trust, role, &c.name),
+                Sharing::Private => trust_dir(none, project, trust)
+                    .join(role.name())
+                    .join(format!("{}@{}", component(&c.name), component(id))),
+            };
+            format!("cache:{}", rel.display())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +432,25 @@ mod tests {
         assert!(!at(&a, "/var/cache/dnf").starts_with(at(&b, "/var/cache/dnf")));
         assert!(at(&a, "/var/cache/dnf").starts_with(root.join("cache/drgnx/private")));
         assert_eq!(a.len(), 3);
+    }
+
+    // [D] tmpfs root (Review 22, blocker 2): the ids a running job's caches are kept under are the ids the guard
+    // registers them under, for a shared cache and for a private one
+    #[test]
+    fn a_running_jobs_caches_have_the_ids_the_guard_registers() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let target = root.join("slots-target/abc");
+        let j = job(root, JobTrust::Public, "a.1", &target);
+        let ms = mounts_for(&j, &caches());
+        let mut reg = Register::open(root).unwrap();
+        register(&mut reg, &j, &caches(), &ms, 7).unwrap();
+        let mut registered: Vec<String> = reg.items().into_iter().map(|i| i.id).collect();
+        registered.sort();
+        let mut kept = item_ids("drgnx", JobTrust::Public, Role::Gate, "a.1", &caches());
+        kept.sort();
+        assert_eq!(kept, registered);
+        assert_eq!(kept.len(), 2, "{kept:?}");
     }
 
     // [D] tmpfs root

@@ -360,6 +360,32 @@ impl Hub for ToolHub {
         })
     }
 
+    /// The runners' resource graph now (`graph_read`'s `runners:` scope), as `runners/graph` answers it.
+    fn runners_graph(&self, around: Option<String>) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async move {
+            let front = self
+                .front
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .ok_or("the hub is starting")?;
+            let caller = Caller {
+                class: Class::Agent,
+                sid: None,
+                job: None,
+                conn_id: 0,
+            };
+            let p = runstav::methods::runners::GraphParams {
+                at: None,
+                around: around.and_then(|a| serde_json::from_value(Value::String(a)).ok()),
+                depth: None,
+            };
+            let a = crate::runners::jobs::graph(&front, &caller, p)
+                .await
+                .map_err(|e| e.message)?;
+            serde_json::to_value(a).map_err(|e| e.to_string())
+        })
+    }
+
     /// The matrix for a bound outside agent (`crate::outside::who_for`: its binding read now, its caps applied).
     fn gate(
         &self,

@@ -1,0 +1,148 @@
+//! Task 37, the generic proof: the runners on five projects that are not drgnx (`test/fixtures/projects/*`), through
+//! the CLI against a hub that has a runner for each fixture's image (the org hub, Task 23). They run only there
+//! (`#[ignore = "fleet"]`): `DRGNX_FIXTURE_HUB=1 cargo test -p ratatoskr --features fleet --test fleet fleet_fixtures:: --
+//! --ignored --test-threads=1`, as the user whose hub it is. Each row copies a fixture to a git repository of its own.
+//!
+//! Not covered here: `FIXTURE_RED=1` (a job's environment is the project file's, so there is no way to set it from
+//! `jobs check`), and the reused-output-folder check (rust `target`, node `node_modules`, ...), which is the fake
+//! fleet's `fleet_sync::pool_rows` over a real folder.
+
+use std::path::{Path, PathBuf};
+
+fn ratatoskr() -> &'static str {
+    env!("CARGO_BIN_EXE_ratatoskr")
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../test/fixtures/projects")
+        .join(name)
+}
+
+fn run(dir: &Path, program: &str, args: &[&str]) -> (i32, String) {
+    let out = ratatoskr::proc::Command::new(program)
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("{program}: {e}"));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code().unwrap_or(-1), text)
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let mut all = vec![
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    all.extend_from_slice(args);
+    let (rc, text) = run(dir, "git", &all);
+    assert_eq!(rc, 0, "git {args:?}: {text}");
+}
+
+/// A copy of fixture NAME as a git repository with one commit, in TMP.
+fn repo(name: &str, tmp: &Path) -> PathBuf {
+    let wt = tmp.join(name);
+    let (rc, text) = run(
+        tmp,
+        "cp",
+        &["-r", fixture(name).to_str().unwrap(), wt.to_str().unwrap()],
+    );
+    assert_eq!(rc, 0, "{text}");
+    git(&wt, &["init", "-q", "-b", "main"]);
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-q", "-m", "fixture"]);
+    wt
+}
+
+/// `jobs check WT` with no words (the default pipeline): its exit status, its output and `summary.txt`.
+fn check(wt: &Path, tag: &str) -> (i32, String, String) {
+    let out = wt.join(".claude/tmp/check").join(tag);
+    let (rc, text) = run(
+        wt,
+        ratatoskr(),
+        &[
+            "jobs",
+            "check",
+            wt.to_str().unwrap(),
+            &format!("tag={tag}"),
+            "--wait",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    let summary = ratatoskr::fsio::read_to_string(out.join("summary.txt")).unwrap_or_default();
+    (rc, text, summary)
+}
+
+/// A one-line change to FILE of the fixture, as a comment (`prefix` the language's).
+fn touch(wt: &Path, file: &str, prefix: &str) {
+    let p = wt.join(file);
+    let mut s = ratatoskr::fsio::read_to_string(&p).unwrap();
+    s.push_str(&format!("\n{prefix} changed\n"));
+    ratatoskr::fsio::write(&p, s).unwrap();
+    git(wt, &["commit", "-q", "-am", "edit"]);
+}
+
+/// One fixture end to end: the default pipeline passes every stage; a second check of the same tree runs nothing;
+/// `jobs green` is 0 after the check and 1 after an edit, naming what is missing.
+fn end_to_end(name: &str, edit: (&str, &str)) {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = repo(name, tmp.path());
+    let (rc, text, summary) = check(&wt, "fx1");
+    assert_eq!(rc, 0, "{name}: {text}\n{summary}");
+    assert!(
+        summary.lines().count() > 0 && summary.lines().all(|l| l.ends_with("rc=0")),
+        "{name}: every stage ends rc=0:\n{summary}"
+    );
+    let (rc, text, _) = check(&wt, "fx2");
+    assert_eq!(rc, 0, "{name}: {text}");
+    assert!(
+        text.contains("0 ran"),
+        "{name}: the second check runs nothing:\n{text}"
+    );
+    let green = |wt: &Path| run(wt, ratatoskr(), &["jobs", "green", wt.to_str().unwrap()]);
+    let (rc, text) = green(&wt);
+    assert_eq!(rc, 0, "{name}: green after the check: {text}");
+    touch(&wt, edit.0, edit.1);
+    let (rc, text) = green(&wt);
+    assert_eq!(rc, 1, "{name}: green after an edit: {text}");
+    assert!(text.contains("MISSING"), "{name}: {text}");
+}
+
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_project_end_to_end_rust() {
+    end_to_end("rust", ("crates/a/src/lib.rs", "//"));
+}
+
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_project_end_to_end_node() {
+    end_to_end("node", ("packages/util/index.js", "//"));
+}
+
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_project_end_to_end_go() {
+    end_to_end("go", ("util/util.go", "//"));
+}
+
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_project_end_to_end_python() {
+    end_to_end("python", ("fixture/__init__.py", "#"));
+}
+
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_project_end_to_end_cmake() {
+    end_to_end("cmake", ("src/one.c", "//"));
+}

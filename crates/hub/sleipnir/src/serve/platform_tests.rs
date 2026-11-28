@@ -376,6 +376,65 @@ fn jr() -> JobRef {
     }
 }
 
+/// [D] pure (Review 22, blocker 2): what is in use names the caches a running attempt mounts (shared and private), so
+/// the disk guard never trims one under a build
+#[test]
+fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _, _, _) = serve(d.path());
+    let cache = |name: &str, sharing| forseti::CacheSpec {
+        name: name.into(),
+        inside: format!("/{name}"),
+        kind: None,
+        sharing,
+        budget_gib: Some(1),
+        env: vec![],
+        readonly_env: vec![],
+    };
+    let mut spec = tests_spec();
+    spec.derived.caches = vec![
+        cache("cargo-home", forseti::Sharing::Shared),
+        cache("dnf", forseti::Sharing::Private),
+    ];
+    let meta = attempts::Meta {
+        hub_id: "hubA".into(),
+        r: jr(),
+        spec: spec.clone(),
+        priority: forseti::Priority::P3,
+        grant: forseti::Grant {
+            cores: 1,
+            mem_cap_mib: 256,
+            reserve_mib: 128,
+        },
+        expected: None,
+        bundle: String::new(),
+        unit: None,
+        admitted: 0,
+        started: None,
+        input_key: String::new(),
+        slot: None,
+    };
+    let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+    s.live.insert(("j1".into(), 1), Live::new(dir, meta));
+    let want = crate::sync::cache::item_ids(
+        spec.project.as_str(),
+        spec.trust,
+        spec.role,
+        "j1.1",
+        &spec
+            .derived
+            .caches
+            .iter()
+            .map(crate::sync::cache::SuiteCache::from)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(want.len(), 2, "{want:?}");
+    let ids = s.live_ids();
+    for id in &want {
+        assert!(ids.contains(id), "{id} is not kept: {ids:?}");
+    }
+}
+
 /// [D] hello answers from the platform: its boot id, whether attempts outlive the link, and the contract's missing
 /// items; the probe sends the platform's job-runner features.
 #[test]

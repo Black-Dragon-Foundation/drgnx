@@ -114,8 +114,8 @@ pub struct DiskRegister {
     machines: BTreeMap<String, MachineDisk>,
     sources: Vec<Arc<dyn DiskSource>>,
     next_order: u64,
-    /// Orders sent and not answered yet: order → machine.
-    open: BTreeMap<u64, String>,
+    /// Orders sent and not answered yet: order → machine and the ids it would evict.
+    open: BTreeMap<u64, (String, Vec<String>)>,
     persist: Option<Box<dyn Fn(DiskOp) + Send + Sync>>,
     /// Notices decided and not taken yet ([`DiskRegister::take_notices`]).
     notices: Vec<DiskNotice>,
@@ -179,6 +179,15 @@ impl DiskRegister {
     /// A hub-side producer's items join the register (one line per source at the hub's start).
     pub fn add_source(&mut self, s: Arc<dyn DiskSource>) {
         self.sources.push(s);
+    }
+
+    /// The eviction orders sent and not answered yet, as `(order, item)` pairs: `order:N` and each item the order
+    /// would remove (the resource graph's `evicts` edges, Task 39).
+    pub fn open_orders(&self) -> Vec<(String, String)> {
+        self.open
+            .iter()
+            .flat_map(|(n, (_, ids))| ids.iter().map(move |id| (format!("order:{n}"), id.clone())))
+            .collect()
     }
 
     /// MACHINE as the register knows it.
@@ -367,7 +376,13 @@ impl DiskRegister {
         }
         let n = self.next_order;
         self.next_order += 1;
-        self.open.insert(n, machine.to_string());
+        self.open.insert(
+            n,
+            (
+                machine.to_string(),
+                plan.iter().map(|e| e.id.clone()).collect(),
+            ),
+        );
         Some((n, plan))
     }
 
@@ -396,7 +411,13 @@ impl DiskRegister {
         }
         let n = self.next_order;
         self.next_order += 1;
-        self.open.insert(n, machine.to_string());
+        self.open.insert(
+            n,
+            (
+                machine.to_string(),
+                plan.iter().map(|e| e.id.clone()).collect(),
+            ),
+        );
         Some((n, plan))
     }
 
@@ -559,6 +580,24 @@ impl DiskRegister {
     }
 }
 
+/// The output pool's lines under a machine in `jobs --once` (Task 27's folders, Task 33's view): one per output item
+/// of VIEW, its id, size and how long it has been idle at NOW.
+pub fn pool_lines(view: &DiskView, now: u64) -> Vec<String> {
+    view.items
+        .iter()
+        .filter(|(i, _)| i.kind == ItemKind::Output)
+        .map(|(i, _)| {
+            let idle = now.saturating_sub(i.last_used);
+            let idle = match idle {
+                s if s >= 24 * 3600 => format!("{}d", s / (24 * 3600)),
+                s if s >= 3600 => format!("{}h", s / 3600),
+                s => format!("{}m", s / 60),
+            };
+            format!("output {}: {} MiB, idle {idle}", i.id, i.bytes >> 20)
+        })
+        .collect()
+}
+
 /// A state as `disk_items.state` and the CLI write it.
 pub fn state_word(s: ItemState) -> &'static str {
     match s {
@@ -652,6 +691,51 @@ mod tests {
 
     fn count(c: &Mutex<urdr::Connection>, sql: &str) -> i64 {
         saman::lock(c).query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    // [D] a fresh runtime.db (Task 33): `jobs --once` lists each output folder of the pool with its size and idle time,
+    // and nothing else of the machine's items
+    #[test]
+    fn the_output_pool_lists_each_output_with_its_idle_time() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut reg, _c) = on_db(d.path());
+        let mut out = item(
+            "pool/p/private/author/tc/target/o1",
+            ItemKind::Output,
+            3 * DAY,
+        );
+        out.bytes = 5120 << 20;
+        let build = item("build:x", ItemKind::BuildDir, 3600);
+        let mut second = item("pool/p/q/r/s/t/o2", ItemKind::Output, 7200);
+        second.bytes = 1024 << 20;
+        reg.report("desk", &report(500, vec![out, build, second], vec![]), NOW);
+        let view = reg.view(Some("desk"), NOW).remove(0);
+        assert_eq!(
+            pool_lines(&view, NOW),
+            [
+                "output pool/p/private/author/tc/target/o1: 5120 MiB, idle 3d",
+                "output pool/p/q/r/s/t/o2: 1024 MiB, idle 2h",
+            ]
+        );
+    }
+
+    // [D] a fresh runtime.db (Task 39): an order not yet answered names the items it would evict, and ends with its answer
+    #[test]
+    fn an_open_order_names_the_items_it_evicts_until_it_is_answered() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut reg, _c) = on_db(d.path());
+        let r = DiskRules::standard();
+        let old = item("build:old", ItemKind::BuildDir, 3 * DAY);
+        reg.report("desk", &report(500, vec![old], vec![]), NOW);
+        assert!(reg.open_orders().is_empty());
+        reg.report("desk", &report(50, vec![], vec![]), NOW);
+        let (n, _) = reg.order("desk", &r, NOW).unwrap();
+        assert_eq!(
+            reg.open_orders(),
+            vec![(format!("order:{n}"), "build:old".to_string())]
+        );
+        reg.evicted("desk", Some(n), &[]);
+        assert!(reg.open_orders().is_empty(), "answered: nothing is open");
     }
 
     // [D] a fresh runtime.db

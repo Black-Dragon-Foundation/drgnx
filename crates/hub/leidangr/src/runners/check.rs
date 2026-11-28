@@ -92,6 +92,9 @@ pub struct Request<'a> {
     pub role: Role,
     pub fresh: bool,
     pub words: &'a [Word],
+    /// `jobs check --image REF`: the toolchain image of every stage that runs in one (a reference by digest,
+    /// `NAME@sha256:HEX`), instead of the project file's. It is part of every job's identity and unit key.
+    pub image: Option<&'a str>,
 }
 
 /// The frozen tree, as the graph reads it.
@@ -433,6 +436,23 @@ fn toolchain_of(cx: &mut Ctx, name: Option<&str>) -> villa::Result<Option<Tc>> {
         .find(|t| t.name == name)
         .ok_or_else(|| villa::Error::invalid(format!("the toolchain `{name}` is not declared")))?
         .clone();
+    // `--image`: the check's own image stands in for every toolchain, by digest
+    if let Some(r) = cx.req.image {
+        let Some((_, digest)) = r
+            .rsplit_once("@sha256:")
+            .filter(|(n, d)| !n.is_empty() && !d.is_empty())
+        else {
+            return Err(villa::Error::invalid(format!(
+                "--image {r}: name the image by digest, NAME@sha256:HEX"
+            )));
+        };
+        return Ok(Some(Tc {
+            image: Some(r.to_string()),
+            identity: forseti::toolchain_identity(&format!("sha256:{digest}"))?,
+            artifact: None,
+            env: tc.env.clone(),
+        }));
+    }
     Ok(Some(match &tc.image {
         ImageSrc::Ref(r) => {
             let digest = r.rsplit_once('@').map_or(r.as_str(), |(_, d)| d);
@@ -747,6 +767,16 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     } else {
         "check"
     };
+    // a gate's records must satisfy `jobs green`, which takes a record within the gate's `max-age` of the stage: the
+    // check keeps them to the same age, so a stage green finds too old runs again instead of skipping on it
+    let gate_age = (cx.req.role == forseti::Role::Gate)
+        .then(|| super::green::gate_stages(&found.pack).ok())
+        .flatten()
+        .and_then(|g| {
+            g.into_iter()
+                .find(|(s, _)| *s == w.stage)
+                .and_then(|(_, a)| a)
+        });
     let job = PackJob {
         stage: w.stage.clone(),
         check: cx.req.check.to_string(),
@@ -776,12 +806,21 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
                 &e.inputs,
                 &e.key_ignore,
                 w.select.as_deref().unwrap_or(""),
-                &format!("{toolchain}|{}", cx.facts.env_stamp),
+                // the artifacts the stage uses are in every unit's key: one that changes its steps or its inputs
+                // outside the stage's own `inputs` changes the key
+                &format!("{toolchain}|{}|{}", cx.facts.env_stamp, keys.join(",")),
                 &template,
                 w.select.is_some(),
                 cx.facts.tree_key,
                 std::sync::Arc::new(cx.facts.listing.to_vec()),
             )
+            .map(|mut u| {
+                u.max_age = match (u.max_age, gate_age) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                u
+            })
         },
     };
     Ok(Planned {
@@ -1068,12 +1107,69 @@ full = ["after", "unit", "perf"]
                 role,
                 fresh,
                 words: &ws,
+                image: None,
             },
             &facts,
             &NoRegistry,
             &mut TagDigests::default(),
             vec![],
         )
+    }
+
+    /// `plan_with` for one stage with `--image REF`.
+    fn plan_image(f: &Found, image: &str, w: &[&str]) -> villa::Result<Vec<Planned>> {
+        let tree = MapTree(BTreeMap::from([(
+            "src/a.c".to_string(),
+            b"int main(){}".to_vec(),
+        )]));
+        let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+        let facts = TreeFacts {
+            tree_key: "tree-1",
+            listing: &listing,
+            overlay: &[],
+            env_stamp: "s",
+            tree: &tree,
+        };
+        let ws = words(w);
+        graph(
+            f,
+            &Request {
+                check: "c1",
+                role: Role::Author,
+                fresh: false,
+                words: &ws,
+                image: Some(image),
+            },
+            &facts,
+            &NoRegistry,
+            &mut TagDigests::default(),
+            vec![],
+        )
+    }
+
+    /// [D] pure (Task 31): `--image NAME@sha256:HEX` replaces the toolchain image of a stage: the job runs the given
+    /// image, and its identity and toolchain follow the digest. A reference with no digest is refused.
+    #[test]
+    fn an_image_override_replaces_the_stage_toolchain_and_changes_its_identity() {
+        let f = found(D);
+        let by = format!("ci-x@sha256:{E}");
+        let o = plan_image(&f, &by, &["unit"]).unwrap();
+        let base = plan(&["unit"]);
+        assert_eq!(o[0].image.as_deref(), Some(by.as_str()));
+        // the artifact the stage uses is built in the override too, so its key is another
+        assert_ne!(o[0].job.artifacts[0].key, base[0].job.artifacts[0].key);
+        assert_eq!(
+            o[0].job.derived.toolchain.as_deref(),
+            Some(format!("sha256:{E}").as_str())
+        );
+        assert_ne!(o[0].job.identity, base[0].job.identity);
+        // the same override twice is one identity
+        assert_eq!(
+            plan_image(&f, &by, &["unit"]).unwrap()[0].job.identity,
+            o[0].job.identity
+        );
+        let e = plan_image(&f, "ci-x:latest", &["unit"]).unwrap_err();
+        assert!(e.to_string().contains("@sha256:"), "{e}");
     }
 
     fn plan(w: &[&str]) -> Vec<Planned> {
@@ -1206,6 +1302,31 @@ full = ["after", "unit", "perf"]
             a[0].job.derived.toolchain.as_deref(),
             Some(format!("sha256:{D}").as_str())
         );
+    }
+
+    /// [D] pure (Review 22, should-fix 4): the keys of the artifacts a stage uses are in its units' key material, so an
+    /// artifact that changes its steps or its inputs outside the stage's `inputs` changes every unit's key
+    #[test]
+    fn the_units_key_material_names_the_artifacts_a_stage_uses() {
+        let p = plan(&["unit"]);
+        let uc = p[0].job.units.as_ref().unwrap();
+        let key = &p[0].job.artifacts[0].key.0;
+        assert!(uc.platform.contains(key.as_str()), "{}", uc.platform);
+    }
+
+    /// [D] pure (Review 22, should-fix 5): a gate's check keeps its unit records within the gate's `max-age` too, so a
+    /// stage `jobs green` finds too old runs again instead of skipping on a record `jobs green` will not take
+    #[test]
+    fn a_gates_unit_records_take_the_gates_max_age() {
+        let text = format!(
+            "{}\n[gate]\nstages = [\"lint\"]\nmax-age = {{ lint = \"24h\" }}\n",
+            pack_text(D)
+        );
+        let f = jobpack::discover(Role::Gate, &Text(text)).unwrap().unwrap();
+        let g = plan_with(&f, Role::Gate, false, "s", &["lint"]).unwrap();
+        assert_eq!(g[0].job.units.as_ref().unwrap().max_age, Some(86400));
+        let a = plan_with(&f, Role::Author, false, "s", &["lint"]).unwrap();
+        assert_eq!(a[0].job.units.as_ref().unwrap().max_age, None);
     }
 
     /// [D] pure

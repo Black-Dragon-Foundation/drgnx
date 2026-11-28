@@ -33,6 +33,24 @@ fn drgnx_project_file_lints_clean() {
     }
 }
 
+/// [D] pure (Task 31): the `build` stage compiles in two steps, so the largest crate's library and its library test
+/// never compile together under the memory cap: the libraries and binaries first at `-j 3`, then every target at `-j 2`.
+#[test]
+fn drgnx_build_runs_in_two_steps() {
+    let p = pack();
+    let run = format!("{:?}", p.resolve("build").unwrap().get("run"));
+    let at = |needle: &str| {
+        run.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {run}"))
+    };
+    let (first, second) = (at("--lib --bins -j 3"), at("--all-targets -j 2"));
+    assert!(
+        first < second,
+        "the libraries and binaries come first: {run}"
+    );
+    assert_eq!(run.matches("cargo build").count(), 2, "{run}");
+}
+
 /// [D] pure: the file is public, so it holds no machine's name, no path of a home folder and no address
 #[test]
 fn the_public_project_file_names_no_machine() {

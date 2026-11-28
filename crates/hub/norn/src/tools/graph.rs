@@ -81,6 +81,38 @@ fn entity_n(look: &Look<'_>, id: &str) -> Result<i64, CoordError> {
         .ok_or_else(|| CoordError::Refused(format!("no such entity: {id}")))
 }
 
+/// The runners scope of `graph_read` (Task 39): an id `runners:` is the whole resource graph, `runners:NODE` the
+/// subgraph around NODE. Anything else is the work graph's (none).
+fn runners_target(id: &str) -> Option<Option<String>> {
+    let rest = id.strip_prefix("runners:")?;
+    Some((!rest.is_empty()).then(|| rest.to_string()))
+}
+
+/// The resource graph as a walk's answer: its nodes (`id`, `kind`) and links (`src`, `kind` the edge, `dst`).
+async fn runners_answer(coord: &Coord, around: Option<String>) -> Result<Answer, String> {
+    let g = coord.hub().runners_graph(around).await?;
+    let nodes = g["nodes"].as_array().cloned().unwrap_or_default();
+    let links: Vec<Value> = g["edges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| json!({"src": e["from"], "kind": e["rel"], "dst": e["to"], "note": e["note"]}))
+        .collect();
+    let ids: Vec<String> = nodes
+        .iter()
+        .filter_map(|n| n["id"].as_str().map(str::to_owned))
+        .collect();
+    Ok(Answer {
+        text: format!(
+            "{} nodes, {} links of the runners' resource graph (rows in the structured result)",
+            nodes.len(),
+            links.len()
+        ),
+        structured: json!({"nodes": nodes, "links": links, "truncated": null, "hidden": 0}),
+        links: ids,
+    })
+}
+
 fn walk_text(e: WalkError) -> String {
     match e {
         WalkError::Refused(t) => t,
@@ -94,6 +126,10 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
     match a.op.as_str() {
         "neighbors" => {
             let id = need(a.id, "id", "neighbors")?;
+            // `runners:` is the resource graph (jobs, runners, caches, leases, evictions), not the work graph
+            if let Some(around) = runners_target(&id) {
+                return runners_answer(coord, around).await;
+            }
             let depth = a.depth.unwrap_or(1);
             if !(1..=4).contains(&depth) {
                 return Err("depth is 1 to 4".into());
@@ -507,4 +543,21 @@ async fn my_grants(coord: &Coord, who: &Identity) -> Result<Answer, String> {
         structured: json!({"grants": rows}),
         links: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runners_target;
+
+    /// [D] pure (Task 39): the `runners:` scope names the resource graph, whole or around a node
+    #[test]
+    fn the_runners_scope_names_the_resource_graph() {
+        assert_eq!(runners_target("runners:"), Some(None));
+        assert_eq!(
+            runners_target("runners:job:abc"),
+            Some(Some("job:abc".to_string()))
+        );
+        assert_eq!(runners_target("task:1"), None);
+        assert_eq!(runners_target("runner:x"), None);
+    }
 }

@@ -75,11 +75,15 @@ pub enum Sub {
         out: Option<PathBuf>,
         fresh: bool,
         role: CheckRole,
+        /// `--image NAME` or `image=NAME`: the toolchain image of every stage, instead of the project file's.
+        image: Option<String>,
     },
     Run {
         light: bool,
         machine: Option<String>,
         mem_mib: Option<u64>,
+        /// `--wall MIN`: the job's time box, minutes.
+        wall_min: Option<u64>,
         features: Vec<String>,
         image: Option<String>,
         argv: Vec<String>,
@@ -156,7 +160,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag",
+        "over", "tag", "wall",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -259,23 +263,53 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             Sub::Peaks { job, top, over_mib }
         }
         Some("check") => {
-            allowed(&["wait", "detach", "out", "fresh", "role"])?;
+            allowed(&["wait", "detach", "out", "fresh", "role", "image"])?;
             if has("wait") && has("detach") {
                 return Err(bad("--wait and --detach are opposites"));
             }
             let Some((worktree, stages)) = rest.split_first() else {
-                return Err(bad("check needs a worktree and at least one stage"));
+                return Err(bad("check needs a worktree"));
             };
             let mut tag = None;
+            let mut fresh = has("fresh");
+            let mut image = val("image");
             let mut names = vec![];
             for s in stages {
-                match s.strip_prefix("tag=") {
-                    Some(t) => tag = Some(t.to_string()),
-                    None => names.push(s.clone()),
+                // the shim's words: `tag=T`, `full=1` (every job runs again), `image=NAME`
+                if let Some(t) = s.strip_prefix("tag=") {
+                    tag = Some(t.to_string());
+                } else if let Some(f) = s.strip_prefix("full=") {
+                    match f {
+                        "1" => fresh = true,
+                        "0" => {}
+                        other => return Err(bad(format!("full= is 0 or 1, not {other:?}"))),
+                    }
+                } else if let Some(i) = s.strip_prefix("image=") {
+                    if i.is_empty() {
+                        return Err(bad("image= needs an image reference"));
+                    }
+                    image = Some(i.to_string());
+                } else {
+                    names.push(s.clone());
                 }
             }
-            if names.is_empty() {
-                return Err(bad("check needs at least one stage"));
+            if image.as_deref() == Some("") {
+                return Err(bad("--image needs an image reference"));
+            }
+            // `prune` alone prunes the pass records; `wincheck` is run on its own
+            if names.iter().any(|n| n == "prune") {
+                if names.len() > 1 || tag.is_some() || fresh || image.is_some() {
+                    return Err(bad(
+                        "prune is a command of its own: name no other stage or word",
+                    ));
+                }
+                return Ok(JobsCommand {
+                    sub: Sub::RecordsPrune,
+                    json,
+                });
+            }
+            if names.iter().any(|n| n == "wincheck") && names.len() > 1 {
+                return Err(bad("wincheck runs alone: name no other stage"));
             }
             let role = match val("role").as_deref() {
                 None | Some("author") => CheckRole::Author,
@@ -288,12 +322,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 stages: names,
                 wait: !has("detach"),
                 out: val("out").map(PathBuf::from),
-                fresh: has("fresh"),
+                fresh,
                 role,
+                image,
             }
         }
         Some("run") => {
-            allowed(&["light", "machine", "mem", "feature", "image"])?;
+            allowed(&["light", "machine", "mem", "feature", "image", "wall"])?;
             if !rest.is_empty() {
                 return Err(bad("run takes its command after `--`"));
             }
@@ -307,6 +342,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 ),
                 None => None,
             };
+            let wall_min = match val("wall") {
+                Some(w) => match w.parse::<u64>() {
+                    Ok(n) if n > 0 => Some(n),
+                    _ => {
+                        return Err(bad(format!(
+                            "--wall is a number of minutes above 0, not {w:?}"
+                        )));
+                    }
+                },
+                None => None,
+            };
             let image = val("image");
             if image.is_none() {
                 return Err(bad("run needs --image NAME: it is a container job"));
@@ -315,6 +361,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 light: has("light"),
                 machine: val("machine"),
                 mem_mib,
+                wall_min,
                 features: vals("feature"),
                 image,
                 argv: tail.clone(),
@@ -419,9 +466,13 @@ impl JobsCommand {
                 stages,
                 fresh,
                 role,
+                image,
                 ..
             } => {
                 let mut p = json!({"worktree": absolute(cwd, worktree), "stages": stages});
+                if let Some(i) = image {
+                    p["image"] = json!(i);
+                }
                 if let Some(t) = tag {
                     p["tag"] = json!(t);
                 }
@@ -437,6 +488,7 @@ impl JobsCommand {
                 light,
                 machine,
                 mem_mib,
+                wall_min,
                 features,
                 image,
                 argv,
@@ -453,8 +505,12 @@ impl JobsCommand {
                 if let Some(m) = machine {
                     p["machine"] = json!(m);
                 }
+                // the scheduler's reservation (a container job's cgroup is the runner's own: `memory_max` is not for it)
                 if let Some(m) = mem_mib {
-                    p["memory_max"] = json!(format!("{m}M"));
+                    p["mem_mib"] = json!(m);
+                }
+                if let Some(w) = wall_min {
+                    p["timebox_s"] = json!(w * 60);
                 }
                 if !features.is_empty() {
                     p["features"] = json!(features);
@@ -1507,6 +1563,7 @@ mod tests {
                 out: Some("o".into()),
                 fresh: true,
                 role: CheckRole::Author,
+                image: None,
             }
         );
         let (m, params) = c.request(Path::new("/w")).unwrap();
@@ -1557,13 +1614,92 @@ mod tests {
             params,
             json!({
                 "argv": ["make", "-j4"], "cwd": "/w", "kind": "container", "image": "ci", "machine": "r1",
-                "memory_max": "2048M", "features": ["ptrace", "x"], "heavy": true
+                "mem_mib": 2048, "features": ["ptrace", "x"], "heavy": true
             })
         );
         let light = p(&["run", "--light", "--image", "ci", "--", "true"]).unwrap();
         let (_, params) = light.request(Path::new("/w")).unwrap();
         assert_eq!(params["heavy"], json!(false));
-        assert!(params.get("memory_max").is_none() && params.get("machine").is_none());
+        assert!(
+            params.get("memory_max").is_none()
+                && params.get("mem_mib").is_none()
+                && params.get("machine").is_none()
+        );
+    }
+
+    /// [D] pure (Task 31): `--wall MIN` is the job's time box in seconds
+    #[test]
+    fn run_wall_is_the_time_box() {
+        let c = p(&["run", "--image", "ci", "--wall", "90", "--", "true"]).unwrap();
+        let (_, params) = c.request(Path::new("/w")).unwrap();
+        assert_eq!(params["timebox_s"], json!(5400));
+        assert!(p(&["run", "--image", "ci", "--wall", "x", "--", "true"]).is_err());
+        assert!(p(&["run", "--image", "ci", "--wall", "0", "--", "true"]).is_err());
+        let none = p(&["run", "--image", "ci", "--", "true"]).unwrap();
+        assert!(
+            none.request(Path::new("/w"))
+                .unwrap()
+                .1
+                .get("timebox_s")
+                .is_none()
+        );
+    }
+
+    /// [D] pure (Task 31): the shim's words are the CLI's: `full=1` is `--fresh`, `image=X` is `--image X`, `tag=T`
+    /// stays, and the stage words ride along
+    #[test]
+    fn the_shims_words_map_to_flags() {
+        let c = p(&[
+            "check",
+            "wt",
+            "tag=t1",
+            "full=1",
+            "image=ci-x",
+            "fmt",
+            "clippy",
+        ])
+        .unwrap();
+        let (m, params) = c.request(Path::new("/w")).unwrap();
+        assert_eq!(m, "jobs/check");
+        assert_eq!(
+            params,
+            json!({
+                "worktree": "/w/wt", "stages": ["fmt", "clippy"], "tag": "t1", "fresh": true, "image": "ci-x"
+            })
+        );
+        // the option form is the same
+        let o = p(&["check", "wt", "--image", "ci-x", "--fresh", "fmt"]).unwrap();
+        assert_eq!(
+            o.request(Path::new("/w")).unwrap().1,
+            json!({"worktree": "/w/wt", "stages": ["fmt"], "fresh": true, "image": "ci-x"})
+        );
+        // `full=0` is not a fresh run, and a word that is not 0 or 1 is refused
+        let z = p(&["check", "wt", "full=0", "fmt"]).unwrap();
+        assert!(z.request(Path::new("/w")).unwrap().1.get("fresh").is_none());
+        assert!(p(&["check", "wt", "full=2", "fmt"]).is_err());
+        assert!(p(&["check", "wt", "image=", "fmt"]).is_err());
+    }
+
+    /// [D] pure (Task 31): no stage word is the project's default pipeline, which the hub expands
+    #[test]
+    fn check_with_no_words_is_the_default_pipeline() {
+        let c = p(&["check", "wt", "tag=t"]).unwrap();
+        let (_, params) = c.request(Path::new("/w")).unwrap();
+        assert_eq!(params["stages"], json!([]));
+        assert_eq!(params["tag"], json!("t"));
+        assert!(p(&["check"]).is_err(), "a worktree is still needed");
+    }
+
+    /// [D] pure (Task 31): `prune` alone prunes the records, and `wincheck` runs alone
+    #[test]
+    fn prune_and_wincheck_run_alone() {
+        let prune = p(&["check", "wt", "prune"]).unwrap();
+        assert_eq!(prune.sub, Sub::RecordsPrune);
+        assert!(p(&["check", "wt", "prune", "fmt"]).is_err());
+        assert!(p(&["check", "wt", "wincheck", "fmt"]).is_err());
+        // wincheck alone is a stage like any other
+        let w = p(&["check", "wt", "wincheck"]).unwrap();
+        assert!(matches!(&w.sub, Sub::Check { stages, .. } if stages == &["wincheck".to_string()]));
     }
 
     /// [D] pure

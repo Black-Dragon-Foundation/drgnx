@@ -108,6 +108,9 @@ pub struct UserJob {
     pub env: Vec<(String, String)>,
     /// `MemoryMax` of the unit, instead of `agents-job-memory`.
     pub memory_max: Option<String>,
+    /// The memory the scheduler reserves for the job, MiB (`exec/start`'s `mem_mib`); none: the default.
+    #[serde(default)]
+    pub mem_mib: Option<u64>,
     pub nice: Option<i8>,
     /// The job has no time box: `ExecSpec::timebox` is not used and the timer never ends it.
     #[serde(default)]
@@ -527,8 +530,12 @@ impl ExecSpec {
         };
         s.timeout_s = self.time_box().map_or(0, |t| t.as_secs());
         (s.derived.stall_s, s.derived.silent_s) = (self.user.stall_s, self.user.silent_s);
-        s.mem_mib.max =
-            mem_mib(self.user.memory_max.as_deref().unwrap_or(memory)).max(s.mem_mib.min);
+        // the user's `mem_mib` is the reservation as written; a `memory_max` or the default is a size text
+        s.mem_mib.max = self
+            .user
+            .mem_mib
+            .unwrap_or_else(|| mem_mib(self.user.memory_max.as_deref().unwrap_or(memory)))
+            .max(s.mem_mib.min);
         s.project = project.clone();
         s.local_only = self.place.local_only;
         s.lane = self.place.lane.clone();
@@ -1996,6 +2003,13 @@ impl Inner {
             if let Some(s) = t.see(last, &l) {
                 return s;
             }
+            let v = t.view(&l);
+            self.queue.set_guard_line(
+                id,
+                Some(crate::runners::waits::guard_line(
+                    id, v.silent_s, v.cpu_pct, v.left_s,
+                )),
+            );
             if let Some(h) = &self.hooks.guard_read {
                 h(id).await;
             }
@@ -2776,6 +2790,25 @@ impl Inner {
                 tracing::warn!("job {id}: end not recorded: {err}");
             }
         }
+        self.queue.set_guard_line(id, None);
+        // the progress guard stopped it: its report is kept in the reports folder and one notice says so
+        if status == ExecStatus::Infra
+            && let Ok(why) = crate::fsio::read_to_string(dir.join("why"))
+            && why.starts_with("infra: stuck")
+        {
+            let body = crate::fsio::read_to_string(dir.join("stuck.txt")).unwrap_or_default();
+            let reports = self.root.with_file_name("reports");
+            match crate::runners::waits::write_report(
+                &reports,
+                end.ended as u64,
+                id,
+                why.trim(),
+                &body,
+            ) {
+                Ok((path, _)) => self.queue.guard_stop(id, why.trim(), &path),
+                Err(e) => tracing::warn!("job {id}: the stuck report is not kept: {e}"),
+            }
+        }
         let done = ExecDone {
             id: id.to_string(),
             session: meta.session,
@@ -3286,6 +3319,7 @@ pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &StartParams) -> Resul
             .map(|v| (v.name.as_str().to_string(), v.value.to_string()))
             .collect(),
         memory_max: p.memory_max.as_ref().map(|m| m.to_string()),
+        mem_mib: p.mem_mib,
         nice: p.nice,
         no_timebox: p.no_timebox == Some(true),
         stall_s: p.stall_s,
