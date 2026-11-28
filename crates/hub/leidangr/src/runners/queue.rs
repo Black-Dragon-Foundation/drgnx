@@ -653,6 +653,8 @@ struct St {
     finished_checks: BTreeMap<String, runstav::methods::runners::CheckEnded>,
     /// The progress guard's stops not yet said ([`Queue::guard_stop`]).
     stops: Vec<super::checks::Notice>,
+    /// The guard's line of each local job under it (job id to line), as of its last reading.
+    guards: BTreeMap<String, String>,
 }
 
 impl St {
@@ -5903,6 +5905,16 @@ impl Queue {
         });
     }
 
+    /// The progress guard's reading of local job ID (none: it is no longer under the guard): `jobs --once` shows it
+    /// under the local machine.
+    pub fn set_guard_line(&self, id: &str, line: Option<String>) {
+        let mut st = self.lock();
+        match line {
+            Some(l) => st.guards.insert(id.to_string(), l),
+            None => st.guards.remove(id),
+        };
+    }
+
     /// The wait history lines of job ID, for `jobs why`, and a note when it started on battery.
     pub fn wait_lines(&self, id: &str, now: u64) -> Vec<String> {
         let mut lines = self.lock().waitlog.lines(id, now);
@@ -6030,6 +6042,7 @@ impl Queue {
         if let Some(line) = self.local.degraded() {
             local.notes.push(line);
         }
+        local.notes.extend(st.guards.values().cloned());
         lines.push(local);
         for (name, r) in &st.runners {
             let on: Vec<&OnMachine> = st.on.values().filter(|o| &o.machine == name).collect();
@@ -8549,6 +8562,29 @@ mod tests {
         let lines = q.wait_lines("x1", 100);
         assert!(lines.iter().any(|l| l.contains("on battery")), "{lines:?}");
         assert!(q.wait_lines("x2", 100).is_empty());
+    }
+
+    /// [D] pure (Task 33): the guard's line of a local job shows under the local machine while the job is under it,
+    /// and is gone when the guard lets go
+    #[test]
+    fn the_machine_block_shows_the_guard_view_of_a_local_job() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            let line = super::super::waits::guard_line("x1", 180, 25, 3600);
+            assert_eq!(line, "guard x1: silent 3 min, cpu 25%, 60 min left");
+            q.set_guard_line("x1", Some(line.clone()));
+            let notes = |q: &Queue| {
+                q.machine_block(100)
+                    .into_iter()
+                    .find(|l| l.name == LOCAL)
+                    .unwrap()
+                    .notes
+            };
+            assert!(notes(&q).contains(&line), "{:?}", notes(&q));
+            q.set_guard_line("x1", None);
+            assert!(!notes(&q).contains(&line));
+        })
     }
 
     /// [D] pure (Task 33): the local machine's block shows the output pool under it, and the memory ladder's state

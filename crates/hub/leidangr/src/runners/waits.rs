@@ -269,6 +269,15 @@ pub fn report_path(dir: &Path, now: u64, job: &str) -> PathBuf {
     dir.join(format!("{now}-{safe}.txt"))
 }
 
+/// The line `jobs --once` shows for local job JOB under the progress guard.
+pub fn guard_line(job: &str, silent_s: u64, cpu_pct: u64, left_s: u64) -> String {
+    format!(
+        "guard {job}: silent {} min, cpu {cpu_pct}%, {} min left",
+        silent_s / 60,
+        left_s / 60
+    )
+}
+
 /// A stuck report written: BODY in [`report_path`], the folder made as needed; the path, and the one notice line that
 /// names it.
 pub fn write_report(

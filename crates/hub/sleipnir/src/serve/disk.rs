@@ -123,7 +123,7 @@ impl<W: Write> Serve<W> {
 
     /// What is in use now: the live attempts' job folders, their slots and build dirs, and what the hub's pins say is
     /// active.
-    fn live_ids(&self) -> BTreeSet<String> {
+    pub(super) fn live_ids(&self) -> BTreeSet<String> {
         let mut out = self.disk.pins.active.clone();
         for l in self.live.values() {
             if let Ok(rel) = l.dir.strip_prefix(&self.cfg.root) {

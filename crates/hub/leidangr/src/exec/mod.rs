@@ -2003,6 +2003,13 @@ impl Inner {
             if let Some(s) = t.see(last, &l) {
                 return s;
             }
+            let v = t.view(&l);
+            self.queue.set_guard_line(
+                id,
+                Some(crate::runners::waits::guard_line(
+                    id, v.silent_s, v.cpu_pct, v.left_s,
+                )),
+            );
             if let Some(h) = &self.hooks.guard_read {
                 h(id).await;
             }
@@ -2783,6 +2790,7 @@ impl Inner {
                 tracing::warn!("job {id}: end not recorded: {err}");
             }
         }
+        self.queue.set_guard_line(id, None);
         // the progress guard stopped it: its report is kept in the reports folder and one notice says so
         if status == ExecStatus::Infra
             && let Ok(why) = crate::fsio::read_to_string(dir.join("why"))

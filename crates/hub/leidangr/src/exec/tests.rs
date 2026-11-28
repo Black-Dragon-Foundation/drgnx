@@ -2513,6 +2513,26 @@ fn progress_local_idle_job_stops_at_stall() {
     })
 }
 
+/// [C] (Task 33) The guard's stop of the hub's own job keeps its report in the hub's reports folder, named for the job.
+#[test]
+fn a_stuck_local_job_keeps_its_report_in_the_reports_folder() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = guard_open(d.path(), Some(idle_slice(d.path())));
+        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
+        let row = ended(&r, &id).await;
+        local_stuck(d.path(), &row, &id, "stall");
+        let kept: Vec<_> = std::fs::read_dir(d.path().join("reports"))
+            .expect("a reports folder")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(&id))
+            .collect();
+        assert_eq!(kept.len(), 1, "one report for {id}");
+        let text = crate::fsio::read_to_string(kept[0].path()).unwrap();
+        assert!(text.contains("stuck (stall)"), "{text}");
+    })
+}
+
 /// [C] A busy loop that prints nothing stops at silent; a slice the hub can't read never stalls (an unknown is no
 /// proof of idleness).
 #[test]

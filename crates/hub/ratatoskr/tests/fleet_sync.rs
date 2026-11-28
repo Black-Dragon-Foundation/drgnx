@@ -384,6 +384,7 @@ fn queue_on(
             os: Default::default(),
             name: "r1".into(),
             trust,
+            arch: std::env::consts::ARCH.into(),
             accept: forseti::Accept::All,
             grace_s: 600,
             image: Some(img.into()),
