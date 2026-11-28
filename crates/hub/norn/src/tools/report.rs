@@ -674,6 +674,8 @@ struct ReportEditArgs {
     paths: Strings,
     /// What you changed, one line
     summary: Option<String>,
+    /// Paths are views a command changed: not applied
+    claim: Option<bool>,
 }
 
 /// `split-string` with OMIT-NULLS and TRIM `[ \t\r]+`.
@@ -788,7 +790,14 @@ async fn report_edit(
         summary: args
             .summary
             .unwrap_or_else(|| format!("{n} file{}", if n > 1 { "s" } else { "" })),
-        data: Some(edit_data(&root, kept, n - kept.len())),
+        data: Some({
+            let mut d = edit_data(&root, kept, n - kept.len());
+            // the view watcher does not apply a change to a view file an agent claimed
+            if args.claim == Some(true) {
+                d["claim"] = json!(true);
+            }
+            d
+        }),
         turn: false,
     };
     let id = event_add_best_effort(coord.db(), who.tx_meta("mcp:report_edit"), e)

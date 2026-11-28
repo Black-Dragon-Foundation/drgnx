@@ -138,8 +138,21 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   <reason>`, the first non-blank line under its heading; the line wins over the ticks, and with no line the ticks
   decide (all steps ticked is `done`). A sync writes the graph's status into the line when a tick cannot say it
   (anything but `open`, and `done` for a task with no steps), keeping the reason; `open` and `done` with steps go back
-  to the ticks and the line goes. A text nobody changed is rewritten to itself (`render(parse(t)) == t`). A word that is
-  no status stays in the file as text, the ticks decide, and `records/import` lists it in `warnings` (file, task, word).
+  to the ticks and the line goes. A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
+  word is read with `saga::status::adopt_status`: a status as itself, a synonym as its status (`review` is
+  `in-review`, `wip` is `running`, `merged` is `done`: `normalize`'s words); any other word is an error, never `open`.
+  For the walker a word that is no status stays in the file as text, the ticks decide, and `records/import` lists it
+  in `warnings` (file, task, word); adoption refuses the file (below).
+- **Records as fields (`saga::record`).** `parse_plan(text, path)` reads a plan into its facts: per task the number,
+  title, status and reason, `depends` (the `**Depends:**` line's task numbers), `files` (the `**Files:**` paragraph's
+  code spans), `estimate_days` (`**Estimate:** N days`) and steps, the body kept as text (heading, body and the
+  sections after it); per wave (a level-1 or 2 `Wave …` heading) its name, its estimate (`(… N days)`) and its tasks;
+  the paths each lane owns (a table with an `Owns` column); the plan's own status (done when every task is closed,
+  `in-review` when every open one is in review, `running` when any moved, else `open`). `render_plan` gives the
+  same bytes back while the fields are unchanged, and writes a changed status and reason into the task's status line
+  (a reason always needs the line). `parse_spec` and `render_spec` do the same for a spec or decision (`approved`,
+  `accepted`, `adopted`, `final` are `done`; `proposed`, `draft` `open`; `superseded`, `rejected` `dropped`). Every
+  word they cannot map is a `ParseProblem` (`FILE:LINE: task N: "wibble" is no status …`), and the file is refused.
   Set it with `ratatoskr plan status PLAN TASK STATUS [--reason TEXT]`, or `plan_write` with `status` and `reason`.
   `ratatoskr task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task.
 - **Keeping in step: `Views::sync(path)`.** One function for both directions, under a lock per file. It first writes
@@ -164,6 +177,43 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   now `matrix`); the user may.
 - **Never committed.** The hub runs no git on view files. The files stay modified in the work tree; committing them
   is the user's.
+
+## Records and their views
+
+An **adopted** plan, spec or decision record is no longer merged with its file: its records are the source, and the
+file is their view (`stjorn::records::{adopt, render, watch}`).
+
+- **Adopting, once.** `records/adopt {root, paths, dry_run?}` (the user; `ratatoskr records adopt PATH… [--root ORG]
+  [--dry-run]`) parses each file into records (statuses through `saga::status::adopt_status`: `review` becomes
+  `in-review`, every synonym is mapped) and marks every piece `data.records.view = true`. A file with a word that maps
+  to no status is not adopted: the report names the file, the task, the line and the word, and the CLI exits 1. A
+  file the personal-notes rule denies is refused unread. `records/views` (`ratatoskr records views [--json]`) lists the
+  views: `{views: [{path, entity, last_render}]}`.
+- **After adoption** the walker (`records/import`, `import_core`) reads the file no more (its row is `0/0`), and a
+  missing view is never forgotten (`forget_gone`): it is written again from its records.
+- **Rendering.** After a change to a view's records the file is written again from them (`render::render_view`):
+  the graph's statuses into the pieces' text, the pieces in order, an atomic replace, and only when the bytes differ.
+  Each render's digest is kept, newest first (32), with each piece's version and text digest (`kv`
+  `records-rendered:PATH`).
+- **Who edits a view.** The user, by hand; agents never (they use `task_write`, `plans/write`, `records/write`). The
+  watcher (`records::watch_views`, a 2 s poll of the views' size and mtime, the caller of `Views::on_change`) reads a
+  changed view and, in order (`watch::on_view_changed`):
+  1. bytes of the last render are the hub's own; bytes of an earlier render are a git checkout, and the current
+     render is written back;
+  2. a file claimed within 120 s (`records/claim {paths, agent?}`, or `report_edit` with `claim: true`, an `edit` event
+     with `claim: true`) was changed by an agent's command: not applied, a `rule` note on the head, then the render;
+  3. a text that does not parse (an unknown status word, a task heading removed) is refused: a `rule` note names every
+     problem, and the render is written back;
+  4. a piece the edit changed whose record moved since the last render keeps the record: the file's text becomes a
+     `records-conflict` note on the piece;
+  5. the rest is applied in the user's class, and every task whose status changed runs the tracker's notices (closing a
+     blocker sends now-ready).
+  A deleted view is written again (a `rule` note; tasks are set to dropped, never deleted). At the hub's start
+  `records::follow` reconciles every view against its last render first, so an edit made while the hub was down is
+  applied then.
+- **Outside agents.** A harness hook reads `ratatoskr records views --json` to refuse an agent's file edit of a view
+  (naming the tool to use), and claims the views a shell command names with `ratatoskr records claim PATH…` before it
+  runs.
 
 ## The seam: text to structure
 

@@ -2021,3 +2021,132 @@ fn a_write_in_another_project_needs_a_grant_naming_it() {
     no(fx.update(&a, &tb, |f| f.title = Some("x".into())));
     no(fx.run(&a, TaskOp::Claim { id: tb.clone() }));
 }
+
+// ---- adopted tasks (records canonical): ready, and notices on every path ----
+
+impl Fx {
+    /// A task piece of a record file as the records importer makes it (no project, origin `imported`): VIEW marks the
+    /// file adopted (`data.records.view`).  Its `n`.
+    fn piece(&mut self, id: &str, status: &str, view: bool, assignee: Option<&str>) -> i64 {
+        let (id, status, assignee) = (
+            id.to_owned(),
+            status.to_owned(),
+            assignee.map(str::to_owned),
+        );
+        self.write(TxMeta::new("hub", Class::System, "records"), move |tx| {
+            Ok(entity::create(
+                tx,
+                EntityNew {
+                    id: id.clone(),
+                    kind: "task".into(),
+                    project: None,
+                    title: Some(id),
+                    status: Some(status),
+                    body: Some("### Task 1: x\n".into()),
+                    priority: None,
+                    assignee,
+                    data: json!({"records": {"view": view, "seq": 1}}),
+                    origin: Origin::Imported,
+                    source: Some("records:f".into()),
+                },
+            )?
+            .n)
+        })
+    }
+
+    fn blocks_n(&mut self, src: i64, dst: i64) {
+        self.write(TxMeta::new("hub", Class::System, "records"), move |tx| {
+            urdr::graph::link::add(
+                tx,
+                src,
+                "blocks",
+                dst,
+                None,
+                Origin::Imported,
+                Some("records:f"),
+            )?;
+            Ok(())
+        });
+    }
+
+    fn set_status(&mut self, n: i64, status: &str) {
+        let status = status.to_owned();
+        self.write(TxMeta::new("hub", Class::System, "records"), move |tx| {
+            entity::update(
+                tx,
+                n,
+                None,
+                Changes {
+                    status: Some(Some(status)),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        });
+    }
+
+    fn ready_ids(&self) -> Vec<String> {
+        let scope = crate::scope::for_caller(&self.c, &Caller::user(), now_secs()).unwrap();
+        ready(&self.c, &scope, &[], 50)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect()
+    }
+
+    /// The unread notices to AGENT that say "now ready".
+    fn now_ready_to(&self, agent: &str) -> i64 {
+        self.count(&format!(
+            "select count(*) from message where recipient = '{agent}' and entity is not null \
+             and state in ('queued', 'delivered') and text like '%now ready%'"
+        ))
+    }
+}
+
+/// Pattern D. A task of an adopted file (its records are canonical) is ready when its blocker closes, like a tracker
+/// task; a task of a file that was only imported (not adopted) never is.
+#[test]
+fn an_adopted_task_is_ready_when_its_blocker_is_done() {
+    let mut fx = Fx::new();
+    let blocker = fx.piece("task:rec-f-1", "in-review", true, None);
+    let waiting = fx.piece("task:rec-f-2", "open", true, None);
+    fx.piece("task:rec-g-2", "open", false, None);
+    fx.blocks_n(blocker, waiting);
+    let before = fx.ready_ids();
+    assert!(
+        !before.contains(&"task:rec-f-2".to_owned()),
+        "in review blocks: {before:?}"
+    );
+    fx.set_status(blocker, "done");
+    let ready = fx.ready_ids();
+    assert!(ready.contains(&"task:rec-f-2".to_owned()), "{ready:?}");
+    assert!(!ready.contains(&"task:rec-g-2".to_owned()), "{ready:?}");
+}
+
+/// Pattern D. A status change that closes a blocker, made by any path (here the hub's apply of a view edit, as the
+/// user), tells the waiting task's assignee "now ready" through the one entry point; a change that closes nothing
+/// tells nobody.
+#[test]
+fn a_status_change_that_closes_a_blocker_sends_now_ready() {
+    let mut fx = Fx::new();
+    let blocker = fx.piece("task:rec-f-1", "in-review", true, None);
+    let waiting = fx.piece("task:rec-f-2", "open", true, Some("agent:c"));
+    fx.blocks_n(blocker, waiting);
+    fx.write(
+        TxMeta::new("user", Class::User, "records:view"),
+        move |tx| {
+            notices::on_status_changed(tx, &Caller::user(), blocker, "in-review", "running")?;
+            Ok(())
+        },
+    );
+    assert_eq!(fx.now_ready_to("agent:c"), 0, "running closes nothing");
+    fx.set_status(blocker, "done");
+    fx.write(
+        TxMeta::new("user", Class::User, "records:view"),
+        move |tx| {
+            notices::on_status_changed(tx, &Caller::user(), blocker, "in-review", "done")?;
+            Ok(())
+        },
+    );
+    assert_eq!(fx.now_ready_to("agent:c"), 1);
+}

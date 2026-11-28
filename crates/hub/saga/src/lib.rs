@@ -13,6 +13,7 @@ pub mod md;
 pub mod merge;
 pub mod org;
 pub mod plan;
+pub mod record;
 pub mod spec;
 pub mod status;
 pub mod table;
