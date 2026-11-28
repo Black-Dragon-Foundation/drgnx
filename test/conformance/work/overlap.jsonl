@@ -1,0 +1,12 @@
+{"scenario": "work/overlap", "requires": ["v1"], "doc": "graph_read op=overlap (work tracking §5.4): two branches of one repository, each off rel/0.1.0, both change Cargo.lock (generated: trivial) and src/a.rs (a conflict); only task/a changes src/b.rs. The forecast names the two shared paths with each side's use (now, on its branch) and verdict, in path order."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "export GIT_CONFIG_NOSYSTEM=1 && mkdir -p $ROOT/work/src && cd $ROOT/work && git init -q -b rel/0.1.0 && echo v1 > Cargo.lock && echo a > src/a.rs && echo b > src/b.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && git checkout -q -b task/a && echo v2 > Cargo.lock && echo a2 > src/a.rs && echo b2 > src/b.rs && git -c user.name=t -c user.email=t@t commit -q -am a && git checkout -q -b task/b rel/0.1.0 && echo v3 > Cargo.lock && echo a3 > src/a.rs && git -c user.name=t -c user.email=t@t commit -q -am b && git checkout -q rel/0.1.0"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "mcp/session", "params": {"agent": "t1", "cwd": "$ROOT/work", "owner": "$HARNESS_PID"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"sid": "$capture:sid", "socket": "$capture:sock"}}}
+{"do": "connect", "conn": "m", "hub": "h", "socket": "path:$sock", "as": "raw"}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "graph_read", "arguments": {"op": "overlap", "start": "branch:task/a", "end": "branch:task/b", "path": "$ROOT/work"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"shared": [{"path": "Cargo.lock", "verdict": "trivial", "a": {"use": "now", "branch": "task/a"}, "b": {"use": "now", "branch": "task/b"}}, {"path": "src/a.rs", "verdict": "conflict"}]}}}}

@@ -163,3 +163,49 @@ fn a_branch_moving_back_keeps_landed_and_warns() {
         assert!(notes[0].contains("no longer in rel/0.1.0"), "{notes:?}");
     })
 }
+
+/// Pattern D. A lane of a plan works in the repository on `task/a`: a commit on it and a file left uncommitted reach the
+/// lane's `head` and `uncommitted` at the next git event.
+#[test]
+fn the_ref_watcher_refreshes_lane_head() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let (r, _) = repo(f._dir.path());
+        let plan = crate::records::adopt::tests::adopted(
+            &f,
+            "docs/plans/drgnx/w.md",
+            crate::records::adopt::tests::SMALL,
+        )
+        .await;
+        let head_id = crate::records::adopt::tests::head_id(&f, &plan).await;
+        let put = norn::write::lanes::LanePut {
+            plan: head_id,
+            name: "A".into(),
+            branch: Some("task/a".into()),
+            worktree: Some(r.to_string_lossy().into_owned()),
+            base: Some("rel/0.1.0".into()),
+            ..Default::default()
+        };
+        let lane =
+            f.db.write(norn::scope::Caller::user().tx_meta("test"), move |tx| {
+                Ok(norn::write::lanes::put(tx, put)?)
+            })
+            .await
+            .unwrap();
+        crate::fsio::write(r.join("c.txt"), "c\n").unwrap();
+        git(&r, &["add", "-A"]);
+        git(&r, &["commit", "-q", "-m", "three"]);
+        let new = git(&r, &["rev-parse", "HEAD"]);
+        crate::fsio::write(r.join("d.txt"), "left\n").unwrap();
+        on_git_event(&f.db, &r, &branches()).await.unwrap();
+        let l =
+            f.db.read(move |c| Ok(norn::write::lanes::get(c, &lane)?))
+                .await
+                .unwrap()
+                .expect("the lane");
+        assert_eq!(
+            (l.head.as_deref(), l.uncommitted),
+            (Some(new.as_str()), Some(1))
+        );
+    })
+}

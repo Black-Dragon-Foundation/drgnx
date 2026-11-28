@@ -8,6 +8,7 @@
 pub mod adopt;
 pub mod disk;
 mod ignore;
+pub mod moves;
 mod paths;
 pub mod read;
 pub mod render;
@@ -555,12 +556,28 @@ pub(super) fn data_of(op: &GraphOp, file: &Path, kind: RecordKind) -> Value {
                 d[k] = json!(v);
             }
         }
+        if !t.files.is_empty() {
+            d["files"] = json!(owned_files(&t.files));
+        }
+    }
+    if !op.owns.is_empty() {
+        let lanes: serde_json::Map<String, Value> = op
+            .owns
+            .iter()
+            .map(|(lane, paths)| (lane.clone(), json!(paths)))
+            .collect();
+        d["owns"] = Value::Object(lanes);
     }
     if let Some(repo) = &op.repo {
         let dir = file.parent().unwrap_or(Path::new("/"));
         d["repo"] = json!(dir.join(repo).to_string_lossy());
     }
     d
+}
+
+/// The paths a task's `**Files:**` line names, as its data keeps them.
+fn owned_files(files: &[String]) -> Vec<String> {
+    files.to_vec()
 }
 
 /// Read, parse and diff one file; apply the diff unless DRY (through the seam, [`structure::apply_text`]).  Answers

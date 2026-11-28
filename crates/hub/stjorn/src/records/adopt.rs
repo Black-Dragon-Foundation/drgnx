@@ -141,7 +141,7 @@ pub async fn adopt(
             .map(|p| p.n)
             .collect();
         // a ledger's notes are about the plan beside it (`<x>.ledger.md` → `<x>.md`), when that plan is in the graph
-        let plan_head = if ledger {
+        let plan_piece = if ledger {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let plan = path.with_file_name(name.replace(".ledger.md", ".md"));
             pieces(db, &plan)
@@ -149,10 +149,11 @@ pub async fn adopt(
                 .map_err(villa_err)?
                 .into_iter()
                 .find(|p| p.role == "head")
-                .map(|p| p.n)
         } else {
             None
         };
+        let plan_head = plan_piece.as_ref().map(|p| p.n);
+        let plan_id = plan_piece.map(|p| p.id);
         let all: Vec<i64> = live.iter().map(|p| p.n).collect();
         if !ns.is_empty() || plan_head.is_some() {
             db.write(user_meta("records/adopt"), move |tx| {
@@ -188,6 +189,10 @@ pub async fn adopt(
             })
             .await
             .map_err(|e| villa_err(fail(e)))?;
+        }
+        // a ledger's `Moved …` bullets are `move` records, so the overlap forecast compares moved files at their new paths
+        if ledger {
+            super::moves::record(db, path, plan_id, &text).await?;
         }
         // the hub may write the file from now on (its notice is this adoption)
         kv_put(

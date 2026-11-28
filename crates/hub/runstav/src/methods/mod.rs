@@ -26,6 +26,7 @@ pub mod history;
 pub mod hub;
 pub mod jobs;
 pub mod jobs_q;
+pub mod lanes;
 pub mod matrix;
 pub mod mcp;
 pub mod notebook;
@@ -280,6 +281,10 @@ params! {
     RecordsClaim(records::ClaimParams),
     QueueList(Empty),
     QueueWrite(queue::QueueWrite),
+    LanesList(lanes::LaneList),
+    LanesBrief(lanes::LaneId),
+    FlakesList(Empty),
+    FlakesWrite(lanes::FlakeWrite),
     OutsideBind(outside::BindParams),
     OutsideUnbind(outside::UnbindParams),
     OutsideBindings(Empty),
@@ -514,6 +519,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(say::methods());
     v.extend(records::methods());
     v.extend(queue::methods());
+    v.extend(lanes::methods());
     v.extend(comments::methods());
     v.extend(past::methods());
     v.extend(work::methods());

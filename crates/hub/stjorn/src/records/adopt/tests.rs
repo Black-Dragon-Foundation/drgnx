@@ -316,3 +316,73 @@ fn two_plans_with_equal_tasks_keep_their_own_records() {
         assert_eq!(d["records"]["view"], true);
     })
 }
+
+/// A plan with a lane table and a task with a `**Files:**` line.
+const OWNED: &str = "# O\n\n| Lane | Owns | Waits for |\n|---|---|---|\n| A | `crates/hub/norn/`, `docs/a.md` | — |\n\
+                     | B | `crates/hub/starf/` | A |\n\n### Task 1: a\n\n**Files:** create `crates/hub/norn/src/x.rs`; \
+                     modify `docs/a.md`\n\n- [ ] x\n";
+
+/// Pattern D. Task 1's fields reach the records: a task keeps the paths its `**Files:**` line names, and the plan's
+/// head keeps what each lane owns (backticks dropped).
+#[test]
+fn task_files_and_lane_owns_are_stored() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, "docs/plans/drgnx/o.md", OWNED).await;
+        let task = task_id(&f, &p, "1").await;
+        let data = one(&f, "select data from entity where id = ?1", vec![task]).await;
+        let d: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(
+            d["files"],
+            serde_json::json!(["crates/hub/norn/src/x.rs", "docs/a.md"]),
+            "{d}"
+        );
+        let head = head_id(&f, &p).await;
+        let data = one(&f, "select data from entity where id = ?1", vec![head]).await;
+        let d: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(
+            d["owns"],
+            serde_json::json!({"A": ["crates/hub/norn/", "docs/a.md"], "B": ["crates/hub/starf/"]}),
+            "{d}"
+        );
+    })
+}
+
+/// A ledger with a moved-file map under two waves (the 2026-11-24 split's shape).
+const MOVES: &str = "# L\n\n## Wave 3 — eykt\n\n- Moved (`git mv`): `clock.rs`, `disk.rs` -> `crates/hub/eykt/src/`. \
+                     Stays: `stall.rs`.\n\n## Wave 4 — hattr\n\n- Moved (`git mv`):\n  - `ratatoskr/src/settings/load.rs` \
+                     -> `crates/hub/hattr/src/load.rs`;\n- Notes: `a.rs` -> `b.rs` is no move.\n";
+
+/// Pattern D. An adopted ledger's moved-file map becomes `move` records: one per file, with its wave and its plan,
+/// a folder target keeping the file's name; a bullet that is no `Moved` one moves nothing.
+#[test]
+fn a_moved_file_map_becomes_move_records() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let plan = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        adopted(&f, "docs/plans/drgnx/w.ledger.md", MOVES).await;
+        let head = head_id(&f, &plan).await;
+        let moves = f.db.read(crate::records::moves::list).await.unwrap();
+        let got: Vec<(&str, &str, &str)> = moves
+            .iter()
+            .map(|m| (m.from.as_str(), m.to.as_str(), m.wave.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("clock.rs", "crates/hub/eykt/src/clock.rs", "Wave 3"),
+                ("disk.rs", "crates/hub/eykt/src/disk.rs", "Wave 3"),
+                (
+                    "ratatoskr/src/settings/load.rs",
+                    "crates/hub/hattr/src/load.rs",
+                    "Wave 4"
+                ),
+            ]
+        );
+        assert!(
+            moves
+                .iter()
+                .all(|m| m.plan.as_deref() == Some(head.as_str()))
+        );
+    })
+}

@@ -50,6 +50,14 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   `ratatoskr queue list|add|order|refuse`. drgnx marks a merge landed itself when its head is in one of
   `work.integration-branches`, and a task waiting for it (`task_write op=link kind=blocks wait=landed`) becomes ready;
   the manager and the waiting task's assignee are told. No agent is started by it.
+- It keeps its lane of a plan with `lane_write` (its branch, worktree and base; its current task, next step, last run
+  and waits) and reads the lanes with `lane_read`: `lane_read plan=PLAN` lists them, `lane_read lane=LANE` answers
+  the lane's resume brief, everything an agent picking the lane up needs first. drgnx keeps each lane's head and
+  uncommitted count current itself. You see the same with `ratatoskr lane list|brief`.
+- It reads the flake register with `flake_read`: the tests that failed where their branch changed nothing. You own
+  and fix them with `ratatoskr flake own|fixed`.
+- `graph_read op=overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
+  repository) will collide: the paths both touch, now or in tasks to come, each `trivial` or a `conflict`.
 - An adopted plan or spec file is a view of its records: drgnx's own agents get their file write refused with the tools
   to use (`task_write`, `plan_write`, `records_write`).
 - Every change it makes is its own entry in the history, so `ratatoskr graph revert --tx N` undoes it.

@@ -221,6 +221,43 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
   `about` the head of the plan `<x>.md`, and the view renders from them byte for byte. Ledgers are not adopted until
   the user turns that on: `records/adopt` refuses a `*.ledger.md` by its name, the problem naming the option, unless
   `ledgers: true` (`ratatoskr records adopt --ledgers`) asks for them.
+- **Owned paths.** An adopted task keeps its `**Files:**` paths as `data.files`, and the plan's head keeps the lanes'
+  `Owns` table as `data.owns {LANE: [paths]}` (a path ending in `/` owns the folder).
+- **Moved files.** A ledger's `Moved …` bullet (and the bullets nested under it) maps files to new places:
+  `` `a.rs`, `b.rs` -> `crates/x/src/` `` (a target ending in `/` takes each file's name), under the `## Wave N`
+  heading it sits in (`saga::ledger::moves`). Each one is a `move` record, `move:<12 hex>`, `data {from, to, wave,
+  plan, ledger}` (`stjorn::records::moves`), made at adoption; one the ledger no longer names is retired.
+
+## Overlap, lanes and flakes
+
+- **Overlap** (`starf::work::overlap`; the tool `graph_read op=overlap start=A end=B [path=REPO]`). A side is a plan
+  (`plan:…`), a lane (`lane:…`) or a branch (`branch:NAME`, of the repository `path`). Each side touches paths
+  **now** (its branch's diff against its base, `git diff --name-only BASE...BRANCH`, a branch side's base being the
+  repository's `HEAD`, and a lane's uncommitted files) and in the **future** (the `files` of its plan's tasks not yet
+  done, dropped, accepted, superseded or in review; a lane's only under what it owns). Every path goes through the
+  `move` records first, so a file a ledger moves is compared at its new path (its use is `moved {from, to, wave}`).
+  The answer is `{shared: [{path, a, b, verdict}]}` in path order, each use `{use: now|uncommitted|future|moved, …}`.
+  The verdict is `trivial` for generated or append-only files (`methods.json`, `class-matrix.json`, `hub.md`,
+  `Cargo.lock`, a `lib.rs` both branches change by `mod` lines only), else `conflict`.
+- **Lanes** (`norn::write::lanes`): one `lane` entity per plan and lane name (`lane:<12 hex>`), `data {plan, name,
+  agent, branch, worktree, base, head, uncommitted, owns, current, next_step, last_run, waits_for}`, its status
+  `working | waiting | paused | idle`. The outside tool `lane_write` (a bound agent; its own identity is the lane's
+  agent) creates or updates one; a new lane names its branch, worktree and base, and owns what the plan's `Owns`
+  table gives its name unless it says otherwise. On every git event the ref watcher refreshes each lane's `head` and
+  `uncommitted` count. `lanes/list {plan?}` and `lane_read {plan}` list them; `lanes/brief {lane}` and
+  `lane_read {lane}` answer the **resume brief** (`starf::work::brief`): the lane, its plan and wave, branch,
+  worktree, base and head, the uncommitted count, what it owns, its current task and next step, its last run with
+  the run's verdict, what it waits for, and the last notes about it. CLI: `ratatoskr lane list [--plan P]`,
+  `ratatoskr lane brief LANE`.
+- **Flakes** (`norn::write::flakes`, `stjorn::flakes`): one `flake` entity per test row (`flake:<12 hex>`), `data
+  {test, first_run, last_run, count, owner, greens, commit?}`, status `open | owned | fixed | proved`. A run's
+  failing test row is a flake when its lane's branch did not touch it: a conformance case whose file
+  (`test/conformance/<row>.jsonl`) it did not change, or a test of a package (`crates/<area>/<pkg>/…`) it did not
+  change. A row a gate holds as flaky (failed, then passed on the same tree) is one too. `flakes/write {op: own,
+  test, owner}` and `{op: fixed, test, commit}` (the user) take it on; after a fix each passing run counts, and
+  `work.flake-proof-runs` (3) of them prove it. A failure after a fix opens it again (owned, when it had an owner).
+  `flakes/list` and the outside tool `flake_read` list them; CLI: `ratatoskr flake list|own TEST OWNER|fixed TEST
+  COMMIT`.
 
 ## Wait points and the merge queue
 
@@ -237,6 +274,8 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
 - **The ref watcher** (`stjorn::refs`): a reader of the project's watcher; on a git event it checks each open merge
   into one of `work.integration-branches` (`git merge-base --is-ancestor HEAD TARGET`), lands it at the target's head
   or moves it to its branch's new head. A landed merge whose head left its target stays landed with one `rule` note.
+  It watches the integration branches' refs themselves (`refs/heads/<branch>` in the repository's git dir, the
+  watcher's `Ref` event), so a merge made in a worktree the hub does not watch lands at once too.
   A ledger's branch counts as merged once it is in one of the same branches.
 - **The notice** (`norn::tracker::notices::wait_cleared`): when a wait clears, "B2 landed in rel/0.1.0 at SHA; A3 is
   ready" (or "B2 is now in-review; …") goes to each attached outside agent the user bound as manager and to the

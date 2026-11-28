@@ -182,6 +182,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "a team's choice of the branches its merges land in",
     ),
     (
+        "work.flake-proof-runs",
+        A,
+        "how many green runs prove a flake fixed",
+    ),
+    (
         "sandbox.proxy-pinned-addresses",
         D,
         "what the sandbox's proxies reach",

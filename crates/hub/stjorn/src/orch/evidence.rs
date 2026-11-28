@@ -13,16 +13,22 @@ use vordr::rows::Verdict;
 // a job's evidence is read from the runner alone, in `leidangr`
 pub use crate::exec::ends::{no_evidence, of_job};
 
-/// Record E in the graph.
+/// Record E in the graph; its rows then feed the flake register (`crate::flakes::on_evidence`).
 pub async fn record(front: &dyn Host, e: Evidence) -> Result<(), Error> {
     let tx = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "orch/evidence");
+    let rows = e.clone();
     front
         .writer()
         .db
         .write(tx, move |tx| norn::write::evidence::record(tx, &e, None))
         .await
-        .map(|_| ())
-        .map_err(crate::coord::fail)
+        .map_err(crate::coord::fail)?;
+    let proof_runs = front.settings().values_for(None).work_flake_proof_runs;
+    // the evidence is kept whatever the register makes of it
+    if let Err(err) = crate::flakes::on_evidence(&front.writer().db, &rows, proof_runs).await {
+        tracing::warn!("the flake register: {err}");
+    }
+    Ok(())
 }
 
 /// The task a session works on, as the agents' snapshots say.

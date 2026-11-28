@@ -24,6 +24,9 @@ pub enum WatchEvent {
     Lock { tree: String, held: bool },
     /// The kernel queue overflowed (or the backend lost events): every tree of the instance is stale.
     Overflow,
+    /// The branch BRANCH, one the watcher was asked to watch itself ([`Watch::watch_ref`]), moved: whatever tree is
+    /// on it, or none (a merge made in a worktree the hub does not watch).
+    Ref { branch: String },
 }
 
 impl WatchEvent {
@@ -105,6 +108,8 @@ pub trait Watch: Send + Sync {
     }
     /// Stop serving a tree.
     fn remove_tree(&self, _key: &str) {}
+    /// Watch the branch BRANCH's ref itself: each move of it is a [`WatchEvent::Ref`].
+    fn watch_ref(&self, _branch: &str) {}
 }
 
 /// The project's one watcher: the instance is made on the first tree and every later tree joins it.
@@ -144,6 +149,13 @@ impl ProjectWatch {
             .add_tree(spec)
     }
 
+    /// Watch the branch BRANCH's ref itself ([`Watch::watch_ref`]).
+    pub fn watch_ref(&self, branch: &str) {
+        if let Ok(i) = self.instance() {
+            i.watch_ref(branch);
+        }
+    }
+
     pub fn remove_tree(&self, key: &str) {
         if let Ok(i) = self.instance() {
             i.remove_tree(key);
@@ -170,6 +182,9 @@ impl Watch for ProjectWatch {
     fn remove_tree(&self, key: &str) {
         ProjectWatch::remove_tree(self, key);
     }
+    fn watch_ref(&self, branch: &str) {
+        ProjectWatch::watch_ref(self, branch);
+    }
 }
 
 /// Tags a changed path with its tree and decides which trees a git change concerns.
@@ -178,6 +193,21 @@ pub struct Router {
     common: PathBuf,
     /// Each tree and the HEAD commit this router last saw for it.
     trees: Vec<(TreeSpec, Option<String>)>,
+    /// The branches watched by their ref ([`Router::watch_ref`]) and the commit last seen for each.
+    refs: Vec<(String, Option<String>)>,
+}
+
+/// The commit the ref REF (`refs/heads/X`) of COMMON points at, loose or packed.
+fn ref_commit(common: &Path, r: &str) -> Option<String> {
+    if let Ok(s) = eitri::read_string(&common.join(r), crate::proc::TEXT_CAP) {
+        return Some(s.trim().to_string());
+    }
+    let packed =
+        eitri::read_string(&common.join("packed-refs"), crate::proc::PACKED_REFS_CAP).ok()?;
+    packed.lines().find_map(|l| {
+        let (sha, name) = l.split_once(' ')?;
+        (name == r).then(|| sha.to_string())
+    })
 }
 
 /// The branch HEAD of GITDIR names (`refs/heads/X` gives `X`); none when detached.
@@ -195,15 +225,7 @@ fn head_commit(common: &Path, gitdir: &Path) -> Option<String> {
     let Some(r) = h.strip_prefix("ref: ") else {
         return Some(h.to_string());
     };
-    if let Ok(s) = eitri::read_string(&common.join(r), crate::proc::TEXT_CAP) {
-        return Some(s.trim().to_string());
-    }
-    let packed =
-        eitri::read_string(&common.join("packed-refs"), crate::proc::PACKED_REFS_CAP).ok()?;
-    packed.lines().find_map(|l| {
-        let (sha, name) = l.split_once(' ')?;
-        (name == r).then(|| sha.to_string())
-    })
+    ref_commit(common, r)
 }
 
 impl Router {
@@ -211,7 +233,15 @@ impl Router {
         Router {
             common: common.to_path_buf(),
             trees: Vec::new(),
+            refs: Vec::new(),
         }
+    }
+
+    /// Watch BRANCH by its ref: each move of it is a [`WatchEvent::Ref`], whichever tree is on it (or none).
+    pub fn watch_ref(&mut self, branch: &str) {
+        self.refs.retain(|(b, _)| b != branch);
+        let seen = ref_commit(&self.common, &format!("refs/heads/{branch}"));
+        self.refs.push((branch.to_owned(), seen));
     }
 
     pub fn add(&mut self, spec: TreeSpec) {
@@ -335,6 +365,17 @@ impl Router {
                 out.push(WatchEvent::Git {
                     tree: t.key.clone(),
                 });
+            }
+        }
+        // the branches watched by their ref: the one that moved, or each of them (packed-refs, any ref)
+        for (b, seen) in &mut self.refs {
+            if branch.is_some_and(|m| m != b.as_str()) {
+                continue;
+            }
+            let now = ref_commit(&common, &format!("refs/heads/{b}"));
+            if now != *seen {
+                *seen = now;
+                out.push(WatchEvent::Ref { branch: b.clone() });
             }
         }
         out
@@ -758,6 +799,10 @@ mod inotify_backend {
             seeded
         }
 
+        fn watch_ref(&self, branch: &str) {
+            lock(&self.shared.router).watch_ref(branch);
+        }
+
         fn remove_tree(&self, key: &str) {
             lock(&self.shared.router).remove(key);
             let mut trees = lock(&self.shared.trees);
@@ -962,6 +1007,10 @@ mod macos {
 
         fn remove_tree(&self, key: &str) {
             saman::lock(&self.router).remove(key);
+        }
+
+        fn watch_ref(&self, branch: &str) {
+            saman::lock(&self.router).watch_ref(branch);
         }
     }
 }
@@ -1267,6 +1316,36 @@ mod route_tests {
             "# pack-refs\neee refs/heads/main\n",
         );
         assert_eq!(r.route(&common.join("packed-refs")), [git(MAIN_TREE)]);
+    }
+
+    // pattern: D
+    /// A branch watched by its ref moves with no watched tree on it (a merge made in a worktree the hub does not
+    /// watch): a `Ref` event, once per move; a branch not watched so gives nothing.
+    #[test]
+    fn a_watched_ref_that_moves_with_no_tree_on_it_is_a_ref_event() {
+        let t = tempfile::tempdir().unwrap();
+        let (common, mut r) = layout(t.path());
+        w(&common.join("refs/heads/rel/0.1.0"), "aaa\n");
+        w(&common.join("refs/heads/other"), "aaa\n");
+        r.watch_ref("rel/0.1.0");
+        let moved = WatchEvent::Ref {
+            branch: "rel/0.1.0".into(),
+        };
+        w(&common.join("refs/heads/rel/0.1.0"), "fff\n");
+        assert_eq!(
+            r.route(&common.join("refs/heads/rel/0.1.0")),
+            std::slice::from_ref(&moved)
+        );
+        assert!(r.route(&common.join("refs/heads/rel/0.1.0")).is_empty());
+        w(&common.join("refs/heads/other"), "fff\n");
+        assert!(r.route(&common.join("refs/heads/other")).is_empty());
+        // packed: the watched branch moved there
+        std::fs::remove_file(common.join("refs/heads/rel/0.1.0")).unwrap();
+        w(
+            &common.join("packed-refs"),
+            "# pack-refs\n111 refs/heads/rel/0.1.0\n",
+        );
+        assert_eq!(r.route(&common.join("packed-refs")), [moved]);
     }
 
     struct Counting {

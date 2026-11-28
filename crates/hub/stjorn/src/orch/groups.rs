@@ -324,6 +324,10 @@ pub async fn gate(
     // a row that failed, then passed on the same tree holds the batch: flakes are fixed at the cause
     let flakes = vordr::gates::flake_holds(pack, &evidence);
     if !flakes.is_empty() {
+        // each held row is a flake in the register
+        if let Err(err) = crate::flakes::on_hold(&front.writer().db, &flakes, &key).await {
+            tracing::warn!("the flake register: {err}");
+        }
         let why = format!("flaky rows in the batch's groups: {}", flakes.join(", "));
         follow(
             front,

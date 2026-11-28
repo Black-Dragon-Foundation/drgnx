@@ -1,5 +1,7 @@
 //! The ref watcher (work tracking §5.3; `docs/develop/records.md`, "The merge queue"): when a repository's refs move
-//! (Hrafn's `WatchEvent::Git`), each open merge of the queue (`norn::write::merges`) into one of the integration
+//! (Hrafn's `WatchEvent::Git`, or `WatchEvent::Ref` for an integration branch the project's watcher watches by its
+//! ref, so a merge made in a worktree the hub does not watch counts too), the lanes' heads are read again
+//! (`crate::lanes`) and each open merge of the queue (`norn::write::merges`) into one of the integration
 //! branches (`work.integration-branches`) is checked:
 //! - its head in the target (`git merge-base --is-ancestor HEAD TARGET`): the merge lands at the target's head, and the
 //!   waits on the tasks it carries clear;
@@ -34,6 +36,10 @@ pub async fn on_git_event(
     branches: &[String],
 ) -> villa::Result<Vec<Landed>> {
     let internal = |e: CoordError| villa::Error::internal(e.to_string());
+    // the lanes' heads and uncommitted counts follow their worktrees
+    if let Err(e) = crate::lanes::refresh_all(db).await {
+        tracing::warn!("refs: the lanes were not refreshed: {e}");
+    }
     let queue = db.read(|c| Ok(merges::list(c)?)).await.map_err(internal)?;
     let (repo, branches) = (repo.to_path_buf(), branches.to_vec());
     let acts = crate::clock::blocking(move || acts(&repo, &branches, &queue))
@@ -88,7 +94,9 @@ pub fn watch(
                 for e in saman::lock(&r).try_iter() {
                     moved |= matches!(
                         e,
-                        hrafn::WatchEvent::Git { .. } | hrafn::WatchEvent::Overflow
+                        hrafn::WatchEvent::Git { .. }
+                            | hrafn::WatchEvent::Ref { .. }
+                            | hrafn::WatchEvent::Overflow
                     );
                 }
                 moved
