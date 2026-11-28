@@ -211,6 +211,13 @@ impl Inner {
         if spec.argv.is_empty() || spec.argv[0].is_empty() {
             return Err(refusal("a job needs a command"));
         }
+        // the store's restart story first: a job that enters before it would be ended as one the last hub left
+        // (the restart's alive set was read at open, without it)
+        let mut restored = self.restored.subscribe();
+        crate::soft::done(
+            restored.wait_for(|done| *done).await.map(|_| ()),
+            "restored",
+        );
         let spec = Self::confine(spec)?;
         let id = self.new_id();
         let dir = self.dir(&id);

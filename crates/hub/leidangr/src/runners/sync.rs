@@ -1069,7 +1069,13 @@ mod tests {
         }
         let blobs = t.path().join("blobs");
         let mut f = freeze(&work, &[], Visibility::Public, true, &blobs).unwrap();
-        assert_eq!(f.manifest.len(), 4, "frozen whole: {:?}", f.manifest);
+        // the freeze itself leaves the protected files out: only src/a.rs is frozen
+        assert_eq!(
+            f.manifest.len(),
+            1,
+            "protected never frozen: {:?}",
+            f.manifest
+        );
         let path = |e: &ManifestEntry| match e {
             ManifestEntry::File { path, .. } | ManifestEntry::Deleted { path } => path.clone(),
         };

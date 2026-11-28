@@ -331,7 +331,19 @@ fn exec_survives_a_hub_restart() {
     let second = tokio::runtime::Runtime::new().unwrap();
     second.block_on(async {
         let r = open(d.path());
+        r.restored().await;
         assert_eq!(r.get(&id).unwrap().status, ExecStatus::Running);
+        // the job store still holds it running here, its process adopted
+        let i = r.inner.get().unwrap();
+        let m = i.meta(&id).unwrap();
+        assert_eq!(
+            (
+                i.queue.job(&id).map(|j| j.phase.word()),
+                matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t)),
+                i.end(&id).is_some()
+            ),
+            (Some("running"), true, false)
+        );
         // opens the pipe once the job's shell is reading it
         crate::fsio::write_pipe(&go, "go\n").unwrap();
         let row = ended(&r, &id).await;
@@ -2628,17 +2640,19 @@ fn paced_guard(root: &Path, more_output: bool) -> Runner {
             guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
             guard_read: Some(Arc::new(move |id| {
                 let log = exec.join(id).join("log");
+                let exit = exec.join(id).join("exit");
                 Box::pin(async move {
                     if !more_output {
                         return;
                     }
                     let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                     let at = len(&log);
-                    // on a blocking thread: the wait is a poll on the log's size, and the runtime keeps running
+                    // on a blocking thread: the wait is a poll on the log's size, and the runtime keeps running; a job
+                    // that exited prints no more (the reading after its last dot would otherwise wait out the 60 s)
                     crate::soft::done(
                         crate::clock::blocking(move || {
                             skuld::wait_until("the job's next output", 60, || {
-                                (len(&log) > at).then_some(())
+                                (len(&log) > at || exit.exists()).then_some(())
                             })
                         })
                         .await,

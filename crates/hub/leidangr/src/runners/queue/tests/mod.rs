@@ -49,11 +49,24 @@ fn remote(name: &str, grace_s: u64) -> RemoteRunner {
 
 /// Runner NAME on a link that is fed by hand (what it is sent goes nowhere), its bundle proven by a check before.
 fn add(q: &Arc<Queue>, name: &str, grace_s: u64) {
+    prove(q, name);
+    add_unproven(q, name, grace_s);
+}
+
+/// The end tick T told of job ID, as its result's text.
+fn end_of(t: &Ticked, id: &str) -> Option<String> {
+    t.outcomes.iter().find_map(|o| match o {
+        Outcome::Done { id: i, result, .. } if i == id => Some(result.to_string()),
+        _ => None,
+    })
+}
+
+/// Runner NAME's bundle proven by a health check before (the store's health row), for a test that adds it itself.
+fn prove(q: &Queue, name: &str) {
     q.lock()
         .store
         .set_health(name, Some(&Health::Healthy { at: 1 }))
         .unwrap();
-    add_unproven(q, name, grace_s);
 }
 
 /// [`add`] for a runner whose bundle no check has proven (none passed since its add or its upgrade).
@@ -506,6 +519,7 @@ fn a_hello_without_linger_ends_its_attempts_with_the_link() {
 fn mac_goes_quiet(on_battery: bool) -> (tempfile::TempDir, Arc<Queue>) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, true);
+    prove(&q, "m1");
     q.add_runner(
         RemoteRunner {
             os: Os::Macos,
@@ -544,6 +558,7 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
+        prove(&q, "m1");
         q.add_runner(
             RemoteRunner {
                 os: Os::Macos,
@@ -562,10 +577,11 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
         s.spec.features = vec!["brew:cmake@3.31".into(), "tool:rust@1.95".into()];
         s.place.image = None;
         q.submit(s, 100);
-        q.tick(100);
-        let row = q.row("x1").unwrap();
-        assert_eq!(row.machine, None, "{row:?}");
-        let why = row.waiting.unwrap_or_default();
+        // only the user's install can place it (the Mac lacks the package, this machine is no Mac): it ends at once,
+        // its end naming the lines to run
+        let t = q.tick(100);
+        assert!(q.row("x1").is_none());
+        let why = end_of(&t, "x1").unwrap_or_default();
         assert!(why.contains("brew install cmake"), "{why}");
         assert!(
             why.contains("`drgnx runner check` on the Mac installs the toolchains"),
@@ -671,9 +687,12 @@ fn an_unregistered_job_waits_as_not_registered() {
         s.place.unregistered = Some("its tree is in no registered project".into());
         q.submit(s, 100);
         assert_eq!(placed(&q, 100), None);
+        // the wait names every machine with its refusal (this one busy, the runner refusing the unregistered tree)
         assert_eq!(
             q.row("x1").unwrap().waiting.as_deref(),
-            Some("its tree is in no registered project")
+            Some(
+                "local: every job slot of the machine is in use; r1: its tree is in no registered project"
+            )
         );
         let mut s = job("x2", Priority::P3, 64);
         s.spec.project = ProjectId::from("p1");
@@ -901,7 +920,7 @@ fn a_locked_cache_makes_the_second_job_wait_as_state() {
         assert!(
             q.row("x2").unwrap().machine.is_none()
                 && why.contains("cache/p1/gate/cc")
-                && why.contains("held by job x1"),
+                && why.contains("waits for job x1, which holds"),
             "{why}"
         );
         assert!(q.row("x3").unwrap().machine.is_some(), "shared never waits");
@@ -1086,7 +1105,7 @@ fn the_head_reserves_a_runner_and_a_short_job_backfills_it() {
         assert_eq!(row("xs").machine, None, "{:?}", row("xs"));
         assert_eq!(
             row("xs").waiting.as_deref(),
-            Some("room is kept for job xh")
+            Some("local: every job slot of the machine is in use; r1: room is kept for job xh")
         );
         assert_eq!(row("xs2").machine.as_deref(), Some("r1"));
     })
@@ -1108,6 +1127,7 @@ fn add_heard(
         bulk_in: c(),
         bulk_out: c(),
     };
+    prove(q, name);
     q.add_runner(
         remote(name, 600),
         Session::start(name, channels, q.route(), q.link_events()),

@@ -120,6 +120,7 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
             q.route(),
             q.link_events(),
         );
+        super::prove(&q, "r1");
         q.add_runner(
             RemoteRunner {
                 os: Default::default(),
@@ -480,9 +481,10 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
     ran(&q, "p2", 110);
     q.submit(job("w3", Priority::P3, 64), 111);
     assert!(q.tick(111).starts.is_empty());
+    // a job that may leave names the runners too: there are none
     assert_eq!(
         q.row("w3").unwrap().waiting.as_deref(),
-        Some("local: the machine is draining")
+        Some(DRAINING_NO_RUNNERS)
     );
     assert_eq!(
         q.row("t").unwrap().waiting.as_deref(),
@@ -550,9 +552,13 @@ fn a_drain_that_cannot_finish_is_abandoned_and_says_so() {
     assert!(q.tick(again).starts.is_empty());
     assert_eq!(
         q.row("w3").unwrap().waiting.as_deref(),
-        Some("local: the machine is draining")
+        Some(DRAINING_NO_RUNNERS)
     );
 }
+
+/// What a job that may leave this machine waits on while it drains and no runner is added.
+const DRAINING_NO_RUNNERS: &str =
+    "local: the machine is draining; runners: no machine may take it (`ratatoskr runner add HOST`)";
 
 // [D] pure (design §5.6, `forseti::drain_may_evict_p5`): once a drain has gone its eviction time, running P5
 // restartable work on its machine is evicted for it, once each: here for the job layer to stop and start again,
@@ -614,9 +620,9 @@ fn p5_upkeep_on_a_runner_is_requeued_for_the_drain() {
 fn a_consumer_waits_as_needs_and_holds_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
-    // the consumer first: on its own it would take the one slot
-    q.submit(needing("use", Priority::P3, &["img"]), 100);
-    q.submit(job("img", Priority::P3, 64), 101);
+    // the store takes a need only once it holds it: the need first, then its consumer
+    q.submit(job("img", Priority::P3, 64), 100);
+    q.submit(needing("use", Priority::P3, &["img"]), 101);
     let t = q.tick(102);
     assert_eq!(t.starts, vec!["img".to_string()]);
     let row = q.row("use").unwrap();
@@ -668,6 +674,8 @@ fn a_need_that_fails_ends_its_consumer_as_infra() {
 fn a_cycle_is_refused_at_submit() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, true);
+    // the store takes a need only once it holds it: `a` first, then `b` needing it; `a` again needing `b` is a cycle
+    q.submit(job("a", Priority::P3, 64), 100);
     q.submit(needing("b", Priority::P3, &["a"]), 100);
     let err = q
         .check_needs(&needing("a", Priority::P3, &["b"]).spec)
@@ -835,13 +843,7 @@ fn a_stage_runs_where_its_artifact_is() {
     })
 }
 
-/// The end tick T told of job ID, as its result's text.
-fn end_of(t: &Ticked, id: &str) -> Option<String> {
-    t.outcomes.iter().find_map(|o| match o {
-        Outcome::Done { id: i, result, .. } if i == id => Some(result.to_string()),
-        _ => None,
-    })
-}
+use super::end_of;
 
 // [D] pure (the org hub's step 9, again: a fixture copy in no registered project waited 30 minutes, its image build
 // refused here and kept off every runner): a job no machine can ever take ends at once, saying both why's; its
@@ -865,7 +867,7 @@ fn a_job_no_machine_can_take_ends_at_once_saying_why() {
             end.contains("build-net") && end.contains("no registered project"),
             "the build ends at once, saying why: {end:?}"
         );
-        let t = q.tick(101);
+        // the build's end ends its consumer in the same transaction (the store's cascade): told at the same tick
         let end = end_of(&t, "use").unwrap_or_default();
         assert!(
             end.contains("artifact image") && end.contains(&art),
@@ -904,7 +906,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         let end = end_of(&q.tick(101), &art).unwrap_or_default();
         assert!(
             end.contains("runner feature local build-net on")
-                && end.contains("r1: benched (`ratatoskr runner unbench r1`)"),
+                && end.contains("r1: its runner is benched (`ratatoskr runner unbench r1`)"),
             "{end:?}"
         );
     })
@@ -1051,6 +1053,7 @@ fn a_light_stage_goes_to_the_runner_its_artifact_is_on() {
         let mut row = present(&"h".repeat(64), "image", "r1", 1 << 30);
         row.0.use_ = "toolchain".into();
         let (_d, q) = with_artifacts(vec![row]);
+        super::prove(&q, "r1");
         q.add_runner(
             RemoteRunner {
                 accept: Accept::Heavy,

@@ -4609,8 +4609,10 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   priority); a job's room goes only in the transition that sees its process exit (its verdict, or a restart that finds
   its unit gone), never at a kill, a time box or a requeue (an attempt here never goes back to the queue). What each
   job's slice uses is an observation of the tick, keyed by the store's jobs here, never a list of what runs. A restart
-  reads the room back from the store alone; an adopted job keeps its placing's room. The reservation file each job
-  here gets under the admission lock is what other schedulers on the machine read of it (written at admission,
+  reads the room back from the store alone; an adopted job keeps its placing's room. The admission's `Slot` passes to
+  the process once it runs (`Slot::to_process`): the job layer releases it at the exit, so a hub that stops while the
+  job runs (its tasks dropped) leaves the job running in the store for the next hub to adopt. The reservation file
+  each job here gets under the admission lock is what other schedulers on the machine read of it (written at admission,
   removed when its slot is released); the hub never reads its own back.
 - **The one writer** (`job/store.rs`): `Store::apply(id, event)` reads the job, runs the transition and writes the job,
   its `job_event` row (the phase history) and what an end causes to the jobs held for it (a need that ended without
@@ -4627,7 +4629,10 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   stages a reused pass answered.
 - **Inputs and attempts** (migration 21): `job_input` holds a job's frozen inputs whole, written in the transaction that
   enters it; `attempt` holds each attempt on a runner as the attempt protocol (`runners/attempts.rs`) has it, written
-  through after every step of the protocol, so a restart gives the protocol back exactly what it had.
+  through after every step of the protocol, so a restart gives the protocol back exactly what it had. `job_units`
+  (migration 23) holds a unit-keyed stage's frozen file listing (`(path, blob)`, what its units' keys are of), written
+  in the same entering transaction and read when the runner lists the units (`Store::unit_files`): it is too big for
+  the job's row, which every look decodes.
 - **The queue over it** (`runners/queue.rs`): placement reads the store at every tick and writes only through events
   (`Waits`, `Placed`, `Accepted`, `Requeued`, `Verdict`, `LinkLost`, `Reattached`, `GraceEnded`, `Stop`, `Clock`); what
   an end causes reaches the job layer as an `Outcome` at the tick (an end outside a tick waits in the queue's outbox).

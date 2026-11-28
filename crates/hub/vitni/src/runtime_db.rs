@@ -215,6 +215,10 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
          create table job_artifact(key text not null, role text not null, builder text not null, \
          body text not null, primary key(key, role));",
     ),
+    (
+        23,
+        "create table job_units(job text primary key, body text not null);",
+    ),
 ];
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
@@ -333,9 +337,11 @@ mod tests {
         let want: &[(&str, &[&str])] = &[
             // the job store (20, 21): a job's only truth, its history, its inputs and its attempts
             ("job", &["id", "phase", "ended_at", "body"]),
-            ("job_artifact", &["key", "builder", "body"]),
+            ("job_artifact", &["key", "role", "builder", "body"]),
             ("job_event", &["id", "job", "at", "phase"]),
             ("job_input", &["job", "body"]),
+            // a unit-keyed stage's frozen file listing (23), beside its job: too big for the job's row
+            ("job_units", &["job", "body"]),
             ("attempt", &["job", "n", "body"]),
             (
                 "rq_history",
@@ -405,8 +411,9 @@ mod tests {
                 "pass_units",
                 &["project", "role", "stage", "tree_key", "units"],
             ),
-            // the wait history (18, Task 33) and the resource graph's events (19, Task 39)
-            ("rq_wait", &["job", "at", "kind", "reason", "ended"]),
+            // the wait history (18, Task 33) is the job store's `job_event` since 22; the resource graph's events
+            // (19, Task 39)
+            ("rq_wait", &[]),
             (
                 "graph_event",
                 &["id", "at", "kind", "src", "dst", "edge", "note"],

@@ -274,7 +274,7 @@ impl Store {
             Phase::Held(Held::Needs(left))
         };
         let tx = self.c.unchecked_transaction().map_err(db)?;
-        for t in ["job_event", "job_input", "attempt"] {
+        for t in ["job_event", "job_input", "job_units", "attempt"] {
             tx.execute(&format!("delete from {t} where job = ?1"), [&job.id])
                 .map_err(db)?;
         }
@@ -282,6 +282,20 @@ impl Store {
             tx.execute(
                 "insert into job_input(job, body) values (?1, ?2)",
                 (&job.id, encode(f)?),
+            )
+            .map_err(db)?;
+        }
+        // a unit-keyed stage's file listing is kept beside the job, never in its row (which every look reads)
+        if let Some(files) = job
+            .place
+            .pack
+            .as_ref()
+            .and_then(|p| p.units.as_ref())
+            .and_then(|u| u.files.as_ref())
+        {
+            tx.execute(
+                "insert into job_units(job, body) values (?1, ?2)",
+                (&job.id, encode(&**files)?),
             )
             .map_err(db)?;
         }
@@ -343,6 +357,18 @@ impl Store {
             })
             .ok()?;
         decode(&body).ok()
+    }
+
+    /// Job ID's frozen file listing (`(path, git blob id)`), when it is a unit-keyed stage's: what its units' keys are
+    /// computed from ([`super::super::unitcache::UnitCache::files`]).
+    pub fn unit_files(&self, id: &str) -> Option<std::sync::Arc<Vec<(String, String)>>> {
+        let body: String = self
+            .c
+            .query_row("select body from job_units where job = ?1", [id], |r| {
+                r.get(0)
+            })
+            .ok()?;
+        decode(&body).ok().map(std::sync::Arc::new)
     }
 
     /// Job ID's data besides its phase, changed by F (a bump, a move, why it was placed): refused when F changes its
@@ -449,6 +475,11 @@ impl Store {
             if let Event::Placed { room, .. } = &ev {
                 j.room = *room;
             }
+            // back in the queue (a requeue): no placement, so neither its room nor why it was placed there
+            if phase.queued() {
+                j.room = None;
+                j.placed_why = None;
+            }
             let was = std::mem::replace(&mut j.phase, phase);
             put(&tx, &j, Some(&was), ctx.now)?;
             out.extend(fx.into_iter().map(|e| (j.id.clone(), e)));
@@ -490,7 +521,7 @@ impl Store {
     /// Drops the jobs that ended before CUTOFF, with their history (`jobs.ended-days`).
     pub fn prune(&mut self, cutoff: u64) -> villa::Result<usize> {
         let tx = self.c.unchecked_transaction().map_err(db)?;
-        for t in ["job_event", "job_input", "attempt"] {
+        for t in ["job_event", "job_input", "job_units", "attempt"] {
             tx.execute(
                 &format!(
                     "delete from {t} where job in (select id from job where phase = 'ended' and ended_at < ?1)"

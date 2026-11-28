@@ -601,11 +601,22 @@ impl Inner {
             Net { net, stop }
         });
         let guard = guard_of(&spec);
+        // the room is the process's now: released at its exit, never by a hub that stops while it runs (the next
+        // hub's restart adopts it, or ends it when it is gone)
+        let held = match permit {
+            Some(slot) => {
+                slot.to_process();
+                true
+            }
+            None => false,
+        };
         crate::clock::spawn("exec:watch", async move {
             // a real wait (the child's end): a test's barrier waits for a job that ends, and names one that does not;
             // an advance does not wait for it (the job's time box may be what ends it)
             crate::clock::real_long(me.clone().watch(&id, Some(child), relay, keyed, guard)).await;
-            drop(permit);
+            if held {
+                me.queue.release(&id);
+            }
             me.pump();
         });
         Ok(())

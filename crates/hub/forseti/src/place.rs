@@ -403,7 +403,7 @@ pub fn pick_with(
 }
 
 /// What a feature stands for, in the words a refusal uses: `kvm` is the device `/dev/kvm`.
-fn feature_words(f: &str) -> String {
+pub fn feature_words(f: &str) -> String {
     match f {
         "kvm" => "/dev/kvm".to_string(),
         other => other.to_string(),

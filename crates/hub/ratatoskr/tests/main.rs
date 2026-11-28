@@ -40,6 +40,7 @@ const APART: &[&str] = &[
     "fleet_fixtures",
     "fleet_keys",
     "fleet_link",
+    "fleet_real_path",
     "fleet_registry",
     "fleet_runners",
     "fleet_sync",

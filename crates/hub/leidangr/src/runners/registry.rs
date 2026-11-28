@@ -923,7 +923,7 @@ impl Registry {
     pub async fn upgrade(&self, name: &str) -> Result<wire::Runner, RegError> {
         let _g = self.busy.lock().await;
         let rec = self.record(name).await?;
-        let _drain = UpgradeEnds {
+        let drain = UpgradeEnds {
             q: &self.cfg.queue,
             name,
         };
@@ -938,6 +938,8 @@ impl Registry {
             Err(_) => return Err(failed(format!("{name}: the queue ended its drain"))),
         }
         let linked = self.connect(&rec).await?;
+        // the swap is done: the drain ends before the row is read, so it says the new bundle's state
+        drop(drain);
         if let Some(why) = self.stale_bundle(name) {
             return Err(failed(format!("{name}: {why}")));
         }

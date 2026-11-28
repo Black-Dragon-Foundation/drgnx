@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use super::queue::ROWS;
 
 /// What a stage with a `units` listing keeps for its pass records. It rides in the job's pack entry, so a restart keeps
-/// the config; the frozen tree's files do not ride along (a restarted hub runs such a job whole).
+/// the config; the frozen tree's files do not ride in the job's row: the job store keeps them beside it (`job_units`,
+/// [`crate::runners::job::Store::unit_files`]), and the hub reads them when the runner lists the units.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UnitCache {
     /// The stage's `[units]` command, run in the job's container.
@@ -53,7 +54,7 @@ pub struct UnitCache {
     pub whole_if_missing: bool,
     /// The tree the keys are of (the frozen tree's key): what the unit list is stored under.
     pub tree_key: String,
-    /// `(path, git blob id)` of the frozen tree's files, for the keys; not stored.
+    /// `(path, git blob id)` of the frozen tree's files, for the keys; not in the job's row (the store's `job_units`).
     #[serde(skip)]
     pub files: Option<Arc<Vec<(String, String)>>>,
 }

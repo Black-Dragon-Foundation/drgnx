@@ -1540,7 +1540,9 @@ pub fn wait_text(r: &WaitReason) -> String {
                 hints.push("`drgnx runner check` on the Mac installs the toolchains".to_string());
             }
             if hints.is_empty() {
-                format!("no machine has {}", f.join(", "))
+                // one machine's refusal: what it lacks ("no /dev/kvm"), the machine named beside it
+                let words: Vec<String> = f.iter().map(|x| forseti::place::feature_words(x)).collect();
+                format!("no {}", words.join(", "))
             } else {
                 format!("no machine has {}: {}", f.join(", "), hints.join("; "))
             }
@@ -2003,11 +2005,13 @@ impl Queue {
         self.wake.notified().await
     }
 
-    /// The room job ID holds here until the slot is dropped (its end, or a launch that failed).
+    /// The room job ID holds here until the slot is dropped (a launch that failed) or passes to its process
+    /// ([`Slot::to_process`], then released at the process's exit).
     pub fn slot(self: &Arc<Self>, id: &str) -> Slot {
         Slot {
             q: self.clone(),
             id: id.into(),
+            armed: true,
         }
     }
 
@@ -2794,15 +2798,28 @@ impl Queue {
     }
 }
 
-/// A job's room on this machine: dropping it gives the room back ([`Queue::release`]).
+/// A job's room on this machine: dropping it gives the room back ([`Queue::release`]), until it passes to the job's
+/// process ([`Slot::to_process`]).
 pub struct Slot {
     q: Arc<Queue>,
     id: String,
+    armed: bool,
+}
+
+impl Slot {
+    /// The job's process runs: its room is the store's until that process exits, which the job layer tells
+    /// ([`Queue::release`] then). A hub that stops meanwhile (its tasks dropped) leaves the job running in the store,
+    /// for the next hub's restart to adopt or end.
+    pub fn to_process(mut self) {
+        self.armed = false;
+    }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.q.release(&self.id);
+        if self.armed {
+            self.q.release(&self.id);
+        }
     }
 }
 

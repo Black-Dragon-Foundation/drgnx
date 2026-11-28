@@ -998,12 +998,13 @@ impl Queue {
         let Some(uc) = pack.units.as_ref() else {
             return;
         };
-        // the keys are the runner's: its architecture is in them
+        // the keys are the runner's: its architecture is in them; the files they are of are kept beside the job
         let arch = st
             .runners
             .get(runner)
             .map_or_else(String::new, |r| r.r.arch.clone());
-        let keyed = uc.with_arch(&arch);
+        let mut keyed = uc.with_arch(&arch);
+        keyed.files = st.store.unit_files(&r.job);
         let uc = &keyed;
         if let Some(e) = err {
             tracing::warn!(
