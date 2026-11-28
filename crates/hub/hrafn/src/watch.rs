@@ -239,8 +239,9 @@ impl Router {
 
     /// Watch BRANCH by its ref: each move of it is a [`WatchEvent::Ref`], whichever tree is on it (or none).
     pub fn watch_ref(&mut self, branch: &str) {
-        // stub (red first): the ref is not watched yet
-        let _seen = (&self.refs, branch);
+        self.refs.retain(|(b, _)| b != branch);
+        let seen = ref_commit(&self.common, &format!("refs/heads/{branch}"));
+        self.refs.push((branch.to_owned(), seen));
     }
 
     pub fn add(&mut self, spec: TreeSpec) {
