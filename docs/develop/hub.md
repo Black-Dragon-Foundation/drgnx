@@ -1663,6 +1663,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/list` | user | `{}` | `{roots: [RootInfo]}` | no |
 | `search/map` | user | `{base?: boolean, budget?: natnum, focus?: [string], names?: [string], root: AbsPath, scope?: "code" \| "all"}` | `{files: [MapFile], files_total: natnum, fresh: Fresh, text: string, tokens: natnum}` | no |
 | `search/model-download` | user | `{consent: {bytes: natnum}, model: Id}` | `{started: boolean}` | yes |
+| `search/model-import` | user | `{from: AbsPath, model: Id}` | `{assets: [string], model: string, sha: string}` | yes |
 | `search/outline` | user | `{base?: boolean, docs?: boolean, path: string, root: AbsPath}` | `{entries: [OutlineEntry], fresh: Fresh, lang: string, path: string}` | no |
 | `search/pause` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/query` | user | `{base?: boolean, k?: natnum, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt}` | `QueryAnswer` | no |

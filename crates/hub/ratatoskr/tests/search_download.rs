@@ -852,8 +852,9 @@ proptest::proptest! {
                         }
                     }
                     InstallEv::Restart { twice } => {
+                        // the store's thread is told to stop (dropped: never a blocking stop on the runtime)
                         drop(i);
-                        store.shutdown();
+                        drop(store);
                         (store, i) = open();
                         i.at_start(&["m"]).await;
                         let once = i.row("m").await;
@@ -899,7 +900,7 @@ proptest::proptest! {
             }
             // stop from every state: the hub's end ends whatever runs
             drop(i);
-            store.shutdown();
+            drop(store);
             let (_store, i) = open();
             i.at_start(&["m"]).await;
             assert!(
