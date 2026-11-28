@@ -399,6 +399,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         S,
         "The ids of hook rules a project switches off.",
     ),
+    setting(
+        "agents.hook-exempt",
+        S,
+        "The paths the search-and-edit hook never refuses, as globs.",
+    ),
 ];
 
 /// `search.rules`: the table `{include = [GLOB…], ignore = [GLOB…], no-embed = [GLOB…]}` as a layer; any other key is
@@ -557,6 +562,9 @@ pub struct RuntimeValues {
     pub agents_hook_rules: Value,
     /// The ids of rules a project switches off (`agents.hook-rules-off`).
     pub agents_hook_rules_off: Vec<String>,
+    /// The paths `ratatoskr agents hook pre-bash` allows whatever a command does with them (`agents.hook-exempt`):
+    /// globs over absolute paths (docs/guide/agents.md, "The hook").
+    pub agents_hook_exempt: Vec<String>,
 }
 
 /// A hook rule list as the settings hold it, checked by `norn::hooks::parse_rules` (a rule's keys may be written with

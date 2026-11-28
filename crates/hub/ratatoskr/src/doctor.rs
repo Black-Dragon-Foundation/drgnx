@@ -205,6 +205,12 @@ pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Chec
         ),
         "packs": packs_section(env),
         "debug_adapters": debug_adapters_section(env),
+        // the agent kit in your user files and in the folder doctor runs in (`ratatoskr agents setup`)
+        "agents": crate::agents_kit::setup::report(
+            Path::new(env.home().unwrap_or("/")),
+            std::env::current_dir().ok().as_deref(),
+            binary,
+        ),
     });
     if let Some(r) = running {
         v["running"] = json!({"pid": r.pid, "commit": r.commit});
@@ -960,6 +966,9 @@ fn text(v: &Value, sandbox: &Check) -> String {
     out.push_str(&watch_lines(&v["watch"]));
     out.push_str(&pack_lines(&v["packs"]));
     out.push_str(&debug_adapter_lines(&v["debug_adapters"]));
+    for l in v["agents"].as_array().into_iter().flatten() {
+        out.push_str(&format!("\n{}", t(l)));
+    }
     out
 }
 
@@ -1079,6 +1088,12 @@ mod tests {
         assert_eq!(v["sqlite_wal_fixed"], true);
         assert!(text(&v, &working()).contains("WAL-reset bug fixed"));
         assert_eq!(v["job_agents"], JOB_AGENTS);
+        // the agent kit: nothing set up in the empty home, so the hint
+        assert!(
+            text(&v, &working()).contains("ratatoskr agents setup"),
+            "{}",
+            v["agents"]
+        );
         // which way a file the hub writes and runs is kept from ETXTBSY: the probe's answer, in both forms
         assert_eq!(v["exe_mode"], hlaup::mode().name());
         assert!(text(&v, &working()).contains("files run after writing: "));

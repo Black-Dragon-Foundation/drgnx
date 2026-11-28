@@ -127,6 +127,7 @@ pub fn resolve(
             (NoGpu::Cpu | NoGpu::CpuIdle, Some(s)) if s.exe.is_none() => Plan::Wait {
                 why: format!("the CPU engine is not installed: {}", s.asset.id()),
                 options: Vec::new(),
+                notes: Vec::new(),
             },
             _ => engine_pick::plan(&picks, &st.cfg, &listed, &pin.rates, on_battery),
         }

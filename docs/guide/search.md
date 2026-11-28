@@ -84,6 +84,8 @@ The model is 639,150,592 bytes. The engine is the build for your GPU, and the to
 ## What the vendor runtimes need
 
 - **NVIDIA:** a driver new enough for the build (580 for CUDA 13.5, 570 for CUDA 12.8). The CUDA libraries come in the download.
+  When the driver does not answer (`nvidia-smi` fails, most often after a driver update without a reboot), search
+  waits for it rather than run on Vulkan, and the status says why: reboot.
 - **AMD:** the ROCm 7.x libraries from your distribution (`rocm-hip`, `hipblas`, `rocblas`, `rocsolver`,
   `rocm-runtime`) or AMD's ROCm install; upstream's build bundles none. You must be in the `render` and `video` groups.
   `doctor` names each library that is missing.

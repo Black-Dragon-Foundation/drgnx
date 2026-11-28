@@ -231,6 +231,7 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
                 super::hook_rules(v).map_err(|(path, message)| refused(path, message))?;
         }
         "agents.hook-rules-off" => values.agents_hook_rules_off = de(v)?,
+        "agents.hook-exempt" => values.agents_hook_exempt = de(v)?,
         "agents.browser-program" => {
             let p = de(v)?;
             super::check_browser_program(&p).map_err(|m| refused("", m.message()))?;
@@ -397,6 +398,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
             rules => rules.clone(),
         },
         "agents.hook-rules-off" => json!(values.agents_hook_rules_off),
+        "agents.hook-exempt" => json!(values.agents_hook_exempt),
         "agents.browser-program" => json!(values.agents_browser_program),
         "agents.browser-local-ports" => json!(values.agents_browser_local_ports),
         "agents.browser-deny-hosts" => json!(values.agents_browser_deny_hosts),
@@ -446,6 +448,8 @@ pub const PER_PROJECT: &[&str] = &[
     "agents.plugins",
     "agents.hook-rules",
     "agents.hook-rules-off",
+    // a project's own logs and scratch files
+    "agents.hook-exempt",
 ];
 
 /// The first override of LIST that cannot be one: its index and why (a name not in [`RUNTIME_NAMES`], one not in
@@ -738,7 +742,8 @@ mod tests {
                             "search.base",
                             "agents.plugins",
                             "agents.hook-rules",
-                            "agents.hook-rules-off"
+                            "agents.hook-rules-off",
+                            "agents.hook-exempt"
                         ]
                         .contains(&name),
                     "{name}"

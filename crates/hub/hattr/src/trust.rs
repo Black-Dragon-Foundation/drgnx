@@ -145,6 +145,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         D,
         "switches off the user's hook rules",
     ),
+    (
+        "agents.hook-exempt",
+        A,
+        "a project's own logs and scratch files",
+    ),
     ("runners.send", D, "sends jobs to other machines"),
     ("runners.heavy", D, "decides which jobs leave the machine"),
     ("runners.image", D, "the image a runner uses"),

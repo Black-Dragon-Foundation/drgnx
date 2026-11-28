@@ -271,6 +271,7 @@ browser-memory-high = 75
 plugins = []
 hook-rules = []
 hook-rules-off = []
+hook-exempt = [".claude/tmp", ".git", "*.log", "logs", "log", "*.output"]
 
 [agents.model-prices.claude-fable-5-1]
 in = 10
