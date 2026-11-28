@@ -1,0 +1,27 @@
+{"scenario": "work/lane-write-list-brief", "requires": ["v1"], "doc": "Lanes and the flake register (work tracking §5.5, §5.6): an outside agent the user bound as a worker writes its lane of a plan with lane_write (the lane's agent is its own identity); the user's lanes/list names it with its branch, worktree, state and next step, and lanes/brief answers its resume brief. flakes/list starts empty, and owning a flake that is not there is refused."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=rel/0.1.0 init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m base"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "tasks/write", "params": {"op": "create", "title": "work", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$any"}}}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'project' order by n", "rows": [["$capture:p"]]}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "plans/write", "params": {"project": "$p", "title": "W", "tasks": [{"number": "1", "title": "the brief"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"plan": "$capture:plan"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "outside/bind", "params": {"kind": "claude", "root": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/work"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "lane_write", "arguments": {"plan": "$plan", "name": "A", "branch": "task/a", "worktree": "$ROOT/work", "base": "rel/0.1.0", "next_step": "write the red"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "$string"}], "isError": "$absent"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "lanes/list", "params": {"plan": "$plan"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"lanes": [{"id": "$capture:lane", "name": "A", "branch": "task/a", "worktree": "$ROOT/work", "base": "rel/0.1.0", "state": "working", "next_step": "write the red", "agent": "$string"}]}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "lanes/brief", "params": {"lane": "$lane"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"brief": {"$text": ["lane A", "task/a", "$ROOT/work", "write the red"]}}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "flakes/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"flakes": []}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "flakes/write", "params": {"op": "own", "test": "norn::x", "owner": "agent:b"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "error": {"code": "not-allowed"}}}

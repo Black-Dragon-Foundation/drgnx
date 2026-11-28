@@ -17,6 +17,10 @@
 //!   PATH... [--agent ID]` claims the views a shell command is about to change (`records/claim`, the org hook's).
 //! - `queue list` shows the merge queue, `queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]...`,
 //!   `queue order MERGE POSITION` and `queue refuse MERGE REASON` change it (`queue/list`, `queue/write`).
+//! - `lane list [--plan PLAN]` shows the lanes and `lane brief LANE` one lane's resume brief (`lanes/list`,
+//!   `lanes/brief`).
+//! - `flake list` shows the flake register, `flake own TEST OWNER` and `flake fixed TEST COMMIT` change it
+//!   (`flakes/list`, `flakes/write`).
 //!
 //! A status is any word of the tracker's status set: this side checks only its shape, and the hub names the set when it
 //! refuses one, so a new status needs no change here.
@@ -53,7 +57,12 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr queue list [--json]\n\
     \x20      ratatoskr queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]... [--json]\n\
     \x20      ratatoskr queue order MERGE POSITION [--json]\n\
-    \x20      ratatoskr queue refuse MERGE REASON [--json]";
+    \x20      ratatoskr queue refuse MERGE REASON [--json]\n\
+    \x20      ratatoskr lane list [--plan PLAN] [--json]\n\
+    \x20      ratatoskr lane brief LANE [--json]\n\
+    \x20      ratatoskr flake list [--json]\n\
+    \x20      ratatoskr flake own TEST OWNER [--json]\n\
+    \x20      ratatoskr flake fixed TEST COMMIT [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DoorCommand {
@@ -157,6 +166,26 @@ pub enum Sub {
         id: String,
         reason: String,
     },
+    /// The lanes, of a plan or all (`lanes/list`).
+    LaneList {
+        plan: Option<String>,
+    },
+    /// A lane's resume brief (`lanes/brief`).
+    LaneBrief {
+        lane: String,
+    },
+    /// The flake register (`flakes/list`).
+    FlakeList,
+    /// A flake owned (`flakes/write own`).
+    FlakeOwn {
+        test: String,
+        owner: String,
+    },
+    /// A flake fixed at a commit (`flakes/write fixed`).
+    FlakeFixed {
+        test: String,
+        commit: String,
+    },
 }
 
 /// P as an absolute path (from the folder the command runs in), with `.` and `..` left to the hub.
@@ -231,6 +260,10 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             Long(name @ ("task" | "waits-for")) if group == "queue" => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
+            Long("plan") if group == "lane" => opts.push((
+                "plan".to_owned(),
+                p.value().map_err(e)?.string().map_err(e)?,
+            )),
             Long(name) if group == "task" && TASK_OPTS.contains(&name) => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
@@ -336,6 +369,21 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
         ("queue", ["refuse", id, reason]) => Sub::QueueRefuse {
             id: (*id).into(),
             reason: (*reason).into(),
+        },
+        ("lane", ["list"]) => Sub::LaneList {
+            plan: take_opt(&mut opts, "plan"),
+        },
+        ("lane", ["brief", lane]) => Sub::LaneBrief {
+            lane: (*lane).into(),
+        },
+        ("flake", ["list"]) => Sub::FlakeList,
+        ("flake", ["own", test, owner]) => Sub::FlakeOwn {
+            test: (*test).into(),
+            owner: (*owner).into(),
+        },
+        ("flake", ["fixed", test, commit]) => Sub::FlakeFixed {
+            test: (*test).into(),
+            commit: (*commit).into(),
         },
         ("records", ["resolve", id]) => match keep.take().as_deref() {
             Some(k @ ("file" | "graph")) => Sub::RecordsResolve {
@@ -746,6 +794,82 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
                 json!({"op": "refuse", "id": id, "reason": reason}),
             )?;
             Ok((format!("{id}: refused ({reason})\n"), a, true))
+        }
+        Sub::LaneList { plan } => {
+            let a = hub(
+                "lanes/list",
+                plan.as_ref()
+                    .map_or_else(|| json!({}), |p| json!({"plan": p})),
+            )?;
+            let mut out = String::new();
+            for l in a["lanes"].as_array().into_iter().flatten() {
+                let word = |k: &str| l[k].as_str().unwrap_or("");
+                out.push_str(&format!(
+                    "{}  {}  {}  {}  {}  {}",
+                    word("id"),
+                    word("name"),
+                    word("state"),
+                    word("branch"),
+                    word("worktree"),
+                    l["head"].as_str().unwrap_or("-")
+                ));
+                if let Some(n) = l["uncommitted"].as_u64().filter(|n| *n > 0) {
+                    out.push_str(&format!("  +{n} uncommitted"));
+                }
+                if let Some(s) = l["next_step"].as_str() {
+                    out.push_str(&format!("  next: {s}"));
+                }
+                out.push('\n');
+            }
+            if out.is_empty() {
+                out.push_str("no lanes\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::LaneBrief { lane } => {
+            let a = hub("lanes/brief", json!({"lane": lane}))?;
+            let mut t = a["brief"].as_str().unwrap_or("").to_owned();
+            if !t.ends_with('\n') {
+                t.push('\n');
+            }
+            Ok((t, a, true))
+        }
+        Sub::FlakeList => {
+            let a = hub("flakes/list", json!({}))?;
+            let mut out = String::new();
+            for f in a["flakes"].as_array().into_iter().flatten() {
+                let word = |k: &str| f[k].as_str().unwrap_or("");
+                out.push_str(&format!(
+                    "{}  {}  {}x  {}  last {}",
+                    word("state"),
+                    word("test"),
+                    f["count"],
+                    f["owner"].as_str().unwrap_or("no owner"),
+                    word("last_run")
+                ));
+                if let Some(c) = f["commit"].as_str() {
+                    out.push_str(&format!("  fixed at {c}, {} green", f["greens"]));
+                }
+                out.push('\n');
+            }
+            if out.is_empty() {
+                out.push_str("no flakes\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::FlakeOwn { test, owner } => {
+            let a = hub(
+                "flakes/write",
+                json!({"op": "own", "test": test, "owner": owner}),
+            )?;
+            Ok((format!("{test}: owned by {owner}\n"), a, true))
+        }
+        Sub::FlakeFixed { test, commit } => {
+            let a = hub(
+                "flakes/write",
+                json!({"op": "fixed", "test": test, "commit": commit}),
+            )?;
+            Ok((format!("{test}: fixed at {commit}\n"), a, true))
         }
     }
 }

@@ -313,6 +313,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "The branches a merge of the queue lands in (the ref watcher, a ledger's merged branch; per project).",
     ),
     setting(
+        "work.flake-proof-runs",
+        S,
+        "How many green runs of a flake's test after its fix prove it fixed (the flake register).",
+    ),
+    setting(
         "sandbox.proxy-pinned-addresses",
         L,
         "Names the proxies resolve to a fixed address.",
@@ -527,6 +532,8 @@ pub struct RuntimeValues {
     pub work_only_user_closes: bool,
     /// The branches a merge of the queue lands in (per project).
     pub work_integration_branches: Vec<String>,
+    /// How many green runs after a fix prove a flake fixed.
+    pub work_flake_proof_runs: u32,
     pub sandbox_proxy_pins: ProxyPins,
     /// Where models come from instead of the Hugging Face host.
     pub search_model_mirror: Option<String>,

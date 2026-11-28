@@ -28,7 +28,7 @@ pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
 
 #[derive(Deserialize, JsonSchema)]
 struct GraphReadArgs {
-    /// neighbors, path, history or who_touched
+    /// neighbors, path, history, who_touched or overlap
     op: String,
     /// neighbors, history: the entity's id
     id: Option<String>,
@@ -40,15 +40,15 @@ struct GraphReadArgs {
     depth: Option<i64>,
     /// neighbors, path: the graph at this tx
     as_of: Option<i64>,
-    /// path: from
+    /// path: from; overlap: one side (plan:…, lane:… or branch:NAME)
     start: Option<String>,
-    /// path: to
+    /// path: to; overlap: the other side
     end: Option<String>,
     /// path: max links (1-6, default 3)
     max_depth: Option<i64>,
     /// history, who_touched: changes from this tx on
     since: Option<i64>,
-    /// who_touched: the file's path
+    /// who_touched: the file's path; overlap: a branch side's repository
     path: Option<String>,
 }
 
@@ -229,8 +229,29 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
                 .await
                 .map_err(err)
         }
+        "overlap" => {
+            let (a_side, b_side) = (
+                need(a.start, "start", "overlap")?,
+                need(a.end, "end", "overlap")?,
+            );
+            let v = coord.hub().overlap(a_side, b_side, a.path).await?;
+            let shared = v["shared"].as_array().map_or(0, Vec::len);
+            let conflicts = v["shared"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| s["verdict"] == "conflict")
+                .count();
+            Ok(Answer {
+                text: format!(
+                    "{shared} shared paths, {conflicts} of them conflicts (rows in the structured result)"
+                ),
+                structured: v,
+                links: Vec::new(),
+            })
+        }
         other => Err(format!(
-            "op is neighbors, path, history or who_touched, not {other:?}"
+            "op is neighbors, path, history, who_touched or overlap, not {other:?}"
         )),
     }
 }

@@ -506,6 +506,18 @@ impl Project {
         }
     }
 
+    /// The project's watcher watches the branch BRANCH by its ref (`WatchEvent::Ref` on each move, whatever tree is on
+    /// it).  Nothing without a watcher.
+    pub fn watch_ref(&self, branch: &str) {
+        let w = {
+            let h = saman::lock(&self.inner.watcher);
+            h.clone()
+        };
+        if let Some(w) = w {
+            w.watch_ref(branch);
+        }
+    }
+
     /// A second reader of the watcher's events from now on (one watcher per project): every event `tick` takes is
     /// copied to it.  Dropping the receiver ends the tap.
     pub fn tap(&self) -> Receiver<WatchEvent> {

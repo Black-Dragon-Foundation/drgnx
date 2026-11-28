@@ -196,6 +196,7 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "records.adopt" => values.records_adopt = de(v)?,
         "work.only-user-closes" => values.work_only_user_closes = de(v)?,
         "work.integration-branches" => values.work_integration_branches = de(v)?,
+        "work.flake-proof-runs" => values.work_flake_proof_runs = de(v)?,
         "sandbox.proxy-pinned-addresses" => {
             let Alist(pairs) = de::<Alist<std::net::IpAddr>>(v)?;
             values.sandbox_proxy_pins = pairs;
@@ -367,6 +368,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "records.adopt" => json!(values.records_adopt),
         "work.only-user-closes" => json!(values.work_only_user_closes),
         "work.integration-branches" => json!(values.work_integration_branches),
+        "work.flake-proof-runs" => json!(values.work_flake_proof_runs),
         "sandbox.proxy-pinned-addresses" => object(
             values
                 .sandbox_proxy_pins

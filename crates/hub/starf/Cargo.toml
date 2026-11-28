@@ -42,6 +42,7 @@ tracing.workspace = true
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 muninn = { path = "../muninn", version = "0.1.0" }  # a checkout's project id (presence's tests)
+stjorn = { path = "../stjorn", version = "0.1.0", features = ["test-support"] }  # the records' fixture (overlap, brief)
 tokio = { workspace = true, features = ["test-util"] }
 saman = { workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }

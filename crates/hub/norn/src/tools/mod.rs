@@ -22,6 +22,7 @@ pub mod huddle;
 pub mod identity;
 pub mod job;
 pub mod jobs;
+pub mod lanes;
 pub mod manager;
 pub mod pair;
 pub mod plan;
@@ -252,6 +253,24 @@ pub trait Hub: Send + Sync {
         Box::pin(async { Err("the runners are the hub's: none here".to_string()) })
     }
 
+    /// The overlap forecast (`graph_read op=overlap`) between the sides A and B (`plan:…`, `lane:…` or
+    /// `branch:NAME`, a branch of REPO): the paths both touch now or will, as `{shared: [{path, a, b, verdict}]}`.  The
+    /// default (no hub): none.
+    fn overlap(
+        &self,
+        _a: String,
+        _b: String,
+        _repo: Option<String>,
+    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("the overlap forecast is the hub's: none here".to_string()) })
+    }
+
+    /// The resume brief of lane LANE (`lane_read`): its plan and wave, branch and worktree, last run, task and next
+    /// step, waits, notes and owned paths.  The default (no hub): none.
+    fn lane_brief(&self, _lane: String) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async { Err("the lane brief is the hub's: none here".to_string()) })
+    }
+
     /// A card a tool made or changed, as the `card` event the editors get (`{id, kind, title, state, data}`).  The
     /// default (no editors): nothing.
     fn card_event(&self, _event: serde_json::Value) {}
@@ -392,8 +411,15 @@ pub const CORE_TOOLS: [&str; 11] = [
 pub const OUTSIDE_RECORD_TOOLS: &[&str] =
     &["plan_read", "plan_write", "records_read", "records_write"];
 
-/// The work-tracking area's slice (§7): the merge queue (`queue_write` is the bound manager's).
-pub const OUTSIDE_WORK_TOOLS: &[&str] = &["queue_read", "queue_write"];
+/// The work-tracking area's slice (§7): the merge queue (`queue_write` is the bound manager's), the lanes and the
+/// flake register.
+pub const OUTSIDE_WORK_TOOLS: &[&str] = &[
+    "queue_read",
+    "queue_write",
+    "lane_read",
+    "lane_write",
+    "flake_read",
+];
 
 /// Every tool name a bound outside agent gets on top of [`tools`]: the concatenation of each area's slice
 /// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`]; an area adds its own slice and one line here).

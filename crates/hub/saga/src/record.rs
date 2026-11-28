@@ -231,7 +231,7 @@ fn wave_of(s: &Section) -> Option<WaveFields> {
 }
 
 /// The paths each lane owns: the rows of every table in HEAD with an `Owns` column (the lane in the first column).
-fn owns(head: &str) -> Vec<(String, Vec<String>)> {
+pub(crate) fn owns(head: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for t in crate::md::tables(head) {
         let Some(col) = t.header.iter().position(|h| h.contains("Owns")) else {

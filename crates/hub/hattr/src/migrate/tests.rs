@@ -20,7 +20,7 @@ fn the_old_defaults_convert_to_the_new_defaults() {
     let (mut now, mut shipped) = (flat(&parse(&c.toml)), flat(&parse(DEFAULTS)));
     // the old file never held the three last-good settings (their default is empty), and `:caps ()` is no caps
     // nor the two store settings that became files (`records.adopt`, `work.only-user-closes`), nor the settings made
-    // after it (`agents.hook-exempt`, `work.integration-branches`)
+    // after it (`agents.hook-exempt`, `work.integration-branches`, `work.flake-proof-runs`)
     for k in [
         ".agents.hook-exempt",
         ".ai.providers",
@@ -29,6 +29,7 @@ fn the_old_defaults_convert_to_the_new_defaults() {
         ".records.adopt",
         ".work.only-user-closes",
         ".work.integration-branches",
+        ".work.flake-proof-runs",
     ] {
         shipped.remove(k);
     }

@@ -303,6 +303,13 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
         lock(&WATCHED).retain(|i| *i != tree.id.0);
         return;
     };
+    // the integration branches are watched by their refs: a merge made in a worktree the hub does not watch lands too
+    {
+        use stjorn::host::Host as _;
+        for b in f.settings().values_for(None).work_integration_branches {
+            project.watch_ref(&b);
+        }
+    }
     let rx = Arc::new(Mutex::new(project.tap()));
     let weak = Arc::downgrade(&hub);
     drop(hub);

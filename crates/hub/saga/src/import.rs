@@ -49,6 +49,8 @@ pub struct GraphOp {
     pub parent: Option<u32>,
     /// The head of a plan: its `**Repo:**` line as written.
     pub repo: Option<String>,
+    /// The head of a plan: the paths each lane owns (a table with an `Owns` column), backticks dropped.
+    pub owns: Vec<(String, Vec<String>)>,
 }
 
 /// A plan task's fields beyond its text.
@@ -62,6 +64,8 @@ pub struct TaskMeta {
     pub model: Option<String>,
     pub interfaces: Option<String>,
     pub steps: Vec<(bool, String)>,
+    /// The paths its `**Files:**` line names.
+    pub files: Vec<String>,
 }
 
 /// The value after LABEL on the first body line that starts with it.
@@ -103,6 +107,7 @@ fn meta_of(t: &plan::TaskDoc) -> TaskMeta {
         model: t.model.clone(),
         interfaces: t.interfaces.clone(),
         steps: t.steps.iter().map(|s| (s.done, s.text.clone())).collect(),
+        files: t.files.clone(),
     }
 }
 
@@ -197,6 +202,7 @@ impl Out {
             task: None,
             parent: None,
             repo: None,
+            owns: Vec::new(),
         });
     }
 }
@@ -218,6 +224,13 @@ pub fn ops(doc: &AnyDoc, source: &std::path::Path) -> Vec<GraphOp> {
                 .collect();
             o.push("plan", "head", title(&p.title), None, head.clone());
             o.ops[0].repo = labelled(&head, "**Repo:**").map(str::to_owned);
+            o.ops[0].owns = crate::record::owns(&head)
+                .into_iter()
+                .map(|(lane, paths)| {
+                    let bare = |p: String| p.trim_matches('`').trim().to_owned();
+                    (bare(lane), paths.into_iter().map(bare).collect())
+                })
+                .collect();
             for t in &p.tasks {
                 let mut raw = format!("{}{}", t.heading, t.body);
                 for s in &t.after {

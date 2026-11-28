@@ -68,6 +68,12 @@ pub const ENTITY_KINDS: &[&str] = &[
     "stream",
     // work tracking §5.3: one branch the manager means to land, in the merge queue (`crate::write::merges`)
     "merge",
+    // work tracking §5.4: a file a ledger's moved-file map moved (`stjorn::records::moves`)
+    "move",
+    // work tracking §5.5: one builder's lane of a plan (`crate::write::lanes`)
+    "lane",
+    // work tracking §5.6: a test that failed where nothing touched it (`crate::write::flakes`)
+    "flake",
 ];
 
 const ANY: &[&str] = &["*"];
@@ -236,7 +242,10 @@ mod tests {
                 "binding",
                 "run",
                 "stream",
-                "merge"
+                "merge",
+                "move",
+                "lane",
+                "flake"
             ]
         );
         let rows: Vec<(&str, Vec<&str>, Vec<&str>, bool)> = LINKS

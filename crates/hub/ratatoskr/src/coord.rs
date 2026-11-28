@@ -386,6 +386,41 @@ impl Hub for ToolHub {
         })
     }
 
+    /// The overlap forecast (`graph_read op=overlap`): `starf::work::overlap` between the sides A and B.
+    fn overlap(
+        &self,
+        a: String,
+        b: String,
+        repo: Option<String>,
+    ) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async move {
+            use starf::work::overlap;
+            use stjorn::host::Host as _;
+            let front = self.front().ok_or("the hub is starting")?;
+            let repo = repo.map(std::path::PathBuf::from);
+            let (a, b) = (
+                overlap::side_of(&a, repo.as_deref()).map_err(|e| e.to_string())?,
+                overlap::side_of(&b, repo.as_deref()).map_err(|e| e.to_string())?,
+            );
+            let shared = overlap::overlap(front.tools().db(), a, b)
+                .await
+                .map_err(|e| e.to_string())?;
+            let rows: Vec<Value> = shared.iter().map(overlap::Shared::to_json).collect();
+            Ok(serde_json::json!({ "shared": rows }))
+        })
+    }
+
+    /// A lane's resume brief (`lane_read`): `starf::work::brief`.
+    fn lane_brief(&self, lane: String) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move {
+            use stjorn::host::Host as _;
+            let front = self.front().ok_or("the hub is starting")?;
+            starf::work::brief::lane_brief(front.tools().db(), &lane)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
     /// The matrix for a bound outside agent (`crate::outside::who_for`: its binding read now, its caps applied).
     fn gate(
         &self,
