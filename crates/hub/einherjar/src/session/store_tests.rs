@@ -56,7 +56,7 @@ fn a_row_reads_back_as_written() {
         let (_d, _s, h) = db();
         session(&h, "s1").await;
         let r = exited_row();
-        assert!(store::write(&h, "s1", &r).await.unwrap());
+        assert!(store::write(&h, "s1", &r, None).await.unwrap());
         assert_eq!(store::read(&h, "s1").await.unwrap(), Some(r));
         assert_eq!(store::read(&h, "nope").await.unwrap(), None);
     })
@@ -70,9 +70,9 @@ fn a_late_write_never_takes_the_row_back() {
         let new = exited_row();
         let mut old = Row::new();
         old.rev = 3;
-        assert!(store::write(&h, "s1", &new).await.unwrap());
+        assert!(store::write(&h, "s1", &new, None).await.unwrap());
         assert!(
-            !store::write(&h, "s1", &old).await.unwrap(),
+            !store::write(&h, "s1", &old, None).await.unwrap(),
             "rev 3 after rev 4"
         );
         assert_eq!(store::read(&h, "s1").await.unwrap(), Some(new));
@@ -84,7 +84,7 @@ fn a_row_that_does_not_read_back_is_unreadable_not_a_default() {
     saman::block_on_current(async move {
         let (_d, _s, h) = db();
         session(&h, "s1").await;
-        assert!(store::write(&h, "s1", &exited_row()).await.unwrap());
+        assert!(store::write(&h, "s1", &exited_row(), None).await.unwrap());
         // before the store's migration there is no `life` column: the assertion below is the red, not this write
         let _corrupted = h
             .write(|c| {
@@ -108,15 +108,26 @@ fn a_row_that_does_not_read_back_is_unreadable_not_a_default() {
     })
 }
 
+/// The jobs whose wakes are on file.
+async fn wakes(h: &urdr::Handle) -> Vec<String> {
+    h.read(|c| {
+        let mut q = c.prepare("select job from wake order by job")?;
+        Ok(q.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?)
+    })
+    .await
+    .unwrap()
+}
+
 #[test]
 fn a_delivered_wake_is_in_the_queue_or_in_wake_never_both() {
     saman::block_on_current(async move {
         let (_d, _s, h) = db();
         session(&h, "s1").await;
-        assert!(store::write(&h, "s1", &Row::new()).await.unwrap());
+        assert!(store::write(&h, "s1", &Row::new(), None).await.unwrap());
         h.write(|c| {
             Ok(c.execute(
-                "insert into wake(job, session, state, at) values ('x1', 's1', 'pending', 1)",
+                "insert into wake(job, session, at) values ('x1', 's1', 1), ('x2', 's1', 2)",
                 [],
             )?)
         })
@@ -128,24 +139,41 @@ fn a_delivered_wake_is_in_the_queue_or_in_wake_never_both() {
             steer: false,
             key: Some("wake:x1".into()),
         };
-        assert!(
-            store::deliver_wake(&h, "x1", "s1", item.clone())
-                .await
-                .unwrap()
+        let mut r = Row::new();
+        r.rev = 1;
+        r.queue.push_keyed(
+            item.text.clone(),
+            item.origin.clone(),
+            item.steer,
+            item.key.clone(),
         );
-        let wakes: i64 = h
-            .read(|c| Ok(c.query_row("select count(*) from wake", [], |r| r.get(0))?))
-            .await
-            .unwrap();
-        assert_eq!(wakes, 0, "the delivered wake's row is gone");
+        assert!(store::write(&h, "s1", &r, Some("x1")).await.unwrap());
+        assert_eq!(wakes(&h).await, ["x2"], "the delivered wake's row is gone");
         let row = store::read(&h, "s1").await.unwrap().expect("the row");
         assert_eq!(
             row.queue.items().cloned().collect::<Vec<_>>(),
             std::slice::from_ref(&item)
         );
-        assert!(
-            !store::deliver_wake(&h, "x1", "s1", item).await.unwrap(),
-            "a second delivery finds no wake"
+        // a late write (a newer row holds the prompt too) still takes its wake; a write of no wake keeps them
+        let mut late = Row::new();
+        late.rev = 1;
+        assert!(!store::write(&h, "s1", &late, Some("x2")).await.unwrap());
+        assert!(wakes(&h).await.is_empty());
+        h.write(|c| {
+            Ok(c.execute(
+                "insert into wake(job, session, at) values ('x3', 's1', 3), ('x4', 'gone', 4)",
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
+        r.rev = 2;
+        assert!(store::write(&h, "s1", &r, None).await.unwrap());
+        assert!(!store::write(&h, "gone", &r, Some("x4")).await.unwrap());
+        assert_eq!(
+            wakes(&h).await,
+            ["x3", "x4"],
+            "no session's write takes another's"
         );
     })
 }
@@ -165,8 +193,8 @@ fn ended_rows_are_pruned_after_their_days() {
             rev: 1,
             ..Row::new()
         };
-        assert!(store::write(&h, "old", &ended(10)).await.unwrap());
-        assert!(store::write(&h, "new", &ended(100)).await.unwrap());
+        assert!(store::write(&h, "old", &ended(10), None).await.unwrap());
+        assert!(store::write(&h, "new", &ended(100), None).await.unwrap());
         assert!(
             store::write(
                 &h,
@@ -174,7 +202,8 @@ fn ended_rows_are_pruned_after_their_days() {
                 &Row {
                     rev: 1,
                     ..Row::new()
-                }
+                },
+                None
             )
             .await
             .unwrap()

@@ -20,9 +20,9 @@ pub fn now() -> f64 {
     crate::clock::wall_secs()
 }
 
-/// A wake that has to be delivered is a `wake` row of `runtime.db` (migration 7): `pending`, `sending` while a
-/// delivery claims it.  It is deleted once the session has the prompt, so a restart wakes once: a row left `pending`
-/// is delivered again at the next start, one left `sending` only when the session does not hold the prompt.
+/// A wake that has to be delivered is a `wake` row of `runtime.db` (migration 7).  It is deleted in the transaction
+/// that writes the session's row holding its prompt ([`crate::session::store::write`]), so a restart wakes once: a row
+/// still on file is delivered at the next start, and a session that holds the prompt already does not take it twice.
 pub async fn write<R: Send + 'static>(
     front: &dyn Host,
     f: impl FnOnce(&urdr::Connection) -> Result<R, urdr::Error> + Send + 'static,
@@ -44,102 +44,52 @@ pub async fn record(front: &dyn Host, done: &ExecDone) {
     let (job, at) = (done.id.clone(), now());
     write(front, move |c| {
         Ok(c.execute(
-            "insert or ignore into wake(job, session, state, at) values (?1, ?2, 'pending', ?3)",
+            "insert or ignore into wake(job, session, at) values (?1, ?2, ?3)",
             (job, sid, at),
         )?)
     })
     .await;
 }
 
-/// Take the wake of JOB for delivery; false when another delivery has it, or it is gone.
-pub async fn claim(front: &dyn Host, job: &str) -> bool {
-    let job = job.to_string();
-    write(front, move |c| {
-        Ok(c.execute(
-            "update wake set state = 'sending' where job = ?1 and state = 'pending'",
-            [job],
-        )? == 1)
-    })
-    .await
-    .unwrap_or(false)
-}
-
-/// Deliver JOB's end to its session: claimed, prompted (resuming it if it was closed), then deleted.  A session that
-/// is not there yet leaves it `pending` for [`recover`].
+/// Deliver JOB's end to its session's cell ([`crate::Hub::wake`]): its row takes the prompt (a closed session is
+/// resumed by it) and the wake row goes with that row's write.  A session that is not there yet, or that holds the
+/// prompt already, leaves the row as it is.
 pub async fn deliver(front: &dyn Host, done: &ExecDone) {
     let Some(sid) = done.session.clone() else {
         return;
     };
-    if !claim(front, &done.id).await {
-        return;
-    }
-    let job = done.id.clone();
-    match front
+    if let Err(e) = front
         .agent_hub()
         .wake(front, &sid, wake_text(done), wake_key(&done.id))
         .await
     {
-        Ok(()) => {
-            write(front, move |c| {
-                Ok(c.execute("update wake set state = 'done' where job = ?1", [job])?)
-            })
-            .await;
-        }
-        Err(e) => {
-            tracing::warn!(sid, job = done.id, "no wake yet: {}", e.message);
-            write(front, move |c| {
-                Ok(c.execute("update wake set state = 'pending' where job = ?1", [job])?)
-            })
-            .await;
-        }
+        tracing::warn!(sid, job = done.id, "no wake yet: {}", e.message);
     }
 }
 
-/// After the sessions are back: every wake still on file is delivered, unless the session already holds it (it was
-/// prompted just before the hub went down).
+/// After the sessions' cells are back: every wake still on file is delivered (a session that holds its prompt already
+/// does not take it twice).
 pub async fn recover(front: &dyn Host) {
     let Some(rows) = write(front, |c| {
-        let mut q = c.prepare("select job, session, state from wake order by at")?;
+        let mut q = c.prepare("select job from wake order by at")?;
         let rows = q
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<Vec<(String, String, String)>, _>>()?;
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
         Ok(rows)
     })
     .await
     else {
         return;
     };
-    let known: std::collections::HashSet<String> = rows.iter().map(|r| r.0.clone()).collect();
-    for (job, sid, state) in rows {
+    let known: std::collections::HashSet<String> = rows.iter().cloned().collect();
+    for job in rows {
         let Some(done) = front.exec().done(&job) else {
-            let job = job.clone();
             write(front, move |c| {
                 Ok(c.execute("delete from wake where job = ?1", [job])?)
             })
             .await;
             continue;
         };
-        if state == "done" {
-            continue;
-        }
-        if state == "sending" {
-            let held = front
-                .agent_hub()
-                .find_process(&sid)
-                .is_ok_and(|s| s.holds_key(&wake_key(&job)));
-            let job = job.clone();
-            if held {
-                write(front, move |c| {
-                    Ok(c.execute("update wake set state = 'done' where job = ?1", [job])?)
-                })
-                .await;
-                continue;
-            }
-            write(front, move |c| {
-                Ok(c.execute("update wake set state = 'pending' where job = ?1", [job])?)
-            })
-            .await;
-        }
         deliver(front, &done).await;
     }
     // a job that ended with no row on file: the hub died between its result and the row
@@ -150,10 +100,13 @@ pub async fn recover(front: &dyn Host) {
         if matches!(r.status, ExecStatus::Running | ExecStatus::Queued) || known.contains(&r.id) {
             continue;
         }
-        let held = front
-            .agent_hub()
-            .find_process(&sid)
-            .map_or(true, |s| s.holds_key(&wake_key(&r.id)));
+        let held = match front.agent_hub().find_cell(&sid) {
+            Ok(cell) => {
+                cell.holds_key(&wake_key(&r.id))
+                    || (cell.process().is_none() && transcript_holds(front, &sid, &r.id).await)
+            }
+            Err(_) => true,
+        };
         let Some(done) = front.exec().done(&r.id) else {
             continue;
         };
@@ -163,6 +116,26 @@ pub async fn recover(front: &dyn Host) {
         record(front, &done).await;
         deliver(front, &done).await;
     }
+}
+
+/// Does the transcript on disk of session SID hold JOB's wake?  (A session with no process since the hub started has
+/// none read in: one woken before the restart has the wake there, its row on file gone with it.)
+async fn transcript_holds(front: &dyn Host, sid: &str, job: &str) -> bool {
+    let Some(store) = front
+        .dirs()
+        .get()
+        .map(|d| crate::transcript::Store::new(&d.hub))
+    else {
+        return false;
+    };
+    let (id, key) = (sid.to_owned(), wake_key(job));
+    let entries = crate::clock::blocking(move || store.load(&id))
+        .await
+        .unwrap_or_default();
+    entries.iter().any(|e| {
+        e.kind == runstav::methods::agents::EntryType::User
+            && e.rest.get("key").and_then(serde_json::Value::as_str) == Some(key.as_str())
+    })
 }
 
 /// Until the hub ends: queue waits are steps, a job's end is a prompt to its starter.  EVENTS was subscribed before

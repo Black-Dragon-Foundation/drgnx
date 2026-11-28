@@ -1,31 +1,72 @@
 //! A session's cell: the one in-memory owner of its row ([`life::Row`], kept in `asession`), the watch its waiters
-//! look at, and the process that serves it now (a [`Session`], the process half: it holds no row state).  The hub's
-//! table holds the cells; a launch lands its process on the cell, an end drops the cell.
+//! look at, its timers, and the process that serves it now (a [`Session`], the process half: it holds no row state).
+//! The hub's table holds the cells: every session whose row has not ended has one from the hub's start, with or
+//! without a process (a closed or exited session stays down until a door brings it back).  A launch lands its process
+//! on the cell; the transition that ends the session drops the cell.
 //!
-//! Lock order: the cell (its row, then its process slot), then the process's `State`; no `.await` while either is
-//! held.
+//! The doors (a send, a wake, a resume, a stop, a kill, the list) go to the cell.  An event is applied through the
+//! process serving it, else on a turn core parked from the row (nothing starts on it).  A launch is single-flight:
+//! only the step that took the row to `Resuming` launches; a second door meanwhile joins it ([`life::Effect::Join`]).
+//!
+//! Lock order: the hub's table, then the cell (its row, then its process slot), then the process's `State`; no
+//! `.await` while any is held.
 
 use super::*;
 
 pub struct SessionCell {
     pub id: String,
-    /// Changed only by [`life::transition`], through [`Session::locked`] (or the cell's own steps when no process
-    /// serves it).
+    /// Changed only by [`life::transition`], through [`Session::locked`] or the cell's own step when no process serves
+    /// it ([`SessionCell::apply`]).
     row: Mutex<life::Row>,
     /// Moves at every event applied to the row, and when the process serving it changes: what a joiner waits on.
     life_tx: tokio::sync::watch::Sender<u64>,
-    /// The process serving the session now (none: none was launched yet, or it is gone).
+    /// The process serving the session now (none: none was launched since the hub started, or it is gone).
     process: Mutex<Option<Arc<Session>>>,
+    /// The hub, for what the cell does on its own: a timer, a launch, its end (none until the front is bound).
+    host: Arc<crate::host::HubCell>,
+    /// What `asession` records of the session (name, profile, role, folder …): a processless cell's snapshot.
+    rec: Mutex<Option<Row>>,
+}
+
+/// The settings the session's transitions read, as SETTINGS has them now.
+pub(super) fn policy_of(settings: &crate::settings::Settings) -> life::Policy {
+    let d = life::Policy::default();
+    let after_exit = settings
+        .effective("agents.after-exit", None)
+        .and_then(|(v, _)| serde_json::from_value(v).ok())
+        .unwrap_or(d.after_exit);
+    let relaunch_limit = setting_u64(
+        settings,
+        "agents.relaunch-limit",
+        u64::from(d.relaunch_limit),
+    )
+    .try_into()
+    .unwrap_or(d.relaunch_limit);
+    let close = setting_u64(settings, "agents.close-idle-after", 1800);
+    life::Policy {
+        after_exit,
+        relaunch_limit,
+        close_idle: (close > 0).then(|| close.saturating_mul(1000)),
+    }
+}
+
+pub(super) fn setting_u64(settings: &crate::settings::Settings, name: &str, default: u64) -> u64 {
+    settings
+        .effective(name, None)
+        .and_then(|(v, _)| v.as_u64())
+        .unwrap_or(default)
 }
 
 impl SessionCell {
-    /// Session ID's cell, its row ROW.
-    pub fn new(id: &str, row: life::Row) -> Arc<SessionCell> {
+    /// Session ID's cell, its row ROW; HOST is the hub.
+    pub fn new(id: &str, row: life::Row, host: Arc<crate::host::HubCell>) -> Arc<SessionCell> {
         Arc::new(SessionCell {
             id: id.to_owned(),
             row: Mutex::new(row),
             life_tx: tokio::sync::watch::channel(0).0,
             process: Mutex::new(None),
+            host,
+            rec: Mutex::new(None),
         })
     }
 
@@ -87,6 +128,277 @@ impl SessionCell {
         if slot.as_ref().is_some_and(|o| Arc::ptr_eq(o, s)) {
             *slot = None;
         }
+    }
+
+    /// What `asession` records of the session is REC (read back at the hub's start).
+    pub(super) fn record(&self, rec: Row) {
+        *lock(&self.rec) = Some(rec);
+    }
+
+    /// The hub, while it lives.
+    fn front(&self) -> Option<Arc<dyn Host>> {
+        self.host.get()
+    }
+
+    /// The settings the transitions read, as they are now (the defaults before the front is bound).
+    fn policy(&self) -> life::Policy {
+        self.front()
+            .map_or_else(life::Policy::default, |f| policy_of(f.settings()))
+    }
+
+    /// EV applied to the row by its one writer ([`life::transition`]): through the process serving it, else on a turn
+    /// core parked from the row (no process: nothing starts on it, what it keeps goes back to the row).  The timers it
+    /// arms are the cell's; the rest (a launch, a join, an end) returned for the caller, who writes the row first
+    /// ([`SessionCell::commit`]).  A keyed wake the session holds already is not taken twice.
+    pub fn apply(self: &Arc<Self>, ev: life::Event) -> Vec<life::Effect> {
+        if let Some(p) = self.process() {
+            return p.apply(ev);
+        }
+        let policy = self.policy();
+        let fx = {
+            let mut row = self.lock_row();
+            if let life::Event::Wake { item, .. } = &ev
+                && item.key.as_deref().is_some_and(|k| row.queue.has_key(k))
+            {
+                return Vec::new();
+            }
+            let mut parked = life::core_of(&row);
+            parked.park();
+            life::transition(&mut row, &mut parked, ev, now_ms(), &policy)
+        };
+        self.changed();
+        let mut rest = Vec::new();
+        for e in fx {
+            match e {
+                life::Effect::Arm { at, timer } => self.arm(at, timer),
+                life::Effect::Turn(TurnEffect::Discard(items)) => self.put_back(items),
+                // a parked core has no process to act on
+                life::Effect::Turn(_) => {}
+                e => rest.push(e),
+            }
+        }
+        rest
+    }
+
+    /// The prompts an end discarded that the store gave the session: they wait in the store again, for its next
+    /// session.
+    fn put_back(&self, items: Vec<Queued>) {
+        let Some(front) = self.front() else { return };
+        let w = front.writer().clone();
+        crate::clock::spawn("session:put-back", async move {
+            super::super::deliver::put_back(&w, &items).await;
+        });
+    }
+
+    /// The row written (write-ahead: what the step decided leaves the hub after it lands); with WAKE, that job's
+    /// `wake` row gone in the same transaction, since the row holds its prompt now ([`store::write`]).
+    pub async fn commit(&self, wake: Option<&str>) {
+        if let Some(p) = self.process() {
+            return p.commit_wake(wake).await;
+        }
+        let Some(db) = self.front().and_then(|f| f.agent_hub().db().cloned()) else {
+            return;
+        };
+        let row = self.row();
+        match store::write(&db, &self.id, &row, wake).await {
+            Ok(true) => {}
+            Ok(false) => tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept"),
+            Err(e) => tracing::warn!(sid = self.id, "the session's row not kept: {e}"),
+        }
+    }
+
+    /// Does the session hold the prompt the hub keyed KEY: in its row's queue, or with the process serving it
+    /// ([`Session::holds_key`])?
+    pub fn holds_key(&self, key: &str) -> bool {
+        if lock(&self.row).queue.has_key(key) {
+            return true;
+        }
+        self.process().is_some_and(|p| p.holds_key(key))
+    }
+
+    /// EV from a door (a send, a wake, a resume) applied and the row written (with WAKE's row gone in the same
+    /// transaction), then what it asks: the launch it started, or a wait for the one under way.  The process serving
+    /// the session after, if one does (none: the prompt waits in the row, as a wake to an exited session does).
+    pub async fn door(
+        self: &Arc<Self>,
+        front: &dyn Host,
+        ev: life::Event,
+        wake: Option<&str>,
+    ) -> Result<Option<Arc<Session>>, Error> {
+        // watched before the step, so the install it may wait for is never missed
+        let watch = self.watch();
+        let fx = self.apply(ev);
+        self.commit(wake).await;
+        for e in fx {
+            match e {
+                life::Effect::Launch { .. } => {
+                    if let Err(e) = self.relaunch(front, Again::Resume).await {
+                        return Err(internal(format!(
+                            "session {} cannot be resumed: {}",
+                            self.id, e.message
+                        )));
+                    }
+                    return Ok(self.process());
+                }
+                life::Effect::Join { epoch } => return join(self, epoch, watch).await.map(Some),
+                life::Effect::Refused(_) => return Err(invalid("id", "the session has ended")),
+                _ => {}
+            }
+        }
+        Ok(self.process())
+    }
+
+    /// The launch the row waits on (`Starting`, `Resuming`), AGAIN as it says, from what `asession` records of the
+    /// session.
+    pub(super) async fn relaunch(
+        self: &Arc<Self>,
+        front: &dyn Host,
+        again: Again,
+    ) -> Result<Option<RestoreLevel>, Error> {
+        let hub = front.agent_hub();
+        let Some(rec) = read_rows(hub, Some(&self.id)).await.into_iter().next() else {
+            return Err(internal(format!("session {} is not recorded", self.id)));
+        };
+        relaunch(hub, front, rec, again, self.clone()).await
+    }
+
+    /// The launch FX asks for (a retry, a relaunch after an exit), in a task of its own, as a boxed `Send` future (the
+    /// reader task asks for it, and a launch spawns a reader task).
+    pub(super) fn launch(self: &Arc<Self>, fx: &[life::Effect]) {
+        if !fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
+            return;
+        }
+        let me = self.clone();
+        let go: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+            Box::pin(async move {
+                let Some(front) = me.front() else { return };
+                if let Err(e) = me.relaunch(&*front, Again::Resume).await {
+                    tracing::warn!(sid = me.id, "session not resumed: {}", e.message);
+                }
+            });
+        crate::clock::spawn("session:launch-again", go);
+    }
+
+    /// TIMER is due at AT: once it is, the event it stands for, if the row still waits on that timer at AT.
+    pub(super) fn arm(self: &Arc<Self>, at: life::Stamp, timer: life::Timer) {
+        let me = self.clone();
+        crate::clock::spawn("session:timer", async move {
+            crate::clock::sleep(Duration::from_millis(at.saturating_sub(now_ms()))).await;
+            let life = me.life();
+            match timer {
+                life::Timer::CloseIdle => {
+                    let due =
+                        matches!(life, life::Life::Waiting { close_at: Some(c), .. } if c == at);
+                    if due
+                        && let Some(p) = me.process()
+                        && p.has_jobs()
+                    {
+                        p.close_now().await;
+                    }
+                }
+                life::Timer::DetachDue => {
+                    if matches!(life, life::Life::Detached { deadline, .. } if deadline == at) {
+                        me.apply(life::Event::Due(timer));
+                        me.commit(None).await;
+                    }
+                }
+                life::Timer::Retry => {
+                    if matches!(life, life::Life::Resuming { retry_at: Some(r), .. } if r == at) {
+                        let fx = me.apply(life::Event::Due(timer));
+                        me.commit(None).await;
+                        me.launch(&fx);
+                    }
+                }
+            }
+        });
+    }
+
+    /// The session ends by EV (a stop, a kill), its process going as GOING: the row a tombstone, and the cleanup lists
+    /// run.  One that does not end by it (a Stop of a running turn) is left to its core.
+    pub async fn end_by(self: &Arc<Self>, ev: life::Event, going: Going) {
+        if let Some(p) = self.process() {
+            return p.end_by(ev, going).await;
+        }
+        let fx = self.apply(ev);
+        self.commit(None).await;
+        self.clean_up(&fx, going).await;
+    }
+
+    /// The lists FX names, once the row has landed: the process's ([`Session::clean_up`]), else (no process ran
+    /// since the hub started) the session's own.
+    pub(super) async fn clean_up(self: &Arc<Self>, fx: &[life::Effect], going: Going) {
+        if let Some(p) = self.process() {
+            return p.clean_up(fx, going).await;
+        }
+        let end = fx.iter().find_map(|e| match e {
+            life::Effect::SessionEnd(reason) => Some(reason.clone()),
+            _ => None,
+        });
+        if let Some(reason) = end {
+            self.session_end(&reason).await;
+        }
+        self.changed();
+    }
+
+    /// What is bound to a session with no process, gone: it ended for REASON, its cell leaves the hub's table.
+    async fn session_end(self: &Arc<Self>, reason: &life::EndReason) {
+        tracing::info!(sid = self.id, ?reason, "session ended");
+        let Some(front) = self.front() else { return };
+        let hub = front.agent_hub();
+        hub.identities.free(&self.id);
+        front.matrix().drop_delegation(&self.id);
+        front
+            .budgets()
+            .unenroll(&crate::runner::scope_of(self.role(), &self.id));
+        front.pair().hold(&self.id, false);
+        if let Some(db) = hub.db()
+            && let Err(e) = store::end_rows(db, &self.id).await
+        {
+            tracing::warn!(sid = self.id, "an ended session's rows not removed: {e}");
+        }
+        front.say().stopped(&self.id);
+        hub.drop_cell(self);
+    }
+
+    /// Its role, as `asession` records it.
+    fn role(&self) -> Role {
+        lock(&self.rec)
+            .as_ref()
+            .and_then(|r| serde_json::from_value(json!(r.3)).ok())
+            .unwrap_or(Role::Chat)
+    }
+
+    /// When it started (none: no record read back).
+    pub fn started(&self) -> f64 {
+        lock(&self.rec).as_ref().map_or(0.0, |r| r.9)
+    }
+
+    /// What an editor mirrors of a session with no process, from its record and its row (none: no record).
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        let row = self.row();
+        let rec = lock(&self.rec).clone()?;
+        let status = match &row.life {
+            life::Life::Exited { .. } | life::Life::Ended { .. } => SessionStatus::Exited,
+            life::Life::Starting { .. } | life::Life::Resuming { .. } => SessionStatus::Starting,
+            _ => SessionStatus::Idle,
+        };
+        let exit = life::exit_of(&row.life);
+        serde_json::from_value(json!({
+            "id": self.id,
+            "name": rec.1,
+            "profile": rec.2,
+            "role": self.role(),
+            "cwd": rec.4,
+            "task": rec.5,
+            "job": rec.6,
+            "parent": rec.8,
+            "status": status,
+            "queue": row.queue.texts(),
+            "exit": exit.map(life::AgentExit::status),
+            "stderr": exit.map(|e| e.stderr_tail.clone()).filter(|s| !s.is_empty()),
+            "since": row.since as f64 / 1000.0,
+        }))
+        .ok()
     }
 }
 

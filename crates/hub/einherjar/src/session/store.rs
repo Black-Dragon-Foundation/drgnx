@@ -1,6 +1,6 @@
 //! A session's life in `asession` (runtime.db): the one store of its [`Row`] (docs/develop/hub.md, "A session's
 //! life").  A write lands only over an older version (`rev`), so a late write never takes a session back; a delivered
-//! wake leaves the `wake` table and joins the session's queue in one transaction; a row that does not read back is
+//! wake leaves the `wake` table in the transaction that writes the row holding its prompt; a row that does not read back is
 //! `Ended(Unreadable)`, never a default.
 //!
 //! The row's columns (migration 21): `life` (the [`Life`] as JSON; none: a row from before the store, which starts
@@ -8,7 +8,7 @@
 //! session's `at`, what [`prune_ended`] reads).  `meta` keeps the session's notes (its topic note, design document
 //! and module env), read back at its relaunch.
 
-use super::super::queue::{Queue, Queued};
+use super::super::queue::Queue;
 use super::life::{EndReason, Holds, Life, Row, Stamp, TurnMark};
 use serde::Serialize;
 use serde_json::Value;
@@ -95,8 +95,15 @@ pub async fn read(db: &urdr::Handle, sid: &str) -> Result<Option<Row>, urdr::Err
     Ok(cols.map(row_of))
 }
 
-/// ROW as SID's, when its version is newer than the one kept (false: a newer one is there, or no such session).
-pub async fn write(db: &urdr::Handle, sid: &str, row: &Row) -> Result<bool, urdr::Error> {
+/// ROW as SID's, when its version is newer than the one kept (false: a newer one is there, or no such session).  WAKE:
+/// the job whose prompt the row holds now; its `wake` row goes in the same transaction (a newer row kept holds it
+/// too: it was taken after).
+pub async fn write(
+    db: &urdr::Handle,
+    sid: &str,
+    row: &Row,
+    wake: Option<&str>,
+) -> Result<bool, urdr::Error> {
     let ended_at = match &row.life {
         Life::Ended { at, .. } => Some(*at as i64),
         _ => None,
@@ -112,52 +119,22 @@ pub async fn write(db: &urdr::Handle, sid: &str, row: &Row) -> Result<bool, urdr
         ended_at,
         sid.to_owned(),
     );
+    let wake = wake.map(str::to_owned);
     db.write(move |c| {
-        Ok(c.execute(
+        let sid = cols.8.clone();
+        let landed = c.execute(
             "update asession set life = ?1, since = ?2, turn = ?3, holds = ?4, queue = ?5, relaunches = ?6, \
              rev = ?7, ended_at = ?8 where sid = ?9 and (rev is null or rev < ?7)",
             cols,
-        )? == 1)
-    })
-    .await
-}
-
-/// The wake of JOB delivered to SID: its `wake` row gone and ITEM at the end of SID's queue, in one transaction (false:
-/// no such wake, or no such session).  The row's version moves with it.
-pub async fn deliver_wake(
-    db: &urdr::Handle,
-    job: &str,
-    sid: &str,
-    item: Queued,
-) -> Result<bool, urdr::Error> {
-    let (job, sid) = (job.to_owned(), sid.to_owned());
-    db.write(move |c| {
-        let waits = c.query_row(
-            "select count(*) from wake where job = ?1 and session = ?2",
-            (&job, &sid),
-            |r| r.get::<_, i64>(0),
-        )?;
-        let cols: Option<(Option<String>, Option<i64>)> = {
-            let mut q = c.prepare("select queue, rev from asession where sid = ?1")?;
-            let mut rows = q.query_map([&sid], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.next().transpose()?
-        };
-        let (Some((queue, rev)), 1..) = (cols, waits) else {
-            return Ok(false);
-        };
-        let mut queue: Queue = match queue {
-            Some(q) => {
-                serde_json::from_str(&q).map_err(|e| urdr::Error::Io(std::io::Error::other(e)))?
-            }
-            None => Queue::default(),
-        };
-        queue.push_keyed(item.text, item.origin, item.steer, item.key);
-        c.execute(
-            "update asession set queue = ?2, rev = ?3 where sid = ?1",
-            (&sid, json(&queue)?, rev.unwrap_or(0) + 1),
-        )?;
-        c.execute("delete from wake where job = ?1", [&job])?;
-        Ok(true)
+        )? == 1;
+        if let Some(job) = wake {
+            c.execute(
+                "delete from wake where job = ?1 and session = ?2 \
+                 and exists (select 1 from asession where sid = ?2)",
+                (job, sid),
+            )?;
+        }
+        Ok(landed)
     })
     .await
 }

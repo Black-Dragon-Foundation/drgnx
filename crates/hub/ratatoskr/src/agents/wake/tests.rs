@@ -60,28 +60,24 @@ fn front(dir: &std::path::Path, db: bool) -> (Front, Option<urdr::Store>) {
     (f, Some(store))
 }
 
-async fn rows(f: &Front) -> Vec<(String, String)> {
+/// The jobs whose wakes are on file.
+async fn rows(f: &Front) -> Vec<String> {
     write(f, |c| {
-        let mut q = c.prepare("select job, state from wake order by job")?;
-        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        let mut q = c.prepare("select job from wake order by job")?;
+        Ok(q.query_map([], |r| r.get(0))?
             .collect::<Result<Vec<_>, _>>()?)
     })
     .await
     .unwrap()
 }
 
-fn row(job: &str, state: &str) -> (String, String) {
-    (job.to_string(), state.to_string())
-}
-
 #[test]
-fn a_wake_is_kept_once_claimed_once_and_only_with_a_store() {
+fn a_wake_is_kept_once_and_only_with_a_store() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let (none, _) = front(d.path(), false);
         assert!(write(&none, |_| Ok(1)).await.is_none());
         record(&none, &done(ExecStatus::Done, Some(0), &[])).await;
-        assert!(!claim(&none, "x1").await);
 
         let d = tempfile::tempdir().unwrap();
         let (f, _store) = front(d.path(), true);
@@ -94,23 +90,19 @@ fn a_wake_is_kept_once_claimed_once_and_only_with_a_store() {
         let d1 = done(ExecStatus::Done, Some(0), &[]);
         record(&f, &d1).await;
         record(&f, &d1).await;
-        assert_eq!(rows(&f).await, [row("x1", "pending")]);
-        assert!(!claim(&f, "nope").await);
-        assert!(claim(&f, "x1").await);
-        assert_eq!(rows(&f).await, [row("x1", "sending")]);
-        assert!(!claim(&f, "x1").await, "a second delivery does not get it");
+        assert_eq!(rows(&f).await, ["x1"]);
     })
 }
 
 #[test]
-fn a_wake_with_no_session_yet_stays_pending() {
+fn a_wake_with_no_session_yet_stays_on_file() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let (f, _store) = front(d.path(), true);
         let d1 = done(ExecStatus::Done, Some(0), &[]);
         record(&f, &d1).await;
         deliver(&f, &d1).await;
-        assert_eq!(rows(&f).await, [row("x1", "pending")]);
+        assert_eq!(rows(&f).await, ["x1"]);
     })
 }
 

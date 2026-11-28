@@ -125,8 +125,26 @@ impl Hub {
     /// older epoch that lands late is not the session's).  Whoever waits on the cell looks again.
     pub fn insert(&self, s: Arc<Session>) {
         let cell = s.cell().clone();
-        lock(&self.cells).insert(s.id.clone(), cell.clone());
+        self.insert_cell(cell.clone());
         cell.install(s);
+    }
+
+    /// CELL is its session's in the table from now on (a restart's, with or without a process).
+    pub fn insert_cell(&self, cell: Arc<session::SessionCell>) {
+        lock(&self.cells).insert(cell.id.clone(), cell);
+    }
+
+    /// CELL's session ended: its cell leaves the table (a newer cell of the sid stays).
+    pub fn drop_cell(&self, cell: &Arc<session::SessionCell>) {
+        let mut all = lock(&self.cells);
+        if all.get(&cell.id).is_some_and(|c| Arc::ptr_eq(c, cell)) {
+            all.remove(&cell.id);
+        }
+    }
+
+    /// Every cell in the table.
+    fn cells(&self) -> Vec<Arc<session::SessionCell>> {
+        lock(&self.cells).values().cloned().collect()
     }
 
     /// Session ID's cell: its row, its watch, the process serving it.
@@ -146,8 +164,7 @@ impl Hub {
 
     /// The processes serving the sessions the hub holds.
     fn processes(&self) -> Vec<Arc<Session>> {
-        let cells: Vec<Arc<session::SessionCell>> = lock(&self.cells).values().cloned().collect();
-        cells.iter().filter_map(|c| c.process()).collect()
+        self.cells().iter().filter_map(|c| c.process()).collect()
     }
 
     /// Session ID's gateway registration token, taken (so it is unregistered once).
@@ -200,24 +217,21 @@ impl Hub {
     /// with no turn running is ended instead (a tombstone row): its process (SIGTERM, then SIGKILL after a grace
     /// period) and what is bound to it go.
     pub async fn stop(&self, id: &str) -> Result<bool, Error> {
-        let s = self.find_process(id)?;
-        if s.stop_turn() {
+        let cell = self.find_cell(id)?;
+        if cell.process().is_some_and(|s| s.stop_turn()) {
             return Ok(true);
         }
-        s.end_by(session::life::Event::Stop, session::Going::Stopped)
+        cell.end_by(session::life::Event::Stop, session::Going::Stopped)
             .await;
         Ok(true)
     }
 
     /// S ended: the hub serves its sid no more, its cell gone (a newer launch of it in the cell stays).
     pub fn remove(&self, s: &Arc<Session>) {
-        let mut all = lock(&self.cells);
-        let Some(cell) = all.get(&s.id).cloned() else {
-            return;
-        };
+        let cell = s.cell();
         cell.uninstall(s);
-        if Arc::ptr_eq(&cell, s.cell()) && cell.process().is_none() {
-            all.remove(&s.id);
+        if cell.process().is_none() {
+            self.drop_cell(cell);
         }
     }
 
@@ -240,8 +254,9 @@ impl Hub {
             .collect()
     }
 
-    /// A job's result for session ID: resumes the session first when it was closed while it waited, then prompts it
-    /// (a plain `session/prompt` from the hub; a turn when it waits or idles, else queued).
+    /// A job's result for session ID, keyed KEY (`wake:JOB`), to its cell: a turn when it waits or idles, else queued;
+    /// a session closed while it waited is resumed by it, an exited one keeps it queued for the user's resume.  The
+    /// job's `wake` row goes with the row write that holds the prompt; one the session holds already is not taken.
     pub async fn wake(
         &self,
         front: &dyn Host,
@@ -249,9 +264,19 @@ impl Hub {
         text: String,
         key: String,
     ) -> Result<(), Error> {
-        session::resume_closed(self, front, id)
-            .await?
-            .prompt_keyed(text, Origin::Hub, Some(key))
+        let cell = self.find_cell(id)?;
+        let job = key.strip_prefix("wake:").unwrap_or(&key).to_owned();
+        let item = queue::Queued {
+            text,
+            origin: Origin::Hub,
+            steer: false,
+            key: Some(key),
+        };
+        let ev = session::life::Event::Wake {
+            job: job.clone(),
+            item,
+        };
+        cell.door(front, ev, Some(&job)).await.map(drop)
     }
 
     /// Pause: cancel the turn once the tool call running now completes, and hold the queue.
@@ -328,7 +353,7 @@ impl Hub {
 
     /// The session ended at once (SIGKILL), whatever runs.
     pub async fn kill(&self, id: &str) -> Result<bool, Error> {
-        self.find_process(id)?
+        self.find_cell(id)?
             .end_by(session::life::Event::Kill, session::Going::Killed)
             .await;
         Ok(true)
@@ -400,17 +425,23 @@ impl Hub {
     /// Every session the hub holds, as snapshots, oldest first (the plan runner's view: no shaping, no copy of the
     /// entries).
     pub fn snapshots(&self) -> Vec<runstav::methods::agents::Snapshot> {
-        let mut all = self.processes();
-        all.sort_by(|a, b| a.started.total_cmp(&b.started).then(a.id.cmp(&b.id)));
-        all.iter().map(|s| s.snapshot()).collect()
+        let mut all: Vec<(f64, runstav::methods::agents::Snapshot)> = self
+            .cells()
+            .iter()
+            .filter_map(|c| match c.process() {
+                Some(s) => Some((s.started, s.snapshot())),
+                // a session with no process since the hub started: what its record and row say
+                None => c.snapshot().map(|v| (c.started(), v)),
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+        all.into_iter().map(|(_, v)| v).collect()
     }
 
     /// The sessions as CALLER may see them ([`stofn::shape::result`]): the shaped JSON itself, since a summary read
     /// back into a `Snapshot` would gain its empty lists again.
     pub fn list(&self, caller: &Caller) -> serde_json::Value {
-        let mut all = self.processes();
-        all.sort_by(|a, b| a.started.total_cmp(&b.started).then(a.id.cmp(&b.id)));
-        let sessions = all.iter().map(|s| s.snapshot()).collect();
+        let sessions = self.snapshots();
         stofn::shape::result(
             caller,
             "agents/list",

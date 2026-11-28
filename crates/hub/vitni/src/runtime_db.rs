@@ -15,9 +15,9 @@
 //! - `op` (6): the touched-folder ledger (`kind = 'touched'`): the run folders a sandboxed agent worked in, so plain
 //!   git never runs there, across restarts ([`crate::runner::git`]).
 //!
-//! - `wake` (7): a job's end that has to reach the session that started it, `pending` until the hub prompts it,
-//!   `sending` while it does, `done` once the session has the prompt (the mark that tells a restart it was woken; pruned
-//!   with the job), so a restart wakes once ([`crate::agents::wake`]).
+//! - `wake` (7): a job's end that has to reach the session that started it, on file until the session's row holds its
+//!   prompt (deleted in the transaction that writes that row), so a restart wakes once ([`crate::agents::wake`]); its
+//!   `state` column goes at 21.
 //!
 //! - `delegation` (8): the cells a manager handed a worker (`sid` → JSON), so a restarted worker never runs wider than
 //!   its manager delegated ([`crate::manager`]); a worker whose row is missing gets nothing and a card.
@@ -56,7 +56,8 @@
 //! - a session's life (21): `asession.life`, `since`, `turn`, `holds`, `queue`, `relaunches`, `rev` and `ended_at`,
 //!   the one store of an agent session's state (`einherjar::session::store`; a write lands only over an older `rev`),
 //!   and `meta`, its notes (topic note, design document, module env). An ended session's row is its tombstone,
-//!   pruned after `agents.ended-days`. (20 is the runners'.)
+//!   pruned after `agents.ended-days`; and `wake.state` gone (a wake row is on file until its prompt is in the row).
+//!   (20 is the runners'.)
 //!
 //! A file of a newer schema (left by a newer binary before an `update --back`) is moved aside, with its `-wal` and
 //! `-shm`, as `runtime.db.newer-N-UNIXTIME`, and a new one made.  From migration 2 that loses the sessions it held:
@@ -197,7 +198,8 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
          alter table asession add column queue text; alter table asession add column meta text; \
          alter table asession add column relaunches text; alter table asession add column rev integer; \
          alter table asession add column ended_at integer; \
-         create index asession_ended on asession(ended_at);",
+         create index asession_ended on asession(ended_at); \
+         alter table wake drop column state;",
     ),
 ];
 

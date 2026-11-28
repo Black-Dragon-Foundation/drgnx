@@ -809,10 +809,15 @@ impl Session {
     /// The row written ([`Session::row_now`]); returns once it has landed (write-ahead: what leaves the hub after it
     /// waits for this).
     pub async fn commit(&self) {
+        self.commit_wake(None).await;
+    }
+
+    /// [`Session::commit`], with WAKE's `wake` row gone in the same transaction (the row holds its prompt now).
+    pub(super) async fn commit_wake(&self, wake: Option<&str>) {
         let Some((db, row)) = self.row_now() else {
             return;
         };
-        match store::write(&db, &self.id, &row).await {
+        match store::write(&db, &self.id, &row, wake).await {
             Ok(true) => {}
             Ok(false) => tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept"),
             Err(e) => tracing::warn!(sid = self.id, "the session's row not kept: {e}"),
@@ -1226,22 +1231,7 @@ impl Session {
 
     /// The settings the session's transitions read, as they are now.
     fn policy(&self) -> life::Policy {
-        let d = life::Policy::default();
-        let after_exit = self
-            .settings
-            .effective("agents.after-exit", None)
-            .and_then(|(v, _)| serde_json::from_value(v).ok())
-            .unwrap_or(d.after_exit);
-        let relaunch_limit = self
-            .setting_u64("agents.relaunch-limit", u64::from(d.relaunch_limit))
-            .try_into()
-            .unwrap_or(d.relaunch_limit);
-        let close = self.setting_u64("agents.close-idle-after", 1800);
-        life::Policy {
-            after_exit,
-            relaunch_limit,
-            close_idle: (close > 0).then(|| close.saturating_mul(1000)),
-        }
+        cell::policy_of(&self.settings)
     }
 
     /// EV applied to the session's row by its one writer ([`life::transition`]): the core's effects and the timers
@@ -1263,6 +1253,15 @@ impl Session {
         let policy = self.policy();
         let mut stepped = {
             let mut l = self.locked();
+            // a keyed wake the session holds already (in its row, its queue, its transcript) is not taken twice
+            if let life::Event::Wake { item, .. } = &ev
+                && item
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| l.row.queue.has_key(k) || l.holds(k))
+            {
+                return Vec::new();
+            }
             l.policy = policy;
             l.life_step(ev)
         };
@@ -1335,61 +1334,14 @@ impl Session {
         Some(stepped)
     }
 
-    /// TIMER is due at AT: once it is, the event it stands for, if the row still waits on that timer at AT.
+    /// TIMER is due at AT: the cell's ([`SessionCell::arm`]).
     fn arm(self: &Arc<Self>, at: life::Stamp, timer: life::Timer) {
-        let me = self.clone();
-        crate::clock::spawn("session:timer", async move {
-            crate::clock::sleep(Duration::from_millis(at.saturating_sub(now_ms()))).await;
-            let life = me.row().life;
-            match timer {
-                life::Timer::CloseIdle => {
-                    let due =
-                        matches!(life, life::Life::Waiting { close_at: Some(c), .. } if c == at);
-                    if due && me.has_jobs() {
-                        me.close_now().await;
-                    }
-                }
-                life::Timer::DetachDue => {
-                    if matches!(life, life::Life::Detached { deadline, .. } if deadline == at) {
-                        me.apply(life::Event::Due(timer));
-                        me.commit().await;
-                    }
-                }
-                life::Timer::Retry => {
-                    if matches!(life, life::Life::Resuming { retry_at: Some(r), .. } if r == at) {
-                        me.retry().await;
-                    }
-                }
-            }
-        });
+        self.cell.arm(at, timer);
     }
 
-    /// A failed resume's next try: launched under a new epoch from the row, as the first was.
-    async fn retry(self: &Arc<Self>) {
-        let fx = self.apply(life::Event::Due(life::Timer::Retry));
-        self.commit().await;
-        self.launch_again(&fx);
-    }
-
-    /// The launch FX asks for (a retry, a relaunch after an exit), from this session's row, which is written: in a
-    /// task of its own, as a boxed `Send` future (the reader task asks for it, and a launch spawns a reader task).
+    /// The launch FX asks for (a relaunch after an exit), from the session's cell ([`SessionCell::launch`]).
     pub(super) fn launch_again(self: &Arc<Self>, fx: &[life::Effect]) {
-        if !fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
-            return;
-        }
-        let me = self.clone();
-        let go: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
-            Box::pin(async move {
-                let Some(front) = me.front() else { return };
-                let hub = front.agent_hub();
-                let Some(row) = read_rows(hub, Some(&me.id)).await.into_iter().next() else {
-                    return;
-                };
-                if let Err(e) = relaunch(hub, &*front, row, Again::Resume, Some(me.clone())).await {
-                    tracing::warn!(sid = me.id, "session not resumed: {}", e.message);
-                }
-            });
-        crate::clock::spawn("session:launch-again", go);
+        self.cell.launch(fx);
     }
 
     /// The running turn, if any, is the only thing Stop cancels: the permission requests it waits on are answered
@@ -1674,11 +1626,7 @@ impl Session {
     /// wake that was delivered before a restart is not delivered again.)  The key is set by the hub that delivers
     /// the prompt, so a peer's message that quotes a header never matches.
     pub fn holds_key(&self, key: &str) -> bool {
-        let st = lock(&self.state);
-        st.core.queue().has_key(key)
-            || st.entries.iter().any(|e| {
-                e.kind == EntryType::User && e.rest.get("key").and_then(Value::as_str) == Some(key)
-            })
+        lock(&self.state).holds(key)
     }
 
     /// TEXT goes ahead of the ordinary queued prompts (the freshness gate's notice: the agent reads it at its next
@@ -1905,10 +1853,7 @@ impl Session {
     }
 
     fn setting_u64(&self, name: &str, default: u64) -> u64 {
-        self.settings
-            .effective(name, None)
-            .and_then(|(v, _)| v.as_u64())
-            .unwrap_or(default)
+        cell::setting_u64(&self.settings, name, default)
     }
 
     /// The agent waited on a running job (a `job_result` or `job_log` of it, a sleep loop): refused.  After
@@ -2046,15 +1991,29 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
         return Err(refuse("only the user sends a message here"));
     }
     let text = text_for_intent(p.text.as_str(), p.intent);
+    let cell = f.agent_hub().find_cell(p.id.as_str())?;
     if p.if_free == Some(true) {
-        return f
-            .agent_hub()
-            .find_process(p.id.as_str())?
-            .prompt_if_free(text, Origin::User);
+        // a session with no process running is not free
+        return match cell.process() {
+            Some(s) => s.prompt_if_free(text, Origin::User),
+            None => Ok(false),
+        };
     }
-    // a session closed on a job is resumed first: the message must reach a running agent
-    resume_closed(f.agent_hub(), f, p.id.as_str()).await?;
-    f.agent_hub().send(p.id.as_str(), text)?;
+    // its process runs: the prompt is its (queued or steered as its mode says); else the row keeps it and the session
+    // is resumed for it (one launch, however many doors ask)
+    if life::process(&cell.life()).is_some()
+        && let Some(s) = cell.process()
+    {
+        s.prompt(text, Origin::User)?;
+        return Ok(true);
+    }
+    let item = Queued {
+        text,
+        origin: Origin::User,
+        steer: false,
+        key: None,
+    };
+    cell.door(f, life::Event::UserSend(item), None).await?;
     Ok(true)
 }
 

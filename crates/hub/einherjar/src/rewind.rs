@@ -339,13 +339,27 @@ pub async fn rewind_conversation(
         steps.first().map_or(1, |(s, _)| s.seq),
     )
     .await;
-    // the swap's launch goes on from the session's own row (`Detached`, then `Resuming`)
-    let mut from = None;
+    // the swap's launch goes on from the session's own row (`Detached`, then `Resuming`); one with no process running
+    // is resumed for it on its cell
+    let cell = hub.find_cell(&t.sid)?;
+    let mut launching = false;
     if let Some(s) = live {
         s.detach();
         session::close_for_swap(&s, session::life::SwapKind::Rewind).await;
-        if s.reattach_row().await.is_some() {
-            from = Some(s);
+        launching = s.reattach_row().await.is_some();
+    }
+    if !launching {
+        let fx = cell.apply(session::life::Event::Resume);
+        cell.commit(None).await;
+        // a launch under way already is not launched twice
+        if !fx
+            .iter()
+            .any(|e| matches!(e, session::life::Effect::Launch { .. }))
+        {
+            return Err(session::invalid(
+                "sid",
+                format!("session {} is launching; rewind it once it runs", t.sid),
+            ));
         }
     }
     let attach = Attach::Fork {
@@ -363,7 +377,7 @@ pub async fn rewind_conversation(
             summary,
             message: first,
         },
-        from,
+        cell,
     )
     .await?;
     Ok(landed.unwrap_or(RestoreLevel::Summary))

@@ -695,7 +695,7 @@ pub async fn open_with(
         document: p.document.as_ref().map(|d| PathBuf::from(d.as_str())),
     };
     let level = l.level;
-    let cell = SessionCell::new(&sid, life::Row::new());
+    let cell = SessionCell::new(&sid, life::Row::new(), front.hub_cell().clone());
     let (s, done) = assemble(ident, cell, &profile, l, front, hub.step_bus());
     let first = s.landed(1, None, false).unwrap_or_default();
     hub.insert(s.clone());

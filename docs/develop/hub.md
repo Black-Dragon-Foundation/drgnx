@@ -979,14 +979,18 @@ fails the hook open on a timeout, so the snapshot lists those kinds under `hooke
 ## Sessions across a restart
 
 The hub keeps each live session as a row of `runtime.db`'s `asession` table ([Sessions](#sessions)). A hub that
-starts, once it serves, resumes each (`Hub::resume_all`: ACP `session/resume`, else `session/load`) under its own id
-and name (messages and spend follow them): the agent replays the history into the transcript and the session is idle;
-an editor that reconnects fetches it again (`agents/get`). The hub serves while they come back, one after the other: a
-client that lists at once sees the ones that are back so far, and each other one follows as an `agent` event (a
-test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` puts each back in the table N ms after its agent
-resumed or loaded it). A session whose agent cannot resume or load it is restarted as described below, or ends and
-says why. What was in flight is gone: a turn that was running, a pending permission or
-edit.
+starts, once it serves, makes each row that has not ended a cell again (`Hub::resume_all`, `session::SessionCell`): the
+row through the restart rules (`life::restart`) and written, the cell in the hub's table. A session whose process ran
+(starting, live, waiting on a job, resuming) is launched again (ACP `session/resume`, else `session/load`) under its
+own id and name (messages and spend follow them): the agent replays the history into the transcript and the session
+is idle; an editor that reconnects fetches it again (`agents/get`). A closed or exited one stays down: its cell has no
+process, `agents/list` shows it from its record and row, and a door brings it back (a send, a wake of a closed one,
+`agents/resume`: one launch, however many ask at once; a stop or kill ends it). The hub serves while they come back,
+one after the other: a client that lists at once sees each as its row says, and each launch that lands follows as an
+`agent` event (a test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` installs each process N ms
+after its agent resumed or loaded it). A launch that fails is retried on its cell at its backoff (1 s, 4 s, 16 s), then
+the session ends and says why; one whose profile is gone ends at once. What was in flight is gone: a turn that was
+running, a pending permission or edit.
 
 **Everything kept across a restart (Task 24).** The hub starts in this order: the jobs a hub before this one left running
 are watched again (`exec::ensure_open`; a session's wake would otherwise wait for its first `exec/*` call), the plan
@@ -1003,11 +1007,13 @@ resume, the tick goes on from the store with the same workers, and the wakes sti
   session told its digest and open decisions, its conversation not restored. What it is told goes at the front of the
   queue kept on disk (`TurnCore::resume`), which stays as it was, so the agent reads it first and then the prompts
   that waited (a rotated manager's brief included). Its cost, `usd-est`, counts from zero in the new conversation.
-- **A job's end wakes once.** `runtime.db` table `wake` (migration 7): a row `pending` when the end is announced,
-  `sending` while it is delivered, `done` once the session has the prompt (the mark; pruned with the job). After the
-  sessions are back (`agents::wake::recover`) a `pending` row is delivered, a `sending` one only when the session's
-  queue and transcript do not hold the `[job ID finished` prompt, one of a job that is gone is dropped, and a finished
-  job of a live session with no row and no such prompt (the hub died between its result and the row) is woken.
+- **A job's end wakes once.** `runtime.db` table `wake` (migration 7; its `state` column gone at 21): a row when the
+  end is announced, delivered to the session's cell (`Hub::wake`: the `Wake` event, keyed `wake:JOB`), and deleted in
+  the transaction that writes the session's row holding the prompt (`session::store::write`). A session that holds
+  the key already (its row's queue, its process's queue or transcript) does not take it twice. After the sessions'
+  cells are back (`agents::wake::recover`) every row still on file is delivered, one of a job that is gone is dropped,
+  and a finished job of a session with no row and no such prompt (the hub died between its result and the row; a
+  session with no process is looked up in its transcript on disk) is woken.
 - **A message is `sending` before its prompt is queued**; at the next start (`deliver::recover`) a `sending` one whose
   prompt the session holds is marked `read`, else it is `queued` again: delivered once across a crash. The delivery
   marks it `delivered` and `read` only while it is still `sending`; a message whose prompt was queued behind a turn

@@ -2,9 +2,11 @@
 
 use super::*;
 
-/// The rows `asession` kept, as sessions again after a restart (`session/resume`, else `session/load`): the
-/// transcript read back, the held queue restored and its first prompt delivered.  A session whose profile is gone,
-/// or whose agent will not resume, stays in the table for the next start.
+/// The rows `asession` kept, as cells again after a restart, every one not ended: each row through the restart rules
+/// ([`life::restart`]) and written, then launched when they say so (`session/resume`, else `session/load`: the
+/// transcript read back, the held queue restored and its first prompt delivered).  A closed or exited session stays
+/// down, its cell in the table, until a door brings it back; a launch that fails is retried on its cell at its
+/// backoff, and a session whose profile is gone ends.
 pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
     // the tombstones older than `agents.ended-days` go first
     if let Some(db) = hub.db() {
@@ -32,10 +34,29 @@ pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
         if hub.find_cell(&row.0).is_ok() {
             continue;
         }
-        if row.3 == "manager" && restart_manager_from_graph(hub, front, &row).await {
+        let kept = match hub.db() {
+            Some(db) => store::read(db, &row.0).await.unwrap_or_else(|e| {
+                tracing::warn!(sid = row.0, "the session's row not read: {e}");
+                None
+            }),
+            None => None,
+        };
+        let Some(kept) = kept else {
+            continue;
+        };
+        let (r, fx) = life::restart(&kept, now_ms());
+        let cell = SessionCell::new(&row.0, r, front.hub_cell().clone());
+        cell.record(row.clone());
+        hub.insert_cell(cell.clone());
+        cell.commit(None).await;
+        if !fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
             continue;
         }
-        resume_row(hub, front, row).await;
+        if row.3 == "manager" {
+            restart_manager_from_graph(hub, front, &row, cell).await;
+        } else if let Err(e) = relaunch(hub, front, row, Again::Resume, cell).await {
+            tracing::warn!("session not resumed at the start: {}", e.message);
+        }
     }
 }
 
@@ -107,19 +128,21 @@ pub async fn read_rows(hub: &super::super::Hub, only: Option<&str>) -> Vec<Row> 
 /// What a session that could be neither resumed nor loaded is told (it is a new session on the same transcript).
 pub(super) const RESTART_NOTICE: &str = "[the hub restarted and your earlier conversation could not be restored: you are a new session in the same directory; the earlier transcript is kept. Check the task and the repository before you go on.]";
 
-/// A manager restarted from the graph (Task 25): a new agent session in the same hub session, told its digest and open
-/// decisions read back from Urdr instead of its conversation.  False (no profile, no launch): it resumes like any
-/// session.
+/// A manager restarted from the graph (Task 25) on CELL: a new agent session in the same hub session, told its digest
+/// and open decisions read back from Urdr instead of its conversation.  A launch that fails is retried on the cell.
 pub(super) async fn restart_manager_from_graph(
     hub: &super::super::Hub,
     front: &dyn Host,
     row: &Row,
-) -> bool {
+    cell: Arc<SessionCell>,
+) {
     front.mcp().mark_manager(&row.0);
     let first = crate::manager::restart_prompt(front, &row.0).await;
     // an open socket from before has the plain tool list
     crate::soft::done(front.mcp().close(&row.0).await, "session");
-    resume_row_with(hub, front, row.clone(), Some(first), None).await
+    if let Err(e) = relaunch(hub, front, row.clone(), Again::Fresh(first), cell).await {
+        tracing::warn!(sid = row.0, "manager not restarted: {}", e.message);
+    }
 }
 
 /// Manager SID closed and started afresh with FIRST (its digest and open decisions): the rotation past
@@ -132,8 +155,12 @@ pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first:
     let Some(row) = read_rows(hub, Some(sid)).await.into_iter().next() else {
         return false;
     };
-    let from = old.reattach_row().await.map(|_| old);
-    resume_row_with(hub, front, row, Some(first), from).await
+    if old.reattach_row().await.is_none() {
+        return false;
+    }
+    relaunch(hub, front, row, Again::Fresh(first), old.cell().clone())
+        .await
+        .is_ok()
 }
 
 /// OLD's agent ends so another conversation can take its hub session (SWAP: a rotation, a rewind): `Detached` in its
@@ -247,29 +274,6 @@ impl Session {
     }
 }
 
-/// ROW as a running session again: `session/resume`, else `session/load`; its transcript and held queue read back
-/// and its first prompt delivered.  A session whose profile is gone or whose agent will not resume stays in the table.
-pub(super) async fn resume_row(hub: &super::super::Hub, front: &dyn Host, row: Row) -> bool {
-    resume_row_with(hub, front, row, None, None).await
-}
-
-/// [`resume_row`], or with FIRST (a manager's restart or rotation, Task 25): a new agent session in the same hub
-/// session, no `session/resume`, that is told FIRST (its digest and open decisions) instead of [`RESTART_NOTICE`].
-/// FROM: the session in the hub's table whose row resumes (none: the row as a restart reads it back).
-pub(super) async fn resume_row_with(
-    hub: &super::super::Hub,
-    front: &dyn Host,
-    row: Row,
-    first: Option<String>,
-    from: Option<Arc<Session>>,
-) -> bool {
-    let again = match first {
-        Some(f) => Again::Fresh(f),
-        None => Again::Resume,
-    };
-    relaunch(hub, front, row, again, from).await.is_ok()
-}
-
 /// How [`relaunch`] brings a recorded session back.
 pub enum Again {
     /// Its recorded conversation (`session/resume`, else `session/load`), else a fresh one told what happened.
@@ -302,94 +306,48 @@ pub(super) async fn last_step(db: &norn::store::CoordDb, sid: &str) -> i64 {
     .unwrap_or(0)
 }
 
-/// The row cell a launch lands on, and its epoch: FROM's own cell (no copy: what reaches FROM while the launch runs is
-/// in it), when it is resuming (a resume in the hub, a swap); else a cell of KEPT, the row a restart reads back,
-/// through the restart rules at NOW (none kept: a new session's).  None when it is not to launch.
-fn launch_row(
-    from: Option<&Arc<Session>>,
-    kept: Option<life::Row>,
-    now: u64,
-    sid: &str,
-) -> Option<(Arc<SessionCell>, u64)> {
-    let epoch_of = |r: &life::Row| match r.life {
-        life::Life::Starting { epoch } | life::Life::Resuming { epoch, .. } => Some(epoch),
-        _ => None,
-    };
-    if let Some(s) = from {
-        let cell = s.cell().clone();
-        let epoch = match cell.life() {
-            life::Life::Resuming { epoch, .. } => epoch,
-            _ => return None,
-        };
-        return Some((cell, epoch));
-    }
-    let r = launch_kept(kept, now)?;
-    let epoch = epoch_of(&r)?;
-    Some((SessionCell::new(sid, r), epoch))
+/// The launch of EPOCH for CELL's row failed (WHY): a retry at its backoff, armed on the cell, or its end
+/// ([`life::transition`]).
+async fn launch_failed(cell: &Arc<SessionCell>, epoch: u64, why: life::LaunchFail) {
+    let fx = cell.apply(life::Event::LaunchFailed { epoch, why });
+    cell.commit(None).await;
+    // a launch that will not be tried again ends the session (no process ran: its own list only)
+    cell.clean_up(&fx, Going::Exited).await;
 }
 
-/// KEPT through the restart rules at NOW (none kept: a new session's row); none when it is not to launch.
-fn launch_kept(kept: Option<life::Row>, now: u64) -> Option<life::Row> {
-    let Some(kept) = kept else {
-        return Some(life::Row::new());
-    };
-    let (mut r, fx) = life::restart(&kept, now);
-    if !fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
-        // a closed or exited session comes back with the hub, as before its row kept its life
-        let mut core = life::core_of(&r);
-        let policy = life::Policy::default();
-        let fx = life::transition(&mut r, &mut core, life::Event::Resume, now, &policy);
-        if !fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
-            return None;
-        }
-    }
-    Some(r)
-}
-
-/// The launch of EPOCH for FROM's row failed (WHY): a retry at its backoff, or its end ([`life::transition`]).
-async fn launch_failed(from: Option<&Arc<Session>>, epoch: u64, why: life::LaunchFail) {
-    if let Some(s) = from {
-        let fx = s.apply(life::Event::LaunchFailed { epoch, why });
-        s.commit().await;
-        // a launch that will not be tried again ends the session (no process ran: its own list only)
-        s.clean_up(&fx, Going::Exited).await;
-    }
-}
-
-/// ROW's session running again as AGAIN says, under its own id, row, transcript and queue: the level a fork landed at
-/// (none for any other way back), or why it is not running.  FROM is the session in the hub's table whose row is
-/// resuming (its launch failing is a step of that row); none: the row a restart reads back.  The row's conversation is
-/// written only once the launch has landed, so a launch that fails leaves the row as it was, resumable.
+/// The session of REC (its record) running again as AGAIN says, on CELL (its row waits on the launch: `Starting`, or
+/// `Resuming` with no retry pending), under its own id, row, transcript and queue: the level a fork landed at (none
+/// for any other way back), or why it is not running.  A launch that fails is a step of the row (a retry at its
+/// backoff, or the session's end); the row's conversation is written only once the launch has landed.
 pub async fn relaunch(
     hub: &super::super::Hub,
     front: &dyn Host,
-    row: Row,
+    rec: Row,
     again_how: Again,
-    from: Option<Arc<Session>>,
+    cell: Arc<SessionCell>,
 ) -> Result<Option<RestoreLevel>, Error> {
-    let (sid, name, profile_name, role, cwd, task, job, acp, parent, at) = row;
-    // its notes and its row, as `asession` keeps them (a session in the hub's table has its row in hand)
-    let (meta, kept_row) = match hub.db() {
-        Some(db) => (
-            store::read_meta(db, &sid).await.unwrap_or_else(|e| {
-                tracing::warn!(sid, "the session's notes not read: {e}");
-                Value::Null
-            }),
-            match &from {
-                Some(_) => None,
-                None => store::read(db, &sid).await.unwrap_or_else(|e| {
-                    tracing::warn!(sid, "the session's row not read: {e}");
-                    None
-                }),
-            },
-        ),
-        None => (Value::Null, None),
+    let (sid, name, profile_name, role, cwd, task, job, acp, parent, at) = rec;
+    // its notes, as `asession` keeps them
+    let meta = match hub.db() {
+        Some(db) => store::read_meta(db, &sid).await.unwrap_or_else(|e| {
+            tracing::warn!(sid, "the session's notes not read: {e}");
+            Value::Null
+        }),
+        None => Value::Null,
     };
-    let Some((cell, epoch)) = launch_row(from.as_ref(), kept_row, now_ms(), &sid) else {
-        return Err(invalid(
-            "sid",
-            format!("session {sid} is not waiting to launch"),
-        ));
+    let epoch = match cell.life() {
+        life::Life::Starting { epoch }
+        | life::Life::Resuming {
+            epoch,
+            retry_at: None,
+            ..
+        } => epoch,
+        _ => {
+            return Err(invalid(
+                "sid",
+                format!("session {sid} is not waiting to launch"),
+            ));
+        }
     };
     // a worker a manager started gets back what the manager delegated, before its first tool call
     if parent.is_some() {
@@ -401,7 +359,7 @@ pub async fn relaunch(
             "session not resumed: no agent profile {profile_name:?}"
         );
         launch_failed(
-            from.as_ref(),
+            &cell,
             epoch,
             life::LaunchFail::ProfileGone {
                 name: profile_name.clone(),
@@ -477,7 +435,7 @@ pub async fn relaunch(
                 Ok((l, rx)) => (l, rx, true),
                 Err(e) => {
                     tracing::warn!(sid, "session not started afresh: {}", e.message);
-                    launch_failed(from.as_ref(), epoch, refused(&e)).await;
+                    launch_failed(&cell, epoch, refused(&e)).await;
                     return Err(e);
                 }
             }
@@ -498,14 +456,14 @@ pub async fn relaunch(
                 Ok((l, rx)) => (l, rx, true),
                 Err(e) => {
                     tracing::warn!(sid, "session not resumed: {}", e.message);
-                    launch_failed(from.as_ref(), epoch, refused(&e)).await;
+                    launch_failed(&cell, epoch, refused(&e)).await;
                     return Err(e);
                 }
             }
         }
         Some(Err(e)) => {
             tracing::warn!(sid, "session not resumed: {}", e.message);
-            launch_failed(from.as_ref(), epoch, refused(&e)).await;
+            launch_failed(&cell, epoch, refused(&e)).await;
             return Err(e);
         }
     };
@@ -645,43 +603,23 @@ pub(super) fn last_user_message(
 }
 
 /// The session SID running: as it is when its process runs; resumed when it has none (closed on a job, its agent
-/// exited: started again on the same ACP session), the session in the hub's table then the new one.  The resume is
-/// single-flight: its row goes `Resuming` (written first) in one step, and a second caller meanwhile launches nothing,
-/// it waits for that launch ([`life::Effect::Join`]).
+/// exited, down since the hub's start: started again on the same ACP session), through its cell
+/// ([`SessionCell::door`]).  The resume is single-flight: its row goes `Resuming` (written first) in one step, and a
+/// second caller meanwhile launches nothing, it waits for that launch ([`life::Effect::Join`]).
 pub async fn resume_closed(
     hub: &super::super::Hub,
     front: &dyn Host,
     sid: &str,
 ) -> Result<Arc<Session>, Error> {
-    let old = hub.find_process(sid)?;
-    // watched before the step, so the install it may wait for is never missed
-    let watch = old.watch();
-    let fx = old.apply(life::Event::Resume);
-    for e in fx {
-        match e {
-            life::Effect::Launch { .. } => {
-                old.commit().await;
-                let Some(row) = read_rows(hub, Some(sid)).await.into_iter().next() else {
-                    return Err(internal(format!("session {sid} is not recorded")));
-                };
-                if let Err(e) = relaunch(hub, front, row, Again::Resume, Some(old.clone())).await {
-                    return Err(internal(format!(
-                        "session {sid} cannot be resumed: {}",
-                        e.message
-                    )));
-                }
-                return hub.find_process(sid);
-            }
-            life::Effect::Join { epoch } => return join(old.cell(), epoch, watch).await,
-            _ => {}
-        }
-    }
-    Ok(old)
+    hub.find_cell(sid)?
+        .door(front, life::Event::Resume, None)
+        .await?
+        .ok_or_else(|| no_session(sid))
 }
 
 /// The process the launch of EPOCH installs on CELL, once it has (WATCH: the cell's changes); an error when the row
 /// stops waiting on a launch (its end).
-async fn join(
+pub(super) async fn join(
     cell: &Arc<SessionCell>,
     epoch: u64,
     mut watch: tokio::sync::watch::Receiver<u64>,

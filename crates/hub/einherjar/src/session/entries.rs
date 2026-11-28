@@ -316,6 +316,14 @@ impl State {
         out
     }
 
+    /// Does the prompt the hub keyed KEY wait in the core's queue or stand in the transcript ([`Session::holds_key`])?
+    pub(super) fn holds(&self, key: &str) -> bool {
+        self.core.queue().has_key(key)
+            || self.entries.iter().any(|e| {
+                e.kind == EntryType::User && e.rest.get("key").and_then(Value::as_str) == Some(key)
+            })
+    }
+
     pub(super) fn stepped(&mut self, fx: Vec<TurnEffect>) -> Stepped {
         let mut out = Stepped::default();
         for e in &fx {
