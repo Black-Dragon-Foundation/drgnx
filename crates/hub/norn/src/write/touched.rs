@@ -62,7 +62,8 @@ pub fn record(tx: &mut Tx<'_>, lane: &Ent, files: &[PathBuf]) -> Result<usize, W
     };
     let wt = Path::new(wt);
     let mut srcs = vec![lane.n];
-    if let Some(task) = lane.data["current"].as_str()
+    // the task a working lane works on (`norn::lifecycle::lane`, its state's `task`)
+    if let Some(task) = lane.data.pointer("/state/task").and_then(|v| v.as_str())
         && let Some(t) = entity::by_id(tx.sql(), task)?.filter(|t| t.retired_tx.is_none())
     {
         srcs.push(t.n);

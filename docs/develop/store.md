@@ -514,7 +514,8 @@ arguments.
     card (`cards::matrix_card_spend`).
   - `revoke(tx, id)` sets `revoked` (the user only); false when there was no active grant. `spend(tx, id, card)`
     sets a settings card's "Allow once" grant `spent` once its change was proposed. Making, editing and revoking are
-    the user's; the guard lets the hub's own class move a grant's lifecycle (expire, spend) too.
+    the user's; the guard lets the `hub` actor write a stored grant too (its timer expires and retires them), never
+    make one, and refuses imports and scans.
   - `list(conn, &caller, &Filter { who, active }, now)`: the user sees every grant; an agent or ext caller only the
     grants whose `who` is its own (others would name other projects).
   - A `task-write` grant (`create_task_write`, `edit`; the user's, refused for any other class): `who` also

@@ -90,26 +90,30 @@ fn rows(conn: &mut Connection) -> Result<(), urdr::SqliteError> {
         )?;
         st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
     };
-    if ids.is_empty() {
-        return Ok(());
-    }
     let last: f64 = conn.query_row("select coalesce(max(at), 0) from tx", [], |r| r.get(0))?;
     let at = last.max(
         stund::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |d| d.as_secs_f64()),
     );
+    // the changes first: a file with nothing to move gets no tx row
+    let mut changes = Vec::new();
+    for n in ids {
+        if let Some(e) = entity::by_n(conn, n)?
+            && let Some(c) = change(&e, at)
+        {
+            changes.push((n, c));
+        }
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
     let mut guard = Guard::default();
     crate::grants::register(&mut guard);
     let meta = TxMeta::new("hub", Class::System, "migrate17");
     let mut tx = Tx::in_rule(conn, meta, at, Arc::new(guard))?;
-    for n in ids {
-        let Some(e) = entity::by_n(tx.sql(), n)? else {
-            continue;
-        };
-        if let Some(c) = change(&e, at) {
-            entity::update(&mut tx, n, None, c).map_err(sql_err)?;
-        }
+    for (n, c) in changes {
+        entity::update(&mut tx, n, None, c).map_err(sql_err)?;
     }
     tx.release_in_rule()
 }

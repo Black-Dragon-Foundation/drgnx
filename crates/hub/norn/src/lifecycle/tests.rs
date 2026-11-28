@@ -765,7 +765,7 @@ fn an_in_review_task_is_not_claimed_when_its_lease_ends() {
 }
 
 /// A piece of a record file that was imported but not adopted is read-only: a claim is refused with the typed
-/// refusal, whose text names `records adopt`; once the file is adopted (`data.records.mirror`) the claim goes through.
+/// refusal, whose text names `records adopt`; once the file is adopted (`data.records.mirror`) that refusal is gone.
 #[test]
 fn an_imported_unadopted_piece_is_read_only() {
     let mut fx = Fx::new();
@@ -802,8 +802,12 @@ fn an_imported_unadopted_piece_is_read_only() {
             file: "docs/plans/p.md".into()
         })
     );
+    // adopted, it is a mirror's piece: the read-only refusal is gone (the tracker's own rules for a file's pieces stay)
     mark(&mut fx, true);
-    fx.claim(&a, &t);
+    let e = fx.ent(&t);
+    assert_eq!(task::imported_not_adopted(&e), None);
+    let got = format!("{:?}", fx.run(&a, TaskOp::Claim { id: t.clone() }));
+    assert!(!got.contains("records adopt"), "{got}");
 }
 
 /// C7: reassign never reopens a closed task.

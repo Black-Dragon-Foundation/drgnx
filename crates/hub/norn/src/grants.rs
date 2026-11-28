@@ -1,6 +1,7 @@
 //! Grants (Task 10; storage §5.5, §12.2 answers 1–2): only the user makes and revokes them, checked in urdr's write
-//! path ([`register`] puts norn's rules into the [`Guard`]: kind `grant` is the user's and the hub's, whose timer
-//! expires grants and whose gate spends them; `kv` keys `setting:*` need `Class::User`).
+//! path ([`register`] puts norn's rules into the [`Guard`]: kind `grant` is the user's, and the `hub` actor may
+//! write a stored grant (its timer expires and retires them), never make one; `kv` keys `setting:*` need
+//! `Class::User`).
 //!
 //! A grant is an entity of kind `grant` (id `grant:<8 base36>`, no project), `status` its lifecycle's word (`active`,
 //! `spent`, `revoked`, `expired`: [`crate::lifecycle::grant`], the one writer of it; an expired grant is retired), `data`
@@ -982,16 +983,18 @@ fn user_only(tx: &Tx<'_>) -> Result<(), WriteError> {
     Ok(())
 }
 
-/// The guard's rule for kind `grant`: the user's, and the hub's own moves of a grant's lifecycle (it expires and
-/// spends them); never an agent's or an outside agent's.
+/// The guard's rule for kind `grant`: the user's, and the hub's own moves of a stored grant's lifecycle (its timer
+/// expires and retires them: a write by the `hub` actor to a grant that exists, never a create); never an agent's,
+/// an outside agent's, an import's or a scan's.
 fn grant_rule(
     _: &Connection,
     meta: &TxMeta,
     _: f64,
-    _: urdr::graph::guard::Target<'_>,
+    target: urdr::graph::guard::Target<'_>,
 ) -> Result<(), WriteError> {
     match meta.class {
-        Class::User | Class::System => Ok(()),
+        Class::User => Ok(()),
+        Class::System if meta.actor == "hub" && target.origin.is_none() => Ok(()),
         _ => Err(refused(GRANTS_ARE_THE_USERS)),
     }
 }
@@ -1668,7 +1671,11 @@ mod tests {
                     op(&mut tx, *origin, i)
                     // Dropped: rolled back, so every case starts from the same rows.
                 };
-                if meta.class == Class::User {
+                // the hub's own timer moves a stored grant's lifecycle (expires, retires it): the store lets the
+                // `hub` actor write a grant that exists, never make one
+                let hub_move =
+                    *who == "hub" && matches!(*what, "entity::update" | "entity::retire");
+                if meta.class == Class::User || hub_move {
                     assert_eq!(got, Ok(()), "{who}: {what}");
                 } else {
                     assert_eq!(
@@ -2621,6 +2628,8 @@ mod tests {
         let may = |conn: &Connection, c: &Caller, t: i64, ops: &[&str]| {
             may_write_task(conn, c, t, ops, NOW).unwrap()
         };
+        // "only I close my tasks" off: unset is on (fail closed), which makes status.done grants inert
+        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(false)));
         // no grant: nothing, for any op
         assert!(!may(&conn, &me, t1, &["note"]));
         assert!(may(&conn, &Caller::user(), tb, &["status.done"]));
@@ -2672,6 +2681,7 @@ mod tests {
         let mine = list(&conn, &me, &Filter::default(), NOW).unwrap();
         assert_eq!(mine.len(), 2, "{mine:?}");
         assert!(mine.iter().all(|g| g.access == Access::TaskWrite));
+        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(None));
     }
 
     #[test]
@@ -2792,6 +2802,9 @@ mod tests {
             What::Project(a),
             &["status.done", "note"],
         );
+        // unset is on (fail closed): the grant counts only while the setting is off
+        assert!(!may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
+        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(false)));
         assert!(may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
         crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(true)));
         assert!(!may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());

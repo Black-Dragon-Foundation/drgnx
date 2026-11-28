@@ -3523,7 +3523,7 @@ mod tests {
         )
         .await;
             assert_eq!(heard, 1);
-            // a project scope's grant is options:project; once is revoked at once (no tools: nothing proposed, and the
+            // a project scope's grant is options:project; once is spent at once (no tools: nothing proposed, and the
             // session hears that too)
             let card = setting_card(&w, "shared", "tab-width").await;
             settle(&w, &user(), card, "once".into(), at).await.unwrap();
@@ -3538,7 +3538,7 @@ mod tests {
                 "{:?}",
                 once.expires
             );
-            assert_eq!(once.status, "revoked");
+            assert_eq!(once.status, "spent");
             let heard = count(
             &w,
             "select count(*) from message where recipient = 'agent:s1' and text like '%allowed once: tab-width%'",
@@ -3551,11 +3551,13 @@ mod tests {
         )
         .await;
             assert_eq!(failed, 2);
+            let mut done = 0;
             for choice in ["refuse", "resolved"] {
                 let card = setting_card(&w, "global", "fill-column").await;
                 let r = settle(&w, &user(), card, choice.into(), at).await;
                 assert_eq!(r.unwrap(), json!({"settled": true}), "{choice}");
                 assert_ne!(card_state(&w, card).await, "open", "{choice}");
+                done = card;
             }
             assert_eq!(grants_now(&w).await.len(), 2);
             let refused = count(
@@ -3564,8 +3566,9 @@ mod tests {
         )
         .await;
             assert_eq!(refused, 2);
-            // settled once
-            let again = settle(&w, &user(), card, "session".into(), at).await;
+            // settled once (a card whose follow-up is done; one whose follow-up failed waits on the user again:
+            // `norn::lifecycle::card`)
+            let again = settle(&w, &user(), done, "session".into(), at).await;
             assert_eq!(again.unwrap(), json!({"settled": false}));
             assert_eq!(grants_now(&w).await.len(), 2);
         })

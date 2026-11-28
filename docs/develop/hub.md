@@ -1463,7 +1463,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `extensions/recommended` | user | `{ids: [string], version: natnum}` | `{}` | no |
 | `extensions/search` | user, agent | `{filters?: {archive?: string, bundled?: boolean, disabled?: boolean, enabled?: boolean, ids?: [string], installed?: boolean, keyword?: string, kind?: "package" \| "plugin" \| "module" \| "pack", packs?: boolean, plugins?: boolean, recommended?: natnum, unsigned?: boolean, updates?: boolean}, limit?: natnum, offset?: natnum, query?: string, sort?: "name" \| "downloads" \| "installed" \| "relevance" \| "updated"}` | `{rows: [Row], total: natnum}` | no |
 | `flakes/list` | user | `{}` | `{flakes?: [FlakeRow]}` | no |
-| `flakes/write` | user | `{op: "own", owner: string, test: string} \| {commit: string, op: "fixed", test: string}` | `{id: string}` | yes |
+| `flakes/write` | user | `{op: "own", owner: string, test: string} \| {commit: string, op: "fixed", test: string} \| {op: "wontfix", reason: string, test: string}` | `{id: string}` | yes |
 | `folds/load` | user | `{path: string, worktree: string}` | `{anchors: [Anchor]}` | no |
 | `folds/save` | user | `{anchors?: [{end: natnum, fold_kind?: string, hash: string, kind: "fold" \| "pin", name?: string, open?: boolean, start: natnum}], path: string, worktree: string}` | `boolean` | yes |
 | `forecast/accuracy` | user | `{profile?: Text, role?: Text}` | `{rows?: [AccuracyRow]}` | no |
@@ -1604,7 +1604,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `plugins/list` | user | `{}` | `{plugins?: [PluginRow]}` | no |
 | `presence/set` | user | `{away: boolean}` | `boolean` | no |
 | `queue/list` | user | `{}` | `{merges?: [MergeRow]}` | no |
-| `queue/write` | user | `{branch: string, head: string, op: "add", target: string, tasks?: [string], waits_for?: [string]} \| {id: string, op: "order", position: natnum} \| {id: string, op: "gating"} \| {id: string, op: "ready", run: string} \| {id: string, op: "refuse", reason: string}` | `{id: string}` | yes |
+| `queue/write` | user | `{branch: string, head: string, op: "add", repo: string, target: string, tasks?: [string], waits_for?: [string]} \| {id: string, op: "order", position: natnum} \| {id: string, op: "gating", run: string} \| {id: string, op: "ready", run: string} \| {id: string, op: "refuse", reason: string}` | `{id: string}` | yes |
 | `records/adopt` | user | `{dry_run?: boolean, ledgers?: boolean, paths: [AbsPath], root: AbsPath}` | `{adopted?: [AdoptedFile], dry_run: boolean, problems?: [AdoptProblem]}` | yes |
 | `records/claim` | user | `{agent?: string, paths: [AbsPath]}` | `{views: natnum}` | yes |
 | `records/conflict` | user | `{id: Id}` | `{at: number, file: string, graph: string, id: string, path: string}` | no |

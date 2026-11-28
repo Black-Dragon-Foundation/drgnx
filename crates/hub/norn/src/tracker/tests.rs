@@ -459,8 +459,10 @@ fn a_task_of_an_imported_plan_file_changes_only_through_plans_write() {
             status: Some("done".into()),
         },
     ));
+    // not adopted yet: read-only, and the refusal names the adopt command
     assert!(
-        t.starts_with("this comes from /w/alpha/docs/plans/x/p.md"),
+        t.contains("imported but not adopted")
+            && t.contains("records adopt /w/alpha/docs/plans/x/p.md"),
         "{t}"
     );
 }
@@ -1973,14 +1975,15 @@ fn a_task_write_grant_lifts_the_users_task_rules_one_operation_at_a_time() {
     assert!(no(fx.update(&a, &t, |f| f.title = Some("x".into()))).contains("permission"));
     assert!(no(fx.update(&a, &t, |f| f.status = Some("done".into()))).contains("the user closes"));
     assert!(
-        no(fx.update(&a, &t, |f| f.status = Some("blocked".into()))).contains("only in-review")
+        no(fx.update(&a, &t, |f| f.status = Some("dropped".into())))
+            .contains("only the user drops it")
     );
-    // update.title opens the title, not the body, not done
-    let g = fx.write_grant("a", What::Task(n), &["update.title", "status.blocked"]);
+    // update.title opens the title, not the body, not done (blocked is no status an update sets: dropped instead)
+    let g = fx.write_grant("a", What::Task(n), &["update.title", "status.dropped"]);
     ok(fx.update(&a, &t, |f| f.title = Some("renamed".into())));
     assert!(no(fx.update(&a, &t, |f| f.body = Some("x".into()))).contains("permission"));
     assert!(no(fx.update(&a, &t, |f| f.status = Some("done".into()))).contains("the user closes"));
-    ok(fx.update(&a, &t, |f| f.status = Some("blocked".into())));
+    ok(fx.update(&a, &t, |f| f.status = Some("dropped".into())));
     // another session has nothing
     assert!(no(fx.update(&b, &t, |f| f.title = Some("b".into()))).contains("permission"));
     // revoking takes effect on the next write

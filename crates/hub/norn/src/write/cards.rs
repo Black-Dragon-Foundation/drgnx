@@ -405,7 +405,7 @@ pub fn matrix_card(tx: &mut WTx<'_>, ask: MatrixAsk, now: f64) -> Result<i64, Co
 }
 
 /// The newest settled `matrix` card asking exactly ASK's question that the user did not allow within its window, at
-/// NOW: its id.  The question is the card's data less `once_window`; a no lasts that card's `once_window` seconds
+/// NOW: its id.  The question is the card's data less `once_window` and its lifecycle's `state`; a no lasts that card's `once_window` seconds
 /// (default [`DEFAULT_DECLINE_WINDOW`]) from its settle, as a yes does, and the same call then asks again.
 pub fn matrix_card_declined(
     tx: &mut WTx<'_>,
@@ -416,6 +416,8 @@ pub fn matrix_card_declined(
         let mut d = d.clone();
         if let Some(o) = d.as_object_mut() {
             o.remove("once_window");
+            // the card's lifecycle fields (`card::write`), not its question
+            o.remove("state");
         }
         d
     };
@@ -796,7 +798,7 @@ mod tests {
             assert_eq!(card_row(&c, id).2, "open", "{actor}");
         }
         let mut tx = tx_as(&mut c, "user", Class::User);
-        card_set(&mut tx, id, changes()[1].clone(), 3.0).unwrap();
+        card_set(&mut tx, id, changes()[0].clone(), 3.0).unwrap();
         tx.commit_for_test().unwrap();
         let level: String = c
             .query_row(

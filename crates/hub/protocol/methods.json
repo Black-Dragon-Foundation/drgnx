@@ -19398,7 +19398,7 @@
             "description": "One flake of the register.",
             "properties": {
               "commit": {
-                "description": "Fixed: the commit of the fix.",
+                "description": "Fixed or proved: the commit of the fix.",
                 "type": [
                   "string",
                   "null"
@@ -19413,7 +19413,7 @@
                 "type": "string"
               },
               "greens": {
-                "description": "Green runs since the fix.",
+                "description": "Green runs with the fix in their tree since it was fixed.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -19431,8 +19431,15 @@
                   "null"
                 ]
               },
+              "reason": {
+                "description": "Won't fix: why.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
-                "description": "`open`, `owned`, `fixed` or `proved`.",
+                "description": "`open`, `owned`, `fixed`, `proved` or `wontfix`.",
                 "type": "string"
               },
               "test": {
@@ -19472,7 +19479,7 @@
       "classes": [
         "user"
       ],
-      "doc": "the flake register changed: own a flake, or mark it fixed at a commit (proved by its green runs)",
+      "doc": "the flake register changed: own a flake, mark it fixed at a commit (proved by green runs with the fix), or won't fix with a reason",
       "name": "flakes/write",
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -19502,7 +19509,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The flake of TEST was fixed at COMMIT: its proof runs start.",
+            "description": "The flake of TEST was fixed at COMMIT: its proof runs start (green runs whose tree has COMMIT).",
             "properties": {
               "commit": {
                 "type": "string"
@@ -19519,6 +19526,28 @@
               "op",
               "test",
               "commit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The flake of TEST will not be fixed, for REASON (never empty): it ends.",
+            "properties": {
+              "op": {
+                "const": "wontfix",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "test": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "test",
+              "reason"
             ],
             "type": "object"
           }
@@ -31609,8 +31638,15 @@
                 "description": "The plan's head entity.",
                 "type": "string"
               },
+              "reason": {
+                "description": "What a waiting lane waits on, why it is paused or why it closed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
-                "description": "`working`, `waiting`, `paused` or `idle`.",
+                "description": "`working`, `waiting`, `paused`, `idle` or `closed`.",
                 "type": "string"
               },
               "uncommitted": {
@@ -36142,14 +36178,18 @@
                 "type": "string"
               },
               "gate_run": {
-                "description": "The green run that made it ready.",
+                "description": "The run gating it, or the green run that made it ready.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
               "head": {
-                "type": "string"
+                "description": "The head it is at, while open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "id": {
                 "type": "string"
@@ -36166,6 +36206,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "repo": {
+                "description": "The repository's common git dir (a merge is of one repository).",
+                "type": "string"
               },
               "sha": {
                 "description": "Landed: the target's head when it was seen there.",
@@ -36198,8 +36242,8 @@
             },
             "required": [
               "id",
+              "repo",
               "branch",
-              "head",
               "target",
               "state",
               "position"
@@ -36236,7 +36280,7 @@
         "oneOf": [
           {
             "additionalProperties": false,
-            "description": "A merge of BRANCH at HEAD into TARGET at the queue's end.",
+            "description": "A merge of BRANCH at HEAD into TARGET at the queue's end, in the repository REPO (a folder of it): a new\ngeneration when the pair's last merge landed or was refused; refused at once when TARGET is not an\nintegration branch.",
             "properties": {
               "branch": {
                 "type": "string"
@@ -36246,6 +36290,9 @@
               },
               "op": {
                 "const": "add",
+                "type": "string"
+              },
+              "repo": {
                 "type": "string"
               },
               "target": {
@@ -36266,6 +36313,7 @@
             },
             "required": [
               "op",
+              "repo",
               "branch",
               "head",
               "target"
@@ -36298,7 +36346,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The merge's gate is running on its head.",
+            "description": "The merge's gate RUN is running on its head (a queued merge only).",
             "properties": {
               "id": {
                 "type": "string"
@@ -36306,11 +36354,15 @@
               "op": {
                 "const": "gating",
                 "type": "string"
+              },
+              "run": {
+                "type": "string"
               }
             },
             "required": [
               "op",
-              "id"
+              "id",
+              "run"
             ],
             "type": "object"
           },
@@ -36338,7 +36390,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The merge leaves the queue for REASON.",
+            "description": "The merge leaves the queue for REASON (never empty); the tasks waiting on it are told.",
             "properties": {
               "id": {
                 "type": "string"
@@ -50181,5 +50233,5 @@
   "proto": 1,
   "proto_min": 1,
   "records": 2,
-  "schema": 16
+  "schema": 17
 }
