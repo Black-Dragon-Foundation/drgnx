@@ -741,7 +741,8 @@ mod tests {
                             "search.base",
                             "agents.plugins",
                             "agents.hook-rules",
-                            "agents.hook-rules-off"
+                            "agents.hook-rules-off",
+                            "work.integration-branches"
                         ]
                         .contains(&name),
                     "{name}"

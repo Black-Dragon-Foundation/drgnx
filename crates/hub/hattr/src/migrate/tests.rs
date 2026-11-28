@@ -19,13 +19,15 @@ fn the_old_defaults_convert_to_the_new_defaults() {
     // the same data as the shipped defaults.toml, table for table
     let (mut now, mut shipped) = (flat(&parse(&c.toml)), flat(&parse(DEFAULTS)));
     // the old file never held the three last-good settings (their default is empty), and `:caps ()` is no caps
-    // nor the two store settings that became files (`records.adopt`, `work.only-user-closes`)
+    // nor the two store settings that became files (`records.adopt`, `work.only-user-closes`), nor the settings made
+    // after it (`work.integration-branches`)
     for k in [
         ".ai.providers",
         ".ai.roles",
         ".sandbox.proxy-pinned-addresses",
         ".records.adopt",
         ".work.only-user-closes",
+        ".work.integration-branches",
     ] {
         shipped.remove(k);
     }
