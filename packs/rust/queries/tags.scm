@@ -108,6 +108,13 @@
     (#match? @name "^[A-Z]")
     (#not-eq? @name "Self")) @reference.type
 
+; a capitalised qualifier inside a macro's tokens (`vec![DocSource::new(e)]`): a name right before `::`
+(token_tree
+    (identifier) @name
+    .
+    "::"
+    (#match? @name "^[A-Z]")) @reference.type
+
 ; a capitalised qualifier reached through modules (`engine::KeepWarm::Always`, `sources::DocSource::new`)
 (scoped_identifier
     path: (scoped_identifier
