@@ -1,4 +1,4 @@
-{"scenario": "records/an-agent-write-to-a-view-is-refused", "requires": ["v1", "test-hooks"], "doc": "An adopted plan is written from its records only: a hub-run agent's fs/write_text_file to it is refused, the refusal names the tools that change the records (task_write, records_write), and the file keeps its text; a write to a file that is no view goes through."}
+{"scenario": "records/an-agent-write-to-a-mirror-is-refused", "requires": ["v1", "test-hooks"], "doc": "An adopted plan is a mirror, written from its records only: a hub-run agent's fs/write_text_file to it is refused, the refusal names the tools that change the records (task_write, records_write), and the file keeps its text; a write to a file that is no mirror goes through."}
 {"do": "root"}
 {"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}

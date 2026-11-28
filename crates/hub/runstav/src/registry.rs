@@ -517,7 +517,7 @@ mod tests {
     ];
 
     /// The agent core's methods that write (agent system part 1, Task 0), besides `agents/*` and `job/*`.
-    const CORE_WRITES: [&str; 24] = [
+    const CORE_WRITES: [&str; 25] = [
         "agents/move",
         "agents/role",
         "exec/bump",
@@ -537,6 +537,7 @@ mod tests {
         "records/adopt",
         "records/claim",
         "records/release",
+        "records/saved",
         // a hook's report of an outside agent's edits (work tracking §5.7)
         "records/edited",
         // the merge queue (work tracking §5.3)

@@ -71,8 +71,8 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   that is now skipped is forgotten at the next full import, like a deleted one; a sync never reads or rewrites a file
   over the limit, nor one that became git-ignored (its adoption mark holds the root whose rules are asked, whether an import or a `records/write` adopted it). `--path` on a skipped file is refused (`FILE is over 2 MiB` / `FILE is git-ignored`).
 - **Not for this project.** `records/forget-root {root}` (the user only; `ratatoskr graph forget-root ROOT`) retires
-  every record of a file under ROOT, with the links and rulings those files made and their marks (base, view,
-  adoption), and turns ROOT's `records.adopt` off. It answers `{pieces, files}`. No file is read, written or touched:
+  every record of a file under ROOT, with the links and rulings those files made and their mirror rows
+  (detached, `forgot`), and turns ROOT's `records.adopt` off. It answers `{pieces, files}`. No file is read, written or touched:
   their bytes and times stay as they were. While `records.adopt` is off, an import of ROOT or of a folder inside it is
   refused (`not-allowed`); `records/import {root, adopt: true}` (`import-records --adopt`) turns it on again and adopts
   the root afresh (a new backup, a new notice). An import of a folder above a forgotten one adopts nothing under the
@@ -97,9 +97,8 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   folder, or equal to its source (by its text or through links), stops the import with an error and nothing is written.
   The first adoption of a file also copies the graph store there (`work.db`, `vacuum into`). A dry run reads and counts
   and writes nothing.
-- **The notice.** A file's first adoption sends `records-notice {root, files, backup}` (the editor shows it once) and
-  then marks the file adopted (`kv` `records-adopted:PATH`); no file is rewritten before its mark (a sync says
-  `Waiting`). Adoption itself writes no byte: an unchanged graph renders the file as it is.
+- **The notice.** A file's first import sends `records-notice {root, files, backup}` (the editor shows it once). An
+  import writes no byte: an imported file is never written by the hub.
 - **Pieces.** `saga::import::ops(doc, source)` turns a file into ordered pieces; each piece is one entity
   (`Origin::Imported`, `source = records:<hash of the path>`) whose `body` is the piece's raw text: a plan is its head
   (`plan`), one `task` per task (heading, body and the sections after it) and its tail; a ledger a head and one
@@ -156,50 +155,66 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   keyed) and makes the graph hold the file's text in one transaction (`structure::apply_text`: edited pieces update
   their records, new ones are created, gone ones retired, pieces take the file's order as `seq`). The file is never
   written, and its text wins. A mirror is never read this way (the walker lists it as it is).
-- **When it runs.** The follower (`records::follow`) syncs every file 300 ms after the last write of the front's
-  methods; `records/status` and an import sync too. Newly flagged records are sent as `records-conflict {path, ids}`.
+- **When it runs.** The mirrors' task (`ratatoskr::records::watch`) runs a pass (`stjorn::records::pass`) 300 ms after
+  the last write of the front's methods: every imported file is read one way; `records/status` and an import read too.
 - **Resolving.** `records/resolve {id, keep: file|graph}` (the user) or the tool `record_conflict_resolve` (a manager
   or worker, under the matrix's `graph.change`, only for files under its own project's root; `record_conflict_read` /
-  `records/conflict` show both versions). `file`: the file's text becomes the record's (its status read from it);
-  `graph`: the base takes the file's text, so the next sync sees only the graph changed and writes the graph's version
-  back. Either clears the flag. An agent never keeps a file's change to a user-only field
-  (`saga::user_only::USER_ONLY_FIELDS`, now `matrix`); the user may.
-- **Never committed.** The hub runs no git on view files. The files stay modified in the work tree; committing them
+  `records/conflict` show both versions) answers a held mirror's piece conflict. `file`: the file's text becomes the
+  record's (its status read from it); `graph`: the record's text stays and the mirror is rendered again. An agent
+  never keeps a file's change to a user-only field (`saga::user_only::USER_ONLY_FIELDS`, now `matrix`); the user may.
+- **Never committed.** The hub runs no git on record files. The files stay modified in the work tree; committing them
   is the user's.
 
-## Records and their views
+## Records and their mirrors
 
-An **adopted** plan, spec or decision record is no longer merged with its file: its records are the source, and the
-file is their view (`stjorn::records::{adopt, render, watch}`).
+An **adopted** plan, spec or decision record is a mirror: its records are the source, and the hub writes the file
+from them (`stjorn::records::{adopt, mirror, worker, render}`).
+
+- **One row, one writer.** Each mirror is one `mirror` row (path, head, state, `data` the state's fields, `ver`), with
+  its stored edits in `mirror_edit`, its open claims in `mirror_claim` and the copies a privacy change kept in
+  `held_copy` (norn `migrate18`). The state is `stjorn::records::mirror::State`: `rendering {target, stamps, expect,
+  cause}` (committed before the file is written), `clean {rendered, stamps, renders}`, `applying {edit, author}` (the
+  bytes stored first), `held {why, edit}` and `detached {why: forgot | ignored | too-big}`. `mirror::put` is its only
+  writer and refuses a move not in `mirror::EXITS`. The pieces' `data.records.mirror` mark is a write-through index of
+  the row. Moves run one at a time, in order (the mirrors' queue).
+- **A held mirror's file is never written.** It waits only on the user: `agent-wrote` (a change made under an agent's
+  claim, its bytes kept), `parse` (every problem named), `piece-conflict` (a piece the file and the records both
+  changed, by text digests), `looks-like-checkout` (bytes equal to an older render), `needs-confirm` (an unclaimed
+  change of a field only the user may set, until the user confirms it), `read-only` (a
+  decision's mirror) or `blocked` (a `**Status:** blocked — x` the task's lifecycle refuses). The user answers with
+  `records/resolve`, or edits again.
 
 - **Adopting, once.** `records/adopt {root, paths, dry_run?, ledgers?}` (the user; `ratatoskr records adopt PATH…
   [--root ORG] [--dry-run] [--ledgers]`) parses each file into records (statuses through `saga::status::adopt_status`: `review` becomes
-  `in-review`, every synonym is mapped) and marks every piece `data.records.view = true`. A file with a word that maps
-  to no status is not adopted: the report names the file, the task, the line and the word, and the CLI exits 1. A
-  file the personal-notes rule denies is refused unread. `records/views` (`ratatoskr records views [--json]`) lists the
-  views: `{views: [{path, entity, last_render}]}`.
-- **After adoption** the walker (`records/import`, `import_core`) reads the file no more (its row is `0/0`), and a
-  missing view is never forgotten (`forget_gone`): it is written again from its records.
-- **Rendering.** After a change to a view's records the file is written again from them (`render::render_view`):
-  the graph's statuses into the pieces' text, the pieces in order, an atomic replace, and only when the bytes differ.
-  Each render's digest is kept, newest first (32), with each piece's version and text digest (`kv`
-  `records-rendered:PATH`).
-- **Who edits a view.** The user, by hand; agents never (they use `task_write`, `plans/write`, `records/write`). The
-  watcher (`records::watch_views`, a 2 s poll of the views' size and mtime, the caller of `Views::on_change`) reads a
-  changed view and, in order (`watch::on_view_changed`):
-  1. bytes of the last render are the hub's own; bytes of an earlier render are a git checkout, and the current
-     render is written back;
-  2. a file claimed within 120 s (`records/claim {paths, agent?}`, or `report_edit` with `claim: true`, an `edit` event
-     with `claim: true`) was changed by an agent's command: not applied, a `rule` note on the head, then the render;
-  3. a text that does not parse (an unknown status word, a task heading removed) is refused: a `rule` note names every
-     problem, and the render is written back;
-  4. a piece the edit changed whose record moved since the last render keeps the record: the file's text becomes a
-     `records-conflict` note on the piece;
-  5. the rest is applied in the user's class, and every task whose status changed runs the tracker's notices (closing a
-     blocker sends now-ready).
-  A deleted view is written again (a `rule` note; tasks are set to dropped, never deleted). At the hub's start
-  `records::follow` reconciles every view against its last render first, so an edit made while the hub was down is
-  applied then.
+  `in-review`, every synonym is mapped), makes each file a `clean` mirror and marks its pieces
+  `data.records.mirror`. A file with a word that maps to no status is not adopted: the report names the file, the
+  task, the line and the word, and the CLI exits 1. A file the personal-notes rule denies is refused unread.
+  `records/write` and `plans/write` make their new files mirrors from the start. `records/mirrors` (`ratatoskr records
+  mirrors [--json]`) lists every row: `{mirrors: [{path, entity?, state, reason?, last_render?}]}`.
+- **After adoption** the walker (`records/import`, `import_core`) reads the file no more: it lists a mirror as it is.
+- **Rendering.** After a change to a mirror's records it is rendered (`Rendering` committed first, the text and the
+  pieces' stamps read in one snapshot). The text goes to a swap file beside the mirror, which is exchanged with it
+  (`eitri::exchange`), so the bytes it displaced are never lost: bytes other than the ones the row expected are a
+  save that raced the render and are seen as an edit. Then `clean`, with the last 32 render digests.
+- **Who edits a mirror.** The user, by hand; agents never (they use `task_write`, `plans/write`, `records/write`).
+  The mirrors' one task (`ratatoskr::records::watch`) hears the OS (`notify` on the mirrors' folders, not recursive,
+  no poll; an overflow is a rescan of every mirror) and sends each change to the worker as `FileSeen` by the agent of
+  an open claim, else by nobody (`records/saved` sends the user's own saves as the user's). The bytes are stored
+  (`mirror_edit`) before anything else; then one transaction parses them, compares each piece's text digest with its
+  stamp, and applies, holds or renders:
+  1. bytes equal to an older render are a checkout: held (`looks-like-checkout`), never silently reverted;
+  2. a change under an agent's claim is held with its bytes (`agent-wrote`);
+  3. a text that does not parse is held (`parse`), every problem named;
+  4. a piece whose record changed since its stamp too is held (`piece-conflict`);
+  5. an unclaimed change of a field only the user may set is held (`needs-confirm`); a refused `blocked` line is held
+     (`blocked`);
+  6. the rest is applied in the user's class (an unclaimed change as nobody's), the task moves go through their
+     lifecycles with their notices in the same transaction, and the mirror is rendered again.
+- **The restart story** (from the row alone, the file only compared with what the row names): `rendering`: the file
+  equal to the target is written, equal to what was expected is written again, else seen as an edit; `applying`: the
+  stored edit is applied again (applied pieces equal their records); `clean`: a file other than the render is an
+  edit by nobody; `held`: kept, the file untouched, unless it changed again; `detached`: nothing. Every open claim
+  ends. A restart twice is a restart once.
 - **Outside agents.** The hub writes the mirrors list `<hub state>/records/mirrors.json` (`{mirrors: [PATH…]}`,
   `stjorn::records::worker::write_list`) whenever the set of mirrors changes: the mirrors' task writes it after each
   pass and each change it sends (`ratatoskr::records::watch`). The harness hooks read it as it is, with no age check:
@@ -216,10 +231,10 @@ file is their view (`stjorn::records::{adopt, render, watch}`).
   the hook adds one when a shell command changed a tracked source file outside `cargo fmt`, a registered generator and
   the check scripts. Files no lane holds are in the event only.
 - **Hub-run agents.** Their file writes come through the ACP client's `fs/write_text_file` (einherjar
-  `Session::write_file`) or a project chat's pair door; both ask `adopt::view_refusal` first, and a view is refused
+  `Session::write_file`) or a project chat's pair door; both ask `adopt::mirror_refusal` first, and a mirror is refused
   (`-32000`) with the tools that change its records.
 - **Ledgers.** A plan's `<x>.ledger.md` adopts too: its head and sections are notes (`data.kind = "ledger"`), each
-  `about` the head of the plan `<x>.md`, and the view renders from them byte for byte. Ledgers are not adopted until
+  `about` the head of the plan `<x>.md`, and the mirror renders from them byte for byte. Ledgers are not adopted until
   the user turns that on: `records/adopt` refuses a `*.ledger.md` by its name, the problem naming the option, unless
   `ledgers: true` (`ratatoskr records adopt --ledgers`) asks for them.
 - **Owned paths.** An adopted task keeps its `**Files:**` paths as `data.files`, and the plan's head keeps the lanes'
@@ -383,13 +398,13 @@ answers the head, every section (`key`, `id`, `heading`, `body`, `conflict`), th
 - **New record:** `path`, `title` and a project (an agent's is its own) are needed and `base_version` is 0. `path` is
   exactly `docs/specs/<repo>/<name>.md` (or `docs/decisions/…`; `docs/plans/…` for a plan) under the project root: plain
   components of letters, digits, `.`, `_`, `-`; `.md` in lower case; no link on the way, no nested `.git`, not there yet.
-  The hub creates the file with `create_new` from `saga::spec::new_text`, imports it as the caller and marks it adopted,
-  in one transaction. A failed import removes the file.
+  The hub creates the file with `create_new` from `saga::spec::new_text`, imports it as the caller and makes it a
+  mirror, in one transaction. A failed import removes the file.
 - **Existing record:** `base_version` must equal the file's current version, else `held: the record changed since
   version B (now V); read it again` and nothing is written. A section with a `key` is replaced; one without is new,
   after `after` or last; `remove` drops sections; an unknown key, a heading with a line break or a leading `#`, or a
-  body holding a level-2 heading outside a fence is refused. The change is one transaction as the caller; the next
-  sync writes the file, merges a hand edit of another section and flags a section changed in both places.
+  body holding a level-2 heading outside a fence is refused. The change is one transaction as the caller; the
+  mirror is rendered after it (a hand edit not seen yet is seen first, and a section changed in both places is held).
 - **Agents:** the matrix's `graph.change` is needed. An agent's record starts `proposed`; moving it to approved
   (`done`, `approved`, `accepted`) also needs `task.done`, which a worker never has. A text that sets a user-only field
   (`matrix: …`) is refused. An agent reaches the records of files under its own project root only: a piece of no
@@ -399,12 +414,13 @@ answers the head, every section (`key`, `id`, `heading`, `body`, `conflict`), th
 - **Outside agents** (bound by the user: [coordination.md](coordination.md), "Binding an outside agent") write as
   their own `ext:…` actor. Rewriting a record whose pieces they did not all create is `graph.change` at most Ask: a
   card, and nothing is written until the user answers; they never approve one.
-- **A plan's view file:** `plans/write` takes the same `path` for a new plan (`docs/plans/<repo>/<name>.md`; an agent's new
-  plan needs it). On a plan that has a view file, a task's title, body and steps change its piece too (the body
-  keeps its `**Label:**` paragraphs and replaces its prose; the steps replace its steps), so the file shows it at the next
-  sync and a hand edit of another task in the file is kept.
-- **Known limit:** an agent that edits a record file directly (file tools) is read by the sync as a hand edit, outside
-  the matrix. Agents are told to write through `records_write` and `plan_write`.
+- **A plan's mirror:** `plans/write` takes the same `path` for a new plan (`docs/plans/<repo>/<name>.md`; an agent's new
+  plan needs it), and the file is a mirror from the start. On a plan with a mirror, a task's title, body and steps
+  change its piece too (the body keeps its `**Label:**` paragraphs and replaces its prose; the steps replace its
+  steps), so the mirror is rendered with it, and a hand edit of another task in the file is applied first.
+- **Agents and files:** an agent's file edit of a mirror is refused (the hub's own agents by `mirror_refusal`, outside
+  agents by the org's hook), and a shell command's change under its claim is held. Agents write through
+  `records_write` and `plan_write`.
 
 ## Templates and the review gate
 
@@ -425,15 +441,17 @@ Nothing is written when either refuses. The gate holds for every caller, the use
 `proposed` unless it names another status, so a new design spec is written with `status: draft` and proposed after its
 review. Approval stays the user's (above). Specs with no template, and every other move, pass.
 
-## Decisions as views
+## Decisions as mirrors
 
 Every live decision (`decision:N`, as `record_decision` made it) is rendered as a file under the org folder:
 `docs/decisions/<repo>/NNNN-<slug>.md` (`stjorn::records::render::render_decision`), where `<repo>` is the repository
 under the org folder the decision's `paths` name first, else the org folder's own name. The file holds the title, the
-status, kind, origin, author, task and paths, the reason, and the sources (the user's words quoted). The follower
-renders them after a write, once the user adopted the org's views (the org folder is the one above the views'
-`docs/`); with no adopted view nothing is rendered. A file is replaced atomically, only when its bytes change, so
-Hrafn indexes each decision like any doc. These files are views only: an edit of one is not read back.
+status, kind, origin, author, task and paths, the reason, and the sources (the user's words quoted). The pass
+renders them after a write, once the user adopted the org's mirrors (the org folder is the one above the mirrors'
+`docs/`); with no adopted mirror nothing is rendered. Each is a read-only mirror (row kind `decision`): rendered by
+the same move as every mirror, only when its bytes change, so Hrafn indexes each decision like any doc. A hand edit
+of one is held with its bytes (`read-only`) and never applied: a decision changes through its tools. The walker never
+imports a decision's mirror.
 
 ## Estimates and actuals
 

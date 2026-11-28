@@ -11,9 +11,9 @@
 //!   plan file; `done` ticks the task's steps too, so the file and the graph agree.
 //! - `records status [PATH]` lists the record view files and their conflicts, `records conflict ID` shows a conflicted
 //!   record's file text and graph version, `records resolve ID --keep file|graph` keeps one (`records/status|conflict|resolve`).
-//! - `records adopt PATH... [--root ORG] [--dry-run] [--ledgers]` adopts plans, specs and decision records as views of
-//!   their records (`records/adopt`; exit 1 when a file was refused, each problem named; a `*.ledger.md` only with
-//!   `--ledgers`), `records views` lists them, `records claim
+//! - `records adopt PATH... [--root ORG] [--dry-run] [--ledgers]` adopts plans, specs and decision records as mirrors
+//!   of their records (`records/adopt`; exit 1 when a file was refused, each problem named; a `*.ledger.md` only with
+//!   `--ledgers`), `records mirrors` lists them with their states (`records/mirrors`), `records claim
 //!   PATH... [--agent ID]` claims the mirrors a shell command is about to change (`records/claim`, the org hook's,
 //!   before the command) and `records release PATH... [--agent ID]` ends the claim after it (`records/release`; with
 //!   no path and `--agent ID`, the agent's session ended: all its claims), and
@@ -56,7 +56,7 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr records conflict ID [--json]\n\
     \x20      ratatoskr records resolve ID --keep file|graph [--json]\n\
     \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--ledgers] [--json]\n\
-    \x20      ratatoskr records views [--json]\n\
+    \x20      ratatoskr records mirrors [--json]\n\
     \x20      ratatoskr records claim PATH... [--agent ID] [--json]\n\
     \x20      ratatoskr records release PATH... [--agent ID] [--json]\n\
     \x20      ratatoskr records release --agent ID [--json]\n\
@@ -147,8 +147,8 @@ pub enum Sub {
         /// `*.ledger.md` files adopted too (`--ledgers`).
         ledgers: bool,
     },
-    /// The adopted views (`records/views`).
-    RecordsViews,
+    /// The mirrors and their states (`records/mirrors`).
+    RecordsMirrors,
     /// Mirror files a shell command is about to change, claimed (`records/claim`); or, after it ran, released
     /// (`records/release`).
     RecordsClaim {
@@ -373,7 +373,7 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             dry_run: std::mem::take(&mut dry_run),
             ledgers: std::mem::take(&mut ledgers),
         },
-        ("records", ["views"]) => Sub::RecordsViews,
+        ("records", ["mirrors"]) => Sub::RecordsMirrors,
         // a release with no path is the session's end: the agent's every claim, so it names the agent
         ("records", ["release"]) => Sub::RecordsClaim {
             paths: Vec::new(),
@@ -757,18 +757,22 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             }
             Ok((out, a.clone(), problems.is_empty()))
         }
-        Sub::RecordsViews => {
-            let a = hub("records/views", json!({}))?;
+        Sub::RecordsMirrors => {
+            let a = hub("records/mirrors", json!({}))?;
             let mut out = String::new();
-            for v in a["views"].as_array().into_iter().flatten() {
+            for v in a["mirrors"].as_array().into_iter().flatten() {
+                let state = match v["reason"].as_str() {
+                    Some(r) => format!("{} ({r})", v["state"].as_str().unwrap_or("?")),
+                    None => v["state"].as_str().unwrap_or("?").to_owned(),
+                };
                 out.push_str(&format!(
-                    "{}  {}\n",
+                    "{}  {state}  {}\n",
                     v["path"].as_str().unwrap_or("?"),
-                    v["entity"].as_str().unwrap_or("?")
+                    v["entity"].as_str().unwrap_or("-")
                 ));
             }
             if out.is_empty() {
-                out.push_str("no adopted views\n");
+                out.push_str("no mirrors\n");
             }
             Ok((out, a, true))
         }
@@ -1185,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn records_adopt_views_and_claim_call_the_hubs_methods() {
+    fn records_adopt_mirrors_claim_and_release_call_the_hubs_methods() {
         let c = p(
             "records",
             &["adopt", "/o/docs/plans/a.md", "--root", "/o", "--dry-run"],
@@ -1253,7 +1257,23 @@ mod tests {
             )]
         );
         assert!(p("records", &["release"]).is_err());
-        assert_eq!(p("records", &["views"]).unwrap().sub, Sub::RecordsViews);
+        assert_eq!(p("records", &["mirrors"]).unwrap().sub, Sub::RecordsMirrors);
+        let (r, seen) = run_fake(
+            &Sub::RecordsMirrors,
+            vec![Ok(json!({"mirrors": [
+                {"path": "/o/docs/plans/a.md", "entity": "plan:rec-a", "state": "held", "reason": "agent-wrote"},
+                {"path": "/o/docs/plans/b.md", "entity": "plan:rec-b", "state": "clean"}]}))],
+        );
+        assert_eq!(seen, [("records/mirrors".into(), json!({}))]);
+        let text = r.unwrap().0;
+        assert!(
+            text.contains("/o/docs/plans/a.md  held (agent-wrote)  plan:rec-a"),
+            "{text}"
+        );
+        assert!(
+            text.contains("/o/docs/plans/b.md  clean  plan:rec-b"),
+            "{text}"
+        );
         assert!(p("records", &["status", "--dry-run"]).is_err());
         assert!(p("records", &["adopt"]).is_err());
     }

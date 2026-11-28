@@ -36,7 +36,7 @@ use saga::{status, view};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use structure::{apply_acts, diff, link_structure};
 use urdr::graph::entity::{self, Changes, EntityNew, Origin};
@@ -2504,30 +2504,79 @@ pub async fn adopt_files(
     })
 }
 
-/// `records/views`: every mirror that is not detached, from its row (the digest of its last render when it is clean).
-pub async fn adopted_views(
+/// PATH's mirror row as the wire shows it.
+async fn mirror_row(
+    db: &CoordDb,
+    path: &Path,
+    state: &mirror::State,
+) -> Result<runstav::methods::records::MirrorRow, Error> {
+    Ok(runstav::methods::records::MirrorRow {
+        path: path.to_string_lossy().into_owned(),
+        entity: mirror::head(db, path).await.map_err(structure::wire_of)?,
+        state: state.word().into(),
+        reason: state.reason().map(str::to_owned),
+        last_render: match state {
+            mirror::State::Clean { rendered, .. } => Some(rendered.clone()),
+            _ => None,
+        },
+    })
+}
+
+/// `records/mirrors`: every mirror, from its row (its state, a held one's reason, its last render when clean).
+pub async fn mirrors(
     f: &dyn Host,
     _: &Caller,
     _: runstav::methods::Empty,
-) -> Result<runstav::methods::records::AdoptedViews, Error> {
-    use runstav::methods::records::{AdoptedView, AdoptedViews};
+) -> Result<runstav::methods::records::Mirrors, Error> {
     let db = &f.writer().db;
-    let mut views = Vec::new();
+    let mut mirrors = Vec::new();
     for (path, state) in mirror::all(db).await.map_err(structure::wire_of)? {
-        let Some(entity) = mirror::head(db, &path).await.map_err(structure::wire_of)? else {
-            continue;
-        };
-        let last_render = match state {
-            mirror::State::Clean { rendered, .. } => Some(rendered),
-            _ => None,
-        };
-        views.push(AdoptedView {
-            path: path.to_string_lossy().into_owned(),
-            entity,
-            last_render,
-        });
+        mirrors.push(mirror_row(db, &path, &state).await?);
     }
-    Ok(AdoptedViews { views })
+    Ok(runstav::methods::records::Mirrors { mirrors })
+}
+
+/// `records/saved`: the user saved the mirror files PATHS by hand (the editor's save): each change is seen as the
+/// user's, through the mirrors' worker; the answer is each mirror's row after it.  A path that is no mirror is left
+/// out.
+pub async fn saved(
+    f: &dyn Host,
+    _: &Caller,
+    p: runstav::methods::records::SavedParams,
+) -> Result<runstav::methods::records::Mirrors, Error> {
+    let db = f.writer().db.clone();
+    // the worker's moves are told once the saves are taken (the broadcast is the host's, the worker's emit is 'static)
+    let told: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let w = worker::Worker::start(db.clone(), hub_dir(f)?, {
+        let told = told.clone();
+        Arc::new(move |name: &str, body| saman::lock(&told).push((name.to_owned(), body)))
+    });
+    let mut mirrors = Vec::new();
+    for a in &p.paths {
+        let path = lexical(Path::new(a.as_str()));
+        if mirror::state(&db, &path)
+            .await
+            .map_err(structure::wire_of)?
+            .is_none()
+        {
+            continue;
+        }
+        let s = w
+            .send(
+                &path,
+                mirror::Event::FileSeen {
+                    author: mirror::Author::User,
+                },
+            )
+            .await
+            .map_err(structure::wire_of)?;
+        mirrors.push(mirror_row(&db, &path, &s).await?);
+    }
+    let heard = std::mem::take(&mut *saman::lock(&told));
+    for (name, body) in heard {
+        f.broadcast(&name, body);
+    }
+    Ok(runstav::methods::records::Mirrors { mirrors })
 }
 
 /// `records/claim`: AGENT's claim on the mirrors among PATHS, opened before its command runs (a `mirror_claim` row,

@@ -180,13 +180,17 @@ pub struct Resolved {
     pub path: String,
 }
 
-/// The `records-conflict` event: records of a file both its file and the graph changed, newly flagged.
+/// The `mirror-state` event: a mirror moved (one per move).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RecordsConflict {
+pub struct MirrorState {
     pub path: String,
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub ids: Vec<String>,
+    /// `rendering`, `clean`, `applying`, `held` or `detached`.
+    pub state: String,
+    /// Why a held mirror waits (`agent-wrote`, `parse`, `piece-conflict`, `looks-like-checkout`, `needs-confirm`,
+    /// `read-only`, `blocked`); none otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The `records-notice` event: a project's record files were adopted, once per root; the hub rewrites none of them
@@ -200,15 +204,6 @@ pub struct RecordsNotice {
     /// Where the files and the graph store were copied first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
-}
-
-/// The `view-written` event.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ViewWritten {
-    pub path: String,
-    pub kind: RecordKind,
-    pub hash: String,
 }
 
 /// What a written record is.
@@ -366,21 +361,34 @@ pub struct AdoptReport {
     pub problems: Vec<AdoptProblem>,
 }
 
-/// One adopted view: its file, the entity it shows and the digest of its last render.
+/// One mirror, from its row: its file, the entity it shows (none once detached), its state, why it waits when held,
+/// and the digest of its last render when it is clean.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AdoptedView {
+pub struct MirrorRow {
     pub path: String,
-    pub entity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    /// `rendering`, `clean`, `applying`, `held` or `detached`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_render: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AdoptedViews {
+pub struct Mirrors {
     #[serde(default, deserialize_with = "null_as_empty")]
-    pub views: Vec<AdoptedView>,
+    pub mirrors: Vec<MirrorRow>,
+}
+
+/// `records/saved`: mirror files the user saved by hand (the editor's save, the user's own command).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SavedParams {
+    pub paths: Vec<AbsPath>,
 }
 
 /// `records/claim` and `records/release`: the files a command is about to change, or has changed, and who runs it.
@@ -508,9 +516,14 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "plans, specs and decision records adopted once: the records become the source and each file their view (a file with a status word that maps to none is refused, every problem named)",
         ),
         method!(
-            "records/views", RecordsViews(Empty) -> AdoptedViews,
+            "records/mirrors", RecordsMirrors(Empty) -> Mirrors,
             classes: [User], writes: false,
-            doc: "the adopted views: each file, the entity it shows, the digest of its last render",
+            doc: "every mirror from its row: the file, the entity it shows, its state (rendering, clean, applying, held, detached), why a held one waits, the digest of its last render",
+        ),
+        method!(
+            "records/saved", RecordsSaved(SavedParams) -> Mirrors,
+            classes: [User], writes: true,
+            doc: "mirror files the user saved by hand: each change is the user's (applied, or held only for a text that does not parse, a conflict or a checkout), answered with the mirrors' rows after it",
         ),
         method!(
             "records/claim", RecordsClaim(ClaimParams) -> Claimed,
