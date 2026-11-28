@@ -442,13 +442,29 @@ pub async fn catch_up(store: &CodeStore, listed: &[Listed], at: i64) -> Result<u
         .await?)
 }
 
-/// The files an edit's pass wrote since SINCE (milliseconds), newest first, whose keys CACHE lacks.
+/// The files an edit wrote since SINCE (milliseconds), newest first, whose keys CACHE lacks: the base's that an edit's
+/// pass wrote, and a worktree's that its saves re-checked ([`stamp_edits`]).
 pub async fn fresh_of(
-    _store: &CodeStore,
-    _cache: &VectorCache,
-    _since: i64,
+    store: &CodeStore,
+    cache: &VectorCache,
+    since: i64,
 ) -> Result<Vec<String>, StoreError> {
-    Ok(Vec::new())
+    store
+        .attach_cache(cache.path(), move |c| {
+            let mut st = c.prepare(
+                "select f.path, max(f.edit_at) as at from file f
+                 where f.edit_at >= ?1
+                   and exists (select 1 from chunk k where k.path = f.path and k.blob = f.blob and k.embed = 1
+                                 and not exists (select 1 from vc.chunk_vec v where v.key = k.key))
+                 group by f.path
+                 order by at desc, f.path",
+            )?;
+            let rows = st
+                .query_map([since], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
 }
 
 /// Tier 1's pass over LISTED (the file list, or why it could not be read), the one writer of the base's rows: see
@@ -483,6 +499,27 @@ pub async fn apply(
         tracing::warn!("search: tier 1's failure could not be stored: {w}");
     }
     Err(e)
+}
+
+/// A worktree's saves of PATHS, re-checked into TREE's rows, are an edit at AT: they are fresh in its view. (Its
+/// overlay's freshness is its own batch: the overlay's writer takes this over.)
+pub async fn stamp_edits(
+    store: &CodeStore,
+    tree: crate::TreeId,
+    paths: &[String],
+    at: i64,
+) -> Result<(), StoreError> {
+    let paths = paths.to_vec();
+    Ok(store
+        .handle()
+        .write(move |c| {
+            let mut st = c.prepare("update file set edit_at = ?3 where tree = ?1 and path = ?2")?;
+            for p in &paths {
+                st.execute(params![tree.0, p, at])?;
+            }
+            Ok(())
+        })
+        .await?)
 }
 
 /// KEY of KIND is skipped for the fingerprint FP (hex) for REASON at NOW (milliseconds).

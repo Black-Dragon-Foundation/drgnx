@@ -1,11 +1,11 @@
-//! The file watcher behind a trait: what the shell feeds [`crate::fresh::Settle`], and what the edit history reads.
+//! The file watcher behind a trait: what marks tier 1's dirty set ([`crate::state`]), and what the edit history reads.
 //!
 //! One watcher instance serves a project and all its trees (the main checkout and its worktrees). Events carry the
 //! key of the tree they belong to ([`Router`] decides: the longest registered root wins, so a nested worktree's file
 //! goes to the worktree, never to main). On Linux and Android the backend is `inotify` driven directly with a mask of
 //! our own (`InotifyWatch`: no `IN_OPEN`, no `IN_MODIFY`), one non-recursive watch per directory git does not ignore
 //! (the [`Walker`]); on macOS it is `notify`'s FSEvents (`NotifyWatch`, one `paths_mut` batch per change). The quiet
-//! period and the wait for the lock are the settle core's, not the watcher's.
+//! period and the wait for the lock are the due query's (`state::due`), not the watcher's.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -27,21 +27,6 @@ pub enum WatchEvent {
     /// The branch BRANCH, one the watcher was asked to watch itself ([`Watch::watch_ref`]), moved: whatever tree is
     /// on it, or none (a merge made in a worktree the hub does not watch).
     Ref { branch: String },
-}
-
-impl WatchEvent {
-    /// What this event means for the main checkout's tier 1. Events of other trees wake nothing there (a save in a
-    /// worktree must not cost main a full listing); an overflow re-lists.
-    pub fn main_fresh(&self) -> Option<crate::fresh::Fresh> {
-        use crate::fresh::Fresh;
-        match self {
-            WatchEvent::File { tree, rel } if tree == MAIN_TREE => Some(Fresh::Save(rel.clone())),
-            WatchEvent::Git { tree } if tree == MAIN_TREE => Some(Fresh::Git),
-            WatchEvent::Lock { tree, held } if tree == MAIN_TREE => Some(Fresh::Lock(*held)),
-            WatchEvent::Overflow => Some(Fresh::Git),
-            _ => None,
-        }
-    }
 }
 
 /// A tree the watcher serves. The tree list is an input: the hub passes it in.
@@ -1338,7 +1323,6 @@ mod tests {
 #[cfg(test)]
 mod route_tests {
     use super::*;
-    use crate::fresh::Fresh;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn w(p: &Path, s: &str) {
@@ -1383,10 +1367,15 @@ mod route_tests {
                 rel: "a.rs".into()
             }]
         );
-        // main's settle is not armed by it, and is by main's own file
-        assert_eq!(ev[0].main_fresh(), None);
+        // main's own file is main's (its save marks main's dirty set)
         let own = r.route(&t.path().join("src/b.rs"));
-        assert_eq!(own[0].main_fresh(), Some(Fresh::Save("src/b.rs".into())));
+        assert_eq!(
+            own,
+            [WatchEvent::File {
+                tree: MAIN_TREE.into(),
+                rel: "src/b.rs".into()
+            }]
+        );
         // the gitdir inside main's root is not a file of main
         assert!(r.route(&t.path().join(".git/objects/ab")).is_empty());
     }
@@ -1522,10 +1511,6 @@ mod inotify_tests {
         assert_eq!(
             classify(EventMask::Q_OVERFLOW, None, None),
             Some(Raw::Overflow)
-        );
-        assert_eq!(
-            WatchEvent::Overflow.main_fresh(),
-            Some(crate::fresh::Fresh::Git)
         );
         // entries are classified by what they are
         let d = Path::new("/r");

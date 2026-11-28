@@ -2,8 +2,9 @@
 //!
 //! The crate is generic: it has no hub types, and the binary passes in its paths. `store` is the code store
 //! (`<state>/code/<project-id>.db`), `schema` its migrations and the symbol encoding. `cache` is the machine-wide vector
-//! cache (`<state>/vectors/<fingerprint-hex16>.db`). `index` is tier 1 and the store side of tier 2, `fresh` when tier 1
-//! runs, and `watch` the file watcher behind a trait.
+//! cache (`<state>/vectors/<fingerprint-hex16>.db`). `index` is tier 1 and the store side of tier 2, `state` tier 1's
+//! state (the dirty set, the pass, fresh, the skipped keys), `fresh` a query's diff of a project with no watches, and
+//! `watch` the file watcher behind a trait.
 
 pub mod cache;
 pub mod chunk;
@@ -44,7 +45,7 @@ pub use files::{Change, Class, Commit, Config, Git, Lang, Listed, classify, list
 pub use files::{GitCli, ignored_dirs, is_ignored_dir};
 pub use index::{
     Lag, Refresh, Window, hold, lag, missing, missing_first, missing_of, missing_ordered,
-    missing_window, missing_with, refresh, refresh_naming, reset,
+    missing_window, missing_with, refresh, reset,
 };
 pub use query::{Answer, Hit, Query, Scope, search};
 pub use watch::{

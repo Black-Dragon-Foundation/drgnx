@@ -32,10 +32,8 @@ const META_PARSE: &str = "parse_version";
 /// The language stamp the stored rows were parsed under ([`crate::chunk::lang_stamp`]): a pack changed or a grammar
 /// was built since.
 const META_LANGS: &str = "lang_stamp";
-/// The commit the index was last built from (the hub writes it).
+/// The commit the index was last built from (the pass that named one wrote it).
 pub const META_BUILT_FROM: &str = "built_from";
-/// Files known changed on disk and not yet rebuilt (the hub writes it).
-pub const META_DIRTY: &str = "dirty_files";
 
 /// What one tier-1 pass did. `keys_missing` counts, over the models given, the content keys each still lacks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -248,21 +246,6 @@ pub async fn refresh(
 /// [`refresh`] as PASS, and the paths whose rows it wrote (a file read and chunked, or a stored pair reused; not a file
 /// gone), in the listing's order. A rebuild (a new chunker, parse or grammar) names none: every file is written, and
 /// that is the backlog's, not an edit's.
-pub async fn refresh_naming(
-    store: &CodeStore,
-    listed: &[Listed],
-    read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
-    caches: &[&VectorCache],
-) -> Result<(Refresh, Vec<String>), StoreError> {
-    let p = Pass {
-        cause: Cause::Startup,
-        head: None,
-        at: now_secs().saturating_mul(1000),
-    };
-    pass(store, listed, read, caches, &p).await
-}
-
-/// [`refresh_naming`] as PASS.
 pub(crate) async fn pass(
     store: &CodeStore,
     listed: &[Listed],
@@ -976,9 +959,7 @@ pub async fn lag(
                 chunks_total: n.chunks_total,
                 chunks_behind: n.chunks_behind,
                 files_behind: n.files_behind,
-                dirty_files: urdr::meta(c, META_DIRTY)?
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0),
+                dirty_files: count(c, "select count(*) from dirty")?,
                 built_from: urdr::meta(c, META_BUILT_FROM)?.unwrap_or_default(),
                 differing_files: n.differing_files,
                 model,
