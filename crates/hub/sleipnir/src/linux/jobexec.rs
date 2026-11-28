@@ -679,7 +679,9 @@ mod tests {
     }
 
     /// [D] (step 9: the preset's report was never read; the junit parser read the log, which holds no XML) the rows
-    /// come from the report the stage wrote; a stage that exits 0 without writing it is red, its log saying which
+    /// come from the report the stage wrote; a stage that exits 0 without writing it is red when it must show rows
+    /// (`min_ran`), its log saying which. (Step 9 again: every stage of a preset carries its report, and a build or a lint
+    /// never writes one, so one that needs no rows keeps its exit's verdict, the log naming the report.)
     #[test]
     fn the_rows_come_from_the_report_and_a_missing_one_is_red() {
         let d = tempfile::tempdir().unwrap();
@@ -698,9 +700,12 @@ mod tests {
             ..Default::default()
         };
         let r = judge_run(d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
-        assert_eq!(r.verdict, Verdict::Red, "no report");
+        assert_eq!(r.verdict, Verdict::Pass, "no rows asked: the exit decides");
         let said = crate::fsio::read_to_string(&log).unwrap();
         assert!(said.contains("junit.xml"), "the log names it: {said}");
+        s.expect.min_ran = Some(1);
+        let r = judge_run(d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
+        assert_eq!(r.verdict, Verdict::Red, "rows asked, no report");
         std::fs::create_dir_all(host.parent().unwrap()).unwrap();
         crate::fsio::write(
             &host,
