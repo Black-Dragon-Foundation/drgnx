@@ -92,6 +92,28 @@ pub fn read_usages(path: &Path) -> io::Result<Vec<UsageCase>> {
 }
 
 /// The scores of CASES, each answered by ANSWERS (by id; a case with no answer finds nothing).
-pub fn score(_cases: &[UsageCase], _answers: &BTreeMap<String, UsageAnswer>) -> UsageReport {
-    UsageReport::default()
+pub fn score(cases: &[UsageCase], answers: &BTreeMap<String, UsageAnswer>) -> UsageReport {
+    let none = UsageAnswer::default();
+    let mut r = UsageReport::default();
+    for c in cases {
+        let a = answers.get(&c.id).unwrap_or(&none);
+        let (found, listed) = r.kinds.entry(c.kind.clone()).or_default();
+        for (path, line) in &c.defs {
+            *listed += 1;
+            if a.defs.iter().any(|(p, l)| p == path && l == line) {
+                *found += 1;
+            } else {
+                r.misses.push(format!("{}: def {path}:{line}", c.id));
+            }
+        }
+        for path in &c.sites {
+            *listed += 1;
+            if a.sites.contains(path) {
+                *found += 1;
+            } else {
+                r.misses.push(format!("{}: site {path}", c.id));
+            }
+        }
+    }
+    r
 }

@@ -69,6 +69,10 @@
     .
     (token_tree)) @reference.call
 
+; a function passed as a value: a lone name among a call's arguments (`Some(on_hold)`, a callback)
+(arguments
+    (identifier) @name) @reference.call
+
 ; fields: read, set in a struct literal (also as its shorthand), matched in a pattern
 (field_expression
     field: (field_identifier) @name) @reference.field
