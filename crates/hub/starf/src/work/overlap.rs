@@ -268,9 +268,34 @@ fn now_of(repo: &Path, base: &str, branch: &str, worktree: Option<&str>) -> Vec<
 /// T at its path after the moves MOVES: a path a move starts from (or a file under a moved folder) is at its new
 /// path, its use the move.
 fn moved(t: Touch, moves: &[MoveRec]) -> Touch {
-    // stub (red first): no path is mapped yet
-    let _known = moves.len();
-    t
+    let to = moves.iter().find_map(|m| {
+        if t.path == m.from {
+            Some((m, m.to.clone()))
+        } else if m.from.ends_with('/') {
+            let rest = t.path.strip_prefix(m.from.as_str())?;
+            let base = if m.to.ends_with('/') {
+                m.to.clone()
+            } else {
+                format!("{}/", m.to)
+            };
+            Some((m, format!("{base}{rest}")))
+        } else {
+            None
+        }
+    });
+    match to {
+        // the old path's diff no longer says what the new one holds: no `lib.rs` exception for a moved file
+        Some((m, path)) => Touch {
+            path,
+            how: Use::Moved {
+                from: m.from.clone(),
+                to: m.to.clone(),
+                wave: m.wave.clone(),
+            },
+            now: None,
+        },
+        None => t,
+    }
 }
 
 /// Whether the change to PATH on the branch of NOW is `mod` lines only.
@@ -323,8 +348,7 @@ pub async fn overlap(db: &CoordDb, a: Side, b: Side) -> villa::Result<Vec<Shared
         .map(|t| moved(t, &moves))
         .collect();
     let mut out: Vec<Shared> = Vec::new();
-    // stub (red first): nothing is compared yet
-    for x in ta.iter().take(0) {
+    for x in &ta {
         if out.iter().any(|s| s.path == x.path) {
             continue;
         }
