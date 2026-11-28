@@ -569,7 +569,7 @@ mod tests {
             });
             let mut reg = Register::open(&root).unwrap();
             let part = store
-                .begin(&spec.project, spec.role, kind, &key)
+                .begin(spec.project.as_str(), spec.role, kind, &key)
                 .unwrap()
                 .part()
                 .unwrap();
