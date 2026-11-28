@@ -8,7 +8,7 @@ mixed up with `ratatoskr job`, which runs plan jobs (an agent working through a 
 ratatoskr jobs                      # live jobs and machines, refreshed; --once prints one frame
 ratatoskr jobs why J                # what job J waits for, and what that waits for
 ratatoskr jobs log J [-f]           # J's log (-f: follow it until it ends)
-ratatoskr jobs stop J
+ratatoskr jobs stop J               # J stopped; one still queued (an artifact's build too) never starts
 ratatoskr jobs --history STAGE      # how long STAGE ran on each machine, and its peak memory
 ratatoskr jobs peaks [J] [--top N] [--over 3G]   # the biggest processes by memory peak, by command and unit
 ```
@@ -38,6 +38,12 @@ snapshot, whatever you edit meanwhile.
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
 - A stage that uses an artifact a runner made runs on that runner, whatever its class: artifacts never move between
   machines. If that runner is gone, the stage ends at once saying so, instead of waiting.
+- A job that only you can place ends at once, and so does your check: this machine refuses it (an image build without
+  `build-net` granted here, say) and every runner refuses it for a reason only you end (benched, a missing feature, a
+  login, trust). The end names every machine with the command that ends its refusal: `local: not granted (ratatoskr
+  runner feature local build-net on --project P); desktop: benched (ratatoskr runner unbench desktop)`. With no runner
+  at all it says `ratatoskr runner add HOST`. A runner that is only away for now (unreachable, draining) keeps the job
+  waiting, and the wait names each machine the same way.
 - Waits are announced: `--wait` says why a stage waits when the wait starts, when its reason changes to another kind, and
   every five minutes while it lasts; a job that waits ten minutes is also said so, once. The hub keeps each job's waits
   (14 days) and `jobs why J` lists them: `waited 12 min for: …`.

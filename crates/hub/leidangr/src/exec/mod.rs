@@ -3044,7 +3044,13 @@ impl Inner {
     }
 
     async fn stop(self: Arc<Self>, id: &str) -> Result<ExecRow, Error> {
-        let meta = self.meta(id).ok_or_else(|| no_job(id))?;
+        let Some(meta) = self.meta(id) else {
+            // a job the queue made itself (an artifact's build) has no folder until it starts: queued, it leaves the
+            // queue, and the stages that wait on it end at the next tick, naming it
+            let (removed, outs) = self.queue.remove(id, now() as u64);
+            self.outcomes(outs);
+            return removed.then(|| stopped_row(id)).ok_or_else(|| no_job(id));
+        };
         if meta.queued && self.end(id).is_none() {
             let (removed, outs) = self.queue.remove(id, now() as u64);
             if removed || self.queue.row(id).is_none() {
@@ -3533,6 +3539,31 @@ pub fn confined(cwd: &Path, worktree: &Path) -> Result<PathBuf, Error> {
 
 pub fn no_job(id: &str) -> Error {
     error(ErrorCode::InvalidParams, format!("no job {id}"))
+}
+
+/// The row of job ID, one the queue made and the user stopped before it started: it has no folder, argv or command.
+fn stopped_row(id: &str) -> ExecRow {
+    ExecRow {
+        id: id.to_string(),
+        session: None,
+        task: None,
+        kind: runstav::methods::exec::ExecKind::Container,
+        argv: vec![],
+        cwd: String::new(),
+        image: None,
+        name: None,
+        status: ExecStatus::Stopped,
+        started: now(),
+        ended: Some(now()),
+        timebox_s: None,
+        unit: None,
+        summary: None,
+        machine: None,
+        attempt: None,
+        waiting: None,
+        priority: None,
+        placed_why: None,
+    }
 }
 
 /// Job ID's row, when CALLER may see it: an agent only its own session's jobs (the user's hold the editor's argv, folders

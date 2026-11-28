@@ -1356,6 +1356,25 @@ fn nonce() -> Nonce {
     Nonce(b)
 }
 
+/// Whether a runner's refusal R lasts until the user acts (trust, the OS, a feature or grant, a bench, a login, the
+/// project's send mode or matrix, its allow-list), not until something ends or comes back.
+fn lasting(r: &WaitReason) -> bool {
+    matches!(
+        r,
+        WaitReason::Trust(_)
+            | WaitReason::Pinned
+            | WaitReason::Os(_)
+            | WaitReason::Features(_)
+            | WaitReason::Benched
+            | WaitReason::NeedsLogin
+            | WaitReason::NeedsKeys
+            | WaitReason::AwaitingConfirm
+            | WaitReason::Mode
+            | WaitReason::Matrix
+            | WaitReason::NotAllowed(_)
+    )
+}
+
 /// The words a waiting job shows.
 pub fn wait_text(r: &WaitReason) -> String {
     match r {
@@ -3628,10 +3647,12 @@ impl Queue {
         })
     }
 
-    /// Why no machine can ever take queued job J, or None. This machine refuses it ([`Self::local_refusal`]: a reason
-    /// no tick changes) and no runner can ever take it: its tree is in no registered project (resolved at submit), it is
-    /// pinned here, or the runner its artifact was made on is gone. A wait a user's command can end (an allow-list
-    /// entry, a feature opt-in, a runner coming back) is no such case: it waits, its line saying what ends it.
+    /// Why no machine can take queued job J without the user, or None. This machine refuses it
+    /// ([`Self::local_refusal`]: a reason no tick changes) and no runner can take it: its tree is in no registered
+    /// project (resolved at submit), it is pinned here, the runner its artifact was made on is gone, there is no runner,
+    /// or every runner refuses it for a reason only the user ends ([`lasting`]: a grant, an unbench, a login). Each is
+    /// named with the command that ends it; the user's check ends instead of sitting queued. A runner that is away or
+    /// busy for now (unreachable, draining) keeps it waiting.
     fn nowhere(st: &St, j: &QJob) -> Option<String> {
         let job = Self::forseti_job(j);
         let here = Self::local_refusal(st, &job)?;
@@ -3644,9 +3665,64 @@ impl Queue {
         {
             format!("runner {on}, where its artifact is, is gone")
         } else {
-            return None;
+            let each = Self::runner_refusals(st, &job, j);
+            if each.is_empty() {
+                "no runner is added (`ratatoskr runner add HOST`)".to_string()
+            } else if each.iter().all(|(_, r)| r.as_ref().is_some_and(lasting)) {
+                Self::runners_say(&each)
+            } else {
+                return None;
+            }
         };
         Some(format!("no machine can take it: {here}; and {away}"))
+    }
+
+    /// Each runner JOB (QJOB in the queue) may go to (only its artifact's, when it is bound) and why it refuses JOB now;
+    /// none for one that may take it, now or once it has room.
+    fn runner_refusals(st: &St, job: &Job, j: &QJob) -> Vec<(String, Option<WaitReason>)> {
+        let (cands, _, _) = Self::candidates(st, job, j, false);
+        let bound = Self::bound_to(st, job);
+        let send = match j.s.place.send {
+            SendMode::Heavy if bound.is_some() => SendMode::All,
+            s => s,
+        };
+        st.runners
+            .iter()
+            .filter(|(n, _)| bound.as_ref().is_none_or(|b| b == *n))
+            .map(|(n, r)| {
+                let why = match cands.iter().find(|c| !c.local && c.name == *n) {
+                    // one not heard from yet (or away) has no features to judge: it is away, for now
+                    _ if matches!(
+                        r.state,
+                        RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
+                    ) =>
+                    {
+                        Some(WaitReason::DesktopUnreachable { since: 0 })
+                    }
+                    Some(c) => {
+                        forseti::place::filter(job, c, send.forseti(), j.s.place.machines_cell)
+                            .err()
+                    }
+                    // kept off before placement: its trust or the project's allow-list
+                    None => Some(WaitReason::Trust(format!("runner {n} may not take it"))),
+                };
+                (n.clone(), why)
+            })
+            .collect()
+    }
+
+    /// The refusals of EACH (from [`Self::runner_refusals`]), one per runner, each with the command that ends it where
+    /// there is one.
+    fn runners_say(each: &[(String, Option<WaitReason>)]) -> String {
+        each.iter()
+            .filter_map(|(n, r)| {
+                Some(match r.as_ref()? {
+                    WaitReason::Benched => format!("{n}: benched (`ratatoskr runner unbench {n}`)"),
+                    r => format!("{n}: {}", wait_text(r)),
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     /// How a start of the job whose slot is SLOT, in IMAGE, would be on C: warm when C's last `ready` lists both.
@@ -3676,6 +3752,14 @@ impl Queue {
             return;
         };
         let (mut cands, held_off, no_room) = Self::candidates(st, job, q, true);
+        // refused here, the wait names every runner too, each with why it is out
+        let held_off = match (held_off, Self::local_refusal(st, job)) {
+            (Some(h), Some(_)) => match Self::runners_say(&Self::runner_refusals(st, job, q)) {
+                say if say.is_empty() => Some(h),
+                say => Some(format!("{h}; {say}")),
+            },
+            (h, _) => h,
+        };
         // a drained machine takes no job but its whole-machine run
         let before = cands.len();
         cands.retain(|c| st.drains.get(&c.name).is_none_or(|j| *j == id));
@@ -7139,14 +7223,16 @@ mod tests {
         assert_eq!(q.tick(111).starts, vec!["use".to_string()]);
     }
 
-    // [D] pure: with build-net not granted here, an image build never runs here: it waits naming the grant, and goes to
-    // a runner once one is ready; its stage still waits on it
+    // [D] pure: with build-net not granted here, an image build never runs here: while its runner is away it waits
+    // naming every machine (the grant here, the runner away), and goes to the runner once it is ready; its stage still
+    // waits on it
     #[test]
     fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(dir.path(), None, false);
             q.set_local_podman(true);
+            add(&q, "r1", 600);
             let (s, art) = image_consumer("use", 'b');
             q.submit(s, 100);
             assert!(
@@ -7155,10 +7241,11 @@ mod tests {
             );
             let w = q.row(&art).unwrap().waiting.unwrap_or_default();
             assert!(
-                w.contains("build-net") && w.contains("runner feature local build-net on"),
+                w.contains("build-net")
+                    && w.contains("runner feature local build-net on")
+                    && w.contains("r1: its runner can't be reached"),
                 "{w}"
             );
-            add(&q, "r1", 600);
             hello(&q, "r1", true, 101);
             ready(&q, "r1", 8000, &[], &[], 101);
             q.tick(102);
@@ -7272,6 +7359,43 @@ mod tests {
             assert!(
                 end.contains("artifact image") && end.contains(&art),
                 "the stage ends naming its artifact: {end:?}"
+            );
+        })
+    }
+
+    // [D] pure (the org hub's step 9, a fourth time: the node fixture's image build waited 40 minutes saying only "local:
+    // not granted", its one runner benched): a job only the user can place (a grant here, an unbench there, a runner
+    // added) ends at once, naming every machine with the command that ends its refusal
+    #[test]
+    fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
+        saman::block_on_current(async move {
+            // no runner at all
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, false);
+            q.set_local_podman(true);
+            let (s, art) = image_consumer("use", 'k');
+            q.submit(s, 100);
+            let end = end_of(&q.tick(100), &art).unwrap_or_default();
+            assert!(
+                end.contains("runner feature local build-net on") && end.contains("runner add"),
+                "{end:?}"
+            );
+            // its one runner benched
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, false);
+            q.set_local_podman(true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.lock().runners.get_mut("r1").unwrap().state =
+                RunnerState::Benched("infra: setup".into());
+            let (s, art) = image_consumer("use", 'm');
+            q.submit(s, 101);
+            let end = end_of(&q.tick(101), &art).unwrap_or_default();
+            assert!(
+                end.contains("runner feature local build-net on")
+                    && end.contains("r1: benched (`ratatoskr runner unbench r1`)"),
+                "{end:?}"
             );
         })
     }

@@ -1045,6 +1045,106 @@ fn a_local_toolchain_image_is_made_by_the_shared_builder_and_its_stage_runs_in_i
     })
 }
 
+/// [D] (the org hub's step 9, a fourth time: the node fixture's image build sat queued, and `jobs stop` said "no
+/// job"): a build the queue made itself, still queued (its one runner away), is stopped by its id: it leaves the queue,
+/// and the stage that waits on it ends without running
+#[test]
+fn a_queued_artifact_build_is_stopped_by_its_id() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let fake = d.path().join("podman");
+        hlaup::write(
+            &fake,
+            format!("#!/bin/sh\n{INFO_ENFORCES}printf '%s\\n' \"$@\"\n"),
+        )
+        .unwrap();
+        let r = Runner::default();
+        r.open(
+            d.path().join("exec"),
+            Hooks {
+                podman: Some(fake),
+                ..hooks()
+            },
+        );
+        let q = r.queue().unwrap();
+        // one runner, never heard from: the build (from the tree, build-net not granted here) waits for it
+        let c = || {
+            crate::runners::transport::Channel::new(
+                Box::new(tokio::io::sink()),
+                Box::new(tokio::io::empty()),
+            )
+        };
+        q.add_runner(
+            queue::RemoteRunner {
+                os: Default::default(),
+                arch: "x86_64".into(),
+                name: "r1".into(),
+                trust: forseti::RunnerTrust::Mine,
+                accept: forseti::Accept::All,
+                grace_s: 600,
+                image: None,
+            },
+            crate::runners::link::Session::start(
+                "r1",
+                crate::runners::transport::Channels {
+                    control: c(),
+                    bulk_in: c(),
+                    bulk_out: c(),
+                },
+                q.route(),
+                q.link_events(),
+            ),
+        );
+        let key = forseti::ArtifactKey("e".repeat(64));
+        let build = forseti::ArtifactBuild {
+            kind: "image".into(),
+            key: key.clone(),
+            name: "ci".into(),
+            steps: vec![],
+            keep: None,
+            image: Some(forseti::ImageBuild {
+                containerfile: "Containerfile".into(),
+                context: ".".into(),
+                repo: "registry.example/ci".into(),
+                digest: None,
+                index: None,
+                allow: vec![],
+            }),
+        };
+        let mut bspec = queue::blank_spec("build");
+        bspec.derived.build = Some(build.clone());
+        let mut spec = container_spec(d.path());
+        let c = spec.container.as_mut().unwrap();
+        c.image = "ci".into();
+        c.artifact = Some(build);
+        spec.place.pack = Some(crate::runners::check::PackJob {
+            artifacts: vec![forseti::ArtifactUse {
+                name: "ci".into(),
+                kind: "image".into(),
+                use_: "toolchain".into(),
+                key,
+                route: None,
+                build: Some(Box::new(bspec)),
+            }],
+            ..Default::default()
+        });
+        let id = r.start(spec).await.unwrap();
+        q.tick(now() as u64);
+        let waits = q.row(&id).and_then(|w| w.waiting).unwrap_or_default();
+        let art = waits
+            .strip_prefix("waits for job ")
+            .unwrap_or_else(|| panic!("the stage waits on its build: {waits:?}"))
+            .to_string();
+        let row = r.stop(&art).await.unwrap();
+        assert_eq!(row.status, ExecStatus::Stopped);
+        assert!(q.row(&art).is_none(), "the build left the queue");
+        q.tick(now() as u64 + 1);
+        let row = ended(&r, &id).await;
+        assert_ne!(row.status, ExecStatus::Done);
+        assert!(r.log_slice(&id, 0, 100).iter().all(|l| l != "run"));
+    })
+}
+
 /// A runner whose sessions' jobs run unsandboxed (as the conformance lane's do).
 fn plain(root: &Path, slots: u32) -> Runner {
     let r = Runner::default();
