@@ -81,10 +81,29 @@ fn now_secs() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The distinct embeddable chunk keys the attached cache (`vc`) has no vector for.
-const MISSING_KEYS: &str =
+/// SQL that holds when the key KEY (an SQL expression) of KIND (`0` chunk, `1` path) is not skipped for the attached
+/// cache's fingerprint (`vc.meta`): a skip in force is a `key_state` row whose `next_try` is none (never again) or still
+/// ahead (`state::revive_keys` sets it to 0 when it comes). One lookup by the primary key.
+macro_rules! not_skipped {
+    ($key:literal, $kind:literal) => {
+        concat!(
+            " and not exists (select 1 from key_state ks where ks.fp = (select value from vc.meta where key = 'fingerprint')",
+            " and ks.kind = ",
+            $kind,
+            " and ks.key = ",
+            $key,
+            " and coalesce(ks.next_try, 1) > 0)"
+        )
+    };
+}
+pub(crate) use not_skipped;
+
+/// The distinct embeddable chunk keys the attached cache (`vc`) has no vector for, its skipped keys aside.
+const MISSING_KEYS: &str = concat!(
     "select count(distinct c.key) from chunk c where c.embed = 1 and not exists
-     (select 1 from vc.chunk_vec v where v.key = c.key)";
+     (select 1 from vc.chunk_vec v where v.key = c.key)",
+    not_skipped!("c.key", "0")
+);
 
 /// The base's `path_key` rows made the set its file rows name: each path whose content wants vectors (`generated = 0`,
 /// which a `no-embed` rule sets too) and each of its directories (`dir/`). A path's key is made once, when its row
@@ -641,15 +660,16 @@ async fn window_of(
             type Row = (Vec<u8>, String, String);
             let mut chunks: Vec<Row> = Vec::new();
             if !order.is_empty() {
-                let mut by_path = c.prepare(
+                let mut by_path = c.prepare(concat!(
                     // (`+c.embed` keeps the planner on the path index; a key's first chunk is found by the key
                     // index, not by grouping every chunk of the store once per path)
                     "select c.key, c.embed_text, c.path from chunk c
                      where c.path = ?1 and +c.embed = 1
                        and not exists (select 1 from chunk d where d.embed = 1 and d.key = c.key and d.id < c.id)
-                       and not exists (select 1 from vc.chunk_vec v where v.key = c.key)
-                     order by c.id",
-                )?;
+                       and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
+                    not_skipped!("c.key", "0"),
+                    " order by c.id"
+                ))?;
                 let mut visited: HashSet<&str> = HashSet::new();
                 for p in &order {
                     if chunks.len() >= limit {
@@ -671,15 +691,16 @@ async fn window_of(
                 }
                 chunks.truncate(limit);
             }
-            let mut q = c.prepare(
+            let mut q = c.prepare(concat!(
                 // (`not indexed`: the chunks in id order from the cursor, stopping at the limit; the planner's
                 // choice, the `embed` index, reads every missing chunk and sorts them)
                 "select c.key, c.embed_text, c.path, c.id from chunk c not indexed
                  where c.embed = 1 and c.id > ?2
                    and not exists (select 1 from vc.chunk_vec v where v.key = c.key)
-                   and not exists (select 1 from chunk d where d.embed = 1 and d.key = c.key and d.id < c.id)
-                 order by c.id limit ?1",
-            )?;
+                   and not exists (select 1 from chunk d where d.embed = 1 and d.key = c.key and d.id < c.id)",
+                not_skipped!("c.key", "0"),
+                " order by c.id limit ?1"
+            ))?;
             let first = chunks.len();
             // without the rest, the scan reads no row (a limit of 0)
             let scan = if with_rest { (limit + first) as i64 } else { 0 };
@@ -706,10 +727,11 @@ async fn window_of(
             chunks.truncate(limit);
             ids.truncate(chunks.len());
             let mut last_id: Option<i64> = None;
-            let mut lacks = c.prepare(
+            let mut lacks = c.prepare(concat!(
                 "select p.key from path_key p where p.path = ?1
                    and not exists (select 1 from vc.path_vec v where v.key = p.key)",
-            )?;
+                not_skipped!("p.key", "1")
+            ))?;
             let mut out: Vec<(KeyKind, [u8; 32], String)> = Vec::new();
             let mut offered: HashSet<String> = HashSet::new();
             // PATH's key, and with DIRS its directories', when the cache lacks them
@@ -747,12 +769,13 @@ async fn window_of(
             }
             if with_rest && out.len() < limit {
                 // the path keys of files whose chunks are embedded (a move, a copy, a file without chunks)
-                let mut rest = c.prepare(
+                let mut rest = c.prepare(concat!(
                     "select p.path, p.key from path_key p
                      where (?1 or substr(p.path, -1) != '/')
-                       and not exists (select 1 from vc.path_vec v where v.key = p.key)
-                     order by p.path",
-                )?;
+                       and not exists (select 1 from vc.path_vec v where v.key = p.key)",
+                    not_skipped!("p.key", "1"),
+                    " order by p.path"
+                ))?;
                 let rows = rest.query_map(params![dirs], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
                 })?;
@@ -902,30 +925,42 @@ pub async fn reset(store: &CodeStore) -> Result<(), StoreError> {
 /// attached cache's `chunk_vec` by its key.
 pub const LAG_TOTAL_SQL: &str = "select count(*) from chunk c where c.embed = 1
      and exists (select 1 from file f where f.tree = 0 and f.path = c.path and f.blob = c.blob)";
-pub const LAG_BEHIND_SQL: &str = "select count(*) from chunk c where c.embed = 1
+pub const LAG_BEHIND_SQL: &str = concat!(
+    "select count(*) from chunk c where c.embed = 1
      and exists (select 1 from file f where f.tree = 0 and f.path = c.path and f.blob = c.blob)
-     and not exists (select 1 from vc.chunk_vec v where v.key = c.key)";
-pub const LAG_FILES_SQL: &str = "select count(distinct c.path) from chunk c where c.embed = 1
+     and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
+    not_skipped!("c.key", "0")
+);
+pub const LAG_FILES_SQL: &str = concat!(
+    "select count(distinct c.path) from chunk c where c.embed = 1
      and exists (select 1 from file f where f.tree = 0 and f.path = c.path and f.blob = c.blob)
-     and not exists (select 1 from vc.chunk_vec v where v.key = c.key)";
+     and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
+    not_skipped!("c.key", "0")
+);
 /// A worktree view's lag as the base's plus a delta over the tree's rows only (?1 the tree; the vectors are the
 /// attached cache's): its rows' chunks are added and the base chunks of the paths it shadows taken away. The columns
 /// are the delta of the total, of the chunks behind and of the files behind; then the tree's row count.
-pub const LAG_TREE_SQL: &str = "select coalesce(sum(n.sign * n.total), 0), coalesce(sum(n.sign * n.behind), 0),
+pub const LAG_TREE_SQL: &str = concat!(
+    "select coalesce(sum(n.sign * n.total), 0), coalesce(sum(n.sign * n.behind), 0),
        coalesce(sum(n.sign * (n.behind > 0)), 0),
        (select count(*) from file where tree = ?1)
      from (
        select 1 as sign,
          (select count(*) from chunk c where c.path = t.path and c.blob = t.blob and c.embed = 1) as total,
          (select count(*) from chunk c where c.path = t.path and c.blob = t.blob and c.embed = 1
-            and not exists (select 1 from vc.chunk_vec v where v.key = c.key)) as behind
+            and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
+    not_skipped!("c.key", "0"),
+    ") as behind
        from file t where t.tree = ?1 and t.blob is not null
        union all
        select -1,
          (select count(*) from chunk c where c.path = b.path and c.blob = b.blob and c.embed = 1),
          (select count(*) from chunk c where c.path = b.path and c.blob = b.blob and c.embed = 1
-            and not exists (select 1 from vc.chunk_vec v where v.key = c.key))
-       from file t join file b on b.tree = 0 and b.path = t.path where t.tree = ?1) n";
+            and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
+    not_skipped!("c.key", "0"),
+    ")
+       from file t join file b on b.tree = 0 and b.path = t.path where t.tree = ?1) n"
+);
 
 /// How far behind VIEW's index is for CACHE's fingerprint (none: no model fills tier 2, so nothing is behind on
 /// vectors). A worktree's view is the base's lag plus the delta of its rows, both read through indexes. The counts are
@@ -997,7 +1032,9 @@ fn lag_counts(c: &Connection, model: Option<&str>, view: View) -> urdr::Result<m
         // with no model nothing is behind: the vectors are an empty table (no cache need be attached)
         let sql = match model {
             Some(_) => LAG_TREE_SQL.to_string(),
-            None => LAG_TREE_SQL.replace("vc.chunk_vec", "(select x'' as key where 0)"),
+            None => LAG_TREE_SQL
+                .replace("vc.chunk_vec", "(select x'' as key where 0)")
+                .replace("vc.meta", "(select '' as key, '' as value where 0)"),
         };
         let (dt, db, df, rows): (i64, i64, i64, i64) = c.query_row(&sql, [t.0], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))

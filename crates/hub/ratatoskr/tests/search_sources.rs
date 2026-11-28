@@ -314,7 +314,9 @@ fn lookup_only_source_never_sees_text() {
     })
 }
 
-/// Pattern D. A source that fails marks itself down and the same batch, in the same order, goes to the next one.
+/// Pattern D. A source that fails marks itself down and the same batch, in the same order, goes to the next one. Before
+/// it is down, its batch is cut once (F6: one bad text is not the source down): both halves failing with nothing
+/// answered is the source's failure.
 #[test]
 fn failure_falls_through_same_batch() {
     saman::block_on_current(async move {
@@ -334,8 +336,8 @@ fn failure_falls_through_same_batch() {
         let texts: Vec<String> = ["text0", "text1", "text2"].map(String::from).to_vec();
         assert_eq!(
             e1.embeds(),
-            std::slice::from_ref(&texts),
-            "asked once, and it failed"
+            [texts.clone(), texts[..1].to_vec(), texts[1..].to_vec()],
+            "asked once, then its two halves, and it failed"
         );
         assert_eq!(
             e2.embeds(),

@@ -1,4 +1,4 @@
-# The store (Urdr): `work.db` schema 16
+# The store (Urdr): `work.db`
 
 `work.db` holds one knowledge graph across projects: entities and immutable links with transaction-time history,
 written by Ratatoskr only. The graph layer is the generic `urdr::graph` (kinds, link names and policy are the
@@ -660,11 +660,11 @@ result. What the rule answers for the file it finds:
 
 | The file | The answer |
 |---|---|
-| missing (or empty) | made at schema 7 and moved to 16: schema 6's tables, then shaped as a migrated file is, so both have the same schema |
-| schema 6 | migrated (below), then moved to 8 and on to 16, then `Ready { 16 }` |
-| schema 7 to 15 | moved one schema at a time to 16 (next sections), then `Ready { 16 }` |
-| schema 16 | `Ready { 16 }` |
-| above 16 | `ReadOnly { schema }`: writes answer `schema`; nothing is changed or copied |
+| missing (or empty) | made at schema 7 and moved to `norn::store::SCHEMA` (the last step's, `S` below): schema 6's tables, then shaped as a migrated file is, so both have the same schema |
+| schema 6 | migrated (below), then moved to 8 and on to `S`, then `Ready { S }` |
+| schema 7 to `S` − 1 | moved one schema at a time to `S` (next sections), then `Ready { S }` |
+| schema `S` | `Ready { S }` |
+| above `S` | `ReadOnly { schema }`: writes answer `schema`; nothing is changed or copied |
 | below 6 | `NotReady`: "work.db is schema N; open it once with drgnx 6 first, or remove it (installs are disposable)" |
 | a migration that failed | `Failed { reason }`, never tried again in this process (call 18) |
 
@@ -786,7 +786,7 @@ so older files and fresh ones arrive at 10 too; a crash leaves 9): it builds the
 for), drops the old table and sets `schema = 10`. A table that already has the key (a file made from today's DDL) only
 gets the number. A second move does nothing. Tests: `rebuild_keeps_every_row_and_its_model`,
 `a_second_model_sits_beside_the_first`, `a_table_with_the_key_is_left_alone`, `a_failed_move_changes_nothing`, and
-`tests/entity_vec_schema8.rs` (a schema-8 file through the real opening rule). A file of schema 16 or above is
+`tests/entity_vec_schema8.rs` (a schema-8 file through the real opening rule). A file above `norn::store::SCHEMA` is
 read-only.
 
 ## Schema 11: forecast samples (agent system part 5)
@@ -849,6 +849,18 @@ the personal-notes deny-list); they are made by the embed role's chain and kept 
 is `Ready { 16 }` and one above it is read-only. Tests: `tests/entity_vec_fingerprint.rs`
 (`migrate16_drops_label_rows_keeps_hex_rows`, through the real opening rule) and, in ratatoskr,
 `search_prefer::entity_round_writes_fingerprint_hex`.
+
+## The entity vectors' skips (`norn::migrate17`; Hrafn batch 5, F6)
+
+An entity the personal-notes deny-list keeps from the provider was listed as stale by every round and counted as denied
+for ever. `entity_vec_skip(n, model, ver, reason)` records it once: entity `n` at version `ver` is not sent to the
+fingerprint `model` (`reason` is `denied`). `urdr::graph::search::vec_stale` passes over an entity whose skip row names
+its current version, so an edited entity is looked at again; the row holds no text. Its one writer is the entity round
+(`muninn::embed::fill_chain`, through `urdr::graph::search::vec_skip`); an entity gone between the round's two reads is
+neither sent nor counted. The step (the one after `migrate16`, `norn::store::SCHEMA` after it) makes the table in one
+`BEGIN IMMEDIATE` transaction; a new file has it from `GRAPH_DDL` already (`create table if not exists`). Tests:
+`search_prefer::f6_a_denied_entity_is_recorded_and_not_listed_again`, and the opening rule's rows against
+`norn::store::SCHEMA`.
 
 ## Parsed entities (Task 15a)
 

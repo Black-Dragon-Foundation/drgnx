@@ -772,7 +772,9 @@ impl Project {
             if rest.is_zero() {
                 break;
             }
-            match clock::timeout(rest, chain.fill(cache, part, clock::now())).await {
+            let filled = clock::timeout(rest, chain.fill(cache, part, clock::now())).await;
+            chain.record_skipped(&self.inner.store, cache).await?;
+            match filled {
                 Ok(FillOutcome::Filled { n, .. }) => {
                     // the counts are of chunks: a part's path keys are not
                     let n = n.min(chunks(part));
@@ -1840,7 +1842,9 @@ impl Inner {
             let items = self.fresh_items(&slot.cache, &read).await?;
             let batch = slot.chain.batch();
             for part in items.chunks(batch) {
-                match slot.chain.fill_fresh(&slot.cache, part, clock::now()).await {
+                let out = slot.chain.fill_fresh(&slot.cache, part, clock::now()).await;
+                slot.chain.record_skipped(&self.store, &slot.cache).await?;
+                match out {
                     FillOutcome::Filled { n, .. } => chunks += n,
                     FillOutcome::AllDown | FillOutcome::Nothing => break,
                 }

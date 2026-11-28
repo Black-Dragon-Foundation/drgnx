@@ -20,7 +20,7 @@ use crate::cache::VectorCache;
 use crate::files::Listed;
 use crate::index::Refresh;
 use crate::store::{CodeStore, KeyKind, StoreError};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::Duration;
@@ -451,14 +451,15 @@ pub async fn fresh_of(
 ) -> Result<Vec<String>, StoreError> {
     store
         .attach_cache(cache.path(), move |c| {
-            let mut st = c.prepare(
+            let mut st = c.prepare(concat!(
                 "select f.path, max(f.edit_at) as at from file f
                  where f.edit_at >= ?1
                    and exists (select 1 from chunk k where k.path = f.path and k.blob = f.blob and k.embed = 1
-                                 and not exists (select 1 from vc.chunk_vec v where v.key = k.key))
-                 group by f.path
-                 order by at desc, f.path",
-            )?;
+                                 and not exists (select 1 from vc.chunk_vec v where v.key = k.key)",
+                crate::index::not_skipped!("k.key", "0"),
+                ") group by f.path
+                 order by at desc, f.path"
+            ))?;
             let rows = st
                 .query_map([since], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -522,19 +523,114 @@ pub async fn stamp_edits(
         .await?)
 }
 
-/// KEY of KIND is skipped for the fingerprint FP (hex) for REASON at NOW (milliseconds).
+/// When a key a source failed on alone ([`SkipReason::Poison`]) is tried again: this after its first failure, doubled
+/// after each next one, up to [`POISON_MAX`]. A text over the model's tokens or one the rules deny is never tried again
+/// for its fingerprint (its key is its text: it cannot change).
+pub const POISON_RETRY: Duration = Duration::from_secs(60 * 60);
+pub const POISON_MAX: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// KEY of KIND is skipped for the fingerprint FP (hex) for REASON at NOW (milliseconds): a skip in force, its
+/// attempts counted. The one writer of `key_state` with [`revive_keys`].
 pub async fn skip_key(
-    _store: &CodeStore,
-    _fp: &str,
-    _kind: KeyKind,
-    _key: [u8; 32],
-    _reason: SkipReason,
-    _now: i64,
+    store: &CodeStore,
+    fp: &str,
+    kind: KeyKind,
+    key: [u8; 32],
+    reason: SkipReason,
+    now: i64,
 ) -> Result<(), StoreError> {
-    Ok(())
+    let fp = fp.to_string();
+    Ok(store
+        .handle()
+        .write(move |c| {
+            let attempts: i64 = c
+                .query_row(
+                    "select attempts from key_state where fp = ?1 and kind = ?2 and key = ?3",
+                    params![fp, kind.as_i64(), key.as_slice()],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0)
+                + 1;
+            let next_try: Option<i64> = match reason {
+                SkipReason::Poison => {
+                    let shift = u32::try_from(attempts - 1).unwrap_or(u32::MAX).min(16);
+                    let wait = ms(POISON_RETRY).saturating_mul(1 << shift).min(ms(POISON_MAX));
+                    Some(now.saturating_add(wait).max(1))
+                }
+                SkipReason::TooLong | SkipReason::Denied => None,
+            };
+            c.execute(
+                "insert into key_state(fp, kind, key, reason, attempts, next_try) values (?1, ?2, ?3, ?4, ?5, ?6)
+                 on conflict(fp, kind, key) do update set reason = ?4, attempts = ?5, next_try = ?6",
+                params![
+                    fp,
+                    kind.as_i64(),
+                    key.as_slice(),
+                    reason.as_str(),
+                    attempts,
+                    next_try
+                ],
+            )?;
+            Ok(())
+        })
+        .await?)
 }
 
-/// The keys skipped for FP (hex).
-pub async fn skipped(_store: &CodeStore, _fp: &str) -> Result<Vec<Skipped>, StoreError> {
-    Ok(Vec::new())
+/// The skips of FP (hex) whose `next_try` has come by NOW are lifted: their keys are missing again (their attempts kept,
+/// so a next failure waits longer). How many.
+pub async fn revive_keys(store: &CodeStore, fp: &str, now: i64) -> Result<u32, StoreError> {
+    let fp = fp.to_string();
+    Ok(store
+        .handle()
+        .write(move |c| {
+            let n = c.execute(
+                "update key_state set next_try = 0 where fp = ?1 and next_try > 0 and next_try <= ?2",
+                params![fp, now],
+            )?;
+            Ok(u32::try_from(n).unwrap_or(u32::MAX))
+        })
+        .await?)
+}
+
+/// The keys skipped for FP (hex) now (the skips in force), in key order.
+pub async fn skipped(store: &CodeStore, fp: &str) -> Result<Vec<Skipped>, StoreError> {
+    let fp = fp.to_string();
+    Ok(store
+        .handle()
+        .read(move |c| {
+            let mut st = c.prepare(
+                "select kind, key, reason, attempts, next_try from key_state
+                 where fp = ?1 and coalesce(next_try, 1) > 0 order by kind, key",
+            )?;
+            let rows = st
+                .query_map([&fp], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|(kind, key, reason, attempts, next_try)| {
+                    Some(Skipped {
+                        kind: if kind == 0 {
+                            KeyKind::Chunk
+                        } else {
+                            KeyKind::Path
+                        },
+                        key: <[u8; 32]>::try_from(key.as_slice()).ok()?,
+                        // a reason this build cannot read is a failure of the source on the key
+                        reason: SkipReason::parse(&reason).unwrap_or(SkipReason::Poison),
+                        attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
+                        next_try,
+                    })
+                })
+                .collect())
+        })
+        .await?)
 }

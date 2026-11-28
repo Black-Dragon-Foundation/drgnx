@@ -1814,16 +1814,35 @@ hub's clock) without one, and started again, once, when it dies inside a request
   with a 64 MB page cache and then puts the store's cache size back and lets the pages go: a file's references land
   all over the name index, and at the default 2 MB that index was most of what references cost tier 1 (6.7 s against
   5.4 s on a drgnx checkout, on the desktop).
-- **When tier 1 runs (`hrafn::fresh`).** `Settle` is a pure core over the watcher's events: a change under the gitdir is
-  due once `index.lock` is gone and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 100 ms
-  (`SAVE_DEBOUNCE`; a burst of saves is one refresh, of the last text). Besides the hub's driver tick, idle tier 2
-  takes a watched project's events itself every 100 ms, so a save is refreshed and embedded with no tick from outside.
-- **The dirty set (H3, `project.rs`).** The files an edit's tier-1 pass wrote (`hrafn::refresh_naming`; at most
-  `FRESH_FILES`, 32: a first build, a rebuild or a branch switch is the backlog's), and a worktree's re-checked saves.
+- **Tier 1's state is the code store's (`hrafn::state`, batch 5).** One writer, `state::apply` (a pass: the file rows,
+  chunks, symbols, references, path keys, the meta stamps and `built_from`, whole files per transaction), and the
+  watcher's marks (`mark_dirty`, `mark_due`); everything else is a query.
+  - **The dirty set** is the `dirty` table (path, cause, time, an edit stamp): a save marks its path at once, a pass
+    that writes the path removes its row in its last transaction, and a pass that fails leaves it.
+  - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since} | Failed{kind, retry_at}`. At open a
+    `Building` pass (one a kill cut) runs again at once, a failed one at its retry (30 s), and the catch-up
+    (`state::catch_up`) marks what changed while the hub was down; a second catch-up marks nothing.
+  - **The bytes read are the bytes hashed** (F8): a file whose bytes changed between the listing and the read is left as
+    it was and stays dirty.
+  - **When it runs** is the due query (`state::due`): a git change or an overflow is due once `index.lock` is gone
+    (read at need) and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 100 ms
+    (`SAVE_DEBOUNCE`; a burst of saves is one pass, of the last text). Besides the hub's driver tick, idle tier 2 takes a
+    watched project's events itself every 100 ms, so a save is refreshed and embedded with no tick from outside.
+- **Fresh (H3, `state::fresh_of`).** The files an edit wrote within `FRESH_WINDOW` (15 minutes; `file.edit_at`: an
+  edit's pass, or a worktree's re-checked saves) whose keys a cache lacks, a query per cache, so one fingerprint filled
+  leaves the others' fresh; the cause decides, never a count (a first build or a branch switch is the backlog's).
   `search/query` embeds their missing keys (`hrafn::missing_of`, nothing of the rest) before the vector list, within
   `search.fresh-ms` (150 ms by default, from Task 33's 22–58 ms a key), with a chain of its own past the battery rule; a
   request still in flight at the limit is dropped, and the lag line adds `N chunks newer than the vectors`. Tier 2
-  embeds the set before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits.
+  embeds them before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits, and
+  nothing clears them but their vectors.
+- **A key's failures (`key_state`, F6).** A batch a source fails is cut in halves until the one text it breaks on is
+  found (`SourceChain::embed_split`): the rest is filled by the same source, which stays up, and the key is recorded for
+  the cache's fingerprint (`state::skip_key`). A skipped key is not missing (`window_of`, the lag's counts and fresh
+  pass over it): a text over the model's tokens (`engine::TOO_LONG`) never comes back for that fingerprint, one the
+  source broke on comes back after 1 h, doubled after each next failure up to 24 h (`state::revive_keys`, when nothing
+  else is missing). Both halves of a cut failing before the source answered anything is the source's failure: it is
+  marked down, as before.
 - **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine stays up from its
   first request until the hub stops, holding `vram_need_mib` of its context (about 1.9 GB for the 0.6B model at
   8,192 tokens), and the engine's label says `kept warm`;
@@ -1836,7 +1855,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   worktrees: inotify driven directly on Linux and Android (mask without `IN_OPEN` and `IN_MODIFY`), `notify`'s FSEvents
   on macOS. Events are tagged with their tree (`File{tree, rel}`, `Git{tree}`, `Lock{tree, held}`, `Overflow`; the longest
   registered root wins, a ref change wakes only the trees on that branch or whose HEAD moved); only the main checkout's
-  own events arm its `Settle`, and a queue overflow marks every tree stale. It watches only what can be indexed: one non-recursive
+  own events mark its dirty set, and a queue overflow marks every tree stale. It watches only what can be indexed: one non-recursive
   watch per directory git does not ignore (one `ls-files --others --ignored --directory` at open; `target/` and
   `.claude/worktrees/` get none), a directory created later is checked with `check-ignore` and added with the files
   already in it, and of the gitdir only itself and `refs/`, never `objects/`. When the user's inotify budget is spent

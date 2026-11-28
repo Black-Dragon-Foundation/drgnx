@@ -13,7 +13,8 @@
 //!   [`urdr::graph::search::vec_stale`]) at a time.  An embedder that fails (refused, 5xx, timeout) is marked down and
 //!   the **same batch** goes to the next one that answers.  An entity whose source, id or `data.path` the
 //!   personal-notes deny-list denies (an unknown source form too) is never sent, even when the scan's door let it in
-//!   (door 4).
+//!   (door 4), and is recorded as skipped for the model at its version (`entity_vec_skip`, F6): no round lists it
+//!   again until it changes. An entity gone between the reads is neither sent nor counted as denied.
 //! - **The write checks again.** The provider is awaited outside the writer, so the write stores a vector only for an
 //!   entity that, in the writer's tx, is live at the version and with the text that was read: one excised, revoked,
 //!   retired or changed meanwhile keeps no vector of the old text, and the next batch sends its text of now.
@@ -34,7 +35,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
-use urdr::graph::search::{BoxFuture, EmbedError, Embedder, vec_put, vec_stale};
+use urdr::graph::search::{BoxFuture, EmbedError, Embedder, vec_put, vec_skip, vec_stale};
 use urdr::graph::{Class, TxMeta};
 
 /// Entities per request.
@@ -639,8 +640,9 @@ pub async fn fill_chain(
     changes: &mut Vec<Change>,
     reads: &mut u64,
 ) -> Outcome {
+    // the entities this round passed over (denied or gone): not read again in it
     let mut skipped: BTreeSet<i64> = BTreeSet::new();
-    let mut embedded = 0;
+    let (mut embedded, mut denied) = (0, 0);
     let mut stops: Vec<String> = Vec::new();
     loop {
         let Some(first) = embedders.iter().position(|e| chain.answering(&e.model())) else {
@@ -680,13 +682,10 @@ pub async fn fill_chain(
             .take(BATCH)
             .collect();
         if todo.is_empty() {
-            return if embedded == 0 && skipped.is_empty() {
+            return if embedded == 0 && denied == 0 {
                 Outcome::Nothing
             } else {
-                Outcome::Filled {
-                    embedded,
-                    denied: skipped.len(),
-                }
+                Outcome::Filled { embedded, denied }
             };
         }
         let ns = todo.clone();
@@ -725,19 +724,39 @@ pub async fn fill_chain(
                 };
             }
         };
-        // an entity gone between the two reads is not stale any more; a denied one is passed over for this round
+        // an entity gone between the two reads is not stale any more (nor denied); a denied one is recorded as skipped
+        // for the model at its version (F6), so no round lists it again until it changes
         let mut send = Vec::new();
+        let mut refused = Vec::new();
         for r in loaded {
             if allowed(deny, &r) {
                 send.push(r);
             } else {
-                skipped.insert(r.n);
+                refused.push((r.n, r.ver));
             }
         }
         for n in &todo {
             if !send.iter().any(|r| r.n == *n) {
                 skipped.insert(*n);
             }
+        }
+        if !refused.is_empty() {
+            let (m, rows) = (embedders[first].model(), refused.clone());
+            let wrote = db
+                .write(meta(), move |tx| {
+                    for (n, ver) in &rows {
+                        vec_skip(tx, *n, &m, *ver, "denied").map_err(CoordError::from)?;
+                    }
+                    Ok(())
+                })
+                .await;
+            if let Err(e) = wrote {
+                return Outcome::Stopped {
+                    embedded,
+                    why: e.to_string(),
+                };
+            }
+            denied += refused.len();
         }
         if send.is_empty() {
             continue;

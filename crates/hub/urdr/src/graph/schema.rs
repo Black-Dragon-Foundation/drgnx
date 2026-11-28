@@ -3,12 +3,31 @@
 //! each embedder keeps its own vectors and switching between a server and the built-in model embeds nothing again) and `entity_hist`'s lease,
 //! `origin` and `retired_tx` (URDR-HIST-RETIRED-1: an as-of read shows a version's retirement and lease as they were)).
 
+/// `entity_vec_skip` (Hrafn batch 5, F6): entity N at version VER is not sent to the fingerprint MODEL, and why
+/// (`denied`: the deny-list keeps it from the provider). `search::vec_stale` passes over an entity whose row names its
+/// current version. Idempotent (`if not exists`): a new file has it from [`GRAPH_DDL`], an older work.db gets it from
+/// its schema step (`norn::migrate17`).
+macro_rules! entity_vec_skip_ddl {
+    () => {
+        "
+create table if not exists entity_vec_skip (
+  n integer not null, model text not null, ver integer not null, reason text not null,
+  primary key (n, model)) without rowid;
+"
+    };
+}
+
+/// The DDL of `entity_vec_skip` alone, for the schema step that adds it.
+pub const ENTITY_VEC_SKIP_DDL: &str = entity_vec_skip_ddl!();
+
 /// The graph tables and their indexes: `tx`, `entity`, `entity_hist`, `link`, `link_stat`, `entity_fts`
-/// (contentless, with delete, `secure-delete` set at creation), `entity_vec`, `project_alias`, `excise_log`.
+/// (contentless, with delete, `secure-delete` set at creation), `entity_vec`, `entity_vec_skip`, `project_alias`,
+/// `excise_log`.
 ///
 /// Run it once with `execute_batch` on a database that has none of them. No triggers and no foreign keys: the
 /// primitives in [`super::entity`] and [`super::link`] write versions, FTS rows and stats in the caller's tx.
-pub const GRAPH_DDL: &str = "
+pub const GRAPH_DDL: &str = concat!(
+    "
 create table tx (
   id integer primary key,
   at real not null,
@@ -76,7 +95,9 @@ create table entity_vec (
   primary key (n, model)) without rowid;
 create table project_alias (slug text primary key, project integer not null, tx integer not null);
 create table excise_log (tx integer primary key, target text not null, fields text, reason text);
-";
+",
+    entity_vec_skip_ddl!()
+);
 
 /// A current link's `tx_to`: 2^62.
 pub const SENTINEL: i64 = 1 << 62;

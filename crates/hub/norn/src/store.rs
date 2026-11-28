@@ -21,8 +21,8 @@ use urdr::graph::{OpenOutcome, Writer, WriterHandle, WriterOpts};
 use urdr::graph::{TxMeta, WriteError};
 use urdr::{Handle, Mode, Store, StoreSpec};
 
-/// The schema the store writes (schema 16).
-pub const SCHEMA: u32 = crate::migrate16::SCHEMA;
+/// The schema the store writes: the last step's.
+pub const SCHEMA: u32 = crate::migrate17::SCHEMA;
 
 /// What a read closure sees: the connection (read-only).
 pub type Tx = urdr::Connection;
@@ -342,12 +342,13 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    /// A fresh in-memory database as the opening rule leaves it (schema 16) for a writer's unit tests (`tx_of`
+    /// A fresh in-memory database as the opening rule leaves it ([`SCHEMA`]) for a writer's unit tests (`tx_of`
     /// makes the transaction).  The name is from schema 7.
     pub(crate) fn db7() -> urdr::Connection {
         let mut c = db14();
         assert!(crate::migrate15::upgrade(&mut c).unwrap());
         assert!(crate::migrate16::upgrade(&mut c).unwrap());
+        assert!(crate::migrate17::upgrade(&mut c).unwrap());
         c
     }
 
@@ -534,7 +535,7 @@ pub(crate) mod tests {
                 })
                 .await
                 .unwrap();
-            assert_eq!(kv, "16");
+            assert_eq!(kv, SCHEMA.to_string());
             let other = dir.path().join("other").join("work.db");
             std::fs::create_dir_all(other.parent().unwrap()).unwrap();
             make(&other, 6);
@@ -545,7 +546,7 @@ pub(crate) mod tests {
     }
 
     /// The hub's start in its order (`ratatoskr::server::open_store`, then the front's first reads): a schema-6 file
-    /// migrated to 16 by the writer's opening rule, then the coordination store's read connection, a read pool of four
+    /// migrated to [`SCHEMA`] by the writer's opening rule, then the coordination store's read connection, a read pool of four
     /// and the front's own read-only `work.db` connection (`stjorn::store::WorkDb`), each having read.  After that no
     /// connection holds a lock a write waits on: another connection with no busy wait at all takes the write lock and
     /// a PASSIVE checkpoint finds no reader in its way, and the first event the hub adds (a `report_test`) answers.
@@ -581,7 +582,10 @@ pub(crate) mod tests {
             let db = CoordDb::with_graph(handle.clone());
             // the front's reads at start: the schema, the migration's report, the newest event; then the tools'
             let front = urdr::open_readonly(&file).unwrap();
-            assert_eq!(urdr::meta(&front, "schema").unwrap().as_deref(), Some("16"));
+            assert_eq!(
+                urdr::meta(&front, "schema").unwrap(),
+                Some(SCHEMA.to_string())
+            );
             urdr::meta(&front, crate::migrate7::REPORT_KEY).unwrap();
             front
                 .query_row("select coalesce(max(id), 0) from event", [], |r| {
