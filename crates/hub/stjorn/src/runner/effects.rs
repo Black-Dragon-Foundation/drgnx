@@ -661,9 +661,7 @@ pub fn write_plan(
         let Some(deps) = &w.blocks else { continue };
         let task = task_by_number(tx.sql(), plan.n, w.number.as_str())?
             .ok_or_else(|| CoordError::Refused(format!("no task {}", w.number.as_str())))?;
-        for old in srcs(tx.sql(), task.n, "blocks")? {
-            link::retire(tx, old, "blocks", task.n)?;
-        }
+        let mut wanted = Vec::new();
         for d in &deps.0 {
             let dep = task_by_number(tx.sql(), plan.n, d.as_str())?.ok_or_else(|| {
                 CoordError::Refused(format!(
@@ -678,8 +676,10 @@ pub fn write_plan(
                     w.number.as_str()
                 )));
             }
-            link::add(tx, dep.n, "blocks", task.n, None, Origin::Recorded, None)?;
+            wanted.push(dep);
         }
+        // through the tracker's link writer: the links kept stay, a cycle is refused, the notices go out
+        norn::tracker::ops::write_plan_blocks(tx, &task, &wanted)?;
     }
     Ok(PlanWritten {
         plan: plan.id,

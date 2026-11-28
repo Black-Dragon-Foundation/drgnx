@@ -772,6 +772,44 @@ mod tests {
         })
     }
 
+    /// An agent's `plans/write` that adds a task to a plan file only imported, not adopted, is refused, and no task is
+    /// made: the plan is its file's until it is adopted.
+    #[test]
+    fn an_agents_plan_write_on_an_unadopted_plan_creates_no_task() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let a = Actor {
+                scope: Scope::Anyone,
+                ..agent(&f, "s-plan", false)
+            };
+            let p = f.root.join("docs/plans/drgnx/doors.md");
+            crate::fsio::write(&p, "# Doors plan\n\n### Task 1: first\n\n- [ ] a\n").unwrap();
+            f.import(None, false).await;
+            let plan: String = f
+                .db
+                .read(|c| {
+                    Ok(c.query_row(
+                        "select id from entity where kind = 'plan' and title = 'Doors plan' and retired_tx is null",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .await
+                .unwrap();
+            let tasks = "select count(*) from entity where kind = 'task' and retired_tx is null";
+            let before = f.count(tasks).await;
+            let change: WriteParams = serde_json::from_value(json!({"plan": plan, "tasks": [
+                {"number": "2", "title": "second", "status": "open"}]}))
+            .unwrap();
+            let r = crate::runner::effects::write_plan_as(&f.db, &a.meta, &change, &a.scope).await;
+            assert!(
+                matches!(&r, Err(e) if e.message.contains("records adopt")),
+                "an unadopted plan takes no new task: {r:?}"
+            );
+            assert_eq!(f.count(tasks).await, before, "no task was made");
+        })
+    }
+
     /// A spec made by `records/write` is a mirror from its creation: its row is clean, and no `records-*` kv key holds
     /// any of its state.
     #[test]

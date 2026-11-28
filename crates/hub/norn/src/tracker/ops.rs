@@ -286,6 +286,27 @@ pub fn write_plan_task(
     Ok(())
 }
 
+/// `plans/write`'s `blocks` of a plan's task: TASK waits on DEPS now, as the tx's writer.  The links it had and keeps
+/// stay; the others end ([`unlink`]) and the new ones are made ([`link`]: a cycle refused, the notices sent).
+pub fn write_plan_blocks(tx: &mut Tx<'_>, task: &Ent, deps: &[Ent]) -> Result<(), WriteError> {
+    let caller = crate::lifecycle::caller_of(tx);
+    let had: Vec<String> = {
+        let mut stmt = tx.sql().prepare(&format!(
+            "select s.id from link l join entity s on s.n = l.src where l.kind = 'blocks' and l.dst = ?1 \
+             and l.tx_to = {SENTINEL}"
+        ))?;
+        stmt.query_map([task.n], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    for old in had.iter().filter(|o| !deps.iter().any(|d| &d.id == *o)) {
+        unlink(tx, &caller, old, "blocks", &task.id)?;
+    }
+    for d in deps.iter().filter(|d| !had.contains(&d.id)) {
+        link(tx, &caller, &d.id, "blocks", &task.id)?;
+    }
+    Ok(())
+}
+
 /// TEXT (cut to [`super::TEXT_MAX`]) as an event's reason; FALLBACK when it is empty.
 fn reason(text: &str, fallback: &str) -> Result<Reason, WriteError> {
     let cut = runstav::text::cut(text, super::TEXT_MAX).0;
