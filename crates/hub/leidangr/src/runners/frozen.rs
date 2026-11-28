@@ -223,6 +223,27 @@ mod tests {
         assert_eq!(again.text("a").as_deref(), Some("two\n"));
     }
 
+    /// [D] pure (temp repo, real git; step 9 rows v8): an untracked file under a protected path (a check's own `--out`
+    /// folder in `.claude/tmp`) is no input: the freeze leaves it out, so the frozen tree reads and its key ignores it
+    #[test]
+    fn a_protected_untracked_file_is_no_input() {
+        let t = tempfile::tempdir().unwrap();
+        let (work, before) = frozen_repo(t.path());
+        std::fs::create_dir_all(work.join(".claude/tmp/check/fx1")).unwrap();
+        crate::fsio::write(work.join(".claude/tmp/check/fx1/summary.txt"), "x\n").unwrap();
+        let after = sync::freeze(
+            &work,
+            &[],
+            sync::Visibility::Private,
+            false,
+            &t.path().join("blobs"),
+        )
+        .unwrap();
+        let files = FrozenFiles::new(&after);
+        assert!(files.is_ok(), "the tree reads: {:?}", files.err());
+        assert_eq!(after.input_key, before.input_key, "the key ignores it");
+    }
+
     /// [D] pure (temp repo, real git): folders and listings as `TreeFiles` has them
     #[test]
     fn folders_and_files_under_a_folder() {

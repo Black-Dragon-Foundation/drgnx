@@ -1,0 +1,369 @@
+//! The store's cases: one per finding of the queue's review (ORG review 2026-11-28) the store's rules answer, and the
+//! rules a wait follows (every machine named, an end when only the user can help, the deadline, the card).
+
+use super::phase::{Class, End, Held, How, Phase, Site, Stop, Why};
+use super::render;
+use super::store::{Artifact, Store};
+use super::testkit::*;
+use super::transition::{Effect, Event, transition};
+use forseti::{Verdict, WaitReason};
+
+fn phase(s: &Store, id: &str) -> Phase {
+    s.get(id)
+        .map(|j| j.phase.clone())
+        .expect("the job is in the store")
+}
+
+fn placed(s: &mut Store, id: &str, site: Site, now: u64) {
+    s.apply(id, Event::Placed { site, attempt: 1 }, &ctx(now))
+        .unwrap();
+}
+
+fn running_on(s: &mut Store, id: &str, runner: &str, now: u64) {
+    placed(s, id, Site::Runner(runner.into()), now);
+    s.apply(id, Event::Accepted, &ctx(now)).unwrap();
+}
+
+/// A store whose build job of artifact KEY passed on RUNNER.
+fn built_on(s: &mut Store, id: &str, key: &str, runner: &str) {
+    let (b, row) = build(id, key);
+    s.put_artifact(row);
+    s.submit(b, &ctx(100)).unwrap();
+    running_on(s, id, runner, 101);
+    s.apply(id, Event::Verdict(Verdict::Pass), &ctx(102))
+        .unwrap();
+}
+
+// [D] pure (temp runtime.db; review finding 1): a build on a runner when the hub restarts comes back detached, its
+// artifact still building, and its pass after the restart makes the artifact present there
+#[test]
+fn a_restart_keeps_a_builds_artifact_and_its_pass_makes_it_present() {
+    let t = tempfile::tempdir().unwrap();
+    let (_f, c) = db(t.path());
+    let mut s = Store::default();
+    let (b, row) = build("xb", "kkk");
+    s.put_artifact(row);
+    s.submit(b, &ctx(100)).unwrap();
+    running_on(&mut s, "xb", "r1", 101);
+    let mut s = reload(&mut s, &c);
+    s.restart(&|_| false, &ctx(200));
+    assert!(
+        matches!(phase(&s, "xb"), Phase::Detached { ref runner, .. } if runner == "r1"),
+        "{:?}",
+        s.get("xb")
+    );
+    assert_eq!(s.artifact("kkk"), Artifact::Building("xb".into()));
+    s.apply("xb", Event::Reattached, &ctx(201)).unwrap();
+    s.apply("xb", Event::Verdict(Verdict::Pass), &ctx(202))
+        .unwrap();
+    assert_eq!(s.artifact("kkk"), Artifact::Present("r1".into()));
+}
+
+// [D] pure (review finding 2): a need that ends red ends its consumer in the same write, as infra naming it
+#[test]
+fn a_need_that_fails_ends_its_consumer_in_the_same_write() {
+    let mut s = Store::default();
+    s.submit(job("xa", &[]), &ctx(100)).unwrap();
+    s.submit(job("xc", &["xa"]), &ctx(100)).unwrap();
+    assert_eq!(phase(&s, "xc"), Phase::Held(Held::Needs(vec!["xa".into()])));
+    s.take_writes();
+    placed(&mut s, "xa", Site::Local, 101);
+    s.apply("xa", Event::Verdict(Verdict::Red), &ctx(102))
+        .unwrap();
+    match phase(&s, "xc") {
+        Phase::Ended(End {
+            verdict: Verdict::Infra(_),
+            how: How::Need { job, verdict },
+            ..
+        }) => assert_eq!((job.as_str(), verdict), ("xa", Verdict::Red)),
+        p => panic!("the consumer ends: {p:?}"),
+    }
+    let last = s.take_writes().pop().expect("a write");
+    let ids: Vec<&str> = last.put.iter().map(|j| j.id.as_str()).collect();
+    assert!(
+        ids.contains(&"xa") && ids.contains(&"xc"),
+        "one write: {ids:?}"
+    );
+}
+
+// [D] pure (review finding 2): a need the store doesn't hold is refused at submit, naming it (never read as met)
+#[test]
+fn a_need_the_store_does_not_hold_is_refused() {
+    let mut s = Store::default();
+    let err = s.submit(job("xc", &["xgone"]), &ctx(100));
+    assert!(
+        err.as_ref().is_err_and(|e| e.message().contains("xgone")),
+        "{err:?}"
+    );
+    assert!(s.get("xc").is_none());
+}
+
+// [D] pure (temp runtime.db; review finding 2): an ended need is kept in the store across a restart: a consumer
+// submitted after it reads its pass
+#[test]
+fn an_ended_need_is_read_after_a_restart() {
+    let t = tempfile::tempdir().unwrap();
+    let (_f, c) = db(t.path());
+    let mut s = Store::default();
+    s.submit(job("xa", &[]), &ctx(100)).unwrap();
+    placed(&mut s, "xa", Site::Local, 101);
+    s.apply("xa", Event::Verdict(Verdict::Pass), &ctx(102))
+        .unwrap();
+    let mut s = reload(&mut s, &c);
+    s.restart(&|_| false, &ctx(200));
+    s.submit(job("xc", &["xa"]), &ctx(201)).unwrap();
+    assert!(
+        matches!(phase(&s, "xc"), Phase::Ready { .. }),
+        "{:?}",
+        s.get("xc")
+    );
+}
+
+// [D] pure (review finding 5): a stop on a job offered to a runner cancels it there and answers Stopping, never "no
+// job"; its end arrives as cancelled
+#[test]
+fn a_stop_on_a_runner_cancels_it_there() {
+    let mut s = Store::default();
+    let (b, row) = build("xb", "kkk");
+    s.put_artifact(row);
+    s.submit(b, &ctx(100)).unwrap();
+    placed(&mut s, "xb", Site::Runner("r1".into()), 101);
+    let stop = Stop {
+        by: "you".into(),
+        at: 102,
+    };
+    let fx = s.apply("xb", Event::Stop(stop), &ctx(102)).unwrap();
+    assert!(
+        fx.contains(&(
+            "xb".to_string(),
+            Effect::Cancel {
+                runner: "r1".into(),
+                attempt: 1
+            }
+        )),
+        "{fx:?}"
+    );
+    assert!(
+        matches!(phase(&s, "xb"), Phase::Stopping { .. }),
+        "{:?}",
+        s.get("xb")
+    );
+    s.apply("xb", Event::Verdict(Verdict::Cancelled), &ctx(103))
+        .unwrap();
+    assert!(matches!(
+        phase(&s, "xb"),
+        Phase::Ended(End {
+            verdict: Verdict::Cancelled,
+            ..
+        })
+    ));
+}
+
+// [D] pure (temp runtime.db; review findings 6 and 5 of the invariants): a job that ran here when the hub stopped and
+// whose unit is gone ends at the restart, and a second restart changes nothing
+#[test]
+fn a_job_here_whose_unit_is_gone_ends_at_the_restart_once() {
+    let t = tempfile::tempdir().unwrap();
+    let (_f, c) = db(t.path());
+    let mut s = Store::default();
+    s.submit(job("xl", &[]), &ctx(100)).unwrap();
+    placed(&mut s, "xl", Site::Local, 101);
+    let mut s = reload(&mut s, &c);
+    s.restart(&|_| false, &ctx(200));
+    let once = phase(&s, "xl");
+    assert!(
+        matches!(
+            once,
+            Phase::Ended(End {
+                how: How::HubRestarted,
+                verdict: Verdict::Infra(_),
+                ..
+            })
+        ),
+        "{once:?}"
+    );
+    let mut s = reload(&mut s, &c);
+    s.restart(&|_| false, &ctx(300));
+    assert_eq!(phase(&s, "xl"), once);
+}
+
+// [D] pure (temp runtime.db; review finding 7): a stop is kept: across a restart the job stays stopping, never placed
+// again, and ends cancelled once the stop wait passes
+#[test]
+fn a_stop_survives_a_restart() {
+    let t = tempfile::tempdir().unwrap();
+    let (_f, c) = db(t.path());
+    let mut s = Store::default();
+    s.submit(job("xr", &[]), &ctx(100)).unwrap();
+    running_on(&mut s, "xr", "r1", 101);
+    let stop = Stop {
+        by: "you".into(),
+        at: 102,
+    };
+    s.apply("xr", Event::Stop(stop), &ctx(102)).unwrap();
+    let mut s = reload(&mut s, &c);
+    s.restart(&|_| false, &ctx(110));
+    assert!(
+        matches!(phase(&s, "xr"), Phase::Stopping { .. }),
+        "{:?}",
+        s.get("xr")
+    );
+    s.apply("xr", Event::Clock, &ctx(200)).unwrap();
+    assert!(matches!(
+        phase(&s, "xr"),
+        Phase::Ended(End {
+            verdict: Verdict::Cancelled,
+            ..
+        })
+    ));
+}
+
+// [D] pure (review finding 8): a job runs only where every artifact it uses is: with A on r1 and B on r2, nowhere
+#[test]
+fn a_job_runs_only_where_all_its_artifacts_are() {
+    let mut s = Store::default();
+    built_on(&mut s, "xba", "aaa", "r1");
+    built_on(&mut s, "xbb", "bbb", "r2");
+    let one = consumer("xu1", &["aaa"]);
+    let both = consumer("xu2", &["aaa", "bbb"]);
+    assert_eq!(s.hosts_of(&one), Some(["r1".to_string()].into()));
+    assert_eq!(s.hosts_of(&both), Some(Default::default()));
+    // an eviction takes the machine away
+    s.evicted("aaa", "r1");
+    assert_eq!(s.hosts_of(&one), Some(Default::default()));
+}
+
+// [D] pure (review finding 9): an ended job keeps where it ran and when it was submitted: the check's row reads them
+#[test]
+fn an_ended_runner_job_keeps_its_machine() {
+    let mut s = Store::default();
+    s.submit(job("xr", &[]), &ctx(100)).unwrap();
+    running_on(&mut s, "xr", "r1", 101);
+    let fx = s
+        .apply("xr", Event::Verdict(Verdict::Pass), &ctx(150))
+        .unwrap();
+    let j = s.get("xr").unwrap();
+    assert_eq!(j.phase.site(), Some(Site::Runner("r1".into())));
+    assert_eq!(j.submitted, 100);
+    // review finding 10: its attempt's maps are dropped by the one function
+    assert!(
+        fx.contains(&("xr".to_string(), Effect::Forget { attempt: 1 })),
+        "{fx:?}"
+    );
+}
+
+// [D] pure (review finding 11): when every machine refuses until the user acts (a bench) or for good (a pin
+// elsewhere), the job ends at once, naming each machine with its command
+#[test]
+fn every_machine_needing_the_user_ends_the_job_naming_each() {
+    let j = job("xp", &[]);
+    let each = vec![
+        refusal(
+            "r1",
+            WaitReason::Benched,
+            Class::NeedsUser("ratatoskr runner unbench r1".into()),
+        ),
+        refusal("local", WaitReason::Pinned, Class::Never),
+    ];
+    let (p, fx) = transition(&j, &Event::Waits(Why::Machines(each)), &ctx(101)).unwrap();
+    assert!(
+        matches!(
+            p,
+            Phase::Ended(End {
+                how: How::NoMachine(_),
+                ..
+            })
+        ),
+        "{p:?}"
+    );
+    assert!(fx.iter().any(|e| matches!(e, Effect::Ended(_))), "{fx:?}");
+    let text = render::phase(&p);
+    for want in ["r1", "ratatoskr runner unbench r1", "local"] {
+        assert!(text.contains(want), "{want} in {text:?}");
+    }
+}
+
+// [D] pure (the manager's bound): a wait on machines that may still take the job ends at its deadline, naming each
+// machine with when it was last heard from
+#[test]
+fn a_wait_on_machines_ends_at_its_deadline_naming_each() {
+    let j = job("xw", &[]);
+    let mut away = refusal(
+        "r1",
+        WaitReason::DesktopUnreachable { since: 90 },
+        Class::Transient,
+    );
+    away.last_seen = Some(90);
+    let (p, _) = transition(&j, &Event::Waits(Why::Machines(vec![away])), &ctx(101)).unwrap();
+    let Phase::Ready { deadline, .. } = &p else {
+        panic!("it waits: {p:?}");
+    };
+    assert_eq!(*deadline, Some(101 + LIMIT_S));
+    let waiting = super::phase::Job { phase: p, ..j };
+    let (p, _) = transition(&waiting, &Event::Clock, &ctx(102 + LIMIT_S)).unwrap();
+    assert!(
+        matches!(
+            p,
+            Phase::Ended(End {
+                how: How::WaitedPast { .. },
+                ..
+            })
+        ),
+        "{p:?}"
+    );
+    let text = render::phase(&p);
+    assert!(
+        text.contains("r1") && text.contains("last heard"),
+        "{text:?}"
+    );
+}
+
+// [D] pure: a card waits for the user's answer with no deadline; a denial ends the job
+#[test]
+fn a_card_waits_without_a_deadline() {
+    let j = job("xn", &[]);
+    let card = WaitReason::NotAllowed("drgnx jobs allow p image sha256:aa".into());
+    let (p, _) = transition(&j, &Event::Waits(Why::Card(card)), &ctx(101)).unwrap();
+    assert!(matches!(p, Phase::Ready { deadline: None, .. }), "{p:?}");
+    let waiting = super::phase::Job { phase: p, ..j };
+    let (p, _) = transition(&waiting, &Event::Clock, &ctx(101 + 100 * LIMIT_S)).unwrap();
+    assert!(matches!(p, Phase::Ready { .. }), "{p:?}");
+    let (p, _) = transition(&waiting, &Event::CardAnswered(false), &ctx(102)).unwrap();
+    assert!(
+        matches!(
+            p,
+            Phase::Ended(End {
+                how: How::Denied(_),
+                ..
+            })
+        ),
+        "{p:?}"
+    );
+}
+
+// [D] pure (review finding 4): a wait is always rendered from its reason: every machine, never a made-up "waits for
+// room"
+#[test]
+fn a_wait_names_every_machine() {
+    let p = Phase::Ready {
+        why: Why::Machines(vec![
+            refusal(
+                "local",
+                WaitReason::NotRegistered("register it".into()),
+                Class::Never,
+            ),
+            refusal(
+                "r1",
+                WaitReason::DesktopUnreachable { since: 0 },
+                Class::Transient,
+            ),
+        ]),
+        since: 100,
+        deadline: Some(100 + LIMIT_S),
+    };
+    let text = render::phase(&p);
+    assert!(
+        text.contains("local") && text.contains("r1") && !text.contains("waits for room"),
+        "{text:?}"
+    );
+}

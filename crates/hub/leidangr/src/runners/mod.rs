@@ -31,6 +31,7 @@ pub mod graph;
 pub mod green;
 pub mod health;
 pub mod images;
+pub mod job;
 pub mod jobpack;
 pub mod keys;
 pub mod link;

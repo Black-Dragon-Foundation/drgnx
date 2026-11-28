@@ -6540,6 +6540,17 @@ impl Queue {
         Ok(true)
     }
 
+    /// Job ID as the job store holds it.
+    pub fn job(&self, _id: &str) -> Option<super::job::Job> {
+        None
+    }
+
+    /// The user's (BY's) stop of job ID at NOW, wherever it is: its phase after (stopping where an attempt runs,
+    /// ended where none does).
+    pub fn stop(&self, id: &str, _by: &str, _now: u64) -> villa::Result<super::job::Phase> {
+        Err(villa::Error::not_found(format!("no job {id}")))
+    }
+
     /// The user's pins now: artifact keys.
     pub fn pins(&self) -> Vec<String> {
         let st = self.lock();
@@ -7401,6 +7412,117 @@ mod tests {
                 "{end:?}"
             );
         })
+    }
+
+    /// The machines job ID's wait names, from the job store's reason (none: it doesn't wait on machines).
+    fn waits_on(q: &Queue, id: &str) -> Option<BTreeSet<String>> {
+        match q.job(id)?.phase {
+            super::super::job::Phase::Ready {
+                why: super::super::job::Why::Machines(each),
+                ..
+            } => Some(each.into_iter().map(|r| r.machine).collect()),
+            _ => None,
+        }
+    }
+
+    // [D] pure (review finding 3: a wait could name only this machine, or a runner long gone): a wait is the job
+    // store's reason, every machine with its refusal; a runner removed leaves it at the next tick
+    #[test]
+    fn a_wait_names_every_machine_and_drops_a_removed_runner() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, true);
+            add(&q, "r1", 600);
+            add(&q, "r2", 600);
+            q.submit(job("xw", Priority::P3, 64), 100);
+            q.tick(100);
+            let all: BTreeSet<String> = ["local", "r1", "r2"].map(String::from).into();
+            assert_eq!(waits_on(&q, "xw"), Some(all));
+            q.remove_runner("r2").unwrap();
+            q.tick(101);
+            let left: BTreeSet<String> = ["local", "r1"].map(String::from).into();
+            assert_eq!(waits_on(&q, "xw"), Some(left));
+        })
+    }
+
+    // [D] pure (review finding 5: `jobs stop` on a queue-made build already on a runner answered "no job"): the stop
+    // of a job offered to a runner answers Stopping, its cancel sent there
+    #[test]
+    fn a_stop_of_a_build_offered_to_a_runner_answers_stopping() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, false);
+            q.set_local_podman(true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let (s, art) = image_consumer("use", 'n');
+            q.submit(s, 101);
+            q.tick(101);
+            assert_eq!(q.row(&art).unwrap().machine.as_deref(), Some("r1"));
+            let p = q.stop(&art, "you", 102);
+            assert!(
+                matches!(p, Ok(super::super::job::Phase::Stopping { .. })),
+                "{p:?}"
+            );
+        })
+    }
+
+    // [D] pure (review finding 11: "no machine can take it" ended a job only when this machine refused it too): a job
+    // pinned to a benched runner ends at once with the unbench, though this machine has room
+    #[test]
+    fn a_job_pinned_to_a_benched_runner_ends_at_once() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(dir.path(), None, false);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.lock().runners.get_mut("r1").unwrap().state =
+                RunnerState::Benched("infra: setup".into());
+            let mut s = job("xpin", Priority::P3, 64);
+            s.place.machine = Machine::Runner("r1".into());
+            s.place.by_user = true;
+            q.submit(s, 101);
+            let end = end_of(&q.tick(101), "xpin").unwrap_or_default();
+            assert!(end.contains("runner unbench r1"), "{end:?}");
+        })
+    }
+
+    // [D] pure (step 9 rows v8: `--out` held no stage log, and a stage boxed out said `fail`): a finished check's
+    // state names each stage's log and how it ended
+    #[test]
+    fn a_finished_checks_stages_name_their_log_and_their_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        q.submit(job("x1", Priority::P3, 64), 100);
+        assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+        q.open_check(
+            super::super::checks::CheckRec {
+                check: "c1".into(),
+                project: "p".into(),
+                tree: "t".into(),
+                commit: None,
+                worktree: None,
+                tag: None,
+                role: Default::default(),
+                stages: vec![super::super::checks::StageRec {
+                    stage: "test".into(),
+                    job: "x1".into(),
+                }],
+                artifacts: vec![],
+            },
+            BTreeMap::new(),
+        );
+        std::fs::create_dir_all(dir.path().join("x1")).unwrap();
+        crate::fsio::write(dir.path().join("x1/log"), "boxed out\n").unwrap();
+        q.ran_here("x1", &json!({"verdict": "Timeout", "wall_s": 3.0}), 104);
+        q.release("x1");
+        q.take_check_ends();
+        let s = q.check_state("c1").expect("the check");
+        let stage = &s.stages[0];
+        assert!(stage.log.is_some(), "{stage:?}");
+        assert!(stage.state.contains("timeout"), "{stage:?}");
     }
 
     // [D] pure (the org hub's step 9, a third time: the rust fixture's lint, a light stage, waited 20 minutes "its

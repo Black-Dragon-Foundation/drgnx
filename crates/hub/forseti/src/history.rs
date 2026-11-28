@@ -307,6 +307,19 @@ mod tests {
         assert_eq!(wall_p95_s(&[], &[], 2.0), None);
     }
 
+    /// [D] pure (step 9 rows v8: a go test stage boxed at 3 s): a red says nothing of how long a pass takes (a stage
+    /// whose image lacks its tool fails in a second), so the wall's p95 reads the passes alone; with no pass, none
+    #[test]
+    fn the_wall_p95_reads_passes_only() {
+        let red = |wall_min: f64, at: u64| HistRow {
+            verdict: Verdict::Red,
+            ..row(wall_min, 1.0, 1, at, false)
+        };
+        let rows = [row(2.0, 1.0, 1, 1, false), red(0.01, 2), red(0.01, 3)];
+        assert_eq!(wall_p95_s(&rows, &[], 1.0), Some(120));
+        assert_eq!(wall_p95_s(&rows[1..], &[], 1.0), None);
+    }
+
     /// [D] pure (Task 32): the expected memory is the p95 of the last 10 undisturbed runs' peaks, a peak 8 runs back
     /// still counts, the 11th does not, and the time stays the median of the last 5.
     #[test]
