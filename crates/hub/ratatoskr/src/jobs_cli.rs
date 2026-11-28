@@ -12,6 +12,9 @@
 //! - `jobs green WORKTREE|COMMIT [--run] [--tag T]`: whether every unit of the project's `[gate]` has a pass record at
 //!   that tree (`MISSING stage unit` lines); exit 0 green, 1 something missing, 2 no answer.
 //! - `jobs records prune`: the pass records unused for 14 days go now.
+//! - `jobs project add PATH [--name N]`, `jobs project list`: register a repository (prints its id) and list them.
+//! - `jobs allow PROJECT CLASS [VALUE] [--rm]`: add (or remove) an image, tool, host or fetch entry of a project's
+//!   allow-list; without VALUE, list it.
 //! - `jobs retire NAME…`: `git worktree remove` (never `--force`), then the hub lets go of what it held for each.
 //!
 //! Exit 0 when the hub did what was asked, 1 when it answered with an error or a check failed, 2 for arguments that do
@@ -118,6 +121,21 @@ pub enum Sub {
     },
     /// `records prune`: the pass records unused for 14 days go now.
     RecordsPrune,
+    /// `project add PATH [--name N]`: the repository PATH is in, registered (only the user may).
+    ProjectAdd {
+        path: PathBuf,
+        name: Option<String>,
+    },
+    /// `project list`: the registered projects, each with its id.
+    ProjectList,
+    /// `allow PROJECT CLASS [VALUE] [--rm]`: VALUE added to (or, with `--rm`, removed from) PROJECT's CLASS allow-list;
+    /// without a VALUE the list is shown.
+    Allow {
+        project: String,
+        class: String,
+        value: Option<String>,
+        on: bool,
+    },
 }
 
 /// A size as MiB: a number with an optional `K`, `M` or `G` (`3G` is 3072); a bare number is MiB.
@@ -160,7 +178,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag", "wall",
+        "over", "tag", "wall", "name",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -428,6 +446,34 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 tag: val("tag"),
             }
         }
+        Some("project") => match rest.split_first() {
+            Some((v, r)) if v == "add" => {
+                allowed(&["name"])?;
+                Sub::ProjectAdd {
+                    path: one("a repository path", r)?.into(),
+                    name: val("name"),
+                }
+            }
+            Some((v, r)) if v == "list" && r.is_empty() => {
+                allowed(&[])?;
+                Sub::ProjectList
+            }
+            _ => return Err(bad("project is `add PATH [--name N]` or `list`")),
+        },
+        Some("allow") => {
+            allowed(&["rm"])?;
+            let (project, class, value) = match rest.as_slice() {
+                [p, c] if !has("rm") => (p.clone(), c.clone(), None),
+                [p, c, v] => (p.clone(), c.clone(), Some(v.clone())),
+                _ => return Err(bad("allow is `PROJECT CLASS [VALUE] [--rm]`")),
+            };
+            Sub::Allow {
+                project,
+                class,
+                value,
+                on: !has("rm"),
+            }
+        }
         Some(other) => return Err(bad(format!("unknown jobs subcommand {other:?}"))),
     };
     Ok(JobsCommand { sub, json })
@@ -543,6 +589,26 @@ impl JobsCommand {
                 ("jobs/green", p)
             }
             Sub::RecordsPrune => ("jobs/records-prune", json!({})),
+            Sub::ProjectAdd { path, name } => {
+                let mut p = json!({"path": absolute(cwd, path)});
+                if let Some(n) = name {
+                    p["name"] = json!(n);
+                }
+                ("jobs/project-add", p)
+            }
+            Sub::ProjectList => ("jobs/project-list", json!({})),
+            Sub::Allow {
+                project,
+                class,
+                value,
+                on,
+            } => {
+                let mut p = json!({"project": project, "class": class, "on": on});
+                if let Some(v) = value {
+                    p["value"] = json!(v);
+                }
+                ("jobs/allow", p)
+            }
             Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::Retire { .. } => return None,
         })
     }
@@ -794,6 +860,22 @@ pub fn remove_worktree(path: &Path) -> villa::Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         )))
     }
+}
+
+/// A registered project as one line: its id (what features and allow-lists name), its name and its origin.
+fn project_line(p: &Value) -> String {
+    let text = |k: &str| p[k].as_str().unwrap_or_default().to_string();
+    let origin = text("origin");
+    format!(
+        "{}  {}  {}",
+        text("id"),
+        text("name"),
+        if origin.is_empty() {
+            "(no origin)"
+        } else {
+            &origin
+        }
+    )
 }
 
 fn say(line: &str) {
@@ -1133,6 +1215,30 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
                 2
             }
         },
+        Sub::ProjectAdd { .. } => {
+            say(&project_line(&answer));
+            0
+        }
+        Sub::ProjectList => {
+            let list = answer["projects"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                say("no projects registered");
+            }
+            for p in &list {
+                say(&project_line(p));
+            }
+            0
+        }
+        Sub::Allow { class, .. } => {
+            let values = answer["values"].as_array().cloned().unwrap_or_default();
+            if values.is_empty() {
+                say(&format!("nothing is allowed in {class}"));
+            }
+            for v in values.iter().filter_map(Value::as_str) {
+                say(v);
+            }
+            0
+        }
         Sub::RecordsPrune => match decode::<RecordsPruned>(answer) {
             Ok(r) => {
                 say(&format!("{} pass record(s) pruned", r.pruned));
@@ -1749,6 +1855,60 @@ mod tests {
         // these work here, not by one hub call
         assert_eq!(m(&["pack", "show"]), None);
         assert_eq!(m(&["pack", "lint", "f.toml"]), None);
+    }
+
+    /// [D] pure (Task 23): the commands that register a project and allow what its jobs may pull or run, which the
+    /// user must run by hand (the hub's methods `jobs/project-add`, `jobs/project-list` and `jobs/allow`)
+    #[test]
+    fn a_project_is_added_listed_and_its_allow_list_changed() {
+        let cwd = Path::new("/w");
+        let m = |a: &[&str]| p(a).unwrap().request(cwd);
+        assert_eq!(
+            m(&["project", "add", "drgnx"]),
+            Some(("jobs/project-add", json!({"path": "/w/drgnx"})))
+        );
+        assert_eq!(
+            m(&["project", "add", "/r/x", "--name", "drgnx"]),
+            Some(("jobs/project-add", json!({"path": "/r/x", "name": "drgnx"})))
+        );
+        assert_eq!(
+            m(&["project", "list"]),
+            Some(("jobs/project-list", json!({})))
+        );
+        assert_eq!(
+            m(&["allow", "p1", "image", "r/i@sha256:ab"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "image", "value": "r/i@sha256:ab", "on": true})
+            ))
+        );
+        assert_eq!(
+            m(&["allow", "p1", "image", "r/i@sha256:ab", "--rm"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "image", "value": "r/i@sha256:ab", "on": false})
+            ))
+        );
+        // no value: the list is read
+        assert_eq!(
+            m(&["allow", "p1", "host"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "host", "on": true})
+            ))
+        );
+        for bad in [
+            &["project"][..],
+            &["project", "add"],
+            &["project", "add", "a", "b"],
+            &["project", "list", "x"],
+            &["project", "drop"],
+            &["allow", "p1"],
+            &["allow", "p1", "image", "a", "b"],
+            &["allow", "p1", "image", "--rm"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
     }
 
     /// [D] pure

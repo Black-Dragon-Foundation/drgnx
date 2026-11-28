@@ -381,6 +381,72 @@ mod transport {
         })
     }
 
+    /// A fake `ssh` that, as ssh does with a Tailscale check, prints the check's text and a URL where its log goes (`-E`
+    /// FILE, else its standard error) and then waits for the login: it never answers and never exits. Each start is
+    /// counted in `runs` and its pid kept in `pid`; a `-O` (a control command) exits at once.
+    fn waiting_ssh(dir: &Path) -> String {
+        format!(
+            r#"#!/bin/sh
+d='{}'
+echo "$@" >> "$d/runs"
+log=
+for a; do
+  [ "$prev" = -E ] && log="$a"
+  [ "$a" = -O ] && exit 255
+  prev="$a"
+done
+msg='# Tailscale SSH requires an additional check.
+# To authenticate, visit: https://login.example.invalid/a/0123abcd'
+if [ -n "$log" ]; then printf '%s\n' "$msg" >> "$log"; else printf '%s\n' "$msg" >&2; fi
+echo $$ > "$d/pid"
+exec sleep 600
+"#,
+            dir.display()
+        )
+    }
+
+    // [C] an ssh that prints a login URL and waits: the dial ends as `needs login` within the bound, with the URL, and
+    // the hub does not dial again by itself (one start of ssh), and it opens nothing locally
+    #[test]
+    #[ignore = "fleet"]
+    fn an_ssh_login_prompt_reads_as_needs_login() {
+        saman::block_on_current(async move {
+            let h = Harness::new("");
+            let fake = tempfile::tempdir().unwrap();
+            let bin = fake.path().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            hlaup::write(&bin.join("ssh"), waiting_ssh(fake.path())).unwrap();
+            let old = std::env::var_os("PATH").unwrap_or_default();
+            let mut path = std::ffi::OsString::from(&bin);
+            path.push(":");
+            path.push(&old);
+            // SAFETY: the fleet rows run with --test-threads=1, and nothing else reads the environment meanwhile
+            unsafe { std::env::set_var("PATH", &path) };
+            let t = OpensshTransport::new(h.runtime());
+            let r = runner(&["cat"], &["cat"], &["cat"]);
+            let opened = tokio::time::timeout(Duration::from_secs(60), t.open(&r)).await;
+            unsafe { std::env::set_var("PATH", &old) };
+            let want = LinkError::NeedsLogin(Login::TailscaleCheck {
+                url: Some("https://login.example.invalid/a/0123abcd".into()),
+            });
+            match opened {
+                Ok(Err(e)) => assert_eq!(e, want),
+                Ok(Ok(_)) => panic!("opened past a login prompt"),
+                Err(_) => panic!("the dial waits for a login instead of ending as needs login"),
+            }
+            let runs = ratatoskr::fsio::read_to_string(fake.path().join("runs")).unwrap();
+            assert_eq!(runs.lines().count(), 1, "ssh started once: {runs:?}");
+            if let Ok(pid) = ratatoskr::fsio::read_to_string(fake.path().join("pid")) {
+                Command::new("kill")
+                    .arg(pid.trim())
+                    .stdin(Stdio::null())
+                    .output()
+                    .unwrap();
+            }
+            t.stop("r1").await;
+        })
+    }
+
     /// The pid of the sshd process that serves this session's connection: the first `sshd*` above the shell.
     const SSHD_PID: &str = "p=$$; while [ \"$p\" -gt 1 ]; do \
                             case $(cat /proc/$p/comm) in sshd*) echo $p; exec cat;; esac; \

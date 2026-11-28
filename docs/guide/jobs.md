@@ -103,7 +103,7 @@ check wrote; a gate's check keeps its records to the gate's `max-age` as well, s
 instead of being skipped on the record green will not take. A stage with `key-paths` (conformance's groups) is asked for
 its whole-tree record, which a green full run writes along with every unit's; an edit to one group's scenarios leaves
 the stage's units to rerun but the whole-tree record is then missing until a full run. A gate check (and so `--run`)
-of such a stage whose whole-tree record is missing runs every unit and writes the record, so `--run` makes what green
+of such a stage whose whole-tree record is missing, or older than the stage's `max-age`, runs every unit and writes the record, so `--run` makes what green
 asks for and never loops on `MISSING`. A record is of one architecture:
 green asks for this machine's, and a record a runner of another architecture wrote does not count.
 
@@ -119,4 +119,9 @@ ratatoskr jobs artifacts [--kind K]                        # key, kind, size, ho
 ratatoskr jobs pack show [WORKTREE] [--overlay DIR]        # the project file; what your overlay adds or replaces
 ratatoskr jobs pack lint FILE                              # file:line: reason, for each refusal
 ratatoskr jobs retire NAME...                              # git worktree remove (never --force), then let go of its pins
+ratatoskr jobs project add PATH [--name N]                 # register the repository PATH is in; prints its id
+ratatoskr jobs project list                                # the registered projects: id, name, origin
+ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|fetch list; no VALUE: list it
 ```
+
+PROJECT is the id `project add` printed (features and allow-lists name a project by its id, never by its name).

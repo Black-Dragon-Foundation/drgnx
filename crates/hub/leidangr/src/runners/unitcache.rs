@@ -316,11 +316,12 @@ pub fn answer(
     let Some(keys) = uc.keys(stage, &units) else {
         return Answer::off();
     };
-    // a gate stage whose whole-tree record is missing runs whole, whatever its units have
+    // a gate stage whose whole-tree record is missing, or older than the stage's max-age, runs whole, whatever its
+    // units have
     let whole_missing = uc.whole_if_missing
-        && uc
-            .whole_key(stage)
-            .is_some_and(|k| have(passkey::PROJECT, &k).is_none());
+        && uc.whole_key(stage).is_some_and(|k| {
+            have(passkey::PROJECT, &k).is_none_or(|at| !passkey::fresh_enough(at, now, uc.max_age))
+        });
     let fresh = fresh || whole_missing;
     let plan = passkey::plan(&PlanIn {
         keys: Some(&keys),
@@ -694,6 +695,54 @@ mod tests {
             .unwrap();
         assert!(!b.record.contains(&first));
         assert!(!whole.is_empty());
+    }
+
+    /// [D] pure (Task 22 verdict, nit): a whole-tree record past the stage's `max-age` is as missing as none, so a gate
+    /// run whose units are all fresh still runs everything (`jobs green --run` would loop otherwise)
+    #[test]
+    fn a_stale_whole_record_counts_as_missing() {
+        let mut uc = claimed(tree());
+        uc.whole_if_missing = true;
+        uc.max_age = Some(100);
+        let whole = uc.whole_key("conformance").unwrap();
+        let units = read_units("lines", METADATA).unwrap();
+        let keys = uc.keys("conformance", &units).unwrap();
+        let now = 1000;
+        // every unit recorded just now; the whole-tree record at AT
+        let have_at = |at: u64| {
+            let (keys, whole) = (keys.clone(), whole.clone());
+            move |u: &str, k: &str| {
+                let unit = u != "." && keys.get(u).map(String::as_str) == Some(k);
+                let all = u == "." && k == whole;
+                if unit {
+                    Some(now)
+                } else if all {
+                    Some(at)
+                } else {
+                    None
+                }
+            }
+        };
+        let fresh = answer(&uc, "conformance", METADATA, false, now, &have_at(now - 50));
+        assert!(
+            fresh.skip,
+            "a fresh whole record, fresh units: nothing runs"
+        );
+        let stale = answer(
+            &uc,
+            "conformance",
+            METADATA,
+            false,
+            now,
+            &have_at(now - 101),
+        );
+        assert!(!stale.skip, "a stale whole record is missing");
+        let run = stale.run.unwrap();
+        assert_eq!(run.record.len(), run.units.len(), "every unit runs again");
+        // no max-age: a record of any age counts
+        uc.max_age = None;
+        let old = answer(&uc, "conformance", METADATA, false, now, &have_at(1));
+        assert!(old.skip);
     }
 
     /// [D] a pass records every unit it ran; a red run only the units whose rows all passed.

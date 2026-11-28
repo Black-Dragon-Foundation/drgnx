@@ -5,11 +5,11 @@
 //! runner list [--json]
 //! runner add HOST --trust mine|my-cloud|shared [--name N] [--profile dedicated|workstation]
 //!                 [--accept all|heavy] [--root DIR] [--prefix P] [--allow-own-account] [--allow-admin]
-//!                 [--reserve-mib N]
+//!                 [--reserve-mib N] [--io-pct N]
 //! runner check NAME | bench NAME | unbench NAME
 //! runner trust NAME mine|my-cloud|shared
-//! runner profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS]   (applied at once)
-//! runner feature NAME sandbox|udmabuf|render|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
+//! runner profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS] [--io-pct N]   (applied at once)
+//! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
 //! runner remove NAME [--yes]
 //! runner audit [--key K] [--job J]          (the keys sent to jobs and read by them, oldest first)
 //! runner disk [NAME] [--json]               (each runner's disk: free, the quota, btrfs, per kind, every item)
@@ -272,8 +272,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             "allow-own-account",
             "allow-admin",
             "reserve-mib",
+            "io-pct",
         ],
-        "profile" => &["reserve-mib", "island", "heavy-until", "battery-ok"],
+        "profile" => &[
+            "reserve-mib",
+            "island",
+            "io-pct",
+            "heavy-until",
+            "battery-ok",
+        ],
         "why" => &["at"],
         "uses" => &[],
         "graph" => &["around", "depth", "at"],
@@ -339,6 +346,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             })
             .transpose()
     };
+    // the IO gate's limit, a percent (the hub checks 1 to 100)
+    let io_pct = || -> villa::Result<Option<u64>> {
+        opt("io-pct")
+            .map(|v| {
+                v.parse::<u64>()
+                    .map_err(|_| villa::Error::invalid(format!("--io-pct is a percent, not {v:?}")))
+            })
+            .transpose()
+    };
     let by_name = |method: &'static str, words: &[String]| RunnerCommand::Call {
         method,
         params: json!({"name": words[0]}),
@@ -352,7 +368,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             want(
                 1,
                 "add HOST --trust mine|my-cloud|shared [--name N] [--profile P] [--accept A] [--root DIR] [--prefix P] \
-                 [--allow-own-account] [--allow-admin] [--reserve-mib N]",
+                 [--allow-own-account] [--allow-admin] [--reserve-mib N] [--io-pct N]",
             )?;
             let trust = opt("trust").ok_or_else(|| {
                 villa::Error::invalid("runner add needs --trust mine|my-cloud|shared")
@@ -383,6 +399,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             }
             if let Some(n) = reserve().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["reserve_mib"] = json!(n);
+            }
+            if let Some(n) = io_pct().map_err(|e| villa::Error::invalid(e.to_string()))? {
+                params["io_pct"] = json!(n);
             }
             Ok(RunnerCommand::Call {
                 method: "runners/add",
@@ -462,13 +481,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "profile" => {
             want(
                 2,
-                "profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS]",
+                "profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS] [--io-pct N]",
             )?;
             let profile = one_of("profile", words[1].clone(), &PROFILES)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let mut params = json!({"name": words[0], "profile": profile});
             if let Some(n) = reserve().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["reserve_mib"] = json!(n);
+            }
+            if let Some(n) = io_pct().map_err(|e| villa::Error::invalid(e.to_string()))? {
+                params["io_pct"] = json!(n);
             }
             // the timing island, a CPU list (the runner checks it against its caches)
             if let Some(cpus) = opt("island") {
@@ -482,12 +504,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "feature" => {
             want(
                 3,
-                "feature NAME sandbox|udmabuf|render|kvm|ptrace on|off --project P",
+                "feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P",
             )?;
             let feature = one_of(
                 "feature",
                 words[1].clone(),
-                &["sandbox", "udmabuf", "render", "kvm", "ptrace"],
+                &["sandbox", "udmabuf", "render", "build-net", "kvm", "ptrace"],
             )
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let on = one_of("on|off", words[2].clone(), &["on", "off"])
@@ -1561,12 +1583,50 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 params: json!({"name": "desk", "profile": "dedicated", "island": "0-5,12-17"}),
             })
         );
+        // the IO gate's limit (Task 23: the desktop's is 35), at add and after
+        assert_eq!(
+            p(&[
+                "add",
+                "desktop",
+                "--trust",
+                "mine",
+                "--profile",
+                "dedicated",
+                "--root",
+                "/srv/builder/runner",
+                "--prefix",
+                "bld-run",
+                "--io-pct",
+                "35"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/add",
+                params: json!({"host": "desktop", "trust": "mine", "profile": "dedicated",
+                    "root": "/srv/builder/runner", "prefix": "bld-run", "io_pct": 35}),
+            })
+        );
+        assert_eq!(
+            p(&["profile", "desktop", "dedicated", "--io-pct", "35"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/set",
+                params: json!({"name": "desktop", "profile": "dedicated", "io_pct": 35}),
+            })
+        );
+        assert!(p(&["add", "desktop", "--trust", "mine", "--io-pct", "lots"]).is_err());
+        assert!(p(&["profile", "desktop", "dedicated", "--io-pct", "-1"]).is_err());
         // a container feature, per runner and per project
         assert_eq!(
             p(&["feature", "desk", "render", "on", "--project", "drgnx"]),
             Ok(RunnerCommand::Call {
                 method: "runners/feature",
                 params: json!({"name": "desk", "project": "drgnx", "feature": "render", "on": true}),
+            })
+        );
+        assert_eq!(
+            p(&["feature", "desk", "build-net", "on", "--project", "drgnx"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/feature",
+                params: json!({"name": "desk", "project": "drgnx", "feature": "build-net", "on": true}),
             })
         );
         assert!(

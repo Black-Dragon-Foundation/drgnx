@@ -330,6 +330,7 @@ fn try_serve_up(
         watchdog: None,
         allow: Default::default(),
         reserve_mib,
+        io_pct: None,
         island: island.map(str::to_string),
         features: vec![],
     };
