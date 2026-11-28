@@ -4,6 +4,8 @@
 # scrubbed (/w/org, ~), and lines naming machines or quoting private notes are left out.
 # Verdicts changed from that hook's, on purpose:
 # - three markdown-heading greps were allowed until `outline` covered headings; now `deny-headings` points at it;
+# - one line refused for a regex grep also greps a plan's headings; `deny-headings` outranks `deny-regex`, so it names
+#   `outline`;
 # - one awk over `$1`, a path the hook cannot know, was refused as a read of a project file; now `allow-unknown`.
 deny-read	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0 && sed -n 1217,1260p docs/develop/runtime.md; grep -n '"root"\\|root:' crates/hub/ratatoskr/src/search/mcp*.rs 2>/dev/null | head; ls crates/hub/ratatoskr/src/search/ | tr '\\n' ' '
 deny-def	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0 && grep -rn "fn vendor_picks\\|fn adapters" crates/hub --include=*.rs | head; git log --oneline ad6a997aa..HEAD -- crates/hub/muninn/src/search/engine_pick.rs crates/hub/ratatoskr/src/search/engine_pick.rs crates/hub/hrafn-embed/src/device.rs | head
@@ -108,7 +110,7 @@ deny-body	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n -B1 -A3 'runn
 allow-literal	cd /w/org && grep -n -i 'methods\\|copyback\\|copy back\\|xtask' tooling/drgnx-check.sh | head -30
 deny-read	cd /w/org && sed -n 120,160p tooling/drgnx-check.sh; ls tooling | head -40
 allow-literal	cd /w/org/docs/plans/drgnx && grep -n -E 'H1|H3|H7|cache-trust|cache trust' 2026-11-23-runners-cutover.ledger.md | head -30; grep -n -E 'Task 22' 2026-11-23-runners-cutover.md | head
-deny-regex	cd /w/org/docs/plans/drgnx && wc -l 2026-11-23-runners-cutover.ledger.md; grep -n '^\\*\\*Status:\\*\\*' 2026-11-23-runners-cutover.md | grep -E ' (31|33|34|37|39|40)|review|blocked' | head -20; grep -n '^### Task \\(31\\|34\\|37\\|40\\)' 2026-11-23-runners-cutover.md
+deny-headings	cd /w/org/docs/plans/drgnx && wc -l 2026-11-23-runners-cutover.ledger.md; grep -n '^\\*\\*Status:\\*\\*' 2026-11-23-runners-cutover.md | grep -E ' (31|33|34|37|39|40)|review|blocked' | head -20; grep -n '^### Task \\(31\\|34\\|37\\|40\\)' 2026-11-23-runners-cutover.md
 deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pguard' crates/hub/leidangr/src/exec/mod.rs | head -12; grep -n 'fn wait_lines\\|fn machine_block\\|fn notes_of' crates/hub/leidangr/src/runners/queue.rs
 deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pguard' crates/hub/leidangr/src/exec/mod.rs | head -5; grep -n 'jobs/status\\|pub struct MachineLine' -A12 crates/hub/runstav/src/methods/runners.rs | grep -n 'MachineLine' | head
 deny-body	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'stops: Vec<super::checks::Notice>' -B3 -A2 crates/hub/leidangr/src/runners/queue.rs
