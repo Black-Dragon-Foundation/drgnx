@@ -19384,6 +19384,167 @@
       "classes": [
         "user"
       ],
+      "doc": "the flake register: tests that failed where nothing touched them, with their runs, owner and state",
+      "name": "flakes/list",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "FlakeRow": {
+            "description": "One flake of the register.",
+            "properties": {
+              "commit": {
+                "description": "Fixed: the commit of the fix.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "count": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "first_run": {
+                "type": "string"
+              },
+              "greens": {
+                "description": "Green runs since the fix.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "last_run": {
+                "type": "string"
+              },
+              "owner": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`open`, `owned`, `fixed` or `proved`.",
+                "type": "string"
+              },
+              "test": {
+                "description": "The test's row name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "test",
+              "first_run",
+              "last_run",
+              "count",
+              "state",
+              "greens"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "flakes": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/FlakeRow"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Flakes",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the flake register changed: own a flake, or mark it fixed at a commit (proved by its green runs)",
+      "name": "flakes/write",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A change to the flake register.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The flake of TEST is OWNER's to fix.",
+            "properties": {
+              "op": {
+                "const": "own",
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "test": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "test",
+              "owner"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The flake of TEST was fixed at COMMIT: its proof runs start.",
+            "properties": {
+              "commit": {
+                "type": "string"
+              },
+              "op": {
+                "const": "fixed",
+                "type": "string"
+              },
+              "test": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "test",
+              "commit"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "FlakeWrite"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "FlakeWritten",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "Emacs-era, re-decide at B1: the folds and pinned regions kept for a file (asked when it opens): the editor matches each to its text by kind and first-line hash within 50 lines",
       "name": "folds/load",
       "params": {
@@ -31323,6 +31484,179 @@
           }
         },
         "title": "Why",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "a lane's resume brief: plan and wave, branch and worktree, last run, task and next step, waits, notes, owned paths",
+      "name": "lanes/brief",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`lanes/brief`'s params.",
+        "properties": {
+          "lane": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lane"
+        ],
+        "title": "LaneId",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "brief": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "brief"
+        ],
+        "title": "LaneBrief",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the lanes (of a plan, or all): branch, worktree, head, uncommitted count, task, next step, state",
+      "name": "lanes/list",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`lanes/list`'s params: the plan whose lanes (none: every lane).",
+        "properties": {
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "LaneList",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "LaneRow": {
+            "description": "One lane.",
+            "properties": {
+              "agent": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "current": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "head": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "last_run": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "next_step": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owns": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "plan": {
+                "description": "The plan's head entity.",
+                "type": "string"
+              },
+              "state": {
+                "description": "`working`, `waiting`, `paused` or `idle`.",
+                "type": "string"
+              },
+              "uncommitted": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "waits_for": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "worktree": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "plan",
+              "name",
+              "branch",
+              "worktree",
+              "base",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "lanes": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/LaneRow"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Lanes",
         "type": "object"
       },
       "writes": false

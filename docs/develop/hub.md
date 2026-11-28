@@ -1462,6 +1462,8 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `extensions/modules` | user | `{modules: [{doc?: string, flags?: [string], name: string, packages?: [string], state: "on" \| "off" \| "needs-package" \| "failed", summaries?: [[string]]}]}` | `{}` | no |
 | `extensions/recommended` | user | `{ids: [string], version: natnum}` | `{}` | no |
 | `extensions/search` | user, agent | `{filters?: {archive?: string, bundled?: boolean, disabled?: boolean, enabled?: boolean, ids?: [string], installed?: boolean, keyword?: string, kind?: "package" \| "plugin" \| "module" \| "pack", packs?: boolean, plugins?: boolean, recommended?: natnum, unsigned?: boolean, updates?: boolean}, limit?: natnum, offset?: natnum, query?: string, sort?: "name" \| "downloads" \| "installed" \| "relevance" \| "updated"}` | `{rows: [Row], total: natnum}` | no |
+| `flakes/list` | user | `{}` | `{flakes?: [FlakeRow]}` | no |
+| `flakes/write` | user | `{op: "own", owner: string, test: string} \| {commit: string, op: "fixed", test: string}` | `{id: string}` | yes |
 | `folds/load` | user | `{path: string, worktree: string}` | `{anchors: [Anchor]}` | no |
 | `folds/save` | user | `{anchors?: [{end: natnum, fold_kind?: string, hash: string, kind: "fold" \| "pin", name?: string, open?: boolean, start: natnum}], path: string, worktree: string}` | `boolean` | yes |
 | `forecast/accuracy` | user | `{profile?: Text, role?: Text}` | `{rows?: [AccuracyRow]}` | no |
@@ -1556,6 +1558,8 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/retire` | user | `{paths: [AbsPath]}` | `{released: natnum}` | no |
 | `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine], waiters?: [WaiterLine]}` | no |
 | `jobs/why` | user, agent | `{id: Id}` | `{steps?: [WhyStep]}` | no |
+| `lanes/brief` | user | `{lane: string}` | `{brief: string}` | no |
+| `lanes/list` | user | `{plan?: string}` | `{lanes?: [LaneRow]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
 | `machines/move` | user | `{machine: string, target: string}` | `{card?: string, moved: boolean, said: string}` | yes |
 | `machines/report` | user | `{machine: string, slots?: [{holder?: string, id: string, kind: string}], ttl: number}` | `{local: boolean, machine: string, slots?: [Slot]}` | no |
