@@ -1109,6 +1109,116 @@ fn an_exact_identifier_or_key_ranks_its_literal_chunks_first() {
     })
 }
 
+/// Pattern D. A query of three words or more that a chunk holds as written (a log message, an error text, a test row's
+/// name) puts that chunk first, above chunks that only share its words more often (batch 3: `entity vectors made`
+/// ranked the module about entity vectors above the one line that logs it; batch 4: `work.db is open`, and a row's
+/// string in a test module ranked below the chunk before it).
+#[test]
+fn a_phrase_of_three_words_or_more_ranks_the_chunks_that_hold_it_first() {
+    saman::block_on_current(async {
+        let files = [
+            (
+                "src/db.rs",
+                "/// Opens work.db, the work's db: the work db is open once, and work.db is read.\npub fn open_work_db(path: &str) -> bool {\n    path.is_empty()\n}\n",
+                Class::Code,
+            ),
+            (
+                "src/hub.rs",
+                "/// The hub's start.\npub fn serve(path: &str) {\n    tracing::info!(path, \"work.db is open\");\n}\n",
+                Class::Code,
+            ),
+            (
+                "src/grants.rs",
+                "/// A grant: a project grant or a global grant, each grant is a grant of the user's.\npub fn grant_of(project: bool) -> bool {\n    project\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn rows() {\n        let rows = [(\"a project grant is not a global grant\", 1)];\n        assert_eq!(rows.len(), 1);\n    }\n}\n",
+                Class::Code,
+            ),
+            (
+                "src/embed.rs",
+                "//! Entity vectors: the entity vectors are made by the gateway's providers.\n\n/// Makes the entity vectors, made from each entity's text: entity vectors, made once.\npub fn fill_entity_vectors(entity: &str) -> usize {\n    entity.len()\n}\n",
+                Class::Code,
+            ),
+            (
+                "src/server.rs",
+                "/// One step of the background pass.\npub fn embed_idle(embedded: usize, denied: usize) {\n    tracing::info!(embedded, denied, \"entity vectors made\");\n}\n",
+                Class::Code,
+            ),
+            (
+                "src/tracker.rs",
+                "/// How far the vectors of the entities are behind.\npub fn vectors_behind(entities: usize) -> usize {\n    entities\n}\n",
+                Class::Code,
+            ),
+        ];
+        let (_dir, store, texts) = indexed_with(&files).await;
+        let now = unchanged(texts);
+        // the file and the line that holds the phrase: the first hit's lines hold it
+        for (query, want, line) in [
+            ("entity vectors made", "src/server.rs", 3),
+            ("work.db is open", "src/hub.rs", 3),
+            ("a project grant is not a global grant", "src/grants.rs", 10),
+        ] {
+            let a = search(
+                &store,
+                &q(query, Scope::Code),
+                hrafn::View::Base,
+                None,
+                &now,
+            )
+            .await
+            .unwrap();
+            assert!(
+                a.hits
+                    .first()
+                    .is_some_and(|h| h.path == want && h.line_start <= line && line <= h.line_end),
+                "{query}: {:?}",
+                a.hits
+            );
+            assert!(a.hits[0].routes.contains(&"exact"), "{:?}", a.hits[0]);
+        }
+    })
+}
+
+/// Pattern D. A call as written, through its type's path and with its parenthesis (`TreeSpec::main(`), finds the
+/// chunks that make the call, before the chunks that only share its words.
+#[test]
+fn a_path_call_as_written_finds_its_callers() {
+    saman::block_on_current(async {
+        let files = [
+            (
+                "src/watch.rs",
+                "pub struct TreeSpec {\n    pub root: String,\n}\n\nimpl TreeSpec {\n    /// The main tree of ROOT.\n    pub fn main(root: &str) -> TreeSpec {\n        TreeSpec { root: root.into() }\n    }\n}\n",
+                Class::Code,
+            ),
+            (
+                "src/other.rs",
+                "/// The main spec: a TreeSpec's main tree, the main one.\npub fn main_spec() -> bool {\n    true\n}\n",
+                Class::Code,
+            ),
+            (
+                "src/methods.rs",
+                "pub fn open(root: &str) -> usize {\n    let spec = TreeSpec::main(root);\n    spec.root.len()\n}\n",
+                Class::Code,
+            ),
+        ];
+        let (_dir, store, texts) = indexed_with(&files).await;
+        let a = search(
+            &store,
+            &q("TreeSpec::main(", Scope::Code),
+            hrafn::View::Base,
+            None,
+            &unchanged(texts),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            a.hits.first().map(|h| h.path.as_str()),
+            Some("src/methods.rs"),
+            "{:?}",
+            a.hits
+        );
+        assert!(a.hits[0].routes.contains(&"exact"), "{:?}", a.hits[0]);
+    })
+}
+
 /// Pattern D. A text file of an extension no grammar knows is indexed as plain text: its words are found.
 #[test]
 fn a_file_with_no_grammar_is_searched_as_text() {

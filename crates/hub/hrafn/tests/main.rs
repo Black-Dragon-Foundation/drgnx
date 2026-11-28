@@ -14,6 +14,7 @@ mod eval;
 mod files;
 mod gitfx;
 mod graph;
+mod history_set;
 mod index;
 mod map;
 mod notebook;

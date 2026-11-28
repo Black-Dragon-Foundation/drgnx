@@ -9,6 +9,7 @@
 //!   answers; this crate has no model.
 
 mod r#gen;
+pub mod history;
 mod metrics;
 
 pub use r#gen::{HISTORY_LIMIT, clean_subject, generate, read_set, write_sets};
