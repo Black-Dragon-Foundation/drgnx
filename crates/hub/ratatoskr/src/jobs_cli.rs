@@ -118,6 +118,21 @@ pub enum Sub {
     },
     /// `records prune`: the pass records unused for 14 days go now.
     RecordsPrune,
+    /// `project add PATH [--name N]`: the repository PATH is in, registered (only the user may).
+    ProjectAdd {
+        path: PathBuf,
+        name: Option<String>,
+    },
+    /// `project list`: the registered projects, each with its id.
+    ProjectList,
+    /// `allow PROJECT CLASS [VALUE] [--rm]`: VALUE added to (or, with `--rm`, removed from) PROJECT's CLASS allow-list;
+    /// without a VALUE the list is shown.
+    Allow {
+        project: String,
+        class: String,
+        value: Option<String>,
+        on: bool,
+    },
 }
 
 /// A size as MiB: a number with an optional `K`, `M` or `G` (`3G` is 3072); a bare number is MiB.
@@ -428,6 +443,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 tag: val("tag"),
             }
         }
+        Some("project") => Sub::ProjectList,
+        Some("allow") => Sub::Allow {
+            project: String::new(),
+            class: String::new(),
+            value: None,
+            on: true,
+        },
         Some(other) => return Err(bad(format!("unknown jobs subcommand {other:?}"))),
     };
     Ok(JobsCommand { sub, json })
@@ -543,6 +565,8 @@ impl JobsCommand {
                 ("jobs/green", p)
             }
             Sub::RecordsPrune => ("jobs/records-prune", json!({})),
+            Sub::ProjectAdd { .. } | Sub::ProjectList => ("jobs/project-list", json!({})),
+            Sub::Allow { .. } => ("jobs/allow", json!({})),
             Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::Retire { .. } => return None,
         })
     }
@@ -1749,6 +1773,60 @@ mod tests {
         // these work here, not by one hub call
         assert_eq!(m(&["pack", "show"]), None);
         assert_eq!(m(&["pack", "lint", "f.toml"]), None);
+    }
+
+    /// [D] pure (Task 23): the commands that register a project and allow what its jobs may pull or run, which the
+    /// user must run by hand (the hub's methods `jobs/project-add`, `jobs/project-list` and `jobs/allow`)
+    #[test]
+    fn a_project_is_added_listed_and_its_allow_list_changed() {
+        let cwd = Path::new("/w");
+        let m = |a: &[&str]| p(a).unwrap().request(cwd);
+        assert_eq!(
+            m(&["project", "add", "drgnx"]),
+            Some(("jobs/project-add", json!({"path": "/w/drgnx"})))
+        );
+        assert_eq!(
+            m(&["project", "add", "/r/x", "--name", "drgnx"]),
+            Some(("jobs/project-add", json!({"path": "/r/x", "name": "drgnx"})))
+        );
+        assert_eq!(
+            m(&["project", "list"]),
+            Some(("jobs/project-list", json!({})))
+        );
+        assert_eq!(
+            m(&["allow", "p1", "image", "r/i@sha256:ab"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "image", "value": "r/i@sha256:ab", "on": true})
+            ))
+        );
+        assert_eq!(
+            m(&["allow", "p1", "image", "r/i@sha256:ab", "--rm"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "image", "value": "r/i@sha256:ab", "on": false})
+            ))
+        );
+        // no value: the list is read
+        assert_eq!(
+            m(&["allow", "p1", "host"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "host", "on": true})
+            ))
+        );
+        for bad in [
+            &["project"][..],
+            &["project", "add"],
+            &["project", "add", "a", "b"],
+            &["project", "list", "x"],
+            &["project", "drop"],
+            &["allow", "p1"],
+            &["allow", "p1", "image", "a", "b"],
+            &["allow", "p1", "image", "--rm"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
     }
 
     /// [D] pure
