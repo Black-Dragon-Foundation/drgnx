@@ -29,6 +29,7 @@ pub mod store;
 mod store_tests;
 pub mod turn_core;
 
+mod cleanup;
 mod entries;
 mod files;
 mod permission;
@@ -37,6 +38,7 @@ mod spawn;
 mod steps;
 mod turn;
 
+pub use cleanup::Going;
 pub use files::*;
 pub use permission::*;
 pub use resume::*;
@@ -191,8 +193,6 @@ struct State {
     permissions: Vec<Pending>,
     usage: Option<Usage>,
     commands: Vec<Value>,
-    exit: Option<i64>,
-    stderr: Option<String>,
     /// A tool call completed or failed in the last update: the reader tells the core.
     tool_ended: bool,
     /// Entries before this index are in the transcript file.
@@ -602,6 +602,8 @@ async fn insert_row(db: &urdr::Handle, s: &Session) {
     }
 }
 
+/// The rows of session SID, which never started (a worker's or a move's start that failed), gone.  A session that ran
+/// keeps its row when it ends: the tombstone ([`Session::clean_up`]).
 pub async fn delete_row(db: &urdr::Handle, sid: &str) {
     let s = sid.to_owned();
     if let Err(e) = db
@@ -862,6 +864,14 @@ impl Session {
                 TurnEffect::Persist => self.persist(),
                 TurnEffect::Announce => self.changed(),
                 TurnEffect::Withdraw { card } => self.withdraw_later(vec![card]),
+                TurnEffect::Discard(items) => {
+                    // a message the store gave this session and that never ran waits in the store again, for its
+                    // next session
+                    let w = self.writer.clone();
+                    crate::clock::spawn("session:put-back", async move {
+                        super::deliver::put_back(&w, &items).await;
+                    });
+                }
                 _ => {}
             }
         }
@@ -1103,8 +1113,10 @@ impl Session {
             usage: st.usage.clone(),
             commands: st.commands.clone(),
             capabilities: self.capabilities.clone(),
-            exit: st.exit,
-            stderr: st.stderr.clone(),
+            exit: life::exit_of(&st.row.life).map(life::AgentExit::status),
+            stderr: life::exit_of(&st.row.life)
+                .map(|e| e.stderr_tail.clone())
+                .filter(|s| !s.is_empty()),
             entries_count: Some(st.entries.len() as u64),
             turns: Some(st.turns),
             enforced: Some(self.enforced),
@@ -1330,26 +1342,37 @@ impl Session {
     async fn retry(self: &Arc<Self>) {
         let fx = self.apply(life::Event::Due(life::Timer::Retry));
         self.commit().await;
+        self.launch_again(&fx);
+    }
+
+    /// The launch FX asks for (a retry, a relaunch after an exit), from this session's row, which is written: in a
+    /// task of its own, as a boxed `Send` future (the reader task asks for it, and a launch spawns a reader task).
+    pub(super) fn launch_again(self: &Arc<Self>, fx: &[life::Effect]) {
         if !fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
             return;
         }
-        let Some(front) = self.front() else { return };
-        let hub = front.agent_hub();
-        let Some(row) = read_rows(hub, Some(&self.id)).await.into_iter().next() else {
-            return;
-        };
-        if let Err(e) = relaunch(hub, &*front, row, Again::Resume, Some(self.clone())).await {
-            tracing::warn!(sid = self.id, "session not resumed: {}", e.message);
-        }
+        let me = self.clone();
+        let go: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+            Box::pin(async move {
+                let Some(front) = me.front() else { return };
+                let hub = front.agent_hub();
+                let Some(row) = read_rows(hub, Some(&me.id)).await.into_iter().next() else {
+                    return;
+                };
+                if let Err(e) = relaunch(hub, &*front, row, Again::Resume, Some(me.clone())).await {
+                    tracing::warn!(sid = me.id, "session not resumed: {}", e.message);
+                }
+            });
+        crate::clock::spawn("session:launch-again", go);
     }
 
     /// The running turn, if any, is the only thing Stop cancels: the permission requests it waits on are answered
     /// cancelled, the queue is held, and an agent that has not ended the turn after STOP_ANSWER loses its process.  A
     /// second Stop of the same turn changes nothing.  A turn whose prompt has not reached the agent yet is put back
     /// instead: the prompt waits at the front of the held queue, and nothing is sent.  A closed session runs no turn
-    /// (false).
+    /// (false), nor does one whose agent exited.
     pub fn stop_turn(self: &Arc<Self>) -> bool {
-        if self.is_closed() {
+        if life::process(&lock(&self.state).row.life).is_none() {
             return false;
         }
         !self
@@ -1921,27 +1944,14 @@ impl Session {
     /// agent has it): `Closed` in the row, the queue kept there; a wake or a send resumes it.
     pub async fn close_now(self: &Arc<Self>) {
         let fx = self.apply(life::Event::Close(life::CloseWhy::IdleOnJob));
-        self.end_process(&fx).await;
-    }
-
-    /// FX's process close, if it asks for one: the transcript and the row landed first (the session that follows, a
-    /// resume's or a swap's, reads them), then `session/close` and the group.
-    async fn end_process(&self, fx: &[life::Effect]) {
-        if !fx.contains(&life::Effect::ProcessGone) {
-            return;
-        }
-        self.flush_transcript();
-        self.commit().await;
-        self.disk.written().await;
-        crate::soft::done(self.conn.close_session(&self.acp).await, "session");
-        draugr::kill_group(self.conn.pid(), STOP_GRACE, &draugr::RealSignaller).await;
+        self.clean_up(&fx, Going::Closed).await;
     }
 
     /// Its conversation is swapped (SWAP): the process is cut off (`Detached` in the row, its deadline armed) and
-    /// closed; the swap's new launch goes on from the row ([`Session::reattach_row`]).
+    /// closed with what is bound to it; the swap's new launch goes on from the row ([`Session::reattach_row`]).
     pub(super) async fn detach_for_swap(self: &Arc<Self>, swap: life::SwapKind) {
         let fx = self.apply(life::Event::Detach(swap));
-        self.end_process(&fx).await;
+        self.clean_up(&fx, Going::Closed).await;
     }
 
     /// The swap's new conversation launches: the row `Resuming` under a new epoch, written before the launch.  None
@@ -1954,29 +1964,11 @@ impl Session {
             .then(|| self.row())
     }
 
-    /// Cancel the turn and end the process group.
-    pub async fn end(self: &Arc<Self>, kill: bool) {
-        // no turn starts now, and nobody answers what it asked
-        let stepped = lock(&self.state).turn_step(TurnEvent::Kill { why: KillWhy::User });
-        let dropped: Vec<Queued> = stepped
-            .fx
-            .iter()
-            .filter_map(|e| match e {
-                TurnEffect::Discard(items) => Some(items.clone()),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        let cards = Self::withdrawn(&stepped.fx);
-        self.reply_cancelled(stepped);
-        self.withdraw_cards(cards).await;
-        // a message the store gave this session and that never ran waits in the store again, for its next session
-        super::deliver::put_back(&self.writer, &dropped).await;
-        crate::soft::done(self.conn.cancel(&self.acp), "session");
-        let grace = if kill { Duration::ZERO } else { STOP_GRACE };
-        draugr::kill_group(self.conn.pid(), grace, &draugr::RealSignaller).await;
-        // the session is gone for good (its runtime.db rows go next): so is what a manager delegated to it
-        self.gate.drop_delegation(&self.id);
+    /// The session ends by EV (a stop, a kill, a lock broken), its process going as GOING: the row a tombstone, and
+    /// both cleanup lists run.  A session that does not end by it (a Stop of a running turn) is left to its core.
+    pub async fn end_by(self: &Arc<Self>, ev: life::Event, going: Going) {
+        let fx = self.apply(ev);
+        self.clean_up(&fx, going).await;
     }
 }
 
@@ -2041,18 +2033,18 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
 pub async fn stop(f: &dyn Host, _: &Caller, p: ById) -> Result<bool, Error> {
     // a planning session's planning stops with it (Say it)
     f.say().stopped(p.id.as_str());
-    // a turn running is cancelled (the session stays); an idle or starting session is ended: its token and socket go
-    let ends = f
-        .agent_hub()
-        .find(p.id.as_str())
-        .is_ok_and(|s| s.status() != SessionStatus::Busy);
-    let r = f.agent_hub().stop(p.id.as_str()).await;
-    if r.is_ok() && ends {
-        gateway_gone(f, p.id.as_str()).await;
-        crate::soft::done(f.mcp().close(p.id.as_str()).await, "session");
-        asks_gone(f, p.id.as_str());
+    // a turn running is cancelled (the session stays); any other session ends, with what is bound to it
+    f.agent_hub().stop(p.id.as_str()).await
+}
+
+/// `agents/resume`: a session whose agent exited (or that was closed on a job) starts its agent again on the same
+/// transcript; one whose process runs is left as it is.
+pub async fn resume(f: &dyn Host, c: &Caller, p: ById) -> Result<bool, Error> {
+    if c.class != Class::User {
+        return Err(refuse("only the user resumes a session here"));
     }
-    r
+    resume_closed(f.agent_hub(), f, p.id.as_str()).await?;
+    Ok(true)
 }
 
 /// `agents/entries/subscribe`: the caller's connection gets the session's entries from now on.
@@ -2157,16 +2149,11 @@ pub fn pause(f: &dyn Host, _: &Caller, p: ById) -> Result<bool, Error> {
 
 pub async fn kill(f: &dyn Host, _: &Caller, p: ById) -> Result<bool, Error> {
     f.say().stopped(p.id.as_str());
-    let r = f.agent_hub().kill(p.id.as_str()).await;
-    if r.is_ok() {
-        gateway_gone(f, p.id.as_str()).await;
-        asks_gone(f, p.id.as_str());
-    }
-    crate::soft::done(f.mcp().close(p.id.as_str()).await, "session");
-    r
+    f.agent_hub().kill(p.id.as_str()).await
 }
 
-/// Session SID ended: it has no current ask any more (the workers it started keep theirs), and it is in no file now.
+/// Session SID's process is gone: it has no current ask any more (the workers it started keep theirs), and it is in no
+/// file now.
 fn asks_gone(f: &dyn Host, sid: &str) {
     f.asks()
         .handle()
@@ -2187,16 +2174,6 @@ pub async fn recorded(hub: &super::Hub) -> Vec<(String, PathBuf)> {
         .into_iter()
         .map(|r| (r.0, PathBuf::from(r.4)))
         .collect()
-}
-
-/// Session SID is gone: its gateway token no longer forwards and its jobs are no longer booked.
-pub async fn gateway_gone(f: &dyn Host, sid: &str) {
-    for j in f.budgets().job_of(sid) {
-        f.budgets().unbind_job(&j);
-    }
-    if let Some(t) = f.agent_hub().take_gateway(sid) {
-        crate::soft::done(f.unregister_gateway(&t).await, "session");
-    }
 }
 
 pub async fn permission(f: &dyn Host, c: &Caller, p: PermissionParams) -> Result<bool, Error> {

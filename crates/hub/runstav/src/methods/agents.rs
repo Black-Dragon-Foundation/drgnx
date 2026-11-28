@@ -970,6 +970,11 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "the session ends",
         ),
         method!(
+            "agents/resume", AgentsResume(ById) -> bool,
+            classes: [User], writes: true,
+            doc: "a session whose agent exited (or that was closed on a job) starts its agent again on the same transcript",
+        ),
+        method!(
             "agents/permission", AgentsPermission(PermissionParams) -> bool,
             classes: [User], writes: true,
             doc: "the user's answer to a permission request: the only way one is answered",

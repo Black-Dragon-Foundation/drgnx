@@ -133,6 +133,7 @@ pub async fn serve(
         Params::AgentsSend(p) => arm!(answer(agents::session::send(f, c, p).await)),
         Params::AgentsStop(p) => arm!(answer(agents::session::stop(f, c, p).await)),
         Params::AgentsKill(p) => arm!(answer(agents::session::kill(f, c, p).await)),
+        Params::AgentsResume(p) => arm!(answer(agents::session::resume(f, c, p).await)),
         Params::AgentsPermission(p) => arm!(answer(agents::session::permission(f, c, p).await)),
         Params::AgentsDo(p) => arm!(answer(agents::session::do_op(f, c, p).await)),
         Params::AgentsMove(p) => arm!(answer(agents::session::move_to(f, c, p).await)),

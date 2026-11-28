@@ -687,7 +687,21 @@ impl Budgets {
 
     /// SCOPE is gone (its session ended): no longer a member, its readings and last hour forgotten; what it spent
     /// still counts toward the scopes above it.
-    pub fn unenroll(&self, _scope: &BudgetScope) {}
+    pub fn unenroll(&self, scope: &BudgetScope) {
+        let k = key(scope);
+        let mut st = self.st();
+        // an ancestor's spend was booked when it was spent: it stays
+        st.scopes.remove(&k);
+        st.parent.remove(&k);
+        st.limits.remove(&k);
+        st.spent.remove(&k);
+        st.joint.remove(&k);
+        st.ring.remove(&k);
+        st.changed.remove(&k);
+        st.hit.retain(|(hk, _)| *hk != k);
+        st.seen.retain(|(sk, _), _| *sk != k);
+        st.jobs.retain(|_, jk| *jk != k);
+    }
 
     /// SCOPE's own limits.
     pub fn limits(&self, scope: &BudgetScope) -> Vec<Limit> {

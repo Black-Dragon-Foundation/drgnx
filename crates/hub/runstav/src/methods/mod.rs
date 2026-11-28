@@ -195,6 +195,7 @@ params! {
     AgentsSend(agents::SendParams),
     AgentsStop(agents::ById),
     AgentsKill(agents::ById),
+    AgentsResume(agents::ById),
     AgentsPermission(agents::PermissionParams),
     AgentsDo(agents::DoParams),
     PastSearch(past::PastSearch),

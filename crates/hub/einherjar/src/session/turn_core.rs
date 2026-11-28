@@ -240,6 +240,11 @@ impl TurnCore {
         }
     }
 
+    /// The hub ended the process at a Stop's deadline (not at the hub's end): its exit is no exit of its own.
+    pub fn stop_killed(&self) -> bool {
+        self.killed && !self.ending
+    }
+
     /// The user is asked about a permission request of the turn running.
     pub fn asking(&self) -> bool {
         !self.held.is_empty()

@@ -162,6 +162,18 @@ pub async fn deliver_wake(
     .await
 }
 
+/// What SID's end leaves behind in `runtime.db`, gone in one transaction: its delegation and the wakes of its jobs (its
+/// row stays, the tombstone).
+pub async fn end_rows(db: &urdr::Handle, sid: &str) -> Result<(), urdr::Error> {
+    let sid = sid.to_owned();
+    db.write(move |c| {
+        c.execute("delete from delegation where sid = ?1", [&sid])?;
+        c.execute("delete from wake where session = ?1", [&sid])?;
+        Ok(())
+    })
+    .await
+}
+
 /// The ended sessions' rows from before BEFORE, gone (with their delegation): how many.
 pub async fn prune_ended(db: &urdr::Handle, before: Stamp) -> Result<usize, urdr::Error> {
     let before = before as i64;

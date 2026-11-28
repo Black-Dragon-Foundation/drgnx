@@ -1,0 +1,97 @@
+//! A session's two cleanup lists (docs/develop/hub.md, "A session's life"): what goes with its process
+//! ([`life::Effect::ProcessGone`], once per process) and what goes with the session ([`life::Effect::SessionEnd`], once,
+//! after its process's).  The transition says which is due; nothing else frees what they free.
+//!
+//! - Its process's: the turn cancelled and the group ended (as it goes, [`Going`]), the worktree's stubs, the provider
+//!   proxy, the gateway registration and its jobs' booking, the MCP session, the current ask, presence and traces.
+//! - Its own: the identity, what a manager delegated to it (in memory and in `runtime.db`), its budget scope, the pair
+//!   door's hold, the wakes of its jobs, a planning session's planning, and its place in the hub's table.  Its row
+//!   stays, the tombstone.
+
+use super::*;
+
+/// How a session's process goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Going {
+    /// It exited on its own (or was gone already): nothing is signalled.
+    Exited,
+    /// Closed on purpose (idle on a job, a swap): `session/close`, then the group.
+    Closed,
+    /// `agents/stop`: the turn cancelled, then the group, with a grace period.
+    Stopped,
+    /// `agents/kill`, a lock broken: the group at once.
+    Killed,
+}
+
+impl Session {
+    /// The lists FX names, run in order once the row and the transcript have landed (what follows reads them).
+    pub async fn clean_up(self: &Arc<Self>, fx: &[life::Effect], going: Going) {
+        let gone = fx.contains(&life::Effect::ProcessGone);
+        let end = fx.iter().find_map(|e| match e {
+            life::Effect::SessionEnd(reason) => Some(reason.clone()),
+            _ => None,
+        });
+        if !gone && end.is_none() {
+            return;
+        }
+        self.flush_transcript();
+        self.commit().await;
+        self.disk.written().await;
+        if gone {
+            self.process_gone(going).await;
+        }
+        if let Some(reason) = end {
+            self.session_end(&reason).await;
+        }
+        self.changed();
+    }
+
+    /// What is bound to its process, gone.
+    async fn process_gone(self: &Arc<Self>, going: Going) {
+        match going {
+            Going::Exited => {}
+            Going::Closed => {
+                crate::soft::done(self.conn.close_session(&self.acp).await, "session");
+                draugr::kill_group(self.conn.pid(), STOP_GRACE, &draugr::RealSignaller).await;
+            }
+            Going::Stopped | Going::Killed => {
+                crate::soft::done(self.conn.cancel(&self.acp), "session");
+                let grace = if going == Going::Killed {
+                    Duration::ZERO
+                } else {
+                    STOP_GRACE
+                };
+                draugr::kill_group(self.conn.pid(), grace, &draugr::RealSignaller).await;
+            }
+        }
+        self.remove_stubs();
+        drop(lock(&self.net).take());
+        let Some(front) = self.front() else { return };
+        // its gateway token no longer forwards and its jobs are no longer booked (a next launch registers its own)
+        for j in front.budgets().job_of(&self.id) {
+            front.budgets().unbind_job(&j);
+        }
+        if let Some(t) = self.take_gateway() {
+            crate::soft::done(front.unregister_gateway(&t).await, "session");
+        }
+        crate::soft::done(front.mcp().close(&self.id).await, "session");
+        asks_gone(&*front, &self.id);
+    }
+
+    /// What is bound to the session, gone: it ended for REASON.
+    async fn session_end(self: &Arc<Self>, reason: &life::EndReason) {
+        tracing::info!(sid = self.id, ?reason, "session ended");
+        self.identities.free(&self.id);
+        self.gate.drop_delegation(&self.id);
+        self.budgets.unenroll(&self.scope());
+        self.pair.hold(&self.id, false);
+        if let Some(db) = &self.db
+            && let Err(e) = store::end_rows(db, &self.id).await
+        {
+            tracing::warn!(sid = self.id, "an ended session's rows not removed: {e}");
+        }
+        let Some(front) = self.front() else { return };
+        front.say().stopped(&self.id);
+        front.agent_hub().remove(self);
+    }
+}

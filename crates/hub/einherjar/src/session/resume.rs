@@ -6,6 +6,20 @@ use super::*;
 /// transcript read back, the held queue restored and its first prompt delivered.  A session whose profile is gone,
 /// or whose agent will not resume, stays in the table for the next start.
 pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
+    // the tombstones older than `agents.ended-days` go first
+    if let Some(db) = hub.db() {
+        let days = front
+            .settings()
+            .effective("agents.ended-days", None)
+            .and_then(|(v, _)| v.as_u64())
+            .unwrap_or(7);
+        let before = now_ms().saturating_sub(days.saturating_mul(86_400_000));
+        match store::prune_ended(db, before).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(n, "ended sessions' rows pruned"),
+            Err(e) => tracing::warn!("ended sessions' rows not pruned: {e}"),
+        }
+    }
     let files = front.dirs().get().map(|d| transcript::Store::new(&d.hub));
     for row in read_rows(hub, None).await {
         // the files its state was kept in before `asession` kept it are never read: gone at the first start
@@ -48,7 +62,7 @@ pub type Row = (
     f64,
 );
 
-/// The recorded sessions (only ONLY when given), oldest first.
+/// The recorded sessions that have not ended (only ONLY when given), oldest first: a tombstone is no session.
 pub async fn read_rows(hub: &super::super::Hub, only: Option<&str>) -> Vec<Row> {
     let Some(db) = hub.db() else {
         return Vec::new();
@@ -57,11 +71,21 @@ pub async fn read_rows(hub: &super::super::Hub, only: Option<&str>) -> Vec<Row> 
     match db
         .read(move |c| {
             let mut q = c.prepare(
-                "select sid, name, profile, role, cwd, task, job, acp, parent, at from asession order by at",
+                "select sid, name, profile, role, cwd, task, job, acp, parent, at from asession \
+                 where ended_at is null order by at",
             )?;
             let it = q.query_map([], |r| {
                 Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?,
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
                 ))
             })?;
             let all = it.collect::<Result<Vec<Row>, _>>()?;
@@ -104,7 +128,7 @@ pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first:
     let Ok(old) = hub.find(sid) else {
         return false;
     };
-    close_for_swap(front, &old, life::SwapKind::Rotate).await;
+    close_for_swap(&old, life::SwapKind::Rotate).await;
     let Some(row) = read_rows(hub, Some(sid)).await.into_iter().next() else {
         return false;
     };
@@ -113,11 +137,9 @@ pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first:
 }
 
 /// OLD's agent ends so another conversation can take its hub session (SWAP: a rotation, a rewind): `Detached` in its
-/// row, its transcript and queue kept, its gateway registration and MCP session closed.  Its row stays.
-pub async fn close_for_swap(front: &dyn Host, old: &Arc<Session>, swap: life::SwapKind) {
+/// row, its transcript and queue kept, what is bound to its process (the gateway registration, the MCP session) gone.
+pub async fn close_for_swap(old: &Arc<Session>, swap: life::SwapKind) {
     old.detach_for_swap(swap).await;
-    gateway_gone(front, &old.id).await;
-    crate::soft::done(front.mcp().close(&old.id).await, "session");
 }
 
 /// Session SID's recorded role is now ROLE (the user made it a manager).
@@ -306,8 +328,10 @@ fn launch_row(from: Option<&Arc<Session>>, kept: Option<life::Row>, now: u64) ->
 /// The launch of EPOCH for FROM's row failed (WHY): a retry at its backoff, or its end ([`life::transition`]).
 async fn launch_failed(from: Option<&Arc<Session>>, epoch: u64, why: life::LaunchFail) {
     if let Some(s) = from {
-        s.apply(life::Event::LaunchFailed { epoch, why });
+        let fx = s.apply(life::Event::LaunchFailed { epoch, why });
         s.commit().await;
+        // a launch that will not be tried again ends the session (no process ran: its own list only)
+        s.clean_up(&fx, Going::Exited).await;
     }
 }
 

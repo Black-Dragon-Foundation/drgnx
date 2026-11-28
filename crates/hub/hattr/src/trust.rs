@@ -73,6 +73,17 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "pacing of the project's own agents",
     ),
     (
+        "agents.after-exit",
+        D,
+        "a spend guard: relaunch starts agents unasked",
+    ),
+    (
+        "agents.relaunch-limit",
+        D,
+        "a spend guard: a repository may not raise it",
+    ),
+    ("agents.ended-days", A, "how long ended sessions are kept"),
+    (
         "agents.checkpoint-cap",
         A,
         "pacing of the project's own agents",

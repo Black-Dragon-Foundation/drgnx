@@ -197,15 +197,24 @@ impl Hub {
     }
 
     /// Stop: cancel the running turn (the queue waits until the user delivers it or sends something).  A session
-    /// with no turn running is ended instead: its process (SIGTERM, then SIGKILL after a grace period).
+    /// with no turn running is ended instead (a tombstone row): its process (SIGTERM, then SIGKILL after a grace
+    /// period) and what is bound to it go.
     pub async fn stop(&self, id: &str) -> Result<bool, Error> {
         let s = self.find(id)?;
         if s.stop_turn() {
             return Ok(true);
         }
-        s.end(false).await;
-        self.forget(id).await;
+        s.end_by(session::life::Event::Stop, session::Going::Stopped)
+            .await;
         Ok(true)
+    }
+
+    /// S ended: the hub serves its sid no more (a newer launch of it in the table stays).
+    pub fn remove(&self, s: &Arc<Session>) {
+        let mut all = lock(&self.sessions);
+        if all.get(&s.id).is_some_and(|o| Arc::ptr_eq(o, s)) {
+            all.remove(&s.id);
+        }
     }
 
     /// The user's message to a session.
@@ -315,18 +324,12 @@ impl Hub {
         session::resume_all(self, front).await;
     }
 
-    /// The same, at once (SIGKILL).
+    /// The session ended at once (SIGKILL), whatever runs.
     pub async fn kill(&self, id: &str) -> Result<bool, Error> {
-        self.find(id)?.end(true).await;
-        self.forget(id).await;
+        self.find(id)?
+            .end_by(session::life::Event::Kill, session::Going::Killed)
+            .await;
         Ok(true)
-    }
-
-    async fn forget(&self, id: &str) {
-        self.identities.free(id);
-        if let Some(db) = self.db() {
-            session::delete_row(db, id).await;
-        }
     }
 
     /// The user's answer to a permission request (`option` none rejects).

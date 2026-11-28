@@ -50,8 +50,6 @@ impl State {
             permissions: Vec::new(),
             usage: None,
             commands: Vec::new(),
-            exit: None,
-            stderr: None,
         }
     }
 

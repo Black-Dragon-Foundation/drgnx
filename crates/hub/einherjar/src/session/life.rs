@@ -101,6 +101,26 @@ pub struct AgentExit {
     pub stop_due: bool,
 }
 
+impl AgentExit {
+    /// The exit as one number: the code, else 128 plus the signal, else -1.
+    pub fn status(&self) -> i64 {
+        self.code
+            .map_or_else(|| self.signal.map_or(-1, |s| 128 + i64::from(s)), i64::from)
+    }
+}
+
+/// How the agent's process of a session that waits on the user after it, or that ended by it, exited.
+pub fn exit_of(life: &Life) -> Option<&AgentExit> {
+    match life {
+        Life::Exited { exit, .. }
+        | Life::Ended {
+            reason: EndReason::AgentExit { exit },
+            ..
+        } => Some(exit),
+        _ => None,
+    }
+}
+
 /// Why a session ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "kebab-case")]
@@ -452,7 +472,8 @@ fn resume(row: &mut Row, cause: ResumeCause) -> Vec<Effect> {
 }
 
 /// ROW ended for REASON at NOW: its process's list first when it has one (with what CORE does about its process
-/// ending), then the session's.
+/// ending), then the session's.  The prompts that never ran are dropped ([`TurnEffect::Discard`]: the core's, or the
+/// row's when no process holds them), so a tombstone keeps no queue.
 fn end(row: &mut Row, core: &mut TurnCore, reason: EndReason, now: Stamp) -> Vec<Effect> {
     let mut fx = Vec::new();
     if process(&row.life).is_some() {
@@ -462,7 +483,11 @@ fn end(row: &mut Row, core: &mut TurnCore, reason: EndReason, now: Stamp) -> Vec
                 .map(Effect::Turn),
         );
         fx.push(Effect::ProcessGone);
+    } else if !row.queue.is_empty() {
+        let items = std::mem::take(&mut row.queue).items().cloned().collect();
+        fx.push(Effect::Turn(TurnEffect::Discard(items)));
     }
+    row.queue = Queue::default();
     row.turn = TurnMark::Idle;
     row.life = Life::Ended {
         reason: reason.clone(),

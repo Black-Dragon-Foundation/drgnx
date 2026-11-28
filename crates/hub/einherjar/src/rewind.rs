@@ -343,7 +343,7 @@ pub async fn rewind_conversation(
     let mut from = None;
     if let Some(s) = live {
         s.detach();
-        session::close_for_swap(front, &s, session::life::SwapKind::Rewind).await;
+        session::close_for_swap(&s, session::life::SwapKind::Rewind).await;
         if s.reattach_row().await.is_some() {
             from = Some(s);
         }

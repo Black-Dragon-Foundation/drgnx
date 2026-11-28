@@ -71,10 +71,10 @@ impl Session {
                         {
                             tracing::warn!(sid = %self.id, "session ended, its lock broken: {why}");
                             let s = self.clone();
-                            crate::clock::spawn(
-                                "session:lock-broken",
-                                async move { s.end(true).await },
-                            );
+                            crate::clock::spawn("session:lock-broken", async move {
+                                s.end_by(life::Event::LockBroken(why.to_string()), Going::Killed)
+                                    .await
+                            });
                             return;
                         }
                         if let Some(total) = usage_cost_total(&v) {
@@ -273,45 +273,41 @@ impl Session {
                     signal,
                     stderr,
                 } => {
-                    self.remove_stubs();
-                    // its process is gone, and its provider proxy with it (a resume binds a new one)
-                    drop(lock(&self.net).take());
-                    if life::process(&lock(&self.state).row.life).is_none() {
-                        // closed on purpose (idle on a job, a swap): the row says what follows; a wake or the swap's
-                        // launch brings it back
-                        {
-                            let mut st = lock(&self.state);
-                            st.exit = Some(code.map_or_else(
-                                || signal.map_or(-1, |s| 128 + i64::from(s)),
-                                i64::from,
-                            ));
-                            st.seq += 1;
-                        }
-                        self.schedule();
+                    let (gone, ending, stop_due) = {
+                        let st = lock(&self.state);
+                        (
+                            life::process(&st.row.life).is_none(),
+                            st.core.ending(),
+                            st.core.stop_killed(),
+                        )
+                    };
+                    if gone || ending {
+                        // closed on purpose (a close, a swap, an end: what is bound to it went then), or the hub ends
+                        // (the row stays as it is for the next start): the row says what follows
+                        self.remove_stubs();
+                        drop(lock(&self.net).take());
+                        self.changed();
                         return;
                     }
-                    // it is no longer live: its ordinal and handle are free
-                    self.identities.free(&self.id);
-                    let stepped = {
-                        let mut st = lock(&self.state);
-                        st.exit =
-                            Some(code.map_or_else(
-                                || signal.map_or(-1, |s| 128 + i64::from(s)),
-                                i64::from,
-                            ));
-                        st.stderr = Some(stderr).filter(|s| !s.is_empty());
-                        st.stash = None;
-                        let stepped = st.turn_step(TurnEvent::Exited);
-                        st.step_close(now(), None);
-                        st.seq += 1;
-                        stepped
+                    // its own exit (or a Stop's deadline): `Exited`, ended or relaunched as `agents.after-exit` says
+                    let exit = life::AgentExit {
+                        code,
+                        signal,
+                        stderr_tail: stderr,
+                        stop_due,
                     };
-                    self.perform(stepped);
+                    let fx = self.apply(life::Event::Exited(exit));
+                    {
+                        let mut st = lock(&self.state);
+                        st.stash = None;
+                        st.step_close(now(), None);
+                        // its tool calls still running ran in a process that is gone
+                        let orphaned = st.orphan_running("agent-exited");
+                        st.dirty.extend(orphaned);
+                    }
                     self.drain_steps();
-                    self.flush_transcript();
-                    // landed before a resume of the exited session reads them
-                    self.disk.written().await;
-                    self.schedule();
+                    self.clean_up(&fx, Going::Exited).await;
+                    self.launch_again(&fx);
                 }
             }
         }
