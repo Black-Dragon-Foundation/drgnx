@@ -27,6 +27,37 @@ fn dev_profile_never_resolves_to_default() {
 }
 
 #[test]
+fn the_config_and_data_overrides_name_the_folder_itself() {
+    let d = Dirs::from_lookup(env(&[
+        ("HOME", "/h"),
+        ("DRGNX_PROFILE", "dev"),
+        ("DRGNX_DATA_DIR", "/srv/d"),
+        ("DRGNX_CONFIG_DIR", "/srv/c"),
+        ("XDG_DATA_HOME", "/xd"),
+    ]))
+    .unwrap();
+    // as given: no `drgnx` and no profile under them; the others keep the profile
+    assert_eq!(d.data, Path::new("/srv/d"));
+    assert_eq!(d.config, Path::new("/srv/c"));
+    assert_eq!(d.state, Path::new("/h/.local/state/drgnx/dev"));
+    // a relative override is ignored
+    let d = Dirs::from_lookup(env(&[("HOME", "/h"), ("DRGNX_DATA_DIR", "rel")])).unwrap();
+    assert_eq!(d.data, Path::new("/h/.local/share/drgnx"));
+    // an override needs neither HOME nor XDG for its own folder
+    let d = Dirs::from_lookup(env(&[
+        ("DRGNX_DATA_DIR", "/srv/d"),
+        ("DRGNX_CONFIG_DIR", "/srv/c"),
+        ("XDG_CACHE_HOME", "/xc"),
+        ("XDG_STATE_HOME", "/xs"),
+    ]))
+    .unwrap();
+    assert_eq!(
+        (d.data.as_path(), d.config.as_path()),
+        (Path::new("/srv/d"), Path::new("/srv/c"))
+    );
+}
+
+#[test]
 fn default_profile_has_no_subfolder_and_xdg_wins() {
     let d = Dirs::from_lookup(env(&[
         ("HOME", "/h"),
