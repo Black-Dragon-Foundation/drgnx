@@ -1007,7 +1007,7 @@ async fn watch_schema(front: Arc<Front>) {
             if let Some(text) = r.notice {
                 front.broadcast(
                     "notice",
-                    serde_json::json!({"source": "hub", "severity": "warn", "id": "privacy-opt-ins",
+                    serde_json::json!({"source": "hub", "level": "warning", "key": "privacy-opt-ins",
                                        "life": "event", "text": text}),
                 );
             }
@@ -1127,10 +1127,10 @@ fn embed_idle(front: &Arc<Front>) {
         if !step.changes.is_empty() {
             let notice = match crate::embed::notice_text(chain, &labels) {
                 Some(text) => serde_json::json!({
-                    "source": "hub", "severity": "warn", "id": EMBED_NOTICE, "life": "condition",
-                    "text": text, "command": "search-embed-settings", "actions": ["search-embed-retry"]}),
+                    "source": "hub", "level": "warning", "key": EMBED_NOTICE, "life": "condition",
+                    "text": text, "command": "search-embed-settings", "actions": [{"id": "search-embed-retry"}]}),
                 None => serde_json::json!({
-                    "source": "hub", "severity": "info", "id": EMBED_NOTICE, "life": "condition",
+                    "source": "hub", "level": "info", "key": EMBED_NOTICE, "life": "condition",
                     "text": "Embeddings: the chain answers", "clear": true}),
             };
             front.broadcast("notice", notice);

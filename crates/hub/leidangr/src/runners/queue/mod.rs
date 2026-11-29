@@ -1608,10 +1608,10 @@ impl Queue {
                 None => n.text.clone(),
             };
             let data = if n.clear {
-                json!({"source": "hub", "severity": "info", "id": id, "life": "condition",
+                json!({"source": "hub", "level": "info", "key": id, "life": "condition",
                        "text": n.text, "clear": true})
             } else {
-                json!({"source": "hub", "severity": "warn", "id": id, "life": "condition", "text": text})
+                json!({"source": "hub", "level": "warning", "key": id, "life": "condition", "text": text})
             };
             self.keys.tell_event("notice", data);
         }

@@ -461,7 +461,7 @@ the store; `core/drgnx-store-privacy.el` holds the user's commands that write th
   path. `PrivacyReport.notice` carries the text; nothing is written and it is `None` when nothing changed.
 - **`tick(watch, writer, deny, home, config_dir)`**, from the hub's 2 s schema tick: at the first tick, and when
   either file's `(mtime, size)` moved, it reloads the list into `deny`, then applies. The hub broadcasts a changed
-  report as a `notice` event (`id` `privacy-opt-ins`, severity `warn`) to every editor and wakes `coord/notify`. A
+  report as a `notice` event (`key` `privacy-opt-ins`, level `warning`) to every editor and wakes `coord/notify`. A
   failure (a store not ready) is said once and tried again at the next tick.
 - **`graph/privacy {reload, delete_copies?}`** does the same at once for the commands: load, swap, apply, then
   delete the named copies; the answer is the report plus `backups_removed`.

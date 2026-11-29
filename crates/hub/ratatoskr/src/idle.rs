@@ -228,8 +228,8 @@ pub fn notice(n: Option<u64>) -> Value {
     };
     json!({
         "source": "hub",
-        "severity": "warn",
-        "id": NOTICE_ID,
+        "level": "warning",
+        "key": NOTICE_ID,
         "life": "condition",
         "text": text,
         "command": "hub-restart-now",
@@ -484,7 +484,7 @@ mod tests {
     #[test]
     fn the_notice_names_the_command_and_the_turns() {
         let n = notice(Some(3));
-        assert_eq!(n["id"], NOTICE_ID);
+        assert_eq!(n["key"], NOTICE_ID);
         assert_eq!(n["command"], "hub-restart-now");
         assert_eq!(n["life"], "condition");
         assert_eq!(

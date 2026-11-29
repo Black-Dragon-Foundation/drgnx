@@ -694,7 +694,7 @@ fn refresh_reads_again_only_when_the_stamp_changed() {
         s.open(dir.path().to_path_buf(), db.clone());
         let told = s.refresh().await;
         assert_eq!(told.len(), 1);
-        assert_eq!(told[0]["id"], "settings-agents.mcp");
+        assert_eq!(told[0]["key"], "settings-agents.mcp");
         assert!(runstav::events::event("notice").is_some_and(|e| (e.check)(&told[0]).is_ok()));
         assert!(
             s.refresh().await.is_empty(),

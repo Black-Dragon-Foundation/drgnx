@@ -247,7 +247,7 @@ ran, which it does again whenever a source file of the crate changes, so a rebui
 no `build_id` is from before it and counts as another build too), and a missing, half-written or failing file is logged
 and looked at again at the next tick (the same commit and build id under a new stamp, a touch or a re-install of the same
 build, becomes the baseline). Once another build is confirmed, the `notice` event
-`{source: "hub", severity: "warn", id: "restart-when-idle", life: "condition", text: "drgnx was updated; the hub
+`{source: "hub", level: "warning", key: "restart-when-idle", life: "condition", text: "drgnx was updated; the hub
 restarts when its N running turns finish", command: "hub-restart-now"}` is sent (again when N changes), and the hub
 exits 75 the first time nothing is busy: **idle** is none of the hub's own sessions running a turn (an idle chat does
 not count) and none with a closed step still to be written (`Session::steps_pending`: handed to the step writer, its
@@ -1875,7 +1875,7 @@ result is (`event(NAME).check`):
 | `gateway/need-keys` | the gateway | `{providers: [Id]}`: a request needed these providers' keys, which the hub does not hold (at most once a minute each; a subscriber that connects later gets the pending ones after its `subscribe` answer) |
 | `gateway/keys-changed` | the gateway | `{providers: [Id]}`: the ids whose key the hub holds, sent when that set changes (`gateway/keys`, a registration's `keys`); never a key ([The editor's token](#the-editors-token)) |
 | `challenge` | the front, on accept | `{nonce}` |
-| `notice` | the front | `{source, severity, id, life, text, command?}` |
+| `notice` | the front | tidindi's `Notice`: `{source, level, key?, life, title?, text, command?, actions?: [{id, label?}], clear?}` |
 | `settings/proposed` | the front (`settings_change`) | `{tx, scope, name, value, root?, agent, reason}`: the editor checks it, writes the file, answers `settings/confirm` ([Agents change settings](#agents-change-settings)) |
 | `settings/explain` | the front (`settings_get`) | `{req, scope, names?, root?}`: the editor answers `settings/explained` with the same `req` |
 | `agent-step` | sessions (the front) | `{session, step: Step}`: a step opened or closed, with its class, the hub's stamps and its anchors; a tool step names its tool call (`call`, the transcript tool entry's `id`), which the editor files the step's hook rows under |
@@ -3308,8 +3308,8 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   cancelled now (a request in flight is dropped) and what it wrote stays; the watcher stays on, and the next change
   (tier 1 with files changed) or `search/index` goes on. A root that is not open gets the state written to its store.
 - `search/extra-gpus {answer: "use"|"dismiss"}` → `{gpus, changed}`: the answer to the one-time **extra-GPU notice**. When the engine
-  is resolved and usable GPUs exist beyond the fastest, the hub sends one `notice` event (`id: "search-extra-gpus"`, `life: "condition"`,
-  `severity: "info"`, `command: "search-use-extra-gpus"`, `actions: ["search-dismiss-extra-gpus"]`, the text naming the GPUs) once per run per set of
+  is resolved and usable GPUs exist beyond the fastest, the hub sends one `notice` event (`key: "search-extra-gpus"`, `life: "condition"`,
+  `level: "info"`, `command: "search-use-extra-gpus"`, `actions: [{"id": "search-dismiss-extra-gpus"}]`, the text naming the GPUs) once per run per set of
   GPUs, unless `drgnx-search-gpus-noticed` already holds that set's key. The two editor commands call this method. Either answer writes
   `drgnx-search-gpus-noticed` (the set's key) into the global overrides, "use" also writes `drgnx-search-gpus` `"all"`, and the notice is cleared (`clear: true`).
   A different set of GPUs shows it once more. It is a notice, never a prompt: nothing waits on it. With no extra GPUs known the answer is `{gpus: [], changed: false}` and nothing is written.

@@ -277,7 +277,7 @@ impl Snap {
             editors.broadcast(
                 "notice",
                 serde_json::json!({
-                    "source": "agents", "severity": "warning", "id": "agents-checkpoint-cap",
+                    "source": "agents", "level": "warning", "key": "agents-checkpoint-cap",
                     "life": "session",
                     "text": "Step snapshots stopped: the checkpoint cap is reached and no task has finished. \
                              Raise agents.checkpoint-cap or finish a task.",

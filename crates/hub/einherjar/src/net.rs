@@ -324,8 +324,8 @@ pub fn no_browser_notice(front: &dyn Host, n: &crate::sandbox::NoBrowser) {
             "notice",
             serde_json::json!({
                 "source": "hub",
-                "severity": "warn",
-                "id": format!("browser-{}", n.kind),
+                "level": "warning",
+                "key": format!("browser-{}", n.kind),
                 "life": "event",
                 "text": format!("Sessions start without the agent browser: {}. Fix: {}", n.why, n.fix),
             }),

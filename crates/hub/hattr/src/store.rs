@@ -65,8 +65,8 @@ impl Current {
 fn notice(problem: &Problem) -> Value {
     json!({
         "source": "hub",
-        "severity": "warn",
-        "id": format!("settings-{}", problem.setting.unwrap_or("file")),
+        "level": "warning",
+        "key": format!("settings-{}", problem.setting.unwrap_or("file")),
         "life": "event",
         "text": problem.text,
     })
@@ -119,8 +119,8 @@ struct HeldSet {
 fn refused_notice(p: &Pending, why: &str) -> Value {
     json!({
         "source": "hub",
-        "severity": "warn",
-        "id": format!("settings-override-{}", p.key),
+        "level": "warning",
+        "key": format!("settings-override-{}", p.key),
         "life": "event",
         "text": format!(
             "The override of `{}`{} was refused: {why}; nothing changed.",

@@ -1032,8 +1032,8 @@ impl Queue {
                         "notice",
                         json!({
                             "source": "hub",
-                            "severity": "warn",
-                            "id": format!("runners-log-{job}-{attempt}"),
+                            "level": "warning",
+                            "key": format!("runners-log-{job}-{attempt}"),
                             "life": "event",
                             "text": format!("job {job} on {runner}: {text}"),
                         }),

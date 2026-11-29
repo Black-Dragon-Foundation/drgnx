@@ -53,7 +53,7 @@
 {"do": "file_grep", "paths": ["$STATE/code/*"], "absent": "$reading"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "$ROOT/bin/ratatoskr search index $HOME/org/proj"], "expect_code": 1, "expect_stderr": "the project root is refused"}
 {"do": "write_file", "path": "$CONFIG/personal-notes-allow.json", "json": {"version": 1, "paths": []}, "mode": "0600"}
-{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"id": "privacy-opt-ins", "text": "$string"}}, "within_ms": 10000}
+{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"key": "privacy-opt-ins", "text": "$string"}}, "within_ms": 10000}
 {"do": "sql_expect", "sql": "select (select count(*) from entity where instr(id || coalesce(title, '') || data, '$reading') > 0) + (select count(*) from entity_hist where instr(coalesce(title, '') || coalesce(data, ''), '$reading') > 0)", "rows": [[0]]}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "graph/export", "params": {"out": "$ROOT/export"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"entities": "$number"}}}

@@ -11,6 +11,8 @@ publish = false
 villa.workspace = true
 saman.workspace = true
 rodd = { path = "../../core/rodd", version = "0.1.0" }
+serde.workspace = true
+schemars.workspace = true  # the wire's event schema (the hub's `notice`)
 
 [lints]
 workspace = true

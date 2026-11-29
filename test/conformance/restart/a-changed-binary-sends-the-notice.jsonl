@@ -14,6 +14,6 @@
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
 {"do": "write_file", "path": "$ROOT/bin/ratatoskr.new", "text": "#!/bin/sh\necho '{\"commit\": \"another-build\"}'\n", "mode": "755"}
 {"do": "rename", "from": "$ROOT/bin/ratatoskr.new", "to": "$ROOT/bin/ratatoskr"}
-{"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"source": "hub", "severity": "warn", "id": "restart-when-idle", "life": "condition", "command": "hub-restart-now", "text": "drgnx was updated; the hub restarts when its 1 running turn finishes"}}, "within_ms": 5000}
+{"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"source": "hub", "level": "warning", "key": "restart-when-idle", "life": "condition", "command": "hub-restart-now", "text": "drgnx was updated; the hub restarts when its 1 running turn finishes"}}, "within_ms": 5000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "ping"}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"pid": "$PID(h)"}}}

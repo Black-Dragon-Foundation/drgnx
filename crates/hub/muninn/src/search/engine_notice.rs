@@ -73,15 +73,15 @@ impl Offer {
             .collect();
         Some(json!({
             "source": "hub",
-            "severity": "info",
-            "id": NOTICE_ID,
+            "level": "info",
+            "key": NOTICE_ID,
             "life": "condition",
             "text": format!(
                 "Search indexes on your fastest GPU. These GPUs can help too: {}. Use them, or dismiss this (it is not asked again).",
                 names.join(", ")
             ),
             "command": USE_COMMAND,
-            "actions": [DISMISS_COMMAND],
+            "actions": [{"id": DISMISS_COMMAND}],
         }))
     }
 }
@@ -90,8 +90,8 @@ impl Offer {
 pub fn clear_notice() -> Value {
     json!({
         "source": "hub",
-        "severity": "info",
-        "id": NOTICE_ID,
+        "level": "info",
+        "key": NOTICE_ID,
         "life": "condition",
         "text": "",
         "clear": true,

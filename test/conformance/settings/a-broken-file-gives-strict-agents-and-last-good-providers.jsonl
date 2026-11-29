@@ -11,7 +11,7 @@
 {"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select value like '%llm.example%' from kv where key = 'settings-last-good'", "rows": [[1]]}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { review = { command = [\"claude-agent-acp\"] } }\nai.providers = { other = { kind = \"openai\", url = \"https://other.example/v1\" }\n"}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "mcp/session", "params": {"agent": "s-0000000a", "cwd": "$HOME", "owner": "$HARNESS_PID"}}}
-{"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"source": "hub", "severity": "warn", "id": "settings-file", "life": "event", "text": "$string"}}, "within_ms": 5000}
+{"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"source": "hub", "level": "warning", "key": "settings-file", "life": "event", "text": "$string"}}, "within_ms": 5000}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"sid": "$string"}}}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "status"}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"settings": {"file": "failed", "problems": 1, "presets": 17, "profiles": 8}}}}
@@ -21,6 +21,6 @@
 {"do": "connect", "conn": "c2", "hub": "h2"}
 {"do": "send", "conn": "c2", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "c2", "json": {"id": 1, "result": true}}
-{"do": "expect", "conn": "c2", "json": {"event": "notice", "data": {"id": "settings-file", "text": "$string"}}, "within_ms": 5000}
+{"do": "expect", "conn": "c2", "json": {"event": "notice", "data": {"key": "settings-file", "text": "$string"}}, "within_ms": 5000}
 {"do": "send", "conn": "c2", "json": {"id": 2, "method": "status"}}
 {"do": "expect", "conn": "c2", "json": {"id": 2, "result": {"settings": {"file": "failed", "problems": 1, "presets": 17, "profiles": 7}}}}

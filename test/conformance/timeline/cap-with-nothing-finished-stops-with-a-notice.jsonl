@@ -12,4 +12,4 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "hello\ntool:edit note.txt"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
-{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"id": "agents-checkpoint-cap", "source": "agents"}}, "within_ms": 15000}
+{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"key": "agents-checkpoint-cap", "source": "agents"}}, "within_ms": 15000}

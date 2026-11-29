@@ -212,7 +212,7 @@ impl Editor {
         let id = self.notices.post(tidindi::Notice {
             level: tidindi::Level::Warning,
             title: title.to_string(),
-            body,
+            text: body,
             actions: vec![tidindi::Action {
                 id: REBIND_ACTION.to_string(),
                 label: "Bind to another key…".to_string(),
@@ -220,6 +220,7 @@ impl Editor {
             key: Some(tidindi::DedupTag(format!(
                 "key-clash:{extension}:{command}:{chord:?}"
             ))),
+            ..tidindi::Notice::default()
         });
         self.rebinds.insert(id.0, (command.to_string(), chord));
     }
@@ -567,9 +568,9 @@ impl api::notices::Api for Editor {
         let id = self.notices.post(tidindi::Notice {
             level,
             title,
-            body,
-            actions: Vec::new(),
+            text: body,
             key,
+            ..tidindi::Notice::default()
         });
         // a posting that updates one of the extension's own notices adds none; any other is capped
         if !self.owners.contains_key(&id.0) {
