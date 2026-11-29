@@ -114,6 +114,8 @@ fn spec(id: &str, dir: &Path, argv: Vec<String>, helper: HelperSpec) -> JobExec 
         cwd: None,
         log: dir.join("log"),
         state_logs: vec![],
+        overlay: None,
+        report: None,
         keyed: !helper.keys.is_empty(),
         parser: Parser::Exit,
         expect: forseti::Expect::default(),
@@ -493,6 +495,7 @@ mod relay_keys {
             }),
             runner: Some(RunnerMounts {
                 writes_tree: false,
+                overlay: None,
                 outputs: vec![OutputMount {
                     host: dir.join("target"),
                     inside: "/outputs/scratch".into(),

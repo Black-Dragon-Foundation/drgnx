@@ -1019,7 +1019,7 @@ mod telemetry_rows {
         (
             Box::new(move |v| {
                 if let Ok(b) = serde_json::from_value(v) {
-                    k.lock().unwrap().push(b);
+                    saman::lock(&k).push(b);
                 }
                 true
             }),
@@ -1034,9 +1034,7 @@ mod telemetry_rows {
         id: impl Fn(&str) -> bool,
         metric: &str,
     ) -> Option<runstav::methods::runners::TelemetrySample> {
-        batches
-            .lock()
-            .unwrap()
+        saman::lock(batches)
             .iter()
             .flat_map(|b| b.samples.iter())
             .find(|s| s.level == level && id(&s.id) && s.values.iter().any(|v| v.metric == metric))

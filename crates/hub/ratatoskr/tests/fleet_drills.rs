@@ -1611,12 +1611,12 @@ mod drill {
             };
             for i in 0..4 {
                 let mut consumer = d.job(&format!("use{i}"), "echo used", &[]);
-                consumer.spec.cores = half.clone();
+                consumer.spec.cores = half;
                 consumer.spec.needs = vec![forseti::JobId("img".into())];
                 d.submit(consumer);
             }
             let mut img = d.job("img", "sleep 20; echo built", &[]);
-            img.spec.cores = half.clone();
+            img.spec.cores = half;
             d.submit(img);
             let ended: Vec<String> = d
                 .drive("every verdict", |_, o, _| {
