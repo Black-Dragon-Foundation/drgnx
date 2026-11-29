@@ -869,6 +869,8 @@ fn a_stop_publishes_its_inline_values() {
         let mut s = launch(steps);
         s.extend(end());
         let (d, ev, m, _) = setup(vec![s]);
+        // the hub gives its parser set; without it every file reads as text and has no values
+        d.on_parsers(crate::test_parsers());
         let id = d.start(7, "/p", start(), m.clone()).await.unwrap();
         until(|| ev.named("debug-inline").len() == 1).await;
         let (_, _, first) = &ev.named("debug-inline")[0];
