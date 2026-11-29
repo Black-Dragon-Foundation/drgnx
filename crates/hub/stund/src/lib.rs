@@ -15,6 +15,7 @@
 mod calendar;
 pub use calendar::{
     civil_from_days, day, days_from_civil, format_duration, parse_duration, parse_rfc3339, rfc3339,
+    span_hm, span_hours, span_short,
 };
 
 #[cfg(feature = "runtime")]

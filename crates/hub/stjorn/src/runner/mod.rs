@@ -132,15 +132,7 @@ fn money_text(x: f64) -> String {
     }
 }
 
-/// 7800 s as `2 h 10`, 14400 as `4 h`, 600 as `10 min`.
-fn duration_text(secs: f64) -> String {
-    let m = (secs / 60.0).round() as u64;
-    match (m / 60, m % 60) {
-        (0, m) => format!("{m} min"),
-        (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m}"),
-    }
-}
+use stund::span_hm as duration_text;
 
 /// A..B in TEXT's words; one value when both read alike.
 fn range_text(r: &runstav::methods::forecast::Range, text: fn(f64) -> String) -> String {

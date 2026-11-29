@@ -61,13 +61,7 @@ pub fn elapsed(started_ms: u64, now: f64) -> String {
 pub use einherjar::session::rows::elapsed_ms;
 
 /// A span of SECS as the end lines say it: "30 s", "4 min".
-pub fn dur_text(secs: f64) -> String {
-    if secs < 60.0 {
-        format!("{} s", secs.round() as i64)
-    } else {
-        format!("{} min", (secs / 60.0).round() as i64)
-    }
-}
+pub use stund::span_short as dur_text;
 
 pub fn kind_str(k: BackgroundKind) -> &'static str {
     match k {

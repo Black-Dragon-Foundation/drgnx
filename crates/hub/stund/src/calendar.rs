@@ -138,3 +138,53 @@ pub fn format_duration(d: Duration) -> String {
     }
     out
 }
+
+/// A span for a line of prose, to the second below a minute and to the minute above: `30 s`, `4 min`.
+pub fn span_short(secs: f64) -> String {
+    if secs < 60.0 {
+        format!("{} s", secs.round() as i64)
+    } else {
+        format!("{} min", (secs / 60.0).round() as i64)
+    }
+}
+
+/// A span in hours or minutes: `3 h`, `1.5 h` (a tenth of an hour apart from whole), `40 min`.
+pub fn span_hours(secs: f64) -> String {
+    if secs >= 3600.0 {
+        let h = secs / 3600.0;
+        if (h - h.round()).abs() < 0.05 {
+            format!("{:.0} h", h.round())
+        } else {
+            format!("{h:.1} h")
+        }
+    } else {
+        format!("{:.0} min", (secs / 60.0).round())
+    }
+}
+
+/// A span in hours and minutes: 7800 s is `2 h 10`, 14400 is `4 h`, 600 is `10 min`.
+pub fn span_hm(secs: f64) -> String {
+    let m = (secs / 60.0).round() as u64;
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m}"),
+    }
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::*;
+
+    #[test]
+    fn spans_read_as_the_lines_that_had_them() {
+        assert_eq!(span_short(30.0), "30 s");
+        assert_eq!(span_short(240.0), "4 min");
+        assert_eq!(span_hours(3.0 * 3600.0), "3 h");
+        assert_eq!(span_hours(5400.0), "1.5 h");
+        assert_eq!(span_hours(2400.0), "40 min");
+        assert_eq!(span_hm(7800.0), "2 h 10");
+        assert_eq!(span_hm(14400.0), "4 h");
+        assert_eq!(span_hm(600.0), "10 min");
+    }
+}
