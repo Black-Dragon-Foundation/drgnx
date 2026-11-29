@@ -301,7 +301,7 @@ pub(crate) async fn pass(
         .handle()
         .read(|c| {
             let v = c.query_row("pragma cache_size", [], |r| r.get(0))?;
-            c.execute_batch(&format!("pragma cache_size = -{TIER1_CACHE_KIB}"))?;
+            c.pragma_update(None, "cache_size", -i64::from(TIER1_CACHE_KIB))?;
             Ok(v)
         })
         .await?;
@@ -309,9 +309,8 @@ pub(crate) async fn pass(
     store
         .handle()
         .read(move |c| {
-            c.execute_batch(&format!(
-                "pragma cache_size = {before}; pragma shrink_memory"
-            ))?;
+            c.pragma_update(None, "cache_size", before)?;
+            c.execute_batch("pragma shrink_memory")?;
             Ok(())
         })
         .await?;
@@ -615,7 +614,9 @@ pub async fn hold(
     let held_of = id.clone();
     let sets = store
         .attach_cache(cache.path(), move |c| {
-            let keys = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> urdr::Result<HashSet<[u8; 32]>> {
+            let keys = |sql: &'static str,
+                        p: &[&dyn rusqlite::ToSql]|
+             -> urdr::Result<HashSet<[u8; 32]>> {
                 let mut st = c.prepare(sql)?;
                 let rows = st.query_map(p, |r| r.get::<_, Vec<u8>>(0))?;
                 let mut out = HashSet::new();

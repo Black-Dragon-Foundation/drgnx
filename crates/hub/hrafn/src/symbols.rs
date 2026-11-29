@@ -158,9 +158,13 @@ impl From<urdr::Error> for SymbolsError {
 }
 
 /// The columns every statement reads (`s` the symbol, `f` its file row in the view).
-const COLS: &str = "s.id, s.name, s.kind, f.path, f.blob, s.start, s.end, s.line_start, s.line_end, s.sig, s.doc1, f.class, s.parse";
+macro_rules! cols {
+    () => {
+        "s.id, s.name, s.kind, f.path, f.blob, s.start, s.end, s.line_start, s.line_end, s.sig, s.doc1, f.class, s.parse"
+    };
+}
 
-/// A row read by [`COLS`].
+/// A row read by `cols!`.
 struct Row {
     id: i64,
     name: String,
@@ -195,13 +199,21 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     })
 }
 
-const FROM: &str = concat!("from symbol s cross join ", seen_through!("s", "?2"));
-const FROM_TRIGRAM: &str = concat!(
-    "from symbol_fts join symbol s on s.id = symbol_fts.rowid cross join ",
-    seen_through!("s", "?2")
-);
+macro_rules! from {
+    () => {
+        concat!("from symbol s cross join ", seen_through!("s", "?2"))
+    };
+}
+macro_rules! from_trigram {
+    () => {
+        concat!(
+            "from symbol_fts join symbol s on s.id = symbol_fts.rowid cross join ",
+            seen_through!("s", "?2")
+        )
+    };
+}
 
-fn rows(c: &Connection, sql: &str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<Row>> {
+fn rows(c: &Connection, sql: &'static str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<Row>> {
     c.prepare(sql)?.query_map(p, row)?.collect()
 }
 
@@ -214,7 +226,13 @@ fn like_escape(s: &str) -> String {
 fn exact(c: &Connection, name: &str, v: i64) -> rusqlite::Result<Vec<Row>> {
     rows(
         c,
-        &format!("select {COLS} {FROM} where s.name = ?1 limit ?3"),
+        concat!(
+            "select ",
+            cols!(),
+            " ",
+            from!(),
+            " where s.name = ?1 limit ?3"
+        ),
         params![name, v, FETCH],
     )
 }
@@ -222,8 +240,12 @@ fn exact(c: &Connection, name: &str, v: i64) -> rusqlite::Result<Vec<Row>> {
 fn prefix(c: &Connection, name: &str, v: i64) -> rusqlite::Result<Vec<Row>> {
     rows(
         c,
-        &format!(
-            "select {COLS} {FROM} where s.name like ?1 escape '\\' order by length(s.name) limit ?3"
+        concat!(
+            "select ",
+            cols!(),
+            " ",
+            from!(),
+            " where s.name like ?1 escape '\\' order by length(s.name) limit ?3"
         ),
         params![format!("{}%", like_escape(name)), v, FETCH],
     )
@@ -233,13 +255,25 @@ fn contains(c: &Connection, name: &str, v: i64) -> rusqlite::Result<Vec<Row>> {
     if name.chars().count() >= 3 {
         rows(
             c,
-            &format!("select {COLS} {FROM_TRIGRAM} where symbol_fts match ?1 limit ?3"),
+            concat!(
+                "select ",
+                cols!(),
+                " ",
+                from_trigram!(),
+                " where symbol_fts match ?1 limit ?3"
+            ),
             params![quoted(name), v, FETCH],
         )
     } else {
         rows(
             c,
-            &format!("select {COLS} {FROM} where s.name like ?1 escape '\\' limit ?3"),
+            concat!(
+                "select ",
+                cols!(),
+                " ",
+                from!(),
+                " where s.name like ?1 escape '\\' limit ?3"
+            ),
             params![format!("%{}%", like_escape(name)), v, FETCH],
         )
     }
