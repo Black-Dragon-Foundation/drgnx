@@ -2231,9 +2231,10 @@ and badges build on it). This is its contract.
 - **Methods** (user connections): `agents/presence/subscribe {workspace: {id, roots}} | {file}` makes the connection
   get `agent-presence` for the files under the roots (or that file) from then on, and answers `{files: [{file, rel?,
   repo?, entries}]}`, who is in them now; `agents/presence/get {file} -> {file, rel?, repo?, entries}`. `rel` is the
-  file's path from the top of its git checkout and `repo` the checkout's project id (16 hex digits of the main
-  checkout's real path, as the code index's), so a badge lands on the user's tree whatever worktree the agent is in;
-  both are read from the `.git` entries, with no git run. The names keep clear of `presence/set`, the user's away
+  file's path from the top of its git checkout and `repo` the checkout's project id (the one norn's project table
+  minted, `norn::project::Door`: the same for every worktree and clone of the project, and kept when a checkout
+  moves), so a badge lands on the user's tree whatever worktree the agent is in; the top is read from the `.git`
+  entries and the id from the table (git runs once for a checkout the table has not seen). The names keep clear of `presence/set`, the user's away
   state. A connection's subscriptions end with it.
 - **The event** `agent-presence {file, entries}` goes only to the connections that asked (`Front::send_to`), at most
   once per file per 100 ms of the hub's clock: a change arms one flush 100 ms later (task `presence:flush`), and every

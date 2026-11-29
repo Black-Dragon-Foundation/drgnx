@@ -311,9 +311,9 @@ impl Live {
             return;
         }
         let (file, tree2) = (file.to_owned(), tree.clone());
-        // the repository and the path in it, then the others in that repository with a tree of their own
-        let Ok(Some((main, rel, others))) = crate::clock::blocking(move || {
-            let (_, repo) = crate::checkout::checkout_of(&file)?;
+        // the checkout's top, the main checkout and the path in it, from the `.git` entries
+        let Ok(Some((top, main, rel))) = crate::clock::blocking(move || {
+            let top = crate::checkout::checkout_top(&file)?;
             let main = crate::checkout::main_checkout(&file)?;
             let real = std::fs::canonicalize(&tree2).ok()?;
             let rel = file
@@ -322,19 +322,32 @@ impl Live {
                 .ok()?
                 .to_string_lossy()
                 .into_owned();
-            let others: Vec<Other> = others
-                .into_iter()
-                .filter(|o| {
-                    crate::checkout::checkout_of(&o.tree.join(".git"))
-                        .is_some_and(|(_, r)| r == repo)
-                })
-                .collect();
-            Some((main, rel, others))
+            Some((top, main, rel))
         })
         .await
         else {
             return;
         };
+        // the repository is the project norn's table says (read only: a place it does not know is none); the others
+        // are those of its checkouts that are in it
+        let door = norn::project::Door::new(front.writer().db.clone());
+        let Ok(Some(repo)) = door.known(&top).await else {
+            return;
+        };
+        let mut same: Vec<Other> = Vec::new();
+        for o in others {
+            let Some(their_top) = crate::checkout::checkout_top(&o.tree.join(".git")) else {
+                continue;
+            };
+            if door
+                .known(&their_top)
+                .await
+                .is_ok_and(|p| p.is_some_and(|p| p.id == repo.id))
+            {
+                same.push(o);
+            }
+        }
+        let others = same;
         let now = crate::clock::wall_secs();
         let others: Vec<Other> = {
             let mut g = lock(&self.inner);

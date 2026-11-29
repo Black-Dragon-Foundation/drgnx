@@ -819,6 +819,7 @@ fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
         ],
     );
     let live = Live::default();
+    live.bind_projects(norn::project::Door::in_dir(&root));
     let users = live
         .rel_and_repo(&main.join("src/a.rs").to_string_lossy())
         .unwrap();
@@ -830,5 +831,38 @@ fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
     assert!(
         live.rel_and_repo(&root.join("loose.txt").to_string_lossy())
             .is_none()
+    );
+}
+
+/// Pattern D. A moved checkout is the same project: its presence and its `REPO:REL` file keys are the ones it had, since
+/// the repository key is the project's minted id (norn's table), never a hash of where the checkout is.
+#[test]
+fn a_moved_checkout_keeps_its_presence_and_file_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let main = root.join("main");
+    std::fs::create_dir_all(main.join("src")).unwrap();
+    eitri::fs::write(main.join("src/a.rs"), "fn a() {}\n").unwrap();
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["add", "-A"]);
+    git(&main, &["commit", "-q", "-m", "one"]);
+    let live = Live::default();
+    live.bind_projects(norn::project::Door::in_dir(&root));
+    let before = live
+        .rel_and_repo(&main.join("src/a.rs").to_string_lossy())
+        .unwrap();
+    let moved = root.join("elsewhere");
+    eitri::fs::rename(&main, &moved).unwrap();
+    let after = live
+        .rel_and_repo(&moved.join("src/a.rs").to_string_lossy())
+        .unwrap();
+    assert_eq!(
+        after, before,
+        "the same repository key and the same path in it"
+    );
+    // the editors' key for the file in each place is one key
+    assert_eq!(
+        format!("{}:{}", after.1, after.0),
+        format!("{}:{}", before.1, before.0)
     );
 }

@@ -1003,7 +1003,7 @@ clears the count after carding. A session whose wheel the user holds ("Take the 
 ### Predicted conflicts (`runner/predict.rs`)
 
 When an edit step closes on a file P in session A's worktree, the hub checks P against every other live session B
-whose worktree is a different checkout of the same repository (the project id of `presence::checkout_of`), as a hub
+whose worktree is a different checkout of the same repository (the same project in norn's table: `norn::project::Door::known`), as a hub
 job, at most once per (A, B, P) per 30 s of the hub's clock (`predict::EVERY`). The three texts are the merge base of
 the two trees' base commits (`worktree_base.base_commit`, else the edit history's base of the tree, `Hub::base_commit`:
 the row is written after a session starts, unordered with its agent's first edit; `git merge-base` and `git show` in the repository's main

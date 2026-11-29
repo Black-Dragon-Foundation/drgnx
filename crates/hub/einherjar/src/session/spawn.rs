@@ -725,7 +725,8 @@ pub async fn open_with(
     let cell = SessionCell::new(&sid, life::Row::new(), front.hub_cell().clone());
     // nothing of its start is told to the editors before the start answers
     cell.quiet();
-    let (s, done) = assemble(ident, cell, &profile, l, front, hub.step_bus());
+    let workspace = eykt::project::workspace_of(front.tools().db(), &ident.cwd).await;
+    let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
     let first = s.landed(1, None, false).unwrap_or_default();
     // what `asession` records of it, for the cell's snapshot while no process serves it (a close on a job)
     s.cell().record((
@@ -1142,6 +1143,7 @@ pub(super) async fn launch_steps(
 /// The session for IDENT on a launched agent, a process of CELL: idle state, its step writer running.
 pub(super) fn assemble(
     i: Ident,
+    workspace: String,
     cell: Arc<SessionCell>,
     profile: &AgentProfile,
     l: Launched,
@@ -1226,7 +1228,7 @@ pub(super) fn assemble(
             .and_then(|v| v.as_str().map(str::to_owned))
     });
     identities.take(
-        &super::super::identity::workspace_of(&i.cwd),
+        &workspace,
         &i.id,
         &super::super::identity::model_short(profile.model.as_deref(), provider.as_deref()),
     );

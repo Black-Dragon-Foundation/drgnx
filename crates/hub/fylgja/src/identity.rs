@@ -9,7 +9,6 @@
 //! the agents a buffer can show are the ones of its repository.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 /// One live session's identity.
@@ -101,13 +100,6 @@ impl Pool {
         let kids = format!("agent:{session}/");
         lock(&self.held).retain(|s, _| s != session && !s.starts_with(&kids));
     }
-}
-
-/// The workspace a session in DIR counts its identities in: its git checkout's project id (the same for every
-/// worktree of one repository), else DIR itself. Reads the `.git` entries only.
-pub fn workspace_of(dir: &Path) -> String {
-    stjorn::checkout::checkout_of(&dir.join(".git"))
-        .map_or_else(|| dir.to_string_lossy().into_owned(), |(_, id)| id)
 }
 
 /// The short name an agent of MODEL (the profile's `:model`), else of PROVIDER, goes by: Claude's families by their

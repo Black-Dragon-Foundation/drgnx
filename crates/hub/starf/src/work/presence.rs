@@ -524,8 +524,11 @@ pub struct Live {
     pending: Mutex<BTreeSet<RepoPath>>,
     armed: AtomicBool,
     editors: OnceLock<Arc<crate::settings::agents::Editors>>,
-    /// Each folder's checkout ([`checkout_of`]), at most [`CHECKOUTS_MAX`] (emptied when full).
-    checkouts: Mutex<BTreeMap<PathBuf, Option<(PathBuf, String)>>>,
+    /// Each folder's checkout top ([`checkout_top`], a place read from the `.git` entries), at most [`CHECKOUTS_MAX`]
+    /// (emptied when full). The project is never kept here: it is asked of the door at each use.
+    checkouts: Mutex<BTreeMap<PathBuf, Option<PathBuf>>>,
+    /// Norn's door to the project table.
+    door: OnceLock<norn::project::Door>,
     /// Told the files each change touched, at once (the editors' buffer views, `ratatoskr::editor`).
     listener: OnceLock<Listener>,
 }
@@ -557,9 +560,28 @@ fn wire(e: &Entry) -> PresenceEntry {
 const CHECKOUTS_MAX: usize = 4096;
 
 // the checkout a file is in: in `stjorn` (the plan runner's predictions read it too)
-pub use stjorn::checkout::{checkout_of, main_checkout};
+pub use stjorn::checkout::{checkout_top, main_checkout};
 
 impl Live {
+    /// DOOR is where a checkout's project is asked from (the hub binds it once). A file's `REPO:REL` key names the
+    /// project's minted id there, so a checkout that moved keeps its keys.
+    pub fn bind_projects(&self, door: norn::project::Door) {
+        if self.door.set(door).is_err() {
+            tracing::warn!("the presence model is bound to a project door already");
+        }
+    }
+
+    /// The project the checkout with top folder TOP is in: the table's answer (read, nothing cached here), and a
+    /// checkout the table has not seen is asked of git once, which records its place. None before the door is bound,
+    /// when git cannot answer, or for a folder that matches two projects. Blocking.
+    pub fn repo_of(&self, top: &Path) -> Option<String> {
+        let door = self.door.get()?;
+        match door.holding_blocking(top) {
+            Ok(Some(id)) => Some(id),
+            _ => door.identify_blocking(top).ok().map(|who| who.id),
+        }
+    }
+
     /// EV into the model; the files it changed go out within [`COALESCE`], once each. The answer is those files (the
     /// Work map reads them at once).
     pub fn apply(self: &Arc<Self>, ev: PresenceEv) -> Vec<RepoPath> {
@@ -661,7 +683,8 @@ impl Live {
         }
     }
 
-    /// FILE (a true name) relative to its checkout's top, and the checkout's project id; none outside git.
+    /// FILE (a true name) relative to its checkout's top, and the checkout's project id (norn's table's: the same
+    /// whatever folder the checkout is in); none outside git or before the door is bound.
     pub fn rel_and_repo(&self, file: &str) -> Option<(String, String)> {
         let path = Path::new(file);
         let dir = path.parent()?.to_path_buf();
@@ -669,7 +692,7 @@ impl Live {
         let found = match known {
             Some(f) => f,
             None => {
-                let f = checkout_of(path);
+                let f = checkout_top(path);
                 let mut all = lock(&self.checkouts);
                 if all.len() >= CHECKOUTS_MAX {
                     all.clear();
@@ -678,9 +701,9 @@ impl Live {
                 f
             }
         };
-        let (top, repo) = found?;
+        let top = found?;
         let rel = path.strip_prefix(&top).ok()?.to_string_lossy().into_owned();
-        Some((rel, repo))
+        Some((rel, self.repo_of(&top)?))
     }
 
     /// SESSION's running tool call TOOL_CALL is where UPDATE says; the files it changed, as [`Live::apply`].

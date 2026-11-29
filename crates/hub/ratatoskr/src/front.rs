@@ -208,6 +208,8 @@ impl Front {
         matrix.announce_to(editors.clone());
         // one presence model: the door's writes show in it beside the sessions' own tool calls
         let presence = Arc::<crate::work::presence::Live>::default();
+        // its file keys name the project norn's table says a checkout is in
+        presence.bind_projects(norn::project::Door::new(coord_db.clone()));
         let pair = crate::pair::door::Door::new(editors.clone(), presence.clone());
         let follows = crate::editor::follow::Follows::new(editors.clone());
         let records = crate::records::Mirrors::default();
