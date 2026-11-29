@@ -2313,6 +2313,20 @@ impl Queue {
         self.lock().store.reuse(id, tree_key, files)
     }
 
+    /// The pass that answers a check's job in place of a run: [`Queue::reuse`], unless the check asks for a fresh run
+    /// (FRESH) or the job is a timing job (TIMING), which a pass never answers. Whose pass it is lies in the stage's
+    /// identity (its role): a gate's stage is answered by a gate's passes and an author's by an author's.
+    pub fn reusable(
+        &self,
+        _id: &forseti::stage::StageId,
+        _tree_key: &str,
+        _files: &[(String, String)],
+        _fresh: bool,
+        _timing: bool,
+    ) -> Option<(String, u64)> {
+        None
+    }
+
     /// The architecture a stage is planned for: what its entry names (`arch = "…"`), else the one placement would take:
     /// a `host` stage's is this machine's, any other's is its first runner's (the runners are the fleet; none: this
     /// machine, which is then the only one to run it). The plan makes it the stage's identity and the job's placement

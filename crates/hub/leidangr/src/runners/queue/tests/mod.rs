@@ -1532,6 +1532,97 @@ fn a_gate_runs_pass_is_in_the_store_and_green_reads_it() {
     })
 }
 
+// [D] pure (runners rebuild, item 2; the real-path row where a second gate check started new jobs): a second gate check
+// at the same tree is answered by the first's gate passes, as an author's check is by an author's; a check that asks
+// for a fresh run, and a timing job, are answered by no pass
+#[test]
+fn a_second_gate_check_at_the_same_tree_reuses_the_first_gates_passes() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        let (mut heard, _answer) = add_heard(&q, "r1");
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        let gate = unit_stage(forseti::Role::Gate);
+        let (r, _) = listed_plan_as(
+            &q,
+            &mut heard,
+            "x1",
+            forseti::Role::Gate,
+            "u1 u1\nu2 u2\n",
+            None,
+            1,
+        )
+        .await;
+        assert_eq!(
+            q.reusable(&gate, "t1", &unit_files(), false, false),
+            None,
+            "listed, not run"
+        );
+        passed(&q, &r, &["u1::t", "u2::t"]);
+        let hit = q.reusable(&gate, "t1", &unit_files(), false, false);
+        assert_eq!(
+            hit.as_ref().map(|(job, _)| job.as_str()),
+            Some(r.job.as_str()),
+            "the gate's own job answers"
+        );
+        assert_eq!(
+            q.reusable(&gate, "t1", &unit_files(), true, false),
+            None,
+            "a fresh check runs"
+        );
+        assert_eq!(
+            q.reusable(&gate, "t1", &unit_files(), false, true),
+            None,
+            "a timing job runs"
+        );
+    })
+}
+
+// [D] pure (same): an author's pass and a gate's pass at one tree answer their own role's check only: a gate check is
+// never answered by the author's job, and an author's is never answered by the gate's
+#[test]
+fn an_authors_pass_is_not_reused_by_a_gate_check() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        let (mut heard, _answer) = add_heard(&q, "r1");
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        let (author, gate) = (
+            unit_stage(forseti::Role::Author),
+            unit_stage(forseti::Role::Gate),
+        );
+        let text = "u1 u1\nu2 u2\n";
+        let (a, _) =
+            listed_plan_as(&q, &mut heard, "x1", forseti::Role::Author, text, None, 1).await;
+        passed(&q, &a, &["u1::t", "u2::t"]);
+        let job = |hit: Option<(String, u64)>| hit.map(|(j, _)| j);
+        assert_eq!(
+            job(q.reusable(&author, "t1", &unit_files(), false, false)),
+            Some(a.job.clone()),
+            "the author's check is answered"
+        );
+        assert_eq!(
+            job(q.reusable(&gate, "t1", &unit_files(), false, false)),
+            None,
+            "the author's pass is no gate's"
+        );
+        let (g, _) = listed_plan_as(&q, &mut heard, "x2", forseti::Role::Gate, text, None, 2).await;
+        passed(&q, &g, &["u1::t", "u2::t"]);
+        assert_eq!(
+            job(q.reusable(&gate, "t1", &unit_files(), false, false)),
+            Some(g.job.clone()),
+            "the gate's check is answered by the gate's job"
+        );
+        assert_eq!(
+            job(q.reusable(&author, "t1", &unit_files(), false, false)),
+            Some(a.job.clone()),
+            "and the author's still by its own"
+        );
+    })
+}
+
 // [D] pure (runners rebuild, items 2 and 3): a gate run on this machine turns green as a runner's does: it is placed on
 // this machine's own runner, lists its units over the link and ends through the same end, so `jobs green` is 0 after it
 #[test]
