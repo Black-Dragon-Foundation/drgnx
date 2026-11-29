@@ -1216,6 +1216,9 @@ impl Registry {
                     None => rec.clone(),
                 }
             }
+            // a refused open (the sessions are taken, a login stands in the way) is the link's own answer, not a failed
+            // copy: it is said as it is, never shelved as a stale bundle
+            Err(e @ RegError::Refused(_)) => return Err(e),
             Err(e) => {
                 tracing::warn!(
                     "runners: {}: the hub's bundle was not copied: {e}",
@@ -1272,6 +1275,9 @@ impl Registry {
             }
         };
         for rec in recs {
+            // one change at a time, as every other link is: a `check` or `upgrade` that comes meanwhile waits for this
+            // one (bounded by the copy's own limit, [`LONG`], and the dial's bound), never refused for the sessions it holds
+            let _g = self.busy.lock().await;
             if let Err(e) = self.connect(&rec).await {
                 tracing::warn!("runners: {} isn't connected: {e}", rec.name);
             }
