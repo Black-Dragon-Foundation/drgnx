@@ -1,11 +1,12 @@
 //! The exact search's speed gates (one-engine design §6a): a literal's first hit, its complete set, a regex with and
 //! without a literal, an edit made searchable, 16 queries at once, the index's size and its build, on a synthetic tree of
 //! the drgnx size (about 4,000 files) and of the Chromium size (about 400,000). Each row is `#[ignore = "timing: …"]`
-//! and listed in `test/timing-rust.txt`: it runs by itself on the pinned island of the desktop
-//! (`perf-exclusive.sh`, release), prints its figures, and asserts the budgets below, which are the design's.
+//! and is a benchmark, not a row of the timing lane (it is not in `test/timing-rust.txt`): it runs only on request, by
+//! itself on the pinned island of the desktop (`perf-exclusive.sh`, release; the command is in `docs/develop/runtime.md`),
+//! prints its figures, and asserts the budgets below, which are the design's.
 //!
 //! Every figure is also taken of the scan without the index (what Hrafn did before it), printed beside it. The rows are
-//! built and gated here; they are run when the user says so (they read real time on a pinned machine).
+//! run when the user says so (they read real time on a pinned machine).
 //!
 //! test-pattern: timing (E): real time on a synthetic tree; nothing here is a correctness row (`ngram.rs` has those).
 

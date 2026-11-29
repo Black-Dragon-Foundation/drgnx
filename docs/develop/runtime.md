@@ -1623,6 +1623,12 @@ One engine for every mode, over one snapshot:
   row names dropped). A blob with no grams (`Entry.indexed` false: written by a path that gives none, or not parsed)
   is always read; more than 30 % of the indexed blobs qualifying returns no candidates, and the scan reads every file.
   A new weight table moves the schema version, and the store is rebuilt.
+- **The speed benchmarks** (`crates/hub/hrafn/tests/speed.rs`: `exact_speed_tree`, `exact_speed_chromium`). They time
+  the exact search against the design's budgets on a synthetic tree of 4,000 and of 400,000 files. They are benchmarks,
+  not rows of the timing lane: `#[ignore = "timing: …"]`, absent from `test/timing-rust.txt`, run only on request, alone
+  on the pinned island of the desktop (they read real time, so the user says when):
+  `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p hrafn --test speed -- --ignored --nocapture --test-threads 1`
+  (or one row by its name).
 - **The planner** (`search/query`'s `mode`): `text`, `regex` and `pattern` (with `lang`) answer the exact group alone;
   `auto` and `name` (the text as a whole word) put it before the ranked hits; `meaning` is the ranked hits alone. Every
   answer has `epoch` and `complete` (never while a worktree seeds: the base answered), `exact` and `moved`.
