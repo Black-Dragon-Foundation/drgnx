@@ -146,6 +146,18 @@ impl SessionCell {
         row.clone()
     }
 
+    /// Nothing is told of this session's changes until [`SessionCell::told`]: a start's own changes (its launch, its
+    /// rows) come before the start's answer, and an update before it would show the editors a state the answer's
+    /// caller has not seen.
+    pub fn quiet(&self) {
+        self.armed.store(true, Ordering::Release);
+    }
+
+    /// The quiet of [`SessionCell::quiet`] ends: the next change is told.
+    pub fn told(&self) {
+        self.armed.store(false, Ordering::Release);
+    }
+
     /// Whoever waits on this session's life looks again, and the editors are told what the snapshot says after
     /// [`EMIT_EVERY`] (on the hub's clock): the first change arms one publish, and the changes before it are told by it,
     /// so a burst makes one pair of events.  The publish is no transition: it never moves the row's version, and it
