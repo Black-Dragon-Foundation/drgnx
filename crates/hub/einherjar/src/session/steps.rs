@@ -201,15 +201,21 @@ pub async fn write_steps(
         // Told before any step's anchor is awaited, so the check's task exists once its row does: a reader (or a test's
         // barrier) that sees the row never runs between the row and the check.
         if let Some(predict) = &sink.predict {
-            for (c, row) in batch.iter().zip(&written) {
-                if let (Ok((id, _, _)), Some(d)) = (row, &c.detail)
-                    && *id != 0
-                    && d.kind.as_deref() == Some("edit")
-                    && let Some(p) = d.path.as_deref().filter(|p| !p.is_empty())
-                {
-                    predict.edited(&ctx.session, ctx.cwd.join(p));
-                }
-            }
+            let files = batch
+                .iter()
+                .zip(&written)
+                .filter_map(|(c, row)| {
+                    let (Ok((id, _, _)), Some(d)) = (row, &c.detail) else {
+                        return None;
+                    };
+                    (*id != 0 && d.kind.as_deref() == Some("edit"))
+                        .then_some(d.path.as_deref())
+                        .flatten()
+                        .filter(|p| !p.is_empty())
+                        .map(|p| ctx.cwd.join(p))
+                })
+                .collect();
+            predict.edited(&ctx.session, files);
         }
         for ((c, row), edit_col) in batch.into_iter().zip(written).zip(cols) {
             local += 1;
