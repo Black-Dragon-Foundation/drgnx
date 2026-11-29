@@ -8,7 +8,7 @@
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{CWD, FileType, Mode, OFlags};
+use rustix::fs::{Mode, OFlags};
 
 /// The fifo's name in the pool's folder.
 pub const FIFO: &str = "pool";
@@ -34,6 +34,28 @@ fn io(what: &str, e: rustix::io::Errno) -> villa::Error {
     villa::Error::io(format!("the jobserver: {what}: {e}"))
 }
 
+/// A fifo at PATH, mode 0600. rustix has no `mknodat` on Apple systems, so there it is `mkfifo(2)`.
+#[cfg(not(target_vendor = "apple"))]
+fn make_fifo(_b: &saman::Blocking, path: &Path) -> Result<(), rustix::io::Errno> {
+    use rustix::fs::{CWD, FileType};
+    rustix::fs::mknodat(CWD, path, FileType::Fifo, Mode::from_raw_mode(0o600), 0)
+}
+
+#[cfg(target_vendor = "apple")]
+fn make_fifo(_b: &saman::Blocking, path: &Path) -> Result<(), rustix::io::Errno> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| rustix::io::Errno::INVAL)?;
+    // SAFETY: C is a NUL-terminated path that lives through the call; mkfifo(2) reads it and nothing else.
+    if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } == 0 {
+        Ok(())
+    } else {
+        Err(rustix::io::Errno::from_raw_os_error(
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0),
+        ))
+    }
+}
+
 impl Pool {
     /// The pool in DIR (made if need be): its fifo, emptied of tokens a `serve` before left. With ALIVE (jobs of a
     /// `serve` before still run and may hold its tokens) it counts the tokens that `serve` recorded as existing less
@@ -43,7 +65,7 @@ impl Pool {
             villa::Error::io(format!("the jobserver: {}: {e}", dir.display())).with_source(e)
         })?;
         let path = dir.join(FIFO);
-        match rustix::fs::mknodat(CWD, &path, FileType::Fifo, Mode::from_raw_mode(0o600), 0) {
+        match make_fifo(b, &path) {
             Ok(()) | Err(rustix::io::Errno::EXIST) => {}
             Err(e) => return Err(io("make its fifo", e)),
         }

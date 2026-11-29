@@ -330,15 +330,15 @@ pub fn machine_ports(
 
 /// `podman machine inspect` of the default machine and its config file (`<ConfigDir.Path>/<Name>.json`), read now.
 #[cfg(target_os = "macos")]
-async fn read_machine_ports() -> Result<Vec<u16>, String> {
+async fn read_machine_ports() -> villa::Result<Vec<u16>> {
     let out = crate::proc::Command::new("podman")
         .args(["machine", "inspect"])
         .stdin(std::process::Stdio::null())
         .output_async()
         .await
-        .map_err(|e| format!("podman machine inspect: {e}"))?;
-    let all: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("podman machine inspect: {e}"))?;
+        .map_err(|e| villa::Error::io(format!("podman machine inspect: {e}")))?;
+    let all: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| villa::Error::invalid(format!("podman machine inspect: {e}")))?;
     let m = all.get(0).unwrap_or(&all);
     let file = m["ConfigDir"]["Path"]
         .as_str()

@@ -420,7 +420,15 @@ fn launch<C>(
         let pairs = moved.pairs.clone();
         let guarded = !expect.is_empty();
         let inherit = opts.inherit_fds;
+        #[cfg(target_os = "linux")]
         let filter = opts.deny_syscall.map(deny_filter).transpose()?;
+        #[cfg(not(target_os = "linux"))]
+        if opts.deny_syscall.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "an outer seccomp filter exists on Linux only",
+            ));
+        }
         let (nice, tty) = (
             opts.nice,
             opts.controlling_tty.as_ref().map(|f| f.as_raw_fd()),
@@ -451,6 +459,7 @@ fn launch<C>(
                 {
                     return Err(io::Error::last_os_error());
                 }
+                #[cfg(target_os = "linux")]
                 if let Some(f) = &filter {
                     let prog = libc::sock_fprog {
                         len: f.len() as libc::c_ushort,
@@ -482,6 +491,7 @@ fn launch<C>(
 }
 
 /// A filter that answers `nr` with EPERM and allows everything else (no architecture check).
+#[cfg(target_os = "linux")]
 fn deny_filter(nr: libc::c_long) -> io::Result<Vec<libc::sock_filter>> {
     const LD_W_ABS: u16 = 0x20; // BPF_LD | BPF_W | BPF_ABS
     const JEQ_K: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K

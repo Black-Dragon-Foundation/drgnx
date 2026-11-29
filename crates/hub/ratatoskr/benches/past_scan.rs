@@ -5,6 +5,8 @@
 //! perf lane runs it pinned:
 //! `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --bench past_scan -- --ignored
 //! --nocapture --test-threads 1`.  The files are made here from fixed arithmetic.
+// Linux only: `RUSAGE_THREAD` is Linux's, and so is the perf lane.
+#![cfg(target_os = "linux")]
 
 use std::path::Path;
 use std::time::Duration;
