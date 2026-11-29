@@ -139,13 +139,35 @@ fn a_job_without_a_session_asks_nothing() {
     assert!(core.step(Ev::Private { target: port(8080) }).is_empty());
 }
 
-fn front(dir: &Path) -> Front {
-    Front::new(
+/// A front whose work.db writer publishes on the front's bus, as the hub's does, and is open (its store registered).
+async fn front(dir: &Path) -> Front {
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    let coord = CoordDb::spawn_with(
+        dir.join("work.db"),
+        urdr::graph::WriterOpts {
+            bus: Some(bus.clone()),
+            ..urdr::graph::WriterOpts::default()
+        },
+    );
+    let f = Front::with_graph(
         runstav::proof::Cap::generate().unwrap(),
         dir.join("hub-x.sock"),
         crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-        CoordDb::spawn(dir.join("work.db")),
-    )
+        coord,
+        None,
+        bus,
+    );
+    let user = Caller {
+        class: runstav::registry::Class::User,
+        sid: None,
+        job: None,
+        conn_id: 1,
+    };
+    f.writer
+        .write(&user, "coord/open", |_| Ok(()))
+        .await
+        .unwrap();
+    f
 }
 
 fn hub(f: &Front, held: bool) -> Hub {
@@ -194,7 +216,16 @@ async fn cards(f: &Front) -> Vec<(i64, String, Value)> {
         .unwrap()
 }
 
-/// Until the loop has handled N steps in all.
+/// Until the loop has read the stores as they are now: every change committed before this call is in what it read.
+async fn read_through(f: &Front, seen: &mut watch::Receiver<u64>) {
+    let head = f.writer.signals.answers_head();
+    timeout(WAIT, seen.wait_for(|v| *v >= head))
+        .await
+        .unwrap_or_else(|_| panic!("the loop never read through {head}"))
+        .unwrap();
+}
+
+/// Until the loop has handled N events in all.
 async fn steps(s: &mut watch::Receiver<u64>, n: u64) {
     timeout(WAIT, s.wait_for(|v| *v >= n))
         .await
@@ -215,7 +246,7 @@ fn private(target: &str) -> ProxyEvent {
 async fn job_loop(f: &Front, held: bool) -> (mpsc::Sender<ProxyEvent>, watch::Receiver<u64>) {
     let (tx, rx) = mpsc::channel(16);
     let web = crate::exec::net::job_web(Some(&f.browser_nevers));
-    let (_task, steps) = start(hub(f, held), "j1", "s1", web, rx).await;
+    let (_task, steps, _seen) = start(hub(f, held), "j1", "s1", web, rx).await;
     (tx, steps)
 }
 
@@ -223,7 +254,7 @@ async fn job_loop(f: &Front, held: bool) -> (mpsc::Sender<ProxyEvent>, watch::Re
 fn the_card_says_the_grant_is_the_sessions() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let (tx, mut s) = job_loop(&f, true).await;
         tx.send(private("host.drgnx.internal:8080")).await.unwrap();
         steps(&mut s, 1).await;
@@ -271,7 +302,7 @@ fn the_card_says_the_grant_is_the_sessions() {
 fn the_card_offers_only_the_reserved_host_port() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let (tx, mut s) = job_loop(&f, true).await;
         // a LAN literal is the allow-list's: no card
         tx.send(private("192.168.1.5:80")).await.unwrap();
@@ -300,7 +331,7 @@ fn the_card_offers_only_the_reserved_host_port() {
 fn a_session_that_cannot_be_read_asks_nothing() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let (tx, _s) = job_loop(&f, false).await;
         tx.send(private("host.drgnx.internal:8080")).await.unwrap();
         // the drain took it (a full channel would not take 16 more)
@@ -366,7 +397,7 @@ async fn connect_to(path: &Path, target: &str) -> (UnixStream, u16) {
 fn a_settled_card_opens_the_port_for_the_next_request() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let up = echo().await;
         let target = format!("host.drgnx.internal:{}", up.port());
         // the job's proxy under the job policy, on a socket in place of the relay's streams
@@ -382,7 +413,7 @@ fn a_settled_card_opens_the_port_for_the_next_request() {
             proxy::Listener::Unix(crate::sessions::bind_socket(&sock).unwrap()),
             1,
         );
-        let (_task, mut s) = start(hub(&f, true), "j1", "s1", web, prx).await;
+        let (_task, mut s, mut seen) = start(hub(&f, true), "j1", "s1", web, prx).await;
         let (_c, code) = connect_to(&sock, &target).await;
         assert_eq!(code, 403);
         steps(&mut s, 1).await;
@@ -408,7 +439,7 @@ fn a_settled_card_opens_the_port_for_the_next_request() {
             .await
             .unwrap();
         // the barrier: the loop has read the settle
-        steps(&mut s, 2).await;
+        read_through(&f, &mut seen).await;
         let (mut conn, code) = connect_to(&sock, &target).await;
         assert_eq!(code, 200);
         conn.write_all(b"port").await.unwrap();

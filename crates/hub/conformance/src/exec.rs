@@ -919,7 +919,14 @@ impl Runner<'_> {
         }
         for name in self.strings(None, step, "none")? {
             if let Some(got) = counts.get(&name) {
-                return Err(format!("{got} {name} events arrived, none wanted"));
+                let first = lines
+                    .iter()
+                    .find(|l| l.contains(&format!("\"event\":\"{name}\"")))
+                    .map(|l| &l[..l.len().min(300)])
+                    .unwrap_or_default();
+                return Err(format!(
+                    "{got} {name} events arrived, none wanted (the first: {first})"
+                ));
             }
         }
         if let Some(text) = str_of(&step.obj, "lacks")

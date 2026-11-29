@@ -120,7 +120,8 @@ pub type SessionOf = Arc<dyn Fn(&str) -> Option<(Who, ActionCtx)> + Send + Sync>
 
 /// Job JOB's loop for session SID: the session's grants are read and set on WEB before this returns (so a port the
 /// session was granted is open from the job's first request), then EVENTS (the job's proxy's) become cards.  Answers
-/// the loop's task (abort it when the job ends) and its step count (events and re-reads; the tests wait on it).  When
+/// the loop's task (abort it when the job ends), its step count (events; the tests wait on it) and how far the followed
+/// stores were when it last read the grants ([`vitni::coord::answers_seen`]; the tests wait on it too).  When
 /// the session cannot be read (the hub is going) nothing is asked: its events are drained.
 pub(crate) async fn start(
     hub: Hub,
@@ -128,13 +129,14 @@ pub(crate) async fn start(
     sid: &str,
     web: Arc<WebState>,
     mut events: mpsc::Receiver<ProxyEvent>,
-) -> (Spawned<()>, watch::Receiver<u64>) {
+) -> (Spawned<()>, watch::Receiver<u64>, watch::Receiver<u64>) {
     let (steps_tx, steps) = watch::channel(0);
+    let (seen_tx, seen) = watch::channel(0);
     let Some((who, mut ctx)) = (hub.session)(sid) else {
         let task = crate::clock::spawn_untracked(module_path!(), async move {
             while events.recv().await.is_some() {}
         });
-        return (task, steps);
+        return (task, steps, seen);
     };
     ctx.session = Some(sid.to_string());
     let answers = hub.writer.signals.follow_answers();
@@ -147,10 +149,13 @@ pub(crate) async fn start(
         core: Core::new(true),
         cards: BTreeMap::new(),
         steps: steps_tx,
+        seen: seen_tx,
     };
     a.reload().await;
+    a.seen
+        .send_replace(vitni::coord::answers_seen(answers.cursors()));
     let task = crate::clock::spawn("exec:host-grant-cards", run(a, events, answers));
-    (task, steps)
+    (task, steps, seen)
 }
 
 struct Asker {
@@ -163,6 +168,7 @@ struct Asker {
     /// The open cards, each with the port it asks for.
     cards: BTreeMap<i64, Target>,
     steps: watch::Sender<u64>,
+    seen: watch::Sender<u64>,
 }
 
 async fn run(mut a: Asker, mut rx: mpsc::Receiver<ProxyEvent>, mut answers: straumr::Subscription) {
@@ -179,8 +185,13 @@ async fn run(mut a: Asker, mut rx: mpsc::Receiver<ProxyEvent>, mut answers: stra
                     return;
                 }
             },
-            // a change or a resync alike: the grants are read from the stores again
-            _ = answers.next() => a.reload().await,
+            // a change or a resync alike: the grants are read from the stores again, and `seen` says how far
+            _ = answers.next() => {
+                a.reload().await;
+                a.seen
+                    .send_replace(vitni::coord::answers_seen(answers.cursors()));
+                continue;
+            }
         }
         a.steps.send_modify(|n| *n += 1);
     }

@@ -355,7 +355,13 @@ pub(crate) fn file_grep_absent(patterns: &[String], text: &[u8]) -> R {
     for pattern in patterns {
         for f in expand(pattern) {
             seen += 1;
-            let bytes = std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+            let bytes = match std::fs::read(&f) {
+                Ok(b) => b,
+                // the hub's own file that went between the walk and the read (an atomic write's temp file, a finished
+                // job's folder): it holds nothing now
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}: {e}", f.display())),
+            };
             if bytes.windows(text.len()).any(|w| w == text) {
                 return Err(format!(
                     "{} contains {:?}",

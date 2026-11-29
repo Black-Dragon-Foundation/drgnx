@@ -92,19 +92,45 @@ impl Signals {
             // no bus: a bus of its own that nothing publishes on, so the subscription waits for ever
             return straumr::Bus::new(straumr::Limits::default()).subscribe([]);
         };
-        let wanted = ["records", "settings", "presence"];
-        // from the heads as they are: no resync to read an answer that was read already
-        let cursors = bus
-            .heads()
-            .into_iter()
-            .filter(|c| wanted.contains(&c.store.as_str()));
+        // from the heads as they are: no resync to read an answer that was read already.  A store whose owner has not
+        // registered yet (work.db's writer opens on its own thread; presence publishes at its first change) is followed
+        // from its start: its first delivery is a resync, which reads again, and no later change is missed.
+        let cursors = ANSWERS.map(|name| {
+            let store = straumr::StoreId::from(name);
+            bus.head(&store)
+                .unwrap_or_else(|| straumr::Cursor::start(store))
+        });
         bus.subscribe(cursors)
+    }
+
+    /// How far the stores [`Signals::follow_answers`] follows have come: the sum of their versions now.  A reader that
+    /// reports [`answers_seen`] of its subscription has read the stores at this point or later once it is at least this.
+    pub fn answers_head(&self) -> u64 {
+        let Some(bus) = self.bus.get() else {
+            return 0;
+        };
+        answers_seen(
+            ANSWERS
+                .iter()
+                .filter_map(|n| bus.head(&straumr::StoreId::from(*n)))
+                .collect::<Vec<_>>()
+                .iter(),
+        )
     }
 
     /// The transactions the front's methods committed since the hub started.
     pub fn writes(&self) -> u64 {
         self.writes.load(Ordering::Relaxed)
     }
+}
+
+/// The stores whose changes may change an answer ([`Signals::follow_answers`]).
+const ANSWERS: [&str; 3] = ["records", "settings", "presence"];
+
+/// How far a subscription has applied its stores: the sum of its cursors' versions (`Subscription::cursors`), which
+/// only grows.  Compared with [`Signals::answers_head`] it tells a reader has read what was committed before.
+pub fn answers_seen<'a>(cursors: impl Iterator<Item = &'a straumr::Cursor>) -> u64 {
+    cursors.map(|c| c.version).sum()
 }
 
 /// The front's writer: norn's store and what its writes wake.
