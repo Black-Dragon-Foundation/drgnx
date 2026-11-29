@@ -343,15 +343,25 @@ fn a_task_still_running_after_the_settle_is_named_busy() {
     });
 }
 
+/// A worker held by a blocking call. Its task says it began first, so what the test spawns after it goes to the other
+/// worker (a worker takes the runtime's queue in batches: spawned together, both could land on the blocked one).
+async fn block_a_worker() -> (std::sync::mpsc::Sender<()>, Spawned<()>) {
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let (began, begun) = tokio::sync::oneshot::channel::<()>();
+    let blocker = spawn_untracked("test:blocker", async move {
+        annall::done(began.send(()), "send");
+        annall::done(held.recv(), "recv");
+    });
+    begun.await.unwrap();
+    (hold, blocker)
+}
+
 /// A worker held by a blocking call never parks, and the worker that runs the settle parks between its looks, which
 /// wakes the settle each time: the limit still ends it, and the workers that never parked are named.
 #[test]
 fn a_settle_ends_at_its_limit_while_a_worker_never_parks() {
     on_virtual(async {
-        let (hold, held) = std::sync::mpsc::channel::<()>();
-        let _blocker = spawn_untracked("test:blocker", async move {
-            annall::done(held.recv(), "recv");
-        });
+        let (hold, _blocker) = block_a_worker().await;
         let settle = spawn_untracked("test:settle", settle_real(ms(100), &[]));
         let out = real_timeout(Duration::from_secs(2), settle).await;
         hold.send(()).unwrap();
@@ -364,10 +374,7 @@ fn a_settle_ends_at_its_limit_while_a_worker_never_parks() {
 #[test]
 fn an_advance_ends_at_its_limit_while_a_worker_never_parks() {
     on_virtual(async {
-        let (hold, held) = std::sync::mpsc::channel::<()>();
-        let _blocker = spawn_untracked("test:blocker", async move {
-            annall::done(held.recv(), "recv");
-        });
+        let (hold, _blocker) = block_a_worker().await;
         let moved = spawn_untracked("test:advance", advance(Duration::ZERO));
         let out = real_timeout(BUSY_AFTER * 2, moved).await;
         hold.send(()).unwrap();
