@@ -178,7 +178,7 @@ async fn start(s: &RerankSpec) -> Result<Running, String> {
         let status = child.wait().await;
         gone.store(true, Ordering::SeqCst);
         tracing::debug!("search: the reranker (pid {pid}) exited: {status:?}");
-        crate::soft::done(reaped_tx.send(true), "reaped_tx send");
+        annall::done(reaped_tx.send(true), "reaped_tx send");
     });
     let mut r = Running {
         port: 0,

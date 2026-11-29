@@ -31,7 +31,7 @@ async fn serve(status: u16, body: Value) -> (u16, tokio::sync::mpsc::UnboundedRe
                     if raw.len() >= at + 4 + want || n == 0 {
                         let sent: Value =
                             serde_json::from_str(&text[at + 4..]).unwrap_or(Value::Null);
-                        ratatoskr::soft::done(tx.send(sent), "search_rerank");
+                        annall::done(tx.send(sent), "search_rerank");
                         break;
                     }
                 } else if n == 0 {
@@ -43,8 +43,8 @@ async fn serve(status: u16, body: Value) -> (u16, tokio::sync::mpsc::UnboundedRe
                 "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
                 out.len()
             );
-            ratatoskr::soft::done(s.write_all(reply.as_bytes()).await, "search_rerank");
-            ratatoskr::soft::done(s.shutdown().await, "search_rerank");
+            annall::done(s.write_all(reply.as_bytes()).await, "search_rerank");
+            annall::done(s.shutdown().await, "search_rerank");
         }
     })
     .detach("the host lives as long as the test");
