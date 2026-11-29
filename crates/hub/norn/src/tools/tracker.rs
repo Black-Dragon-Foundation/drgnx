@@ -1244,12 +1244,13 @@ async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<A
     meta.req = req;
     let writer = coord.db().graph_writer().ok_or("work.db is not open yet")?;
     let c2 = caller.clone();
+    let closes = coord.closes().clone();
     // a conflict or a lost lease rolls the request back (no empty tx row) and answers from here
     let kept = Arc::new(Mutex::new(None));
     let k2 = kept.clone();
     let written = writer
         .write(meta, move |tx| {
-            let answer = tracker::op_or_roll_back(tx, &c2, op, &k2)?;
+            let answer = tracker::op_or_roll_back(tx, &c2, &closes, op, &k2)?;
             Ok((answer, tx.id()))
         })
         .await;

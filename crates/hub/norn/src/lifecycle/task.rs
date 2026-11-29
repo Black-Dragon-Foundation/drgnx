@@ -18,34 +18,6 @@ use super::{Corrupt, Exit, Reason, Refused};
 use crate::scope::Caller;
 use crate::tracker::{LEASE_SECS, notices};
 
-/// The `task` entity ID of a job's task, in the state word STATUS (`ready` or `pending`), made in TX: the one place a
-/// job's task is created (its states move by [`transition`]).
-pub(crate) fn create_job_task(
-    tx: &mut Tx<'_>,
-    id: String,
-    project: Option<i64>,
-    title: String,
-    status: &str,
-    data: Value,
-) -> Result<Ent, urdr::graph::WriteError> {
-    entity::create(
-        tx,
-        entity::EntityNew {
-            id,
-            kind: "task".into(),
-            project,
-            title: Some(title),
-            status: Some(status.into()),
-            body: None,
-            priority: None,
-            assignee: None,
-            data,
-            origin: entity::Origin::Recorded,
-            source: None,
-        },
-    )
-}
-
 /// How long the wait a plan's `**Status:** blocked — <a task or a merge>` sets holds before the task opens again,
 /// with a notice (a week).
 pub const WAIT_SECS: f64 = 7.0 * 24.0 * 3600.0;
@@ -261,6 +233,9 @@ pub enum BirthFrom {
         /// The status line's reason, when it has one.
         reason: Option<String>,
     },
+    /// A job's task (`data.job`): the job runner's, in the job's own state word STATUS (`ready` or `pending`), which
+    /// the job's lifecycle moves.
+    Job { status: String },
 }
 
 /// A task to be born ([`born`]).
@@ -894,7 +869,7 @@ pub fn create(tx: &mut Tx<'_>, birth: Birth, caller: &Caller) -> Result<(Ent, St
             status.clone().unwrap_or_else(|| "open".into()),
             reason.clone(),
         )),
-        BirthFrom::Tracker => None,
+        BirthFrom::Tracker | BirthFrom::Job { .. } => None,
     };
     let (e, state) = born(tx, birth, caller)?;
     after(tx, caller, &e, &state, "create", e.ver)?;
@@ -942,6 +917,7 @@ pub fn born(tx: &mut Tx<'_>, birth: Birth, caller: &Caller) -> Result<(Ent, Stat
             }
             entity::Origin::Imported
         }
+        BirthFrom::Job { .. } => entity::Origin::Recorded,
     };
     if let Some(p) = &birth.parent
         && p.kind == "task"
@@ -952,7 +928,14 @@ pub fn born(tx: &mut Tx<'_>, birth: Birth, caller: &Caller) -> Result<(Ent, Stat
         });
     }
     let state = State::Open;
-    data["state"] = super::state_patch(KEYS, state.fields());
+    // a job's task keeps the job's word and no `data.state`; every other birth is open, its state written
+    let status = match &birth.from {
+        BirthFrom::Job { status } => status.clone(),
+        _ => {
+            data["state"] = super::state_patch(KEYS, state.fields());
+            state.word().into()
+        }
+    };
     let e = entity::create(
         tx,
         entity::EntityNew {
@@ -960,7 +943,7 @@ pub fn born(tx: &mut Tx<'_>, birth: Birth, caller: &Caller) -> Result<(Ent, Stat
             kind: "task".into(),
             project: birth.project,
             title: birth.title,
-            status: Some(state.word().into()),
+            status: Some(status),
             body: birth.body,
             priority: birth.priority,
             assignee: None,

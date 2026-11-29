@@ -19,16 +19,22 @@ pub(crate) struct Fx {
     pub(crate) c: Connection,
     pub(crate) a: i64,
     pub(crate) b: i64,
+    /// The hub's `work.only-user-closes` for the tasks this test makes.
+    pub(crate) closes: CloseRule,
 }
 
 impl Fx {
-    /// A hub whose `work.only-user-closes` is off (a test that wants it unset sets the thread's answer to none).
+    /// A hub whose `work.only-user-closes` is off (a test that wants it unset sets `closes` to the default).
     pub(crate) fn new() -> Fx {
-        TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(false)));
         let mut c = db7();
         let a = project(&mut c, "alpha");
         let b = project(&mut c, "beta");
-        Fx { c, a, b }
+        Fx {
+            c,
+            a,
+            b,
+            closes: CloseRule::fixed(false),
+        }
     }
 
     /// An agent session SID in project alpha.
@@ -62,7 +68,7 @@ impl Fx {
             caller.tx_meta(format!("mcp:task_write/{}", op.name())),
             guard(),
         );
-        let r = super::op(&mut tx, caller, op);
+        let r = super::op(&mut tx, caller, &self.closes, op);
         if r.is_ok() {
             tx.commit_for_test().unwrap();
         }
@@ -180,9 +186,9 @@ impl Fx {
         });
     }
 
-    /// The hub's `work.only-user-closes` for the tasks this thread's test makes.
+    /// The hub's `work.only-user-closes` for the tasks this test makes.
     fn only_user_closes(&mut self, on: bool) {
-        TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(on)));
+        self.closes = CloseRule::fixed(on);
     }
 }
 
@@ -616,7 +622,7 @@ fn a_conflict_or_a_lost_lease_rolls_its_request_back() {
     for op in ops {
         let kept = std::sync::Mutex::new(None);
         let mut tx = Tx::for_test(&mut fx.c, b.tx_meta("mcp:task_write/x"), guard());
-        let r = op_or_roll_back(&mut tx, &b, op, &kept);
+        let r = op_or_roll_back(&mut tx, &b, &CloseRule::default(), op, &kept);
         assert!(matches!(r, Err(WriteError::Refused(_))), "{r:?}");
         drop(tx);
         let kept = kept.into_inner().unwrap();
@@ -632,7 +638,13 @@ fn a_conflict_or_a_lost_lease_rolls_its_request_back() {
     // a write that wrote goes through
     let kept = std::sync::Mutex::new(None);
     let mut tx = Tx::for_test(&mut fx.c, a.tx_meta("mcp:task_write/x"), guard());
-    let r = op_or_roll_back(&mut tx, &a, TaskOp::Heartbeat { id: t, lease }, &kept);
+    let r = op_or_roll_back(
+        &mut tx,
+        &a,
+        &CloseRule::default(),
+        TaskOp::Heartbeat { id: t, lease },
+        &kept,
+    );
     assert!(matches!(r, Ok(TaskAnswer::Done { .. })), "{r:?}");
     assert!(kept.into_inner().unwrap().is_none());
 }
@@ -720,7 +732,7 @@ fn concurrent_label_adds_lose_none() {
         let maker = agent("s0");
         let id = match db
             .write(maker.tx_meta("mcp:task_write/create"), move |tx| {
-                Ok(op(tx, &maker, create("shared"))?)
+                Ok(op(tx, &maker, &CloseRule::default(), create("shared"))?)
             })
             .await
             .unwrap()
@@ -738,6 +750,7 @@ fn concurrent_label_adds_lose_none() {
                     op(
                         tx,
                         &who,
+                        &CloseRule::default(),
                         TaskOp::Label {
                             id,
                             add: vec![format!("l{i}")],
@@ -1896,7 +1909,7 @@ proptest! {
             for (ag, who) in agents.iter().enumerate() {
                 let Some(&lease) = leases.get(&(ag, tk)) else { continue };
                 let mut tx = Tx::for_test(&mut fx.c, who.tx_meta("test"), guard());
-                let r = super::op(&mut tx, who, TaskOp::Heartbeat { id: id.clone(), lease });
+                let r = super::op(&mut tx, who, &CloseRule::default(), TaskOp::Heartbeat { id: id.clone(), lease });
                 drop(tx);
                 if matches!(r, Ok(TaskAnswer::Done { .. })) {
                     through += 1;

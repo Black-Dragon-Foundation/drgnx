@@ -291,6 +291,9 @@ pub struct Coord {
     projects: Mutex<crate::project::ProjectCache>,
     /// The git facts of the folders callers work in, read once and kept ([`gitfacts`]).
     git: Arc<gitfacts::GitFacts>,
+    /// Whether only the user closes tasks: the hub's setting, set once at start ([`Coord::with_closes`]); unset, only
+    /// the user closes.
+    closes: crate::tracker::CloseRule,
 }
 
 /// The graph store the schema-7 tools read and write through (the Urdr plan): set by the hub once its writer is
@@ -322,7 +325,19 @@ impl Coord {
             graph: None,
             projects: Mutex::default(),
             git: gitfacts::GitFacts::new(report::real_git()),
+            closes: crate::tracker::CloseRule::default(),
         }
+    }
+
+    /// This `Coord` asking RULE whether only the user closes tasks.
+    pub fn with_closes(mut self, rule: crate::tracker::CloseRule) -> Coord {
+        self.closes = rule;
+        self
+    }
+
+    /// The close rule the tracker's functions take.
+    pub fn closes(&self) -> &crate::tracker::CloseRule {
+        &self.closes
     }
 
     /// This `Coord` reading git through RUN (tests hold it).

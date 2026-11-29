@@ -963,8 +963,8 @@ fn an_unknown_word_is_corrupt_and_a_known_one_reads() {
 #[test]
 fn an_unset_only_user_closes_proposes_the_close() {
     let mut fx = Fx::new();
-    // no thread answer, no hub source: the store's own default
-    crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(None));
+    // no hub source: the rule's own default
+    fx.closes = crate::tracker::CloseRule::default();
     let a = fx.agent("a");
     let t = fx.task(&fx.user(fx.a), "the user's");
     let n = fx.n(&t);
