@@ -1,0 +1,26 @@
+{"scenario": "agents/agy-steers-and-cancels", "requires": ["v1", "test-hooks"], "doc": "[C] Antigravity CLI under a profile whose mode is `steer`: a message sent during a turn waits in the queue (the hub never sends a prompt into a running turn, so the agent's own in-turn steering is not used) and is the next turn on its own. Stop cancels the turn: the tool call that was open ends as failed in the transcript, and the turn's stop entry says Cancelled."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agy = { command = [\"$MOCK\", \"acp\", \"--as\", \"agy\"], provider = \"agy\", mode = \"steer\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agy", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "silent 3"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "busy"}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "adjust course"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/get", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"session": {"status": "busy", "queue": ["adjust course"]}, "seq": "$number", "entries": {"$contains": [{"type": "user", "text": "silent 3"}]}}}}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 5, "result": {"session": {"status": "idle", "queue": []}, "seq": "$number", "entries": [{"type": "user", "text": "silent 3"}, {"type": "stop", "stop": "EndTurn"}, {"type": "user", "text": "adjust course"}, {"type": "agent", "text": "You said: adjust course"}, {"type": "stop", "stop": "EndTurn"}]}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/send", "params": {"id": "$sid", "text": "agy:hang execute sleep 60"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 7, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 7, "result": {"session": {"status": "busy"}, "seq": "$number", "entries": {"$contains": [{"type": "tool", "kind": "execute", "status": "pending"}]}}}, "within_ms": 20000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/stop", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 9, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 9, "result": {"session": {"status": "idle"}, "seq": "$number", "entries": {"$contains": [{"type": "tool", "kind": "execute", "status": "failed"}, {"type": "stop", "stop": "Cancelled"}]}}}, "within_ms": 30000}

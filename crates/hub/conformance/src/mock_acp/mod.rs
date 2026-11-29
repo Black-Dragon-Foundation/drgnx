@@ -1,4 +1,4 @@
-//! `ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh [--script FILE] [--log FILE] [--llm URL]`: a scripted ACP agent
+//! `ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL]`: a scripted ACP agent
 //! (JSON-RPC 2.0, one object per line on stdin/stdout) that stands in for the outside agents' CLIs.  Std only.
 //! The wire is `agent-client-protocol-schema =1.19.0`'s (camelCase fields, `session/*` methods).  A client that asks for
 //! `protocolVersion: 2` gets it from the Claude and Codex personalities (`v2.rs`: the turn ends at `state_update idle`,
@@ -36,6 +36,7 @@
 //! | `crash [TEXT]` | exits 3, "mock crashed[: TEXT]" on stderr (a provider at its limit: `crash 429 rate limit`) |
 //! | `say TEXT` | says TEXT and a line break (a reviewer's `VERDICT: pass` is its last line) |
 //! | `mode MODE` (Kimi Code) | a `current_mode_update` to MODE, as Kimi Code sends for a switch |
+//! | `agy:WORD ARGS` (Antigravity CLI) | one update kind each, with every field ACP v1 has: thinking, plan, a tool call with raw input and output, usage with cost, title, commands, mode, options, an update kind of the future, an own extension, an elicitation request; the list is in `agy.rs`. `--no-resume`: loads a session (replaying its history) and does not resume it |
 //! | `error CODE TEXT` | the turn ends with the JSON-RPC error CODE, TEXT (a provider at its limit: `error 429 rate limit`) |
 //! | anything else | "You said: ..." in two chunks |
 //!
@@ -71,6 +72,7 @@
 //! fork's `_meta.jetbrains.air.fork.messageId` cuts the history: Claude after that message, Codex after its turn.
 //! The terminal capability is never used (commands run in the agent's own process).
 
+mod agy;
 mod claude;
 mod codex;
 mod dsh;
@@ -122,6 +124,7 @@ enum Kind {
     Gemini,
     Kimi,
     Dsh,
+    Agy,
 }
 
 /// How a permission request carries its tool call: whole; without its `kind`, after a pending `tool_call` of its
@@ -166,6 +169,8 @@ struct Agent {
     state: Option<PathBuf>,
     /// The client asked for ACP v2 and this personality speaks it (Claude, Codex): see `v2.rs`.
     v2: bool,
+    /// Antigravity CLI's session options as the client set them (`id` → value; unset: [`agy`]'s start values).
+    agy: HashMap<String, String>,
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -186,8 +191,9 @@ pub fn run(args: &[String]) -> ! {
         Some("gemini") => Kind::Gemini,
         Some("kimi") => Kind::Kimi,
         Some("dsh") => Kind::Dsh,
+        Some("agy") => Kind::Agy,
         _ => crate::die(
-            "usage: ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]",
+            "usage: ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]",
         ),
     };
     // DeepSeek Harness refuses an overlay that is not a patch list at boot, before it speaks ACP
@@ -239,6 +245,7 @@ pub fn run(args: &[String]) -> ! {
         fail: None,
         state: flag(args, "--state").map(PathBuf::from),
         v2: false,
+        agy: HashMap::new(),
     };
     a.serve();
     std::process::exit(0)
@@ -400,6 +407,7 @@ impl Agent {
             Kind::Gemini => gemini::session_caps(),
             Kind::Kimi => kimi::session_caps(),
             Kind::Dsh => dsh::session_caps(),
+            Kind::Agy => agy::session_caps(&self.argv),
         }
     }
 
@@ -506,6 +514,10 @@ impl Agent {
                 let n = dsh::note(&self.argv);
                 self.log("dsh", n);
             }
+            Kind::Agy => {
+                let n = agy::note(&self.argv);
+                self.log("agy", n);
+            }
         }
     }
 
@@ -567,10 +579,13 @@ impl Agent {
             "initialize" => {
                 let mut answer = json!({"protocolVersion": 1, "authMethods": [],
                     "agentInfo": {"name": format!("ratatoskr-mock-{}", self.kind_name()), "version": "0.1.0"},
-                    "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Gemini | Kind::Kimi),
+                    "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Gemini | Kind::Kimi | Kind::Agy),
                         "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
                         "mcpCapabilities": {"http": false, "sse": false},
                         "sessionCapabilities": self.session_caps()}});
+                if self.kind == Kind::Agy {
+                    agy::tune_init(&mut answer);
+                }
                 if let Some(meta) = panel::caps_meta(&self.argv) {
                     answer["agentCapabilities"]["_meta"] = meta;
                 }
@@ -603,6 +618,24 @@ impl Agent {
                 }
                 reply(self.with_modes(json!({"sessionId": sid})));
             }
+            // Antigravity CLI: the session as its state file kept it, its history replayed as updates before the answer
+            "session/load" if self.kind == Kind::Agy => {
+                let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
+                self.log(
+                    "session/load",
+                    json!({"sessionId": sid, "mcpServers": params["mcpServers"]}),
+                );
+                let kept = self.load(&sid, &params).unwrap_or_else(|| {
+                    let s = self.open(&params);
+                    self.sessions.remove(&s).unwrap()
+                });
+                let history = kept.history.clone();
+                self.sessions.insert(sid.clone(), kept);
+                for u in agy::replay(&history) {
+                    self.update(&sid, u);
+                }
+                reply(self.with_modes(json!({})));
+            }
             "session/load" if matches!(self.kind, Kind::Gemini | Kind::Kimi) => {
                 let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
                 self.log(
@@ -624,7 +657,11 @@ impl Agent {
                     .collect();
                 reply(json!({"sessions": list}));
             }
-            "session/resume" if self.kind != Kind::Gemini => {
+            "session/resume"
+                if self.kind != Kind::Gemini
+                    && !(self.kind == Kind::Agy
+                        && self.argv.iter().any(|a| a == "--no-resume")) =>
+            {
                 let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
                 self.log(
                     "session/resume",
@@ -674,12 +711,22 @@ impl Agent {
             }
             "session/prompt" => self.prompt(&id, &params),
             "session/set_config_option"
-                if self.v2 || self.argv.iter().any(|a| a == "--config-options") =>
+                if self.v2
+                    || self.kind == Kind::Agy
+                    || self.argv.iter().any(|a| a == "--config-options") =>
             {
                 self.log(
                     "config_option",
                     json!({"configId": params["configId"], "value": params["value"]}),
                 );
+                if self.kind == Kind::Agy {
+                    let (id, value) = (
+                        params["configId"].as_str().unwrap_or_default(),
+                        params["value"].as_str().unwrap_or_default(),
+                    );
+                    agy::set_option(self, id, value);
+                    return reply(json!({"configOptions": agy::config_options(self)}));
+                }
                 reply(json!({"configOptions": []}));
             }
             "session/set_model" => {
@@ -697,12 +744,17 @@ impl Agent {
                 if refused.is_some_and(|r| r == mode)
                     || (self.kind == Kind::Codex && !codex::known_mode(mode))
                     || (self.kind == Kind::Kimi && !kimi::known_mode(mode))
+                    || (self.kind == Kind::Agy && !agy::known_mode(mode))
                 {
                     rpc_error(&id, -32602, &format!("mode {mode:?} refused"));
                 } else {
                     if self.kind == Kind::Kimi {
                         let sid = params["sessionId"].as_str().unwrap_or_default();
                         self.update(sid, kimi::mode_update(mode));
+                    }
+                    if self.kind == Kind::Agy {
+                        let sid = params["sessionId"].as_str().unwrap_or_default();
+                        self.update(sid, agy::mode_update(mode));
                     }
                     reply(json!({}));
                 }
@@ -718,6 +770,7 @@ impl Agent {
             Kind::Gemini => "gemini",
             Kind::Kimi => "kimi",
             Kind::Dsh => "dsh",
+            Kind::Agy => "agy",
         }
     }
 
@@ -786,6 +839,11 @@ impl Agent {
         match self.kind {
             Kind::Codex => result["modes"] = codex::modes(),
             Kind::Kimi => result["modes"] = kimi::modes(&self.argv),
+            Kind::Agy => {
+                result["modes"] = agy::modes();
+                result["models"] = agy::models(&agy::model(self));
+                result["configOptions"] = agy::config_options(self);
+            }
             _ => {}
         }
         result
@@ -857,7 +915,9 @@ impl Agent {
         let extras = match self.kind {
             Kind::Claude => claude::after_turn(&sid, turn, text.len()),
             Kind::Codex => codex::after_turn(&sid, turn, text.len()),
-            Kind::Gemini | Kind::Kimi | Kind::Dsh => gemini::after_turn(&sid, turn, text.len()),
+            Kind::Gemini | Kind::Kimi | Kind::Dsh | Kind::Agy => {
+                gemini::after_turn(&sid, turn, text.len())
+            }
         };
         for (method, p) in extras {
             send(&json!({"jsonrpc": "2.0", "method": method, "params": p}));
@@ -970,6 +1030,10 @@ impl Agent {
                 );
             }
             _ if head.starts_with("panel:") => panel::word(self, sid, turn, &head[6..], rest),
+            // Antigravity CLI's words: one update kind each
+            _ if head.starts_with("agy:") && self.kind == Kind::Agy => {
+                return agy::word(self, sid, turn, &head[4..], rest);
+            }
             // Kimi Code switches its mode mid-turn, as its `mode` config option does (`session.ts:1138-1156`)
             "mode" if self.kind == Kind::Kimi => self.update(sid, kimi::mode_update(rest)),
             // an edit as Claude streams it: the path, then the input field by field, then the completion
@@ -1367,7 +1431,7 @@ impl Agent {
             Kind::Claude => claude::tool_shape(what, arg),
             Kind::Codex => codex::tool_shape(what, arg),
             Kind::Gemini => gemini::tool_shape(what, arg),
-            Kind::Kimi | Kind::Dsh => None,
+            Kind::Kimi | Kind::Dsh | Kind::Agy => None,
         };
         let Some(Value::Object(mut fields)) = shape else {
             self.say(sid, turn, &format!("no provider tool {what}\n"));
@@ -1402,6 +1466,7 @@ impl Agent {
             Kind::Gemini => gemini::edit_shape(path),
             Kind::Kimi => own(kimi::tool("write", path)),
             Kind::Dsh => own(dsh::tool(&self.argv, "write", path)),
+            Kind::Agy => agy::edit_shape(path),
         }
     }
 
