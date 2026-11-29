@@ -219,10 +219,14 @@ fn table_finding(file: &str, message: String) -> Finding {
 }
 
 /// The table's own checks: every row's owner, doc page, conformance file and scan rules exist; every marked crate is a
-/// member; a clean crate takes the workspace's lints; Cargo.toml denies every lint of the table.
-pub fn check(root: &Path, table: &Table, members: &[Member]) -> Vec<Finding> {
+/// member; every member takes the workspace's lints; Cargo.toml denies every lint of the table.
+pub fn check(root: &Path, table: &Table, members: &[Member], separate: &[Member]) -> Vec<Finding> {
     let mut out = Vec::new();
-    let names: BTreeSet<&str> = members.iter().map(|m| m.name.as_str()).collect();
+    let names: BTreeSet<&str> = members
+        .iter()
+        .chain(separate)
+        .map(|m| m.name.as_str())
+        .collect();
     let mut ids = BTreeSet::new();
     for s in &table.standard {
         if !ids.insert(s.id.as_str()) {
@@ -296,14 +300,102 @@ pub fn check(root: &Path, table: &Table, members: &[Member]) -> Vec<Finding> {
             ));
         }
     }
-    for m in members.iter().filter(|m| table.is_clean(&m.name)) {
+    for m in members {
         if !takes_workspace_lints(&m.dir) {
             let rel = rel(root, &m.dir.join("Cargo.toml"));
             out.push(table_finding(
                 &rel,
+                format!("`{}` must have `[lints] workspace = true`", m.name),
+            ));
+        }
+    }
+    out
+}
+
+/// The separate workspaces (the root's `exclude`: fuzz crates, plugin fixtures): each package is found. Its manifest
+/// must deny every lint of the table in `[lints.clippy]`, or in `[workspace.lints.clippy]` with `[lints] workspace =
+/// true`, since the root's lints do not reach it.
+pub fn separate(root: &Path) -> Vec<Member> {
+    let Some(table) = read_toml(&root.join("Cargo.toml")) else {
+        return Vec::new();
+    };
+    let excluded: Vec<PathBuf> = table
+        .get("workspace")
+        .and_then(|w| w.get("exclude"))
+        .and_then(|e| e.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.as_str())
+        .map(|e| root.join(e))
+        .collect();
+    let mut out = Vec::new();
+    for dir in excluded {
+        manifests_under(&dir, &mut out);
+    }
+    out.sort_by(|a, b| a.dir.cmp(&b.dir));
+    out
+}
+
+/// The packages at DIR or in the folders under it (a folder with a Cargo.toml is one; it is not searched further).
+fn manifests_under(dir: &Path, out: &mut Vec<Member>) {
+    if let Some(name) = read_toml(&dir.join("Cargo.toml"))
+        .and_then(|t| Some(t.get("package")?.get("name")?.as_str()?.to_string()))
+    {
+        out.push(Member {
+            name,
+            dir: dir.to_path_buf(),
+            deps: Vec::new(),
+            dev_deps: Vec::new(),
+        });
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    subs.sort();
+    for p in subs.iter().filter(|p| p.is_dir()) {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+        if name.is_some_and(|n| n != "target" && !n.starts_with('.')) {
+            manifests_under(p, out);
+        }
+    }
+}
+
+/// The findings of the separate workspaces' own manifests (see `separate`).
+pub fn check_separate(root: &Path, table: &Table, separate: &[Member]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for m in separate {
+        let Some(manifest) = read_toml(&m.dir.join("Cargo.toml")) else {
+            continue;
+        };
+        let own = manifest
+            .get("lints")
+            .and_then(|l| l.get("clippy"))
+            .and_then(|c| c.as_table());
+        let shared = manifest
+            .get("workspace")
+            .and_then(|w| w.get("lints"))
+            .and_then(|l| l.get("clippy"))
+            .and_then(|c| c.as_table())
+            .filter(|_| takes_workspace_lints(&m.dir));
+        let lints = own.or(shared);
+        let missing: Vec<String> = table
+            .all_lints()
+            .into_iter()
+            .filter(|l| {
+                let level = lints.and_then(|t| t.get(l));
+                let level = level.and_then(|v| v.as_str().or_else(|| v.get("level")?.as_str()));
+                level != Some("deny")
+            })
+            .collect();
+        if !missing.is_empty() {
+            out.push(table_finding(
+                &rel(root, &m.dir.join("Cargo.toml")),
                 format!(
-                    "`{}` is clean: it must have `[lints] workspace = true`",
-                    m.name
+                    "`{}` must have its own `[lints]` that deny the standards' lints (missing: {})",
+                    m.name,
+                    missing.join(", ")
                 ),
             ));
         }

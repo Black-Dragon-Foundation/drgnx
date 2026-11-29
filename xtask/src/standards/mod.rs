@@ -5,6 +5,8 @@
 //!   table, or in a crate marked clean. Findings in crates not yet clean are listed, with a count per crate.
 //! - `standards --write`: writes the generated clippy.toml files, then checks.
 //! - `standards --changed FILE…` (the pre-commit hook): the table's checks, and the files' findings only.
+//! - Every member and every separate workspace (the root's `exclude`) is scanned. A file has at most `MAX_LINES`
+//!   lines (`file-size`); like the other rules it is enforced in a crate marked clean.
 //! - `standards --commit-msg MSGFILE FILE…` (the commit-msg hook): a commit touching a crate not yet clean must be a
 //!   migration (its subject starts with `migrate`).
 
@@ -19,6 +21,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use table::{Member, Table};
+
+/// The most lines a code file has (AGENTS.md, "State: one owner, one writer", "Size").
+const MAX_LINES: usize = 3000;
 
 /// One finding: `file:line: [<id>/<rule>] <message> (docs/develop/standards/<id>.md)`.
 pub struct Finding {
@@ -93,22 +98,25 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
     let a = parse(args)?;
     let table = Table::load(&a.root)?;
     let members = table::members(&a.root)?;
+    let separate = table::separate(&a.root);
+    let scanned: Vec<Member> = members.iter().chain(&separate).cloned().collect();
     if let Some(msg) = &a.commit_msg {
         return commit_msg(
             &a.root,
             &table,
-            &members,
+            &scanned,
             msg,
             a.changed.as_deref().unwrap_or_default(),
         );
     }
     if a.write {
-        for (path, text) in table::clippy_files(&a.root, &table, &members) {
+        for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
             std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
-    let mut findings = table::check(&a.root, &table, &members);
-    for (path, text) in table::clippy_files(&a.root, &table, &members) {
+    let mut findings = table::check(&a.root, &table, &members, &separate);
+    findings.extend(table::check_separate(&a.root, &table, &separate));
+    for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
         let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
         if on_disk != text {
             findings.push(Finding {
@@ -124,7 +132,7 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
     }
     findings.extend(deps::check(&a.root, &table, &members));
-    for (file, krate) in rust_files(&members) {
+    for (file, krate) in rust_files(&scanned) {
         let rel = table::rel(&a.root, &file);
         if let Some(changed) = &a.changed
             && !changed
@@ -254,9 +262,25 @@ fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Findin
         Ok(t) => t,
         Err(e) => return vec![parse_failure(rel, krate, e.to_string())],
     };
+    let lines = text.lines().count();
+    let too_long = (lines > MAX_LINES).then(|| Finding {
+        file: rel.clone(),
+        line: lines,
+        id: "standards".into(),
+        rule: "file-size".into(),
+        message: format!(
+            "{lines} lines: a code file has at most {MAX_LINES}; split it along its state types"
+        ),
+        krate: Some(krate.to_string()),
+    });
     let parsed = match syn::parse_file(&text) {
         Ok(p) => p,
-        Err(e) => return vec![parse_failure(rel, krate, e.to_string())],
+        Err(e) => {
+            return too_long
+                .into_iter()
+                .chain([parse_failure(rel, krate, e.to_string())])
+                .collect();
+        }
     };
     let mut rules = scan::Rules {
         ui: table.is_ui(krate),
@@ -289,6 +313,7 @@ fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Findin
             message: h.message,
             krate: Some(krate.to_string()),
         })
+        .chain(too_long)
         .collect()
 }
 

@@ -352,36 +352,36 @@ fn changed_scans_only_the_named_files() {
     assert!(!out.contains("crates/bad/src/alias.rs"), "{out}");
 }
 
-/// Every finding counts: no crate is "not clean yet", so a table with no mark at all enforces every finding the scan
-/// lists, and the old freeze of the commit-msg hook is gone.
 #[test]
-fn no_crate_is_exempt_from_the_scan() {
+fn commit_msg_freezes_a_crate_not_clean() {
     let ws = fixture();
     let table = ws.path().join("standards.toml");
     let text = std::fs::read_to_string(&table).unwrap();
-    let text = text
-        .replace("{ clean = true, ui = true }", "{ ui = true }")
-        .replace("{ clean = true }", "{}");
-    std::fs::write(&table, text).unwrap();
-    let (code, out) = run(ws.path(), &[]);
-    assert_eq!(code, 1, "{out}");
-    let listed = out.lines().filter(|l| l.contains(": [")).count();
-    assert!(
-        out.contains(&format!("standards: {listed} enforced finding(s)")),
-        "{out}"
-    );
-    assert!(!out.contains("not clean yet"), "{out}");
+    std::fs::write(&table, text.replace("bad = { clean = true }", "bad = {}")).unwrap();
     let msg = ws.path().join("MSG");
     std::fs::write(&msg, "bad: a feature\n").unwrap();
-    let (code, out) = run(
-        ws.path(),
-        &[
-            "--commit-msg",
-            msg.to_str().unwrap(),
-            "crates/bad/src/print.rs",
-        ],
+    let file = "crates/bad/src/print.rs";
+    let (code, out) = run(ws.path(), &["--commit-msg", msg.to_str().unwrap(), file]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("touches bad, not clean yet"), "{out}");
+    std::fs::write(&msg, "migrate(bad): prints through the owner\n").unwrap();
+    assert_eq!(
+        run(ws.path(), &["--commit-msg", msg.to_str().unwrap(), file]).0,
+        0
     );
-    assert_eq!(code, 2, "{out}");
+    std::fs::write(&msg, "owner: a feature\n").unwrap();
+    assert_eq!(
+        run(
+            ws.path(),
+            &[
+                "--commit-msg",
+                msg.to_str().unwrap(),
+                "crates/owner/src/lib.rs"
+            ]
+        )
+        .0,
+        0
+    );
 }
 
 /// A member that takes no workspace lints is a finding, marked or not; so is a separate workspace (listed in the
@@ -440,6 +440,14 @@ fn a_separate_workspace_is_scanned_and_takes_lints() {
             "resolver = \"3\"",
             "exclude = [\"crates/sep\"]\nresolver = \"3\"",
         ),
+    )
+    .unwrap();
+    // a separate workspace is marked clean like a member, and then enforced
+    let table = ws.path().join("standards.toml");
+    let text = std::fs::read_to_string(&table).unwrap();
+    std::fs::write(
+        &table,
+        text.replace("[crates]\n", "[crates]\nsep = { clean = true }\n"),
     )
     .unwrap();
     let (code, out) = run(ws.path(), &[]);

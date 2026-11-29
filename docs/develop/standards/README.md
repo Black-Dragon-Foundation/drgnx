@@ -31,6 +31,12 @@ crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dep
 - `cargo xtask standards --write` writes the `clippy.toml` files from the table: one in each clean crate (every row's
   paths except the rows it owns), and the root's, which takes the lists once every crate is clean. Never edit them by
   hand; a stale one is a finding.
+- Every workspace member and every separate workspace (the root `Cargo.toml`'s `exclude`: the fuzz crates, the plugin
+  fixtures and template, hrista) is scanned and marked in `[crates]`. A member must have `[lints] workspace = true`,
+  and a separate workspace its own `[lints]` that deny the table's lints (the root's do not reach it).
+  `tooling/drgnx-check.sh`'s `workspaces` stage runs clippy on each separate workspace.
+- A code file has at most 3,000 lines (`[standards/file-size]`, enforced like the other rules in a clean crate): split
+  it along its state types.
 - `--changed FILE…` (the pre-commit hook) checks the table and those files. `--commit-msg MSG FILE…` (the commit-msg
   hook) refuses a commit that touches a crate not clean yet unless its subject starts with `migrate`: such a crate
   takes migration commits only.
