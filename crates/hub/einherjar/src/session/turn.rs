@@ -41,10 +41,17 @@ impl Session {
                     params,
                     resp,
                 }) => panel::request(self.clone(), method, params, resp),
+                // what the agent sent that nothing here knows: a notice, never nothing
+                Event::Unrecognised { method, params } => {
+                    lock(&self.state).unrecognised(&method, &params);
+                    self.schedule();
+                }
                 Event::Ext { method, params } => {
+                    let mut metered = false;
                     for (provider, window, share, resets) in
                         crate::budget::meter_of(&method, &params)
                     {
+                        metered = true;
                         let hits = self.budgets.reading(
                             &self.scope(),
                             provider,
@@ -54,6 +61,12 @@ impl Session {
                             now(),
                         );
                         self.budgets.notify(hits);
+                    }
+                    // an own extension of Antigravity CLI is no meter: it shows as a notice (the other providers'
+                    // extensions are meters, or nothing a transcript shows)
+                    if !metered && self.provider.as_deref() == Some("agy") {
+                        lock(&self.state).unrecognised(&method, &params);
+                        self.schedule();
                     }
                 }
                 Event::Update { sid, update, .. } => {

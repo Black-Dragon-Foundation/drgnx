@@ -499,6 +499,9 @@
                   "null"
                 ]
               },
+              "agent": {
+                "description": "Who the agent said it is when it initialized: `{name, version, authMethods, proto}` (`authMethods` as the agent\nlisted them, each with its `id` and `name`).  None for a session with no process."
+              },
               "background": {
                 "description": "What runs in the background of the session now (ACP v2's list: terminals, tool calls that outlive their turn,\nchild sessions; and the hub's own jobs).  None: the agent does not report it (a v1 agent never does): not \"nothing\".",
                 "items": {
@@ -620,6 +623,9 @@
               },
               "id": {
                 "type": "string"
+              },
+              "info": {
+                "description": "What the agent said of the session itself in its `session_info_update`s: `title`, `updatedAt` and `_meta`.\nNone until it sends one."
               },
               "job": {
                 "type": [
@@ -766,6 +772,9 @@
                     "type": "null"
                   }
                 ]
+              },
+              "setup": {
+                "description": "What the agent reported of the session's setup, in the shape of ACP's answer that opens a session: `modes`\n(`currentModeId` as of its last `current_mode_update`, and `availableModes`), `models` (`currentModelId`,\n`availableModels`) and `configOptions` (each option with its `currentValue`, as the agent last sent them: a\nmodel, a thinking level).  None when it reported none of them."
               },
               "since": {
                 "description": "When it entered its current state (seconds since the epoch), as its row keeps it: the same after a hub restart\nthat keeps the state.",
@@ -7573,6 +7582,9 @@
                   "null"
                 ]
               },
+              "agent": {
+                "description": "Who the agent said it is when it initialized: `{name, version, authMethods, proto}` (`authMethods` as the agent\nlisted them, each with its `id` and `name`).  None for a session with no process."
+              },
               "background": {
                 "description": "What runs in the background of the session now (ACP v2's list: terminals, tool calls that outlive their turn,\nchild sessions; and the hub's own jobs).  None: the agent does not report it (a v1 agent never does): not \"nothing\".",
                 "items": {
@@ -7694,6 +7706,9 @@
               },
               "id": {
                 "type": "string"
+              },
+              "info": {
+                "description": "What the agent said of the session itself in its `session_info_update`s: `title`, `updatedAt` and `_meta`.\nNone until it sends one."
               },
               "job": {
                 "type": [
@@ -7840,6 +7855,9 @@
                     "type": "null"
                   }
                 ]
+              },
+              "setup": {
+                "description": "What the agent reported of the session's setup, in the shape of ACP's answer that opens a session: `modes`\n(`currentModeId` as of its last `current_mode_update`, and `availableModes`), `models` (`currentModelId`,\n`availableModels`) and `configOptions` (each option with its `currentValue`, as the agent last sent them: a\nmodel, a thinking level).  None when it reported none of them."
               },
               "since": {
                 "description": "When it entered its current state (seconds since the epoch), as its row keeps it: the same after a hub restart\nthat keeps the state.",
@@ -9475,6 +9493,9 @@
                   "null"
                 ]
               },
+              "agent": {
+                "description": "Who the agent said it is when it initialized: `{name, version, authMethods, proto}` (`authMethods` as the agent\nlisted them, each with its `id` and `name`).  None for a session with no process."
+              },
               "background": {
                 "description": "What runs in the background of the session now (ACP v2's list: terminals, tool calls that outlive their turn,\nchild sessions; and the hub's own jobs).  None: the agent does not report it (a v1 agent never does): not \"nothing\".",
                 "items": {
@@ -9596,6 +9617,9 @@
               },
               "id": {
                 "type": "string"
+              },
+              "info": {
+                "description": "What the agent said of the session itself in its `session_info_update`s: `title`, `updatedAt` and `_meta`.\nNone until it sends one."
               },
               "job": {
                 "type": [
@@ -9742,6 +9766,9 @@
                     "type": "null"
                   }
                 ]
+              },
+              "setup": {
+                "description": "What the agent reported of the session's setup, in the shape of ACP's answer that opens a session: `modes`\n(`currentModeId` as of its last `current_mode_update`, and `availableModes`), `models` (`currentModelId`,\n`availableModels`) and `configOptions` (each option with its `currentValue`, as the agent last sent them: a\nmodel, a thinking level).  None when it reported none of them."
               },
               "since": {
                 "description": "When it entered its current state (seconds since the epoch), as its row keeps it: the same after a hub restart\nthat keeps the state.",
