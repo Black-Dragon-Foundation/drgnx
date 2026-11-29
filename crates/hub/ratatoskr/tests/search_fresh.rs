@@ -475,6 +475,18 @@ fn watched_with(p: &Project, events: Vec<WatchEvent>) -> Sender<WatchEvent> {
     tx
 }
 
+/// Sends EVENT and waits until the project has taken it from the watcher's stream: the stream is read by the project's
+/// own thread, so a `tick` right after a bare `send` may run before the event is in. A test that ticks by hand waits
+/// on the project's arrival counter (the one tier 1's driver wakes on), never on time.
+async fn heard(p: &Project, tx: &Sender<WatchEvent>, event: WatchEvent) {
+    let mut arrivals = p.arrivals();
+    tx.send(event).unwrap();
+    arrivals
+        .changed()
+        .await
+        .expect("the project outlives its events");
+}
+
 fn saved(rel: &str) -> WatchEvent {
     WatchEvent::File {
         tree: hrafn::MAIN_TREE.into(),
@@ -595,7 +607,7 @@ fn a_burst_of_saves_embeds_the_last_text_once() {
                 format!(";;; alpha.el\n(defun alpha-run () \"Draft {n}.\" {n})\n"),
             )
             .unwrap();
-            tx.send(saved("core/alpha.el")).unwrap();
+            heard(&fx.p, &tx, saved("core/alpha.el")).await;
             clock::advance(Duration::from_millis(30)).await;
             assert!(fx.p.tick().await.unwrap().is_none(), "not while it saves");
         }
@@ -640,10 +652,10 @@ fn a_branch_switch_goes_through_the_batch_path() {
         .unwrap();
         git(&fx.root, &["add", "-A"]);
         git(&fx.root, &["commit", "-q", "-m", "delta"]);
-        tx.send(WatchEvent::Git {
+        let git_moved = WatchEvent::Git {
             tree: hrafn::MAIN_TREE.into(),
-        })
-        .unwrap();
+        };
+        heard(&fx.p, &tx, git_moved).await;
         clock::advance(Duration::from_millis(100)).await;
         assert!(fx.p.tick().await.unwrap().is_none(), "not on the save path");
         clock::advance(ratatoskr::search::project::GIT_QUIET).await;
@@ -785,7 +797,7 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
         let tx = watched(&fx.p);
         append(&fx.root, "core/alpha.el", SUITCASE);
-        tx.send(saved("core/alpha.el")).unwrap();
+        heard(&fx.p, &tx, saved("core/alpha.el")).await;
         clock::advance(Duration::from_millis(30)).await;
         assert!(fx.p.tick().await.unwrap().is_none(), "not settled yet");
         assert_eq!(
