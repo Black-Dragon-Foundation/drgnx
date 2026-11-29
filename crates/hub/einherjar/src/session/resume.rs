@@ -53,6 +53,14 @@ pub async fn load_cell(
         None
     })?;
     let (r, fx) = life::restart(&kept, now_ms());
+    // a worker a manager started gets back what the manager delegated once, before its cell is in the table (a list
+    // that shows it shows it with its grants) and before any launch of it
+    if let Ok(cell) = hub.find_cell(&rec.0) {
+        return Some(cell);
+    }
+    if rec.8.is_some() {
+        crate::manager::restore_delegation(front, &rec.0).await;
+    }
     let made = SessionCell::new(&rec.0, r, front.hub_cell().clone());
     made.record(rec.clone());
     let cell = hub.insert_cell_first(made.clone());
@@ -343,16 +351,6 @@ impl SessionCell {
         front: &dyn Host,
         epoch: u64,
     ) -> Result<Option<RestoreLevel>, Error> {
-        // a worker a manager started gets back what the manager delegated, once for the launch whatever its attempts
-        // are, before its first tool call
-        if let Some(rec) = read_rows(front.agent_hub(), Some(&self.id))
-            .await
-            .into_iter()
-            .next()
-            && rec.8.is_some()
-        {
-            crate::manager::restore_delegation(front, &self.id).await;
-        }
         let mut epoch = epoch;
         loop {
             let (why, err) = match self.attempt(front, epoch).await {
