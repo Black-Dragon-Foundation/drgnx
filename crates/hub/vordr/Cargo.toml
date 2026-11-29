@@ -13,7 +13,7 @@ toml_edit.workspace = true  # `.drgnx/jobs.toml`, read with spans for `file:line
 serde.workspace = true
 serde_json.workspace = true
 villa.workspace = true
-stund.workspace = true  # the one duration syntax (`stund::parse_duration`)
+stund = { path = "../stund", version = "0.1.0", default-features = false }  # the one duration syntax (`stund::parse_duration`), without the runtime clock
 
 [dev-dependencies]
 skuld = { path = "../skuld", version = "0.1.0" }  # every order of the reruns' results

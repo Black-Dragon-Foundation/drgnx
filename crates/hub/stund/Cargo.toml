@@ -8,11 +8,14 @@ license.workspace = true
 publish = false
 
 [features]
+default = ["runtime"]
+# The clock (`sleep`, `timeout`, `now`, `wall`, the providers); without it only the calendar is built, with no tokio
+runtime = ["dep:tokio"]
 # `Manual`: a clock a test moves by hand (the hub's own virtual clock installs itself the same way)
-test-hooks = []
+test-hooks = ["runtime"]
 
 [dependencies]
-tokio.workspace = true
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
 skuld = { path = "../skuld", version = "0.1.0" }
