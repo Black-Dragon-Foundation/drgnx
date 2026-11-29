@@ -246,8 +246,14 @@ fn a_stop_on_the_test_clock_answers_an_end_recorded_after_its_first_look() {
             let (inner, id) = (inner.clone(), id.clone());
             async move { inner.stop(&id).await }
         });
+        // the store holds the stop (its phase is Stopping) once the stop has looked: other timers of the hub may
+        // already sleep on the test clock, so a sleeper alone does not say the stop got that far
         skuld::wait_until_async("the stop looked and waits", 30, || async {
-            (crate::clock::sleepers() > 0).then_some(())
+            let stopping = inner
+                .queue
+                .job(&id)
+                .is_some_and(|j| matches!(j.phase, crate::runners::job::Phase::Stopping { .. }));
+            (stopping && crate::clock::sleepers() > 0).then_some(())
         })
         .await;
         saman::lock(&inner.finishing).remove(&id);

@@ -1,4 +1,4 @@
-{"scenario": "huddle/clean-merge-opens-none", "requires": ["v1", "test-hooks"], "doc": "Gated (B). B's tree changes the first line of a ten-line src/a.rs (uncommitted), A's edit appends at its end: the two merge cleanly, so after __test_barrier settles the prediction there is no clash card (and no huddle). Then B's tree also appends a line; 31 s of hub time later (the check runs at most once per pair and file per 30 s) A's next edit conflicts with it: one card, so the first check did run. Pattern B on the sequencer's clock: work/files gates each edit, __test_barrier settles the prediction job."}
+{"scenario": "huddle/clean-merge-opens-none", "requires": ["v1", "test-hooks"], "doc": "Gated (B). B's tree changes the first line of a ten-line src/a.rs (uncommitted), A's edit appends at its end: the two merge cleanly, so after __test_barrier settles the prediction there is no clash card (and no huddle). Then B's tree also appends a line; 31 s of hub time later (the check runs at most once per pair and file per 30 s) A's next edit conflicts with it: one card, so the first check did run. Pattern B on the sequencer's clock: work/files and then the edit's step in timeline/get gate each edit (the file changes before the hub writes the step that starts the prediction job), __test_barrier settles the prediction job."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/src && cd $ROOT/work && git init -q -b main && seq 1 10 | sed 's/^/line /' > src/a.rs && git add src && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b $ROOT/wt-b && sed 's/^line 1$/line one by b/' $ROOT/wt-b/src/a.rs > $ROOT/a.rs.new && mv $ROOT/a.rs.new $ROOT/wt-b/src/a.rs"], "expect_code": 0}
@@ -17,6 +17,7 @@
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/send", "params": {"id": "$a", "text": "tool:edit src/a.rs\nsay done"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}
 {"do": "poll", "conn": "c", "json": {"id": 101, "method": "work/files", "params": {"session": "$a"}}, "expect": {"id": 101, "result": {"files": {"$contains": [{"path": "src/a.rs", "plus": 1}]}}}, "within_ms": 30000, "every_ms": 50}
+{"do": "poll", "conn": "c", "json": {"id": 111, "method": "timeline/get", "params": {"scope": "session", "id": "$a"}}, "expect": {"id": 111, "result": {"steps": {"$contains": [{"tool_kind": "edit", "id": "$capture:e1"}]}}}, "within_ms": 30000, "every_ms": 50}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "__test_barrier", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"marker": "$number"}}, "within_ms": 15000}
 {"do": "sql_expect", "sql": "select count(*) from card where kind = 'clash' and json_extract(data, '$.rule') = 'conflict'", "rows": [[0]]}
@@ -28,6 +29,7 @@
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/send", "params": {"id": "$a", "text": "tool:edit src/a.rs\nsay done"}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": true}}
 {"do": "poll", "conn": "c", "json": {"id": 102, "method": "work/files", "params": {"session": "$a"}}, "expect": {"id": 102, "result": {"files": {"$contains": [{"path": "src/a.rs", "plus": 2}]}}}, "within_ms": 30000, "every_ms": 50}
+{"do": "poll", "conn": "c", "json": {"id": 112, "method": "timeline/get", "params": {"scope": "session", "id": "$a"}}, "expect": {"id": 112, "result": {"steps": {"$contains": [{"tool_kind": "edit", "id": "$not:e1"}]}}}, "within_ms": 30000, "every_ms": 50}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "__test_barrier", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 9, "result": {"marker": "$number"}}, "within_ms": 15000}
 {"do": "sql_expect", "sql": "select count(*) from card where kind = 'clash' and json_extract(data, '$.rule') = 'conflict'", "rows": [[1]]}

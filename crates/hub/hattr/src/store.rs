@@ -179,6 +179,8 @@ pub struct Settings {
     stamps: Mutex<Vec<Stamp>>,
     /// The projects the hub serves, by project id ([`Settings::serve`]).
     served: Mutex<BTreeMap<String, Served>>,
+    /// Told when a project is served ([`Settings::served_moved`]).
+    served_moved: tokio::sync::Notify,
     /// The overrides of trust keys waiting for the user ([`Settings::ask_overrides`]); never stored.
     held: Mutex<HeldSet>,
     /// The `kv` row of the last good values, as it was written.
@@ -232,6 +234,7 @@ impl Settings {
             reload_problems: Mutex::new(Vec::new()),
             stamps: Mutex::new(Vec::new()),
             served: Mutex::new(BTreeMap::new()),
+            served_moved: tokio::sync::Notify::new(),
             held: Mutex::new(HeldSet::default()),
             kept: Mutex::new(Kv::default()),
             overrides: Mutex::new(overrides::Overrides::default()),
@@ -380,6 +383,7 @@ impl Settings {
             attach(skipan::Level::ProjectLocal, local.clone())?;
         }
         saman::lock(&self.served).insert(id.clone(), served);
+        self.served_moved.notify_one();
         let before = self.current().loaded.problems.clone();
         let problems = self
             .stack
@@ -415,6 +419,15 @@ impl Settings {
 
     /// The stamps of every file the stack reads: the user's, the machine's and each served project's two.
     fn file_stamps(&self) -> Vec<Stamp> {
+        self.watched_files()
+            .iter()
+            .map(|p| load::stamp(p))
+            .collect()
+    }
+
+    /// Every file the stack reads: the user's, the machine's and each served project's two. The hub watches their
+    /// folders, so an edit is applied when the OS says it happened.
+    pub fn watched_files(&self) -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = self
             .store
             .get()
@@ -428,7 +441,12 @@ impl Settings {
             paths.push(s.project_file());
             paths.extend(s.local.clone());
         }
-        paths.iter().map(|p| load::stamp(p)).collect()
+        paths
+    }
+
+    /// Told when a project is served: the files [`Settings::watched_files`] names changed. A told watcher looks again.
+    pub fn served_moved(&self) -> &tokio::sync::Notify {
+        &self.served_moved
     }
 
     /// Set KEY at the `project-local` level of the served project PROJECT (its id).  The file is made on the first

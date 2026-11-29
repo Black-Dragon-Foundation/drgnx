@@ -23,7 +23,7 @@ carries a comment, `# root = "…"`, that says which folder it is for.
 
 ### An edit applies at once
 
-Edit any of these files while drgnx runs and the new value is in effect within a second or two: no restart, no new
+Edit any of these files while drgnx runs and the new value is in effect as soon as the system tells drgnx about the edit: no restart, no new
 session. A file that does not parse keeps the values it last held, and drgnx tells you the problem in a notice.
 
 ### Project and project-local
