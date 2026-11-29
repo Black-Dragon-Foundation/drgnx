@@ -211,9 +211,12 @@ impl Config {
                 "--prefix and --hub-id are letters, digits and inner dashes",
             ));
         }
-        let name = crate::fsio::read_to_string("/proc/sys/kernel/hostname")
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| "runner".into());
+        let name = eitri::read_string(
+            std::path::Path::new("/proc/sys/kernel/hostname"),
+            eitri::SMALL_FILE,
+        )
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "runner".into());
         let profile = profile.ok_or_else(|| villa::Error::invalid("--profile is needed"))?;
         Limits::for_profile(profile, 0, 1)
             .with_reserve(profile, reserve_mib)
@@ -1079,8 +1082,11 @@ impl<W: Write> Serve<W> {
                 .live
                 .values()
                 .filter(|l| {
-                    crate::fsio::read_to_string(l.dir.join(jobexec::DISTURBED))
-                        .is_ok_and(|s| s.trim() == "paused")
+                    eitri::read_string(
+                        std::path::Path::new(&l.dir.join(jobexec::DISTURBED)),
+                        eitri::SMALL_FILE,
+                    )
+                    .is_ok_and(|s| s.trim() == "paused")
                 })
                 .map(|l| l.meta.r.job.clone())
                 .collect();
@@ -1827,8 +1833,11 @@ impl<W: Write> Serve<W> {
 
     /// The output pool of this runner, with the `runner.conf`'s numbers (`[outputs]`).
     fn pool(&self) -> Option<outputs::Pool> {
-        let conf =
-            crate::fsio::read_to_string(self.cfg.root.join("runner.conf")).unwrap_or_default();
+        let conf = eitri::read_string(
+            std::path::Path::new(&self.cfg.root.join("runner.conf")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap_or_default();
         let cap = platform::output_cap_gb(&conf).saturating_mul(crate::sync::guard::GB);
         match outputs::Pool::open(&self.cfg.root, platform::outputs_max(&conf), cap) {
             Ok(p) => Some(p),
@@ -1948,7 +1957,8 @@ impl<W: Write> Serve<W> {
         annall::eline!("sleipnir serve: {}: {why}", meta.r.job);
         note(
             "attempt log",
-            crate::fsio::append(dir.join(LOG), true)
+            eitri::open_append(std::path::Path::new(&dir.join(LOG)), Some(0o644))
+                .map_err(io::Error::from)
                 .and_then(|mut f| writeln!(f, "sleipnir serve: the attempt can't start: {why}")),
         );
         self.write_result(dir, meta, Verdict::Infra(infra::SETUP.into()));
@@ -2014,7 +2024,7 @@ impl<W: Write> Serve<W> {
         self.parked.remove(&(r.job.clone(), r.attempt));
         note(
             "cancelled mark",
-            crate::fsio::write(dir.join(CANCELLED), b""),
+            eitri::replace_file(std::path::Path::new(&dir.join(CANCELLED)), b""),
         );
         if meta.started.is_some() {
             self.kill(&dir, &meta.r.job, "cancelled");
@@ -2034,7 +2044,7 @@ impl<W: Write> Serve<W> {
             Ok(meta) if meta.hub_id == self.cfg.hub_id && meta.r == *r => {
                 note(
                     "collected mark",
-                    crate::fsio::write(dir.join(COLLECTED), b""),
+                    eitri::replace_file(std::path::Path::new(&dir.join(COLLECTED)), b""),
                 );
                 self.live.remove(&(r.job.clone(), r.attempt));
                 self.cleanup();
@@ -2099,13 +2109,18 @@ impl<W: Write> Serve<W> {
 
     /// Sends the attempt's new `key-use` lines (names and times only) as `key-use` frames, each once.
     fn send_key_uses(&mut self, dir: &Path, r: &JobRef) -> Next {
-        let Ok(text) = crate::fsio::read_to_string(dir.join(KEY_USE)) else {
+        let Ok(text) =
+            eitri::read_string(std::path::Path::new(&dir.join(KEY_USE)), eitri::SMALL_FILE)
+        else {
             return Next::Go;
         };
-        let sent: usize = crate::fsio::read_to_string(dir.join(KEY_USE_SENT))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0);
+        let sent: usize = eitri::read_string(
+            std::path::Path::new(&dir.join(KEY_USE_SENT)),
+            eitri::SMALL_FILE,
+        )
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
         let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
         for (i, line) in lines.iter().enumerate().skip(sent) {
             let v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
@@ -2119,7 +2134,10 @@ impl<W: Write> Serve<W> {
             }
             note(
                 "key-use mark",
-                crate::fsio::write(dir.join(KEY_USE_SENT), (i + 1).to_string()),
+                eitri::replace_file(
+                    std::path::Path::new(&dir.join(KEY_USE_SENT)),
+                    AsRef::<[u8]>::as_ref(&(i + 1).to_string()),
+                ),
             );
         }
         Next::Go
@@ -2213,9 +2231,9 @@ impl<W: Write> Serve<W> {
                 .join("blobs")
                 .join(format!(".{}.part", crate::sync::hex(&sha.0)));
             if offset == 0 {
-                crate::fsio::write(&part, b"")?;
+                eitri::replace_file(std::path::Path::new(&part), b"")?;
             }
-            let mut f = crate::fsio::append(&part, false)?;
+            let mut f = eitri::open_append(std::path::Path::new(&part), None)?;
             let end = offset + bytes.len() as u64;
             if f.metadata()?.len() != offset || end > total {
                 note("partial blob", fs::remove_file(&part));
@@ -2441,7 +2459,7 @@ impl<W: Write> Serve<W> {
         }
         let path = self.cfg.root.join(crate::watchdog::HEARTBEAT);
         let body = serde_json::to_vec(&self.heartbeat).unwrap_or_default();
-        match crate::fsio::write(&path, body) {
+        match eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body)) {
             Ok(()) => self.heartbeat_written = Some(Instant::now()),
             Err(e) => annall::eline!("sleipnir serve: the heartbeat {}: {e}", path.display()),
         }
@@ -2561,12 +2579,14 @@ impl<W: Write> Serve<W> {
             if !up && !dir.join(RESULT).exists() {
                 note(
                     "attempt log",
-                    crate::fsio::append(dir.join(LOG), false).and_then(|mut f| {
-                        writeln!(
-                            f,
-                            "sleipnir serve: the attempt's unit ended without a result"
-                        )
-                    }),
+                    eitri::open_append(std::path::Path::new(&dir.join(LOG)), None)
+                        .map_err(io::Error::from)
+                        .and_then(|mut f| {
+                            writeln!(
+                                f,
+                                "sleipnir serve: the attempt's unit ended without a result"
+                            )
+                        }),
                 );
                 self.write_result(&dir, &meta, Verdict::Infra(infra::KILLED.into()));
             }
@@ -2643,9 +2663,9 @@ impl<W: Write> Serve<W> {
             o.insert("infra".into(), serde_json::Value::Null);
             note(
                 "cancelled result",
-                crate::fsio::write(
-                    dir.join(RESULT),
-                    serde_json::to_vec_pretty(&result).unwrap_or_default(),
+                eitri::replace_file(
+                    std::path::Path::new(&dir.join(RESULT)),
+                    AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(&result).unwrap_or_default()),
                 ),
             );
         }
@@ -2748,7 +2768,10 @@ impl<W: Write> Serve<W> {
         let o = returned::outputs(&copy, &spec.outputs).map_or_else(unread, |o| (o.tar, o.left));
         parts.push(("outputs", "returned.tar", OUTPUTS_MAX, o));
         for (what, file, max, (bytes, left)) in parts {
-            if let Err(e) = crate::fsio::write(dir.join(file), &bytes) {
+            if let Err(e) = eitri::replace_file(
+                std::path::Path::new(&dir.join(file)),
+                AsRef::<[u8]>::as_ref(&bytes),
+            ) {
                 annall::eline!("sleipnir serve: {}: {e}", dir.join(file).display());
             }
             let total = bytes.len() as u64;

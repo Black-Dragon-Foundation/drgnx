@@ -128,7 +128,10 @@ impl Sampler {
 #[cfg(target_os = "linux")]
 pub fn scan(slice: &std::path::Path) -> Vec<Proc> {
     fn pids(dir: &std::path::Path, out: &mut Vec<u32>) {
-        if let Ok(t) = crate::fsio::read_to_string(dir.join("cgroup.procs")) {
+        if let Ok(t) = eitri::read_string(
+            std::path::Path::new(&dir.join("cgroup.procs")),
+            eitri::SMALL_FILE,
+        ) {
             out.extend(t.lines().filter_map(|l| l.trim().parse::<u32>().ok()));
         }
         if let Ok(rd) = std::fs::read_dir(dir) {
@@ -191,15 +194,22 @@ impl Watch {
 /// Process PID as `/proc` has it now.
 #[cfg(target_os = "linux")]
 pub fn read_proc(pid: u32) -> Option<Proc> {
-    let status = crate::fsio::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let status = eitri::read_string(
+        std::path::Path::new(&format!("/proc/{pid}/status")),
+        eitri::SMALL_FILE,
+    )
+    .ok()?;
     let hwm_kib = status
         .lines()
         .find_map(|l| l.strip_prefix("VmHWM:"))
         .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())?;
-    let comm = crate::fsio::read_to_string(format!("/proc/{pid}/comm"))
-        .ok()?
-        .trim()
-        .to_string();
+    let comm = eitri::read_string(
+        std::path::Path::new(&format!("/proc/{pid}/comm")),
+        eitri::SMALL_FILE,
+    )
+    .ok()?
+    .trim()
+    .to_string();
     let argv = std::fs::read(format!("/proc/{pid}/cmdline"))
         .ok()?
         .split(|b| *b == 0)

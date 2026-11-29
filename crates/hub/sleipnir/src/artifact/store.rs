@@ -218,14 +218,17 @@ impl PartDir {
     /// Returns its folder. When another build committed the key first, this part is dropped and that one is returned.
     pub fn commit(mut self, reg: &mut Register, now: u64) -> villa::Result<PathBuf> {
         readonly(&self.part)?;
-        match crate::fsio::rename_dir(&self.part, &self.done) {
+        match eitri::rename_dir(
+            std::path::Path::new(&self.part),
+            std::path::Path::new(&self.done),
+        ) {
             Ok(()) => {}
             // a folder that is not empty: the key was committed meanwhile
             Err(e) if self.done.exists() => {
                 tracing::debug!(error = %e, "the artifact store: the key was committed first");
                 fs::remove_dir_all(&self.part).map_err(|e| io_err("removing", &self.part, e))?;
             }
-            Err(e) => return Err(io_err("committing", &self.done, e)),
+            Err(e) => return Err(io_err("committing", &self.done, e.into())),
         }
         self.committed = true;
         let rel = self
@@ -303,7 +306,11 @@ mod tests {
             .unwrap()
             .part()
             .unwrap();
-        crate::fsio::write(part.path().join("out.txt"), "x").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&part.path().join("out.txt")),
+            "x".as_bytes(),
+        )
+        .unwrap();
         // while it is a part the store answers none, and the part is not at the committed name
         assert_eq!(store.path("p", Role::Gate, "command", &k), None);
         assert!(!part.done().exists());
@@ -357,7 +364,7 @@ mod tests {
             .unwrap()
             .release();
         assert!(at.is_dir(), "a released part stays");
-        crate::fsio::write(at.join("f"), "x").unwrap();
+        eitri::replace_file(std::path::Path::new(&at.join("f")), "x".as_bytes()).unwrap();
         // the same store, as another process would open it
         let again = Store::at(t.path());
         let mut reg = Register::open(t.path()).unwrap();
@@ -389,7 +396,11 @@ mod tests {
             .part()
             .unwrap();
         fs::create_dir(part.path().join("bin")).unwrap();
-        crate::fsio::write(part.path().join("bin/tool"), "#!/bin/sh\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&part.path().join("bin/tool")),
+            "#!/bin/sh\n".as_bytes(),
+        )
+        .unwrap();
         fs::set_permissions(
             part.path().join("bin/tool"),
             fs::Permissions::from_mode(0o755),

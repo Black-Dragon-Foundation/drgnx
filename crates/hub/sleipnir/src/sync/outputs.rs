@@ -42,7 +42,8 @@ pub const POOL_HOLD: &str = "pool-hold";
 const POOL: &str = "pool";
 const DAY_S: u64 = 86_400;
 
-fn io_err(what: &str, e: io::Error) -> villa::Error {
+fn io_err(what: &str, e: impl Into<io::Error>) -> villa::Error {
+    let e = e.into();
     villa::Error::io(format!("the output pool: {what}: {e}")).with_source(e)
 }
 
@@ -115,16 +116,23 @@ struct Meta {
 }
 
 fn read_meta(dir: &Path) -> Meta {
-    crate::fsio::read_to_string(dir.join("meta.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+    eitri::read_string(
+        std::path::Path::new(&dir.join("meta.json")),
+        eitri::SMALL_FILE,
+    )
+    .ok()
+    .and_then(|t| serde_json::from_str(&t).ok())
+    .unwrap_or_default()
 }
 
 fn write_meta(dir: &Path, m: &Meta) -> villa::Result<()> {
     let body = serde_json::to_vec(m)
         .map_err(|e| villa::Error::internal(format!("the output pool: {e}")))?;
-    crate::fsio::write(dir.join("meta.json"), body).map_err(|e| io_err("its record", e))
+    eitri::replace_file(
+        std::path::Path::new(&dir.join("meta.json")),
+        AsRef::<[u8]>::as_ref(&body),
+    )
+    .map_err(|e| io_err("its record", e))
 }
 
 /// A lock try: whether OP was taken (a lock someone holds is `false`).
@@ -272,15 +280,15 @@ impl Pool {
     fn select(&self, k: &PoolSlot, worktree: &str) -> Result<Picked, BorrowError> {
         let part = self.partition(k);
         fs::create_dir_all(&part).map_err(|e| io_err("a partition", e))?;
-        let gate =
-            crate::fsio::open_lock(part.join("lock"), 0o600).map_err(|e| io_err("its lock", e))?;
-        flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e.into()))?;
+        let gate = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600)
+            .map_err(|e| io_err("its lock", e))?;
+        flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
         let mut free: Vec<Picked> = vec![];
         for dir in subdirs(&part) {
             let Some(n) = number(&dir) else { continue };
             used.insert(n);
-            let hold = crate::fsio::open_lock(dir.join("hold"), 0o600)
+            let hold = eitri::open_lock(std::path::Path::new(&dir.join("hold")), 0o600)
                 .map_err(|e| io_err("a folder's lock", e))?;
             if try_lock(&hold, FlockOperation::NonBlockingLockExclusive)
                 .map_err(|e| io_err("a folder's lock", e))?
@@ -301,8 +309,7 @@ impl Pool {
         if let Some(i) = own.or_else(oldest) {
             let p = free.swap_remove(i);
             // exclusive to shared on the same file: the job's own lock joins it
-            flock(&p.hold, FlockOperation::LockShared)
-                .map_err(|e| io_err("a folder's lock", e.into()))?;
+            flock(&p.hold, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
             return Ok(p);
         }
         if used.len() as u32 >= self.max {
@@ -313,10 +320,9 @@ impl Pool {
         let n = (1..).find(|n| !used.contains(n)).unwrap_or(1);
         let dir = part.join(format!("o{n}"));
         fs::create_dir_all(dir.join("data")).map_err(|e| io_err("a new folder", e))?;
-        let hold = crate::fsio::open_lock(dir.join("hold"), 0o600)
+        let hold = eitri::open_lock(std::path::Path::new(&dir.join("hold")), 0o600)
             .map_err(|e| io_err("a folder's lock", e))?;
-        flock(&hold, FlockOperation::LockShared)
-            .map_err(|e| io_err("a folder's lock", e.into()))?;
+        flock(&hold, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
         Ok(Picked {
             n,
             dir,
@@ -328,7 +334,7 @@ impl Pool {
     /// Whether every folder of K's partition is held and no new one may be made: a job that borrows there waits.
     pub fn busy(&self, k: &PoolSlot) -> bool {
         let part = self.partition(k);
-        let Ok(gate) = crate::fsio::open_lock(part.join("lock"), 0o600) else {
+        let Ok(gate) = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600) else {
             return false;
         };
         if flock(&gate, FlockOperation::LockExclusive).is_err() {
@@ -338,7 +344,7 @@ impl Pool {
         let mut n = 0u32;
         for dir in folders {
             n += 1;
-            let free = crate::fsio::open_lock(dir.join("hold"), 0o600)
+            let free = eitri::open_lock(std::path::Path::new(&dir.join("hold")), 0o600)
                 .ok()
                 .is_some_and(|h| {
                     try_lock(&h, FlockOperation::NonBlockingLockExclusive).unwrap_or(true)
@@ -481,10 +487,10 @@ impl Pool {
         now: u64,
     ) -> villa::Result<Option<u64>> {
         let part = dir.parent().unwrap_or(dir);
-        let gate =
-            crate::fsio::open_lock(part.join("lock"), 0o600).map_err(|e| io_err("its lock", e))?;
-        flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e.into()))?;
-        let hold = crate::fsio::open_lock(dir.join("hold"), 0o600)
+        let gate = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600)
+            .map_err(|e| io_err("its lock", e))?;
+        flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
+        let hold = eitri::open_lock(std::path::Path::new(&dir.join("hold")), 0o600)
             .map_err(|e| io_err("a folder's lock", e))?;
         if !try_lock(&hold, FlockOperation::NonBlockingLockExclusive)
             .map_err(|e| io_err("a folder's lock", e))?
@@ -606,14 +612,18 @@ pub fn lock_hash(files: &[String], tree: &[(String, String)]) -> String {
 /// Takes the shared lock on every `hold` file DIR's [`POOL_HOLD`] names, for the job-exec that runs the job: the
 /// folders stay held for the job's life, whatever happens to `serve`. None named: nothing held.
 pub fn hold_for_job(dir: &Path) -> villa::Result<Vec<fs::File>> {
-    let text = match crate::fsio::read_to_string(dir.join(POOL_HOLD)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+    let text = match eitri::read_string(
+        std::path::Path::new(&dir.join(POOL_HOLD)),
+        eitri::SMALL_FILE,
+    ) {
+        Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         r => r.map_err(|e| io_err(POOL_HOLD, e))?,
     };
     let mut held = vec![];
     for line in text.lines().filter(|l| !l.is_empty()) {
-        let f = crate::fsio::open_lock(line, 0o600).map_err(|e| io_err("a folder's lock", e))?;
-        flock(&f, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e.into()))?;
+        let f = eitri::open_lock(std::path::Path::new(&line), 0o600)
+            .map_err(|e| io_err("a folder's lock", e))?;
+        flock(&f, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
         held.push(f);
     }
     Ok(held)
@@ -625,7 +635,11 @@ pub fn write_hold(dir: &Path, leases: &[Lease]) -> villa::Result<()> {
         .iter()
         .map(|l| format!("{}\n", l.hold_path().display()))
         .collect();
-    crate::fsio::write(dir.join(POOL_HOLD), body).map_err(|e| io_err(POOL_HOLD, e))
+    eitri::replace_file(
+        std::path::Path::new(&dir.join(POOL_HOLD)),
+        AsRef::<[u8]>::as_ref(&body),
+    )
+    .map_err(|e| io_err(POOL_HOLD, e))
 }
 
 /// Registers every `slots-target/<id>` the register does not know as an idle build dir (last used at the epoch: the
@@ -711,7 +725,7 @@ mod tests {
     fn write(root: &Path, rel: &str, body: &str) {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        crate::fsio::write(p, body).unwrap();
+        eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&body)).unwrap();
     }
 
     fn set_times(p: &Path, secs: i64) {

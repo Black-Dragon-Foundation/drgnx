@@ -188,8 +188,11 @@ impl Platform for Fake {
             .push((req.meta.r.job.clone(), req.src.to_path_buf()));
         self.calls.borrow_mut().envs.push(req.env.to_vec());
         // what job-exec would leave: its log and its result
-        crate::fsio::write(req.dir.join(LOG), b"hello from the fake\n")
-            .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
+        eitri::replace_file(
+            std::path::Path::new(&req.dir.join(LOG)),
+            b"hello from the fake\n",
+        )
+        .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
         ResultJson {
             verdict: Verdict::Pass,
             infra: None,

@@ -154,7 +154,7 @@ pub fn report_text(report: Option<&ReportFile>, _log: &Path) -> (Option<Vec<u8>>
     let Some(r) = report else {
         return (None, None);
     };
-    match crate::fsio::read(&r.host) {
+    match eitri::read_file(std::path::Path::new(&r.host), eitri::SMALL_FILE) {
         Ok(bytes) => (Some(bytes), None),
         Err(e) => (
             None,
@@ -177,13 +177,16 @@ pub fn set_disk_cap(dir: &Path, gib: u32) -> villa::Result<()> {
             _ => Ok(()),
         };
     }
-    crate::fsio::write(&f, (u64::from(gib) << 30).to_string())
-        .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))
+    eitri::replace_file(
+        std::path::Path::new(&f),
+        AsRef::<[u8]>::as_ref(&(u64::from(gib) << 30).to_string()),
+    )
+    .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))
 }
 
 /// The attempt folder DIR's disk cap in bytes, if it has one.
 pub fn disk_cap(dir: &Path) -> Option<u64> {
-    crate::fsio::read_to_string(dir.join(DISK_CAP))
+    eitri::read_string(std::path::Path::new(&dir.join(DISK_CAP)), eitri::SMALL_FILE)
         .ok()?
         .trim()
         .parse()
@@ -293,7 +296,7 @@ mod tests {
     fn a_report_the_stage_did_not_write_is_named() {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("log");
-        crate::fsio::write(&log, "the log\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&log), "the log\n".as_bytes()).unwrap();
         let host = d.path().join("junit.xml");
         let r = ReportFile {
             rel: "junit.xml".into(),
@@ -305,7 +308,7 @@ mod tests {
             missing.as_deref().is_some_and(|m| m.contains("junit.xml")),
             "{missing:?}"
         );
-        crate::fsio::write(&host, "<testsuites/>").unwrap();
+        eitri::replace_file(std::path::Path::new(&host), "<testsuites/>".as_bytes()).unwrap();
         assert_eq!(
             report_text(Some(&r), &log),
             (Some(b"<testsuites/>".to_vec()), None)

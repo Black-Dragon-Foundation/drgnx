@@ -343,7 +343,7 @@ mod tests {
         for (p, text, mode) in files {
             let f = d.path().join(p);
             fs::create_dir_all(f.parent().unwrap()).unwrap();
-            crate::fsio::write(&f, text).unwrap();
+            eitri::replace_file(std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&text)).unwrap();
             fs::set_permissions(&f, fs::Permissions::from_mode(*mode)).unwrap();
         }
         d

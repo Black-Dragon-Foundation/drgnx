@@ -11,8 +11,11 @@ pub fn is_user_t(context: &str) -> bool {
 
 /// This process's SELinux context, or none (no SELinux, or an LSM whose context is not SELinux's).
 pub fn context() -> Option<String> {
-    let c =
-        crate::fsio::read_to_string(format!("/proc/{}/attr/current", std::process::id())).ok()?;
+    let c = eitri::read_string(
+        std::path::Path::new(&format!("/proc/{}/attr/current", std::process::id())),
+        eitri::SMALL_FILE,
+    )
+    .ok()?;
     let c = c.trim_end_matches(['\0', '\n']);
     (c.split(':').count() >= 3).then(|| c.to_string())
 }

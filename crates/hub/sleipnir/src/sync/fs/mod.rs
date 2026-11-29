@@ -192,7 +192,10 @@ pub fn read(path: &Path, mounts: &[Mount], ctx: &Ctx) -> Option<FsReading> {
 
 /// The device's mean time per IO from `diskstats` and an NVMe's temperature from hwmon, when they can be read.
 fn device(m: &Mount, roots: &Roots, r: &mut FsReading) {
-    let Ok(stats) = crate::fsio::read_to_string(roots.proc.join("diskstats")) else {
+    let Ok(stats) = eitri::read_string(
+        std::path::Path::new(&roots.proc.join("diskstats")),
+        eitri::SMALL_FILE,
+    ) else {
         return;
     };
     let name = block_name(&m.source);
@@ -226,11 +229,14 @@ fn device(m: &Mount, roots: &Roots, r: &mut FsReading) {
             .collect();
         hwmons.sort();
         r.temp_c = hwmons.iter().find_map(|p| {
-            let milli: f64 = crate::fsio::read_to_string(p.join("temp1_input"))
-                .ok()?
-                .trim()
-                .parse()
-                .ok()?;
+            let milli: f64 = eitri::read_string(
+                std::path::Path::new(&p.join("temp1_input")),
+                eitri::SMALL_FILE,
+            )
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
             Some(milli / 1000.0)
         });
     }
@@ -313,7 +319,10 @@ pub fn machine_readings(roots: &[PathBuf]) -> Vec<FsReading> {
         quota: &quota,
         tool: &tool,
     };
-    let mounts = match crate::fsio::read_to_string(rt.proc.join("self/mountinfo")) {
+    let mounts = match eitri::read_string(
+        std::path::Path::new(&rt.proc.join("self/mountinfo")),
+        eitri::SMALL_FILE,
+    ) {
         Ok(text) => parse_mountinfo(&text),
         Err(_) => tool("mount", &[])
             .map(|t| parse_mount_output(&t))
@@ -341,7 +350,7 @@ pub(crate) mod fixture {
     pub fn put(dir: &Path, rel: &str, text: &str) {
         let p = dir.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        crate::fsio::write(p, text).unwrap();
+        eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text)).unwrap();
     }
 
     /// A machine's answers: `statvfs` by path prefix (the longest wins), quotas by mount point, tools by program.

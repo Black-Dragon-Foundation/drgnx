@@ -77,10 +77,11 @@ pub const RESULT: &str = "result.json";
 impl ResultJson {
     /// Writes it into DIR by rename, so a reader never sees half of it.
     pub fn write(&self, dir: &Path) -> io::Result<()> {
-        crate::fsio::write(
-            dir.join(RESULT),
-            serde_json::to_vec_pretty(self).map_err(io::Error::other)?,
+        eitri::replace_file(
+            std::path::Path::new(&dir.join(RESULT)),
+            AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(self).map_err(io::Error::other)?),
         )
+        .map_err(io::Error::from)
     }
 
     /// Reads DIR's.

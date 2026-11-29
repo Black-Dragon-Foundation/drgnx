@@ -55,7 +55,7 @@ pub fn device_of(sys: &Sys, path: &Path) -> Option<Device> {
     } else {
         real
     };
-    let majmin = crate::fsio::read_to_string(disk.join("dev"))
+    let majmin = eitri::read_string(std::path::Path::new(&disk.join("dev")), eitri::SMALL_FILE)
         .ok()?
         .trim()
         .to_string();
@@ -67,7 +67,11 @@ pub fn device_of(sys: &Sys, path: &Path) -> Option<Device> {
 
 /// Which controller acts on DEV's IO weights.
 pub fn probe(sys: &Sys, dev: &Device) -> IoControl {
-    let qos = crate::fsio::read_to_string(sys.cgroup.join("io.cost.qos")).unwrap_or_default();
+    let qos = eitri::read_string(
+        std::path::Path::new(&sys.cgroup.join("io.cost.qos")),
+        eitri::SMALL_FILE,
+    )
+    .unwrap_or_default();
     let on = qos.lines().any(|l| {
         let mut w = l.split_whitespace();
         w.next() == Some(dev.majmin.as_str()) && w.any(|f| f == "enable=1")
@@ -77,7 +81,12 @@ pub fn probe(sys: &Sys, dev: &Device) -> IoControl {
     }
     // /sys/class/block/NAME is a link into the device tree, which a plain read does not follow
     let sched = std::fs::canonicalize(sys.sysfs.join("class/block").join(&dev.name))
-        .and_then(|d| crate::fsio::read_to_string(d.join("queue/scheduler")))
+        .and_then(|d| {
+            Ok(eitri::read_string(
+                std::path::Path::new(&d.join("queue/scheduler")),
+                eitri::SMALL_FILE,
+            )?)
+        })
         .unwrap_or_default();
     if sched.contains("[bfq]") {
         IoControl::Bfq
@@ -103,8 +112,11 @@ pub fn report(c: IoControl) -> String {
 /// `io.cost.qos`. Root's step (`sleipnir setup io`).
 pub fn enable_cost(cgroup: &Path, dev: &Device) -> villa::Result<()> {
     let p = cgroup.join("io.cost.qos");
-    crate::fsio::write_in_place(&p, format!("{} enable=1", dev.majmin))
-        .map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))
+    eitri::write_in_place(
+        std::path::Path::new(&p),
+        format!("{} enable=1", dev.majmin).as_bytes(),
+    )
+    .map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))
 }
 
 /// The line that writes a cap on DEV into a job's `io.max`: `MAJ:MIN rbps=B wbps=B`, B bytes per second from MBPS MiB/s.
@@ -121,8 +133,11 @@ pub fn lift_line(dev: &Device) -> String {
 /// `sleipnir setup io` on this machine (root's step): finds the disk under ROOT, turns `io.cost` on for it unless a
 /// controller already acts, and returns what [`report`] says after. A disk it can't find is an error, never a no-op.
 pub fn setup_system(root: &Path) -> villa::Result<String> {
-    let mountinfo = crate::fsio::read_to_string("/proc/self/mountinfo")
-        .map_err(|e| villa::Error::io(format!("/proc/self/mountinfo: {e}")))?;
+    let mountinfo = eitri::read_string(
+        std::path::Path::new("/proc/self/mountinfo"),
+        eitri::SMALL_FILE,
+    )
+    .map_err(|e| villa::Error::io(format!("/proc/self/mountinfo: {e}")))?;
     let sys = Sys {
         mountinfo: &mountinfo,
         sysfs: Path::new("/sys"),
@@ -157,15 +172,23 @@ mod tests {
         fs::create_dir_all(part.clone()).unwrap();
         fs::create_dir_all(disk.join("queue")).unwrap();
         fs::create_dir_all(sys.join("class/block")).unwrap();
-        crate::fsio::write(disk.join("dev"), b"259:0\n").unwrap();
-        crate::fsio::write(part.join("dev"), b"259:3\n").unwrap();
-        crate::fsio::write(part.join("partition"), b"3\n").unwrap();
-        crate::fsio::write(disk.join("queue/scheduler"), scheduler).unwrap();
+        eitri::replace_file(std::path::Path::new(&disk.join("dev")), b"259:0\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&part.join("dev")), b"259:3\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&part.join("partition")), b"3\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&disk.join("queue/scheduler")),
+            AsRef::<[u8]>::as_ref(&scheduler),
+        )
+        .unwrap();
         symlink(&disk, sys.join("class/block/nvme0n1")).unwrap();
         symlink(&part, sys.join("class/block/nvme0n1p3")).unwrap();
         let cg = t.join("cgroup");
         fs::create_dir_all(&cg).unwrap();
-        crate::fsio::write(cg.join("io.cost.qos"), qos).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&cg.join("io.cost.qos")),
+            AsRef::<[u8]>::as_ref(&qos),
+        )
+        .unwrap();
         (sys, cg)
     }
 
@@ -263,9 +286,12 @@ mod tests {
         let (_, cg) = fixture(t.path(), "", "none\n");
         enable_cost(&cg, &dev()).unwrap();
         assert_eq!(
-            crate::fsio::read_to_string(cg.join("io.cost.qos"))
-                .unwrap()
-                .trim(),
+            eitri::read_string(
+                std::path::Path::new(&cg.join("io.cost.qos")),
+                eitri::SMALL_FILE
+            )
+            .unwrap()
+            .trim(),
             "259:0 enable=1"
         );
         assert_eq!(

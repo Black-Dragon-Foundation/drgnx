@@ -206,8 +206,11 @@ impl Platform for DarwinPlatform {
         } else {
             let text = req.net_hosts.join("\n") + "\n";
             crate::net::allow_list(&text)?;
-            crate::fsio::write(dir.join(proxy::ALLOW), text)
-                .map_err(|e| villa::Error::unavailable(format!("{}: {e}", proxy::ALLOW)))?;
+            eitri::replace_file(
+                std::path::Path::new(&dir.join(proxy::ALLOW)),
+                AsRef::<[u8]>::as_ref(&text),
+            )
+            .map_err(|e| villa::Error::unavailable(format!("{}: {e}", proxy::ALLOW)))?;
             Some(
                 proxy::bind()
                     .map_err(|e| villa::Error::unavailable(format!("the job's proxy port: {e}")))?,
@@ -268,7 +271,7 @@ impl Platform for DarwinPlatform {
         let profile = gleipnir::sbpl::profile(&valid, &mac)
             .map_err(|r| villa::Error::unavailable(format!("the job's profile: {}", r.message)))?;
         let sb = dir.join("job.sb");
-        crate::fsio::write(&sb, profile)
+        eitri::replace_file(std::path::Path::new(&sb), AsRef::<[u8]>::as_ref(&profile))
             .map_err(|e| villa::Error::unavailable(format!("job.sb: {e}")))?;
         let mut argv = vec![
             jobexec::SANDBOX_EXEC.to_string(),

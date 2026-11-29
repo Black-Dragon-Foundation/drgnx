@@ -18,7 +18,7 @@ pub fn read(m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
     };
     let dir = ctx.roots.sys.join("fs/f2fs").join(dev);
     let num = |f: &str| -> Option<u64> {
-        crate::fsio::read_to_string(dir.join(f))
+        eitri::read_string(std::path::Path::new(&dir.join(f)), eitri::SMALL_FILE)
             .ok()?
             .trim()
             .parse()

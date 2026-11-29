@@ -289,7 +289,7 @@ pub fn id_of(reference: &str) -> villa::Result<String> {
 
 /// The ID podman wrote to IIDFILE (`podman build --iidfile`), without its `sha256:`.
 pub fn built_id(iidfile: &std::path::Path) -> villa::Result<String> {
-    let text = crate::fsio::read_to_string(iidfile)
+    let text = eitri::read_string(std::path::Path::new(&iidfile), eitri::SMALL_FILE)
         .map_err(|e| villa::Error::io(format!("{}: {e}", iidfile.display())))?;
     let id = text.trim();
     Ok(id.strip_prefix("sha256:").unwrap_or(id).to_string())
@@ -398,7 +398,7 @@ mod tests {
         for (p, c) in files {
             let f = t.path().join(p);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            crate::fsio::write(&f, c).unwrap();
+            eitri::replace_file(std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&c)).unwrap();
         }
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/container/image-tag.sh");

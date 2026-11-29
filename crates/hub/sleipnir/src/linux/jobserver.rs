@@ -55,7 +55,9 @@ impl Pool {
         )
         .map_err(|e| io("open its fifo", e))?;
         let recorded = alive
-            .then(|| crate::fsio::read_to_string(dir.join(TOTAL)).ok())
+            .then(|| {
+                eitri::read_string(std::path::Path::new(&dir.join(TOTAL)), eitri::SMALL_FILE).ok()
+            })
             .flatten()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(0);
@@ -77,7 +79,10 @@ impl Pool {
     /// The tokens that exist, written beside the fifo for the next `serve`'s [`Pool::open`].
     fn record(&self) {
         let at = self.path.with_file_name(TOTAL);
-        if let Err(e) = crate::fsio::write(&at, self.total.to_string()) {
+        if let Err(e) = eitri::replace_file(
+            std::path::Path::new(&at),
+            AsRef::<[u8]>::as_ref(&self.total.to_string()),
+        ) {
             annall::eline!("sleipnir serve: the jobserver: {}: {e}", at.display());
         }
     }

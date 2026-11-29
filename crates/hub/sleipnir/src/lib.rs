@@ -21,7 +21,6 @@ pub mod bench;
 #[cfg(feature = "linux")]
 pub mod darwin;
 #[cfg(any(feature = "linux", feature = "sync"))]
-pub mod fsio;
 #[cfg(all(feature = "linux", target_os = "linux"))]
 pub mod helper;
 pub mod keyline;

@@ -231,7 +231,8 @@ fn job_setup_failed(dir: &std::path::Path, why: &str) -> ExitCode {
     let Ok(spec) = JobExec::read(dir) else {
         return ExitCode::from(2);
     };
-    if let Err(e) = sleipnir::fsio::append(&spec.log, true)
+    if let Err(e) = eitri::open_append(std::path::Path::new(&spec.log), Some(0o644))
+        .map_err(std::io::Error::from)
         .and_then(|mut f| writeln!(f, "sleipnir job-exec: the attempt can't start: {why}"))
     {
         annall::eline!("sleipnir job-exec: {}: {e}", spec.log.display());

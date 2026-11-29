@@ -39,18 +39,30 @@ mod capture {
         let repo = t.join("repo");
         fs::create_dir(&repo).unwrap();
         user_git(&repo, &["init", "-q"]);
-        sleipnir::fsio::write(repo.join("a"), "a\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&repo.join("a")), "a\n".as_bytes()).unwrap();
         user_git(&repo, &["add", "-A"]);
         user_git(&repo, &["commit", "-qm", "one"]);
-        sleipnir::fsio::write(repo.join("key.secret"), "hush\n").unwrap();
-        sleipnir::fsio::write(repo.join("kept"), "kept\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&repo.join("key.secret")),
+            "hush\n".as_bytes(),
+        )
+        .unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&repo.join("kept")),
+            "kept\n".as_bytes(),
+        )
+        .unwrap();
 
         let home = t.join("home");
         fs::create_dir(&home).unwrap();
-        sleipnir::fsio::write(home.join("global-ignore"), "*.secret\n").unwrap();
-        sleipnir::fsio::write(
-            home.join(".gitconfig"),
-            "[core]\n\texcludesFile = ~/global-ignore\n",
+        eitri::replace_file(
+            std::path::Path::new(&home.join("global-ignore")),
+            "*.secret\n".as_bytes(),
+        )
+        .unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&home.join(".gitconfig")),
+            "[core]\n\texcludesFile = ~/global-ignore\n".as_bytes(),
         )
         .unwrap();
         // SAFETY: this binary's only test, before any thread of ours runs

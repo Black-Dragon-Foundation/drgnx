@@ -32,6 +32,9 @@ pub use write::{
     replace_file_mode, replace_via, symlink_beneath, write_in_place, write_regular,
 };
 
+/// The most a read of a small file may hold (`/proc` and `/sys` figures, state records, scripts): 16 MiB.
+pub const SMALL_FILE: u64 = 16 << 20;
+
 /// Why an eitri call refused or failed. Nothing here is ever retried by resolving the path another way.
 #[derive(Debug)]
 pub enum FsError {

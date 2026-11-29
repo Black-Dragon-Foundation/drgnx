@@ -667,7 +667,11 @@ mod serve {
         assert!(!a.hello().0, "linger reported on a runner without it");
         assert!(!a.hello().0, "linger reported on the second hello");
         let share = std::env::var("DRGNX_FLEET_SHARE").unwrap();
-        sleipnir::fsio::write(PathBuf::from(share).join("enable-linger"), b"").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&PathBuf::from(share).join("enable-linger")),
+            b"",
+        )
+        .unwrap();
         skuld::wait_until("linger on runner 2", WAIT, || {
             (sh(r2, "loginctl show-user $(id -u) --property=Linger --value") == "yes").then_some(())
         });

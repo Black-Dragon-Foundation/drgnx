@@ -44,11 +44,14 @@ pub fn growth(dir: &Path) -> Option<u64> {
     if dir.join(RESULT).exists() {
         return None;
     }
-    let start: u64 = crate::fsio::read_to_string(dir.join(DISK_START))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
+    let start: u64 = eitri::read_string(
+        std::path::Path::new(&dir.join(DISK_START)),
+        eitri::SMALL_FILE,
+    )
+    .ok()?
+    .trim()
+    .parse()
+    .ok()?;
     Some(size(dir).saturating_sub(start))
 }
 
@@ -130,7 +133,10 @@ pub fn check(probe: &Probe, root: &Path, dir: &Path, container: Option<&str>) ->
 /// Starts the watch of the job in DIR under the runner folder ROOT: its start size recorded now, a reading every
 /// [`EVERY`].
 pub fn watch(root: PathBuf, dir: PathBuf, container: Option<String>) {
-    if let Err(e) = crate::fsio::write(dir.join(DISK_START), size(&dir).to_string()) {
+    if let Err(e) = eitri::replace_file(
+        std::path::Path::new(&dir.join(DISK_START)),
+        AsRef::<[u8]>::as_ref(&size(&dir).to_string()),
+    ) {
         tracing::warn!(error = %e, "the disk watch could not record its start size");
     }
     let watch = saman::spawn_thread("sleipnir-disk-watch", move || {
@@ -166,9 +172,17 @@ mod tests {
         let mk = |n: &str, start: Option<u64>, add: usize| {
             let d = jobs.join(n);
             fs::create_dir_all(d.join("target")).unwrap();
-            crate::fsio::write(d.join("target/out"), vec![1u8; add]).unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&d.join("target/out")),
+                AsRef::<[u8]>::as_ref(&vec![1u8; add]),
+            )
+            .unwrap();
             if let Some(s) = start {
-                crate::fsio::write(d.join(DISK_START), s.to_string()).unwrap();
+                eitri::replace_file(
+                    std::path::Path::new(&d.join(DISK_START)),
+                    AsRef::<[u8]>::as_ref(&s.to_string()),
+                )
+                .unwrap();
             }
             d
         };
@@ -176,13 +190,17 @@ mod tests {
         let b = mk("b2.1", Some(0), 5000);
         mk("c3.1", None, 90_000);
         let ended = mk("d4.1", Some(0), 80_000);
-        crate::fsio::write(ended.join(RESULT), "{}").unwrap();
+        eitri::replace_file(std::path::Path::new(&ended.join(RESULT)), "{}".as_bytes()).unwrap();
         // b's start record counts against it; the record itself is in its size
         assert_eq!(growth(&a), Some(1000 + 1));
         assert_eq!(grew_most(t.path()), Some(b.clone()));
-        crate::fsio::write(b.join(DISK_START), "4000").unwrap();
+        eitri::replace_file(std::path::Path::new(&b.join(DISK_START)), "4000".as_bytes()).unwrap();
         assert_eq!(grew_most(t.path()), Some(b));
-        crate::fsio::write(jobs.join("b2.1").join(DISK_START), "4999").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&jobs.join("b2.1").join(DISK_START)),
+            "4999".as_bytes(),
+        )
+        .unwrap();
         assert_eq!(grew_most(t.path()), Some(a));
     }
 
@@ -193,12 +211,24 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let d = t.path().join("a1.1");
         fs::create_dir_all(d.join("tree.upper")).unwrap();
-        crate::fsio::write(d.join(DISK_START), "0").unwrap();
-        crate::fsio::write(d.join("tree.upper/big"), vec![1u8; 4096]).unwrap();
+        eitri::replace_file(std::path::Path::new(&d.join(DISK_START)), "0".as_bytes()).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.join("tree.upper/big")),
+            AsRef::<[u8]>::as_ref(&vec![1u8; 4096]),
+        )
+        .unwrap();
         assert!(!over_cap(&d), "no cap");
-        crate::fsio::write(d.join(crate::linux::overlay::DISK_CAP), "100000").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.join(crate::linux::overlay::DISK_CAP)),
+            "100000".as_bytes(),
+        )
+        .unwrap();
         assert!(!over_cap(&d), "under its cap");
-        crate::fsio::write(d.join(crate::linux::overlay::DISK_CAP), "1000").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.join(crate::linux::overlay::DISK_CAP)),
+            "1000".as_bytes(),
+        )
+        .unwrap();
         assert!(over_cap(&d), "past its cap");
     }
 
@@ -223,16 +253,20 @@ mod tests {
         let mk = |n: &str, add: usize| {
             let d = root.join("jobs").join(n);
             fs::create_dir_all(&d).unwrap();
-            crate::fsio::write(d.join(DISK_START), "0").unwrap();
-            crate::fsio::write(d.join("out"), vec![1u8; add]).unwrap();
+            eitri::replace_file(std::path::Path::new(&d.join(DISK_START)), "0".as_bytes()).unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&d.join("out")),
+                AsRef::<[u8]>::as_ref(&vec![1u8; add]),
+            )
+            .unwrap();
             d
         };
         let small = mk("a1.1", 10);
         let big = mk("b2.1", 9000);
         let free = |gb: u64| {
-            crate::fsio::write(
-                root.join(crate::linux::probe::TEST_MACHINE),
-                format!(r#"{{"disk_free_gb": {gb}, "disk_total_gb": 1000}}"#),
+            eitri::replace_file(
+                std::path::Path::new(&root.join(crate::linux::probe::TEST_MACHINE)),
+                format!(r#"{{"disk_free_gb": {gb}, "disk_total_gb": 1000}}"#).as_bytes(),
             )
             .unwrap()
         };
@@ -245,7 +279,11 @@ mod tests {
             "not the one that grew most"
         );
         assert!(check(&probe, root, &big, None));
-        let reason = crate::fsio::read_to_string(big.join(KILL_REASON)).unwrap();
+        let reason = eitri::read_string(
+            std::path::Path::new(&big.join(KILL_REASON)),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert_eq!(reason.trim(), format!("infra: {}", infra::DISK));
         assert!(!small.join(KILL_REASON).exists());
     }

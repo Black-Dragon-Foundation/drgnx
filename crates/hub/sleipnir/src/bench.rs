@@ -141,14 +141,15 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
 
 /// The default route's interface speed (`/sys/class/net/<if>/speed`), in Mbit/s.
 fn link_hint() -> Option<u64> {
-    let routes = crate::fsio::read_to_string("/proc/net/route").ok()?;
+    let routes =
+        eitri::read_string(std::path::Path::new("/proc/net/route"), eitri::SMALL_FILE).ok()?;
     let iface = routes.lines().skip(1).find_map(|l| {
         let w: Vec<&str> = l.split_whitespace().collect();
         (w.get(1) == Some(&"00000000")).then(|| w[0].to_string())
     })?;
     // `/sys/class/net/<if>` is a link into the device tree: the read goes to where it points
     let file = fs::canonicalize(format!("/sys/class/net/{iface}/speed")).ok()?;
-    let speed: i64 = crate::fsio::read_to_string(file)
+    let speed: i64 = eitri::read_string(std::path::Path::new(&file), eitri::SMALL_FILE)
         .ok()?
         .trim()
         .parse()

@@ -41,7 +41,7 @@ pub fn path(root: &Path, rel: &[u8]) -> PathBuf {
 pub fn write(root: &Path, rel: &[u8], bytes: &[u8]) {
     let p = path(root, rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
-    crate::fsio::write(p, bytes).unwrap();
+    eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&bytes)).unwrap();
 }
 
 /// A repository at `dir/repo` with `files` committed; returns its path and the commit.
@@ -91,7 +91,11 @@ impl DirBlobs {
                 } else {
                     fs::read(&src).unwrap()
                 };
-                crate::fsio::write(dir.join(hex(sha256)), bytes).unwrap();
+                eitri::replace_file(
+                    std::path::Path::new(&dir.join(hex(sha256))),
+                    AsRef::<[u8]>::as_ref(&bytes),
+                )
+                .unwrap();
             }
         }
         DirBlobs {

@@ -189,7 +189,11 @@ mod tests {
         // a linked worktree has a `.git` file
         let linked = d.path().join("linked");
         fs::create_dir_all(linked.join("x")).unwrap();
-        crate::fsio::write(linked.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&linked.join(".git")),
+            "gitdir: /elsewhere\n".as_bytes(),
+        )
+        .unwrap();
         assert_eq!(git_above(&linked.join("x")), Some(linked));
         // the nearest one
         let nested = tree.join("a/inner");

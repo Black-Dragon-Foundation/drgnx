@@ -83,7 +83,7 @@ pub fn take(fd: RawFd, v6: Option<RawFd>, port: u16, dir: &Path) -> villa::Resul
         .transpose()
         .map_err(villa::Error::refused)?;
     let f = dir.join(ALLOW);
-    let text = crate::fsio::read_to_string(&f)
+    let text = eitri::read_string(std::path::Path::new(&f), eitri::SMALL_FILE)
         .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())).with_source(e))?;
     let mut p = serve(l, crate::net::allow_list(&text)?)?;
     p._v6 = v6;
@@ -195,7 +195,11 @@ mod tests {
     #[test]
     fn job_exec_takes_only_its_loopback_socket() {
         let d = tempfile::tempdir().unwrap();
-        crate::fsio::write(d.path().join(ALLOW), "example.com:443\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.path().join(ALLOW)),
+            "example.com:443\n".as_bytes(),
+        )
+        .unwrap();
         let (fd, v6, port) = inherited(bind().unwrap());
         let p = take(fd, v6, port, d.path()).unwrap();
         assert!(cloexec(fd));
@@ -236,7 +240,11 @@ mod tests {
             Err(e) => Some(e.kind() == io::ErrorKind::AddrInUse),
         };
         let d = tempfile::tempdir().unwrap();
-        crate::fsio::write(d.path().join(ALLOW), "example.com:443\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.path().join(ALLOW)),
+            "example.com:443\n".as_bytes(),
+        )
+        .unwrap();
         let b = bind().unwrap();
         let port = b.port;
         if taken(port).is_none() {

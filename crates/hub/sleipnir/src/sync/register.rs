@@ -60,7 +60,8 @@ pub struct Register {
     gone: Vec<String>,
 }
 
-fn io_err(what: &str, e: io::Error) -> villa::Error {
+fn io_err(what: &str, e: impl Into<io::Error>) -> villa::Error {
+    let e = e.into();
     villa::Error::io(format!("the disk register: {what}: {e}")).with_source(e)
 }
 
@@ -83,8 +84,11 @@ impl Register {
     }
 
     fn load(&mut self) -> villa::Result<()> {
-        let text = match crate::fsio::read_to_string(self.root.join(FILE)) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+        let text = match eitri::read_string(
+            std::path::Path::new(&self.root.join(FILE)),
+            eitri::SMALL_FILE,
+        ) {
+            Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
                 self.entries.clear();
                 return Ok(());
             }
@@ -116,16 +120,20 @@ impl Register {
         };
         let text = serde_json::to_vec_pretty(&d)
             .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?;
-        crate::fsio::write(self.root.join(FILE), text).map_err(|e| io_err("write", e))
+        eitri::replace_file(
+            std::path::Path::new(&self.root.join(FILE)),
+            AsRef::<[u8]>::as_ref(&text),
+        )
+        .map_err(|e| io_err("write", e))
     }
 
     /// F on the register read again from disk, written back after, all under the register's lock.
     fn change<T>(&mut self, f: impl FnOnce(&mut Register) -> villa::Result<T>) -> villa::Result<T> {
         fs::create_dir_all(&self.root).map_err(|e| io_err("the runner folder", e))?;
-        let lock = crate::fsio::open_lock(self.root.join(LOCK), 0o600)
+        let lock = eitri::open_lock(std::path::Path::new(&self.root.join(LOCK)), 0o600)
             .map_err(|e| io_err("its lock", e))?;
         rustix::fs::flock(&lock, FlockOperation::LockExclusive)
-            .map_err(|e| io_err("its lock", e.into()))?;
+            .map_err(|e| io_err("its lock", e))?;
         self.load()?;
         let out = f(self)?;
         self.save()?;
@@ -428,15 +436,27 @@ mod tests {
             .unwrap();
         r.add(item("slot:s1", ItemKind::Slot), Path::new("slots/s1"))
             .unwrap();
-        let whole = crate::fsio::read_to_string(t.path().join(FILE)).unwrap();
+        let whole = eitri::read_string(
+            std::path::Path::new(&t.path().join(FILE)),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         // the half-written next version, as a crash between the write and the rename leaves it
         let half = &whole[..whole.len() / 2];
-        crate::fsio::write(t.path().join(format!(".{FILE}.tmp")), half).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&t.path().join(format!(".{FILE}.tmp"))),
+            AsRef::<[u8]>::as_ref(&half),
+        )
+        .unwrap();
         let again = Register::open(t.path()).unwrap();
         assert_eq!(again.items(), r.items());
         assert_eq!(again.items().len(), 2);
         // and a torn register itself is refused, not read as empty
-        crate::fsio::write(t.path().join(FILE), half).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&t.path().join(FILE)),
+            AsRef::<[u8]>::as_ref(&half),
+        )
+        .unwrap();
         assert!(Register::open(t.path()).is_err());
     }
 
@@ -543,7 +563,11 @@ mod tests {
         for (i, kib) in [64usize, 128, 192, 256].into_iter().enumerate() {
             let rel = format!("slots/s{i}");
             fs::create_dir_all(root.join(&rel)).unwrap();
-            crate::fsio::write(root.join(&rel).join("f"), vec![1u8; kib << 10]).unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&root.join(&rel).join("f")),
+                AsRef::<[u8]>::as_ref(&vec![1u8; kib << 10]),
+            )
+            .unwrap();
             r.add(item(&format!("slot:s{i}"), ItemKind::Slot), Path::new(&rel))
                 .unwrap();
         }
@@ -573,7 +597,11 @@ mod tests {
         for n in ["a", "b", "c"] {
             let rel = format!("jobs/{n}.1");
             fs::create_dir_all(root.join(&rel)).unwrap();
-            crate::fsio::write(root.join(&rel).join("f"), vec![7u8; 64 << 10]).unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&root.join(&rel).join("f")),
+                AsRef::<[u8]>::as_ref(&vec![7u8; 64 << 10]),
+            )
+            .unwrap();
             r.add(item(&rel, ItemKind::JobFolder), Path::new(&rel))
                 .unwrap();
         }
@@ -606,7 +634,7 @@ mod tests {
             let dir = root.join(&rel);
             fs::create_dir_all(&dir).unwrap();
             for f in 0..1000 {
-                crate::fsio::write(dir.join(f.to_string()), b"x").unwrap();
+                eitri::replace_file(std::path::Path::new(&dir.join(f.to_string())), b"x").unwrap();
             }
             r.add(
                 item(&format!("build:s{d}"), ItemKind::BuildDir),

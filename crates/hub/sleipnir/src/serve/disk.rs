@@ -48,10 +48,11 @@ pub(super) struct DiskState {
 impl DiskState {
     /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back.
     pub fn load(root: &Path, now: Instant) -> DiskState {
-        let pins: Pins = crate::fsio::read_to_string(root.join(PINS))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let pins: Pins =
+            eitri::read_string(std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
         if let Some(at) = pins.learned_at {
             annall::eline!(
                 "sleipnir serve: the disk guard keeps the hub's pins of {at} until it hears again"
@@ -71,7 +72,7 @@ impl DiskState {
 
 /// IO pressure now, `full avg10` percent, from `/proc/pressure/io` (0 where it can't be read).
 fn io_full10_now() -> f64 {
-    crate::fsio::read_to_string("/proc/pressure/io")
+    eitri::read_string(std::path::Path::new("/proc/pressure/io"), eitri::SMALL_FILE)
         .ok()
         .and_then(|t| {
             t.lines()
@@ -156,7 +157,13 @@ impl<W: Write> Serve<W> {
     pub(super) fn pins(&mut self, mut pins: Pins) -> Next {
         pins.learned_at = Some(epoch_s());
         let body = serde_json::to_vec(&pins).unwrap_or_default();
-        super::note("pins", crate::fsio::write(self.cfg.root.join(PINS), body));
+        super::note(
+            "pins",
+            eitri::replace_file(
+                std::path::Path::new(&self.cfg.root.join(PINS)),
+                AsRef::<[u8]>::as_ref(&body),
+            ),
+        );
         self.disk.pins = pins;
         Next::Go
     }

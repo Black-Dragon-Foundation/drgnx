@@ -987,8 +987,16 @@ mod tests {
         let root = t.path().join("runner");
         let outside = t.path().join("outside");
         fs::create_dir_all(outside.join("x")).unwrap();
-        crate::fsio::write(outside.join("sentinel"), "keep\n").unwrap();
-        crate::fsio::write(outside.join("x/sentinel"), "keep\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&outside.join("sentinel")),
+            "keep\n".as_bytes(),
+        )
+        .unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&outside.join("x/sentinel")),
+            "keep\n".as_bytes(),
+        )
+        .unwrap();
         fs::create_dir_all(root.join("jobs/a.1")).unwrap();
         // links a job could leave in its folder: removed as links, never followed
         std::os::unix::fs::symlink(&outside, root.join("jobs/a.1/dir-link")).unwrap();
@@ -1013,18 +1021,34 @@ mod tests {
         )
         .unwrap();
         // a register edited by hand to name paths outside the folder: the guard refuses them as it finds them
-        let text = crate::fsio::read_to_string(root.join(super::super::register::FILE)).unwrap();
+        let text = eitri::read_string(
+            std::path::Path::new(&root.join(super::super::register::FILE)),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         let text = text.replacen("\"slots/x\"", "\"../outside/x\"", 1);
-        crate::fsio::write(root.join(super::super::register::FILE), text).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&root.join(super::super::register::FILE)),
+            AsRef::<[u8]>::as_ref(&text),
+        )
+        .unwrap();
         let mut reg = Register::open(&root).unwrap();
         let mut hand = reg.get("slot:x").unwrap().0;
         hand.id = "abs".into();
         hand.kind = ItemKind::Output;
-        let text = crate::fsio::read_to_string(root.join(super::super::register::FILE)).unwrap();
+        let text = eitri::read_string(
+            std::path::Path::new(&root.join(super::super::register::FILE)),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         let entry = serde_json::json!({"item": hand, "rel": outside.join("x")});
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         v["items"].as_array_mut().unwrap().push(entry);
-        crate::fsio::write(root.join(super::super::register::FILE), v.to_string()).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&root.join(super::super::register::FILE)),
+            AsRef::<[u8]>::as_ref(&v.to_string()),
+        )
+        .unwrap();
         reg = Register::open(&root).unwrap();
 
         let order: Vec<Evict> = ["jobs/a.1", "artifacts/x", "slot:x", "abs"]
@@ -1051,11 +1075,19 @@ mod tests {
         assert_eq!(refused, ["artifacts/x", "slot:x", "abs"], "{done:?}");
         assert!(!root.join("jobs/a.1").exists(), "the job folder goes");
         assert_eq!(
-            crate::fsio::read_to_string(outside.join("sentinel")).unwrap(),
+            eitri::read_string(
+                std::path::Path::new(&outside.join("sentinel")),
+                eitri::SMALL_FILE
+            )
+            .unwrap(),
             "keep\n"
         );
         assert_eq!(
-            crate::fsio::read_to_string(outside.join("x/sentinel")).unwrap(),
+            eitri::read_string(
+                std::path::Path::new(&outside.join("x/sentinel")),
+                eitri::SMALL_FILE
+            )
+            .unwrap(),
             "keep\n"
         );
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 2);
@@ -1437,8 +1469,12 @@ mod tests {
         // an elpa-like tree: files and folders without write permission, one folder without any
         let tree = root.join("slots-target/s1/pkg/sub");
         fs::create_dir_all(&tree).unwrap();
-        crate::fsio::write(tree.join("a.el"), "x").unwrap();
-        crate::fsio::write(root.join("slots-target/s1/pkg/b.el"), "y").unwrap();
+        eitri::replace_file(std::path::Path::new(&tree.join("a.el")), "x".as_bytes()).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&root.join("slots-target/s1/pkg/b.el")),
+            "y".as_bytes(),
+        )
+        .unwrap();
         let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
         mode(&tree.join("a.el"), 0o444);
         mode(&tree, 0o555);

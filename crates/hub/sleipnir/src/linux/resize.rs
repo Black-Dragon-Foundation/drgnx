@@ -7,7 +7,6 @@
 //! cgroup files behind systemd. A shrink below what the container uses now is refused, never forced.
 
 use super::{run, slices};
-use crate::fsio;
 use forseti::backfill::Reservation as HeadReservation;
 use forseti::{Budget, JobId, MachineState, Need, Priority};
 use std::collections::HashMap;
@@ -179,8 +178,11 @@ pub fn container_cgroup(name: &str) -> villa::Result<PathBuf> {
         .ok()
         .filter(|p| *p > 0)
         .ok_or_else(|| villa::Error::unavailable(format!("{name} is not running")))?;
-    let text = fsio::read_to_string(format!("/proc/{pid}/cgroup"))
-        .map_err(|e| villa::Error::io(format!("{name}'s cgroup: {e}")))?;
+    let text = eitri::read_string(
+        std::path::Path::new(&format!("/proc/{pid}/cgroup")),
+        eitri::SMALL_FILE,
+    )
+    .map_err(|e| villa::Error::io(format!("{name}'s cgroup: {e}")))?;
     let rel = text
         .lines()
         .find_map(|l| l.strip_prefix("0::"))
@@ -201,8 +203,8 @@ pub fn scope_of(cg: &Path) -> Option<String> {
 /// The `memory.current` of the cgroup CG, in MiB (rounded up).
 pub fn current_mib(cg: &Path) -> villa::Result<u64> {
     let f = cg.join("memory.current");
-    let v =
-        fsio::read_to_string(&f).map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))?;
+    let v = eitri::read_string(std::path::Path::new(&f), eitri::SMALL_FILE)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))?;
     v.trim()
         .parse::<u64>()
         .map(|b| b.div_ceil(MIB))

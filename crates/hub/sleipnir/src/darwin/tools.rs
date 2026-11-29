@@ -123,7 +123,7 @@ pub fn records_for(root: &Path, features: &[String]) -> villa::Result<Vec<Record
         .filter_map(|f| f.strip_prefix("tool:"))
         .map(|pin| {
             let file = env_dir(root).join(format!("{pin}.json"));
-            crate::fsio::read(&file)
+            eitri::read_file(std::path::Path::new(&file), eitri::SMALL_FILE)
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .ok_or_else(|| {
@@ -226,8 +226,11 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
                     serde_json::from_str(&out).map_err(|e| format!("mise env: {e}"))?;
                 let rec = record(&env, base_path);
                 let file = dir.join(format!("{pin}.json"));
-                crate::fsio::write(&file, serde_json::to_vec(&rec).expect("record"))
-                    .map_err(|e| format!("{}: {e}", file.display()))
+                eitri::replace_file(
+                    std::path::Path::new(&file),
+                    AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).expect("record")),
+                )
+                .map_err(|e| format!("{}: {e}", file.display()))
             })()
             .err();
             Outcome {
@@ -356,9 +359,9 @@ mod tests {
             path: vec!["/x/bin".into()],
             env: vec![],
         };
-        crate::fsio::write(
-            env_dir(root.path()).join("rust@1.95.json"),
-            serde_json::to_vec(&rec).unwrap(),
+        eitri::replace_file(
+            std::path::Path::new(&env_dir(root.path()).join("rust@1.95.json")),
+            AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
         )
         .unwrap();
         let f = ["xcode-clt", "tool:rust@1.95"].map(String::from);
@@ -449,7 +452,7 @@ mod tests {
             .unwrap();
         let profile = gleipnir::sbpl::profile(&valid, &mac).unwrap();
         let sb = dir.join("job.sb");
-        crate::fsio::write(&sb, profile).unwrap();
+        eitri::replace_file(std::path::Path::new(&sb), AsRef::<[u8]>::as_ref(&profile)).unwrap();
         // a command inside the job's profile, with exactly the job's environment, in its working directory
         let in_job = |args: &[&str]| {
             let mut a: Vec<std::ffi::OsString> = vec!["-f".into(), sb.clone().into()];
@@ -599,7 +602,11 @@ mod tests {
         );
         assert_eq!(rec.env, [("X_HOME".to_string(), "1".to_string())]);
         // mise's own folders and its HOME are under the root, and no language's variable is set by name
-        let log = crate::fsio::read_to_string(tools.join("mise.log")).unwrap();
+        let log = eitri::read_string(
+            std::path::Path::new(&tools.join("mise.log")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         let first = log.lines().next().unwrap();
         assert_eq!(
             first,

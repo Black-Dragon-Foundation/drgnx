@@ -270,7 +270,7 @@ impl Files {
     fn text(&mut self, slot: &mut Slot, dir: &Path, name: &str) -> Option<&str> {
         use std::os::unix::fs::FileExt as _;
         if matches!(slot, Slot::Unopened) {
-            *slot = match crate::fsio::open_read(dir.join(name)) {
+            *slot = match eitri::open_read(std::path::Path::new(&dir.join(name))) {
                 Ok(f) => Slot::Open(f),
                 Err(_) => Slot::Missing,
             };
@@ -1032,7 +1032,11 @@ impl SysfsGpu {
 
 impl GpuReader for SysfsGpu {
     fn read(&mut self) -> Option<GpuReading> {
-        let file = |p: &Path| crate::fsio::read_to_string(p).ok().and_then(|t| number(&t));
+        let file = |p: &Path| {
+            eitri::read_string(std::path::Path::new(&p), eitri::SMALL_FILE)
+                .ok()
+                .and_then(|t| number(&t))
+        };
         let hwmon = |name: &str| self.hwmon.as_deref().and_then(|d| file(&d.join(name)));
         Some(GpuReading {
             util: file(&self.busy)?,
@@ -1143,7 +1147,6 @@ pub fn headroom_mib(m: &forseti::MachineState, limits: &forseti::Limits) -> i64 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fsio;
 
     const MIB: u64 = 1024 * 1024;
 
@@ -1188,9 +1191,11 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             // a file the engine holds open is rewritten where it is, as a kernel file is
             if p.exists() {
-                fsio::write_in_place(p, text).unwrap();
+                eitri::write_in_place(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text))
+                    .unwrap();
             } else {
-                fsio::write(p, text).unwrap();
+                eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text))
+                    .unwrap();
             }
         }
 

@@ -40,9 +40,12 @@ impl<W: Write> Serve<W> {
 
     /// The rates in the runner's `runner.conf` now (its `[telemetry]` table; the defaults without one).
     fn telemetry_rates(&self) -> Rates {
-        crate::fsio::read_to_string(self.cfg.root.join("runner.conf"))
-            .map(|t| Rates::parse(&t))
-            .unwrap_or_default()
+        eitri::read_string(
+            std::path::Path::new(&self.cfg.root.join("runner.conf")),
+            eitri::SMALL_FILE,
+        )
+        .map(|t| Rates::parse(&t))
+        .unwrap_or_default()
     }
 
     /// The thread is told CMD (nothing when there is none: a platform without the files).

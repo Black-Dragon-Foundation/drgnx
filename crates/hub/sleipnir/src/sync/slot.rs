@@ -232,9 +232,12 @@ pub fn instances(root: &Path, key: &SlotFamily) -> Vec<SlotInstance> {
                 })
                 .map(|(n, dir)| SlotInstance {
                     n,
-                    worktree: crate::fsio::read_to_string(dir.join(WORKTREE))
-                        .ok()
-                        .map(PathBuf::from),
+                    worktree: eitri::read_string(
+                        std::path::Path::new(&dir.join(WORKTREE)),
+                        eitri::SMALL_FILE,
+                    )
+                    .ok()
+                    .map(PathBuf::from),
                     last_used: fs::metadata(dir.join("used"))
                         .and_then(|m| m.modified())
                         .ok()
@@ -272,7 +275,10 @@ pub fn lease(
                 return Ok(None);
             };
             if let Some(w) = worktree {
-                crate::fsio::write(paths.git_dir.join(WORKTREE), w.as_os_str().as_bytes())?;
+                eitri::replace_file(
+                    std::path::Path::new(&paths.git_dir.join(WORKTREE)),
+                    AsRef::<[u8]>::as_ref(&w.as_os_str().as_bytes()),
+                )?;
             }
             Ok(Some(Lease { n, paths, held }))
         };
@@ -372,9 +378,15 @@ pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> 
     fs::create_dir_all(p.git_dir.join("objects/info"))?;
     let mut alternates = mirror.join("objects").into_os_string().into_vec();
     alternates.push(b'\n');
-    crate::fsio::write(p.git_dir.join("objects/info/alternates"), alternates)?;
+    eitri::replace_file(
+        std::path::Path::new(&p.git_dir.join("objects/info/alternates")),
+        AsRef::<[u8]>::as_ref(&alternates),
+    )?;
     fs::create_dir_all(p.git_dir.join("info"))?;
-    crate::fsio::write(p.git_dir.join("info/attributes"), ATTRIBUTES)?;
+    eitri::replace_file(
+        std::path::Path::new(&p.git_dir.join("info/attributes")),
+        AsRef::<[u8]>::as_ref(&ATTRIBUTES),
+    )?;
     touch(&p.git_dir.join("used"))?;
 
     // the wanted index: the commit, then the overlay's deletions and files, in a temporary index
@@ -545,9 +557,9 @@ fn copy_tree(src: &Path, dst: &Path, plain: &mut bool) -> Result<()> {
             let meta = r.metadata()?;
             // a Mac clones by name (APFS `fclonefileat` makes the file), elsewhere into an open file (FICLONE)
             let w = if clone_new(&r, &to) {
-                crate::fsio::open_existing(&to)?
+                eitri::open_existing(std::path::Path::new(&to))?
             } else {
-                let mut w = crate::fsio::create_new(&to, 0o600)?;
+                let mut w = eitri::create_exclusive(&to, 0o600)?;
                 if !clone(&w, &r) {
                     *plain = true;
                     io::copy(&mut r, &mut w)?;
@@ -652,7 +664,7 @@ impl Locks {
 
     fn lock(&self, name: &str, op: FlockOperation) -> Result<Option<Held>> {
         fs::create_dir_all(&self.git_dir)?;
-        let file = crate::fsio::open_lock(self.git_dir.join(name), 0o666)?;
+        let file = eitri::open_lock(std::path::Path::new(&self.git_dir.join(name)), 0o666)?;
         match rustix::fs::flock(&file, op) {
             Ok(()) => Ok(Some(Held { _file: file })),
             Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
@@ -668,7 +680,11 @@ const INPUTS: &str = "inputs";
 /// Whether the slot whose git dir is GIT_DIR holds INPUTS (an empty key is never held).
 fn holds(git_dir: &Path, inputs: &str) -> bool {
     !inputs.is_empty()
-        && crate::fsio::read_to_string(git_dir.join(INPUTS)).is_ok_and(|s| s == inputs)
+        && eitri::read_string(
+            std::path::Path::new(&git_dir.join(INPUTS)),
+            eitri::SMALL_FILE,
+        )
+        .is_ok_and(|s| s == inputs)
 }
 
 /// A read lock on slot P once it holds INPUTS, for a job that reads it: the slot is moved there first by MOVE (under
@@ -700,7 +716,10 @@ pub fn hold(
                 if !holds(&p.git_dir, inputs) {
                     remove_if_there(&p.git_dir.join(INPUTS))?;
                     move_to()?;
-                    crate::fsio::write(p.git_dir.join(INPUTS), inputs)?;
+                    eitri::replace_file(
+                        std::path::Path::new(&p.git_dir.join(INPUTS)),
+                        AsRef::<[u8]>::as_ref(&inputs),
+                    )?;
                 }
             }
         }
@@ -715,7 +734,11 @@ pub const JOB_HOLD: &str = "slot-hold";
 pub fn write_job_hold(dir: &Path, p: &SlotPaths, inputs: &str) -> io::Result<()> {
     let mut body = format!("{inputs}\n").into_bytes();
     body.extend_from_slice(p.git_dir.as_os_str().as_bytes());
-    crate::fsio::write(dir.join(JOB_HOLD), body)
+    eitri::replace_file(
+        std::path::Path::new(&dir.join(JOB_HOLD)),
+        AsRef::<[u8]>::as_ref(&body),
+    )
+    .map_err(io::Error::from)
 }
 
 /// The read lock job-exec holds for its job's life, on the slot DIR's [`JOB_HOLD`] names (none named: `Ok(None)`). An
@@ -828,14 +851,14 @@ pub fn git_ro(dest: &Path, p: &SlotPaths, mirror_git: &Path, commit: &str) -> Re
         }
     }
     for (path, body) in files {
-        crate::fsio::write(&path, body)?;
+        eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body))?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
     }
     Ok(())
 }
 
 fn touch(path: &Path) -> io::Result<()> {
-    let f = crate::fsio::open_lock(path, 0o666)?;
+    let f = eitri::open_lock(std::path::Path::new(&path), 0o666)?;
     f.set_modified(stund::wall())
 }
 
@@ -879,7 +902,7 @@ mod tests {
     }
 
     fn backdate(p: &Path, to: SystemTime) {
-        crate::fsio::open_existing(p)
+        eitri::open_existing(std::path::Path::new(&p))
             .unwrap()
             .set_modified(to)
             .unwrap();
@@ -1006,7 +1029,11 @@ mod tests {
                 .is_symlink()
         );
 
-        crate::fsio::write(dest.join("a"), b"the job wrote this\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&dest.join("a")),
+            b"the job wrote this\n",
+        )
+        .unwrap();
         assert_eq!(
             fs::read(p.slot.join("a")).unwrap(),
             b"a\n",
@@ -1035,7 +1062,7 @@ mod tests {
         assert!(
             !marker.exists(),
             "a planted program ran: {:?}",
-            crate::fsio::read_to_string(&marker)
+            eitri::read_string(std::path::Path::new(&marker), eitri::SMALL_FILE)
         );
         assert!(
             fs::symlink_metadata(p.slot.join(".git")).is_err(),
@@ -1120,9 +1147,9 @@ mod tests {
                 &evil,
                 &["config", "core.fsmonitor", monitor.to_str().unwrap()],
             );
-            crate::fsio::write(
-                p.slot.join(".git"),
-                format!("gitdir: {}\n", evil_git.display()),
+            eitri::replace_file(
+                std::path::Path::new(&p.slot.join(".git")),
+                format!("gitdir: {}\n", evil_git.display()).as_bytes(),
             )
             .unwrap();
             fs::create_dir(p.slot.join("sub")).unwrap();
@@ -1147,7 +1174,7 @@ mod tests {
         let outside = t.path().join("outside");
         fs::create_dir(&outside).unwrap();
         let sentinel = t.path().join("sentinel");
-        crate::fsio::write(&sentinel, b"keep\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&sentinel), b"keep\n").unwrap();
         let p = plant_then_sync(t.path(), |p, _| {
             fs::remove_dir_all(p.slot.join("dir")).unwrap();
             symlink(&outside, p.slot.join("dir")).unwrap();
@@ -1308,7 +1335,7 @@ mod tests {
             fs::create_dir_all(&p.slot).unwrap();
         }
         fs::create_dir_all(d.path().join("slots/not-an-instance")).unwrap();
-        crate::fsio::write(d.path().join("slots/stray"), b"").unwrap();
+        eitri::replace_file(std::path::Path::new(&d.path().join("slots/stray")), b"").unwrap();
         let mut want = vec![key("w").id(), key("w2").id()];
         want.sort();
         assert_eq!(present(d.path()), want);
@@ -1326,7 +1353,7 @@ mod tests {
 
     /// Makes instance P's `used` mark SECS past the epoch, so the order of use is the test's, not the clock's.
     fn used_at(p: &SlotPaths, secs: u64) {
-        crate::fsio::open_lock(p.git_dir.join("used"), 0o666)
+        eitri::open_lock(std::path::Path::new(&p.git_dir.join("used")), 0o666)
             .unwrap()
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
             .unwrap();
@@ -1359,7 +1386,11 @@ mod tests {
         assert_ne!(a.paths.slot, b.paths.slot);
         assert_ne!(a.paths.target, b.paths.target, "each has its own build dir");
         assert_eq!(
-            crate::fsio::read_to_string(a.paths.git_dir.join(INPUTS)).unwrap(),
+            eitri::read_string(
+                std::path::Path::new(&a.paths.git_dir.join(INPUTS)),
+                eitri::SMALL_FILE
+            )
+            .unwrap(),
             "i1",
             "the first is still at its own inputs"
         );
@@ -1580,7 +1611,11 @@ mod tests {
             "never over an existing folder"
         );
         // the mirror's objects only by alternates: the job's dir holds none of its own
-        let alt = crate::fsio::read_to_string(dest.join("objects/info/alternates")).unwrap();
+        let alt = eitri::read_string(
+            std::path::Path::new(&dest.join("objects/info/alternates")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert_eq!(alt.trim(), mirror.join("objects").display().to_string());
     }
 }

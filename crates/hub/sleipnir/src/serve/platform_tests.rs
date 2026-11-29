@@ -908,7 +908,7 @@ fn serve_start_resumes_what_was_paused() {
 fn put(d: &Path, rel: &str, kind: ItemKind, last_used: u64) {
     let root = d.join("root");
     fs::create_dir_all(root.join(rel)).unwrap();
-    crate::fsio::write(root.join(rel).join("f"), b"bytes").unwrap();
+    eitri::replace_file(std::path::Path::new(&root.join(rel).join("f")), b"bytes").unwrap();
     let item = DiskItem {
         id: rel.into(),
         kind,
@@ -1172,12 +1172,16 @@ fn btrfs_unallocated_is_read_from_sysfs() {
     let t = tempfile::tempdir().unwrap();
     let fsd = t.path().join("0f1e-uuid");
     fs::create_dir_all(fsd.join("devices/dm-0")).unwrap();
-    crate::fsio::write(fsd.join("devices/dm-0/size"), "2000\n").unwrap();
+    eitri::replace_file(
+        std::path::Path::new(&fsd.join("devices/dm-0/size")),
+        "2000\n".as_bytes(),
+    )
+    .unwrap();
     for (class, n) in [("data", 500_000), ("metadata", 20_000), ("system", 4000)] {
         fs::create_dir_all(fsd.join("allocation").join(class)).unwrap();
-        crate::fsio::write(
-            fsd.join("allocation").join(class).join("disk_total"),
-            format!("{n}\n"),
+        eitri::replace_file(
+            std::path::Path::new(&fsd.join("allocation").join(class).join("disk_total")),
+            format!("{n}\n").as_bytes(),
         )
         .unwrap();
     }
@@ -1205,7 +1209,11 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, out, _, _) = serve(d.path());
     let root = d.path().join("root");
-    crate::fsio::write(root.join("runner.conf"), "[outputs]\noutputs_max = 1\n").unwrap();
+    eitri::replace_file(
+        std::path::Path::new(&root.join("runner.conf")),
+        "[outputs]\noutputs_max = 1\n".as_bytes(),
+    )
+    .unwrap();
     let mut spec = super::tests_spec();
     spec.derived.outputs = vec![forseti::OutputDecl {
         name: "target".into(),
@@ -1259,7 +1267,11 @@ fn a_guard_pass_removes_a_legacy_slot_target() {
     let (mut s, _, _, _) = serve(d.path());
     let root = d.path().join("root");
     fs::create_dir_all(root.join("slots-target/abc-0")).unwrap();
-    crate::fsio::write(root.join("slots-target/abc-0/f"), "built").unwrap();
+    eitri::replace_file(
+        std::path::Path::new(&root.join("slots-target/abc-0/f")),
+        "built".as_bytes(),
+    )
+    .unwrap();
     s.guard_pass(None);
     assert!(!root.join("slots-target/abc-0").exists());
 }

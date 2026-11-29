@@ -70,16 +70,32 @@ mod git {
         let repo = t.join("repo");
         fs::create_dir(&repo).unwrap();
         real_git(&repo, &git, &["init", "-q"]);
-        sleipnir::fsio::write(repo.join("a"), "a\n").unwrap();
-        sleipnir::fsio::write(repo.join(".gitignore"), "cache/\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&repo.join("a")), "a\n".as_bytes()).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&repo.join(".gitignore")),
+            "cache/\n".as_bytes(),
+        )
+        .unwrap();
         real_git(&repo, &git, &["add", "-A"]);
         real_git(&repo, &git, &["commit", "-qm", "one"]);
-        sleipnir::fsio::write(repo.join("a"), "a in the overlay\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&repo.join("a")),
+            "a in the overlay\n".as_bytes(),
+        )
+        .unwrap();
         fs::create_dir(repo.join("cache")).unwrap();
-        sleipnir::fsio::write(repo.join("cache/x"), "x\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&repo.join("cache/x")),
+            "x\n".as_bytes(),
+        )
+        .unwrap();
         let global = t.join("home/.gitconfig");
         fs::create_dir_all(global.parent().unwrap()).unwrap();
-        sleipnir::fsio::write(&global, "[core]\n\texcludesFile = /dev/null\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&global),
+            "[core]\n\texcludesFile = /dev/null\n".as_bytes(),
+        )
+        .unwrap();
 
         let bin = t.join("bin");
         fs::create_dir(&bin).unwrap();
@@ -141,7 +157,7 @@ mod git {
         assert_eq!(fs::read(p.slot.join("a")).unwrap(), b"a in the overlay\n");
         assert_eq!(fs::read(p.slot.join("cache/x")).unwrap(), b"x\n");
 
-        let text = sleipnir::fsio::read_to_string(&log).unwrap();
+        let text = eitri::read_string(std::path::Path::new(&log), eitri::SMALL_FILE).unwrap();
         let calls: Vec<&str> = text.split("CALL\n").filter(|c| !c.is_empty()).collect();
         assert!(
             calls.len() >= 10,

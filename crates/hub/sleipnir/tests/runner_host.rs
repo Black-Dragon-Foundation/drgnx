@@ -41,10 +41,13 @@ fn exists(p: &Path) -> Option<()> {
 }
 
 fn boot_id() -> String {
-    sleipnir::fsio::read_to_string("/proc/sys/kernel/random/boot_id")
-        .unwrap()
-        .trim()
-        .to_string()
+    eitri::read_string(
+        std::path::Path::new("/proc/sys/kernel/random/boot_id"),
+        eitri::SMALL_FILE,
+    )
+    .unwrap()
+    .trim()
+    .to_string()
 }
 
 fn now_s() -> u64 {
@@ -69,7 +72,13 @@ fn child_admits() {
     let rs = Reservations::at(&dir.join("run"));
     let me = std::process::id();
     let start = reserve::start_time(me).unwrap();
-    let mark = |what: &str| sleipnir::fsio::write(dir.join(format!("{name}.{what}")), b"").unwrap();
+    let mark = |what: &str| {
+        eitri::replace_file(
+            std::path::Path::new(&dir.join(format!("{name}.{what}"))),
+            b"",
+        )
+        .unwrap()
+    };
     rs.with_admit_lock(|| {
         mark("inside");
         skuld::wait_until("the test's go", 60, || {
@@ -138,12 +147,12 @@ fn two_admissions_in_one_second_cannot_both_fit() {
         !f("sched-b.inside").exists(),
         "b was inside the lock while a held it"
     );
-    sleipnir::fsio::write(f("sched-a.go"), b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&f("sched-a.go")), b"").unwrap();
     skuld::wait_until("a decided", 60, || {
         exists(&f("sched-a.admitted")).or(exists(&f("sched-a.refused")))
     });
     skuld::wait_until("b inside the lock", 60, || exists(&f("sched-b.inside")));
-    sleipnir::fsio::write(f("sched-b.go"), b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&f("sched-b.go")), b"").unwrap();
     skuld::wait_until("b decided", 60, || {
         exists(&f("sched-b.admitted")).or(exists(&f("sched-b.refused")))
     });
@@ -164,7 +173,7 @@ fn two_admissions_in_one_second_cannot_both_fit() {
         .sum();
     assert!(held <= 3000, "{held} MiB admitted against 3000");
     for n in ["sched-a", "sched-b"] {
-        sleipnir::fsio::write(f(&format!("{n}.exit")), b"").unwrap();
+        eitri::replace_file(std::path::Path::new(&f(&format!("{n}.exit"))), b"").unwrap();
     }
     assert!(a.wait().unwrap().success() && b.wait().unwrap().success());
 }
@@ -416,7 +425,11 @@ fn running_pid(name: &str) -> u32 {
 }
 
 fn proc_file(pid: u32, f: &str) -> String {
-    sleipnir::fsio::read_to_string(format!("/proc/{pid}/{f}")).unwrap_or_default()
+    eitri::read_string(
+        std::path::Path::new(&format!("/proc/{pid}/{f}")),
+        eitri::SMALL_FILE,
+    )
+    .unwrap_or_default()
 }
 
 fn cgroup_of(pid: u32) -> String {
@@ -557,9 +570,12 @@ fn slice_tree_takes_the_container() {
     let p = probe();
     let root_dir = p.slice_dir(&format!("{ROOT}.slice"));
     assert_eq!(
-        sleipnir::fsio::read_to_string(root_dir.join("cpu.weight"))
-            .unwrap()
-            .trim(),
+        eitri::read_string(
+            std::path::Path::new(&root_dir.join("cpu.weight")),
+            eitri::SMALL_FILE
+        )
+        .unwrap()
+        .trim(),
         "20"
     );
     slices::set(&format!("{ROOT}.slice"), &[("MemoryMax", "1G".into())]).unwrap();
@@ -580,9 +596,12 @@ fn slice_tree_takes_the_container() {
     );
     // 3. the root's cap
     assert_eq!(
-        sleipnir::fsio::read_to_string(root_dir.join("memory.max"))
-            .unwrap()
-            .trim(),
+        eitri::read_string(
+            std::path::Path::new(&root_dir.join("memory.max")),
+            eitri::SMALL_FILE
+        )
+        .unwrap()
+        .trim(),
         "1073741824"
     );
     // 4. OOM scores: the container 1000; the podman client and conmon in the unit, at 900
@@ -663,9 +682,12 @@ fn the_island_moves_running_work_and_back() {
     );
     let timing = p.slice_dir(&slices::timing_slice(ROOT, &island).unwrap());
     assert_eq!(
-        sleipnir::fsio::read_to_string(timing.join("cpuset.cpus.effective"))
-            .unwrap()
-            .trim(),
+        eitri::read_string(
+            std::path::Path::new(&timing.join("cpuset.cpus.effective")),
+            eitri::SMALL_FILE
+        )
+        .unwrap()
+        .trim(),
         island
     );
     slices::island_on(&p.manager, ROOT, None, by_systemd, &said).unwrap();
@@ -803,11 +825,11 @@ fn a_job_runs_in_its_own_slice_with_its_containers() {
         cgroup_of(pid)
     );
     assert_eq!(proc_file(pid, "oom_score_adj").trim(), "1000");
-    sleipnir::fsio::write(j.source.join("go"), b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&j.source.join("go")), b"").unwrap();
     let r = result_of(&j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
     assert!(
-        sleipnir::fsio::read_to_string(&s.log)
+        eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE)
             .unwrap()
             .contains("the job ran")
     );
@@ -891,7 +913,11 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
     let j = job_dir();
     slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
     std::fs::create_dir_all(j.source.join("packages/app")).unwrap();
-    sleipnir::fsio::write(j.source.join("packages/app/package.json"), "{}\n").unwrap();
+    eitri::replace_file(
+        std::path::Path::new(&j.source.join("packages/app/package.json")),
+        "{}\n".as_bytes(),
+    )
+    .unwrap();
     let writes = "echo lock > Cargo.lock && mkdir -p packages/app/node_modules/@f && ln -s ../../../util \
                   packages/app/node_modules/@f/util && echo '<testsuites/>' > junit.xml && mkdir build-lint && \
                   echo ok > build-lint/CMakeCache.txt && echo wrote";
@@ -995,9 +1021,13 @@ fn fleet_a_thrashing_job_ends_as_infra_thrash() {
     });
     assert_eq!(r.verdict, forseti::Verdict::Infra("thrash".into()), "{r:?}");
     assert_eq!(r.infra.as_deref(), Some("infra: thrash"));
-    let report = sleipnir::fsio::read_to_string(j.dir.join("stuck.txt")).unwrap();
+    let report = eitri::read_string(
+        std::path::Path::new(&j.dir.join("stuck.txt")),
+        eitri::SMALL_FILE,
+    )
+    .unwrap();
     assert!(report.contains("== memory.events"), "{report}");
-    let log = sleipnir::fsio::read_to_string(&s.log).unwrap();
+    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
     assert!(
         log.lines()
             .last()
@@ -1061,7 +1091,11 @@ fn pid_1_reaps_an_orphan() {
     start_job("sltest-p1-1", &s, &j);
     let r = result_of(&j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
-    let zombies = sleipnir::fsio::read_to_string(j.target.join("zombies")).unwrap();
+    let zombies = eitri::read_string(
+        std::path::Path::new(&j.target.join("zombies")),
+        eitri::SMALL_FILE,
+    )
+    .unwrap();
     assert_eq!(zombies.trim(), "0", "an orphan was left a zombie");
     skuld::wait_until("the container gone", 120, || gone("sltest-run-p1"));
 }
@@ -1079,7 +1113,7 @@ fn fleet_a_host_stage_runs_under_the_guard_without_a_container() {
     start_job("sltest-h1-1", &s, &j);
     let r = result_of(&j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
-    let log = sleipnir::fsio::read_to_string(&s.log).unwrap();
+    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
     assert!(log.contains("from-the-stage"), "{log}");
     assert!(log.contains(&j.source.display().to_string()), "{log}");
     assert!(j.source.join("marker").exists());
@@ -1171,7 +1205,11 @@ fn stopped_as_stuck(name: &str, s: &JobExec, j: &JobDir, rule: &str) {
         r.infra.as_deref(),
         Some(format!("infra: stuck ({rule})").as_str())
     );
-    let report = sleipnir::fsio::read_to_string(j.dir.join("stuck.txt")).unwrap();
+    let report = eitri::read_string(
+        std::path::Path::new(&j.dir.join("stuck.txt")),
+        eitri::SMALL_FILE,
+    )
+    .unwrap();
     assert!(
         report.starts_with(&format!("stuck ({rule}): no progress for ")),
         "{report}"
@@ -1184,7 +1222,7 @@ fn stopped_as_stuck(name: &str, s: &JobExec, j: &JobDir, rule: &str) {
     ] {
         assert!(report.contains(section), "{section}: {report}");
     }
-    let log = sleipnir::fsio::read_to_string(&s.log).unwrap();
+    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
     assert!(
         log.lines().last().is_some_and(|l| l
             .starts_with(&format!("=== stopped as stuck ({rule}, "))
@@ -1248,7 +1286,7 @@ fn progress_slow_but_printing_is_not_stopped() {
     let r = result_of(&j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
     assert!(!j.dir.join("stuck.txt").exists());
-    let log = sleipnir::fsio::read_to_string(&s.log).unwrap();
+    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
     let deadline: u64 = log
         .lines()
         .find_map(|l| l.strip_prefix("deadline="))
@@ -1312,7 +1350,7 @@ fn child_starts_a_job() {
         vec![sleipnir_bin(), "job-exec".into(), dir.display().to_string()],
     ))
     .unwrap();
-    sleipnir::fsio::write(dir.join("started"), b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&dir.join("started")), b"").unwrap();
     skuld::wait_until("the test kills the starter", 600, || None::<()>);
 }
 
@@ -1341,11 +1379,11 @@ fn a_job_survives_its_starter() {
         unit::active("sltest-v1-1.service"),
         "the job died with its starter"
     );
-    sleipnir::fsio::write(&go, b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&go), b"").unwrap();
     let r = result_of(&j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
     assert!(
-        sleipnir::fsio::read_to_string(&s.log)
+        eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE)
             .unwrap()
             .contains("finished")
     );
@@ -1516,7 +1554,7 @@ fn grow_reaches_the_container() {
     let name = "sltest-run-g1";
     running_pid(name);
     skuld::wait_until("the container's fill", 120, || {
-        sleipnir::fsio::read_to_string(&log)
+        eitri::read_string(std::path::Path::new(&log), eitri::SMALL_FILE)
             .ok()
             .filter(|l| l.contains("filled"))
             .map(|_| ())
@@ -1541,7 +1579,7 @@ fn grow_reaches_the_container() {
     let scope = resize::scope_of(&cg).expect("the container's scope");
     let bytes = |mib: u64| (mib * 1024 * 1024).to_string();
     let read = |f: &str| {
-        sleipnir::fsio::read_to_string(cg.join(f))
+        eitri::read_string(std::path::Path::new(&cg.join(f)), eitri::SMALL_FILE)
             .unwrap()
             .trim()
             .to_string()

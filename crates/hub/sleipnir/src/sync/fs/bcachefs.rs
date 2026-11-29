@@ -37,7 +37,10 @@ pub fn read(m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
     else {
         return;
     };
-    if let Ok(status) = crate::fsio::read_to_string(fs.join("rebalance_status")) {
+    if let Ok(status) = eitri::read_string(
+        std::path::Path::new(&fs.join("rebalance_status")),
+        eitri::SMALL_FILE,
+    ) {
         let lines: Vec<&str> = status
             .lines()
             .map(str::trim)

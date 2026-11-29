@@ -100,7 +100,8 @@ pub fn harden() -> io::Result<()> {
 }
 
 pub(crate) fn say(dir: &Path, what: &str) {
-    let wrote = crate::fsio::append(dir.join(LOG), true)
+    let wrote = eitri::open_append(std::path::Path::new(&dir.join(LOG)), Some(0o644))
+        .map_err(io::Error::from)
         .and_then(|mut f| writeln!(f, "sleipnir job-helper: {what}"));
     if wrote.is_err() {
         // no log to write to: stderr is the unit's journal
@@ -135,7 +136,7 @@ fn serve(a: &Args) -> Result<(), String> {
         (true, Some(n)) => {
             let allow = match &a.hub_allow {
                 Some(f) => {
-                    let text = crate::fsio::read_to_string(f)
+                    let text = eitri::read_string(std::path::Path::new(&f), eitri::SMALL_FILE)
                         .map_err(|e| format!("{}: {e}", f.display()))?;
                     net::allow_list(&text).map_err(|e| e.message().to_string())?
                 }
@@ -173,7 +174,11 @@ fn serve(a: &Args) -> Result<(), String> {
         disk::watch(h.root.clone(), a.dir.clone(), h.container.clone());
     }
     let pid = std::process::id();
-    crate::fsio::write(a.dir.join(PID), pid.to_string()).map_err(|e| format!("{}: {e}", PID))?;
+    eitri::replace_file(
+        std::path::Path::new(&a.dir.join(PID)),
+        AsRef::<[u8]>::as_ref(&pid.to_string()),
+    )
+    .map_err(|e| format!("{}: {e}", PID))?;
     annall::cli_out(&format!("ready {pid}")).map_err(|e| format!("the ready line: {e}"))?;
     // the helper lives until its starter lets go of stdin: how the copy ended does not matter
     drop(io::copy(

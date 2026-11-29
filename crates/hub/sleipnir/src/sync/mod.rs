@@ -90,6 +90,12 @@ impl From<io::Error> for SyncError {
     }
 }
 
+impl From<eitri::FsError> for SyncError {
+    fn from(e: eitri::FsError) -> Self {
+        SyncError::Io(e.into())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, SyncError>;
 
 /// Why a repository-relative path (raw bytes) is never sent or written, or `Ok` when it may be. A path is relative,

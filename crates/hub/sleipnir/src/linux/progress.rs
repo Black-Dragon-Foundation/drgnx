@@ -299,7 +299,11 @@ pub fn stuck_report(dir: &Path, stop: &Stop, slice: Option<&Path>, log: &Path) -
     // /proc counts in USER_HZ, 100 on every Linux the runner supports
     let tick = 100.0;
     for pid in &procs {
-        let stat = crate::fsio::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let stat = eitri::read_string(
+            std::path::Path::new(&format!("/proc/{pid}/stat")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap_or_default();
         // `pid (comm) state …`, comm may hold spaces: the fields after its closing parenthesis
         let (name, rest) = match (stat.find('('), stat.rfind(')')) {
             (Some(a), Some(b)) if a < b => (&stat[a + 1..b], &stat[b + 1..]),
@@ -335,14 +339,27 @@ pub fn stuck_report(dir: &Path, stop: &Stop, slice: Option<&Path>, log: &Path) -
     }
     t.push_str("\n== memory.events\n");
     if let Some(s) = slice {
-        t.push_str(&crate::fsio::read_to_string(s.join("memory.events")).unwrap_or_default());
+        t.push_str(
+            &eitri::read_string(
+                std::path::Path::new(&s.join("memory.events")),
+                eitri::SMALL_FILE,
+            )
+            .unwrap_or_default(),
+        );
     }
-    crate::fsio::write(dir.join(STUCK), t)
+    eitri::replace_file(
+        std::path::Path::new(&dir.join(STUCK)),
+        AsRef::<[u8]>::as_ref(&t),
+    )
+    .map_err(io::Error::from)
 }
 
 /// The pids under cgroup DIR, and the containers (podman's `libpod-<id>.scope`).
 fn walk(dir: &Path, procs: &mut Vec<u32>, containers: &mut Vec<String>) {
-    if let Ok(t) = crate::fsio::read_to_string(dir.join("cgroup.procs")) {
+    if let Ok(t) = eitri::read_string(
+        std::path::Path::new(&dir.join("cgroup.procs")),
+        eitri::SMALL_FILE,
+    ) {
         procs.extend(t.lines().filter_map(|l| l.trim().parse::<u32>().ok()));
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -626,11 +643,15 @@ mod tests {
                 "8:0 rbytes=10 wbytes=20 rios=1 wios=1 dbytes=0 dios=0\n",
             ),
         ] {
-            crate::fsio::write(slice.join(f), s).unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&slice.join(f)),
+                AsRef::<[u8]>::as_ref(&s),
+            )
+            .unwrap();
         }
         let (a, b) = (d.path().join("a.log"), d.path().join("b.log"));
-        crate::fsio::write(&a, "12345").unwrap();
-        crate::fsio::write(&b, "678").unwrap();
+        eitri::replace_file(std::path::Path::new(&a), "12345".as_bytes()).unwrap();
+        eitri::replace_file(std::path::Path::new(&b), "678".as_bytes()).unwrap();
         let prev = Reading {
             at: Duration::from_secs(60),
             cpu_usec: 1,
@@ -672,21 +693,29 @@ mod tests {
         let slice = d.path().join("slice");
         let svc = slice.join("job.service");
         std::fs::create_dir_all(&svc).unwrap();
-        crate::fsio::write(
-            svc.join("cgroup.procs"),
-            format!("{}\n", std::process::id()),
+        eitri::replace_file(
+            std::path::Path::new(&svc.join("cgroup.procs")),
+            format!("{}\n", std::process::id()).as_bytes(),
         )
         .unwrap();
-        crate::fsio::write(slice.join("memory.events"), "oom 0\noom_kill 0\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&slice.join("memory.events")),
+            "oom 0\noom_kill 0\n".as_bytes(),
+        )
+        .unwrap();
         let log = d.path().join("job.log");
         let lines: String = (1..=100).map(|i| format!("line {i}\n")).collect();
-        crate::fsio::write(&log, lines).unwrap();
+        eitri::replace_file(std::path::Path::new(&log), AsRef::<[u8]>::as_ref(&lines)).unwrap();
         let stop = Stop {
             rule: Rule::Stall,
             minutes: 20,
         };
         stuck_report(d.path(), &stop, Some(&slice), &log).unwrap();
-        let t = crate::fsio::read_to_string(d.path().join(STUCK)).unwrap();
+        let t = eitri::read_string(
+            std::path::Path::new(&d.path().join(STUCK)),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert!(
             t.starts_with("stuck (stall): no progress for 20 min\n"),
             "{t}"

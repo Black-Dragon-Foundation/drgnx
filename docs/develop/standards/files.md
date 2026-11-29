@@ -34,7 +34,8 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
   purpose (a settings file in a dotfiles repository, a notebook): the caller checks `metadata()` of what it opened.
 - A file read goes through `eitri::read_file(abs, cap)` / `eitri::read_string(abs, cap)` (an absolute path, at most
   `cap` bytes, regular files only, a link in any component refused: `/proc/self` is a link, so a process reads
-  `/proc/<its pid>/…`). A test that needs a file other code will write to makes it with `tempfile`.
+  `/proc/<its pid>/…`). `eitri::SMALL_FILE` (16 MiB) is the cap for a small state file or a `/proc` or `/sys` figure.
+  A test that needs a file other code will write to makes it with `tempfile`.
 - Kernel pseudo-filesystems are not hub files: their links are the kernel's own (`/sys/class/drm/card0`, its `device`,
   `/sys/class/power_supply/AC`, `/sys/class/kfd/kfd` are all links into `/sys/devices`). They are read with
   `eitri::read_under(root, path, cap)` / `read_under_string` (`stofn::fsio::read_sys_to_string(root, path)` for the

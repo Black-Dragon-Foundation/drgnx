@@ -15,7 +15,6 @@ use super::probe::CgroupStat;
 use super::progress::{self, GuardLimits, Tracker};
 use super::result::{ResultJson, RowResult};
 use super::slices;
-use crate::eline;
 use forseti::classify::{ExitEvidence, infra};
 use forseti::{Expect, Grant, Verdict};
 use serde::{Deserialize, Serialize};
@@ -135,7 +134,10 @@ impl JobExec {
 }
 
 fn write_atomic(dir: &Path, name: &str, body: &[u8]) -> io::Result<()> {
-    crate::fsio::write(dir.join(name), body)
+    Ok(eitri::replace_file(
+        std::path::Path::new(&dir.join(name)),
+        body,
+    )?)
 }
 
 /// Records REASON (`infra: disk`, `evicted`, …) in DIR before the scheduler kills the job, so the verdict names it.
@@ -153,15 +155,21 @@ pub fn disturbed(dir: &Path, why: &str) -> io::Result<()> {
 }
 
 pub(crate) fn read_kill_reason(dir: &Path) -> Option<String> {
-    crate::fsio::read_to_string(dir.join(KILL_REASON))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    eitri::read_string(
+        std::path::Path::new(&dir.join(KILL_REASON)),
+        eitri::SMALL_FILE,
+    )
+    .ok()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty())
 }
 
 /// This process's own cgroup directory (its service), from `/proc/self/cgroup`.
 fn own_cgroup() -> io::Result<PathBuf> {
-    let text = crate::fsio::read_to_string(format!("/proc/{}/cgroup", std::process::id()))?;
+    let text = eitri::read_string(
+        std::path::Path::new(&format!("/proc/{}/cgroup", std::process::id())),
+        eitri::SMALL_FILE,
+    )?;
     let rel = text
         .lines()
         .find_map(|l| l.strip_prefix("0::"))
@@ -223,7 +231,7 @@ impl Helper {
     /// Starts `sleipnir job-helper` for DIR and waits for its `ready` line.
     fn start(dir: &Path, h: &HelperSpec) -> Result<Helper, String> {
         let exe = std::env::current_exe().map_err(|e| format!("this binary's path: {e}"))?;
-        let log = crate::fsio::append(dir.join("helper.log"), true)
+        let log = eitri::open_append(std::path::Path::new(&dir.join("helper.log")), Some(0o644))
             .map_err(|e| format!("the helper's log: {e}"))?;
         let mut args: Vec<std::ffi::OsString> =
             vec!["job-helper".into(), "--dir".into(), dir.into()];
@@ -302,8 +310,12 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
         (Err(e), _) => seen.setup = Some(e.clone()),
         (Ok(_), true) => {
             // a keyed job's secrets must never reach swap: its service is capped at no swap before the first key
-            let swap =
-                own_cgroup().and_then(|c| crate::fsio::read_to_string(c.join("memory.swap.max")));
+            let swap = own_cgroup().and_then(|c| {
+                Ok(eitri::read_string(
+                    std::path::Path::new(&c.join("memory.swap.max")),
+                    eitri::SMALL_FILE,
+                )?)
+            });
             match swap.as_deref().map(str::trim) {
                 Ok("0") => {}
                 Ok(v) => {
@@ -482,7 +494,7 @@ fn guard_limits(spec: &JobExec) -> GuardLimits {
 /// A line of job-exec's own at the end of the attempt's LOG.
 fn note_in_log(log: &Path, line: &str) {
     use std::io::Write;
-    if let Ok(mut f) = crate::fsio::append(log, false)
+    if let Ok(mut f) = eitri::open_append(std::path::Path::new(&log), None)
         && let Err(e) = writeln!(f, "sleipnir job-exec: {line}")
     {
         annall::eline!("sleipnir job-exec: {line}: {e}");
@@ -496,7 +508,7 @@ fn stuck(dir: &Path, spec: &JobExec, stop: &progress::Stop, slice: Option<&Path>
     if let Err(e) = progress::stuck_report(dir, stop, slice, &spec.log) {
         annall::eline!("sleipnir job-exec: the stuck report: {e}");
     }
-    if let Ok(mut f) = crate::fsio::append(&spec.log, false)
+    if let Ok(mut f) = eitri::open_append(std::path::Path::new(&spec.log), None)
         && let Err(e) = writeln!(f, "{}", progress::log_line(stop))
     {
         annall::eline!("sleipnir job-exec: the stuck line: {e}");
@@ -656,7 +668,7 @@ mod tests {
     fn a_key_timeout_record_is_infra_key_not_delivered() {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("a3f.1.log");
-        crate::fsio::write(&log, "").unwrap();
+        eitri::replace_file(std::path::Path::new(&log), "".as_bytes()).unwrap();
         let s = spec(&log);
         let st = CgroupStat::default();
         let exited = |c: i32| Seen {
@@ -669,7 +681,11 @@ mod tests {
             Verdict::Red,
             "75 alone is the job's"
         );
-        crate::fsio::write(d.path().join(KEY_TIMEOUT), "TOKEN\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.path().join(KEY_TIMEOUT)),
+            "TOKEN\n".as_bytes(),
+        )
+        .unwrap();
         for code in [75, 1] {
             let r = judge(&exited(code));
             assert_eq!(
@@ -692,7 +708,7 @@ mod tests {
     fn the_rows_come_from_the_report_and_a_missing_one_is_red() {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("a3f.1.log");
-        crate::fsio::write(&log, "collected 2 items\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&log), "collected 2 items\n".as_bytes()).unwrap();
         let mut s = spec(&log);
         s.parser = Parser::from_name("junit").unwrap();
         let host = d.path().join("tree.upper/junit.xml");
@@ -707,16 +723,13 @@ mod tests {
         };
         let r = judge_run(d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
         assert_eq!(r.verdict, Verdict::Pass, "no rows asked: the exit decides");
-        let said = crate::fsio::read_to_string(&log).unwrap();
+        let said = eitri::read_string(std::path::Path::new(&log), eitri::SMALL_FILE).unwrap();
         assert!(said.contains("junit.xml"), "the log names it: {said}");
         s.expect.min_ran = Some(1);
         let r = judge_run(d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
         assert_eq!(r.verdict, Verdict::Red, "rows asked, no report");
         std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-        crate::fsio::write(
-            &host,
-            r#"<testsuites><testsuite name="t" tests="1"><testcase classname="a" name="b"/></testsuite></testsuites>"#,
-        )
+        eitri::replace_file(std::path::Path::new(&host), AsRef::<[u8]>::as_ref(&r#"<testsuites><testsuite name="t" tests="1"><testcase classname="a" name="b"/></testsuite></testsuites>"#))
         .unwrap();
         let r = judge_run(d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
         assert_eq!((&r.verdict, r.rows.len()), (&Verdict::Pass, 1), "{r:?}");
@@ -728,7 +741,11 @@ mod tests {
     fn disturbed_red_is_suspect() {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("a3f.1.log");
-        crate::fsio::write(&log, "ok 1 a\nnot ok 2 b\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&log),
+            "ok 1 a\nnot ok 2 b\n".as_bytes(),
+        )
+        .unwrap();
         let s = spec(&log);
         let st = CgroupStat::default();
         let exited = |c: i32| Seen {
@@ -747,7 +764,7 @@ mod tests {
         );
         assert!(r.disturbed);
         assert_eq!(r.failing, ["b"], "the rows are still reported");
-        crate::fsio::write(&log, "ok 1 a\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&log), "ok 1 a\n".as_bytes()).unwrap();
         let r = judge(&exited(0));
         assert_eq!((r.verdict, r.disturbed), (Verdict::Pass, true));
         kill_reason(d.path(), EVICTED).unwrap();
@@ -765,7 +782,11 @@ mod tests {
     fn a_written_kill_reason_wins() {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("a3f.1.log");
-        crate::fsio::write(&log, "ok 1 a\nnot ok 2 b\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&log),
+            "ok 1 a\nnot ok 2 b\n".as_bytes(),
+        )
+        .unwrap();
         let s = spec(&log);
         let st = CgroupStat::default();
         let killed = Seen {

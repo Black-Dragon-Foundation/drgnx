@@ -357,7 +357,11 @@ pub fn read_small(path: &Path) -> Option<String> {
 
 /// Writes TEXT to DIR/NAME by rename (a new file each time: never through a link).
 fn put(dir: &Path, name: &str, text: &str) -> io::Result<()> {
-    crate::fsio::write(dir.join(name), text)
+    eitri::replace_file(
+        std::path::Path::new(&dir.join(name)),
+        AsRef::<[u8]>::as_ref(&text),
+    )
+    .map_err(io::Error::from)
 }
 
 /// The attempts under ROOT the hub hasn't collected: running, or a result waiting for the hub.

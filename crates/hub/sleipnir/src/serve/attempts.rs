@@ -65,11 +65,15 @@ pub fn read_meta(dir: &Path) -> io::Result<Meta> {
 /// Writes META by rename, so a reader sees the old record or the new one.
 pub fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
     let tmp = dir.join(format!(".{META}.tmp"));
-    crate::fsio::write(
-        &tmp,
-        serde_json::to_vec_pretty(meta).map_err(io::Error::other)?,
+    eitri::replace_file(
+        std::path::Path::new(&tmp),
+        AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(meta).map_err(io::Error::other)?),
     )?;
-    crate::fsio::rename(&tmp, dir.join(META))
+    eitri::rename_file(
+        std::path::Path::new(&tmp),
+        std::path::Path::new(&dir.join(META)),
+    )
+    .map_err(io::Error::from)
 }
 
 /// One attempt folder as `serve` finds it.

@@ -191,7 +191,10 @@ impl Store {
         }
         std::fs::create_dir_all(&self.dir)?;
         for (day, bytes) in by_day {
-            let mut f = crate::fsio::append(self.dir.join(format!("{}.bin", day_name(day))), true)?;
+            let mut f = eitri::open_append(
+                std::path::Path::new(&self.dir.join(format!("{}.bin", day_name(day)))),
+                Some(0o644),
+            )?;
             f.write_all(&bytes)?;
         }
         Ok(())
@@ -211,8 +214,10 @@ impl Store {
             .collect();
         days.sort_unstable();
         for day in days {
-            let Ok(bytes) = crate::fsio::read(self.dir.join(format!("{}.bin", day_name(day))))
-            else {
+            let Ok(bytes) = eitri::read_file(
+                std::path::Path::new(&self.dir.join(format!("{}.bin", day_name(day)))),
+                eitri::SMALL_FILE,
+            ) else {
                 continue;
             };
             for raw in bytes.as_chunks::<RECORD>().0 {
@@ -565,7 +570,7 @@ mod tests {
         for d in [0u64, 10, 15, 16, 30] {
             s.append(&[bucket(d * DAY_MS + 1, 1.0, 1.0)]).unwrap();
         }
-        crate::fsio::write(t.path().join("README"), b"kept").unwrap();
+        eitri::replace_file(std::path::Path::new(&t.path().join("README")), b"kept").unwrap();
         assert_eq!(
             s.prune(now, 14),
             3,

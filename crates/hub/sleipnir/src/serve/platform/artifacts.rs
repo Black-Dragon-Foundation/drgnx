@@ -84,7 +84,7 @@ fn committed(
 
 /// The image of a committed `image` artifact at DIR: its ID, and the label it proves it by.
 fn image_of(dir: &Path, key: &ArtifactKey) -> villa::Result<(String, Option<String>)> {
-    let text = crate::fsio::read_to_string(dir.join(RECORD))
+    let text = eitri::read_string(std::path::Path::new(&dir.join(RECORD)), eitri::SMALL_FILE)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.join(RECORD).display())))?;
     let rec: Recorded = serde_json::from_str(&text).map_err(|e| {
         bad(format!(
@@ -530,10 +530,12 @@ pub(super) fn done(
                 source: source.into(),
                 reference: reference.clone(),
             };
-            crate::fsio::write(
-                part.path().join(RECORD),
-                serde_json::to_vec_pretty(&rec)
-                    .map_err(|e| villa::Error::internal(e.to_string()))?,
+            eitri::replace_file(
+                std::path::Path::new(&part.path().join(RECORD)),
+                AsRef::<[u8]>::as_ref(
+                    &serde_json::to_vec_pretty(&rec)
+                        .map_err(|e| villa::Error::internal(e.to_string()))?,
+                ),
             )
             .map_err(|e| villa::Error::io(e.to_string()))?;
             part.commit(&mut reg, now)?;
@@ -587,7 +589,11 @@ mod tests {
                 .unwrap()
                 .part()
                 .unwrap();
-            crate::fsio::write(part.path().join("made"), "first").unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&part.path().join("made")),
+                "first".as_bytes(),
+            )
+            .unwrap();
             let at = part.commit(&mut reg, 1).unwrap();
             let before = (
                 std::fs::read_dir(store.dir()).unwrap().count(),
@@ -599,7 +605,8 @@ mod tests {
                 "{kind}: {end:?}"
             );
             assert_eq!(
-                crate::fsio::read_to_string(at.join("made")).unwrap(),
+                eitri::read_string(std::path::Path::new(&at.join("made")), eitri::SMALL_FILE)
+                    .unwrap(),
                 "first"
             );
             let after = (

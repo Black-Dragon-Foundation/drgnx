@@ -234,7 +234,10 @@ pub fn bind(dir: &Path, name: &str) -> io::Result<UnixListener> {
     drop(fs::remove_file(&tmp));
     let l = UnixListener::bind(&tmp)?;
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-    crate::fsio::rename_socket(&tmp, dir.join(name))?;
+    eitri::rename_socket(
+        std::path::Path::new(&tmp),
+        std::path::Path::new(&dir.join(name)),
+    )?;
     Ok(l)
 }
 
@@ -258,7 +261,8 @@ fn now_s() -> u64 {
 }
 
 fn append(path: &Path, text: &str) -> io::Result<()> {
-    crate::fsio::append(path, true).and_then(|mut f| f.write_all(text.as_bytes()))
+    let mut f = eitri::open_append(std::path::Path::new(&path), Some(0o644))?;
+    f.write_all(text.as_bytes())
 }
 
 /// Takes keys on L for STORE (`serve`'s side), one thread per connection.
@@ -392,12 +396,15 @@ pub fn hand(sock: &Path, name: &str, value: &[u8]) -> io::Result<()> {
 
 /// The names in DIR's timeout record.
 pub fn timed_out(dir: &Path) -> Vec<String> {
-    crate::fsio::read_to_string(dir.join(KEY_TIMEOUT))
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(String::from)
-        .collect()
+    eitri::read_string(
+        std::path::Path::new(&dir.join(KEY_TIMEOUT)),
+        eitri::SMALL_FILE,
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter(|l| !l.is_empty())
+    .map(String::from)
+    .collect()
 }
 
 #[cfg(test)]
@@ -456,7 +463,11 @@ mod tests {
         let a = answer(&s, d.path(), Duration::ZERO, "get A");
         assert!(matches!(a, Answer::Key(_)));
         assert_eq!(a.bytes(), b"ok 8\nsecret-a");
-        let uses = crate::fsio::read_to_string(d.path().join(KEY_USE)).unwrap();
+        let uses = eitri::read_string(
+            std::path::Path::new(&d.path().join(KEY_USE)),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert!(uses.contains("\"A\"") && !uses.contains("secret"), "{uses}");
         for (req, want) in [
             ("get C", "no the job doesn't name the key C\n"),

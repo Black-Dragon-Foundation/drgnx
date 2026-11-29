@@ -16,8 +16,13 @@ pub fn allocation(sys_btrfs: &Path, dev: &str) -> Option<Btrfs> {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .find(|p| p.join("devices").join(dev).exists())?;
-    let num =
-        |p: PathBuf| -> Option<u64> { crate::fsio::read_to_string(p).ok()?.trim().parse().ok() };
+    let num = |p: PathBuf| -> Option<u64> {
+        eitri::read_string(std::path::Path::new(&p), eitri::SMALL_FILE)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
     // the devices' sizes (512-byte sectors) less what every class holds on disk
     let devices: u64 = std::fs::read_dir(fs.join("devices"))
         .ok()?

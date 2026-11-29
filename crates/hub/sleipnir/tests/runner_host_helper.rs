@@ -202,7 +202,11 @@ fn helper_is_not_dumpable() {
         fs::read(format!("/proc/{}/environ", h.pid)).is_err(),
         "the helper's environment was readable"
     );
-    let limits = sleipnir::fsio::read_to_string(format!("/proc/{}/limits", h.pid)).unwrap();
+    let limits = eitri::read_string(
+        std::path::Path::new(&format!("/proc/{}/limits", h.pid)),
+        eitri::SMALL_FILE,
+    )
+    .unwrap();
     let core = limits
         .lines()
         .find(|l| l.starts_with("Max core file size"))
@@ -258,21 +262,27 @@ fn unit_req(name: &str, s: &JobExec, dir: &Path) -> unit::UnitReq {
 
 fn helper_pid(dir: &Path) -> u32 {
     skuld::wait_until("the helper's pid", 120, || {
-        sleipnir::fsio::read_to_string(dir.join(sleipnir::helper::PID))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+        eitri::read_string(
+            std::path::Path::new(&dir.join(sleipnir::helper::PID)),
+            eitri::SMALL_FILE,
+        )
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
     })
 }
 
 fn cgroup_of(pid: u32) -> String {
-    sleipnir::fsio::read_to_string(format!("/proc/{pid}/cgroup"))
-        .unwrap_or_default()
-        .lines()
-        .find_map(|l| l.strip_prefix("0::"))
-        .unwrap_or("")
-        .to_string()
+    eitri::read_string(
+        std::path::Path::new(&format!("/proc/{pid}/cgroup")),
+        eitri::SMALL_FILE,
+    )
+    .unwrap_or_default()
+    .lines()
+    .find_map(|l| l.strip_prefix("0::"))
+    .unwrap_or("")
+    .to_string()
 }
 
 /// [C] job-exec starts the helper inside the job's own unit (it announces its pid once it listens); stopping the
@@ -344,9 +354,9 @@ fn a_job_that_grew_most_is_stopped_below_the_floor() {
             d.join("filled").exists().then_some(())
         });
     }
-    sleipnir::fsio::write(
-        a.root.join("test-machine.json"),
-        r#"{"disk_free_gb": 1, "disk_total_gb": 100}"#,
+    eitri::replace_file(
+        std::path::Path::new(&a.root.join("test-machine.json")),
+        AsRef::<[u8]>::as_ref(&r#"{"disk_free_gb": 1, "disk_total_gb": 100}"#),
     )
     .unwrap();
     let r = skuld::wait_until("the big job's result", 120, || {
@@ -555,9 +565,12 @@ mod relay_keys {
             a.dir.join("target/started").exists().then_some(())
         });
         assert_eq!(
-            sleipnir::fsio::read_to_string(a.dir.join("target/ifaces"))
-                .unwrap()
-                .trim(),
+            eitri::read_string(
+                std::path::Path::new(&a.dir.join("target/ifaces")),
+                eitri::SMALL_FILE
+            )
+            .unwrap()
+            .trim(),
             "lo",
             "the job's namespace has lo alone"
         );
@@ -582,7 +595,11 @@ mod relay_keys {
         rm(&name);
         drop(run.wait());
         assert!(found.is_empty(), "the key's value is in {found:?}");
-        let uses = sleipnir::fsio::read_to_string(a.dir.join(keys::KEY_USE)).unwrap();
+        let uses = eitri::read_string(
+            std::path::Path::new(&a.dir.join(keys::KEY_USE)),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert!(
             uses.contains("\"TOKEN\"") && !uses.contains(&value),
             "the key-use record"
@@ -738,7 +755,11 @@ mod relay_keys {
             "the proxy's refusal: {said:?} ({:?}, stderr {:?}; the helper's log {:?})",
             out.status,
             String::from_utf8_lossy(&out.stderr),
-            sleipnir::fsio::read_to_string(a.dir.join(sleipnir::helper::LOG)).unwrap_or_default()
+            eitri::read_string(
+                std::path::Path::new(&a.dir.join(sleipnir::helper::LOG)),
+                eitri::SMALL_FILE
+            )
+            .unwrap_or_default()
         );
         rm(&sidecar_of("rk5"));
     }
@@ -759,7 +780,11 @@ mod relay_keys {
         .trim()
         .parse()
         .unwrap();
-        let limits = sleipnir::fsio::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+        let limits = eitri::read_string(
+            std::path::Path::new(&format!("/proc/{pid}/limits")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         let core = limits
             .lines()
             .find(|l| l.starts_with("Max core file size"))

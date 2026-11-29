@@ -60,7 +60,11 @@ impl LinuxPlatform {
             cfg.profile,
         )
         .map_err(|e| villa::Error::unavailable(format!("the probe: {e}")))?;
-        let conf = crate::fsio::read_to_string(cfg.root.join("runner.conf")).unwrap_or_default();
+        let conf = eitri::read_string(
+            std::path::Path::new(&cfg.root.join("runner.conf")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap_or_default();
         Ok(LinuxPlatform {
             probe,
             prefix: cfg.prefix.clone(),
@@ -301,7 +305,7 @@ impl Platform for LinuxPlatform {
             let text = req.net_hosts.join("\n") + "\n";
             crate::net::allow_list(&text)?;
             let f = dir.join(NET_ALLOW);
-            crate::fsio::write(&f, text)
+            eitri::replace_file(std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&text))
                 .map_err(|e| villa::Error::unavailable(format!("{NET_ALLOW}: {e}")))?;
             Some(f)
         };
@@ -689,7 +693,11 @@ impl Platform for LinuxPlatform {
     }
 
     fn io_cap(&self, id: &str, mbps: Option<f64>) -> villa::Result<()> {
-        let mountinfo = crate::fsio::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let mountinfo = eitri::read_string(
+            std::path::Path::new("/proc/self/mountinfo"),
+            eitri::SMALL_FILE,
+        )
+        .unwrap_or_default();
         let sys = crate::linux::io::Sys {
             mountinfo: &mountinfo,
             sysfs: Path::new("/sys"),
@@ -703,7 +711,7 @@ impl Platform for LinuxPlatform {
             Some(m) => crate::linux::io::max_line(&dev, m),
             None => crate::linux::io::lift_line(&dev),
         };
-        crate::fsio::write_in_place(&max, line)
+        eitri::write_in_place(std::path::Path::new(&max), AsRef::<[u8]>::as_ref(&line))
             .map_err(|e| villa::Error::io(format!("{}: {e}", max.display())))
     }
 
@@ -786,7 +794,11 @@ impl Platform for LinuxPlatform {
     }
 
     fn btrfs_unallocated(&self, root: &Path) -> Option<u64> {
-        let mountinfo = crate::fsio::read_to_string("/proc/self/mountinfo").ok()?;
+        let mountinfo = eitri::read_string(
+            std::path::Path::new("/proc/self/mountinfo"),
+            eitri::SMALL_FILE,
+        )
+        .ok()?;
         let (fstype, source) = mount_of(&mountinfo, root)?;
         if fstype != "btrfs" {
             return None;
@@ -879,8 +891,13 @@ pub(in crate::serve) fn mount_of(mountinfo: &str, folder: &Path) -> Option<(Stri
 /// The bytes no chunk holds yet on the btrfs whose device is DEV (a name under `/sys/class/block`), from sysfs at
 /// BTRFS (`/sys/fs/btrfs`): the devices' sizes less what each allocation class takes on disk (`disk_total`).
 pub(in crate::serve) fn unallocated(btrfs: &Path, dev: &str) -> Option<u64> {
-    let read =
-        |p: PathBuf| -> Option<u64> { crate::fsio::read_to_string(p).ok()?.trim().parse().ok() };
+    let read = |p: PathBuf| -> Option<u64> {
+        eitri::read_string(std::path::Path::new(&p), eitri::SMALL_FILE)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
     for fs_dir in fs::read_dir(btrfs).ok()?.flatten() {
         let devices = fs_dir.path().join("devices");
         if !devices.join(dev).exists() {

@@ -61,7 +61,7 @@ fn user_git(dir: &Path, args: &[&str]) -> String {
 fn repo(dir: &Path) -> String {
     fs::create_dir_all(dir).unwrap();
     user_git(dir, &["init", "-q"]);
-    sleipnir::fsio::write(dir.join("a"), "a\n").unwrap();
+    eitri::replace_file(std::path::Path::new(&dir.join("a")), "a\n".as_bytes()).unwrap();
     user_git(dir, &["add", "-A"]);
     user_git(dir, &["commit", "-qm", "one"]);
     user_git(dir, &["rev-parse", "HEAD"])
@@ -314,9 +314,9 @@ fn push_into_the_mirror_runs_no_hook() {
         marker_script(&planted.join(h), &marker, h);
     }
     let config = m.git_dir.join("config");
-    let mut text = sleipnir::fsio::read_to_string(&config).unwrap();
+    let mut text = eitri::read_string(std::path::Path::new(&config), eitri::SMALL_FILE).unwrap();
     text.push_str(&format!("[core]\n\thooksPath = {}\n", planted.display()));
-    sleipnir::fsio::write(&config, text).unwrap();
+    eitri::replace_file(std::path::Path::new(&config), AsRef::<[u8]>::as_ref(&text)).unwrap();
 
     let src = t.path().join("src");
     let commit = repo(&src);
@@ -338,7 +338,7 @@ fn push_into_the_mirror_runs_no_hook() {
     assert!(
         !marker.exists(),
         "a hook ran: {:?}",
-        sleipnir::fsio::read_to_string(&marker)
+        eitri::read_string(std::path::Path::new(&marker), eitri::SMALL_FILE)
     );
     assert!(m.has_commit(&commit).unwrap(), "the push arrived");
 
@@ -431,8 +431,10 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let private = sleipnir::fsio::read_to_string(w.join("k")).unwrap();
-    let public = sleipnir::fsio::read_to_string(w.join("k.pub")).unwrap();
+    let private =
+        eitri::read_string(std::path::Path::new(&w.join("k")), eitri::SMALL_FILE).unwrap();
+    let public =
+        eitri::read_string(std::path::Path::new(&w.join("k.pub")), eitri::SMALL_FILE).unwrap();
     fs::remove_file(w.join("k")).unwrap();
     fs::remove_file(w.join("k.pub")).unwrap();
     let blob = public.split_whitespace().nth(1).unwrap().to_string();
@@ -459,7 +461,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         drop(fs::remove_file(w.join("go")));
         drop(fs::remove_file(w.join("fail")));
         if fail {
-            sleipnir::fsio::write(w.join("fail"), "1\n").unwrap();
+            eitri::replace_file(std::path::Path::new(&w.join("fail")), "1\n".as_bytes()).unwrap();
         }
         let extra: Vec<(&str, &std::ffi::OsStr)> = vec![("PATH", path.as_ref())];
         let args: Vec<&std::ffi::OsStr> = vec![
@@ -509,15 +511,22 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         skuld::wait_until("the fake ssh ready", 120, || {
             w.join("ssh.ready").exists().then_some(())
         });
-        let sock = sleipnir::fsio::read_to_string(w.join("agent.path"))
-            .unwrap()
-            .trim()
-            .to_string();
+        let sock = eitri::read_string(
+            std::path::Path::new(&w.join("agent.path")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
         assert!(
             sock.starts_with(root.to_str().unwrap()),
             "the agent listens in the runner folder"
         );
-        let held = sleipnir::fsio::read_to_string(w.join("agent.keys")).unwrap();
+        let held = eitri::read_string(
+            std::path::Path::new(&w.join("agent.keys")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert!(
             held.contains(&blob),
             "the per-fetch agent doesn't hold the deploy key"
@@ -528,7 +537,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
             found.is_empty(),
             "the deploy key is in {found:?} during the fetch"
         );
-        sleipnir::fsio::write(w.join("go"), "go\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&w.join("go")), "go\n".as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
         assert_eq!(
             out.status.success(),
@@ -615,14 +624,26 @@ mod guard {
         let root = t.path().join("runner");
         let outside = t.path().join("outside");
         fs::create_dir_all(outside.join("public/x")).unwrap();
-        sleipnir::fsio::write(outside.join("sentinel"), "keep\n").unwrap();
-        sleipnir::fsio::write(outside.join("public/x/sentinel"), "keep\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&outside.join("sentinel")),
+            "keep\n".as_bytes(),
+        )
+        .unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&outside.join("public/x/sentinel")),
+            "keep\n".as_bytes(),
+        )
+        .unwrap();
         let before = fs::read_dir(&outside).unwrap().count();
 
         // what a job could write into its cache mount: links out of it
         let a = root.join("cache/p/public/a");
         fs::create_dir_all(a.join("sub")).unwrap();
-        sleipnir::fsio::write(a.join("sub/f"), "cached\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&a.join("sub/f")),
+            "cached\n".as_bytes(),
+        )
+        .unwrap();
         std::os::unix::fs::symlink(&outside, a.join("dir-link")).unwrap();
         std::os::unix::fs::symlink(outside.join("sentinel"), a.join("sub/file-link")).unwrap();
         // links where the runner's own folders belong
@@ -660,11 +681,19 @@ mod guard {
 
         assert!(!a.exists(), "the cache is pruned");
         assert_eq!(
-            sleipnir::fsio::read_to_string(outside.join("sentinel")).unwrap(),
+            eitri::read_string(
+                std::path::Path::new(&outside.join("sentinel")),
+                eitri::SMALL_FILE
+            )
+            .unwrap(),
             "keep\n"
         );
         assert_eq!(
-            sleipnir::fsio::read_to_string(outside.join("public/x/sentinel")).unwrap(),
+            eitri::read_string(
+                std::path::Path::new(&outside.join("public/x/sentinel")),
+                eitri::SMALL_FILE
+            )
+            .unwrap(),
             "keep\n"
         );
         assert_eq!(fs::read_dir(&outside).unwrap().count(), before);
@@ -692,7 +721,11 @@ mod guard {
         // an image of our own: one file, imported under a name of this test's
         let layer = t.path().join("layer");
         fs::create_dir(&layer).unwrap();
-        sleipnir::fsio::write(layer.join("f"), format!("{}\n", std::process::id())).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&layer.join("f")),
+            format!("{}\n", std::process::id()).as_bytes(),
+        )
+        .unwrap();
         let tar = t.path().join("layer.tar");
         assert!(
             sleipnir::tool::limited(

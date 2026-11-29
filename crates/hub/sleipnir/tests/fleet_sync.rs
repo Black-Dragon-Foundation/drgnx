@@ -125,7 +125,11 @@ mod sync {
                 x as u8
             })
             .collect();
-        sleipnir::fsio::write(repo.join("noise"), &noise).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&repo.join("noise")),
+            AsRef::<[u8]>::as_ref(&noise),
+        )
+        .unwrap();
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-qm", "one"]);
         let commit = git(&repo, &["rev-parse", "HEAD"]);

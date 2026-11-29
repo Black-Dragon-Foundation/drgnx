@@ -61,26 +61,28 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
         std::fs::create_dir_all(d).unwrap();
     }
     let members: Vec<String> = (0..CRATES).map(|i| format!("\"c{i}\"")).collect();
-    sleipnir::fsio::write(
-        ws.join("Cargo.toml"),
+    eitri::replace_file(
+        std::path::Path::new(&ws.join("Cargo.toml")),
         format!(
             "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
             members.join(", ")
-        ),
+        )
+        .as_bytes(),
     )
     .unwrap();
     for i in 0..CRATES {
         let c = ws.join(format!("c{i}"));
         std::fs::create_dir_all(c.join("src")).unwrap();
-        sleipnir::fsio::write(
-            c.join("Cargo.toml"),
-            format!(
+        eitri::replace_file(std::path::Path::new(&c.join("Cargo.toml")), format!(
                 "[package]\nname = \"c{i}\"\nversion = \"0.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n"
-            ),
+            ).as_bytes())
+        .unwrap();
+        eitri::replace_file(std::path::Path::new(&c.join("src/lib.rs")), "".as_bytes()).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&c.join("build.rs")),
+            AsRef::<[u8]>::as_ref(&BUILD_RS),
         )
         .unwrap();
-        sleipnir::fsio::write(c.join("src/lib.rs"), "").unwrap();
-        sleipnir::fsio::write(c.join("build.rs"), BUILD_RS).unwrap();
     }
 
     // an empty pool: the build has its own one job and no token to take
@@ -110,7 +112,7 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
         CRATES as u32 - 1
     );
     wait_started(&gate, CRATES, &mut build);
-    sleipnir::fsio::write(gate.join("release"), b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&gate.join("release")), b"").unwrap();
     let status = build.wait().unwrap();
     assert!(status.success(), "{status}");
 }

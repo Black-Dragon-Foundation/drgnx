@@ -63,7 +63,7 @@ impl Receiver {
             }
         }
         let path = dir.join(&name);
-        let file = crate::fsio::append(&path, true)?;
+        let file = eitri::open_append(std::path::Path::new(&path), Some(0o644))?;
         rustix::fs::flock(&file, FlockOperation::LockExclusive).map_err(io::Error::from)?;
         let mut offset = file.metadata()?.len();
         if offset > want.size {

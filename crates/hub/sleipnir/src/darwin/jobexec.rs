@@ -123,7 +123,7 @@ fn run_unchecked(dir: &Path, spec: &JobExec, refused: Option<String>) -> (Result
         ..Seen::default()
     };
     if seen.setup.is_none() {
-        let log = crate::fsio::append(&spec.log, true);
+        let log = eitri::open_append(std::path::Path::new(&spec.log), Some(0o644));
         match log {
             Err(e) => seen.setup = Some(format!("the log {}: {e}", spec.log.display())),
             Ok(log) => {
@@ -248,7 +248,10 @@ fn watch(
     // SAFETY: getpid has no failure
     let me = unsafe { libc::getpid() };
     // what the disk watch counts this job's growth from
-    if let Err(e) = crate::fsio::write(dir.join(disk::DISK_START), disk::size(dir).to_string()) {
+    if let Err(e) = eitri::replace_file(
+        std::path::Path::new(&dir.join(disk::DISK_START)),
+        AsRef::<[u8]>::as_ref(&disk::size(dir).to_string()),
+    ) {
         annall::eline!("sleipnir job-exec: the disk start record: {e}");
     }
     let started = draugr::spawn_std(&job, &opts);
@@ -556,7 +559,11 @@ mod tests {
         let (r, stop) = run_unchecked(d.path(), &s, None);
         assert_eq!(r.verdict, Verdict::Pass);
         assert!(!stop);
-        let log = crate::fsio::read_to_string(d.path().join("log")).unwrap();
+        let log = eitri::read_string(
+            std::path::Path::new(&d.path().join("log")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert!(
             log.contains("out") && log.contains("err") && log.contains("home=unset"),
             "{log}"
@@ -571,7 +578,11 @@ mod tests {
     #[test]
     fn the_job_writes_a_pipe_that_job_exec_copies_into_the_log() {
         let d = tempfile::tempdir().unwrap();
-        crate::fsio::write(d.path().join("in.txt"), "from a file\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.path().join("in.txt")),
+            "from a file\n".as_bytes(),
+        )
+        .unwrap();
         let s = spec(
             d.path(),
             &[
@@ -581,7 +592,11 @@ mod tests {
             ],
         );
         let (r, _) = run_unchecked(d.path(), &s, None);
-        let log = crate::fsio::read_to_string(d.path().join("log")).unwrap();
+        let log = eitri::read_string(
+            std::path::Path::new(&d.path().join("log")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert_eq!(r.verdict, Verdict::Pass, "{log}");
         assert_eq!(log, "piped\nfrom a file\nlast\n");
     }
@@ -597,7 +612,11 @@ mod tests {
         let (r, stop) = run_unchecked(d.path(), &s, None);
         assert_eq!(r.verdict, Verdict::Pass, "{r:?}");
         assert!(!stop);
-        let pid = crate::fsio::read_to_string(d.path().join("left")).unwrap();
+        let pid = eitri::read_string(
+            std::path::Path::new(&d.path().join("left")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         // gone, or a zombie its new parent hasn't reaped yet: either way not running
         let ps = crate::linux::run::limited(
             Path::new("ps"),
@@ -640,11 +659,8 @@ mod tests {
     #[test]
     fn a_job_below_the_disk_floor_is_stopped() {
         let root = tempfile::tempdir().unwrap();
-        crate::fsio::write(
-            root.path().join(crate::linux::probe::TEST_MACHINE),
-            r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
-                "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#,
-        )
+        eitri::replace_file(std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)), AsRef::<[u8]>::as_ref(&r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+                "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#))
         .unwrap();
         let dir = root.path().join("jobs").join("m1.1");
         fs::create_dir_all(&dir).unwrap();

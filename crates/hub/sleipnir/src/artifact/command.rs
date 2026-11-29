@@ -223,7 +223,7 @@ mod tests {
         ] {
             let p = build.join(f);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
-            crate::fsio::write(&p, f).unwrap();
+            eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&f)).unwrap();
         }
         let out = t.path().join("out");
         fs::create_dir(&out).unwrap();
@@ -275,8 +275,8 @@ mod tests {
         let root = t.path().join("runner");
         let build = t.path().join("build");
         fs::create_dir_all(build.join("bin")).unwrap();
-        crate::fsio::write(build.join("bin/hub"), "x").unwrap();
-        crate::fsio::write(build.join("scratch"), "y").unwrap();
+        eitri::replace_file(std::path::Path::new(&build.join("bin/hub")), "x".as_bytes()).unwrap();
+        eitri::replace_file(std::path::Path::new(&build.join("scratch")), "y".as_bytes()).unwrap();
         fs::create_dir_all(&root).unwrap();
         let store = Store::at(&root);
         let mut reg = Register::open(&root).unwrap();

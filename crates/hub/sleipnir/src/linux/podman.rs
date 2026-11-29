@@ -1527,7 +1527,7 @@ mod tests {
         let local_key_server = ["ratatoskr/src/exec/keys.rs", "ratatoskr/src/exec/tests.rs"];
         let mut hits = vec![];
         for f in files {
-            let text = crate::fsio::read_to_string(&f).unwrap();
+            let text = eitri::read_string(std::path::Path::new(&f), eitri::SMALL_FILE).unwrap();
             let local = local_key_server.iter().any(|s| f.ends_with(s));
             for (i, l) in text.lines().enumerate() {
                 if needles

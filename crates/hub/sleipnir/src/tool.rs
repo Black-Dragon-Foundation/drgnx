@@ -160,7 +160,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.kind(), villa::Kind::Timeout, "{e:?}");
-        let pid: i32 = crate::fsio::read_to_string(&pid_file)
+        let pid: i32 = eitri::read_string(std::path::Path::new(&pid_file), eitri::SMALL_FILE)
             .unwrap()
             .trim()
             .parse()
