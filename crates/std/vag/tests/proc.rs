@@ -102,18 +102,16 @@ fn idle_thread_has_zero_wakeups() {
     let pair = Arc::new((Mutex::new((false, false)), Condvar::new())); // (ready, stop)
     let worker = {
         let pair = Arc::clone(&pair);
-        thread::Builder::new()
-            .name("idle-parked".into())
-            .spawn(move || {
-                let (lock, cv) = &*pair;
-                let mut g = saman::lock(lock);
-                g.0 = true;
-                cv.notify_all();
-                while !g.1 {
-                    g = cv.wait(g).unwrap();
-                }
-            })
-            .unwrap()
+        saman::spawn_thread("idle-parked", move || {
+            let (lock, cv) = &*pair;
+            let mut g = saman::lock(lock);
+            g.0 = true;
+            cv.notify_all();
+            while !g.1 {
+                g = cv.wait(g).unwrap();
+            }
+        })
+        .unwrap()
     };
     {
         let (lock, cv) = &*pair;
@@ -148,14 +146,12 @@ fn busy_thread_counts() {
     let stop = Arc::new(AtomicBool::new(false));
     let worker = {
         let stop = Arc::clone(&stop);
-        thread::Builder::new()
-            .name("busy-sleeper".into())
-            .spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    stund::sleep_blocking(Duration::from_micros(200));
-                }
-            })
-            .unwrap()
+        saman::spawn_thread("busy-sleeper", move || {
+            while !stop.load(Ordering::Relaxed) {
+                stund::sleep_blocking(Duration::from_micros(200));
+            }
+        })
+        .unwrap()
     };
     let w = wakeups(std::process::id(), Duration::from_millis(500)).unwrap();
     stop.store(true, Ordering::Relaxed);
