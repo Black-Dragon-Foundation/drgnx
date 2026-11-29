@@ -1,6 +1,6 @@
 {"scenario": "hooks/a-hub-tool-is-hooked-at-its-server", "requires": ["v1", "test-hooks"], "doc": "[C] The hub's own tools are hooked once, at their server, with kind `drgnx` and their full name. A rule on `drgnx` refuses the agent's record_decision: the tool answers the refusal in the hub's words, nothing is recorded, and the hook row says it ran at the hub's server."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

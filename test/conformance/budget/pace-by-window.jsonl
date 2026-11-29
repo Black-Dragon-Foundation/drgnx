@@ -1,6 +1,6 @@
 {"scenario": "budget/pace-by-window", "requires": ["v1", "test-hooks"], "doc": "A mock Claude reports two windows after its first turn (five_hour 0.8, seven_day 0.3). pace/get answers one meter per window with its window name (5h, week); history comes only when asked: with history:true each meter carries its readings. Before there was one meter per provider, so the two windows overwrote each other and the weekly rate could not be told from the five-hour one."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

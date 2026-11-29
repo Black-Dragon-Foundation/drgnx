@@ -373,7 +373,7 @@ fn private_group(gid: u32) -> bool {
     let me = unsafe { libc::geteuid() };
     // a shared primary group (`users`, 100) has no member listed either: it is the user's own only if no other account has it
     let alone = gid == me
-        || crate::fsio::read_to_string("/etc/passwd")
+        || eitri::fs::read_to_string("/etc/passwd")
             .ok()
             .is_some_and(|p| only_primary_of(&p, gid, me));
     alone && group_has_no_members(gid)

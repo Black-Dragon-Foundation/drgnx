@@ -18,30 +18,13 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
 fn read_frame(r: &mut impl BufRead) -> Option<Value> {
-    let mut len = None;
-    loop {
-        let mut line = String::new();
-        if r.read_line(&mut line).ok()? == 0 {
-            return None;
-        }
-        let l = line.trim_end();
-        if l.is_empty() {
-            break;
-        }
-        if let Some(v) = l.strip_prefix("Content-Length:") {
-            len = v.trim().parse::<usize>().ok();
-        }
-    }
-    let mut body = vec![0u8; len?];
-    r.read_exact(&mut body).ok()?;
-    serde_json::from_slice(&body).ok()
+    let frame = vor::frame::read_blocking(r, usize::MAX).ok()??;
+    serde_json::from_slice(&frame.body).ok()
 }
 
 fn write_frame(w: &mut impl Write, v: &Value) {
     let body = serde_json::to_vec(v).expect("json");
-    annall::done(write!(w, "Content-Length: {}\r\n\r\n", body.len()), "write");
-    annall::done(w.write_all(&body), "lsp_mock");
-    annall::done(w.flush(), "lsp_mock");
+    annall::done(vor::frame::write_blocking(w, &[], &body), "lsp_mock");
 }
 
 /// The DAP server on LISTENER: every connection (a child session is a second one) gets a thread that answers each request
@@ -85,7 +68,7 @@ pub fn main(mode: &str, arg: Option<&str>) -> i32 {
                     return 3;
                 }
                 if mode == "oversized" {
-                    annall::done(write!(out, "Content-Length: {}\r\n\r\n", 20 << 20), "write");
+                    annall::done(out.write_all(&vor::frame::head(20 << 20, &[])), "write");
                     annall::done(out.flush(), "lsp_mock");
                     stund::real::sleep_blocking(std::time::Duration::from_secs(120));
                     return 0;

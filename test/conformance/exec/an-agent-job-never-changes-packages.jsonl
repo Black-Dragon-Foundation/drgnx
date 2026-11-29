@@ -1,6 +1,6 @@
 {"scenario": "exec/an-agent-job-never-changes-packages", "requires": ["v1", "test-hooks"], "doc": "An agent session the hub holds (a worktree of its own) asks job_start for a package install, update or sync: bin/drgnx pkg, drgnx-pkg, package-install in an emacs --batch -eval, and drgnx upgrade inside sh -c.  The hub refuses each at start by its own rule (no job exists, so no sandbox ever sees it); an ordinary job of the same session still starts."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

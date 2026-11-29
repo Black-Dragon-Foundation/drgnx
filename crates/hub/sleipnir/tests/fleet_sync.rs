@@ -36,7 +36,7 @@ mod sync {
     fn ok(c: draugr::Spec) -> String {
         let name = format!("{} {:?}", c.program.display(), c.args);
         let out = support::run(c);
-        assert!(out.status.success(), "{name}: {}", out.stderr);
+        assert!(out.status.success(), "{name}: {}", out.stderr_text());
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 

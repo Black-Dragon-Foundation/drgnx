@@ -1,6 +1,6 @@
 {"scenario": "hooks/before-commit-denies-a-managers-merge", "requires": ["v1", "test-hooks"], "doc": "[C] The manager's own merge tool goes through the before-commit point like the runner's: a rule that denies holds the merge of a worker's branch into the manager's integration branch, the tool answers with the refusal and the rule's reason, a `hook` card shows it to the user, and nothing reaches the integration branch."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

@@ -8,8 +8,9 @@
 //!
 //! `excise` is permanent: on a terminal it asks first, and without one it needs `--yes`.
 
+use spurn::terminal::{Confirm, ask, confirm};
 use std::ffi::OsString;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -580,19 +581,8 @@ fn expires_at(text: &str, now: f64) -> villa::Result<f64> {
     if let Ok(secs) = text.parse::<f64>() {
         return Ok(secs);
     }
-    let (n, unit) = text.split_at(text.len().saturating_sub(1));
-    let n: f64 = n
-        .parse()
-        .map_err(|_| bad())
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let unit = match unit {
-        "s" => 1.0,
-        "m" => 60.0,
-        "h" => 3600.0,
-        "d" => 86400.0,
-        _ => return Err(bad()),
-    };
-    Ok(now + n * unit)
+    let span = stund::parse_duration(text).ok_or_else(bad)?;
+    Ok(now + span.as_secs_f64())
 }
 
 fn absolute(p: &Path, cwd: &Path) -> String {
@@ -935,34 +925,6 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     code
 }
 
-/// What an excise does before it asks the hub.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Confirm {
-    Go,
-    Ask,
-    Refuse,
-}
-
-/// `--yes` goes ahead; a terminal asks; anything else (a script, a pipe) refuses, because an excise cannot be undone.
-pub fn confirm(yes: bool, terminal: bool) -> Confirm {
-    match (yes, terminal) {
-        (true, _) => Confirm::Go,
-        (false, true) => Confirm::Ask,
-        (false, false) => Confirm::Refuse,
-    }
-}
-
-/// Ask QUESTION on OUT and read one line from INPUT: only `y` or `yes` goes ahead.
-pub fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write) -> bool {
-    annall::done(write!(out, "{question} [y/N] "), "write");
-    annall::done(out.flush(), "graph_cli");
-    let mut line = String::new();
-    if input.read_line(&mut line).is_err() {
-        return false;
-    }
-    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-}
-
 fn n(v: &Value) -> u64 {
     v.as_u64().unwrap_or(0)
 }
@@ -1148,7 +1110,7 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
                     g["status"].as_str().unwrap_or("?"),
                     g["expires"].as_f64().map_or(String::new(), |t| format!(
                         " until {}",
-                        crate::log::rfc3339(t as u64)
+                        stund::rfc3339(t as u64)
                     ))
                 ));
             }
@@ -1504,20 +1466,6 @@ mod tests {
     }
 
     #[test]
-    fn excise_asks_on_a_terminal() {
-        assert_eq!(confirm(false, true), Confirm::Ask);
-        assert_eq!(confirm(false, false), Confirm::Refuse);
-        assert_eq!(confirm(true, false), Confirm::Go);
-        assert_eq!(confirm(true, true), Confirm::Go);
-        let mut said = Vec::new();
-        assert!(ask("sure?", &mut "yes\n".as_bytes(), &mut said));
-        assert!(!ask("sure?", &mut "\n".as_bytes(), &mut said));
-        assert!(!ask("sure?", &mut "no\n".as_bytes(), &mut said));
-        assert!(!ask("sure?", &mut "".as_bytes(), &mut said));
-        assert!(String::from_utf8(said).unwrap().contains("sure? [y/N]"));
-    }
-
-    #[test]
     fn every_subcommand_maps_to_one_method() {
         let cwd = Path::new("/w");
         let m = |a: &[&str]| p(a).unwrap().request(cwd, 1000.0).unwrap();
@@ -1676,7 +1624,7 @@ mod tests {
             format!("{root}/docs/plans/kept.md"),
         );
         std::fs::create_dir_all(dir.path().join("docs/plans")).unwrap();
-        crate::fsio::write(&kept, "# K\n").unwrap();
+        eitri::fs::write(&kept, "# K\n").unwrap();
         let mut c = urdr::Connection::open_in_memory().unwrap();
         c.execute_batch(GRAPH_DDL).unwrap();
         c.execute_batch(

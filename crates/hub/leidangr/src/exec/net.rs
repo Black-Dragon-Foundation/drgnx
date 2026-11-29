@@ -308,7 +308,7 @@ pub async fn prepare_net(
     );
     handle.listen(proxy::Listener::Streams(streams_rx), 1);
     let px_log = ferja::shell::Log::default();
-    let log_file = crate::fsio::append(log, true).map(tokio::fs::File::from_std);
+    let log_file = eitri::fs::append(log, true).map(tokio::fs::File::from_std);
     let drained = px_log.clone();
     let log = crate::clock::spawn_untracked(module_path!(), async move {
         if let Ok(f) = log_file {
@@ -423,7 +423,7 @@ mod tests {
             };
             let job = net.job.clone();
             assert_eq!(net.end().await, Some(0), "the sidecar exits by itself");
-            let rms = crate::fsio::read_to_string(&rms).unwrap();
+            let rms = eitri::fs::read_to_string(&rms).unwrap();
             assert_eq!(
                 rms.lines().next(),
                 Some(format!("rm -f -t 0 {job}").as_str()),

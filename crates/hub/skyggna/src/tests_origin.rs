@@ -47,7 +47,7 @@ fn run_traced(dir: &Path, script: &str, watch: &[String]) -> Vec<origin::Rec> {
         std::fs::remove_file(tracer.join(origin::OUT)),
         "std::fs::remove_file",
     );
-    crate::fsio::write(dir.join("stock.py"), script).unwrap();
+    eitri::fs::write(dir.join("stock.py"), script).unwrap();
     let mut c = crate::proc::Command::new("python3");
     c.arg("stock.py").current_dir(dir).env_remove("PYTHONPATH");
     for (k, v) in origin::env(&tracer, dir, watch, None) {
@@ -59,7 +59,7 @@ fn run_traced(dir: &Path, script: &str, watch: &[String]) -> Vec<origin::Rec> {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    match origin::traced(&crate::fsio::read_to_string(tracer.join(origin::OUT)).unwrap_or_default())
+    match origin::traced(&eitri::fs::read_to_string(tracer.join(origin::OUT)).unwrap_or_default())
         .unwrap()
     {
         Traced::Records(r) => r,

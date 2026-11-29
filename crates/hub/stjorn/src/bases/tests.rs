@@ -40,7 +40,7 @@ fn env() -> Env {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
     sh(&home, &repo, &["init", "-q", "-b", "main"]);
-    crate::fsio::write(repo.join("a.txt"), "one\n").unwrap();
+    eitri::fs::write(repo.join("a.txt"), "one\n").unwrap();
     sh(&home, &repo, &["add", "-A"]);
     sh(&home, &repo, &["commit", "-q", "-m", "base"]);
     Env {
@@ -128,7 +128,7 @@ fn never_main_by_default() {
     saman::block_on_current(async move {
         let e = env();
         sh(&e.home, &e.repo, &["checkout", "-q", "-b", "rp-i6"]);
-        crate::fsio::write(e.repo.join("b.txt"), "two\n").unwrap();
+        eitri::fs::write(e.repo.join("b.txt"), "two\n").unwrap();
         sh(&e.home, &e.repo, &["add", "-A"]);
         sh(&e.home, &e.repo, &["commit", "-q", "-m", "second"]);
         let tip = sh(&e.home, &e.repo, &["rev-parse", "HEAD"]);

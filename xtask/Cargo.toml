@@ -13,6 +13,7 @@ vag = { path = "../crates/std/vag", version = "0.1.0" }
 villa.workspace = true
 annall.workspace = true
 stofn = { path = "../crates/hub/stofn", version = "0.1.0" }
+eitri = { path = "../crates/hub/eitri", version = "0.1.0" }
 stund.workspace = true
 stig.workspace = true
 serde.workspace = true

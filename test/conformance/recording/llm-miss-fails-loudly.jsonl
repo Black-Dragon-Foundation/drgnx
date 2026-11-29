@@ -2,7 +2,7 @@
 {"do": "root"}
 {"do": "write_file", "path": "$ROOT/llm.json", "json": [{"path": "/chat/completions", "body": "{\"id\":\"chat-1\",\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1}}"}]}
 {"do": "spawn", "capture": "mock", "argv": ["$MOCK", "llm", "--script", "$ROOT/llm.json", "--log", "$ROOT/llm.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-LLM-PORT (\\d+)", "name": "port"}}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "live", "env": {"DRGNX_RECORD": "$ROOT/missed", "DRGNX_RECORD_PROVENANCE": "mock"}}
 {"do": "connect", "conn": "c", "hub": "live"}
 {"do":"send", "confirm": true,"conn":"c","json":{"id":1,"method":"config/settings","params":{"overrides":[{"name":"ai.providers","source":"row","value":{"mock":{"kind":"openai","url":"http://127.0.0.1:$port","caps":["chat"],"messages":false}}}]}}}

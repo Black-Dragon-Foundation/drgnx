@@ -77,7 +77,7 @@ fn git_dir(cwd: &Path) -> PathBuf {
     if dot.is_dir() {
         return dot;
     }
-    crate::fsio::read_to_string(&dot)
+    eitri::fs::read_to_string(&dot)
         .ok()
         .and_then(|s| s.trim_end().strip_prefix("gitdir: ").map(|g| cwd.join(g)))
         .unwrap_or(dot)

@@ -228,8 +228,8 @@ pub fn notice(n: Option<u64>) -> Value {
     };
     json!({
         "source": "hub",
-        "severity": "warn",
-        "id": NOTICE_ID,
+        "level": "warning",
+        "key": NOTICE_ID,
         "life": "condition",
         "text": text,
         "command": "hub-restart-now",
@@ -308,7 +308,7 @@ mod tests {
     fn version_program(dir: &Path, text: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("ratatoskr");
-        crate::fsio::write(&p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n")).unwrap();
+        eitri::fs::write(&p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -484,7 +484,7 @@ mod tests {
     #[test]
     fn the_notice_names_the_command_and_the_turns() {
         let n = notice(Some(3));
-        assert_eq!(n["id"], NOTICE_ID);
+        assert_eq!(n["key"], NOTICE_ID);
         assert_eq!(n["command"], "hub-restart-now");
         assert_eq!(n["life"], "condition");
         assert_eq!(

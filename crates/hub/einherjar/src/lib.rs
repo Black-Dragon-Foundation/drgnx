@@ -28,7 +28,7 @@ use las as lock;
 use leidangr::exec;
 use spegill as recording;
 use stjorn::{brief, budget, hook_points, manager, matrix_gate, orch, runner, say, supervisor};
-use stofn::{fsio, proc};
+use stofn::proc;
 use vitni::coord;
 
 mod browser {

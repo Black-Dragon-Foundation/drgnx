@@ -73,7 +73,7 @@ impl Hub {
         if given.is_none() {
             let to = write_to.with_file_name(format!("{}.vpack", &done.sha256[..16]));
             let (from, dest) = (write_to.clone(), to.clone());
-            clock::blocking(move || crate::fsio::rename(from, dest))
+            clock::blocking(move || eitri::fs::rename(from, dest))
                 .await
                 .map_err(internal)?
                 .map_err(internal)?;

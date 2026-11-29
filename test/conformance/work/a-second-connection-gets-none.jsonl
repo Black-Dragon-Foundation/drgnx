@@ -1,6 +1,6 @@
 {"scenario": "work/a-second-connection-gets-none", "requires": ["v1", "test-hooks"], "doc": "A map view's view-model goes to the connection whose view it is (Front::send_to), never to the others subscribed to the hub's events, though they hear the same session's snapshots. Pattern B on the hub's virtual clock: the start's answer is the gate, __test_advance for the change."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}

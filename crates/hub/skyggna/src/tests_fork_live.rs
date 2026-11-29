@@ -88,7 +88,7 @@ fn tools(at: &Path) -> PathBuf {
     let site = t.join(format!("venv/lib/{ver}/site-packages"));
     std::fs::create_dir_all(t.join("venv/bin")).unwrap();
     std::fs::create_dir_all(&site).unwrap();
-    crate::fsio::write(
+    eitri::fs::write(
         t.join("venv/pyvenv.cfg"),
         format!(
             "home = {}\ninclude-system-site-packages = false\n",
@@ -153,12 +153,12 @@ fn fixture_at(
     let root = base.as_path().join("proj");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&root).unwrap();
-    crate::fsio::write(
+    eitri::fs::write(
         root.join(file),
         text.replace("@ROOT@", &root.display().to_string()),
     )
     .unwrap();
-    crate::fsio::write(root.join(".env"), "API_TOKEN=s3cr3t-value\n").unwrap();
+    eitri::fs::write(root.join(".env"), "API_TOKEN=s3cr3t-value\n").unwrap();
     let checkpoints = base.as_path().join("checkpoints");
     let tree = crate::timeline::snapshot::tree_now(&checkpoints, &root, &root, &[]).unwrap();
     let resolved = config(&root);
@@ -431,7 +431,7 @@ fn a_python_trace_sees_its_injected_env_and_file() {
             )
             .await
             .unwrap();
-        let seen = crate::fsio::read_to_string(g.path.join("seen.txt")).unwrap();
+        let seen = eitri::fs::read_to_string(g.path.join("seen.txt")).unwrap();
         assert_eq!(seen, format!("{}|origin-17", g.path.display()));
         // no fork entry; the tree goes with the guard
         assert!(f.forks.list().is_empty());
@@ -631,7 +631,7 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         // slot 2: a version that raises (one caught on line 2 first): the watched raise is found
         let two = slots.join("s2");
         std::fs::create_dir_all(&two).unwrap();
-        crate::fsio::write(
+        eitri::fs::write(
         two.join("stock.py"),
         "def f():\n    raise ValueError('x')\ntry:\n    f()\nexcept ValueError:\n    pass\nraise KeyError('y')\n",
     )
@@ -654,7 +654,7 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         // slot 3: a program that never ends: the time box
         let three = slots.join("s3");
         std::fs::create_dir_all(&three).unwrap();
-        crate::fsio::write(
+        eitri::fs::write(
             three.join("stock.py"),
             "import time\nwhile True:\n    time.sleep(0.1)\n",
         )
@@ -738,7 +738,7 @@ fn a_recorded_python_run_is_forked_end_to_end() {
         std::fs::create_dir_all(&root).unwrap();
         let text = PY.replace("@ROOT@", &root.display().to_string());
         let file = root.join("stock.py");
-        crate::fsio::write(&file, &text).unwrap();
+        eitri::fs::write(&file, &text).unwrap();
         let path = file.display().to_string();
         let root_s = root.display().to_string();
         let resolved = py_config(&root);

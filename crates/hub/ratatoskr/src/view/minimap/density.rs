@@ -439,7 +439,7 @@ mod tests {
             crate::clock::real_now,
             |_| {
                 if std::mem::take(&mut first) {
-                    crate::fsio::append(&p, false)
+                    eitri::fs::append(&p, false)
                         .unwrap()
                         .write_all(b"more\n")
                         .unwrap();
@@ -474,7 +474,7 @@ mod tests {
         }
         text.push_str(&long);
         text.push('\n');
-        crate::fsio::write(&p, &text).unwrap();
+        eitri::fs::write(&p, &text).unwrap();
         let (size, count) = geometry(text.len() as u64);
         let (t, start, n) = peek(&p, 3, 2).unwrap();
         assert_eq!(n, count);

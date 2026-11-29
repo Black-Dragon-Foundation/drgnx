@@ -106,45 +106,47 @@ fn expand_in(name: &str, dir: &str) -> String {
     normalize(&format!("{}{}", as_directory(dir), name))
 }
 
-/// `(expand-file-name "~/REST")` with the home from HOME.
-fn in_home(env: &Env, rest: &str) -> String {
-    expand_in(rest, env.home().unwrap_or("/"))
-}
-
-/// `(drgnx-paths-dir KIND)` for the kinds a hub needs: `own` is drgnx's variable, `xdg` the XDG one, `base` under "~".
-fn dir(env: &Env, own: Option<&str>, xdg: Xdg, base: &str) -> String {
-    let d = match own.and_then(|o| env.absolute(o)) {
-        Some(v) => normalize(v),
-        None => match env.xdg(xdg) {
-            Some(x) => expand_in("drgnx", x),
-            None => expand_in("drgnx", &in_home(env, base)),
-        },
+/// The editor's folders for ENV: `stig`'s one rule set (`DRGNX_PROFILE`, `DRGNX_CONFIG_DIR`/`DRGNX_DATA_DIR`, the XDG
+/// variables, HOME), over an environment given as a value. An environment with no HOME reads it as "/", and a profile
+/// that is none of default, dev or test as the default.
+fn dirs(env: &Env) -> stig::Dirs {
+    let look = |k: &str| match env.get(k) {
+        Some(v) => Some(std::ffi::OsString::from(v)),
+        None if k == stig::HOME_VAR => Some("/".into()),
+        None => None,
     };
-    as_directory(&d)
+    stig::Dirs::from_lookup(look)
+        .or_else(|_| stig::Dirs::from_lookup(|k| if k == "DRGNX_PROFILE" { None } else { look(k) }))
+        .unwrap_or_else(|_| stig::Dirs::under(Path::new("/")))
 }
 
-/// `(drgnx-data-dir)`: a name ending in "/".
+/// DIR as a canonical name ending in "/" (`expand-file-name`'s rules, [`normalize`]).
+fn directory(dir: &Path) -> String {
+    as_directory(&normalize(&dir.to_string_lossy()))
+}
+
+/// The data folder: a name ending in "/".
 pub fn data_dir(env: &Env) -> PathBuf {
-    PathBuf::from(dir(env, Some("DRGNX_DATA_DIR"), Xdg::Data, ".local/share"))
+    PathBuf::from(directory(&dirs(env).data))
 }
 
-/// `(drgnx-paths-dir 'config)`: a name ending in "/".
+/// The config folder: a name ending in "/".
 pub fn config_dir(env: &Env) -> PathBuf {
-    PathBuf::from(dir(env, Some("DRGNX_CONFIG_DIR"), Xdg::Config, ".config"))
+    PathBuf::from(directory(&dirs(env).config))
 }
 
 fn state(env: &Env) -> String {
-    dir(env, None, Xdg::State, ".local/state")
+    directory(&dirs(env).state)
 }
 
-/// `(drgnx-state-dir)`: a name ending in "/" (`runtime.db` and the hub's log are under its `hub/`).
+/// The state folder: a name ending in "/" (`runtime.db` and the hub's log are under its `hub/`).
 pub fn state_dir(env: &Env) -> PathBuf {
     PathBuf::from(state(env))
 }
 
-/// `(drgnx-cache-dir)`: a name ending in "/" (Hrafn's models are under its `models/`).
+/// The cache folder: a name ending in "/" (Hrafn's models are under its `models/`).
 pub fn cache_dir(env: &Env) -> PathBuf {
-    PathBuf::from(dir(env, None, Xdg::Cache, ".cache"))
+    PathBuf::from(directory(&dirs(env).cache))
 }
 
 /// `<tmp>`, Emacs's `temporary-file-directory` on Linux and macOS: the first of TMPDIR, TMP, TEMP that is set, else

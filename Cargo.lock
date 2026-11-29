@@ -80,10 +80,15 @@ dependencies = [
 name = "annall"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "hulda",
  "libc",
  "raun",
+ "saman",
+ "skuld",
  "stig",
+ "stund",
+ "tempfile",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -615,6 +620,7 @@ dependencies = [
  "skuld",
  "stig",
  "stofn",
+ "stund",
  "tempfile",
  "tokio",
  "tracing",
@@ -3462,7 +3468,6 @@ dependencies = [
  "eitri",
  "eykt",
  "hrafn",
- "huginn",
  "norn",
  "runstav",
  "rustix",
@@ -4313,7 +4318,6 @@ dependencies = [
  "tokio",
  "tracing",
  "villa",
- "vitni",
  "zip",
 ]
 
@@ -4372,6 +4376,7 @@ name = "las"
 version = "0.1.0"
 dependencies = [
  "brokkr",
+ "eitri",
  "eykt",
  "gleipnir",
  "hattr",
@@ -6239,6 +6244,7 @@ dependencies = [
  "skyggna",
  "sleipnir",
  "spegill",
+ "spurn",
  "starf",
  "stig",
  "stjorn",
@@ -6551,6 +6557,7 @@ dependencies = [
  "serde_json",
  "skrifa",
  "stofn",
+ "stund",
  "unicode-segmentation",
  "unicode-width",
  "villa",
@@ -6585,6 +6592,7 @@ dependencies = [
  "stig",
  "subtle",
  "tempfile",
+ "tidindi",
  "tokio-util",
  "villa",
  "zeroize",
@@ -6833,11 +6841,11 @@ dependencies = [
 name = "saman"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "stund",
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-subscriber",
  "villa",
 ]
 
@@ -7576,6 +7584,7 @@ dependencies = [
  "annall",
  "bifrost",
  "draugr",
+ "eitri",
  "eykt",
  "hattr",
  "hermod",
@@ -7677,6 +7686,7 @@ name = "starf"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "eitri",
  "eykt",
  "gleipnir",
  "hattr",
@@ -8068,6 +8078,9 @@ version = "0.1.0"
 dependencies = [
  "rodd",
  "saman",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
  "villa",
 ]
 
@@ -8781,7 +8794,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "stofn",
  "stund",
  "tempfile",
  "urdr",
@@ -8813,8 +8825,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
  "urdr",
  "villa",
 ]
@@ -8843,6 +8853,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skuld",
+ "stund",
  "toml_edit",
  "villa",
 ]
@@ -9954,6 +9965,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "eitri",
  "proc-macro2",
  "serde",
  "serde_json",

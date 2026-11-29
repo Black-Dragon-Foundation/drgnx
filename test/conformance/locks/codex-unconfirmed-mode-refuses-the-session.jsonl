@@ -1,6 +1,6 @@
 {"scenario": "locks/codex-unconfirmed-mode-refuses-the-session", "requires": ["v1", "test-hooks"], "doc": "[C] Codex's lock asks codex-acp for its `read-only` mode (`INITIAL_AGENT_MODE`), and holds only when `session/new`'s answer says the session is in it. A wrapper that puts back a mode id codex-acp does not know (it falls back to `agent`, its auto-review mode, as the Codex personality does) gets a session the hub refuses, naming the mode, whether or not the lock is proven; nothing is listed. The plain profile starts, its mode confirmed."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { codex-wrapped = { command = [\"/usr/bin/env\", \"INITIAL_AGENT_MODE=permission-profile:drgnx\", \"$MOCK\", \"acp\", \"--as\", \"codex\"], provider = \"codex\" }, mock-codex = { command = [\"$MOCK\", \"acp\", \"--as\", \"codex\", \"--log\", \"$ROOT/acp.log\"], provider = \"codex\" } }\n"}
 {"do": "start", "hub": "h"}

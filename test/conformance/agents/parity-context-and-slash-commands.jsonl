@@ -1,6 +1,6 @@
 {"scenario": "agents/parity-context-and-slash-commands", "requires": ["v1", "test-hooks"], "doc": "Task 8b: a subscription profile and a gateway (OpenRouter-style, :ai) profile behave alike: the snapshot carries the context usage (used and size, for the context %), and a slash command such as /compact is an ordinary prompt that reaches the agent word for word."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-gateway = { ai = \"openrouter-env\", command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] }, mock-sub = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h"}

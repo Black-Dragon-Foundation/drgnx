@@ -1,6 +1,6 @@
 [package]
 name = "stofn"
-description = "Stofn, the foundation of the hub: the standards shims (fsio, proc, soft), the shell environment and the helpers that need no clock"
+description = "Stofn, the foundation of the hub: the process shim (proc), the shell environment and the helpers that need no clock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,8 @@ license.workspace = true
 publish = false
 
 [features]
-# What the hub's own tests reach into: the slow-disk gate of `fsio::disk` and `exe::pin_exe_for_test`. Never on in a release build.
-test-support = []
+# What the hub's own tests reach into: the slow-disk gate of `eitri::fs::disk` and `exe::pin_exe_for_test`. Never on in a release build.
+test-support = ["eitri/test-support"]
 
 [dependencies]
 annall.workspace = true

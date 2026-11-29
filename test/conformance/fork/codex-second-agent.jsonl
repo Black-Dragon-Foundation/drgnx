@@ -1,6 +1,6 @@
 {"scenario": "fork/codex-second-agent", "requires": ["v1", "test-hooks"], "doc": "Fork from the end of a Codex chat's first turn: Codex cuts at a turn, so the fork lands at turn level, starts a second Codex session in a tree of its own, and answers the user's message there."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-codex = { command = [\"$MOCK\", \"acp\", \"--as\", \"codex\", \"--state\", \"$ROOT/state\"], provider = \"codex\" } }\n"}
 {"do": "start", "hub": "h", "env": {"RATATOSKR_TEST_HISTORY_OFF_RUNTIME": "1"}}

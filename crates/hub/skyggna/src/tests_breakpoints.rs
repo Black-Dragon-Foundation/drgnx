@@ -310,13 +310,13 @@ fn a_damaged_file_starts_empty_and_is_kept_aside() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("bps.json");
-        crate::fsio::write(&file, "{not json").unwrap();
+        eitri::fs::write(&file, "{not json").unwrap();
         let mut s = Store::open(Some(file.clone()));
         assert!(s.paths().is_empty());
         assert!(dir.path().join("bps.json.damaged").exists());
         s.apply(add("/p/a.py", 1));
         s.disk().unwrap().written().await;
-        assert!(crate::fsio::read_to_string(&file).unwrap().contains("a.py"));
+        assert!(eitri::fs::read_to_string(&file).unwrap().contains("a.py"));
     })
 }
 
@@ -572,7 +572,7 @@ fn columns_turn_between_characters_and_utf16_units() {
     assert_eq!(chars_of(None, 4), 4);
 }
 
-/// A save that waits on the disk (here a held path, `fsio::disk`) holds no async worker: the
+/// A save that waits on the disk (here a held path, `eitri::fs::disk`) holds no async worker: the
 /// operation answers at once and the file lands once the disk does.
 #[test]
 fn a_save_that_waits_on_the_disk_holds_no_worker() {
@@ -582,7 +582,7 @@ fn a_save_that_waits_on_the_disk_holds_no_worker() {
         let path = file.clone();
         let mut store = Store::open(Some(file.clone()));
         // the disk is held from here: the load is done, the save waits
-        let slow = crate::fsio::disk::slow(&file);
+        let slow = eitri::fs::disk::slow(&file);
         let applied = crate::clock::spawn("debug:test-save", async move {
             store.apply(add("/p/a.py", 7)).is_some()
         });
@@ -595,7 +595,7 @@ fn a_save_that_waits_on_the_disk_holds_no_worker() {
         slow.reached();
         slow.release();
         let written = skuld::wait_until("the file lands", 30, || {
-            crate::fsio::read_to_string(&path).ok()
+            eitri::fs::read_to_string(&path).ok()
         });
         assert!(written.contains("a.py"), "{written}");
     })

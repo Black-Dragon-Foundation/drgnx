@@ -98,7 +98,7 @@ impl Repo {
     fn write(&self, rel: &str, text: &str) {
         let p = self.root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        ratatoskr::fsio::write(p, text).unwrap();
+        eitri::fs::write(p, text).unwrap();
     }
 
     fn head(&self) -> String {
@@ -840,7 +840,7 @@ async fn project(
     std::fs::create_dir_all(root.join("core")).unwrap();
     git_plain(&root, &["init", "-q", "-b", "main"]);
     for (i, word) in ["alpha", "beta", "gamma"].iter().enumerate() {
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             root.join(format!("core/{word}.el")),
             format!(";;; {word}.el\n(defun {word}-run () \"Run {word}.\" {i})\n"),
         )
@@ -878,13 +878,13 @@ async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
 fn machine(dir: &Path, load: f64) -> PathBuf {
     let cpu = dir.join("devices/system/cpu");
     std::fs::create_dir_all(&cpu).unwrap();
-    ratatoskr::fsio::write(cpu.join("online"), "0-3\n").unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(cpu.join("online"), "0-3\n").unwrap();
+    eitri::fs::write(
         dir.join("loadavg"),
         format!("{load:.2} 1.00 1.00 2/300 42\n"),
     )
     .unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         dir.join("statvfs"),
         format!("{} {}\n", 500u64 << 30, 1000u64 << 30),
     )

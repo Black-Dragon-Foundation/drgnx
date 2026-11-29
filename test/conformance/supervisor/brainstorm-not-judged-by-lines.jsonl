@@ -1,6 +1,6 @@
 {"scenario": "supervisor/brainstorm-not-judged-by-lines", "requires": ["v1", "test-hooks"], "doc": "Task 23: a chat is brainstorming: silent past the task limit (1 s) and over the no-progress token limit (1) it is not paused; its card table stays empty."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.silent-after = { brainstorm = 600, task = 1 }\nagents.no-progress-tokens = 1\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

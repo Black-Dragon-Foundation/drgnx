@@ -1,6 +1,6 @@
 {"scenario": "work/snapshot-counts-turns", "requires": ["v1", "test-hooks"], "doc": "A turn shorter than the update throttle is over before any snapshot says busy; the snapshot says how many turns the session has started (turns), so an editor that shows no transcript of it still learns of the turn, once. Two such turns on the hub clock: idle with turns 1, then idle with turns 2, never busy between."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}

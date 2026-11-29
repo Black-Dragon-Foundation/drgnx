@@ -197,7 +197,7 @@ fn kernel(tid: i64) -> String {
         return "no kernel view off Linux".into();
     }
     let read = |f: &str| {
-        crate::fsio::read_to_string(format!("/proc/self/task/{tid}/{f}"))
+        eitri::fs::read_to_string(format!("/proc/self/task/{tid}/{f}"))
             .map(|s| s.trim().to_owned())
             .unwrap_or_default()
     };
@@ -220,7 +220,7 @@ fn also_to(line: &str) {
         return;
     };
     let at = crate::clock::wall_secs();
-    if let Ok(mut f) = crate::fsio::append(path, true) {
+    if let Ok(mut f) = eitri::fs::append(path, true) {
         annall::done(
             writeln!(f, "{at:.3} pid {} {line}", std::process::id()),
             "writeln",

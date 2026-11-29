@@ -47,6 +47,7 @@ base64 = "0.23"
 skuld = { path = "../skuld", version = "0.1.0" }  # bounded waits in the tests
 mot = { path = "../../std/mot", version = "0.1.0" }  # the colours the tests give the worker come from the tokens
 tempfile.workspace = true
+annall = { workspace = true, features = ["test-support"] }  # the logging test's own subscriber
 
 
 # every tests/*.rs not named below, as modules of one binary: `cargo test -p glugg --test it <file>::`

@@ -40,7 +40,7 @@ fn run_key(sock: &std::path::Path, args: &[&str], extra: &[(&str, &OsStr)]) -> d
 fn get_prints_the_key_and_nothing_else() {
     let (_dir, sock, served) = helper(b"ok 3\nabc");
     let out = run_key(&sock, &["get", "TOKEN"], &[]);
-    assert_eq!(out.status.code(), Some(0), "{}", out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{}", out.stderr_text());
     assert_eq!(out.stdout, b"abc");
     assert_eq!(served.join().unwrap(), "get TOKEN\n");
 }
@@ -49,13 +49,13 @@ fn get_prints_the_key_and_nothing_else() {
 fn a_key_that_never_comes_exits_75() {
     let (_dir, sock, _served) = helper(b"timeout\n");
     let out = run_key(&sock, &["get", "TOKEN"], &[]);
-    assert_eq!(out.status.code(), Some(75), "{}", out.stderr);
+    assert_eq!(out.status.code(), Some(75), "{}", out.stderr_text());
     assert!(out.stdout.is_empty());
     assert!(
-        out.stderr
+        out.stderr_text()
             .contains("drgnx-key: key TOKEN was not delivered"),
         "{}",
-        out.stderr
+        out.stderr_text()
     );
 }
 
@@ -63,11 +63,11 @@ fn a_key_that_never_comes_exits_75() {
 fn a_helper_that_cannot_be_reached_exits_75() {
     let dir = tempfile::tempdir().unwrap();
     let out = run_key(&dir.path().join("nobody.sock"), &["get", "TOKEN"], &[]);
-    assert_eq!(out.status.code(), Some(75), "{}", out.stderr);
+    assert_eq!(out.status.code(), Some(75), "{}", out.stderr_text());
     assert!(
-        out.stderr.contains("drgnx-key: the key socket"),
+        out.stderr_text().contains("drgnx-key: the key socket"),
         "{}",
-        out.stderr
+        out.stderr_text()
     );
 }
 
@@ -75,11 +75,12 @@ fn a_helper_that_cannot_be_reached_exits_75() {
 fn a_refusal_exits_64_and_says_why() {
     let (_dir, sock, _served) = helper(b"no not granted\n");
     let out = run_key(&sock, &["get", "TOKEN"], &[]);
-    assert_eq!(out.status.code(), Some(64), "{}", out.stderr);
+    assert_eq!(out.status.code(), Some(64), "{}", out.stderr_text());
     assert!(
-        out.stderr.contains("drgnx-key: key TOKEN: not granted"),
+        out.stderr_text()
+            .contains("drgnx-key: key TOKEN: not granted"),
         "{}",
-        out.stderr
+        out.stderr_text()
     );
 }
 
@@ -91,8 +92,12 @@ fn a_key_with_a_nul_in_it_is_refused() {
         &["exec", "TOKEN=VAR", "--", "/bin/sh", "-c", "true"],
         &[],
     );
-    assert_eq!(out.status.code(), Some(64), "{}", out.stderr);
-    assert!(out.stderr.contains("a NUL in it"), "{}", out.stderr);
+    assert_eq!(out.status.code(), Some(64), "{}", out.stderr_text());
+    assert!(
+        out.stderr_text().contains("a NUL in it"),
+        "{}",
+        out.stderr_text()
+    );
 }
 
 #[test]
@@ -111,7 +116,7 @@ fn exec_gives_the_key_to_the_command_and_keeps_the_rest_of_its_environment() {
         // VAR is already set: the key replaces it, it is never listed twice
         &[("KEEP", OsStr::new("kept")), ("VAR", OsStr::new("old"))],
     );
-    assert_eq!(out.status.code(), Some(0), "{}", out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{}", out.stderr_text());
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "abc|kept");
     assert_eq!(served.join().unwrap(), "get TOKEN\n");
 }
@@ -124,11 +129,12 @@ fn a_command_that_cannot_start_exits_127() {
         &["exec", "TOKEN=VAR", "--", "/nonexistent/drgnx-command"],
         &[],
     );
-    assert_eq!(out.status.code(), Some(127), "{}", out.stderr);
+    assert_eq!(out.status.code(), Some(127), "{}", out.stderr_text());
     assert!(
-        out.stderr.contains("drgnx-key: /nonexistent/drgnx-command"),
+        out.stderr_text()
+            .contains("drgnx-key: /nonexistent/drgnx-command"),
         "{}",
-        out.stderr
+        out.stderr_text()
     );
 }
 
@@ -139,11 +145,16 @@ fn a_wrong_request_exits_64_with_the_usage() {
     let wrong: [&[&str]; 4] = [&[], &["get"], &["exec", "TOKEN=VAR"], &["get", "a b"]];
     for args in wrong {
         let out = run_key(&sock, args, &[]);
-        assert_eq!(out.status.code(), Some(64), "{args:?}: {}", out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(64),
+            "{args:?}: {}",
+            out.stderr_text()
+        );
         assert!(
-            out.stderr.contains("usage: drgnx-key exec"),
+            out.stderr_text().contains("usage: drgnx-key exec"),
             "{}",
-            out.stderr
+            out.stderr_text()
         );
     }
 }

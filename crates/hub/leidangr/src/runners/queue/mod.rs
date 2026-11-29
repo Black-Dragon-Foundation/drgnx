@@ -1392,7 +1392,7 @@ pub fn returned_file(dir: &std::path::Path, what: &str, ext: &str) -> PathBuf {
 /// Appends BYTES at the end of the file at PATH.
 fn append_end(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    crate::fsio::append(path, true)?.write_all(bytes)
+    eitri::fs::append(path, true)?.write_all(bytes)
 }
 
 fn nonce() -> Nonce {
@@ -1608,10 +1608,10 @@ impl Queue {
                 None => n.text.clone(),
             };
             let data = if n.clear {
-                json!({"source": "hub", "severity": "info", "id": id, "life": "condition",
+                json!({"source": "hub", "level": "info", "key": id, "life": "condition",
                        "text": n.text, "clear": true})
             } else {
-                json!({"source": "hub", "severity": "warn", "id": id, "life": "condition", "text": text})
+                json!({"source": "hub", "level": "warning", "key": id, "life": "condition", "text": text})
             };
             self.keys.tell_event("notice", data);
         }

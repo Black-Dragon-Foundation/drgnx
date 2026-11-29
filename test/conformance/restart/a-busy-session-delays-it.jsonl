@@ -1,7 +1,7 @@
 {"scenario": "restart/a-busy-session-delays-it", "requires": ["v1", "test-hooks"], "doc": "A new build is on disk but a session has a turn running: the hub sends the notice and does not exit. When the turn ends, the hub exits 75 (the next tick)."}
 {"do": "root"}
 {"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h", "bin": "$ROOT/bin/ratatoskr", "args": ["--idle-tick-ms", "200"]}
@@ -14,7 +14,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "write_file", "path": "$ROOT/bin/ratatoskr.new", "text": "#!/bin/sh\necho '{\"commit\": \"another-build\"}'\n", "mode": "755"}
 {"do": "rename", "from": "$ROOT/bin/ratatoskr.new", "to": "$ROOT/bin/ratatoskr"}
-{"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"id": "restart-when-idle"}}, "within_ms": 5000}
+{"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"key": "restart-when-idle"}}, "within_ms": 5000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "ping"}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"pid": "$PID(h)"}}}
 {"do": "expect_exit", "hub": "h", "code": 75, "within_ms": 10000}

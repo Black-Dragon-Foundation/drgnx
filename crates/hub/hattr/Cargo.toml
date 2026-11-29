@@ -17,7 +17,6 @@ runstav = { path = "../runstav", version = "0.1.0" }
 norn = { path = "../norn", version = "0.1.0" }  # the matrix and the hook rules' parser
 hrafn = { path = "../hrafn", version = "0.1.0" }  # the search rule set
 sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # ContainerImage, the container caps
-huginn = { path = "../../core/huginn", version = "0.1.0" }  # the install migration reads the retired settings.el (`migrate`)
 skipan = { path = "../../std/skipan", version = "0.1.0" }  # the levels, the TOML files and the provenance
 villa.workspace = true
 annall.workspace = true

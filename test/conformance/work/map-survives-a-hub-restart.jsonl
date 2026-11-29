@@ -1,6 +1,6 @@
 {"scenario": "work/map-survives-a-hub-restart", "requires": ["v1", "test-hooks"], "doc": "The hub restarts while a map is open: its views end with their connections, and the editor's re-subscription on the new hub answers under the new hub's id (version 1), its model a reset that holds the session the new hub resumed. Pattern B: each answer and event is the gate; the resumed session is read back with poll (agents/list), not waited for as an event that may have gone before the row subscribed."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

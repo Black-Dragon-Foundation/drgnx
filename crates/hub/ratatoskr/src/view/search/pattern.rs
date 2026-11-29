@@ -166,7 +166,7 @@ mod tests {
 
     fn put(dir: &std::path::Path, name: &str, text: &str) -> String {
         let f = dir.join(name);
-        crate::fsio::write(&f, text).unwrap();
+        eitri::fs::write(&f, text).unwrap();
         f.to_string_lossy().into_owned()
     }
 

@@ -1640,12 +1640,12 @@ mod tests {
             std::fs::create_dir_all(d).unwrap();
         }
         for f in ["a.txt", "b.txt", "sub/c.txt"] {
-            crate::fsio::write(ws.join(f), "x").unwrap();
+            eitri::fs::write(ws.join(f), "x").unwrap();
         }
         for i in 0..250 {
-            crate::fsio::write(ws.join("many").join(format!("f{i:03}.txt")), "x").unwrap();
+            eitri::fs::write(ws.join("many").join(format!("f{i:03}.txt")), "x").unwrap();
         }
-        crate::fsio::write(outside.join("secret.txt"), "x").unwrap();
+        eitri::fs::write(outside.join("secret.txt"), "x").unwrap();
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, ws.join("link")).unwrap();

@@ -14,7 +14,7 @@ fn config(text: &str) -> tempfile::TempDir {
 
 fn write(dir: &Path, text: &str) {
     let file = dir.join("settings.toml");
-    stofn::fsio::write(&file, text).unwrap();
+    eitri::fs::write(&file, text).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
@@ -429,7 +429,7 @@ fn a_group_writable_file_is_refused() {
         l.problems[0].text
     );
     std::fs::remove_dir(&file).unwrap();
-    stofn::fsio::write(&file, vec![b' '; (load::MAX_BYTES + 1) as usize]).unwrap();
+    eitri::fs::write(&file, vec![b' '; (load::MAX_BYTES + 1) as usize]).unwrap();
     let l = Settings::load(dir.path(), &Kv::default());
     assert!(
         l.problems[0].text.contains("over 1 MiB"),
@@ -479,7 +479,7 @@ fn a_link_is_followed() {
 fn the_machine_file_beats_the_user_file() {
     let dir = config("agents.default = \"user\"\nagents.history-days = 10\n");
     let machine = dir.path().join("machine.toml");
-    stofn::fsio::write(&machine, "agents.default = \"machine\"\n").unwrap();
+    eitri::fs::write(&machine, "agents.default = \"machine\"\n").unwrap();
     std::fs::set_permissions(&machine, std::fs::Permissions::from_mode(0o600)).unwrap();
     let l = Settings::load(dir.path(), &Kv::default());
     assert_eq!(l.problems, []);
@@ -694,7 +694,7 @@ fn refresh_reads_again_only_when_the_stamp_changed() {
         s.open(dir.path().to_path_buf(), db.clone());
         let told = s.refresh().await;
         assert_eq!(told.len(), 1);
-        assert_eq!(told[0]["id"], "settings-agents.mcp");
+        assert_eq!(told[0]["key"], "settings-agents.mcp");
         assert!(runstav::events::event("notice").is_some_and(|e| (e.check)(&told[0]).is_ok()));
         assert!(
             s.refresh().await.is_empty(),

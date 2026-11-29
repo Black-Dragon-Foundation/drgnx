@@ -543,7 +543,7 @@ pub fn local_use() -> crate::runners::queue::LocalUse {
 #[cfg(target_os = "linux")]
 fn own_manager() -> PathBuf {
     let uid = rustix::process::getuid().as_raw();
-    let own = crate::fsio::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let own = eitri::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
     Path::new("/sys/fs/cgroup").join(sleipnir::linux::probe::manager_cgroup(&own, uid))
 }
 
@@ -795,9 +795,9 @@ mod tests {
         for (name, kind, online) in [("BAT0", "Battery", None), ("AC", "Mains", Some("0"))] {
             let p = sys.join("class/power_supply").join(name);
             std::fs::create_dir_all(&p).unwrap();
-            crate::fsio::write(p.join("type"), format!("{kind}\n")).unwrap();
+            eitri::fs::write(p.join("type"), format!("{kind}\n")).unwrap();
             if let Some(o) = online {
-                crate::fsio::write(p.join("online"), format!("{o}\n")).unwrap();
+                eitri::fs::write(p.join("online"), format!("{o}\n")).unwrap();
             }
         }
         r.sys_root = sys.clone();
@@ -812,7 +812,7 @@ mod tests {
             )
         };
         assert_eq!(admit(&r), Err(WaitReason::OnBattery));
-        crate::fsio::write(sys.join("class/power_supply/AC/online"), "1\n").unwrap();
+        eitri::fs::write(sys.join("class/power_supply/AC/online"), "1\n").unwrap();
         assert!(admit(&r).is_ok());
     }
 
@@ -1001,13 +1001,13 @@ mod tests {
         let root = t.path().join("root");
         let outside = t.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        crate::fsio::write(outside.join("keep"), b"x").unwrap();
+        eitri::fs::write(outside.join("keep"), b"x").unwrap();
         let now = 10 * 86_400;
         let mut reg = Register::open(&root).unwrap();
         for (rel, used) in [("idle", 0), ("busy", 0), ("young", now - 60)] {
             let dir = root.join("slots-target").join(rel);
             std::fs::create_dir_all(&dir).unwrap();
-            crate::fsio::write(dir.join("f"), b"bytes").unwrap();
+            eitri::fs::write(dir.join("f"), b"bytes").unwrap();
             let item = DiskItem {
                 id: format!("build:{rel}"),
                 kind: ItemKind::BuildDir,

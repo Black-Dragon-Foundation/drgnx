@@ -28,7 +28,7 @@ mod capture {
         spec.args.extend(args.iter().map(std::ffi::OsString::from));
         spec.cwd = Some(dir.to_path_buf());
         let out = draugr::run(spec, std::time::Duration::from_secs(120)).unwrap();
-        assert!(out.status.success(), "{args:?}: {}", out.stderr);
+        assert!(out.status.success(), "{args:?}: {}", out.stderr_text());
     }
 
     // [D] pure (a temp HOME and repo, real git)

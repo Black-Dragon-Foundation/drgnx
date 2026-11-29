@@ -185,7 +185,8 @@ fn build(
     if !run.status.success() {
         return Err(format!(
             "cargo build of {label} failed ({}); is the wasm32-wasip2 target installed?\n{}",
-            run.status, run.stderr
+            run.status,
+            run.stderr_text()
         ));
     }
     install(&out)

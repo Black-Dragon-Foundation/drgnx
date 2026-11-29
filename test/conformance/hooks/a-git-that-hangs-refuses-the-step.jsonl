@@ -1,6 +1,6 @@
 {"scenario": "hooks/a-git-that-hangs-refuses-the-step", "requires": ["v1", "test-hooks"], "doc": "[C] Fail closed: a project's hooks can be guards, so a step whose project cannot be read is refused, never run with fewer hooks. The project (a stand-in git, `DRGNX_TEST_GIT`, answers for it) denies edits under `secret/**`; while that git hangs, an edit of secret/key is refused with the reject option, the agent is told git gave no answer and the chat shows the refusal; once git answers again the project's own rule refuses it and an edit elsewhere is allowed."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$ROOT/git", "mode": "755", "text": "#!/bin/sh\nif [ -e $ROOT/hang ]; then exec sleep 10; fi\ncase \"$*\" in\n  *--show-toplevel*) echo $ROOT/work ;;\n  *--max-parents=0*) echo '1700000000 0123456789abcdef0123456789abcdef01234567' ;;\n  *) exit 128 ;;\nesac\n"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"allow\" }] }\n"}

@@ -162,7 +162,7 @@ impl Root {
             ("statvfs", "1099511627776 2199023255552\n"),
         ] {
             annall::done(
-                stofn::fsio::write(q.join(f), text),
+                eitri::fs::write(q.join(f), text),
                 "write a stand-in machine file",
             );
         }
@@ -234,7 +234,7 @@ pub fn stop_detached(root: &Root) {
     let mut files = Vec::new();
     locks(root.path(), 4, &mut files);
     for f in files {
-        let text = stofn::fsio::read_to_string(&f).unwrap_or_default();
+        let text = eitri::fs::read_to_string(&f).unwrap_or_default();
         let mut it = text.split_whitespace();
         let (Some(pid), Some(start)) = (it.next(), it.next()) else {
             continue;
@@ -379,7 +379,7 @@ impl Hub {
         files.sort();
         let text = files
             .last()
-            .and_then(|f| stofn::fsio::read_to_string(f).ok())
+            .and_then(|f| eitri::fs::read_to_string(f).ok())
             .unwrap_or_default();
         // loro's block diagnostics come by the dozen per export and would push the hub's own lines out
         let lines: Vec<&str> = text
@@ -395,7 +395,7 @@ impl Hub {
 
     /// The last N lines of what the hub wrote to its stderr and stdout.
     pub fn log_tail_n(&self, n: usize) -> String {
-        let text = stofn::fsio::read_to_string(&self.log).unwrap_or_default();
+        let text = eitri::fs::read_to_string(&self.log).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
         let from = lines.len().saturating_sub(n);
         lines[from..].join("\n")
@@ -461,7 +461,7 @@ pub fn blocked_on_disk(pid: u32) -> bool {
         return false;
     };
     tasks.flatten().any(|t| {
-        stofn::fsio::read_to_string(t.path().join("stat")).is_ok_and(|s| {
+        eitri::fs::read_to_string(t.path().join("stat")).is_ok_and(|s| {
             // `pid (comm) S ...`: the state follows the last `)`, the name may hold one
             s.rsplit_once(')')
                 .is_some_and(|(_, rest)| rest.trim_start().starts_with('D'))

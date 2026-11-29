@@ -156,7 +156,7 @@ mod on {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            crate::fsio::read_to_string("/proc/sys/kernel/random/boot_id")
+            eitri::fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default()
         }

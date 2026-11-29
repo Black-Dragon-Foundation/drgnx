@@ -30,7 +30,7 @@ pub fn user_git(dir: &Path, args: &[&str]) -> Vec<u8> {
     spec.args.extend(args.iter().map(std::ffi::OsString::from));
     spec.cwd = Some(dir.to_path_buf());
     let out = draugr::run(spec, std::time::Duration::from_secs(120)).expect("git runs");
-    assert!(out.status.success(), "git {args:?}: {}", out.stderr);
+    assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
     out.stdout
 }
 

@@ -111,6 +111,7 @@ stund = { path = "../stund", version = "0.1.0" }  # the crates' timers read the 
 saman.workspace = true   # tasks, locks and results the hub means to go on past (saman::spawn, saman::delivered)
 villa.workspace = true   # the error type of every public fallible function
 annall.workspace = true  # a command's lines on stdout and stderr (crate::soft)
+spurn = { path = "../../std/spurn", version = "0.1.0" }  # the terminal's yes or no (`spurn::terminal`)
 stig.workspace = true    # the user's directories, never a HOME read
 hlaup = { path = "../hlaup", version = "0.1.0" }  # files written or copied and then run, never busy (ETXTBSY)
 tracing.workspace = true
@@ -118,7 +119,7 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 lexopt.workspace = true
 sha2.workspace = true  # the merge gate's diff hashes
-stofn = { path = "../stofn", version = "0.1.0" }  # the shims (fsio, proc, soft), the shell environment, the unpacker and the helpers that need no clock
+stofn = { path = "../stofn", version = "0.1.0" }  # the process shim (proc), the shell environment, the unpacker and the helpers that need no clock
 eykt = { path = "../eykt", version = "0.1.0" }  # the clock (one virtual clock per process), the stall watchdog, the ordered disk writer, the step snapshots, the project of a folder
 vitni = { path = "../vitni", version = "0.1.0" }  # the hub log, runtime.db (schema and opener) and its kv calls
 hattr = { path = "../hattr", version = "0.1.0" }  # the settings the hub reads itself (`settings` re-exports it)
@@ -149,9 +150,9 @@ notify.workspace = true  # the mirrors' OS watch on their folders (records::watc
 
 [dev-dependencies]
 tree-sitter.workspace = true  # tests/hrafn_parse.rs parses with Hrafn's grammars
-stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # fsio::disk (a slow disk) and exe::pin_exe_for_test
+stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # eitri::fs::disk (a slow disk) and exe::pin_exe_for_test
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
-vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # log::capture, this thread's log lines
+annall = { workspace = true, features = ["test-support"] }  # daily::capture, this thread's log lines
 skyggna = { path = "../skyggna", version = "0.1.0", features = ["test-support"] }  # marks::with_limit
 leidangr = { path = "../leidangr", version = "0.1.0", features = ["test-support"] }  # Hooks::plain_sessions, Live::started
 sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["fake-platform"] }  # the in-process runner on a double of the OS, no systemd

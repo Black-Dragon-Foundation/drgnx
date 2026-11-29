@@ -237,8 +237,7 @@ fn export(meta: &RunMeta, frames: &[Frame], to: &Path) -> villa::Result<Exported
         Ok(size)
     };
     let bytes = write().map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
-    crate::fsio::rename(&tmp, to)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
+    eitri::fs::rename(&tmp, to).map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
     Ok(Exported {
         code: code_of(&key),
         bytes,

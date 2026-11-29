@@ -521,13 +521,10 @@ const DRAIN: Duration = Duration::from_secs(5);
 fn write_infra(dir: &Path, reason: &str) {
     use std::io::Write;
     let line = format!("{}: {reason}", net::INFRA);
-    if let Ok(mut f) = crate::fsio::append(dir.join("log"), true) {
+    if let Ok(mut f) = eitri::fs::append(dir.join("log"), true) {
         annall::done(writeln!(f, "drgnx: {line}"), "writeln");
     }
-    annall::done(
-        crate::fsio::write(dir.join("why"), line),
-        "crate::fsio::write",
-    );
+    annall::done(eitri::fs::write(dir.join("why"), line), "eitri::fs::write");
 }
 
 /// What a queued job is started from, kept with it in the job store (its `job` row's `pending`; an older hub wrote it as
@@ -1318,7 +1315,7 @@ impl Runner {
         let Some(i) = self.inner.get() else {
             return vec![];
         };
-        let Ok(text) = crate::fsio::read_to_string(i.dir(id).join(PEAKS)) else {
+        let Ok(text) = eitri::fs::read_to_string(i.dir(id).join(PEAKS)) else {
             return vec![];
         };
         serde_json::from_str::<Vec<One>>(&text)

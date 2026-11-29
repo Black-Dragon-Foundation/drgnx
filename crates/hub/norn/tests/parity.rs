@@ -319,7 +319,7 @@ const TABLES: [&str; 10] = [
 ];
 
 /// The keys the schema-6 file, its migration and the schema bump keep in `meta` besides what the writers put there.
-const SCHEMA_KEYS: [&str; 4] = ["schema", "compat-read", "migrate-6-dropped", "migrate-7"];
+const SCHEMA_KEYS: [&str; 3] = ["schema", "compat-read", "instance"];
 
 /// What the comparison looks at: the writers' `meta` keys only, and the view tables in a fixed order (their rows have
 /// no rowid to be in).
@@ -358,14 +358,13 @@ struct Replayed {
 async fn run(input: &Value) -> Replayed {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("work.db");
-    {
-        let conn = Connection::open(&file).unwrap();
-        conn.execute_batch(&crate::read_file(fixtures().join("work-db-6.sql")))
-            .unwrap();
-        for sql in input["setup"].as_array().unwrap() {
-            conn.execute_batch(sql.as_str().unwrap()).unwrap();
-        }
-    }
+    let setup: Vec<&str> = input["setup"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
+    crate::seeded_work_db(&file, &setup);
     let db = CoordDb::spawn(&file);
     let count_txs = |db: &CoordDb| {
         let db = db.clone();

@@ -1,8 +1,9 @@
 //! urdr: a small SQLite store.
 //!
 //! One thread owns the connection(s) and runs closures sent over a bounded channel, so SQLite never runs on an async
-//! worker (`thread`). Read-only connections never checkpoint (`open`). Schema migrations are data (`migrate`). The
-//! public API carries no application types.
+//! worker (`thread`). Read-only connections never checkpoint (`open`). A store has one schema, as data (`migrate`): a
+//! file of another schema is deleted and made again with a new `meta.instance`, never opened (no migrations before
+//! launch). The public API carries no application types.
 //!
 //! [`graph`] is the graph store of `work.db` schema 7 (docs/develop/store.md). The graph layer is generic: kinds, link
 //! names and policy are the caller's.
@@ -17,7 +18,8 @@ pub mod wait;
 
 use std::fmt;
 
-pub use open::{Mode, StoreSpec, open_readonly, open_store};
+pub use migrate::new_instance;
+pub use open::{Mode, StoreSpec, open_readonly, open_store, reset_unless_schema};
 pub use rusqlite::{Connection, Transaction};
 pub use thread::{Handle, Store};
 
@@ -27,11 +29,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
-    /// The file's `meta.schema` is above the last known migration; nothing was written.
-    NewerSchema {
-        found: u32,
-        known: u32,
-    },
     /// The linked SQLite is older than the caller requires.
     SqliteTooOld {
         have: i32,
@@ -58,9 +55,6 @@ impl fmt::Display for Error {
         match self {
             Error::Sqlite(e) => write!(f, "sqlite: {e}"),
             Error::Io(e) => write!(f, "io: {e}"),
-            Error::NewerSchema { found, known } => {
-                write!(f, "database schema {found} is newer than the known {known}")
-            }
             Error::SqliteTooOld { have, need } => {
                 write!(f, "SQLite {have} is older than the required {need}")
             }

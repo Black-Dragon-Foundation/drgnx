@@ -101,7 +101,7 @@ pub async fn adopt(
             ));
             continue;
         };
-        let text = match crate::fsio::read_to_string(path) {
+        let text = match eitri::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) => {
                 report.problems.push(whole(path, e.to_string()));
@@ -193,6 +193,42 @@ pub async fn adopt(
         });
     }
     Ok(report)
+}
+
+/// After work.db was made again (its schema changed; `norn::schema::open_rule`), the graph's records come back from the
+/// files: every plan, spec and decision record under ROOT (the org folder) is adopted, then every ledger (a ledger's
+/// notes are about the plan beside it, so the plans go first).  The user's own switch for ledgers does not apply: they
+/// were adopted before the reset, or they are not here.  A file the deny-list keeps out is never read, and a root it
+/// denies adopts nothing.  Never called on its own: whoever runs it names the store (a sandbox's in a test).
+pub async fn readopt(
+    db: &CoordDb,
+    root: &Path,
+    deny: &norn::deny::DenyList,
+) -> villa::Result<AdoptReport> {
+    use norn::deny::{RootVerdict, Verdict};
+    if let RootVerdict::Denied { .. } = deny.check_root(root) {
+        return Err(villa::Error::new(
+            villa::Kind::Refused,
+            super::PERSONAL_NOTES_REFUSAL,
+        ));
+    }
+    let ign = super::Ignore::load(root)?;
+    let git = super::GitIgnore::load(root)?;
+    let (found, _skipped) = super::discover(root, None, &ign, &git);
+    let mut paths: Vec<(bool, PathBuf)> = found
+        .into_iter()
+        .filter(|f| {
+            matches!(
+                f.kind,
+                RecordKind::Plans | RecordKind::Specs | RecordKind::Decisions | RecordKind::Ledgers
+            )
+        })
+        .filter(|f| matches!(deny.check(&f.path), Verdict::Allowed | Verdict::OptedIn))
+        .map(|f| (f.kind == RecordKind::Ledgers, f.path))
+        .collect();
+    paths.sort();
+    let paths: Vec<PathBuf> = paths.into_iter().map(|(_, p)| p).collect();
+    adopt(db, root, &paths, false, true).await
 }
 
 /// Whether the file at PATH is a mirror (a row that is not detached).

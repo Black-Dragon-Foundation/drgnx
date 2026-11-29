@@ -230,14 +230,14 @@ pub fn fetched(env: &runstav::paths::Env) -> Vec<hrafn::chunk::worker::Fetched> 
             continue;
         };
         let (Ok(chunks_scm), true) = (
-            crate::fsio::read_to_string(dir.join(chunks)),
+            eitri::fs::read_to_string(dir.join(chunks)),
             entry.lib.is_file(),
         ) else {
             continue;
         };
         // the references' queries are `queries/tags.scm` unless the manifest names another file; a pack may have none
         let tags_scm =
-            crate::fsio::read_to_string(dir.join(h.tags.as_deref().unwrap_or("queries/tags.scm")))
+            eitri::fs::read_to_string(dir.join(h.tags.as_deref().unwrap_or("queries/tags.scm")))
                 .ok();
         out.push(Fetched {
             spec: hrafn::chunk::worker::WorkerSpec {
@@ -248,7 +248,7 @@ pub fn fetched(env: &runstav::paths::Env) -> Vec<hrafn::chunk::worker::Fetched> 
             },
             init: Init {
                 // the fold ranges' query is `queries/folds.scm` when the pack has one, else its `tags.scm`'s definitions
-                folds_scm: crate::fsio::read_to_string(dir.join("queries/folds.scm")).ok(),
+                folds_scm: eitri::fs::read_to_string(dir.join("queries/folds.scm")).ok(),
                 ..Init::from_manifest(&m, chunks_scm, tags_scm)
             },
             extensions: m.files.extensions.clone(),
@@ -348,7 +348,7 @@ pub mod fixture {
             .expect("c-sharp is in the lock");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp");
         let m = skald::builtin::get("csharp").expect("the csharp pack");
-        let read = |f: &str| crate::fsio::read_to_string(dir.join(f)).unwrap();
+        let read = |f: &str| eitri::fs::read_to_string(dir.join(f)).unwrap();
         hrafn::chunk::worker::install(
             vec![Fetched {
                 spec: WorkerSpec {

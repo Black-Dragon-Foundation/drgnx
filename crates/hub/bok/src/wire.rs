@@ -136,7 +136,7 @@ impl Message {
                 msg_id: format!("{session}-{n}"),
                 session: session.to_string(),
                 username: "drgnx".into(),
-                date: crate::log::rfc3339(crate::clock::wall_secs() as u64),
+                date: stund::rfc3339(crate::clock::wall_secs() as u64),
                 msg_type: msg_type.to_string(),
                 version: "5.3".into(),
             },

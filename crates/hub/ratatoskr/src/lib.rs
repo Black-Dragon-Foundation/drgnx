@@ -14,7 +14,6 @@
 //! - [`cli`]: the command line (`serve`, `ensure`, `stop`, `status`, `doctor`, `restart`, `version`, `methods`,
 //!   `mcp-bridge`, `store`) and
 //!   the exit codes.
-//! - [`store_cli`]: `store migrate-check` (a copy migrated to schema 7, counts only) and `store restore-pre7`.
 //! - [`supervise`]: `ensure` (a transient systemd unit, launchd or a detached process) and `stop`.
 //! - [`client`]: the blocking client those commands use (a raw ping, a proven user connection).
 //! - [`idle`]: restart-when-idle: the binary on disk changed, restart between turns.
@@ -114,7 +113,7 @@ pub mod exec;
 pub mod extensions;
 pub mod forecast;
 pub mod front;
-pub use stofn::{fsio, proc, shell_env};
+pub use stofn::{proc, shell_env};
 pub mod gateway;
 pub mod git_actions;
 pub use stjorn::graph;
@@ -126,7 +125,7 @@ pub mod idle;
 pub mod job_cli;
 pub mod jobs_cli;
 pub mod lock;
-pub use vitni::log;
+pub use annall::daily as log;
 pub mod machines_cli;
 pub use stjorn::manager;
 pub mod matrix_gate;
@@ -162,7 +161,6 @@ pub use stofn::shape;
 pub mod stages;
 pub mod stall;
 pub use stjorn::store;
-pub mod store_cli;
 pub mod supervise;
 pub use stjorn::supervisor;
 pub mod term;

@@ -66,7 +66,7 @@ fn the_history_set_names_real_commits_with_their_subjects() {
                 o.status.success(),
                 "{}: no commit {sha}: {}",
                 q.id,
-                o.stderr.trim()
+                o.stderr_text().trim()
             );
             assert_eq!(
                 String::from_utf8_lossy(&o.stdout).trim(),

@@ -37,7 +37,7 @@ fn scripted_hub() {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     // a socket left by an earlier run, when there is one
     annall::done(std::fs::remove_file(&socket), "remove an old socket");
-    stofn::fsio::write(socket.with_extension("cap"), CAP).unwrap();
+    eitri::fs::write(socket.with_extension("cap"), CAP).unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
     for stream in listener.incoming().flatten() {
         saman::spawn_thread("scripted-hub", move || serve(stream)).unwrap();
@@ -130,7 +130,7 @@ fn rows(dir: &Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         let path = dir.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        stofn::fsio::write(path, text).unwrap();
+        eitri::fs::write(path, text).unwrap();
     }
 }
 
@@ -308,7 +308,7 @@ const BAD_PARAMS_ROW: &str = r#"{"scenario": "params/bad", "requires": ["v1"], "
 
 fn registry(dir: &Path, methods: Value) -> PathBuf {
     let path = dir.join("methods.json");
-    stofn::fsio::write(&path, json!({"proto": 1, "methods": methods}).to_string()).unwrap();
+    eitri::fs::write(&path, json!({"proto": 1, "methods": methods}).to_string()).unwrap();
     path
 }
 
@@ -369,7 +369,7 @@ fn class_matrix_calls_every_method_from_every_class_and_the_ending_ones_last() {
     let hub = wrapper(dir.path());
     let table = |name: &str, t: Value| {
         let path = dir.path().join(name);
-        stofn::fsio::write(&path, t.to_string()).unwrap();
+        eitri::fs::write(&path, t.to_string()).unwrap();
         path
     };
     // t/end ends the hub when a user calls it: sent last, in a hub of its own, or t/user after it would fail

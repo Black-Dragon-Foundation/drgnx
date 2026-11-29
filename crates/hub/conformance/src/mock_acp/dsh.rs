@@ -78,7 +78,7 @@ fn read(argv: &[String]) -> Result<Overlay, String> {
     let Some(file) = patch_file(argv) else {
         return Ok(o);
     };
-    let text = stofn::fsio::read_to_string(file)
+    let text = eitri::fs::read_to_string(file)
         .map_err(|e| format!("failed to read overlay {file}: {e}"))?;
     let value = |item: &[&str], key: &str| {
         item.iter()

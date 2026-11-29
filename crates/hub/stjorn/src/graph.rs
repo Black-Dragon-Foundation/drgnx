@@ -98,7 +98,6 @@ fn fail(e: WriteError) -> Error {
     let (code, message) = match &e {
         WriteError::Refused(text) => (ErrorCode::InvalidParams, text.clone()),
         WriteError::Conflict(_) => (ErrorCode::InvalidParams, e.to_string()),
-        WriteError::ReadOnly { .. } => (ErrorCode::Schema, e.to_string()),
         WriteError::Retryable(_) => (ErrorCode::Internal, "work.db is busy; retry".into()),
         WriteError::NotReady(text) => (ErrorCode::Internal, text.clone()),
         WriteError::Closed | WriteError::Sql(_) => {
@@ -1945,7 +1944,7 @@ async fn backup_now(tools: &Coord, dirs: Option<&StoreDirs>) -> Result<Value, Er
 /// in `status.store`, and never fails the `work.db` copy.
 pub async fn run_backup(g: &GraphStore, hub: Option<&Path>) -> api::BackupAnswer {
     let dir = data_dir(g).join("backup");
-    let day: String = vitni::log::rfc3339(now() as u64)
+    let day: String = stund::rfc3339(now() as u64)
         .chars()
         .take(10)
         .filter(char::is_ascii_digit)

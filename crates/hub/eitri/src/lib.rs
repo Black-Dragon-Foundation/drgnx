@@ -16,6 +16,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+pub mod fs;
 mod open;
 mod read;
 mod trusted;

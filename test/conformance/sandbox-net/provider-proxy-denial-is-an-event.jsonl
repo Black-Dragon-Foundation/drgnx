@@ -1,6 +1,6 @@
 {"scenario": "sandbox-net/provider-proxy-denial-is-an-event", "requires": ["v1", "test-hooks"], "doc": "A host not on a session's provider allowlist is refused (403) by its proxy and becomes one store event (kind status, the session as its agent, data proxy-denied with the session and the host:port), once per host per session however often it is tried, and never a card."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h"}

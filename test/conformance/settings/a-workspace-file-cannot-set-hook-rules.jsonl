@@ -1,6 +1,6 @@
 {"scenario": "settings/a-workspace-file-cannot-set-hook-rules", "requires": ["v1"], "doc": "[B] The hub takes a project's plugin list, hook rules and off list only as the user's own project set (config/settings, source workspace: the editor sends what the user's private workspace file holds; a repository's shared file is refused by the editor, which the ERT row drgnx-settings-workspace/shared-still-refuses-it holds). A bad rule refuses the whole set at its JSON path, and a setting that is global stays refused in a project's set."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"project": "alpha", "overrides": [{"name": "agents.plugins", "source": "workspace", "value": ["deny-rm"]}, {"name": "agents.hook-rules-off", "source": "workspace", "value": ["no-force-push"]}, {"name": "agents.hook-rules", "source": "workspace", "value": [{"id": "mine", "point": "before-tool", "tool-kinds": ["execute"], "command": "^rm ", "verdict": "deny", "reason": "no rm here"}]}]}}}

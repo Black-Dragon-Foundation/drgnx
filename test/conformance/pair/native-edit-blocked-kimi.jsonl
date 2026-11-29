@@ -1,6 +1,6 @@
 {"scenario": "pair/native-edit-blocked-kimi", "requires": ["v1", "linux", "real-sandbox"], "doc": "Gated (B), a release hub. A Kimi chat in your project tries a native write of the checkout (its own process writing README, as its Bash tool would): the read-only bind refuses it with EROFS, and README is unchanged. Its edits go through the drgnx edit tools (the door)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "set -e; mkdir -p $ROOT/project $HOME/.local/bin $HOME/.local/lib/node_modules/kimi-code; cp $MOCK $HOME/.local/lib/node_modules/kimi-code/ratatoskr-mock; ln -s $HOME/.local/lib/node_modules/kimi-code/ratatoskr-mock $HOME/.local/bin/ratatoskr-mock; echo readme > $ROOT/project/README"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-kimi = { command = [\"ratatoskr-mock\", \"acp\", \"--as\", \"kimi\"], provider = \"kimi\" } }\n"}
 {"do": "start", "hub": "h", "env": {"PATH": "$HOME/.local/bin:/usr/bin:/bin"}}

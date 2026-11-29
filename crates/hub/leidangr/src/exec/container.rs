@@ -515,7 +515,7 @@ mod name_and_pull_tests {
             Some("localhost/drgnx-px:11bb"),
         );
         assert_eq!(n, 2);
-        let said = crate::fsio::read_to_string(&log).unwrap();
+        let said = eitri::fs::read_to_string(&log).unwrap();
         assert!(
             said.contains("ps -a --filter label=drgnx.owner=aaaa1111"),
             "{said}"

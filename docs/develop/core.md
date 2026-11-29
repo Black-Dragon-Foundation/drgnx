@@ -1,5 +1,11 @@
 # The drgnx core
 
+> **Retired (the Emacs framework).** This page describes the Emacs core (`core/*.el`, the module system, the Lisp
+> registry), which is no longer in the repository. Its claims about modules ("every module can be turned off", what a
+> teardown undoes) are about that code and are not kept true. The Rust editor's commands are in the registry (`bod`),
+> its settings in `skipan`, its extensions in `sattr`; see [architecture.md](architecture.md). The page stays only until
+> its remaining parts are moved or deleted.
+
 The core is what every drgnx session loads before any module: paths, staged hooks, the no-prompt guard, the
 command registry and every surface generated from it, the command palette, and a minimal module system. It uses
 no third-party packages. Boot it with `emacs --init-directory <checkout>/init` — or in a harness session with

@@ -1,6 +1,6 @@
 {"scenario": "plugins/approve-enables", "requires": ["v1"], "doc": "[B] plugins/approve with the hash the list showed makes the plugin approved and its card goes; the hub keeps the approval in runtime.db. plugins/disable switches it off until it is approved again."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "write_file", "path": "$ROOT/src/plugin.json", "json": {"name": "alpha", "version": "1.0.0"}}
 {"do": "write_file", "path": "$ROOT/src/plugin.wasm", "text": "wasm-one"}
 {"do": "start", "hub": "h"}

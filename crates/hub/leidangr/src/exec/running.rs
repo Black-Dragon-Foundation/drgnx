@@ -445,7 +445,7 @@ impl Inner {
                 gleipnir::read_status(
                     fd,
                     &|| {
-                        crate::fsio::read_to_string(&log)
+                        eitri::fs::read_to_string(&log)
                             .map(|t| t.lines().next().unwrap_or("").to_string())
                             .unwrap_or_default()
                     },

@@ -12,7 +12,11 @@ use std::sync::Arc;
 
 fn git(dir: &Path, args: &[&str]) {
     let o = crate::gitfx::out(dir, args);
-    assert!(o.status.success(), "git {args:?}: {}", o.stderr.trim());
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        o.stderr_text().trim()
+    );
 }
 
 fn write(root: &Path, rel: &str, bytes: &[u8]) {

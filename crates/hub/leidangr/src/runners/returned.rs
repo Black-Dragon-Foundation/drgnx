@@ -618,13 +618,13 @@ pub fn take_back(
     use super::queue::returned_file;
     let mut lines = Vec::new();
     for what in ["patch", "outputs"] {
-        if let Ok(left) = crate::fsio::read_to_string(returned_file(dir, what, ".left")) {
+        if let Ok(left) = eitri::fs::read_to_string(returned_file(dir, what, ".left")) {
             lines.extend(
                 left.lines()
                     .map(|l| format!("the runner left out of its {what}: {l}")),
             );
         }
-        if let Ok(size) = crate::fsio::read_to_string(returned_file(dir, what, ".kept")) {
+        if let Ok(size) = eitri::fs::read_to_string(returned_file(dir, what, ".kept")) {
             lines.push(format!(
                 "its {what} ({} bytes) is over the limit and stayed on runner {}",
                 size.trim(),
@@ -750,11 +750,11 @@ fn apply(
         if let Some(parent) = at.parent() {
             std::fs::create_dir_all(parent).map_err(io)?;
         }
-        crate::fsio::write(&at, b).map_err(io)?;
+        eitri::fs::write(&at, b).map_err(io)?;
     }
     std::fs::create_dir_all(scratch).map_err(io)?;
     let file = scratch.with_extension("patch");
-    crate::fsio::write(&file, bytes).map_err(io)?;
+    eitri::fs::write(&file, bytes).map_err(io)?;
     // no repository is looked for above the scratch folder: the patch applies to its files alone
     let out = crate::proc::Command::new("git")
         .args(["apply", "--whitespace=nowarn", "-p1"])
@@ -970,7 +970,7 @@ mod tests {
         let (d, fd) = job_dir();
         let outside = tempfile::tempdir().unwrap();
         let sentinel = outside.path().join("sentinel");
-        crate::fsio::write(&sentinel, "keep").unwrap();
+        eitri::fs::write(&sentinel, "keep").unwrap();
         symlink(outside.path(), d.path().join("reports")).unwrap();
         symlink(&sentinel, d.path().join("out.txt")).unwrap();
 
@@ -990,7 +990,7 @@ mod tests {
                 .unwrap()
                 .is_file()
         );
-        assert_eq!(crate::fsio::read_to_string(&sentinel).unwrap(), "keep");
+        assert_eq!(eitri::fs::read_to_string(&sentinel).unwrap(), "keep");
         // a nested path gets its folders, beneath the job's folder only
         assert_eq!(
             write(fd.as_fd(), b"a/b/c.txt", b"c").unwrap(),
@@ -1292,13 +1292,13 @@ mod tests {
         );
         for d in [&tree, &base, &copy] {
             fs::create_dir_all(d.join("src")).unwrap();
-            crate::fsio::write(d.join("README"), "one\n").unwrap();
-            crate::fsio::write(d.join("src/a.rs"), "fn a() {}\n").unwrap();
+            eitri::fs::write(d.join("README"), "one\n").unwrap();
+            eitri::fs::write(d.join("src/a.rs"), "fn a() {}\n").unwrap();
         }
         fs::create_dir(&job).unwrap();
         change(&copy);
         let c = sleipnir::sync::returned::changes(&base, &copy, &["**".to_string()]).unwrap();
-        crate::fsio::write(
+        eitri::fs::write(
             super::super::queue::returned_file(&job, "patch", ""),
             c.patch,
         )
@@ -1320,8 +1320,8 @@ mod tests {
     #[test]
     fn a_returned_patch_is_applied_and_told_once() {
         let (_t, tree, job) = returned(|c| {
-            crate::fsio::write(c.join("README"), "one\ntwo\n").unwrap();
-            crate::fsio::write(c.join("src/b.rs"), "fn b() {}\n").unwrap();
+            eitri::fs::write(c.join("README"), "one\ntwo\n").unwrap();
+            eitri::fs::write(c.join("src/b.rs"), "fn b() {}\n").unwrap();
             fs::remove_file(c.join("src/a.rs")).unwrap();
         });
         let told = std::cell::RefCell::new(Vec::new());
@@ -1329,7 +1329,7 @@ mod tests {
             assert_eq!(at, tree.as_path());
             // told before any file is written
             assert_eq!(
-                crate::fsio::read_to_string(at.join("README")).unwrap(),
+                eitri::fs::read_to_string(at.join("README")).unwrap(),
                 "one\n"
             );
             told.borrow_mut().push(w.to_vec());
@@ -1338,11 +1338,11 @@ mod tests {
         let lines = take_back(&job, &back(&tree), false, &record);
         assert_eq!(lines, vec!["runner desk's changes were applied to 3 files"]);
         assert_eq!(
-            crate::fsio::read_to_string(tree.join("README")).unwrap(),
+            eitri::fs::read_to_string(tree.join("README")).unwrap(),
             "one\ntwo\n"
         );
         assert_eq!(
-            crate::fsio::read_to_string(tree.join("src/b.rs")).unwrap(),
+            eitri::fs::read_to_string(tree.join("src/b.rs")).unwrap(),
             "fn b() {}\n"
         );
         assert!(!tree.join("src/a.rs").exists());
@@ -1364,8 +1364,8 @@ mod tests {
     #[test]
     fn a_patch_against_a_file_changed_since_is_kept_for_review() {
         let (_t, tree, job) =
-            returned(|c| crate::fsio::write(c.join("README"), "one\ntwo\n").unwrap());
-        crate::fsio::write(tree.join("README"), "mine\n").unwrap();
+            returned(|c| eitri::fs::write(c.join("README"), "one\ntwo\n").unwrap());
+        eitri::fs::write(tree.join("README"), "mine\n").unwrap();
         let record = |_: &Path, _: &Writes| -> Result<(), String> { panic!("nothing is applied") };
         let lines = take_back(&job, &back(&tree), false, &record);
         assert!(
@@ -1377,11 +1377,11 @@ mod tests {
             "  not applied: README: changed since the job was submitted"
         );
         assert_eq!(
-            crate::fsio::read_to_string(tree.join("README")).unwrap(),
+            eitri::fs::read_to_string(tree.join("README")).unwrap(),
             "mine\n"
         );
         // a shared runner's changes are never applied, whatever they are
-        crate::fsio::write(tree.join("README"), "one\n").unwrap();
+        eitri::fs::write(tree.join("README"), "one\n").unwrap();
         let shared = Back {
             trust: RunnerTrust::Shared,
             ..back(&tree)
@@ -1392,7 +1392,7 @@ mod tests {
             "{lines:?}"
         );
         assert_eq!(
-            crate::fsio::read_to_string(tree.join("README")).unwrap(),
+            eitri::fs::read_to_string(tree.join("README")).unwrap(),
             "one\n"
         );
     }
@@ -1403,14 +1403,14 @@ mod tests {
         let (_t, tree, job) = returned(|_| {});
         let t = tempfile::tempdir().unwrap();
         fs::create_dir_all(t.path().join("dist")).unwrap();
-        crate::fsio::write(t.path().join("dist/app.txt"), "built\n").unwrap();
+        eitri::fs::write(t.path().join("dist/app.txt"), "built\n").unwrap();
         let o = sleipnir::sync::returned::outputs(t.path(), &["dist/**".to_string()]).unwrap();
-        crate::fsio::write(
+        eitri::fs::write(
             super::super::queue::returned_file(&job, "outputs", ""),
             o.tar,
         )
         .unwrap();
-        crate::fsio::write(
+        eitri::fs::write(
             super::super::queue::returned_file(&job, "patch", ".left"),
             "logo.png: a binary file\n",
         )
@@ -1425,7 +1425,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            crate::fsio::read_to_string(job.join("outputs/dist/app.txt")).unwrap(),
+            eitri::fs::read_to_string(job.join("outputs/dist/app.txt")).unwrap(),
             "built\n"
         );
     }

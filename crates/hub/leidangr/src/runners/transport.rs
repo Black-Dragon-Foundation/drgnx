@@ -502,7 +502,7 @@ mod openssh_impl {
             {
                 continue;
             }
-            let Ok(log) = stofn::fsio::read_to_string(e.path().join("log")) else {
+            let Ok(log) = eitri::fs::read_to_string(e.path().join("log")) else {
                 continue;
             };
             match classify_stderr(&log) {

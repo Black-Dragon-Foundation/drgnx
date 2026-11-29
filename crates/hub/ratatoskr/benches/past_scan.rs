@@ -38,7 +38,7 @@ fn write_files(home: &Path) {
                     "message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}),
             );
             let file = dir.join(format!("{id}.jsonl"));
-            ratatoskr::fsio::write(&file, text).unwrap();
+            eitri::fs::write(&file, text).unwrap();
             // sessions of the past, as most of a real folder is (a file changed within the hour keeps its folder hot)
             eitri::open_existing(&file)
                 .map_err(std::io::Error::from)

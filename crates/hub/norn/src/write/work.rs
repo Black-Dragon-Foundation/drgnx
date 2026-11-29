@@ -2,7 +2,7 @@
 //! detail, a worktree's base.  The hub writes them as `("hub", Class::System)`; an agent, a user connection or the
 //! scan never does, so each writer refuses any other author and nothing is written.
 
-use crate::migrate9::ORIGINS;
+use crate::schema::ORIGINS;
 use crate::store::{CoordError, WTx};
 use serde::{Deserialize, Serialize};
 use serde_json::json;

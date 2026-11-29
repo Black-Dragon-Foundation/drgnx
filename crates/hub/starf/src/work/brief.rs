@@ -26,7 +26,7 @@ fn title_of(c: &urdr::Connection, id: &str) -> Result<String, CoordError> {
 
 /// The wave of the plan file PATH that holds task NUMBER.
 fn wave_of(path: &str, number: &str) -> Option<String> {
-    let text = crate::fsio::read_to_string(std::path::Path::new(path)).ok()?;
+    let text = eitri::fs::read_to_string(std::path::Path::new(path)).ok()?;
     let plan = saga::record::parse_plan(&text, path).ok()?;
     plan.waves
         .into_iter()

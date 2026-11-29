@@ -1,6 +1,6 @@
 {"scenario": "messages/a-sender-is-refused", "requires": ["v1"], "doc": "One writer: a message's sender is its connection's, never a param. The user's messages/send with sender is invalid-params (path sender); a service connection's is refused before it (the method is the user's: not-allowed); neither writes anything. The user's send without one goes through as the user's."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "s", "hub": "h", "as": "service"}

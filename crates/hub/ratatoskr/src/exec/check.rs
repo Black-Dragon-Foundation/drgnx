@@ -193,7 +193,7 @@ pub(crate) async fn green(
             let mut overlay_text = None;
             if let Some(dir) = overlay_dir {
                 fz.pack_overlay = sync::freeze_pack_overlay(&dir, &store)?;
-                overlay_text = crate::fsio::read_to_string(dir.join("jobs.toml")).ok();
+                overlay_text = eitri::fs::read_to_string(dir.join("jobs.toml")).ok();
             }
             Ok((fz, overlay_text))
         })
@@ -386,7 +386,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             let mut overlay_text = None;
             if let Some(dir) = overlay_dir {
                 fz.pack_overlay = sync::freeze_pack_overlay(&dir, &store)?;
-                overlay_text = crate::fsio::read_to_string(dir.join("jobs.toml")).ok();
+                overlay_text = eitri::fs::read_to_string(dir.join("jobs.toml")).ok();
             }
             Ok((fz, overlay_text))
         })

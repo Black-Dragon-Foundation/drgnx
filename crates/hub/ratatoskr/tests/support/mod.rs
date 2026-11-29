@@ -35,9 +35,9 @@ impl Root {
         // quiet, and a disk with room, whatever the build machine's own state (a full desktop disk paused tier 2)
         let q = dir.path().join("q");
         std::fs::create_dir_all(q.join("devices/system/cpu")).unwrap();
-        ratatoskr::fsio::write(q.join("devices/system/cpu/online"), "0-3\n").unwrap();
-        ratatoskr::fsio::write(q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
-        ratatoskr::fsio::write(q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
+        eitri::fs::write(q.join("devices/system/cpu/online"), "0-3\n").unwrap();
+        eitri::fs::write(q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
+        eitri::fs::write(q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
         Root { dir, extra: vec![] }
     }
 
@@ -176,7 +176,7 @@ impl Hub {
     }
 
     pub fn stderr_text(&self) -> String {
-        ratatoskr::fsio::read_to_string(&self.stderr).unwrap_or_default()
+        eitri::fs::read_to_string(&self.stderr).unwrap_or_default()
     }
 
     pub fn term(&mut self) {

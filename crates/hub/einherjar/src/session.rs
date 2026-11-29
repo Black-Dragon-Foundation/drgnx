@@ -2393,7 +2393,7 @@ pub async fn move_session(
 /// reducer as the agent's `session/update` JSON; each counts once, and nothing may panic.
 #[cfg(feature = "fuzzing")]
 pub fn fuzz_apply(updates: &[Value]) {
-    let mut st = State::new();
+    let mut st = State::with_core(Arc::new(Mutex::new(TurnCore::new())));
     for u in updates {
         st.apply(u);
     }

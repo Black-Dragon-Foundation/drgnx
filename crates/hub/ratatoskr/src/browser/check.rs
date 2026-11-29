@@ -50,9 +50,9 @@ pub fn write(env: &Env, result: &CheckResult) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    crate::fsio::write(&tmp, serde_json::to_vec(result)?)?;
+    eitri::fs::write(&tmp, serde_json::to_vec(result)?)?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    crate::fsio::rename(&tmp, &path)
+    eitri::fs::rename(&tmp, &path)
 }
 
 /// The last result, when there is one and it reads.
@@ -69,7 +69,7 @@ fn failed(browser: Option<Value>, why: String) -> CheckResult {
         sys_missed: false,
         screenshot_bytes: 0,
         why: Some(why),
-        at: crate::log::rfc3339(now()),
+        at: stund::rfc3339(now()),
     }
 }
 
@@ -267,7 +267,7 @@ async fn session(
         sys_missed,
         screenshot_bytes: screenshot,
         why: (screenshot == 0).then(|| "the screenshot was empty".to_owned()),
-        at: crate::log::rfc3339(now()),
+        at: stund::rfc3339(now()),
     })
 }
 
@@ -440,7 +440,7 @@ mod tests {
         let failed = failed(None, "no browser".into());
         write(&env, &failed).unwrap();
         assert_eq!(read(&env).unwrap().why.as_deref(), Some("no browser"));
-        crate::fsio::write(result_path(&env), b"{").unwrap();
+        eitri::fs::write(result_path(&env), b"{").unwrap();
         assert!(read(&env).is_none());
     }
 

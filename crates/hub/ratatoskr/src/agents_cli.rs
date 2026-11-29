@@ -466,9 +466,9 @@ fn handle(
             if session.is_empty() || transcript.is_empty() || !events::stop_asked(input, &listed) {
                 return Ok(Done::allow());
             }
-            let text = crate::fsio::read_to_string(transcript)?;
+            let text = eitri::fs::read_to_string(transcript)?;
             let stamp = events::stamp_path(&state, "stop", session);
-            let was: u64 = crate::fsio::read_to_string(&stamp)
+            let was: u64 = eitri::fs::read_to_string(&stamp)
                 .ok()
                 .and_then(|t| t.trim().parse().ok())
                 .unwrap_or(0);
@@ -478,7 +478,7 @@ fn handle(
             if let Some(dir) = stamp.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            crate::fsio::write(&stamp, now.to_string())?;
+            eitri::fs::write(&stamp, now.to_string())?;
             Ok(Done {
                 rule: "stop-asked".into(),
                 fired: vec!["stop-asked".into()],
@@ -560,7 +560,7 @@ fn stats(env: &Env, since: Option<&str>, as_json: bool) -> i32 {
         }
     };
     let path = log::path(&runstav::paths::state_dir(env));
-    let text = match crate::fsio::read_to_string(&path) {
+    let text = match eitri::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
@@ -639,16 +639,16 @@ fn run_setup(
         return 1;
     }
     let stdin = std::io::stdin();
-    match crate::graph_cli::confirm(yes, stdin.is_terminal()) {
-        crate::graph_cli::Confirm::Go => {}
-        crate::graph_cli::Confirm::Refuse => {
+    match spurn::terminal::confirm(yes, stdin.is_terminal()) {
+        spurn::terminal::Confirm::Go => {}
+        spurn::terminal::Confirm::Refuse => {
             annall::err_line(
                 "ratatoskr agents setup: run it in a terminal to confirm, or pass --yes",
             );
             return 2;
         }
-        crate::graph_cli::Confirm::Ask => {
-            if !crate::graph_cli::ask(
+        spurn::terminal::Confirm::Ask => {
+            if !spurn::terminal::ask(
                 "Write these changes?",
                 &mut stdin.lock(),
                 &mut annall::raw_err(),

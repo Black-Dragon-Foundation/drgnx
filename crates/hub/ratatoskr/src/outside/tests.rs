@@ -41,7 +41,7 @@ fn repo(dir: &Path, name: &str) -> PathBuf {
     let r = dir.join(name);
     std::fs::create_dir_all(&r).unwrap();
     git(&r, &["init", "-q", "-b", "main"]);
-    crate::fsio::write(r.join("README"), name).unwrap();
+    eitri::fs::write(r.join("README"), name).unwrap();
     git(&r, &["add", "."]);
     git(&r, &["commit", "-q", "-m", "first"]);
     std::fs::canonicalize(r).unwrap()
@@ -310,7 +310,7 @@ fn an_agent_connection_cannot_bind() {
         json!({"id": 2, "method": "outside/unbind", "params": {"id": "binding:claude-0123456789ab"}}),
         json!({"id": 3, "method": "outside/bindings", "params": {}}),
     ] {
-        match crate::dispatch::prelude(Class::Agent, 1, None, &line.to_string()) {
+        match crate::dispatch::prelude(Class::Agent, 1, &line.to_string()) {
             Err(crate::dispatch::ErrorAnswerOrDrop::Refused(r)) => {
                 assert_eq!(r.error.code, ErrorCode::NotAllowed, "{line}")
             }
@@ -825,7 +825,7 @@ fn records_write_on_a_users_spec_asks_and_writes_nothing() {
         let mine = w.project(&w.root).await;
         let (spec, version) = w.user_spec(&mine, "docs/specs/org/users.md").await;
         let file = w.root.join("docs/specs/org/users.md");
-        let before = crate::fsio::read_to_string(&file).unwrap();
+        let before = eitri::fs::read_to_string(&file).unwrap();
         w.bind("claude", &w.root, "worker").await;
         let a = w.attach(&w.root).await;
         let read = w
@@ -847,7 +847,7 @@ fn records_write_on_a_users_spec_asks_and_writes_nothing() {
             "{e}"
         );
         assert_eq!(w.cards().await, 1);
-        assert_eq!(crate::fsio::read_to_string(&file).unwrap(), before);
+        assert_eq!(eitri::fs::read_to_string(&file).unwrap(), before);
         let again = w
             .tool(&a.who, "records_read", json!({"record": spec}))
             .await

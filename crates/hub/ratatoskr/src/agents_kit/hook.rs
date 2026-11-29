@@ -255,14 +255,14 @@ pub fn worktrees_of(root: &Path) -> Vec<PathBuf> {
         dot
     } else {
         // a linked worktree: `.git` names its folder in the common one, whose `commondir` leads back
-        let Some(own) = crate::fsio::read_to_string(&dot).ok().and_then(|t| {
+        let Some(own) = eitri::fs::read_to_string(&dot).ok().and_then(|t| {
             t.trim()
                 .strip_prefix("gitdir:")
                 .map(|g| root.join(g.trim()))
         }) else {
             return Vec::new();
         };
-        match crate::fsio::read_to_string(own.join("commondir")) {
+        match eitri::fs::read_to_string(own.join("commondir")) {
             Ok(c) => own.join(c.trim()),
             Err(_) => return Vec::new(),
         }
@@ -272,7 +272,7 @@ pub fn worktrees_of(root: &Path) -> Vec<PathBuf> {
     };
     let mut out: Vec<PathBuf> = entries
         .flatten()
-        .filter_map(|e| crate::fsio::read_to_string(e.path().join("gitdir")).ok())
+        .filter_map(|e| eitri::fs::read_to_string(e.path().join("gitdir")).ok())
         .filter_map(|g| Path::new(g.trim()).parent().map(Path::to_path_buf))
         .collect();
     out.sort();

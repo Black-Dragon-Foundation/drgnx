@@ -17,7 +17,7 @@ impl Inner {
     /// summary and rows of its log that [`Inner::finish`] wrote beside it ([`Recorded`], an output). None while it runs,
     /// and between the store's end and that record, so a reader never sees an end without its summary.
     pub(super) fn end(&self, id: &str) -> Option<End> {
-        let text = crate::fsio::read_to_string(self.dir(id).join(RECORDED)).ok()?;
+        let text = eitri::fs::read_to_string(self.dir(id).join(RECORDED)).ok()?;
         let rec: Recorded = serde_json::from_str(&text).ok()?;
         let j = self.queue.job(id)?;
         let e = j.phase.ended()?;
@@ -32,7 +32,7 @@ impl Inner {
 
     /// The files [`MOVED`] names, when job ID's tree moved while it ran.
     pub(super) fn moved(&self, id: &str) -> Option<Vec<String>> {
-        let text = crate::fsio::read_to_string(self.dir(id).join(MOVED)).ok()?;
+        let text = eitri::fs::read_to_string(self.dir(id).join(MOVED)).ok()?;
         Some(text.lines().map(String::from).collect())
     }
 
@@ -230,12 +230,12 @@ impl Inner {
         std::fs::create_dir_all(&dir).map_err(|e| setup(format!("{}: {e}", dir.display())))?;
         if let Some((f, snap)) = &facts {
             annall::done(
-                crate::fsio::write(dir.join(FACTS), serde_json::to_vec(f).unwrap_or_default()),
-                "crate::fsio::write",
+                eitri::fs::write(dir.join(FACTS), serde_json::to_vec(f).unwrap_or_default()),
+                "eitri::fs::write",
             );
             annall::done(
-                crate::fsio::write(dir.join(SNAP), serde_json::to_vec(snap).unwrap_or_default()),
-                "crate::fsio::write",
+                eitri::fs::write(dir.join(SNAP), serde_json::to_vec(snap).unwrap_or_default()),
+                "eitri::fs::write",
             );
         }
         // The user's servers (no time box: the editor's, which run for days) never queue: they enter the job store
@@ -527,7 +527,7 @@ impl Inner {
             };
             let dir = self.dir(&id);
             let write = |name: &str, text: &str| {
-                if let Err(e) = crate::fsio::write(dir.join(name), text) {
+                if let Err(e) = eitri::fs::write(dir.join(name), text) {
                     tracing::warn!("job {id}: {name} not written: {e}");
                 }
             };
@@ -578,7 +578,7 @@ impl Inner {
                 let lines = crate::runners::returned::take_back(&dir, &back, held, &record);
                 if !lines.is_empty() {
                     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-                    if let Err(e) = crate::fsio::write(dir.join(RETURNED), text) {
+                    if let Err(e) = eitri::fs::write(dir.join(RETURNED), text) {
                         tracing::warn!("{}: {e}", dir.join(RETURNED).display());
                     }
                 }
@@ -634,8 +634,8 @@ impl Inner {
     /// slot's drop ended it cancelled) is taken in.
     async fn end_unstarted(self: &Arc<Self>, id: &str, dir: &Path, why: &str) {
         annall::done(
-            crate::fsio::write(dir.join("log"), format!("could not start: {why}\n")),
-            "crate::fsio::write",
+            eitri::fs::write(dir.join("log"), format!("could not start: {why}\n")),
+            "eitri::fs::write",
         );
         self.finish(id).await;
         self.pump();

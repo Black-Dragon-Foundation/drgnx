@@ -145,7 +145,7 @@ fn read_launch(root: &str) -> (Option<LaunchFile>, Option<DebugFileError>) {
                 }),
             );
         }
-        Ok(_) => match crate::fsio::read_to_string(&path) {
+        Ok(_) => match eitri::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => {
                 return (
@@ -392,7 +392,7 @@ pub(super) fn vars(front: &Front, p: &DebugStart) -> Vars {
         selection: p.selection.clone(),
         home,
         exec_path: std::env::current_exe().unwrap_or_default(),
-        default_build_task: crate::fsio::read_to_string(
+        default_build_task: eitri::fs::read_to_string(
             Path::new(&p.root).join(".vscode/tasks.json"),
         )
         .ok()
@@ -961,7 +961,7 @@ async fn disassemble(front: &Front, p: DebugDisassemble) -> Result<DebugDisassem
 /// Line LINE (1-based) of file PATH, read off the hub's workers; none when it cannot be read.
 async fn line_text(path: String, line: u32) -> Option<String> {
     crate::clock::blocking(move || {
-        let text = crate::fsio::read_to_string(&path).ok()?;
+        let text = eitri::fs::read_to_string(&path).ok()?;
         text.lines()
             .nth(line.saturating_sub(1) as usize)
             .map(str::to_owned)

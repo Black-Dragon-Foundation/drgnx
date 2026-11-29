@@ -937,13 +937,13 @@ fn fake_engine(cache: &Path, asset: &hrafn_embed::EngineAsset, devices: &str) {
     let dir = ratatoskr::search::engine_install::dir_for(cache, asset);
     let exe = dir.join("bin").join(asset.binary);
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &exe,
         format!("#!/bin/sh\nif [ \"$1\" = --list-devices ]; then\ncat <<'EOF'\nAvailable devices:\n{devices}EOF\nfi\n"),
     )
     .unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         dir.join(ratatoskr::search::engine_install::MARKER),
         asset.sha256,
     )
@@ -1003,7 +1003,7 @@ fn resolve_without_a_gpu_waits_for_the_users_choice_and_never_picks_the_cpu() {
 /// The user guide's table states each download total: its numbers are the pinned sizes' sums.
 #[test]
 fn the_user_guide_states_the_totals() {
-    let guide = ratatoskr::fsio::read_to_string(
+    let guide = eitri::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/guide/search.md"),
     )
     .expect("docs/guide/search.md");

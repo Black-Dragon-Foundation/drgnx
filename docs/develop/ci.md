@@ -1,6 +1,8 @@
 # Continuous integration
 
-GitHub Actions runs the same commands you run locally; nothing in CI is CI-only.
+GitHub Actions runs the same commands you run locally; no step needs CI to run. Some lanes are not in the push gate
+(the `timing` tier, the terminal tier, the macOS real install): they run nightly, weekly or on dispatch, and you run
+them locally the same way.
 
 ## The flow: `ci/*` before `main`
 
@@ -246,8 +248,10 @@ never a skip). It is never cached.
 
 ### macOS
 
-A Mac is a hub, never a runner (`docs/guide/runners.md`): OpenSSH ships with macOS and the private agent's socket is
-under `$TMPDIR`. `crates/hub/ratatoskr/tests/macos.rs` holds the rows that say the hub works there, among them:
+A Mac (Apple silicon) is a hub and a runner: `runner add` stages the `aarch64-apple-darwin` bundle on it like a Linux
+runner's (an Intel Mac and any other kernel are refused with the contract; `docs/guide/runners.md`). OpenSSH ships with
+macOS and the private agent's socket is under `$TMPDIR`. `crates/hub/ratatoskr/tests/macos.rs` holds the rows that say
+the hub works there, among them:
 
 - `placement_and_trust_filter`: the trust table and the pick, with the Mac as the local candidate;
 - `returned_files_never_go_through_a_link`: a runner's returned files are written beneath the job's folder and never
@@ -256,9 +260,9 @@ under `$TMPDIR`. `crates/hub/ratatoskr/tests/macos.rs` holds the rows that say t
 - `an_agents_job_with_no_runner_runs_here_with_its_reason`: a job no runner may take is placed on the Mac with the
   design's "runs here: …" words, and a queue with no runner starts it there;
 - `sync_into_a_local_mirror`: a commit reaches a mirror (real git), the hub measures the gap, and the plan is a push;
-- `runner_add_of_a_macos_host_is_refused_with_the_contract`: the host's `uname` says Darwin, so the add is refused
-  with what a runner is and nothing is recorded (the row stands in a `uname` that says Darwin, so it runs on Linux
-  too);
+- `runner_add_of_a_mac_stages_its_bundle`, `runner_add_of_a_mac_installs_its_toolchains`,
+  `runner_add_of_an_intel_mac_is_refused` and `runner_add_of_another_kernel_is_refused_with_the_contract`: the host's
+  `uname` decides (the rows stand in a `uname` that says Darwin, so they run on Linux too);
 - `the_generated_config_against_a_localhost_sshd`: the generated ssh config's forced options win over the user's
   file, and the transport opens a session over it. It is `#[ignore = "macos-sshd"]` and needs a real `sshd`.
 

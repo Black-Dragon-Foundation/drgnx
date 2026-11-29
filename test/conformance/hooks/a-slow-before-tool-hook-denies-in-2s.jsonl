@@ -1,6 +1,6 @@
 {"scenario": "hooks/a-slow-before-tool-hook-denies-in-2s", "requires": ["v1", "test-hooks"], "doc": "[C] The slow-hook fixture spins forever. The point's 2 s budget stops it on the host's epoch deadline, the step takes the fail-closed verdict (the request's reject option, \"timed out\" in the row, the hub's words steered to the agent), and the session goes on: its next prompt reaches the agent."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"allow\" }] }\n"}
 {"do": "start", "hub": "h"}

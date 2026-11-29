@@ -184,7 +184,7 @@ fn index_locked(root: &Path) -> bool {
     let dir = if dot.is_dir() {
         dot
     } else {
-        crate::fsio::read_to_string(&dot)
+        eitri::fs::read_to_string(&dot)
             .ok()
             .and_then(|t| {
                 t.trim()
@@ -615,7 +615,7 @@ impl Project {
         }
         {
             let mut b = saman::lock(&self.inner.watch_budget);
-            *b = crate::fsio::read_to_string(MAX_USER_WATCHES)
+            *b = eitri::fs::read_to_string(MAX_USER_WATCHES)
                 .ok()
                 .and_then(|t| t.trim().parse::<usize>().ok())
                 .map(|n| n / 2);

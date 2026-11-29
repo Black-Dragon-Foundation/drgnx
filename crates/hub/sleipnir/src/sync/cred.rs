@@ -161,7 +161,9 @@ pub(crate) fn serve(root: &Path, cred: &OriginCred, helper: &Path) -> Result<Ser
             add.stdin_null = false;
             let out = draugr::run_with_input(add, input, AGENT_LIMIT)?;
             if !out.status.success() {
-                return Err(io::Error::other(format!("ssh-add: {}", out.stderr.trim())).into());
+                return Err(
+                    io::Error::other(format!("ssh-add: {}", out.stderr_text().trim())).into(),
+                );
             }
             Ok(served)
         }

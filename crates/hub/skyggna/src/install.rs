@@ -217,7 +217,7 @@ pub async fn install(
             }
             super::tasks::run(&steps, env).await?;
             let file = tools.join("venv/drgnx-requirements.txt");
-            crate::fsio::write(&file, req).map_err(|e| io_err(&file, e))?;
+            eitri::fs::write(&file, req).map_err(|e| io_err(&file, e))?;
             super::tasks::run(&[step("pip install", pip)], env).await?;
             Ok(format!(
                 "{requirement} installed in {}",
@@ -356,7 +356,7 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
     let made = if let Some(file) = file {
         // one file: the download itself, in a folder of its own
         let to = partial.join(file);
-        crate::fsio::rename(&download, &to).map_err(|e| io_err(&to, e))?;
+        eitri::fs::rename(&download, &to).map_err(|e| io_err(&to, e))?;
         partial.clone()
     } else {
         let dl = download.clone();
@@ -387,7 +387,7 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
     };
     // what is installed says which pin it is, for the doctor: `VERSION`, then the digest
     let marker = made.join(INSTALLED_MARKER);
-    crate::fsio::write(
+    eitri::fs::write(
         &marker,
         format!(
             "{}\n{sha256}\n",
@@ -408,10 +408,10 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
 /// Puts a staged folder in place, the one it replaces kept aside until the install ends.
 fn commit(s: &Staged) -> villa::Result<()> {
     if s.dest.exists() {
-        crate::fsio::rename(&s.dest, &s.old).map_err(|e| io_err(&s.dest, e))?;
+        eitri::fs::rename(&s.dest, &s.old).map_err(|e| io_err(&s.dest, e))?;
     }
-    if let Err(e) = crate::fsio::rename(&s.made, &s.dest) {
-        annall::done(crate::fsio::rename(&s.old, &s.dest), "crate::fsio::rename");
+    if let Err(e) = eitri::fs::rename(&s.made, &s.dest) {
+        annall::done(eitri::fs::rename(&s.old, &s.dest), "eitri::fs::rename");
         return Err(io_err(&s.dest, e));
     }
     Ok(())
@@ -421,7 +421,7 @@ fn commit(s: &Staged) -> villa::Result<()> {
 fn rollback(s: &Staged) {
     annall::done(fs::remove_dir_all(&s.dest), "fs::remove_dir_all");
     if s.old.exists() {
-        annall::done(crate::fsio::rename(&s.old, &s.dest), "crate::fsio::rename");
+        annall::done(eitri::fs::rename(&s.old, &s.dest), "eitri::fs::rename");
     }
 }
 

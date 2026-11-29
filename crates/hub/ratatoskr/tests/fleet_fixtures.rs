@@ -132,7 +132,7 @@ fn check(wt: &Path, tag: &str) -> (i32, String, String) {
             out.to_str().unwrap(),
         ],
     );
-    let summary = ratatoskr::fsio::read_to_string(out.join("summary.txt")).unwrap_or_default();
+    let summary = eitri::fs::read_to_string(out.join("summary.txt")).unwrap_or_default();
     (rc, text, summary)
 }
 
@@ -183,9 +183,9 @@ fn started(wt: &Path, tag: &str) -> Vec<(String, String)> {
 /// A one-line change to FILE of the fixture, as a comment (`prefix` the language's).
 fn touch(wt: &Path, file: &str, prefix: &str) {
     let p = wt.join(file);
-    let mut s = ratatoskr::fsio::read_to_string(&p).unwrap();
+    let mut s = eitri::fs::read_to_string(&p).unwrap();
     s.push_str(&format!("\n{prefix} changed\n"));
-    ratatoskr::fsio::write(&p, s).unwrap();
+    eitri::fs::write(&p, s).unwrap();
     git(wt, &["commit", "-q", "-am", "edit"]);
 }
 
@@ -206,9 +206,9 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 /// FILE of the copy WT with FROM replaced by TO (FROM must be there), committed.
 fn edit(wt: &Path, file: &str, from: &str, to: &str) {
     let p = wt.join(file);
-    let s = ratatoskr::fsio::read_to_string(&p).unwrap();
+    let s = eitri::fs::read_to_string(&p).unwrap();
     assert!(s.contains(from), "{file} has {from:?}");
-    ratatoskr::fsio::write(&p, s.replacen(from, to, 1)).unwrap();
+    eitri::fs::write(&p, s.replacen(from, to, 1)).unwrap();
     git(wt, &["commit", "-q", "-am", "edit"]);
 }
 
@@ -343,7 +343,7 @@ fn a_missing_tool_fails_toolcheck() {
     let mut all = format!("{text}\n{summary}");
     let out = wt.join(".claude/tmp/check/fxtools");
     for e in walk(&out) {
-        all.push_str(&ratatoskr::fsio::read_to_string(&e).unwrap_or_default());
+        all.push_str(&eitri::fs::read_to_string(&e).unwrap_or_default());
     }
     assert!(
         all.contains("toolcheck: the image has no gotestsum"),

@@ -1,6 +1,6 @@
 {"scenario": "comments/add-steer-reply", "requires": ["v1", "test-hooks"], "doc": "Paragraph comments (flow Task 9): agent A writes a spec record; the user's comment on its second paragraph is steered to A (the record's writer, from the history), which answers with comment_reply. Agent B, which the comment was not sent to, is refused. comments/list shows the thread at its paragraph with A's reply."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/docs/specs && cd $ROOT/work && git init -q && printf '# S\\n\\nDraft.\\n' > docs/specs/s.md && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

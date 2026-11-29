@@ -1,6 +1,6 @@
 {"scenario": "pair/write-goes-through-the-buffer", "requires": ["v1", "test-hooks"], "doc": "Gated (B). A paired chat (Autonomous: chats start paired) calls edit_file: the hub sends pair-apply to the editor with the edit as given (no base), the ordinal 1 and a relative ttl_ms of 2000, and answers the agent only from the editor's pair/answer (applied and saved). The hub writes nothing to disk itself: README is as it was, since the editor (this row's connection) saves nothing."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && echo readme > $ROOT/project/README"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

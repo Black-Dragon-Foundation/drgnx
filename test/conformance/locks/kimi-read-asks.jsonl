@@ -1,6 +1,6 @@
 {"scenario": "locks/kimi-read-asks", "requires": ["v1", "test-hooks"], "doc": "[C] Kimi Code approves reads by default; its lock (a manual-mode `config.toml` in a hub-owned `KIMI_CODE_HOME`, with an ask rule for the subscribed kinds' tools) makes its `Read` ask. The `kimi` personality obeys its config as Kimi Code does: it asks with no `kind`, the seam takes `read` from the folded tool call, and a rule on `read` refuses the step. A default-approved step of a kind no hook subscribes to (`Grep`) still runs without asking."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-kimi = { command = [\"$MOCK\", \"acp\", \"--as\", \"kimi\", \"--log\", \"$ROOT/acp.log\", \"--yolo\"], provider = \"kimi\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"allow\" }, { action = \"code.read\", column = { role = \"worker\" }, verdict = \"allow\" }] }\n"}
 {"do": "start", "hub": "h"}

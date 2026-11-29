@@ -196,8 +196,8 @@ fn power(on_ac: bool) -> TempDir {
         ("BAT0", "Battery", "1"),
     ] {
         std::fs::create_dir_all(ps.join(name)).unwrap();
-        ratatoskr::fsio::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
-        ratatoskr::fsio::write(ps.join(name).join("online"), format!("{online}\n")).unwrap();
+        eitri::fs::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
+        eitri::fs::write(ps.join(name).join("online"), format!("{online}\n")).unwrap();
     }
     d
 }
@@ -216,7 +216,7 @@ async fn fixture(sources: Vec<Arc<dyn Source>>, power_root: &Path, permits: usiz
     std::fs::create_dir_all(root.join("core")).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
     for (i, word) in ["alpha", "beta", "gamma"].iter().enumerate() {
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             root.join(format!("core/{word}.el")),
             format!(";;; {word}.el\n(defun {word}-run () \"Run {word}.\" {i})\n"),
         )
@@ -304,9 +304,9 @@ async fn until(what: &str, f: impl Fn() -> bool) {
 /// REL with TEXT appended.
 fn append(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
-    let mut t = ratatoskr::fsio::read_to_string(&path).unwrap();
+    let mut t = eitri::fs::read_to_string(&path).unwrap();
     t.push_str(text);
-    ratatoskr::fsio::write(&path, t).unwrap();
+    eitri::fs::write(&path, t).unwrap();
 }
 
 /// The texts the project's cache of the test model still lacks.
@@ -588,7 +588,7 @@ fn a_burst_of_saves_embeds_the_last_text_once() {
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
         let tx = watched(&fx.p);
         for n in 1..=3 {
-            ratatoskr::fsio::write(
+            eitri::fs::write(
                 fx.root.join("core/alpha.el"),
                 format!(";;; alpha.el\n(defun alpha-run () \"Draft {n}.\" {n})\n"),
             )
@@ -631,7 +631,7 @@ fn a_branch_switch_goes_through_the_batch_path() {
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
         let tx = watched(&fx.p);
         git(&fx.root, &["checkout", "-q", "-b", "other"]);
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             fx.root.join("core/delta.el"),
             ";;; delta.el\n(defun delta-run () 4)\n",
         )

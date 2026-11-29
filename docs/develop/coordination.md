@@ -26,14 +26,9 @@ key out, so a missing key and a nil are the same. Three facts that used to be ma
 `card.ref` (an `ask` card's question event). No SQL matches printed Lisp any more (`drgnx-work-db/no-sql-matches-printed-lisp`).
 `meta` `compat-read` is `6`: the level a reader understands (`drgnx-work-db-compat-read`).
 
-**The migration** (`drgnx-work-db--migrate-6`, one `begin immediate` transaction: all or nothing) rebuilds the five
-tables, keeping ids, `sqlite_sequence` and indexes. Each old `data` is read with `read-eval` off and encoded with its
-record schema; a row that does not read (cut short, `#<buffer>`), that no schema covers (a symbol in a key outside
-the enums) or that anything else fails on (any error while it is read or encoded is that row's alone) gets NULL, is counted in `meta` `migrate-6-dropped` and is said once in one message. It is safe to run
-twice: once the tables have their new columns it does nothing. Before the transaction a pre-6 file is copied with
-`VACUUM INTO` to `work.db.schema5` (only when that file does not exist yet). An older drgnx refuses the migrated
-file ("a newer schema"). **To go back by hand:** stop the hub, then `mv work.db.schema5 work.db` and remove
-`work.db-wal` and `work.db-shm`; what was recorded after the migration is lost.
+**No migration.** There is one schema (`norn::schema`); a `work.db` of another schema is deleted and made again by
+the hub, and its records are imported again from the docs ([store.md](store.md#one-schema-no-migrations-before-launch)).
+The Emacs-era migration of schema 5 to 6 is gone with the Lisp that ran it.
 
 | Table | What |
 |---|---|
@@ -139,8 +134,8 @@ conformance data). Rules:
 - **One writer, the graph writer.** `norn::store::CoordDb` is a thin wrapper over `urdr::graph::WriterHandle`: every
   `CoordDb::write(meta, f)` is one request of the graph writer (group commit, a savepoint of its own, answered after
   `COMMIT`; a failed `COMMIT` that left the transaction open is rolled back, so the one writer never stays stuck in
-  it; [store.md](store.md#the-writer-task-1)). The writer's opening rule (`norn::migrate7::open_rule`) makes a
-  missing file at schema 7 or migrates a schema-6 one ([store.md](store.md#migration-from-schema-6-task-11)); the
+  it; [store.md](store.md#the-writer-task-1)). The writer's opening rule (`norn::schema::open_rule`) makes a
+  missing file, and a file of another schema again ([store.md](store.md#one-schema-no-migrations-before-launch)); the
   hub hands its writer to `CoordDb::with_graph`, `CoordDb::spawn` (tests) starts one of its own beside the path.
   Nothing here opens a second write connection.
 - **Every write has an author.** The writer inserts the request's `tx` row first, from the `TxMeta` the caller gives
@@ -176,9 +171,9 @@ conformance data). Rules:
   a released task keeps its epoch and has no holder. The readers read the `jtask` and `jdep` views. A job task's
   `project` is the tx's project (none from the front's methods or the tools yet: Task 13/14 give the tracker's
   tools theirs).
-- **Not ready.** While the graph writer is not ready (a file below schema 6, a migration that failed or waits) a
-  write is `NotReady` with the opening rule's text, and a read too; a newer schema is readable and a write is
-  `ReadOnly { schema }`.
+- **Not ready.** While the graph writer is not ready (the opening rule failed or waits) a
+  write is `NotReady` with the opening rule's text, and a read too. There is no read-only mode for a newer schema: a
+  file of another schema is made again.
 - **Follows the file.** The hub's 2 s schema tick calls the writer's `tick` and `CoordDb::tick`: the writer runs its
   rule again while not ready and opens a replaced file (R-T14-2); the read connection opens when not open and again
   when the file's `(dev, inode)` changed. A read or write that finds the store not open asks the writer to look once
@@ -242,14 +237,14 @@ delivery.
 
 ### Who opens work.db
 
-The hub (Ratatoskr) makes work.db at schema 7, or migrates a schema-6 file, before it serves; from then on its writer
+The hub (Ratatoskr) makes work.db (or makes it again, when it has another schema) before it serves; from then on its writer
 thread is the file's one writer. No Lisp opens it read-write:
 
 - `(drgnx-work-db)`, the read-write, migrating handle, signals `drgnx-work-db-not-the-writer` ("work.db is written by
   the drgnx hub") unless `drgnx-work-db-gate-hub-standin` is bound, which only a test's seeding does
   (`drgnx-work-fixture-as-hub`, `test/fixtures/work-fixture.el`): it stands in for the hub, work.db's one writer.
   The editor, the CLI and the test runner get the error, so a write that slipped in fails instead of taking the write
-  lock (and, on schema 7, instead of migrating a newer file).
+  lock.
 - Everything the editor reads goes through `(drgnx-work-db-read)`, which reads schema 7 through the compat views
   (`core/drgnx-work-db.el`).
 - No Lisp write to `work.db` is left: the Lisp coordination writers, the coordination server's and the gateway's

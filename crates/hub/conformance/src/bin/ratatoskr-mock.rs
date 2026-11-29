@@ -141,7 +141,7 @@ fn parent_gone(pid: i32) -> bool {
         return true;
     }
     // a zombie still answers kill 0: its parent has not reaped it
-    stofn::fsio::read_sys_to_string("/proc", format!("{pid}/stat")).is_ok_and(|s| s.contains(") Z"))
+    eitri::fs::read_sys_to_string("/proc", format!("{pid}/stat")).is_ok_and(|s| s.contains(") Z"))
 }
 
 // ------------------------------------------------------------------------------------------ llm
@@ -430,7 +430,7 @@ fn tls_config(ca_file: &str) -> Arc<rustls::ServerConfig> {
     let cert = leaf
         .signed_by(&leaf_key, &issuer)
         .unwrap_or_else(|e| fail(e));
-    stofn::fsio::write(ca_file, ca_pem)
+    eitri::fs::write(ca_file, ca_pem)
         .unwrap_or_else(|e| die(&format!("cannot write the CA to {ca_file}: {e}")));
     annall::out_line(&format!("MOCK-LLM-CA {ca_file}"));
     let certs = vec![CertificateDer::from(cert.der().to_vec())];
@@ -492,7 +492,7 @@ fn load_replay(dir: &std::path::Path) -> Result<Vec<Recorded>, String> {
     use runstav::recording as rec;
     let manifest = rec::read_manifest(dir).map_err(|e| e.to_string())?;
     let live = rec::Roots::from_json(&manifest["roots"]);
-    let text = match stofn::fsio::read_to_string(dir.join("llm.jsonl")) {
+    let text = match eitri::fs::read_to_string(dir.join("llm.jsonl")) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("llm.jsonl: {e}")),
@@ -745,7 +745,7 @@ fn llm(args: &[String]) {
     }
     let script_path =
         flag(args, "--script", 1).map_or_else(|| die("llm needs --script FILE"), |s| &s[0]);
-    let script: Vec<Entry> = stofn::fsio::read_to_string(script_path)
+    let script: Vec<Entry> = eitri::fs::read_to_string(script_path)
         .map_err(|e| e.to_string())
         .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).map_err(|e| e.to_string()))
         .and_then(|a| a.iter().map(parse_entry).collect())
@@ -992,7 +992,7 @@ const EMBED_PROBE_TEXT: &str = "drgnx fingerprint probe";
 fn embed_model(file: &Option<String>, dims: usize) -> (String, usize, usize) {
     let text = file
         .as_ref()
-        .and_then(|f| stofn::fsio::read_to_string(f).ok())
+        .and_then(|f| eitri::fs::read_to_string(f).ok())
         .unwrap_or_default();
     let mut words = text.split_whitespace();
     let model = words.next().unwrap_or("mock/embed-1").to_owned();
@@ -1153,7 +1153,7 @@ fn llama_server(args: &[String]) {
         log_line(&log, &json!({"list": true}));
         annall::out_line("Available devices:");
         if let Some(f) = value(&["--devices"]) {
-            annall::out_text(&stofn::fsio::read_to_string(f).unwrap_or_default());
+            annall::out_text(&eitri::fs::read_to_string(f).unwrap_or_default());
         }
         return;
     }
@@ -1308,7 +1308,7 @@ fn llama_serve(
             if let Some(f) = crash_once
                 && !std::path::Path::new(f).exists()
             {
-                annall::done(stofn::fsio::write(f, b"crashed"), "the crash marker");
+                annall::done(eitri::fs::write(f, b"crashed"), "the crash marker");
                 std::process::exit(1);
             }
             let vector = |t: &str| {

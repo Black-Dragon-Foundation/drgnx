@@ -1088,11 +1088,7 @@ pub fn run_limited(
         new_session: false,
     };
     match draugr::run(spec, limit) {
-        Ok(o) => Ok(Output {
-            status: o.status,
-            stdout: o.stdout,
-            stderr: o.stderr.into_bytes(),
-        }),
+        Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
             "podman {} took longer than {}s; the job is refused",
             args.first().copied().unwrap_or(""),

@@ -38,7 +38,7 @@ fn git_out<S: AsRef<OsStr>>(git: &Git, what: &str, args: &[S]) -> villa::Result<
         Err(villa::Error::invalid(format!(
             "git ({what}) exited {}: {}",
             out.status.code().unwrap_or(-1),
-            out.stderr.trim_end()
+            out.stderr_text().trim_end()
         )))
     }
 }
@@ -728,7 +728,7 @@ pub fn make_bundle(
         )?;
         let mut alt = objects.into_os_string().into_vec();
         alt.push(b'\n');
-        crate::fsio::write(work.join("objects/info/alternates"), alt)
+        eitri::fs::write(work.join("objects/info/alternates"), alt)
             .map_err(|e| villa::Error::io(e.to_string()))?;
         git_out(
             &bare,
@@ -839,7 +839,7 @@ mod tests {
     }
 
     fn commit(dir: &Path, file: &str, text: &str) -> String {
-        crate::fsio::write(dir.join(file), text).unwrap();
+        eitri::fs::write(dir.join(file), text).unwrap();
         git(dir, &["add", "-A"]);
         git(dir, &["commit", "-qm", file]);
         git(dir, &["rev-parse", "HEAD"])
@@ -1065,7 +1065,7 @@ mod tests {
             (".claude/settings.json", "{}\n"),
             ("src/a.rs", "fn a() {}\n"),
         ] {
-            crate::fsio::write(work.join(f), text).unwrap();
+            eitri::fs::write(work.join(f), text).unwrap();
         }
         let blobs = t.path().join("blobs");
         let mut f = freeze(&work, &[], Visibility::Public, true, &blobs).unwrap();
@@ -1088,7 +1088,7 @@ mod tests {
         f = freeze(&work, &[], Visibility::Public, false, &blobs).unwrap();
         assert_eq!(overlay_for(&f, RunnerTrust::Shared).unwrap(), vec![]);
         // the bytes of every sent file are in the hub's store, under their hash
-        crate::fsio::write(work.join("src/a.rs"), "fn a() {}\n").unwrap();
+        eitri::fs::write(work.join("src/a.rs"), "fn a() {}\n").unwrap();
         f = freeze(&work, &[], Visibility::Public, true, &blobs).unwrap();
         let Some(ManifestEntry::File {
             sha256: Sha256(sha),
@@ -1119,7 +1119,7 @@ mod tests {
                 x as u8
             })
             .collect();
-        crate::fsio::write(work.join("noise"), &noise).unwrap();
+        eitri::fs::write(work.join("noise"), &noise).unwrap();
         git(&work, &["add", "-A"]);
         git(&work, &["commit", "-qm", "noise"]);
         let b = git(&work, &["rev-parse", "HEAD"]);

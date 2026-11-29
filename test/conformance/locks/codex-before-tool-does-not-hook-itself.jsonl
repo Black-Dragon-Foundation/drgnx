@@ -1,6 +1,6 @@
 {"scenario": "locks/codex-before-tool-does-not-hook-itself", "requires": ["v1", "test-hooks"], "doc": "[C] The hub's `before_tool` tool is exempt from the hooks it runs: a rule refusing every hub tool (kind `drgnx`) does not refuse it, and no hook row names it (an `ls` the `^rm ` rule does not match makes none). A step no rule refuses answers `{}` (Codex's own approvals then decide), never an allow."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-codex = { command = [\"$MOCK\", \"acp\", \"--as\", \"codex\", \"--log\", \"$ROOT/acp.log\"], provider = \"codex\" } }\n"}
 {"do": "start", "hub": "h"}

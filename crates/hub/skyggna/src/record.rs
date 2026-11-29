@@ -837,7 +837,7 @@ impl Records {
         let mut sealed = meta.clone();
         sealed.start = seal_start(&key, &meta.start);
         let text = serde_json::to_string(&sealed).unwrap_or_default();
-        if let Err(e) = crate::fsio::write_atomic(&self.file(&meta.id, "json"), &text) {
+        if let Err(e) = eitri::fs::write_atomic(&self.file(&meta.id, "json"), &text) {
             tracing::warn!(target: "drgnx::debug", "run {}: {e}", meta.id);
         }
         true
@@ -850,7 +850,7 @@ impl Records {
         if let Some(l) = lock(&self.live).get(id) {
             return Some(l.meta.clone());
         }
-        let t = crate::fsio::read_to_string(self.file(id, "json")).ok()?;
+        let t = eitri::fs::read_to_string(self.file(id, "json")).ok()?;
         serde_json::from_str(&t).ok().map(|m| self.opened(m))
     }
 
@@ -892,7 +892,7 @@ impl Records {
             .flatten()
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .filter_map(|e| crate::fsio::read_to_string(e.path()).ok())
+            .filter_map(|e| eitri::fs::read_to_string(e.path()).ok())
             .filter_map(|t| serde_json::from_str::<RunMeta>(&t).ok())
             .filter(|m| root.is_empty() || m.root == root)
             .map(|mut m| {

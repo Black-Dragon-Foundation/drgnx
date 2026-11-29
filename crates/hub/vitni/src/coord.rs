@@ -179,7 +179,6 @@ pub fn tx_meta(caller: &Caller, method: &str) -> TxMeta {
 /// A writer's error as the method answers it.
 pub fn fail(e: CoordError) -> Error {
     let (code, message) = match &e {
-        CoordError::ReadOnly { .. } => (ErrorCode::Schema, e.to_string()),
         CoordError::Busy => (ErrorCode::Internal, "work.db is busy; retry".into()),
         CoordError::Refused(text) => (ErrorCode::InvalidParams, text.clone()),
         CoordError::NotReady(_) => (ErrorCode::Internal, e.to_string()),

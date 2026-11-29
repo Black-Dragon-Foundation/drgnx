@@ -419,7 +419,7 @@ export const DrgnxHook = async ({ directory }) => ({
 
 /// The file at P as text; none when it is not there. Another failure stops the plan, naming the file.
 fn read(p: &Path) -> villa::Result<Option<String>> {
-    match crate::fsio::read_to_string(p) {
+    match eitri::fs::read_to_string(p) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(villa::Error::io(format!("{} does not read", p.display())).with_source(e)),
@@ -768,7 +768,7 @@ pub fn apply(changes: &[Change]) -> villa::Result<()> {
                 if let Some(dir) = c.path.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
-                crate::fsio::write_atomic(&c.path, t)?;
+                eitri::fs::write_atomic(&c.path, t)?;
             }
             None => {
                 match std::fs::remove_file(&c.path) {

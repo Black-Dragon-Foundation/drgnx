@@ -26,7 +26,7 @@ fn a_mirror_edit_is_seen_without_a_poll() {
         let f = fix();
         let p = f.root.join("docs/plans/x/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        crate::fsio::write(&p, PLAN).unwrap();
+        eitri::fs::write(&p, PLAN).unwrap();
         let r =
             stjorn::records::adopt::adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
                 .await
@@ -41,7 +41,7 @@ fn a_mirror_edit_is_seen_without_a_poll() {
         );
         let mut watch = Watch::start().unwrap();
         watch.set(std::slice::from_ref(&p));
-        crate::fsio::write(&p, PLAN.replace("Task 1: a", "Task 1: renamed")).unwrap();
+        eitri::fs::write(&p, PLAN.replace("Task 1: a", "Task 1: renamed")).unwrap();
         // each word of the OS is taken as it comes, until the edit's
         while !title(&f.db).await.contains("renamed") {
             let seen = watch.next().await.expect("the watch is open");
@@ -64,10 +64,10 @@ fn the_hooks_list_follows_the_mirror_rows() {
         let f = fix();
         let p = f.root.join("docs/plans/x/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        crate::fsio::write(&p, PLAN).unwrap();
+        eitri::fs::write(&p, PLAN).unwrap();
         let worker = Worker::start(f.db.clone(), f.hub.clone(), Arc::new(|_: &str, _| {}));
         let list = || -> Vec<String> {
-            let text = crate::fsio::read_to_string(stjorn::records::worker::list_file(&f.hub))
+            let text = eitri::fs::read_to_string(stjorn::records::worker::list_file(&f.hub))
                 .unwrap_or_default();
             let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
             v["mirrors"]

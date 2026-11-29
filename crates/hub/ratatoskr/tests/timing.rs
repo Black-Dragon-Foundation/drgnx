@@ -714,8 +714,7 @@ fn usages_steps_at_50k_chunks() {
         let root = dir.path().join("p");
         std::fs::create_dir_all(root.join("src")).unwrap();
         for f in 0..files {
-            ratatoskr::fsio::write(root.join(format!("src/m{f}.rs")), file_text(f, Some(files)))
-                .unwrap();
+            eitri::fs::write(root.join(format!("src/m{f}.rs")), file_text(f, Some(files))).unwrap();
         }
         for args in [
             &["init", "-q"][..],

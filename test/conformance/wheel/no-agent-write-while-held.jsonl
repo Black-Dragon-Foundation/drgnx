@@ -1,6 +1,6 @@
 {"scenario": "wheel/no-agent-write-while-held", "requires": ["v1", "test-hooks"], "doc": "Gated (B). The user takes a worker's wheel while its Edit is in flight (waiting on the user's permission): the snapshot says paused and held by the user at once, the edit is let through and completes, then the turn is cancelled and agent-wheel held follows; the words after the edit never run, so nothing of the agent's is written after held, and no turn starts while held."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && echo old > $ROOT/work/a.txt"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
 {"do": "start", "hub": "h"}

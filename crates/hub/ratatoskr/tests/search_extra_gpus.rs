@@ -46,11 +46,11 @@ fn one_gpu_is_no_notice() {
 fn the_notice_names_the_extra_gpus_and_its_two_commands() {
     let n = Offer::new().notice(&two(), None).expect("a notice");
     assert_eq!(n["source"], "hub");
-    assert_eq!(n["id"], NOTICE_ID);
+    assert_eq!(n["key"], NOTICE_ID);
     assert_eq!(n["life"], "condition", "it stays until answered");
-    assert_eq!(n["severity"], "info");
+    assert_eq!(n["level"], "info");
     assert_eq!(n["command"], USE_COMMAND);
-    assert_eq!(n["actions"], json!([DISMISS_COMMAND]));
+    assert_eq!(n["actions"], json!([{"id": DISMISS_COMMAND}]));
     let text = n["text"].as_str().unwrap();
     assert!(
         text.contains("NVIDIA GeForce RTX 3060") && text.contains("Intel UHD"),
@@ -134,7 +134,7 @@ fn a_different_set_of_gpus_may_show_it_once_more() {
 #[test]
 fn clearing_names_the_notice_and_nothing_more() {
     let c = clear_notice();
-    assert_eq!(c["id"], NOTICE_ID);
+    assert_eq!(c["key"], NOTICE_ID);
     assert_eq!(c["clear"], true);
 }
 

@@ -14,7 +14,6 @@
 // the hub's paths the moved files use
 use eykt::clock;
 use las as lock;
-use stofn::fsio;
 
 mod settings {
     pub use hattr::*;

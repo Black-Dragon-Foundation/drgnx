@@ -41,7 +41,7 @@ fn repo(dir: &Path, files: &[(&str, &str)]) {
     for (p, text) in files {
         let f = dir.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        ratatoskr::fsio::write(f, text).unwrap();
+        eitri::fs::write(f, text).unwrap();
     }
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", "one"]);
@@ -131,7 +131,7 @@ fn project(root: &Root, name: &str) -> PathBuf {
 fn settings(root: &Root, body: &str) {
     let dir = root.dir.path().join("h/c");
     std::fs::create_dir_all(&dir).unwrap();
-    ratatoskr::fsio::write(dir.join("settings.toml"), format!("{body}\n")).unwrap();
+    eitri::fs::write(dir.join("settings.toml"), format!("{body}\n")).unwrap();
 }
 
 fn ready(root: &Root, n: usize) -> (Hub, Client) {
@@ -430,7 +430,7 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
     let root = Root::new();
     // a source to hold: the default `embed` chain names only the engine, so with nothing installed tier 2 has no
     // source and ends idle before it reads the disk
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         root.dir.path().join("q/statvfs"),
         "1000000000 2199023255552\n",
     )
@@ -458,7 +458,7 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
 #[test]
 fn a_query_names_the_edits_it_could_not_embed_in_time() {
     let root = Root::new();
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         root.dir.path().join("q/statvfs"),
         "1000000000 2199023255552\n",
     )
@@ -479,11 +479,11 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
             (s["result"]["tier2"] == "disk-floor").then_some(())
         },
     );
-    let mut text = ratatoskr::fsio::read_to_string(proj.join("core/timer.el")).unwrap();
+    let mut text = eitri::fs::read_to_string(proj.join("core/timer.el")).unwrap();
     text.push_str(
         "\n(defun drgnx-suitcase-pack ()\n  \"Pack the suitcase for the trip.\"\n  nil)\n",
     );
-    ratatoskr::fsio::write(proj.join("core/timer.el"), text).unwrap();
+    eitri::fs::write(proj.join("core/timer.el"), text).unwrap();
     let a = skuld::wait_until(
         "the edit is searched, its vector named as behind",
         FAILED_AFTER.as_secs() * 6,
@@ -553,13 +553,13 @@ fn plant_engine(root: &Root) -> PathBuf {
     let exe = dir.join("bin").join(asset.binary);
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     let ran = root.dir.path().join("engine-ran");
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &exe,
         format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", ran.display()),
     )
     .unwrap();
     std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    ratatoskr::fsio::write(dir.join(engine_install::MARKER), asset.sha256).unwrap();
+    eitri::fs::write(dir.join(engine_install::MARKER), asset.sha256).unwrap();
     ran
 }
 
@@ -604,7 +604,7 @@ fn engine_not_started_without_consent() {
     assert!(
         !ran.exists(),
         "the engine never ran: {:?}",
-        ratatoskr::fsio::read_to_string(&ran)
+        eitri::fs::read_to_string(&ran)
     );
 }
 
@@ -694,7 +694,7 @@ fn project_with_tree(root: &Root) -> (PathBuf, PathBuf) {
         &proj,
         &["worktree", "add", "-q", "-b", "topic", wt.to_str().unwrap()],
     );
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         wt.join("core/branch.el"),
         ";;; branch.el\n\n(defun drgnx-branch-only (x)\n  \"Only the branch has this.\"\n  x)\n",
     )
@@ -1039,7 +1039,7 @@ fn usages_page_by_an_epoch_cursor() {
     );
     assert!(p1.is_string() && p2.is_string() && p1 != p2, "{one}\n{two}");
     // the store moves on: a cursor of the old epoch is refused
-    ratatoskr::fsio::write(dir.join("use/d.el"), "(drgnx-hub-call 2)\n").unwrap();
+    eitri::fs::write(dir.join("use/d.el"), "(drgnx-hub-call 2)\n").unwrap();
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "two"]);
     // the watch refreshes the base: the new file is in a later snapshot
@@ -1078,10 +1078,10 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
             ],
         );
         std::fs::create_dir_all(dir.join("build")).unwrap();
-        ratatoskr::fsio::write(dir.join("build/ok.txt"), "zebrafinch kept\n").unwrap();
+        eitri::fs::write(dir.join("build/ok.txt"), "zebrafinch kept\n").unwrap();
         let denied = dir.join("build/notes.txt");
-        ratatoskr::fsio::write(&denied, "zebrafinch private\n").unwrap();
-        ratatoskr::fsio::write(
+        eitri::fs::write(&denied, "zebrafinch private\n").unwrap();
+        eitri::fs::write(
             root.dir.path().join("h/c/personal-notes-deny.json"),
             json!({"version": 1, "entries": [{"kind": "file", "path": denied}]}).to_string(),
         )

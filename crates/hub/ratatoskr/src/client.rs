@@ -242,7 +242,7 @@ mod tests {
     ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
-        crate::fsio::write(dir.join("hub-x.cap"), &cap).unwrap();
+        eitri::fs::write(dir.join("hub-x.cap"), &cap).unwrap();
         let listener = UnixListener::bind(&socket).unwrap();
         let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = taken.clone();
@@ -381,7 +381,7 @@ mod tests {
         private(&dir);
         let (socket, taken) = stub(&dir, None);
         let elsewhere = root.path().join("elsewhere.cap");
-        crate::fsio::write(&elsewhere, "ab".repeat(32)).unwrap();
+        eitri::fs::write(&elsewhere, "ab".repeat(32)).unwrap();
         std::fs::remove_file(dir.join("hub-x.cap")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, dir.join("hub-x.cap")).unwrap();
         assert!(Client::user_at(&socket, Duration::from_secs(2)).is_err());

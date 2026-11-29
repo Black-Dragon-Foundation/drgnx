@@ -317,7 +317,7 @@ impl Stage {
             }
             text.push_str(&h.body);
         }
-        crate::fsio::write(&patch, text).map_err(|e| villa::Error::io(e.to_string()))?;
+        eitri::fs::write(&patch, text).map_err(|e| villa::Error::io(e.to_string()))?;
         let git =
             |args: &[&str]| crate::timeline::snapshot::run_git(&repo, None, Some(&index), args);
         git(&["read-tree", good])?;

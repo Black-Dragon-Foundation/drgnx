@@ -41,7 +41,7 @@ async fn until_logged(fx: &Fx, key: &'static str, n: usize) -> usize {
     let path = fx.dir.path().join("a.log");
     crate::clock::blocking(move || {
         skuld::wait_until("the mock's log", 60, || {
-            let got = crate::fsio::read_to_string(&path)
+            let got = eitri::fs::read_to_string(&path)
                 .unwrap_or_default()
                 .lines()
                 .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
@@ -206,7 +206,7 @@ fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
         let path = fx.dir.path().join("a.log");
         let got = crate::clock::blocking(move || {
             skuld::wait_until("the late send prompted", 30, || {
-                crate::fsio::read_to_string(&path)
+                eitri::fs::read_to_string(&path)
                     .unwrap_or_default()
                     .contains("late hi")
                     .then_some(())
@@ -288,7 +288,7 @@ async fn until_said(fx: &Fx, text: &'static str) {
     let path = fx.dir.path().join("a.log");
     let got = crate::clock::blocking(move || {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 30, || {
-            crate::fsio::read_to_string(&path)
+            eitri::fs::read_to_string(&path)
                 .unwrap_or_default()
                 .contains(text)
                 .then_some(())
@@ -374,7 +374,7 @@ fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
         let sid = start(&fx).await;
         // the next hub's agent cannot start: its command is not there
         let file = fx.dir.path().join("config/settings.toml");
-        crate::fsio::write(
+        eitri::fs::write(
             &file,
             "agents.profiles.mock-claude = { provider = \"claude\", command = [\"/nonexistent/agent\"] }\n",
         )

@@ -1,6 +1,6 @@
 {"scenario": "plugins/approve-with-a-stale-hash-is-refused", "requires": ["v1"], "doc": "[B] The editor sends the hash it displayed. If the files changed since, the approval is refused at `hash` and the plugin stays unapproved; a name that is not installed is refused at `name`."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "write_file", "path": "$ROOT/src/plugin.json", "json": {"name": "alpha", "version": "1.0.0"}}
 {"do": "write_file", "path": "$ROOT/src/plugin.wasm", "text": "wasm-one"}
 {"do": "start", "hub": "h"}

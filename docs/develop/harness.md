@@ -1,5 +1,10 @@
 # The drgnx harness
 
+> **Retired (the Emacs framework).** This page describes the GUI-Emacs harness (`bin/drgnx ui`, ERT tiers), which is
+> no longer in the repository. The Rust tests run through `tooling/drgnx-check.sh` and the conformance cases in
+> `test/conformance/` ([testing in `AGENTS.md`](../../AGENTS.md)). The page stays only until its remaining parts are
+> moved or deleted.
+
 The harness lets people and agents run drgnx (or any Emacs configuration) in an **isolated, invisible GUI
 Emacs session**, see it, drive it and measure it — without ever touching the Emacs you are working in. It is
 how every drgnx UI change is developed and verified.

@@ -557,7 +557,7 @@ async fn project(n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     std::fs::create_dir_all(root.join("core")).unwrap();
     git(&root, &["init", "-q"]);
     for i in 0..n {
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             root.join(format!("core/f{i}.el")),
             format!(";;; f{i}.el\n(defun f{i}-run () \"Run number {i}.\" {i})\n"),
         )

@@ -181,7 +181,7 @@ pub fn free_native(device: &str) -> Option<u64> {
     }
     let dir = std::path::Path::new("/sys/bus/pci/devices").join(drm_pdev(index)?);
     let read = |f: &str| -> Option<u64> {
-        crate::fsio::read_to_string(dir.join(f))
+        eitri::fs::read_to_string(dir.join(f))
             .ok()?
             .trim()
             .parse()
@@ -393,12 +393,12 @@ fn read_clients() -> Vec<Client> {
         let Some(pid) = p.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
             continue;
         };
-        let name = crate::fsio::read_to_string(p.path().join("comm")).unwrap_or_default();
+        let name = eitri::fs::read_to_string(p.path().join("comm")).unwrap_or_default();
         let Ok(fds) = std::fs::read_dir(p.path().join("fdinfo")) else {
             continue;
         };
         for fd in fds.flatten() {
-            if let Ok(text) = crate::fsio::read_to_string(fd.path())
+            if let Ok(text) = eitri::fs::read_to_string(fd.path())
                 && let Some(c) = parse_fdinfo(pid, name.trim(), &text)
             {
                 out.push(c);

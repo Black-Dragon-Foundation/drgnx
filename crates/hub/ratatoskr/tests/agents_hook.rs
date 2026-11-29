@@ -534,7 +534,7 @@ fn the_logs_counts() {
     ] {
         log::append(&path, &entry).unwrap();
     }
-    let text = ratatoskr::fsio::read_to_string(&path).unwrap();
+    let text = eitri::fs::read_to_string(&path).unwrap();
     let all = log::stats(&format!("{text}not json\n"), None);
     assert_eq!((all.judged, all.refused, all.errors), (5, 3, 1));
     assert_eq!(all.by_rule.get("deny-def"), Some(&2));
@@ -565,7 +565,7 @@ fn the_hook_command_asks_the_running_hub() {
     let proj = root.dir.path().join("h/proj");
     let repo = proj.join("app");
     std::fs::create_dir_all(&repo).unwrap();
-    ratatoskr::fsio::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
+    eitri::fs::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
     for args in [
         &["init", "-q"][..],
         &["add", "-A"],
@@ -582,7 +582,7 @@ fn the_hook_command_asks_the_running_hub() {
     }
     let input_file = root.dir.path().join("t/hook-input.json");
     let run = |input: &Value| -> (i32, String) {
-        ratatoskr::fsio::write(&input_file, input.to_string()).unwrap();
+        eitri::fs::write(&input_file, input.to_string()).unwrap();
         let stdin = std::fs::File::open(&input_file).unwrap();
         let child = ratatoskr::proc::Command::new(support::BIN)
             .args(["agents", "hook", "pre-bash", "--project"])
@@ -606,7 +606,7 @@ fn the_hook_command_asks_the_running_hub() {
     // no hub: allowed, and the log says so
     assert_eq!(run(&grep_def), (0, String::new()));
     let state = root.dir.path().join("s/drgnx");
-    let logged = ratatoskr::fsio::read_to_string(log::path(&state)).unwrap_or_default();
+    let logged = eitri::fs::read_to_string(log::path(&state)).unwrap_or_default();
     assert!(logged.contains("allow-error"), "{logged}");
     let mut hub = support::Hub::start(&root, 1);
     hub.wait_ready(&root.socket());
@@ -636,7 +636,7 @@ fn the_hook_command_asks_the_running_hub() {
         (0, String::new()),
         "exempt by agents.hook-exempt"
     );
-    let logged = ratatoskr::fsio::read_to_string(log::path(&state)).unwrap();
+    let logged = eitri::fs::read_to_string(log::path(&state)).unwrap();
     assert!(
         logged.contains("\"session\":\"s-hook\"") && logged.contains("deny-def"),
         "{logged}"
@@ -651,7 +651,7 @@ fn the_hook_command_guards_a_repositorys_worktree() {
     let repo = proj.join("app");
     let wt = root.dir.path().join("h/elsewhere/wt");
     std::fs::create_dir_all(&repo).unwrap();
-    ratatoskr::fsio::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
+    eitri::fs::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
     let git = |args: &[&str]| {
         let st = ratatoskr::proc::Command::new("git")
             .arg("-C")
@@ -675,7 +675,7 @@ fn the_hook_command_guards_a_repositorys_worktree() {
     assert!(a.get("error").is_none(), "{a}");
     let input_file = root.dir.path().join("t/hook-input.json");
     let cmd = format!("grep -n 'fn alpha' {}/x.rs", wt.display());
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &input_file,
         json!({"tool_input": {"command": cmd}, "cwd": proj}).to_string(),
     )
@@ -933,7 +933,7 @@ fn every_rule_judges_one_parse_and_the_highest_rank_wins() {
         ..Entry::default()
     };
     log::append(&path, &e).unwrap();
-    let text = ratatoskr::fsio::read_to_string(&path).unwrap();
+    let text = eitri::fs::read_to_string(&path).unwrap();
     assert!(
         text.contains("\"event\":\"pre-bash\"")
             && text.contains("\"fired\":[\"deny-def\",\"deny-wait\"]"),
@@ -1096,17 +1096,17 @@ fn the_files_a_shell_command_changed_are_those_newer_than_the_sessions_last_call
         assert!(st.success(), "git {args:?}");
     };
     git(&["init", "-q"]);
-    ratatoskr::fsio::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+    eitri::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "one"]);
-    ratatoskr::fsio::write(repo.join("src/a.rs"), "fn a() {  }\n").unwrap();
-    ratatoskr::fsio::write(repo.join("new.txt"), "n\n").unwrap();
+    eitri::fs::write(repo.join("src/a.rs"), "fn a() {  }\n").unwrap();
+    eitri::fs::write(repo.join("new.txt"), "n\n").unwrap();
     let changed_at = std::fs::metadata(repo.join("src/a.rs"))
         .unwrap()
         .modified()
         .unwrap();
     let stamp = d.path().join("stamp");
-    ratatoskr::fsio::write(&stamp, "").unwrap();
+    eitri::fs::write(&stamp, "").unwrap();
     let stamp_at = |t: std::time::SystemTime| {
         eitri::open_existing(&stamp)
             .map_err(std::io::Error::from)
@@ -1229,7 +1229,7 @@ fn the_hooks_settings_ship_their_defaults() {
 /// One hook call through the built binary: INPUT on its stdin, its exit code and what it printed.
 fn hook_call(root: &support::Root, proj: &Path, event: &str, input: &Value) -> (i32, String) {
     let input_file = root.dir.path().join("t/hook-input.json");
-    ratatoskr::fsio::write(&input_file, input.to_string()).unwrap();
+    eitri::fs::write(&input_file, input.to_string()).unwrap();
     let child = ratatoskr::proc::Command::new(support::BIN)
         .args(["agents", "hook", event, "--project"])
         .arg(proj)
@@ -1255,7 +1255,7 @@ fn hub_with(settings: &str) -> (support::Root, PathBuf, support::Hub) {
     std::fs::create_dir_all(&proj).unwrap();
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
-    ratatoskr::fsio::write(conf.join("settings.toml"), settings).unwrap();
+    eitri::fs::write(conf.join("settings.toml"), settings).unwrap();
     let mut hub = support::Hub::start(&root, 1);
     hub.wait_ready(&root.socket());
     (root, proj, hub)
@@ -1293,7 +1293,7 @@ fn the_check_command_setting_reaches_the_refusal() {
 fn the_stop_decisions_setting_reaches_the_stop() {
     let (root, proj, _hub) = hub_with("agents.hook-stop-decisions = [\"main\"]\n");
     let transcript = root.dir.path().join("t/transcript.jsonl");
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &transcript,
         "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"one worktree per plan\"}}\n",
     )
@@ -1311,8 +1311,7 @@ fn the_stop_decisions_setting_reaches_the_stop() {
         (0, String::new()),
         "the same words ask once"
     );
-    let logged =
-        ratatoskr::fsio::read_to_string(log::path(&root.dir.path().join("s/drgnx"))).unwrap();
+    let logged = eitri::fs::read_to_string(log::path(&root.dir.path().join("s/drgnx"))).unwrap();
     assert!(logged.contains("stop-asked"), "{logged}");
 }
 
@@ -1325,7 +1324,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
         let (root, proj, _hub) = hub_with(settings);
         let repo = proj.join("app");
         std::fs::create_dir_all(&repo).unwrap();
-        ratatoskr::fsio::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
+        eitri::fs::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
         for args in [
             &["init", "-q"][..],
             &["add", "-A"],
@@ -1350,7 +1349,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
         let (code, out) = hook_call(&root, &proj, "pre-bash", &input);
         assert_eq!(code, 0);
         let logged =
-            ratatoskr::fsio::read_to_string(log::path(&root.dir.path().join("s/drgnx"))).unwrap();
+            eitri::fs::read_to_string(log::path(&root.dir.path().join("s/drgnx"))).unwrap();
         (out, logged)
     };
     let (out, _) = def_grep("");
@@ -1406,7 +1405,7 @@ fn the_other_events_run_through_the_binary_and_a_real_hub() {
         (0, String::new())
     );
     let state = root.dir.path().join("s/drgnx");
-    let logged = ratatoskr::fsio::read_to_string(log::path(&state)).unwrap();
+    let logged = eitri::fs::read_to_string(log::path(&state)).unwrap();
     for want in [
         "\"event\":\"pre-bash\"",
         "\"event\":\"pre-monitor\"",

@@ -339,7 +339,7 @@ pub(super) async fn state_of(
     let t2 = tree.clone();
     let (done, left, unknown) = crate::clock::blocking(move || {
         map_back(&matches, &taken, |rel| {
-            crate::fsio::read_to_string(t2.join(rel)).ok()
+            eitri::fs::read_to_string(t2.join(rel)).ok()
         })
     })
     .await

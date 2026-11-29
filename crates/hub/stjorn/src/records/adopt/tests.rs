@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::records::fixture::{Fix, fix};
+use norn::deny::DenyList;
 use serde_json::Value;
 use urdr::graph::entity::{self, Changes};
 use urdr::graph::{Class, TxMeta};
@@ -16,7 +17,7 @@ pub(crate) const SMALL: &str = "# W\n\n### Task 1: a\n\n**Status:** review — b
 pub(crate) fn put(f: &Fix, rel: &str, text: &str) -> PathBuf {
     let p = f.root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    crate::fsio::write(&p, text).unwrap();
+    eitri::fs::write(&p, text).unwrap();
     p
 }
 
@@ -172,8 +173,8 @@ fn an_adopted_file_is_not_imported_again_by_the_walker() {
     saman::block_on_current(async move {
         let f = fix();
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
-        let text = crate::fsio::read_to_string(&p).unwrap();
-        crate::fsio::write(&p, text.replace("### Task 2: b", "### Task 2: renamed")).unwrap();
+        let text = eitri::fs::read_to_string(&p).unwrap();
+        eitri::fs::write(&p, text.replace("### Task 2: b", "### Task 2: renamed")).unwrap();
         let r = f.import(None, false).await;
         let row = r.files.iter().find(|x| Path::new(&x.path) == p);
         assert!(row.is_none_or(|x| x.entities == 0 && x.ops == 0), "{row:?}");
@@ -214,7 +215,7 @@ fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
         crate::records::mirror::file_seen(&f.db, &ledger, crate::records::mirror::Author::User)
             .await
             .unwrap();
-        assert_eq!(crate::fsio::read_to_string(&ledger).unwrap(), text);
+        assert_eq!(eitri::fs::read_to_string(&ledger).unwrap(), text);
     })
 }
 
@@ -376,5 +377,45 @@ fn a_moved_file_map_becomes_move_records() {
                 .iter()
                 .all(|m| m.plan.as_deref() == Some(head.as_str()))
         );
+    })
+}
+
+/// Pattern D (a sandbox's two stores, never a real one). work.db made again (a new empty file) gets its records back
+/// from the org folder's files: the plans, then the ledgers, each a mirror again, the ledger's moves too.
+#[test]
+fn a_store_made_again_gets_its_records_back_from_the_files() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let plan = put(&f, "docs/plans/drgnx/w.md", SMALL);
+        let ledger = put(&f, "docs/plans/drgnx/w.ledger.md", MOVES);
+        let again = CoordDb::spawn(f._dir.path().join("work-again.db"));
+        assert!(!is_mirror(&again, &plan).await.unwrap(), "empty at first");
+        let r = readopt(&again, &f.root, &f.deny).await.unwrap();
+        let names: Vec<&Path> = r.adopted.iter().map(|a| a.path.as_path()).collect();
+        assert!(names.contains(&plan.as_path()), "{r:?}");
+        let (at_plan, at_ledger) = (
+            names.iter().position(|p| *p == plan.as_path()).unwrap(),
+            names.iter().position(|p| *p == ledger.as_path()).unwrap(),
+        );
+        assert!(at_plan < at_ledger, "plans before ledgers: {names:?}");
+        assert!(is_mirror(&again, &plan).await.unwrap());
+        assert!(is_mirror(&again, &ledger).await.unwrap());
+        let moves = again.read(crate::records::moves::list).await.unwrap();
+        assert_eq!(moves.len(), 3, "the ledger's moves are records again");
+        // the first store was never touched
+        assert!(!is_mirror(&f.db, &plan).await.unwrap());
+    })
+}
+
+/// Pattern D. A root the deny-list keeps out adopts nothing.
+#[test]
+fn a_denied_root_is_not_adopted_again() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let home = f._dir.path().join("home");
+        std::fs::create_dir_all(home.join("org")).unwrap();
+        let deny = DenyList::load(&home, &f._dir.path().join("config"));
+        let err = readopt(&f.db, &home.join("org"), &deny).await.unwrap_err();
+        assert_eq!(err.kind(), villa::Kind::Refused);
     })
 }

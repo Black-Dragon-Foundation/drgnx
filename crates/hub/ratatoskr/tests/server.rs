@@ -30,9 +30,9 @@ fn methods_prints_the_committed_registry() {
         String::from_utf8(out.stdout).unwrap()
     };
     let committed =
-        ratatoskr::fsio::read_to_string(repo.join("crates/hub/protocol/methods.json")).unwrap();
+        eitri::fs::read_to_string(repo.join("crates/hub/protocol/methods.json")).unwrap();
     assert_eq!(run("--json"), committed);
-    let docs = ratatoskr::fsio::read_to_string(repo.join("docs/develop/hub.md")).unwrap();
+    let docs = eitri::fs::read_to_string(repo.join("docs/develop/hub.md")).unwrap();
     let table = run("--markdown");
     assert!(table.starts_with("| Method | Class |"), "{table}");
     assert!(
@@ -99,7 +99,7 @@ fn the_path_is_statted_not_proc_self_exe() {
     let by_link = ExeWatch::new(Path::new(&format!("/proc/{}/exe", child.id()))).unwrap();
     assert!(!by_path.changed());
     // the update: a rename-replace of the file at the path
-    ratatoskr::fsio::rename(&other, &live).unwrap();
+    eitri::fs::rename(&other, &live).unwrap();
     assert!(by_path.changed(), "the path now holds another file");
     #[cfg(target_os = "linux")]
     assert!(
@@ -158,7 +158,7 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     // private, as a hub makes it (stop refuses a directory open to others)
     paths::private_dir(socket.parent().unwrap()).unwrap();
-    ratatoskr::fsio::write(paths::lock_path(&socket), format!("{} 1\n", sleeper.id())).unwrap();
+    eitri::fs::write(paths::lock_path(&socket), format!("{} 1\n", sleeper.id())).unwrap();
     let out = stop(&[]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("not running"));
@@ -188,7 +188,7 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
     let cap = paths::cap_path(&socket);
     let mut hub = Hub::start(&root, 1);
     hub.wait_ready(&socket);
-    let text = ratatoskr::fsio::read_to_string(&cap).unwrap();
+    let text = eitri::fs::read_to_string(&cap).unwrap();
     assert_eq!(text.len(), 64, "{text:?}");
     assert!(
         text.bytes()
@@ -210,7 +210,7 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
     assert!(!socket.exists(), "the socket is removed at stop");
     // the log never holds the cap
     for e in std::fs::read_dir(root.log_dir()).unwrap() {
-        let log = ratatoskr::fsio::read_to_string(e.unwrap().path()).unwrap();
+        let log = eitri::fs::read_to_string(e.unwrap().path()).unwrap();
         assert!(!log.contains(&text), "the cap is in the log");
     }
 }
@@ -223,7 +223,7 @@ fn the_lock_file_holds_pid_and_start_time() {
     hub.wait_ready(&socket);
     let lock = paths::lock_path(&socket);
     assert_eq!(mode(&lock), 0o600);
-    let text = ratatoskr::fsio::read_to_string(&lock).unwrap();
+    let text = eitri::fs::read_to_string(&lock).unwrap();
     let fields: Vec<&str> = text
         .strip_suffix('\n')
         .expect("one line")
@@ -234,7 +234,7 @@ fn the_lock_file_holds_pid_and_start_time() {
     let start: u64 = fields[1].parse().expect("a number");
     assert!(start > 0);
     if cfg!(target_os = "linux") {
-        let stat = ratatoskr::fsio::read_to_string(format!("/proc/{}/stat", hub.pid())).unwrap();
+        let stat = eitri::fs::read_to_string(format!("/proc/{}/stat", hub.pid())).unwrap();
         let field_22 = stat
             .rsplit_once(')')
             .unwrap()
@@ -303,7 +303,7 @@ fn a_stopped_reader_is_dropped_after_16_mib_while_another_keeps_reading() {
         || {
             let log: String = std::fs::read_dir(root.log_dir())
                 .unwrap()
-                .map(|e| ratatoskr::fsio::read_to_string(e.unwrap().path()).unwrap())
+                .map(|e| eitri::fs::read_to_string(e.unwrap().path()).unwrap())
                 .collect();
             log.contains("queued over 16 MiB").then_some(())
         },
@@ -320,7 +320,7 @@ fn test_clock_emits_on_advance_only() {
     let config = root.dir.path().join("h/c");
     std::fs::create_dir_all(&config).unwrap();
     let settings = config.join("settings.toml");
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &settings,
         format!(
             "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\"]\n",
@@ -389,7 +389,7 @@ fn every_snapshot_the_hub_builds_passes_the_registry_check() {
     let config = root.dir.path().join("h/c");
     std::fs::create_dir_all(&config).unwrap();
     let settings = config.join("settings.toml");
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &settings,
         format!(
             "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\"]\n",
@@ -479,7 +479,7 @@ fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_q
         files.sort();
         files
             .iter()
-            .map(|p| ratatoskr::fsio::read_to_string(p).unwrap())
+            .map(|p| eitri::fs::read_to_string(p).unwrap())
             .collect::<String>()
     };
     let root = Root::new();
@@ -563,7 +563,7 @@ fn a_second_sigterm_during_the_store_wait_abandons_it() {
         files.sort();
         files
             .iter()
-            .map(|p| ratatoskr::fsio::read_to_string(p).unwrap())
+            .map(|p| eitri::fs::read_to_string(p).unwrap())
             .collect::<String>()
     };
     let root = Root::new();
@@ -651,7 +651,7 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
     let logs = |root: &Root| -> String {
         std::fs::read_dir(root.log_dir())
             .unwrap()
-            .map(|e| ratatoskr::fsio::read_to_string(e.unwrap().path()).unwrap())
+            .map(|e| eitri::fs::read_to_string(e.unwrap().path()).unwrap())
             .collect()
     };
     skuld::wait_until(
@@ -663,7 +663,7 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
                 .then_some(())
         },
     );
-    let text = ratatoskr::fsio::read_to_string(&lock).unwrap();
+    let text = eitri::fs::read_to_string(&lock).unwrap();
     assert!(
         text.starts_with(&format!("{} ", hub.pid())) && text.trim_end().ends_with(" stopping"),
         "the lock says the hub is stopping: {text:?}"
@@ -677,7 +677,7 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
     );
     assert!(!ping(&socket), "no second hub started");
     assert_eq!(
-        ratatoskr::fsio::read_to_string(&lock).unwrap(),
+        eitri::fs::read_to_string(&lock).unwrap(),
         text,
         "the lock is still the ending hub's"
     );
@@ -751,7 +751,7 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
         "the hub marks its lock stopping",
         FAILED_AFTER.as_secs(),
         || {
-            ratatoskr::fsio::read_to_string(&lock)
+            eitri::fs::read_to_string(&lock)
                 .ok()
                 .filter(|t| t.trim_end().ends_with(" stopping"))
                 .map(|_| ())
@@ -760,7 +760,7 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
     unsafe { libc::kill(hub.pid() as i32, libc::SIGKILL) };
     hub.wait_exit();
     assert!(
-        ratatoskr::fsio::read_to_string(paths::lock_path(&socket))
+        eitri::fs::read_to_string(paths::lock_path(&socket))
             .unwrap()
             .trim_end()
             .ends_with(" stopping"),

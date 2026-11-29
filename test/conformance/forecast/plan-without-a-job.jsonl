@@ -1,6 +1,6 @@
 {"scenario": "forecast/plan-without-a-job", "requires": ["v1", "test-hooks"], "doc": "Two plans in the graph, three tasks each, none with a job. forecast/plan over both answers one joint forecast of six tasks (numbered plan index * 1000 + n) with nothing running, and over one plan three tasks; nothing is recorded (forecast_made stays empty). Before there was no forecast for a plan without a job, so a spec's total could only be summed from per-plan proposals."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/alpha && cd $ROOT/work/alpha && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m alpha"], "expect_code": 0}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}

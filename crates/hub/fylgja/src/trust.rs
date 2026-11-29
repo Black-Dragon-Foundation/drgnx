@@ -189,7 +189,7 @@ mod tests {
 
     fn file(d: &Path, text: &str) -> PathBuf {
         let f = d.join("trusted-folders.eld");
-        crate::fsio::write(&f, text).unwrap();
+        eitri::fs::write(&f, text).unwrap();
         f
     }
 
@@ -294,7 +294,7 @@ mod tests {
         let (d, home, proj) = dirs();
         let f = file(d.path(), "(:version 2 :folders ())");
         assert!(!trusts(&f, &home, &proj).trusted);
-        crate::fsio::write(
+        eitri::fs::write(
             &f,
             format!("(:version 2 :folders (\"{}/\"))", proj.display()),
         )

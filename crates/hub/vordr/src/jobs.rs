@@ -391,17 +391,7 @@ fn digest_ok(image: &str) -> bool {
 }
 
 fn duration_secs(s: &str) -> Option<u64> {
-    let (n, unit) = s.split_at(s.len().checked_sub(1)?);
-    let n: u64 = n.parse().ok()?;
-    Some(
-        n * match unit {
-            "s" => 1,
-            "m" => 60,
-            "h" => 3600,
-            "d" => 86400,
-            _ => return None,
-        },
-    )
+    stund::parse_duration(s).map(|d| d.as_secs())
 }
 
 fn toolchain(cx: &mut Cx, name: &str, item: &Item) -> Option<Toolchain> {

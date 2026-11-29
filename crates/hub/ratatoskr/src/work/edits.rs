@@ -405,7 +405,7 @@ mod tests {
         for (p, t) in files {
             let f = repo.path().join(p);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            crate::fsio::write(f, t).unwrap();
+            eitri::fs::write(f, t).unwrap();
         }
         git(repo.path(), &["add", "."]);
         git(repo.path(), &["commit", "-q", "-m", "base"]);
@@ -425,7 +425,7 @@ mod tests {
     fn write(f: &Fx, rel: &str, text: &str, step: &str, at: f64) {
         let p = f.repo.path().join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        crate::fsio::write(p, text).unwrap();
+        eitri::fs::write(p, text).unwrap();
         let cause = verdandi::Cause {
             session: Some("s1".into()),
             step: Some(step.into()),
@@ -479,9 +479,9 @@ mod tests {
     fn shared_tree_lists_only_the_sessions_own_lines() {
         let f = fx(&[("a.txt", "one\ntwo\n")]);
         // yours before the session: a changed line and an untracked file, as the watcher records them
-        crate::fsio::write(f.repo.path().join("a.txt"), "one\ntwo\nmine\n").unwrap();
+        eitri::fs::write(f.repo.path().join("a.txt"), "one\ntwo\nmine\n").unwrap();
         f.hub.on_disk_change(&f.tree, "a.txt", 5.0).unwrap();
-        crate::fsio::write(f.repo.path().join("NOTES.txt"), "new\n").unwrap();
+        eitri::fs::write(f.repo.path().join("NOTES.txt"), "new\n").unwrap();
         f.hub.on_disk_change(&f.tree, "NOTES.txt", 6.0).unwrap();
         // the agent's line below yours
         write(&f, "a.txt", "one\ntwo\nmine\nagent\n", "1", 10.0);
@@ -522,11 +522,11 @@ mod tests {
     #[test]
     fn hunks_of_one_file_against_the_base() {
         let (_d, root, wt) = dirs();
-        crate::fsio::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
-        crate::fsio::write(wt.join("b.txt"), "x\n").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
+        eitri::fs::write(wt.join("b.txt"), "x\n").unwrap();
         let base = take_base(&root, &wt, "k").unwrap();
-        crate::fsio::write(wt.join("a.txt"), "one\n2\n").unwrap();
-        crate::fsio::write(wt.join("b.txt"), "y\n").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "one\n2\n").unwrap();
+        eitri::fs::write(wt.join("b.txt"), "y\n").unwrap();
         let t = take(&root, &wt, "s1", 1, &[]).unwrap();
         std::fs::remove_dir_all(&wt).unwrap();
         let d = snapshot::patch(&root, &wt, &base, &t, "a.txt").unwrap();
@@ -553,9 +553,9 @@ mod tests {
     #[test]
     fn file_at_a_step_is_the_snapshot_blob() {
         let (_d, root, wt) = dirs();
-        crate::fsio::write(wt.join("a.bin"), [0u8, 159, 146, 150, 10]).unwrap();
+        eitri::fs::write(wt.join("a.bin"), [0u8, 159, 146, 150, 10]).unwrap();
         let t1 = take(&root, &wt, "s1", 1, &[]).unwrap();
-        crate::fsio::write(wt.join("a.bin"), "later\n").unwrap();
+        eitri::fs::write(wt.join("a.bin"), "later\n").unwrap();
         let t2 = take(&root, &wt, "s1", 2, &[]).unwrap();
         assert_eq!(
             file_blob(&root, &wt, &t1, "a.bin").unwrap(),

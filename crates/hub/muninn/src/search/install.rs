@@ -473,7 +473,7 @@ mod tests {
             let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
             let i = Installs::new(db);
             let file = dir.path().join("w.bin");
-            crate::fsio::write(&file, b"four").unwrap();
+            eitri::fs::write(&file, b"four").unwrap();
             i.transition("m", Event::Start(By::Import)).await.unwrap();
             i.transition(
                 "m",
@@ -507,7 +507,7 @@ mod tests {
     #[test]
     fn place_checks_the_sum_first() {
         let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        crate::fsio::write(from.path().join("f"), b"abc").unwrap();
+        eitri::fs::write(from.path().join("f"), b"abc").unwrap();
         let good = ModelFile {
             name: "f",
             sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
@@ -527,6 +527,6 @@ mod tests {
             Err(ImportError::Missing { file: "g".into() })
         );
         let dest = place(from.path(), to.path(), &good).unwrap();
-        assert_eq!(crate::fsio::read_to_string(dest).unwrap(), "abc");
+        assert_eq!(eitri::fs::read_to_string(dest).unwrap(), "abc");
     }
 }

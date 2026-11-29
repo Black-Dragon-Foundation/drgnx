@@ -1,6 +1,6 @@
 {"scenario": "editor/user-typing-reprojects-after-300-ms-idle", "requires": ["v1", "test-hooks"], "doc": "An agent's change re-projects at once (its frame at the next 50 ms flush); the user's typing (a watch again with a newer doc_version) is answered from the frame already built and re-projects only after 300 ms without another change, then at the next flush: the agent's line moves from 12 to 14 once the user's two new top lines count. Pattern B on the hub's virtual clock: the edit's agent-step is the gate for the first flush, each flush and the quiet by __test_advance; with the clock held nothing fires between two advances, so the absence is read with the clock 1 ms short of the quiet."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q -b main && seq -f 'l%g' 1 12 > a.txt && git add a.txt && git -c user.email=t@example.invalid -c user.name=t commit -qm base && git worktree add -q -b agent $ROOT/wt"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}

@@ -456,7 +456,7 @@ mod tests {
         let path = dir.path().join("hub-x.sock.lock");
         assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
         // a file naming a live pid that nobody holds: no holder
-        crate::fsio::write(&path, "100 7\n").unwrap();
+        eitri::fs::write(&path, "100 7\n").unwrap();
         assert_eq!(
             holder(&path, &Fake(vec![(100, false)])).unwrap(),
             Holder::Nobody
@@ -488,7 +488,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         // a Lisp directory: respected while its hub lives, else nobody
         std::fs::create_dir(&path).unwrap();
-        crate::fsio::write(path.join("pid"), "100").unwrap();
+        eitri::fs::write(path.join("pid"), "100").unwrap();
         assert_eq!(
             holder(&path, &Fake(vec![(100, true)])).unwrap(),
             Holder::Lisp { pid: Some(100) }
@@ -597,7 +597,7 @@ mod tests {
             Holder::Ratatoskr { pid: Some(_), .. }
         ));
         // a held lock whose text names pid 0: no process
-        crate::fsio::write_in_place(&path, "0 5\n").unwrap();
+        eitri::fs::write_in_place(&path, "0 5\n").unwrap();
         assert_eq!(
             holder(&path, &Fake(vec![])).unwrap(),
             Holder::Ratatoskr {
@@ -616,7 +616,7 @@ mod tests {
         drop(held);
         std::fs::remove_file(&path).unwrap();
         let elsewhere = root.path().join("elsewhere");
-        crate::fsio::write(&elsewhere, "1 1\n").unwrap();
+        eitri::fs::write(&elsewhere, "1 1\n").unwrap();
         std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
         assert!(holder(&path, &Fake(vec![])).is_err());
         // no directory: nobody
@@ -676,15 +676,12 @@ mod tests {
 
         // a live Lisp hub's directory: respected and left as it is
         std::fs::create_dir(&path).unwrap();
-        crate::fsio::write(path.join("pid"), "100").unwrap();
+        eitri::fs::write(path.join("pid"), "100").unwrap();
         assert!(matches!(
             acquire(&path, &Fake(vec![(100, true)])),
             Err(LockError::LispHub { pid: Some(100) })
         ));
-        assert_eq!(
-            crate::fsio::read_to_string(path.join("pid")).unwrap(),
-            "100"
-        );
+        assert_eq!(eitri::fs::read_to_string(path.join("pid")).unwrap(), "100");
         // its pid gone: taken over, the directory replaced by the lock file
         let taken = acquire(&path, &Fake(vec![])).unwrap();
         assert!(path.is_file());

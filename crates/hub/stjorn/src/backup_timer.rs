@@ -289,7 +289,7 @@ mod tests {
         );
         let at = |name: &str, secs: u64| {
             let p = dir.path().join(name);
-            crate::fsio::write(&p, b"x").unwrap();
+            eitri::fs::write(&p, b"x").unwrap();
             std::fs::File::open(&p)
                 .unwrap()
                 .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
@@ -311,10 +311,10 @@ mod tests {
     #[test]
     fn the_newest_copy_skips_the_pre_migration_one() {
         let dir = tempfile::tempdir().unwrap();
-        crate::fsio::write(dir.path().join("work-pre7-1.db"), b"x").unwrap();
-        crate::fsio::write(dir.path().join("notes.txt"), b"x").unwrap();
+        eitri::fs::write(dir.path().join("work-pre7-1.db"), b"x").unwrap();
+        eitri::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
         assert_eq!(newest_copy(dir.path()), None);
-        crate::fsio::write(dir.path().join("work-20261023.db"), b"x").unwrap();
+        eitri::fs::write(dir.path().join("work-20261023.db"), b"x").unwrap();
         assert!(newest_copy(dir.path()).is_some());
     }
 }

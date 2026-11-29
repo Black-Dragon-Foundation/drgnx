@@ -19,13 +19,13 @@ fn returned(change: impl Fn(&Path)) -> (tempfile::TempDir, PathBuf, PathBuf) {
     );
     for d in [&tree, &base, &copy] {
         fs::create_dir_all(d.join("src")).unwrap();
-        crate::fsio::write(d.join("README"), "one\n").unwrap();
-        crate::fsio::write(d.join("src/a.rs"), "fn a() {}\n").unwrap();
+        eitri::fs::write(d.join("README"), "one\n").unwrap();
+        eitri::fs::write(d.join("src/a.rs"), "fn a() {}\n").unwrap();
     }
     fs::create_dir(&job).unwrap();
     change(&copy);
     let c = sleipnir::sync::returned::changes(&base, &copy, &["**".to_string()]).unwrap();
-    crate::fsio::write(super::queue::returned_file(&job, "patch", ""), c.patch).unwrap();
+    eitri::fs::write(super::queue::returned_file(&job, "patch", ""), c.patch).unwrap();
     (t, tree, job)
 }
 
@@ -49,8 +49,8 @@ fn back(tree: &Path) -> Back {
 fn an_applied_patch_is_one_history_version() {
     saman::block_on_current(async move {
         let (t, tree, job) = returned(|c| {
-            crate::fsio::write(c.join("README"), "one\ntwo\n").unwrap();
-            crate::fsio::write(c.join("src/b.rs"), "fn b() {}\n").unwrap();
+            eitri::fs::write(c.join("README"), "one\ntwo\n").unwrap();
+            eitri::fs::write(c.join("src/b.rs"), "fn b() {}\n").unwrap();
         });
         let git = |args: &[&str]| {
             let ok = crate::proc::Command::new("git")

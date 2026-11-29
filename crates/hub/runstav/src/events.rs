@@ -159,25 +159,8 @@ pub struct Challenge {
     pub nonce: Nonce,
 }
 
-/// A message for the user from the hub itself (the notices' shape).
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Notice {
-    pub source: String,
-    pub severity: String,
-    pub id: String,
-    pub life: String,
-    pub text: String,
-    /// The command that acts on it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    /// More commands that act on it, each a button after the command's.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub actions: Vec<String>,
-    /// The notice ID is over: the editor takes it away (the other fields are not shown).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub clear: bool,
-}
+/// A message for the user from the hub itself: tidindi's one notice model, on the wire as in the editor's list.
+pub use tidindi::Notice;
 
 macro_rules! event {
     ($name:literal, $ty:ty, $doc:literal) => {

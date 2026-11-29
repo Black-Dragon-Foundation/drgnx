@@ -182,35 +182,30 @@ pub fn confirm_delete(
     root: &str,
     yes: bool,
     tty: bool,
-    input: &mut dyn std::io::BufRead,
-    out: &mut dyn std::io::Write,
+    mut input: &mut dyn std::io::BufRead,
+    mut out: &mut dyn std::io::Write,
 ) -> bool {
-    if yes {
-        return true;
-    }
-    if !tty {
-        annall::done(
-            writeln!(
-                out,
-                "search delete {root}: not a terminal to ask; run it with --yes to delete"
+    use spurn::terminal::{Confirm, ask, confirm};
+    match confirm(yes, tty) {
+        Confirm::Go => true,
+        Confirm::Refuse => {
+            annall::done(
+                writeln!(
+                    out,
+                    "search delete {root}: not a terminal to ask; run it with --yes to delete"
+                ),
+                "writeln",
+            );
+            false
+        }
+        Confirm::Ask => ask(
+            &format!(
+                "Delete the index of {root} (its store, packs and the vectors no other root holds)?"
             ),
-            "writeln",
-        );
-        return false;
-    }
-    annall::done(
-        write!(
-            out,
-            "Delete the index of {root} (its store, packs and the vectors no other root holds)? [y/N] "
+            &mut input,
+            &mut out,
         ),
-        "write",
-    );
-    annall::done(out.flush(), "search_cli");
-    let mut answer = String::new();
-    if input.read_line(&mut answer).is_err() {
-        return false;
     }
-    matches!(answer.trim(), "y" | "Y" | "yes")
 }
 
 /// The arguments after `search`.

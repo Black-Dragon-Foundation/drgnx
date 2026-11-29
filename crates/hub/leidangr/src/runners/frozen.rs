@@ -170,13 +170,13 @@ mod tests {
         let work = t.join("work");
         std::fs::create_dir_all(work.join(".drgnx")).unwrap();
         git(t, &["init", "-q", work.to_str().unwrap()]);
-        crate::fsio::write(work.join(".drgnx/jobs.toml"), "project = \"p\"\n").unwrap();
-        crate::fsio::write(work.join("a"), "one\n").unwrap();
+        eitri::fs::write(work.join(".drgnx/jobs.toml"), "project = \"p\"\n").unwrap();
+        eitri::fs::write(work.join("a"), "one\n").unwrap();
         git(&work, &["add", "-A"]);
         git(&work, &["commit", "-qm", "first"]);
         // an uncommitted edit and a new file: the overlay
-        crate::fsio::write(work.join("a"), "two\n").unwrap();
-        crate::fsio::write(work.join("new"), "n\n").unwrap();
+        eitri::fs::write(work.join("a"), "two\n").unwrap();
+        eitri::fs::write(work.join("new"), "n\n").unwrap();
         let f = sync::freeze(
             &work,
             &[],
@@ -207,8 +207,8 @@ mod tests {
         let before = files.sha256("a");
         let listed = files.listing().to_vec();
         // edits after the freeze: the changed file, the committed project file, a file deleted
-        crate::fsio::write(work.join("a"), "three\n").unwrap();
-        crate::fsio::write(work.join(".drgnx/jobs.toml"), "project = \"other\"\n").unwrap();
+        eitri::fs::write(work.join("a"), "three\n").unwrap();
+        eitri::fs::write(work.join(".drgnx/jobs.toml"), "project = \"other\"\n").unwrap();
         std::fs::remove_file(work.join("new")).unwrap();
         assert_eq!(files.text("a").as_deref(), Some("two\n"));
         assert_eq!(files.sha256("a"), before);
@@ -230,7 +230,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let (work, before) = frozen_repo(t.path());
         std::fs::create_dir_all(work.join(".claude/tmp/check/fx1")).unwrap();
-        crate::fsio::write(work.join(".claude/tmp/check/fx1/summary.txt"), "x\n").unwrap();
+        eitri::fs::write(work.join(".claude/tmp/check/fx1/summary.txt"), "x\n").unwrap();
         let after = sync::freeze(
             &work,
             &[],

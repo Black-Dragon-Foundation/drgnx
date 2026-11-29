@@ -148,7 +148,7 @@ pub(crate) fn spawn(mut cmd: draugr::Spec, input: Option<&[u8]>) -> io::Result<R
     Ok(Ran {
         code: out.status.code(),
         stdout: out.stdout,
-        stderr: out.stderr.into_bytes(),
+        stderr: out.stderr,
     })
 }
 

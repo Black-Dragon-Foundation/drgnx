@@ -271,7 +271,7 @@ fn project(dir: &Path) -> (PathBuf, PathBuf) {
     let work = dir.join("work");
     std::fs::create_dir_all(&work).unwrap();
     git(&work, &["init", "-q"]);
-    ratatoskr::fsio::write(work.join("hello.txt"), "hello from the hub\n").unwrap();
+    eitri::fs::write(work.join("hello.txt"), "hello from the hub\n").unwrap();
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-qm", "hello"]);
     (work, dir.join("blobs"))
@@ -366,7 +366,7 @@ fn job(id: &str, script: &str, frozen: Frozen, mem_mib: u64) -> Submit {
 }
 
 fn log(dir: &Path, id: &str) -> String {
-    ratatoskr::fsio::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
+    eitri::fs::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
 }
 
 /// The account's home, and a root of the row's own under it.

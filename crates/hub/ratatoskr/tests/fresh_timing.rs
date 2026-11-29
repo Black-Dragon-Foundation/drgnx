@@ -67,7 +67,7 @@ fn corpus(dir: &Path) -> Vec<String> {
                 let rel = format!("src/{}", p.strip_prefix(&from).unwrap().display());
                 let to = dir.join(&rel);
                 std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-                ratatoskr::fsio::write(&to, std::fs::read(&p).unwrap()).unwrap();
+                eitri::fs::write(&to, std::fs::read(&p).unwrap()).unwrap();
                 files.push(rel);
             }
         }
@@ -186,9 +186,9 @@ const NEW_FN_QUESTION: &str = "put clothes in luggage for a vacation trip";
 
 fn append(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
-    let mut t = ratatoskr::fsio::read_to_string(&p).unwrap();
+    let mut t = eitri::fs::read_to_string(&p).unwrap();
     t.push_str(text);
-    ratatoskr::fsio::write(&p, t).unwrap();
+    eitri::fs::write(&p, t).unwrap();
 }
 
 #[test]

@@ -402,7 +402,7 @@ pub async fn effects(f: &dyn Host, _: &Caller, p: EffectsParams) -> Result<Vec<T
             }
             let doc = true_path(&d.doc);
             let old = old_text(&doc, &d.from)?;
-            let new = crate::fsio::read_to_string(&doc).ok();
+            let new = eitri::fs::read_to_string(&doc).ok();
             let tasks = live(f, false).await?;
             let of_plan = |plan: &Path| -> Vec<Live> {
                 tasks

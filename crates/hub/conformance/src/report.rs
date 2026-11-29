@@ -85,7 +85,7 @@ impl Report {
             .collect();
         let text = serde_json::to_string_pretty(&json!({"measurements": rows}))
             .map_err(|e| e.to_string())?;
-        stofn::fsio::write(path, text + "\n")
+        eitri::fs::write(path, text + "\n")
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 }

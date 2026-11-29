@@ -21,7 +21,7 @@ pub mod resolve;
 // the hub's modules these files were written against, from the crates they moved to
 use eykt::clock;
 use hattr as settings;
-use stofn::{fsio, proc};
+use stofn::proc;
 
 /// The two names a session's CDP endpoint is given under. The hub sets both; an editor's value for either is dropped.
 pub const ENDPOINT_ENV: [&str; 2] = ["PLAYWRIGHT_MCP_CDP_ENDPOINT", "DRGNX_BROWSER_CDP"];
@@ -389,8 +389,8 @@ mod tests {
             // whole values only, as the kernel's file gives them
             let set = |v: &str| {
                 let tmp = dir.path().join("memory.tmp");
-                crate::fsio::write(&tmp, v).unwrap();
-                crate::fsio::rename(&tmp, dir.path().join("memory.current")).unwrap();
+                eitri::fs::write(&tmp, v).unwrap();
+                eitri::fs::rename(&tmp, dir.path().join("memory.current")).unwrap();
             };
             set("10\n");
             let stops = Arc::new(AtomicUsize::new(0));

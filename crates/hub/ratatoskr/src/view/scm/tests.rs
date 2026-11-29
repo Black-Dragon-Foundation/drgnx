@@ -261,7 +261,7 @@ fn discard_restores_the_index_text() {
     )
     .unwrap();
     assert_eq!(
-        crate::fsio::read_to_string(r.join("a.txt")).unwrap(),
+        eitri::fs::read_to_string(r.join("a.txt")).unwrap(),
         "staged\n"
     );
     let st = status_of(&r);

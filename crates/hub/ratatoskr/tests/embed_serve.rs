@@ -323,11 +323,8 @@ fn token_never_in_logs() {
     saman::block_on_current(async move {
         let logs = Captured::default();
         let sink = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || sink.clone())
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let subscriber = annall::daily::subscriber_to(move || sink.clone(), false);
+        let _guard = tracing::dispatcher::set_default(&subscriber);
         let m = Machine::start(true, false).await;
         let wrong = "wrong-token-0123456789";
         let secret = "SECRET-TEXT-7f3a";
@@ -405,7 +402,7 @@ fn new_token_revokes_old() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let m = Machine::start(true, false).await;
         let kept = m.state.path().join("embed-serve/token.sha256");
-        let at_rest = ratatoskr::fsio::read_to_string(&kept).unwrap();
+        let at_rest = eitri::fs::read_to_string(&kept).unwrap();
         assert!(!at_rest.contains(&m.token), "the token itself is kept");
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(

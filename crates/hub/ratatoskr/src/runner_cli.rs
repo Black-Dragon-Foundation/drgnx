@@ -125,19 +125,12 @@ pub fn setup_gcp_text(hub: &str, project: &str, member: Option<&str>) -> String 
 
 /// A span such as `90s`, `15m`, `1h` or `2d` in milliseconds; a bare number is seconds.
 pub fn parse_span(s: &str) -> Option<u64> {
-    let (digits, unit) = match s.find(|c: char| !c.is_ascii_digit()) {
-        Some(i) => s.split_at(i),
-        None => (s, "s"),
+    let text = if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+        format!("{s}s")
+    } else {
+        s.to_owned()
     };
-    let n: u64 = digits.parse().ok()?;
-    let per = match unit {
-        "s" => 1000,
-        "m" => 60_000,
-        "h" => 3_600_000,
-        "d" => 86_400_000,
-        _ => return None,
-    };
-    n.checked_mul(per)
+    stund::parse_duration(&text).and_then(|d| u64::try_from(d.as_millis()).ok())
 }
 
 /// `runner profile local …` and `runner switch …`: this machine's switches as one `runners/switch` call. LOCAL reads the

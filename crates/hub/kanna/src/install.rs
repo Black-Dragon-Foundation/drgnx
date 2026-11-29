@@ -53,7 +53,7 @@ pub struct PlatformPin {
 pub fn pins() -> Vec<Pin> {
     #[cfg(feature = "test-hooks")]
     if let Some(path) = std::env::var_os("DRGNX_TEST_PINS") {
-        let text = crate::fsio::read_to_string(path).expect("DRGNX_TEST_PINS is readable");
+        let text = eitri::fs::read_to_string(path).expect("DRGNX_TEST_PINS is readable");
         return serde_json::from_str(&text).expect("DRGNX_TEST_PINS is a pin table");
     }
     serde_json::from_str(PINS).expect("pins.json is a pin table")
@@ -159,7 +159,7 @@ pub(crate) async fn install_with(
     let root = browsers_dir(data_dir);
     let dir = root.join(&pin.version);
     let installed_json = dir.join("installed.json");
-    if let Ok(text) = crate::fsio::read_to_string(&installed_json)
+    if let Ok(text) = eitri::fs::read_to_string(&installed_json)
         && let Ok(file) = serde_json::from_str::<InstalledFile>(&text)
     {
         return Ok(Installed {
@@ -231,12 +231,12 @@ pub(crate) async fn install_with(
             "the archive has an installed.json".into(),
         ));
     }
-    crate::fsio::write(&marker, text).map_err(|e| io_err(&marker, e))?;
+    eitri::fs::write(&marker, text).map_err(|e| io_err(&marker, e))?;
     // a folder without a marker is an earlier crash's; it is not an install
     if fs::symlink_metadata(&dir).is_ok() {
         fs::remove_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
     }
-    crate::fsio::rename(&partial, &dir).map_err(|e| io_err(&dir, e))?;
+    eitri::fs::rename(&partial, &dir).map_err(|e| io_err(&dir, e))?;
     guard.keep();
     Ok(Installed {
         binary: dir.join(binary_rel),
@@ -587,7 +587,7 @@ mod tests {
         let platform = platform_key().unwrap();
         let dir = root.join("cft").join(V).join(platform);
         fs::create_dir_all(&dir).unwrap();
-        crate::fsio::write(dir.join("chrome-headless-shell-x.zip"), zip).unwrap();
+        eitri::fs::write(dir.join("chrome-headless-shell-x.zip"), zip).unwrap();
         let pin: Pin = serde_json::from_value(serde_json::json!({
             "version": V, "released": "2026-01-02",
             "platforms": { platform: {
@@ -683,7 +683,7 @@ mod tests {
             assert!(!done.dir.join("download.zip").exists());
             assert_eq!(leftovers(tmp.path()), [V]);
             let marker: InstalledFile = serde_json::from_str(
-                &crate::fsio::read_to_string(done.dir.join("installed.json")).unwrap(),
+                &eitri::fs::read_to_string(done.dir.join("installed.json")).unwrap(),
             )
             .unwrap();
             assert_eq!(
@@ -834,13 +834,13 @@ mod tests {
             // an earlier try died halfway: a partial folder with junk, and a link where a folder would go
             let partial = browsers_dir(&data).join(format!("{V}.partial"));
             fs::create_dir_all(partial.join("chrome-headless-shell-x")).unwrap();
-            crate::fsio::write(
+            eitri::fs::write(
                 partial.join("chrome-headless-shell-x/chrome-headless-shell"),
                 "half",
             )
             .unwrap();
-            crate::fsio::write(partial.join("download.zip"), "half").unwrap();
-            crate::fsio::write(partial.join("junk"), "x").unwrap();
+            eitri::fs::write(partial.join("download.zip"), "half").unwrap();
+            eitri::fs::write(partial.join("junk"), "x").unwrap();
             assert_eq!(
                 super::super::resolve::installed(&data).len(),
                 0,
@@ -855,7 +855,7 @@ mod tests {
             assert_eq!(super::super::resolve::installed(&data).len(), 1);
             // and a version folder with no marker (a crash between the steps) is replaced too
             fs::remove_file(done.dir.join("installed.json")).unwrap();
-            crate::fsio::write(done.dir.join("junk"), "x").unwrap();
+            eitri::fs::write(done.dir.join("junk"), "x").unwrap();
             let done = run(tmp.path(), &pins, &base, None).await.unwrap();
             assert!(!done.already && !done.dir.join("junk").exists());
         })

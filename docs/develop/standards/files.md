@@ -42,6 +42,12 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
   `io::Result` shape): the path is resolved first and must still be inside `root` (`/sys`, `/proc`, or a test's
   stand-in tree), else `Escapes`. A hub file never goes through it.
 
+**`eitri::fs`** is the same calls in the `io::Result` form, for code that reports `std::io::Error`: `write`, `write_mode`
+(a private file; the new file has exactly the mode), `write_in_place` (a file a lock is held on), `write_via` (the caller
+names the temporary), `write_atomic`, `read`, `read_to_string`, `read_sys_to_string`, `rename`, `append` and
+`write_pipe`. Every one writes whole or not at all. With the feature `test-support`, `eitri::fs::disk::slow(path)` holds
+a call on that path until the test releases it (a slow disk, deterministically; one path per process).
+
 **Enforced by:** clippy's `disallowed-methods` on the `std::fs` calls above. Owner: `eitri` (in `crates/hub/eitri`
 until it moves into `crates/std`), with `hlaup` as co-owner: it creates the files a program writes and then runs, with a
 private descriptor table (a rename keeps the same file, so `replace_file` cannot give that) (`co_owners` in `standards.toml`). Conformance: `crates/hub/eitri/tests/conformance.rs` (a planted link; a full disk

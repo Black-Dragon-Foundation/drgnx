@@ -1,6 +1,6 @@
 {"scenario": "editor/frames-are-coalesced-to-50-ms", "requires": ["v1", "test-hooks"], "doc": "A watched buffer's view gets its full frame as the watch's answer, then at most one agent-buffer per 50 ms of the hub's clock, to the watching connection only: an agent's read moving several lines between two flushes is one frame, which names the version it follows. Pattern B on the hub's virtual clock: the moves are gated by agents/presence/get, each flush by __test_advance; with the clock held, no frame can come between two advances, so the count after a 10 ms advance is read with the clock still short of the next flush."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$ROOT/work/mock-moves.txt", "text": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}

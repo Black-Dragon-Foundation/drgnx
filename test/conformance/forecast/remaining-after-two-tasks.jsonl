@@ -1,6 +1,6 @@
 {"scenario": "forecast/remaining-after-two-tasks", "requires": ["v1", "test-hooks"], "doc": "Spec G7: forecast/get with remaining on a job of three tasks, two of them done and the third started long ago. The done tasks are their actuals at the wall clock (p50 = p90 = their steps' first start and last end), the third is running, and since it has run longer than every run like it the answer warns. A second ask with no new step is the kept answer (the same made_at); the proposal's forecast, asked without remaining, has no task state."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.routes = { implement = \"mock-claude\" }\n"}
 {"do": "write_file", "path": "$ROOT/plan.md", "text": "# Plan\n\n**Repo:** $ROOT/repo\n\n### Task 1: One\n\n**Role:** implement\n\nAdd one.txt.\n\n### Task 2: Two\n\n**Role:** implement\n\nAdd two.txt.\n\n### Task 3: Three\n\n**Role:** implement\n\nAdd three.txt.\n"}

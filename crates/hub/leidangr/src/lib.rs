@@ -12,7 +12,7 @@
 // the hub's paths the moved files use
 use dromi as sandbox;
 use eykt::clock;
-use stofn::{fsio, proc, shell_env};
+use stofn::{proc, shell_env};
 #[cfg(test)]
 use vitni::runtime_db;
 

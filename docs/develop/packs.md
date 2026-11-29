@@ -84,7 +84,8 @@ queries against them, belong to the pack job.
    `libtree-sitter-LANG.so` (`.dylib` on macOS) with the `cc` crate, with target and host set explicitly because
    there is no Cargo build-script environment at runtime.
 4. **Load check.** The library is opened, `tree_sitter_LANG` is found, and its ABI must be at least the floor
-   (`Options::min_abi`, the design's one ABI is 15). The library's sha256 is recorded as `:lib-sha256`, a local
+   (`Options::min_abi`: 14 in `packs sync`, the registry's own floor `skald::registry::MIN_ABI`; a plan file's
+   `min_abi` defaults to 15, which is what Rust's grammars declare). The library's sha256 is recorded as `:lib-sha256`, a local
    integrity check (`verify_lib`) the hub and the editor's loader repeat; it is not reproducible across compilers.
 5. **Queries.** Every query file of the pack is compiled against its grammar, so a node the grammar lacks fails the
    job, not a buffer.
@@ -124,8 +125,8 @@ drgnx packs sync [--add NAME…] [--remove NAME…]   # also: drgnx packs instal
 ```
 
 `sync` computes the wanted packs (the locked ones, plus `--add`, minus `--remove`, plus the packs they reference),
-hands the grammars the lock lacks to `ratatoskr packs sync --plan` (minimum ABI 14: Emacs 31's modes pin ABI 14
-parsers, Rust's is 15, and every libtree-sitter from 0.22 loads both), and then, in this order: writes the lock, makes a
+hands the grammars the lock lacks to `ratatoskr packs sync --plan` (minimum ABI 14, the registry's floor: a
+parser of ABI 14 or 15 loads, and every libtree-sitter from 0.22 loads both), and then, in this order: writes the lock, makes a
 generation, moves the built folders to `<data>/grammars/LANG/COMMIT/`, writes `<state>/packs/active.eld` (what a session
 activates, derived from the lock) and sweeps. A failure before the lock write changes nothing; one after it leaves
 `active.eld` and the grammar folders alone. `drgnx rollback` brings the old lock back and derives `active.eld` from it.

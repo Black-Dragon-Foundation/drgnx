@@ -624,8 +624,6 @@ mod tests {
     use super::*;
     use runstav::registry::find;
 
-    const DDL: &str = include_str!("../../../../test/fixtures/work-db-6.sql");
-
     fn caller() -> Caller {
         Caller {
             class: Class::User,
@@ -717,28 +715,17 @@ mod tests {
     }
 
     #[test]
-    fn not_ready_is_internal_with_its_text() {
+    fn a_file_of_another_schema_is_made_again_and_the_first_write_goes_through() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            // a schema-5 file: the opening rule's text, as an internal error
+            // a file of another schema is there when the hub starts: it is deleted and made again, never opened
             let file = dir.path().join("work.db");
+            norn::schema::make_file(&file).unwrap();
             urdr::Connection::open(&file)
-            .unwrap()
-            .execute_batch(
-                "create table meta (key text primary key, value text); insert into meta values ('schema', '5');",
-            )
-            .unwrap();
+                .unwrap()
+                .execute("update kv set value = '5' where key = 'schema'", [])
+                .unwrap();
             let w = writer(dir.path());
-            let e = call(&w, "cards/settle", json!({"card": 1, "choice": "ok"}))
-                .await
-                .unwrap_err();
-            assert_eq!(
-                (e.code, e.message.as_str()),
-                (
-                    ErrorCode::Internal,
-                    "work.db is schema 5; open it once with drgnx 6 first, or remove it (installs are disposable)"
-                )
-            );
             assert_eq!(w.signals.writes(), 0);
             // another method's params come back
             assert!(
@@ -746,20 +733,6 @@ mod tests {
                     .await
                     .is_err()
             );
-            // once a schema-6 file is there (made, say, by an older drgnx), the next write migrates it and goes through
-            // (no tick needed)
-            let next = dir.path().join("next.db");
-            urdr::Connection::open(&next)
-                .unwrap()
-                .execute_batch(DDL)
-                .unwrap();
-            for ext in ["-wal", "-shm"] {
-                annall::done(
-                    std::fs::remove_file(dir.path().join(format!("work.db{ext}"))),
-                    "std::fs::remove_file",
-                );
-            }
-            crate::fsio::rename(&next, &file).unwrap();
             let sent = call(
                 &w,
                 "messages/send",
@@ -773,37 +746,10 @@ mod tests {
     }
 
     #[test]
-    fn read_only_is_schema() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            urdr::Connection::open(dir.path().join("work.db"))
-            .unwrap()
-            .execute_batch(
-                "create table meta (key text primary key, value text); insert into meta values ('schema', '99');",
-            )
-            .unwrap();
-            let w = writer(dir.path());
-            let e = call(&w, "events/add", json!({"kind": "job"}))
-                .await
-                .unwrap_err();
-            assert_eq!(
-                (e.code, e.message.as_str()),
-                (
-                    ErrorCode::Schema,
-                    "work.db is schema 99, newer than this drgnx: read-only"
-                )
-            );
-        })
-    }
-
-    #[test]
     fn writes_are_typed_and_counted() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            urdr::Connection::open(dir.path().join("work.db"))
-                .unwrap()
-                .execute_batch(DDL)
-                .unwrap();
+            norn::schema::make_file(&dir.path().join("work.db")).unwrap();
             let w = writer(dir.path());
             urdr::Connection::open(dir.path().join("work.db"))
                 .unwrap()
@@ -886,10 +832,7 @@ mod tests {
     fn sender_is_refused_for_every_class() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            urdr::Connection::open(dir.path().join("work.db"))
-                .unwrap()
-                .execute_batch(DDL)
-                .unwrap();
+            norn::schema::make_file(&dir.path().join("work.db")).unwrap();
             let w = writer(dir.path());
             for c in [
                 caller(),
@@ -928,16 +871,13 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let db = dir.path().join("work.db");
-            urdr::Connection::open(&db)
-                .unwrap()
-                .execute_batch(DDL)
-                .unwrap();
+            norn::schema::make_file(&db).unwrap();
             let (config, work) = (dir.path().join("config"), dir.path().join("work"));
             std::fs::create_dir_all(&config).unwrap();
             std::fs::create_dir_all(&work).unwrap();
             let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
             let file = config.join("settings.toml");
-            crate::fsio::write(
+            eitri::fs::write(
             &file,
             format!(
                 "agents.profiles.mock-claude.command = [{mock:?}, \"acp\", \"--as\", \"claude\"]\n"

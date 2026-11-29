@@ -229,7 +229,7 @@ pub fn touch(p: &Path) -> villa::Result<()> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    crate::fsio::write(p, b"")?;
+    eitri::fs::write(p, b"")?;
     Ok(())
 }
 

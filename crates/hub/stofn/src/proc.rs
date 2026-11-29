@@ -15,13 +15,8 @@ use std::time::Duration;
 /// How long a child may run before its process group is ended: a build or a clone, never a service.
 pub const DEADLINE: Duration = Duration::from_secs(30 * 60);
 
-/// What a child printed and how it ended.
-#[derive(Debug)]
-pub struct Output {
-    pub status: ExitStatus,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-}
+/// What a child printed and how it ended: draugr's, the one `Output`.
+pub use draugr::Output;
 
 /// Where one of a started child's streams goes ([`Command::spawn`]); `std`'s `Stdio` cannot be looked into.
 #[derive(Debug, Clone)]
@@ -194,15 +189,10 @@ impl Command {
         };
         // on a thread of its own: `draugr::run` starts a runtime, which a caller already inside one cannot
         let deadline = self.deadline;
-        let run = saman::spawn_thread("proc-run", move || draugr::run(spec, deadline))
+        saman::spawn_thread("proc-run", move || draugr::run(spec, deadline))
             .map_err(io::Error::other)?
             .join()
-            .map_err(|_| io::Error::other("the thread running the child panicked"))??;
-        Ok(Output {
-            status: run.status,
-            stdout: run.stdout,
-            stderr: run.stderr.into_bytes(),
-        })
+            .map_err(|_| io::Error::other("the thread running the child panicked"))?
     }
 
     /// Run to the end and give its status (its output is kept and dropped).

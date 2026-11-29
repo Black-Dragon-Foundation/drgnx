@@ -1,6 +1,6 @@
 {"scenario": "panel/features-from-capabilities", "requires": ["v1", "test-hooks"], "doc": "[C] initialize advertises clientCapabilities._meta[\"_drgnx/panel\"] {version: 1}. The agent's advertised features (the mock with --panel, one name unknown) become the snapshot's panel.features, known names only. An agent that advertises nothing has no panel. Claude has no delete tool, so a rule subscribing to it lists delete nowhere (the lock refuses a launch with unhooked kinds before its features are known, so before-tool moves nothing to by_adapter)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-panel = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--panel\", \"context,bogus,drop,before-tool\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" }, mock-plain = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

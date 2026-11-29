@@ -69,7 +69,7 @@ fn rig(flags: &[&str]) -> Rig {
     for (name, size) in FILES {
         let (path, bytes) = (served.path().join(name), bytes_of(name, size));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        ratatoskr::fsio::write(&path, &bytes).unwrap();
+        eitri::fs::write(&path, &bytes).unwrap();
         let sum: String = Sha256::digest(&bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -80,7 +80,7 @@ fn rig(flags: &[&str]) -> Rig {
             bytes: size as u64,
         });
     }
-    ratatoskr::fsio::write(served.path().join("model.onnx"), b"not ours").unwrap();
+    eitri::fs::write(served.path().join("model.onnx"), b"not ours").unwrap();
     let spec = Box::leak(Box::new(ModelSpec {
         id: "tiny",
         repo: "org/tiny",
@@ -151,7 +151,7 @@ impl Rig {
     }
 
     fn requests(&self, server: &str) -> Vec<Value> {
-        ratatoskr::fsio::read_to_string(&self.log)
+        eitri::fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
@@ -328,7 +328,7 @@ fn a_part_past_the_files_size_is_thrown_away() {
     saman::block_on_current(async move {
         let r = rig(&[]);
         std::fs::create_dir_all(r.dir()).unwrap();
-        ratatoskr::fsio::write(r.dir().join("config.json.part"), vec![0u8; 500]).unwrap();
+        eitri::fs::write(r.dir().join("config.json.part"), vec![0u8; 500]).unwrap();
         r.run().await.unwrap();
         assert_eq!(r.state(), ModelState::Ready);
     })
@@ -384,7 +384,7 @@ fn mirror_setting_used() {
         let r = rig(&[]);
         let config = TempDir::new().unwrap();
         let file = config.path().join("settings.toml");
-        ratatoskr::fsio::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
+        eitri::fs::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let loaded = settings::load::load(config.path(), &Default::default());
         assert_eq!(loaded.problems, []);
@@ -433,7 +433,7 @@ fn release() -> Vec<u8> {
 
 /// The archive ARCHIVE served by R's host as `engine.tar.gz`, and an asset row for it (leaked) at its sum.
 fn asset(r: &Rig, archive: &[u8]) -> &'static EngineAsset {
-    ratatoskr::fsio::write(r.served.path().join("engine.tar.gz"), archive).unwrap();
+    eitri::fs::write(r.served.path().join("engine.tar.gz"), archive).unwrap();
     let sum: String = Sha256::digest(archive)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -567,11 +567,11 @@ fn no_download_on_an_idle_path() {
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
     let file = conf.join("settings.toml");
-    ratatoskr::fsio::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
+    eitri::fs::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let proj = root.dir.path().join("h/proj");
     std::fs::create_dir_all(&proj).unwrap();
-    ratatoskr::fsio::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
+    eitri::fs::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
     for args in [
         &["init", "-q"][..],
         &["add", "-A"],
@@ -639,7 +639,7 @@ fn an_install_end_reopens_the_open_projects() {
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
     let file = conf.join("settings.toml");
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &file,
         format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
     )
@@ -647,7 +647,7 @@ fn an_install_end_reopens_the_open_projects() {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let proj = root.dir.path().join("h/proj");
     std::fs::create_dir_all(&proj).unwrap();
-    ratatoskr::fsio::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
+    eitri::fs::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
     for args in [
         &["init", "-q"][..],
         &["add", "-A"],
@@ -723,7 +723,7 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
     let file = conf.join("settings.toml");
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &file,
         format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
     )
@@ -849,7 +849,7 @@ fn run_installs(evs: Vec<InstallEv>) {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("weights");
-            ratatoskr::fsio::write(&file, b"w").unwrap();
+            eitri::fs::write(&file, b"w").unwrap();
             let files = |_: &[String]| vec![(file.clone(), Some(1))];
             let open = || {
                 let (store, db) = vitni::runtime_db::open(dir.path()).unwrap();
@@ -923,7 +923,7 @@ fn run_installs(evs: Vec<InstallEv>) {
                         }
                     }
                     InstallEv::PutBack => {
-                        ratatoskr::fsio::write(&file, b"w").unwrap();
+                        eitri::fs::write(&file, b"w").unwrap();
                         let ready = i.ready("m", files).await.is_some();
                         assert_eq!(
                             ready,
