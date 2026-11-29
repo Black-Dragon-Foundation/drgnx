@@ -52,7 +52,7 @@ impl Member {
         let mut st = saman::lock(&self.state);
         match &*st {
             MemberState::Live => true,
-            MemberState::Down { until, .. } if *until <= crate::clock::now() => {
+            MemberState::Down { until, .. } if until.passed(crate::clock::now()) => {
                 tracing::info!("search: the engine {} is given batches again", self.id);
                 *st = MemberState::Live;
                 *saman::lock(&self.rate) = None;
@@ -66,7 +66,7 @@ impl Member {
     fn fail(&self, why: &str) {
         *saman::lock(&self.state) = MemberState::Down {
             reason: why.to_owned(),
-            until: crate::clock::now() + DOWN_FOR,
+            until: stund::Deadline::after(crate::clock::now(), DOWN_FOR),
         };
     }
 }
@@ -94,7 +94,7 @@ pub enum MemberState {
     /// It failed (the reason), and is left out until UNTIL (the hub's clock).
     Down {
         reason: String,
-        until: tokio::time::Instant,
+        until: stund::Deadline<tokio::time::Instant>,
     },
 }
 

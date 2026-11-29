@@ -710,11 +710,11 @@ fn global_state_fails_but_atomics_and_a_value_set_once_pass() {
     let ws = fixture();
     let (code, out) = run(ws.path(), &[]);
     assert_eq!(code, 1, "{out}");
-    // LOCKED, SHARED, the thread_local! with a RefCell, Box::leak, `.leak()`; not COUNT (an atomic) nor ONCE (a OnceLock<String>),
-    // nor FENCE (a lock around `()`), nor a `#[cfg(test)]` static
+    // LOCKED, SHARED, the thread_local! with a RefCell, Box::leak, `.leak()`, FENCE (a product lock around `()` is a
+    // global too); not COUNT (an atomic) nor ONCE (a OnceLock<String>), nor a `#[cfg(test)]` static (a test's fence too)
     assert_eq!(
         state_lines(&out, "globals.rs", "no-global-state"),
-        ["6", "7", "10", "15", "19"],
+        ["6", "7", "10", "15", "19", "24"],
         "{out}"
     );
 }
@@ -746,6 +746,28 @@ fn an_instant_in_a_map_is_a_ttl_cache() {
     let ws = fixture();
     let (_, out) = run(ws.path(), &[]);
     assert_eq!(state_lines(&out, "ttl.rs", "no-ttl"), ["5"], "{out}");
+}
+
+#[test]
+fn a_local_wrapper_of_instant_in_a_collection_is_a_ttl_cache() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    // by_key (a struct holding an Instant) and by_name (a tuple struct holding one)
+    assert_eq!(
+        state_lines(&out, "ttl_wrapper.rs", "no-ttl"),
+        ["12", "13"],
+        "{out}"
+    );
+}
+
+#[test]
+fn the_stated_time_types_are_not_a_ttl_cache() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "ttl_stated.rs", "no-ttl").is_empty(),
+        "{out}"
+    );
 }
 
 #[test]

@@ -86,7 +86,7 @@ impl Hub {
                     crate::embed::Health::Answering => ("answering", None, None),
                     crate::embed::Health::Down { until, why, .. } => (
                         "backing-off",
-                        (wall + until.saturating_duration_since(now))
+                        (wall + until.remaining(now))
                             .duration_since(std::time::UNIX_EPOCH)
                             .ok()
                             .map(|d| d.as_secs()),

@@ -44,8 +44,7 @@ impl Mode {
 
 /// The mode this process uses, found once: `unshare(CLONE_FILES)` tried on a thread of its own.
 pub fn mode() -> Mode {
-    static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(probe)
+    process().mode()
 }
 
 #[cfg(target_os = "linux")]
@@ -71,84 +70,134 @@ fn probe() -> Mode {
     Mode::Direct
 }
 
-/// Held shared by every open write descriptor, exclusively by every spawn (in [`Mode::Lock`]).
-static FORKS: RwLock<()> = RwLock::new(());
-
-/// F's result, F run with descriptors no other thread's fork can copy: in [`Mode::PrivateTable`] on a thread of its
-/// own with its own file table, which starts with only 0, 1 and 2: F opens what it uses; in [`Mode::Lock`] here with
-/// every [`spawn`] held off until F returns; in [`Mode::Direct`] here.  A descriptor F leaves open is closed when the
-/// thread ends (private table); in lock mode it is no longer protected once F returns.
-pub fn private_fds<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
-    private_fds_in(mode(), f)
+/// The owner of a process's discipline against a write descriptor reaching a fork: how it is kept out ([`Mode`]) and,
+/// in [`Mode::Lock`], the fence that is held shared by every open write descriptor and exclusively by every spawn.
+///
+/// The descriptor table is the process's, so a process has one owner of it ([`process`]); the free functions of this
+/// crate ([`write`], [`copy`], [`spawn`], [`private_fds`]) are that owner's. A test makes an owner of its own to
+/// try another mode.
+pub struct Hlaup {
+    mode: Mode,
+    /// Holds no data: it orders writers against spawns ([`Mode::Lock`] only).
+    forks: RwLock<()>,
 }
 
-fn private_fds_in<T: Send>(mode: Mode, f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
-    match mode {
-        #[cfg(target_os = "linux")]
-        Mode::PrivateTable => std::thread::scope(|s| {
-            s.spawn(|| {
-                // SAFETY: CLONE_FILES alone gives the calling thread a copy of the file table; nothing else changes
-                if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                // the copy holds every descriptor of the process: closed here, or a pipe or socket another thread
-                // closes meanwhile would stay open (no EOF) until F ends.  F opens what it needs itself.
-                // SAFETY: closes descriptors 3 and up of this thread's own table, which nothing else uses
-                if unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+/// The owner of this process: its mode is found once.
+pub fn process() -> &'static Hlaup {
+    static PROCESS: OnceLock<Hlaup> = OnceLock::new();
+    PROCESS.get_or_init(|| Hlaup::new(probe()))
+}
+
+impl Hlaup {
+    /// An owner that keeps descriptors out of forks the way MODE says.
+    pub fn new(mode: Mode) -> Hlaup {
+        Hlaup {
+            mode,
+            forks: RwLock::new(()),
+        }
+    }
+
+    /// The mode this owner uses.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// F's result, F run with descriptors no other thread's fork can copy: in [`Mode::PrivateTable`] on a thread of
+    /// its own with its own file table, which starts with only 0, 1 and 2: F opens what it uses; in [`Mode::Lock`]
+    /// here with every [`Hlaup::spawn`] held off until F returns; in [`Mode::Direct`] here.  A descriptor F leaves open
+    /// is closed when the thread ends (private table); in lock mode it is no longer protected once F returns.
+    pub fn private_fds<T: Send>(&self, f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
+        match self.mode {
+            #[cfg(target_os = "linux")]
+            Mode::PrivateTable => std::thread::scope(|s| {
+                s.spawn(|| {
+                    // SAFETY: CLONE_FILES alone gives the calling thread a copy of the file table; nothing else changes
+                    if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    // the copy holds every descriptor of the process: closed here, or a pipe or socket another thread
+                    // closes meanwhile would stay open (no EOF) until F ends.  F opens what it needs itself.
+                    // SAFETY: closes descriptors 3 and up of this thread's own table, which nothing else uses
+                    if unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(f())
+                })
+                .join()
+                .unwrap_or_else(|p| std::panic::resume_unwind(p))
+            }),
+            Mode::Lock => {
+                let _held = self.forks.read().unwrap_or_else(|e| e.into_inner());
                 Ok(f())
-            })
-            .join()
-            .unwrap_or_else(|p| std::panic::resume_unwind(p))
-        }),
-        Mode::Lock => {
-            let _held = FORKS.read().unwrap_or_else(|e| e.into_inner());
-            Ok(f())
+            }
+            _ => Ok(f()),
         }
-        _ => Ok(f()),
+    }
+
+    /// F's result, F being a spawn (`Command::spawn`, which returns once the child has exec'd): in [`Mode::Lock`] no
+    /// write descriptor from [`Hlaup::write`] or [`Hlaup::copy`] is open meanwhile, so the child never holds one;
+    /// otherwise F runs as it is.  Wrap the spawn only, never the wait for the child.
+    pub fn spawn<T>(&self, f: impl FnOnce() -> T) -> T {
+        if self.mode == Mode::Lock {
+            let _held = self.forks.write().unwrap_or_else(|e| e.into_inner());
+            return f();
+        }
+        f()
+    }
+
+    /// PATH made (or replaced) with CONTENTS, mode 0755, its write descriptor never in a table another fork copies.
+    pub fn write(&self, path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+        let contents = contents.as_ref();
+        let made = self.private_fds(|| {
+            if let Err(e) = std::fs::remove_file(path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e);
+            }
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o755)
+                .open(path)?;
+            f.write_all(contents)
+        })?;
+        made?;
+        if self.mode == Mode::Lock {
+            wait_unshared(path)?;
+        }
+        Ok(())
+    }
+
+    /// FROM copied to TO as `std::fs::copy` does (mode included), TO's write descriptor never in a table another fork
+    /// copies.
+    pub fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+        let made = self.private_fds(|| std::fs::copy(from, to))?;
+        let n = made?;
+        if self.mode == Mode::Lock {
+            wait_unshared(to)?;
+        }
+        Ok(n)
     }
 }
 
-/// F's result, F being a spawn (`Command::spawn`, which returns once the child has exec'd): in [`Mode::Lock`] no
-/// write descriptor from [`write`] or [`copy`] is open meanwhile, so the child never holds one; otherwise F runs as
-/// it is.  Wrap the spawn only, never the wait for the child.
+/// [`Hlaup::private_fds`] of this process's owner.
+pub fn private_fds<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
+    process().private_fds(f)
+}
+
+/// [`Hlaup::spawn`] of this process's owner.
 pub fn spawn<T>(f: impl FnOnce() -> T) -> T {
-    spawn_in(mode(), f)
+    process().spawn(f)
 }
 
-fn spawn_in<T>(mode: Mode, f: impl FnOnce() -> T) -> T {
-    if mode == Mode::Lock {
-        let _held = FORKS.write().unwrap_or_else(|e| e.into_inner());
-        return f();
-    }
-    f()
-}
-
-/// PATH made (or replaced) with CONTENTS, mode 0755, its write descriptor never in a table another fork copies.
+/// [`Hlaup::write`] of this process's owner.
 pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    write_in(mode(), path, contents.as_ref())
+    process().write(path, contents)
 }
 
-fn write_in(mode: Mode, path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let made = private_fds_in(mode, || {
-        if let Err(e) = std::fs::remove_file(path)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(e);
-        }
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o755)
-            .open(path)?;
-        f.write_all(contents)
-    })?;
-    made?;
-    if mode == Mode::Lock {
-        wait_unshared(path)?;
-    }
-    Ok(())
+/// [`Hlaup::copy`] of this process's owner.
+pub fn copy(from: &Path, to: &Path) -> std::io::Result<u64> {
+    process().copy(from, to)
 }
 
 /// Until no process holds PATH open for writing (at most a few seconds): the copies of a descriptor of ours that
@@ -219,21 +268,6 @@ fn held_for_writing(id: (u64, u64)) -> bool {
     false
 }
 
-/// FROM copied to TO as `std::fs::copy` does (mode included), TO's write descriptor never in a table another fork
-/// copies.
-pub fn copy(from: &Path, to: &Path) -> std::io::Result<u64> {
-    copy_in(mode(), from, to)
-}
-
-fn copy_in(mode: Mode, from: &Path, to: &Path) -> std::io::Result<u64> {
-    let made = private_fds_in(mode, || std::fs::copy(from, to))?;
-    let n = made?;
-    if mode == Mode::Lock {
-        wait_unshared(to)?;
-    }
-    Ok(n)
-}
-
 // Linux's: elsewhere nothing here differs from std
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
@@ -252,21 +286,22 @@ mod tests {
         // SAFETY: F_GETFD only reads the descriptor's flags
         let open = move || unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1;
         assert!(
-            !private_fds_in(Mode::PrivateTable, open).unwrap(),
+            !Hlaup::new(Mode::PrivateTable).private_fds(open).unwrap(),
             "descriptor {fd} is open in the private table"
         );
         assert!(open(), "descriptor {fd} is still open here");
     }
 
-    /// Each of 300 files, made and run at once while 4 threads spawn all along (through `spawn_in`, as the hub's
-    /// spawns do), starts: none is busy.
-    fn starts_while_other_threads_fork(mode: Mode, make: impl Fn(&Path, &Path)) {
+    /// Each of 300 files, made and run at once while 4 threads spawn all along (through the owner's `spawn`, as the
+    /// hub's spawns do), starts: none is busy.
+    fn starts_while_other_threads_fork(mode: Mode, make: impl Fn(&Hlaup, &Path, &Path)) {
         starts_while_threads_fork(mode, make, true)
     }
 
-    /// [`starts_while_other_threads_fork`] with the forking threads WRAPPED (through `spawn_in`) or RAW (a plain
+    /// [`starts_while_other_threads_fork`] with the forking threads WRAPPED (through the owner's `spawn`) or RAW (a plain
     /// `Command`, as the rest of a crate's code and tests spawn).
-    fn starts_while_threads_fork(mode: Mode, make: impl Fn(&Path, &Path), wrapped: bool) {
+    fn starts_while_threads_fork(mode: Mode, make: impl Fn(&Hlaup, &Path, &Path), wrapped: bool) {
+        let owner = Hlaup::new(mode);
         // one at a time: the other test's raw spawns are outside the lock, as any raw spawn is
         static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = saman::lock(&ONE_AT_A_TIME);
@@ -279,8 +314,7 @@ mod tests {
             for _ in 0..4 {
                 s.spawn(|| {
                     while !stop.load(Ordering::Relaxed) {
-                        let child =
-                            spawn_in(mode, || std::process::Command::new("/bin/true").spawn());
+                        let child = owner.spawn(|| std::process::Command::new("/bin/true").spawn());
                         child.and_then(|mut c| c.wait()).expect("/bin/true runs");
                     }
                 });
@@ -288,9 +322,9 @@ mod tests {
             let mut busy = 0;
             for i in 0..300 {
                 let p = d.path().join(format!("x{i}"));
-                make(&src, &p);
+                make(&owner, &src, &p);
                 let started = if wrapped {
-                    spawn_in(mode, || std::process::Command::new(&p).spawn())
+                    owner.spawn(|| std::process::Command::new(&p).spawn())
                 } else {
                     std::process::Command::new(&p).spawn()
                 };
@@ -305,20 +339,18 @@ mod tests {
         });
     }
 
-    fn write_then_copy(mode: Mode) -> impl Fn(&Path, &Path) {
-        move |src, p| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(src, std::fs::Permissions::from_mode(0o755)).unwrap();
-            if p.file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .ends_with(['0', '2', '4', '6', '8'])
-            {
-                write_in(mode, p, b"#!/bin/sh\nexit 0\n").unwrap();
-            } else {
-                copy_in(mode, src, p).unwrap();
-            }
+    fn write_then_copy(owner: &Hlaup, src: &Path, p: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(src, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if p.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with(['0', '2', '4', '6', '8'])
+        {
+            owner.write(p, b"#!/bin/sh\nexit 0\n").unwrap();
+        } else {
+            owner.copy(src, p).unwrap();
         }
     }
 
@@ -327,13 +359,13 @@ mod tests {
         if mode() != Mode::PrivateTable {
             return;
         }
-        starts_while_other_threads_fork(Mode::PrivateTable, write_then_copy(Mode::PrivateTable));
+        starts_while_other_threads_fork(Mode::PrivateTable, write_then_copy);
     }
 
     /// `unshare` refused (Docker's default seccomp profile): the lock keeps the same guarantee.
     #[test]
     fn the_lock_keeps_a_file_written_or_copied_here_from_being_busy() {
-        starts_while_other_threads_fork(Mode::Lock, write_then_copy(Mode::Lock));
+        starts_while_other_threads_fork(Mode::Lock, write_then_copy);
     }
 
     /// In lock mode a fork that does NOT go through `spawn` (the rest of the code, a test's own threads) is outside the
@@ -341,7 +373,7 @@ mod tests {
     /// descriptor, until its exec): a file made here is never busy.
     #[test]
     fn the_lock_mode_keeps_a_file_from_being_busy_against_raw_forks_too() {
-        starts_while_threads_fork(Mode::Lock, write_then_copy(Mode::Lock), false);
+        starts_while_threads_fork(Mode::Lock, write_then_copy, false);
     }
 
     /// A fork's copy of the write descriptor, held by a child that has not exec'd yet (here: a shell that opened the file
@@ -353,7 +385,9 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("x");
-        write_in(Mode::Direct, &p, b"#!/bin/sh\nexit 0\n").unwrap();
+        Hlaup::new(Mode::Direct)
+            .write(&p, b"#!/bin/sh\nexit 0\n")
+            .unwrap();
         let m = std::fs::metadata(&p).unwrap();
         let id = (m.dev(), m.ino());
         let mut holder = std::process::Command::new("sh")
@@ -389,7 +423,9 @@ mod tests {
         use std::io::{BufRead, Write};
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("held.sh");
-        write_in(Mode::Direct, &p, b"#!/bin/sh\nexit 0\n").unwrap();
+        Hlaup::new(Mode::Direct)
+            .write(&p, b"#!/bin/sh\nexit 0\n")
+            .unwrap();
         let mut holder = std::process::Command::new("sh")
             .arg("-c")
             .arg("exec 3>>\"$0\"; echo held; read go")

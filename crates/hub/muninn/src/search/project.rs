@@ -355,7 +355,7 @@ struct Live {
     busy: bool,
     /// A check was asked for while one ran: it runs again after.
     again: bool,
-    checked: Option<tokio::time::Instant>,
+    checked: Option<stund::Pace<tokio::time::Instant>>,
     checks: u64,
     last: Option<hrafn::overlay::Seed>,
 }
@@ -1105,7 +1105,7 @@ impl Project {
             _ => {
                 // every query checks it, never a reading of the last seconds: while a check runs, one more runs
                 // after it (an edit during the check is in the next)
-                inner.live(t, |l| l.checked = Some(now));
+                inner.live(t, |l| l.checked = Some(stund::Pace::sent_at(now)));
                 inner.start(t, Job::Check) || inner.live(t, |l| l.busy)
             }
         };

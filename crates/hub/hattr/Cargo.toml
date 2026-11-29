@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
+stund.workspace = true   # a held override's deadline
 vitni = { path = "../vitni", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }
 straumr = { path = "../straumr", version = "0.1.0" }   # what is in effect, as a change on the bus (`Settings::publish_to`)

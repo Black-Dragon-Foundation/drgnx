@@ -161,7 +161,7 @@ pub struct Pending<T> {
 /// A request in flight: its value and the time it is given up.
 #[derive(Debug)]
 struct Due<T> {
-    deadline: Instant,
+    deadline: stund::Deadline<Instant>,
     value: T,
 }
 
@@ -183,6 +183,7 @@ impl<T> Pending<T> {
         if self.map.contains_key(&id) {
             return Err(value);
         }
+        let deadline = stund::Deadline::at(deadline);
         self.map.insert(id, Due { deadline, value });
         Ok(())
     }
@@ -197,7 +198,7 @@ impl<T> Pending<T> {
         let due: Vec<Id> = self
             .map
             .iter()
-            .filter(|(_, d)| d.deadline <= now)
+            .filter(|(_, d)| d.deadline.passed(now))
             .map(|(i, _)| i.clone())
             .collect();
         due.into_iter()

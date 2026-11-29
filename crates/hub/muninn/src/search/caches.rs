@@ -27,7 +27,7 @@ pub struct Caches {
     /// The caches opened, by fingerprint hex (a lock held across an open, so a fingerprint is opened once).
     open: tokio::sync::Mutex<HashMap<String, Arc<VectorCache>>>,
     cap: Mutex<Option<u64>>,
-    last_sweep: Mutex<Option<tokio::time::Instant>>,
+    last_sweep: Mutex<Option<stund::Pace<tokio::time::Instant>>>,
 }
 
 /// Several states' caches in one process, by state directory (a test hub with more than one state): one owner, whose
@@ -144,10 +144,10 @@ impl Caches {
     ) -> Result<Option<u32>, StoreError> {
         {
             let mut last = saman::lock(&self.last_sweep);
-            if last.is_some_and(|t| now.saturating_duration_since(t) < CACHE_SWEEP) {
+            if last.is_some_and(|t| !t.ready(now, CACHE_SWEEP)) {
                 return Ok(None);
             }
-            *last = Some(now);
+            *last = Some(stund::Pace::sent_at(now));
         }
         let cap = *saman::lock(&self.cap);
         let mut gone = 0u32;

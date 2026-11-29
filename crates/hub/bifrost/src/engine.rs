@@ -173,10 +173,8 @@ struct Tapped {
     chunks: usize,
 }
 
-/// When a provider's missing keys were last named: a throttle on the event, not a cache of anything.
-struct Told {
-    at: Instant,
-}
+/// When a provider's missing keys were last named: a [`stund::Pace`] on the event, not a cache of anything.
+type Told = stund::Pace<Instant>;
 
 /// The gateway: what every listener of one hub shares.
 pub struct Gateway {
@@ -696,13 +694,10 @@ impl Gateway {
         let now = Instant::now();
         {
             let mut told = saman::lock(&self.told);
-            if told
-                .get(id)
-                .is_some_and(|t| now.duration_since(t.at) < NEED_KEYS_EVERY)
-            {
+            if told.get(id).is_some_and(|t| !t.ready(now, NEED_KEYS_EVERY)) {
                 return;
             }
-            told.insert(id.to_owned(), Told { at: now });
+            told.insert(id.to_owned(), Told::sent_at(now));
         }
         self.emit(GatewayEvent::NeedKeys {
             providers: vec![id.to_owned()],

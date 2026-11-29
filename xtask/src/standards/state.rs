@@ -119,15 +119,12 @@ pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
         fns: Vec::new(),
         static_params: Vec::new(),
         static_marks: Vec::new(),
-        local_types: file
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                syn::Item::Struct(s) => Some(s.ident.to_string()),
-                syn::Item::Enum(e) => Some(e.ident.to_string()),
-                _ => None,
-            })
-            .collect(),
+        local_types: instant_wrappers(file),
+        own_instant: file.items.iter().any(|i| match i {
+            syn::Item::Struct(s) => s.ident == "Instant",
+            syn::Item::Enum(e) => e.ident == "Instant",
+            _ => false,
+        }),
     };
     v.visit_file(file);
     v.hits
@@ -150,8 +147,10 @@ struct State<'a> {
     /// The parameters typed `&'static str` of the enclosing functions, and where each function's begin.
     static_params: Vec<String>,
     static_marks: Vec<usize>,
-    /// The structs and enums the file defines at its top level.
+    /// The structs, enums and aliases of the file's top level that hold an `Instant`: a wrapper is the same as a bare one.
     local_types: Vec<String>,
+    /// The file defines a struct or an enum called `Instant` (a date of its own, not a clock's).
+    own_instant: bool,
 }
 
 impl State<'_> {
@@ -261,8 +260,11 @@ impl State<'_> {
     /// `no-ttl`: a type that holds an `Instant` inside a map or a list.
     fn check_ttl(&mut self, span: Span, ty: &syn::Type) {
         let names = type_idents(ty);
-        let own = self.local_types.iter().any(|t| t == "Instant");
-        let held = !own && names.iter().any(|n| n == "Instant");
+        // an `Instant` the file defines itself (a struct or an enum of its own) is not a clock's
+        let own = self.own_instant;
+        let held = names
+            .iter()
+            .any(|n| (n == "Instant" && !own) || self.local_types.contains(n));
         let cache = names.iter().any(|n| {
             matches!(
                 n.as_str(),
@@ -285,7 +287,7 @@ impl State<'_> {
                 span,
                 &id,
                 "no-ttl",
-                "a cache-shaped field holds an `Instant`: an entry that expires by time can be stale; key the cache by the store's version".into(),
+                "a cache-shaped field holds an `Instant`: an entry that expires by time can be stale; key the cache by the store's version (a request's give-up time is a `stund::Deadline`, a minimum gap between sends a `stund::Pace`: the only stored times allowed)".into(),
             );
         }
     }
@@ -415,21 +417,6 @@ fn is_test(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-/// Whether TY is a lock around `()`: a fence that orders threads (a fork against an open descriptor) and holds no data,
-/// so there is no state in it to own.
-fn is_fence(ty: &syn::Type) -> bool {
-    let syn::Type::Path(p) = ty else {
-        return false;
-    };
-    let Some(last) = p.path.segments.last() else {
-        return false;
-    };
-    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
-        return false;
-    };
-    matches!(args.args.first(), Some(syn::GenericArgument::Type(syn::Type::Tuple(t))) if t.elems.is_empty())
-}
-
 /// Whether a `cfg` predicate holds only in a test build: `test`, or `all(…)` with `test` among its terms.
 fn cfg_is_test(m: &syn::Meta) -> bool {
     match m {
@@ -460,13 +447,56 @@ fn is_static_sql(e: &Expr) -> bool {
     }
 }
 
+/// The structs, enums and aliases of FILE's top level that hold an `Instant` (or another such type): wrapping the time in
+/// a type of one's own is the same as holding it bare. Only the stated time types (`stund::Deadline`, `stund::Pace`) are
+/// allowed to.
+fn instant_wrappers(file: &syn::File) -> Vec<String> {
+    let mut held: Vec<String> = Vec::new();
+    loop {
+        let before = held.len();
+        for i in &file.items {
+            let (name, tys): (String, Vec<&syn::Type>) = match i {
+                syn::Item::Struct(s) => (
+                    s.ident.to_string(),
+                    s.fields.iter().map(|f| &f.ty).collect(),
+                ),
+                syn::Item::Enum(e) => (
+                    e.ident.to_string(),
+                    e.variants
+                        .iter()
+                        .flat_map(|v| v.fields.iter().map(|f| &f.ty))
+                        .collect(),
+                ),
+                syn::Item::Type(t) => (t.ident.to_string(), vec![&*t.ty]),
+                _ => continue,
+            };
+            if !held.contains(&name)
+                && tys.iter().any(|t| {
+                    type_idents(t)
+                        .iter()
+                        .any(|n| n == "Instant" || held.contains(n))
+                })
+            {
+                held.push(name);
+            }
+        }
+        if held.len() == before {
+            return held;
+        }
+    }
+}
+
 /// Every path segment name in a type: `HashMap<String, (Instant, u8)>` gives HashMap, String, Instant, u8.
+/// The two stated time types (`stund::Deadline`, `stund::Pace`) stand for themselves: what they are built on is not
+/// listed, so a stored time that is one of them is not an `Instant` held in a collection.
 fn type_idents(ty: &syn::Type) -> Vec<String> {
     struct Idents(Vec<String>);
     impl<'ast> Visit<'ast> for Idents {
         fn visit_path_segment(&mut self, s: &'ast syn::PathSegment) {
             self.0.push(s.ident.to_string());
-            visit::visit_path_segment(self, s);
+            if s.ident != "Deadline" && s.ident != "Pace" {
+                visit::visit_path_segment(self, s);
+            }
         }
     }
     let mut v = Idents(Vec::new());
@@ -580,7 +610,6 @@ impl<'ast> Visit<'ast> for State<'_> {
         if held
             .iter()
             .any(|n| matches!(n.as_str(), "Mutex" | "RwLock" | "RefCell"))
-            && !is_fence(&s.ty)
             && let Some(id) = self.rule("no-global-state")
         {
             self.hit(

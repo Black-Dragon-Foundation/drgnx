@@ -321,7 +321,7 @@ impl SourceChain {
 
     fn due(&self, id: &str, now: Instant) -> bool {
         match self.health.entries().iter().find(|(m, _)| m == id) {
-            Some((_, Health::Down { until, .. })) => *until <= now,
+            Some((_, Health::Down { until, .. })) => until.passed(now),
             _ => true,
         }
     }
@@ -357,7 +357,7 @@ impl SourceChain {
             .entries()
             .iter()
             .filter_map(|(_, h)| match h {
-                Health::Down { until, .. } => Some(until.saturating_duration_since(now)),
+                Health::Down { until, .. } => Some(until.remaining(now)),
                 Health::Answering => None,
             })
             .min()

@@ -164,9 +164,7 @@ impl SessionPair {
 }
 
 /// When a file's last refusal of a session's write was: a second one within [`REFUSAL_WINDOW`] makes the agent wait.
-struct LastRefusal {
-    at: tokio::time::Instant,
-}
+type LastRefusal = stund::Pace<tokio::time::Instant>;
 
 #[derive(Default)]
 struct St {
@@ -909,8 +907,8 @@ impl Door {
         let key = (session.to_string(), file.to_path_buf());
         let twice = st
             .refusals
-            .insert(key, LastRefusal { at: now })
-            .is_some_and(|before| now.duration_since(before.at) < REFUSAL_WINDOW);
+            .insert(key, LastRefusal::sent_at(now))
+            .is_some_and(|before| !before.ready(now, REFUSAL_WINDOW));
         if twice {
             let lines = answer.as_ref().and_then(|a| a.lines);
             st.waiting.insert(

@@ -19,6 +19,7 @@ fuzzing = []
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
+stund.workspace = true   # a refusal's pace
 vitni = { path = "../vitni", version = "0.1.0" }  # the writer of work.db (coord)
 hattr = { path = "../hattr", version = "0.1.0" }
 kall = { path = "../kall", version = "0.1.0" }  # the editors' feed and the entries on the wire

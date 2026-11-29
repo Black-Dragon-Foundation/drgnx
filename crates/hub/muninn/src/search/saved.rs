@@ -51,7 +51,8 @@ struct Project {
 /// A view's latest search, waiting out the typing delay: it is recorded once it has stood for [`PAUSE`].
 struct Pending {
     spec: SearchSpec,
-    at: Instant,
+    /// When it was offered: the [`PAUSE`] counts from here.
+    at: stund::Pace<Instant>,
 }
 
 impl Project {
@@ -61,7 +62,7 @@ impl Project {
         let due: Vec<String> = self
             .pending
             .iter()
-            .filter(|(_, p)| now.saturating_duration_since(p.at) >= PAUSE)
+            .filter(|(_, p)| p.at.ready(now, PAUSE))
             .map(|(view, _)| view.clone())
             .collect();
         let mut due: Vec<Pending> = due
@@ -71,7 +72,7 @@ impl Project {
         if due.is_empty() {
             return false;
         }
-        due.sort_by_key(|p| p.at);
+        due.sort_by_key(|p| p.at.last());
         let before = self.stored.recent.clone();
         for p in &due {
             self.stored.recent.retain(|s| *s != p.spec);
@@ -191,7 +192,13 @@ impl Saved {
             let changed = p.commit_due(at);
             p.pending.remove(view);
             if !spec.query.typed().trim().is_empty() {
-                p.pending.insert(view.to_owned(), Pending { spec, at });
+                p.pending.insert(
+                    view.to_owned(),
+                    Pending {
+                        spec,
+                        at: stund::Pace::sent_at(at),
+                    },
+                );
             }
             ((), changed)
         })

@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 tokio-util.workspace = true
+stund.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true

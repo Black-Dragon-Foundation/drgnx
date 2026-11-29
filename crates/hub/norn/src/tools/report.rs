@@ -369,13 +369,6 @@ pub fn real_git() -> GitRun {
     })
 }
 
-/// Reads the git facts of the folder a bridge started in, in the background: the first `hello` finds them kept.
-pub fn warm_git(coord: &Coord, who: &Identity) {
-    if let Ok(start) = start_dir(who) {
-        coord.git().warm(&start);
-    }
-}
-
 /// The folder the agent started in, as a truename (the Lisp server's `default-directory`).
 fn start_dir(who: &Identity) -> Result<PathBuf, String> {
     who.home().map(truename).ok_or_else(|| {
@@ -384,8 +377,7 @@ fn start_dir(who: &Identity) -> Result<PathBuf, String> {
 }
 
 /// The folder the agent may report about (`drgnx-coord-mcp--home`): the git worktree of the folder it started in,
-/// else that folder.  Returns (start, home).  From the kept git facts ([`GitFacts`]): no git on this path after the
-/// folder's first fill.
+/// else that folder.  Returns (start, home).  From git's facts as they are now ([`GitFacts`]).
 async fn home(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf), String> {
     let start = start_dir(who)?;
     let home = worktree_of(&coord.git().get(&start).await).unwrap_or_else(|| start.clone());

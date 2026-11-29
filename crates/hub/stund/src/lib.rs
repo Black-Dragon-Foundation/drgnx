@@ -28,6 +28,11 @@ mod lease;
 #[cfg(feature = "runtime")]
 pub use lease::{Expired, Lease, Schedule};
 
+#[cfg(feature = "runtime")]
+mod stamp;
+#[cfg(feature = "runtime")]
+pub use stamp::{Deadline, Moment, Pace};
+
 #[cfg(feature = "test-hooks")]
 mod manual;
 #[cfg(feature = "test-hooks")]

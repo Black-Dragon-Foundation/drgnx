@@ -1871,7 +1871,7 @@ async fn hello_in(coord: &Arc<Coord>, agent: &str, home: &Path) -> (bool, String
 }
 
 #[test]
-fn hello_answers_from_kept_git_facts_while_git_blocks() {
+fn hello_reads_git_at_each_call_and_keeps_nothing() {
     saman::block_on_current(async {
         let w = World::new(&[]);
         let home = std::fs::canonicalize(w.dir.path()).unwrap().join("repo");
@@ -1881,45 +1881,27 @@ fn hello_answers_from_kept_git_facts_while_git_blocks() {
         let (error, text) = hello_in(&coord, "s-1", &home).await;
         assert!(!error, "{text}");
         assert!(text.contains("abc123"), "the base from git: {text}");
-        // from here every git call is held: hello must not spawn one, nor wait for one
-        git.open.send(false).unwrap();
-        let second = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            hello_in(&coord, "s-2", &home),
-        )
-        .await
-        .expect("hello answers from the kept facts while git is held");
-        assert!(!second.0 && second.1.contains("abc123"), "{second:?}");
-        assert_eq!(git.count("rev-parse --show-toplevel"), 1, "{:?}", git.asked);
+        let (error, text) = hello_in(&coord, "s-2", &home).await;
+        assert!(!error && text.contains("abc123"), "{text}");
+        // each hello asked git itself: nothing was kept from the first
+        assert_eq!(git.count("rev-parse --show-toplevel"), 2, "{:?}", git.asked);
     });
 }
 
 #[test]
-fn a_cold_folder_makes_hello_wait_for_its_one_fill_only() {
+fn a_hello_waits_for_git_and_answers_when_it_does() {
     saman::block_on_current(async {
         let w = World::new(&[]);
         let home = std::fs::canonicalize(w.dir.path()).unwrap().join("repo");
         std::fs::create_dir_all(&home).unwrap();
         let (git, run) = HeldGit::new(false);
         let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
-        // git is held until the first fill is asked, so both hellos wait for it; then it is let go
+        // git is held until it is asked, so the hello waits for it; then it is let go
         let release = async {
             git.note.notified().await;
             git.open.send(true).unwrap();
         };
-        let (a, b, ()) = tokio::join!(
-            hello_in(&coord, "s-1", &home),
-            hello_in(&coord, "s-2", &home),
-            release
-        );
-        for done in [a, b] {
-            assert!(!done.0 && done.1.contains("abc123"), "{done:?}");
-        }
-        assert_eq!(
-            git.count("rev-parse --show-toplevel"),
-            1,
-            "two hellos, one fill: {:?}",
-            git.asked
-        );
+        let (a, ()) = tokio::join!(hello_in(&coord, "s-1", &home), release);
+        assert!(!a.0 && a.1.contains("abc123"), "{a:?}");
     });
 }

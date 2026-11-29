@@ -106,7 +106,8 @@ pub struct Confirmed {
 
 struct Held {
     pending: Pending,
-    at: tokio::time::Instant,
+    /// When nobody answering stops mattering: [`PENDING_WAIT`] after it was held.
+    deadline: stund::Deadline<tokio::time::Instant>,
 }
 
 #[derive(Default)]
@@ -897,7 +898,7 @@ impl Settings {
             };
             held.list.push(Held {
                 pending: p.clone(),
-                at: eykt::clock::now(),
+                deadline: stund::Deadline::after(eykt::clock::now(), PENDING_WAIT),
             });
             pending.push(p);
         }
@@ -954,7 +955,7 @@ impl Settings {
         let mut held = saman::lock(&self.held);
         let (late, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut held.list)
             .into_iter()
-            .partition(|h| now.saturating_duration_since(h.at) >= PENDING_WAIT);
+            .partition(|h| h.deadline.passed(now));
         held.list = kept;
         late.iter()
             .map(|h| refused_notice(&h.pending, "nobody answered in time"))

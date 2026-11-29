@@ -65,7 +65,7 @@ fn debounce() -> Duration {
 
 struct Mgr {
     since_tx: i64,
-    last: Option<Instant>,
+    last: Option<stund::Pace<Instant>>,
 }
 
 #[derive(Default)]
@@ -371,7 +371,7 @@ async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> String {
             st.ends.retain(|(s, _)| !(kids.contains(s) || s == sid));
             if let Some(m) = st.seen.get_mut(sid) {
                 m.since_tx = upto;
-                m.last = Some(crate::clock::now());
+                m.last = Some(stund::Pace::sent_at(crate::clock::now()));
             }
             text
         }
@@ -408,9 +408,8 @@ pub async fn run(f: Arc<dyn Host>) {
             let due = {
                 let st = f.manager().st();
                 st.seen.get(s.id()).is_none_or(|m| {
-                    m.last.is_none_or(|l| {
-                        crate::clock::now().saturating_duration_since(l) >= debounce()
-                    })
+                    m.last
+                        .is_none_or(|l| l.ready(crate::clock::now(), debounce()))
                 })
             };
             if !due {

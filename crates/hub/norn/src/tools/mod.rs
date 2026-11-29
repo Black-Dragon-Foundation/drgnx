@@ -289,7 +289,7 @@ pub struct Coord {
     graph: Option<GraphStore>,
     /// The folders tool callers work in, resolved to projects (Task 14: [`tracker::caller_of`]).
     projects: Mutex<crate::project::ProjectCache>,
-    /// The git facts of the folders callers work in, read once and kept ([`gitfacts`]).
+    /// The git facts of the folders callers work in, read from git at each call ([`gitfacts`]).
     git: Arc<gitfacts::GitFacts>,
     /// Whether only the user closes tasks: the hub's setting, set once at start ([`Coord::with_closes`]); unset, only
     /// the user closes.
