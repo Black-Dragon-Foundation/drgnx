@@ -64,12 +64,6 @@ pub enum DialectSpec {
 /// The dialect SPEC names; an unknown name is refused.
 pub fn dialect(spec: &DialectSpec) -> villa::Result<Box<dyn Dialect>> {
     match spec {
-        DialectSpec::Named(n) if matches!(n.as_str(), "libtest-exact" | "nextest") => {
-            Err(villa::Error::invalid(format!(
-                "the selector dialect {n:?} is gone: a selection is an `args:TEMPLATE`, one argv item per row \
-                 (`args:{{name}}` with the tool's own exact-match flag before `{{rows}}`)"
-            )))
-        }
         DialectSpec::Named(n) => Err(villa::Error::invalid(format!(
             "no selector dialect named {n:?} (the only one is `args:TEMPLATE`)"
         ))),
@@ -211,16 +205,21 @@ mod tests {
     }
 
     #[test]
-    fn the_old_tool_named_dialects_are_refused_with_their_replacement() {
-        // [D] pure (Task B4)
-        for old in ["libtest-exact", "nextest"] {
-            for r in [by_name(old), dialect(&DialectSpec::Named(old.into()))] {
-                let e = r.err().expect("refused").to_string();
-                assert!(e.contains(old) && e.contains("args:"), "{e}");
-            }
-        }
+    fn a_retired_tool_name_is_a_name_like_any_other() {
+        // [D] pure: no tool's name is special-cased; every name but `args:TEMPLATE` gets the one "no dialect named" error
+        let shape = |n: &str| {
+            let e = by_name(n).err().expect("refused").to_string();
+            assert!(e.contains("no selector dialect named"), "{e}");
+            e.replace(&format!("{n:?}"), "NAME")
+        };
+        assert_eq!(shape("libtest-exact"), shape("ert"));
+        assert_eq!(shape("nextest"), shape("ert"));
+        let e = dialect(&DialectSpec::Named("nextest".into()))
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(!e.contains("is gone"), "{e}");
         assert!(by_name("args:{name}").is_ok());
-        assert!(by_name("ert").is_err());
     }
 
     #[test]

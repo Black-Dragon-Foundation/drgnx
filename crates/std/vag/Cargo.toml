@@ -8,5 +8,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
+eitri.workspace = true
+stund.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+saman.workspace = true
+
+[lints]
+workspace = true

@@ -16,13 +16,15 @@ fn main() -> ExitCode {
         Some("standards") => standards::run(args.collect()),
         Some("test-sandbox") => sandbox::run(args.collect()),
         Some("wit-check") => wit::run(args.collect()),
-        Some(other) => Err(format!("unknown task `{other}`\n{USAGE}")),
-        None => Err(USAGE.to_string()),
+        Some(other) => Err(villa::Error::invalid(format!(
+            "unknown task `{other}`\n{USAGE}"
+        ))),
+        None => Err(villa::Error::invalid(USAGE)),
     };
     match result {
         Ok(code) => code,
-        Err(message) => {
-            eprintln!("xtask: {message}");
+        Err(e) => {
+            stofn::soft::err_line(&format!("xtask: {e}"));
             ExitCode::from(2)
         }
     }

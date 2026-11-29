@@ -16,7 +16,7 @@ pub fn after_turn(_sid: &str, _turn: u64, _prompt_len: usize) -> Vec<(&'static s
 /// `loaded`, `dropped: WHY` or null (no `--admin-policy`).
 pub fn note(argv: &[String]) -> Value {
     let policy = argv.windows(2).find(|w| w[0] == "--admin-policy").map(|w| {
-        match std::fs::read_to_string(&w[1]) {
+        match stofn::fsio::read_to_string(&w[1]) {
             Ok(text) => match problem(&text) {
                 None => "loaded".to_string(),
                 Some(why) => format!("dropped: {why}"),
@@ -41,7 +41,7 @@ pub fn panel(argv: &[String], params: &Value) -> Option<Value> {
     let mut rules: u64 = argv
         .windows(2)
         .filter(|w| w[0] == "--admin-policy")
-        .filter_map(|w| std::fs::read_to_string(&w[1]).ok())
+        .filter_map(|w| stofn::fsio::read_to_string(&w[1]).ok())
         .filter(|text| problem(text).is_none())
         .map(|text| text.lines().filter(|l| l.trim() == "[[rule]]").count() as u64)
         .sum();

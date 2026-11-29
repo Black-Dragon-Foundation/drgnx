@@ -92,7 +92,7 @@ fn run(data: &[u8], limits: Limits) {
             for node in &nodes {
                 within(node, (0, data.len()), text);
                 assert!(depth(node) <= limits.max_depth, "deeper than the limit");
-                let again = read_all(text[node.span.start..node.span.end].as_bytes(), limits)
+                let again = read_all(&text.as_bytes()[node.span.start..node.span.end], limits)
                     .expect("the source of a datum reads alone");
                 assert_eq!(again.len(), 1);
                 let (mut a, mut b) = (String::new(), String::new());

@@ -5,10 +5,17 @@ use rodd::fit_tty;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// The repository's root (this crate is `crates/core/rodd`).
+fn repo_root() -> PathBuf {
+    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    here.ancestors()
+        .nth(3)
+        .expect("the repository root")
+        .to_path_buf()
+}
+
 fn fixture(name: &str) -> Arc<Vec<u8>> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../test/fixtures/fonts")
-        .join(name);
+    let p = repo_root().join("test/fixtures/fonts").join(name);
     Arc::new(std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())))
 }
 
@@ -66,14 +73,13 @@ fn fit_sums() {
         }
     }
     out.push_str(")\n");
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/rows-fit-sums.eld");
+    let path = repo_root().join("test/fixtures/rows-fit-sums.eld");
     // written when missing (delete it to write it again: the GUI row then measures the new sums)
     if !path.exists() {
-        std::fs::write(&path, &out).unwrap();
+        eitri::replace_file(&path, out.as_bytes()).unwrap();
     }
     assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
+        eitri::read_string(&path, 1 << 20).unwrap(),
         out,
         "{} is not these sums: delete it to write it again",
         path.display()
@@ -130,7 +136,7 @@ fn ttc(fonts: &[&[u8]]) -> Vec<u8> {
         at += d;
     }
     // the tables go after every directory
-    let mut data_at = at;
+    let data_at = at;
     let mut data = Vec::new();
     for (f, d) in fonts.iter().zip(&dirs) {
         let mut dir = f[..*d].to_vec();
@@ -145,8 +151,6 @@ fn ttc(fonts: &[&[u8]]) -> Vec<u8> {
         }
         out.extend_from_slice(&dir);
     }
-    data_at = out.len();
-    let _ = data_at;
     out.extend_from_slice(&data);
     out
 }
@@ -180,8 +184,8 @@ fn wght_location_changes_advances() {
 fn every_glyph_asks_once_per_font_char() {
     let s = set(13.0);
     // Inter has no Devanagari
-    let _ = fit::fit(&s, "ui", "ab कख", 400.0);
-    let _ = fit::fit(&s, "ui", "कख क", 400.0);
+    fit::fit(&s, "ui", "ab कख", 400.0);
+    fit::fit(&s, "ui", "कख क", 400.0);
     let asks = s.take_asks();
     assert_eq!(
         asks,
@@ -198,7 +202,7 @@ fn every_glyph_asks_once_per_font_char() {
     // answered: the editor's advance is used, nothing is asked again
     s.glyphs(&[("ui".into(), 'क', 11.0), ("ui".into(), 'ख', 12.0)]);
     assert_eq!(s.advance("ui", 'क'), Some(11.0));
-    let _ = fit::fit(&s, "ui", "कख", 400.0);
+    fit::fit(&s, "ui", "कख", 400.0);
     assert!(s.take_asks().is_empty());
 }
 

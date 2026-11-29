@@ -2,7 +2,18 @@
 //! rejected, and the owner's silencing shown accepted. Each test runs the xtask binary on its own copy of the fixture.
 
 use std::path::Path;
-use std::process::Command;
+
+use stofn::proc::Command;
+
+/// TEXT as the whole file at PATH, through the files standard's owner.
+fn put(path: impl AsRef<Path>, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+    stofn::fsio::write(path, text)
+}
+
+/// The file at PATH as text, through the files standard's owner.
+fn get(path: impl AsRef<Path>) -> std::io::Result<String> {
+    stofn::fsio::read_to_string(path)
+}
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -158,22 +169,22 @@ fn layer_violation_fails() {
 /// A layer row for `reactive` (which depends on nothing) and a dev-dependency of `reactive` on `glitnir`.
 fn reactive_with_dev_dep_on_glitnir(ws: &Path, row: &str) {
     let manifest = ws.join("crates/reactive/Cargo.toml");
-    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    let mut text = get(&manifest).unwrap();
     text.push_str("\n[dev-dependencies]\nglitnir = { path = \"../glitnir\" }\n");
-    std::fs::write(&manifest, text).unwrap();
+    put(&manifest, text).unwrap();
     let table = ws.join("standards.toml");
-    let mut text = std::fs::read_to_string(&table).unwrap();
+    let mut text = get(&table).unwrap();
     text.push_str(row);
-    std::fs::write(&table, text).unwrap();
+    put(&table, text).unwrap();
 }
 
 /// Two files that break `no-env-home` (the fixture's `home.rs` does) under `crates/bad/src/gone/`.
 fn gone_folder(ws: &Path) -> std::path::PathBuf {
     let dir = ws.join("crates/bad/src/gone");
     std::fs::create_dir_all(&dir).unwrap();
-    let home = std::fs::read_to_string(ws.join("crates/bad/src/home.rs")).unwrap();
-    std::fs::write(dir.join("a.rs"), &home).unwrap();
-    std::fs::write(dir.join("b.rs"), &home).unwrap();
+    let home = get(ws.join("crates/bad/src/home.rs")).unwrap();
+    put(dir.join("a.rs"), &home).unwrap();
+    put(dir.join("b.rs"), &home).unwrap();
     dir
 }
 
@@ -186,7 +197,7 @@ fn a_folder_with_replaced_md_is_not_scanned() {
         !lines(&out, "crates/bad/src/gone/a.rs", "[").is_empty(),
         "{out}"
     );
-    std::fs::write(dir.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
+    put(dir.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
     let (_, out) = run(ws.path(), &[]);
     assert!(
         lines(&out, "crates/bad/src/gone/a.rs", "[").is_empty(),
@@ -206,7 +217,7 @@ fn a_folder_with_replaced_md_is_not_scanned() {
 fn replaced_md_with_files_skips_only_the_listed_files() {
     let ws = fixture();
     let dir = gone_folder(ws.path());
-    std::fs::write(
+    put(
         dir.join("REPLACED.md"),
         "# Replaced: not compiled\nfiles: a.rs   # b.rs stays\n",
     )
@@ -257,9 +268,9 @@ fn layer_ignores_dev_dependencies_without_dev_true() {
 fn layer_row_naming_a_missing_crate_fails() {
     let ws = fixture();
     let table = ws.path().join("standards.toml");
-    let mut text = std::fs::read_to_string(&table).unwrap();
+    let mut text = get(&table).unwrap();
     text.push_str("\n[[layer]]\ncrate = \"ghost\"\nmay_not_depend = [\"glitnir\"]\n");
-    std::fs::write(&table, text).unwrap();
+    put(&table, text).unwrap();
     let (code, out) = run(ws.path(), &[]);
     assert_eq!(code, 1, "{out}");
     assert!(
@@ -325,12 +336,12 @@ fn derive_debug_on_token_type_fails_scan() {
 #[test]
 fn generated_clippy_config_is_checked() {
     let ws = fixture();
-    let bad = std::fs::read_to_string(ws.path().join("crates/bad/clippy.toml")).unwrap();
-    let owner = std::fs::read_to_string(ws.path().join("crates/owner/clippy.toml")).unwrap();
+    let bad = get(ws.path().join("crates/bad/clippy.toml")).unwrap();
+    let owner = get(ws.path().join("crates/owner/clippy.toml")).unwrap();
     assert!(bad.contains("std::process::Command::new"), "{bad}");
     // the owner's own rows are not in its file
     assert!(!owner.contains("std::process::Command::new"), "{owner}");
-    std::fs::write(
+    put(
         ws.path().join("crates/bad/clippy.toml"),
         "disallowed-methods = []\n",
     )
@@ -341,6 +352,37 @@ fn generated_clippy_config_is_checked() {
         out.contains("crates/bad/clippy.toml:1: [standards/clippy-config]"),
         "{out}"
     );
+}
+
+/// A crate that depends on libfuzzer-sys has `std::fs::File::create` out of its generated clippy.toml, because the
+/// macro of that crate expands to it and clippy cannot tell the expansion from our code; no other path, and no other
+/// crate, loses anything. The scanner still bans our own `File::create` inside `fuzz_target!`.
+#[test]
+fn a_fuzz_crate_drops_only_file_create_from_its_clippy_config() {
+    let ws = fixture();
+    let fuzzy = get(ws.path().join("crates/fuzzy/clippy.toml")).unwrap();
+    let bad = get(ws.path().join("crates/bad/clippy.toml")).unwrap();
+    assert!(
+        !fuzzy.contains("path = \"std::fs::File::create\""),
+        "{fuzzy}"
+    );
+    assert!(fuzzy.contains("is not listed"), "{fuzzy}");
+    // every other path stays
+    assert!(fuzzy.contains("std::process::Command::new"), "{fuzzy}");
+    assert!(fuzzy.contains("std::fs::OpenOptions::open"), "{fuzzy}");
+    // a crate without the dependency keeps File::create
+    assert!(bad.contains("path = \"std::fs::File::create\""), "{bad}");
+    assert!(!bad.contains("is not listed"), "{bad}");
+}
+
+#[test]
+fn file_create_in_a_fuzz_target_still_fails_the_scan() {
+    let ws = fixture();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    let hits = lines(&out, "crates/fuzzy/src/lib.rs", "[files/disallowed-path]");
+    assert_eq!(hits.len(), 1, "{out}");
+    assert!(hits[0].starts_with("crates/fuzzy/src/lib.rs:2:"), "{out}");
 }
 
 #[test]
@@ -356,20 +398,20 @@ fn changed_scans_only_the_named_files() {
 fn commit_msg_freezes_a_crate_not_clean() {
     let ws = fixture();
     let table = ws.path().join("standards.toml");
-    let text = std::fs::read_to_string(&table).unwrap();
-    std::fs::write(&table, text.replace("bad = { clean = true }", "bad = {}")).unwrap();
+    let text = get(&table).unwrap();
+    put(&table, text.replace("bad = { clean = true }", "bad = {}")).unwrap();
     let msg = ws.path().join("MSG");
-    std::fs::write(&msg, "bad: a feature\n").unwrap();
+    put(&msg, "bad: a feature\n").unwrap();
     let file = "crates/bad/src/print.rs";
     let (code, out) = run(ws.path(), &["--commit-msg", msg.to_str().unwrap(), file]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("touches bad, not clean yet"), "{out}");
-    std::fs::write(&msg, "migrate(bad): prints through the owner\n").unwrap();
+    put(&msg, "migrate(bad): prints through the owner\n").unwrap();
     assert_eq!(
         run(ws.path(), &["--commit-msg", msg.to_str().unwrap(), file]).0,
         0
     );
-    std::fs::write(&msg, "owner: a feature\n").unwrap();
+    put(&msg, "owner: a feature\n").unwrap();
     assert_eq!(
         run(
             ws.path(),
@@ -381,6 +423,106 @@ fn commit_msg_freezes_a_crate_not_clean() {
         )
         .0,
         0
+    );
+}
+
+/// A member that takes no workspace lints is a finding, marked or not; so is a separate workspace (listed in the
+/// root's `exclude`) that takes none of its own.
+#[test]
+fn a_member_without_the_workspace_lints_fails() {
+    let ws = fixture();
+    let dir = ws.path().join("crates/unmarked");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    put(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"unmarked\"\nversion.workspace = true\nedition.workspace = true\n",
+    )
+    .unwrap();
+    put(dir.join("src/lib.rs"), "").unwrap();
+    let root = ws.path().join("Cargo.toml");
+    let text = get(&root).unwrap();
+    put(
+        &root,
+        text.replace(
+            "\"crates/uiapp\",",
+            "\"crates/uiapp\",\n    \"crates/unmarked\",",
+        ),
+    )
+    .unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("crates/unmarked/Cargo.toml:1: [standards/table] `unmarked` must have `[lints] workspace = true`"),
+        "{out}"
+    );
+}
+
+/// A separate workspace (the root's `exclude`: the fuzz crates, the plugin fixtures) is scanned like a member, and its
+/// manifest must take lints of its own.
+#[test]
+fn a_separate_workspace_is_scanned_and_takes_lints() {
+    let ws = fixture();
+    let dir = ws.path().join("crates/sep");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    put(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"sep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    put(
+        dir.join("src/lib.rs"),
+        "pub fn f() {\n    println!(\"x\");\n}\n",
+    )
+    .unwrap();
+    let root = ws.path().join("Cargo.toml");
+    let text = get(&root).unwrap();
+    put(
+        &root,
+        text.replace(
+            "resolver = \"3\"",
+            "exclude = [\"crates/sep\"]\nresolver = \"3\"",
+        ),
+    )
+    .unwrap();
+    // a separate workspace is marked clean like a member, and then enforced
+    let table = ws.path().join("standards.toml");
+    let text = get(&table).unwrap();
+    put(
+        &table,
+        text.replace("[crates]\n", "[crates]\nsep = { clean = true }\n"),
+    )
+    .unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(
+        lines(&out, "crates/sep/src/lib.rs", "[logging/no-print]").len(),
+        1,
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "crates/sep/Cargo.toml:1: [standards/table] `sep` must have its own `[lints]`"
+        ),
+        "{out}"
+    );
+}
+
+/// The size rule: no code file over 3,000 lines (AGENTS.md, "Size"); 3,000 exactly passes.
+#[test]
+fn a_file_over_3000_lines_fails() {
+    let ws = fixture();
+    let src = ws.path().join("crates/bad/src");
+    put(src.join("big.rs"), "//\n".repeat(3001)).unwrap();
+    put(src.join("edge.rs"), "//\n".repeat(3000)).unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("crates/bad/src/big.rs:3001: [standards/file-size] 3001 lines"),
+        "{out}"
+    );
+    assert!(
+        lines(&out, "crates/bad/src/edge.rs", "[standards/file-size]").is_empty(),
+        "{out}"
     );
 }
 

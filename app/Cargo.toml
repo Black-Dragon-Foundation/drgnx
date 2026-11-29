@@ -7,6 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[dependencies]
+annall.workspace = true
+villa.workspace = true
+
 [[bin]]
 name = "drgnx"
 path = "src/main.rs"
+
+[lints]
+workspace = true

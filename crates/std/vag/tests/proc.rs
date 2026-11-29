@@ -9,29 +9,37 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use stund::Instant;
 use vag::{Error, Report, pss_kib, pss_kib_at, wakeups};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("budget-{name}"));
-    let _ = fs::remove_dir_all(&dir);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// The text of a `/proc` file (the kernel's own links are followed inside `/proc`).
+fn proc_text(path: &Path) -> std::io::Result<String> {
+    eitri::read_under_string(Path::new("/proc"), path, 1 << 20).map_err(std::io::Error::from)
 }
 
 /// One fake process: `<root>/<pid>/stat` (with an awkward comm) and `<root>/<pid>/smaps_rollup`.
 fn fake_proc(root: &Path, pid: u32, ppid: u32, pss_kb: u64) {
     let dir = root.join(pid.to_string());
     fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("stat"),
-        format!("{pid} (a) b c) S {ppid} {pid} {pid} 0 -1 4194560 100 0 0 0\n"),
+    eitri::replace_file(
+        &dir.join("stat"),
+        format!("{pid} (a) b c) S {ppid} {pid} {pid} 0 -1 4194560 100 0 0 0\n").as_bytes(),
     )
     .unwrap();
-    fs::write(
-        dir.join("smaps_rollup"),
-        format!("00400000-7fff00000000 ---p 00000000 00:00 0   [rollup]\nRss:  9999 kB\nPss:  {pss_kb} kB\nPss_Anon:  7 kB\n"),
+    eitri::replace_file(
+        &dir.join("smaps_rollup"),
+        format!("00400000-7fff00000000 ---p 00000000 00:00 0   [rollup]\nRss:  9999 kB\nPss:  {pss_kb} kB\nPss_Anon:  7 kB\n").as_bytes(),
     )
     .unwrap();
 }
@@ -39,7 +47,7 @@ fn fake_proc(root: &Path, pid: u32, ppid: u32, pss_kb: u64) {
 fn tid_of(comm: &str) -> Option<u32> {
     for entry in fs::read_dir("/proc/self/task").unwrap().flatten() {
         let tid = entry.file_name().to_string_lossy().parse::<u32>().unwrap();
-        if fs::read_to_string(entry.path().join("comm")).is_ok_and(|c| c.trim_end() == comm) {
+        if proc_text(&entry.path().join("comm")).is_ok_and(|c| c.trim_end() == comm) {
             return Some(tid);
         }
     }
@@ -47,7 +55,7 @@ fn tid_of(comm: &str) -> Option<u32> {
 }
 
 fn thread_state(tid: u32) -> String {
-    let status = fs::read_to_string(format!("/proc/self/task/{tid}/status")).unwrap_or_default();
+    let status = proc_text(Path::new(&format!("/proc/self/task/{tid}/status"))).unwrap_or_default();
     status
         .lines()
         .find_map(|l| l.strip_prefix("State:"))
@@ -94,22 +102,20 @@ fn idle_thread_has_zero_wakeups() {
     let pair = Arc::new((Mutex::new((false, false)), Condvar::new())); // (ready, stop)
     let worker = {
         let pair = Arc::clone(&pair);
-        thread::Builder::new()
-            .name("idle-parked".into())
-            .spawn(move || {
-                let (lock, cv) = &*pair;
-                let mut g = lock.lock().unwrap();
-                g.0 = true;
-                cv.notify_all();
-                while !g.1 {
-                    g = cv.wait(g).unwrap();
-                }
-            })
-            .unwrap()
+        saman::spawn_thread("idle-parked", move || {
+            let (lock, cv) = &*pair;
+            let mut g = saman::lock(lock);
+            g.0 = true;
+            cv.notify_all();
+            while !g.1 {
+                g = cv.wait(g).unwrap();
+            }
+        })
+        .unwrap()
     };
     {
         let (lock, cv) = &*pair;
-        let mut g = lock.lock().unwrap();
+        let mut g = saman::lock(lock);
         while !g.0 {
             g = cv.wait(g).unwrap();
         }
@@ -128,7 +134,7 @@ fn idle_thread_has_zero_wakeups() {
     assert_eq!(entry(&w, "idle-parked"), 0, "{:?}", w.per_thread);
 
     let (lock, cv) = &*pair;
-    lock.lock().unwrap().1 = true;
+    saman::lock(lock).1 = true;
     cv.notify_all();
     worker.join().unwrap();
 }
@@ -140,14 +146,12 @@ fn busy_thread_counts() {
     let stop = Arc::new(AtomicBool::new(false));
     let worker = {
         let stop = Arc::clone(&stop);
-        thread::Builder::new()
-            .name("busy-sleeper".into())
-            .spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    thread::sleep(Duration::from_micros(200));
-                }
-            })
-            .unwrap()
+        saman::spawn_thread("busy-sleeper", move || {
+            while !stop.load(Ordering::Relaxed) {
+                stund::sleep_blocking(Duration::from_micros(200));
+            }
+        })
+        .unwrap()
     };
     let w = wakeups(std::process::id(), Duration::from_millis(500)).unwrap();
     stop.store(true, Ordering::Relaxed);
@@ -196,6 +200,6 @@ fn report_json_roundtrip() {
     r.metrics.insert("wakeups_per_s".into(), 0.0);
     r.write_json(&path).unwrap();
     assert_eq!(Report::read_json(&path).unwrap(), r);
-    fs::write(&path, "{ not json").unwrap();
+    eitri::replace_file(&path, b"{ not json").unwrap();
     assert!(matches!(Report::read_json(&path), Err(Error::Json { .. })));
 }

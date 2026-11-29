@@ -5,6 +5,8 @@
 //!   table, or in a crate marked clean. Findings in crates not yet clean are listed, with a count per crate.
 //! - `standards --write`: writes the generated clippy.toml files, then checks.
 //! - `standards --changed FILE…` (the pre-commit hook): the table's checks, and the files' findings only.
+//! - Every member and every separate workspace (the root's `exclude`) is scanned. A file has at most `MAX_LINES`
+//!   lines (`file-size`); like the other rules it is enforced in a crate marked clean.
 //! - `standards --commit-msg MSGFILE FILE…` (the commit-msg hook): a commit touching a crate not yet clean must be a
 //!   migration (its subject starts with `migrate`).
 
@@ -19,6 +21,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use table::{Member, Table};
+
+/// The most lines a code file has (AGENTS.md, "State: one owner, one writer", "Size").
+const MAX_LINES: usize = 3000;
 
 /// One finding: `file:line: [<id>/<rule>] <message> (docs/develop/standards/<id>.md)`.
 pub struct Finding {
@@ -89,27 +94,31 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
     Ok(a)
 }
 
-pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
-    let a = parse(args)?;
+pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
+    let a = parse(args).map_err(villa::Error::invalid)?;
     let table = Table::load(&a.root)?;
     let members = table::members(&a.root)?;
+    let separate = table::separate(&a.root);
+    let scanned: Vec<Member> = members.iter().chain(&separate).cloned().collect();
     if let Some(msg) = &a.commit_msg {
         return commit_msg(
             &a.root,
             &table,
-            &members,
+            &scanned,
             msg,
             a.changed.as_deref().unwrap_or_default(),
         );
     }
     if a.write {
-        for (path, text) in table::clippy_files(&a.root, &table, &members) {
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
+            stofn::fsio::write(&path, text)
+                .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))?;
         }
     }
-    let mut findings = table::check(&a.root, &table, &members);
-    for (path, text) in table::clippy_files(&a.root, &table, &members) {
-        let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut findings = table::check(&a.root, &table, &members, &separate);
+    findings.extend(table::check_separate(&a.root, &table, &separate));
+    for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
+        let on_disk = stofn::fsio::read_to_string(&path).unwrap_or_default();
         if on_disk != text {
             findings.push(Finding {
                 file: table::rel(&a.root, &path).into(),
@@ -124,7 +133,7 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
     }
     findings.extend(deps::check(&a.root, &table, &members));
-    for (file, krate) in rust_files(&members) {
+    for (file, krate) in rust_files(&scanned) {
         let rel = table::rel(&a.root, &file);
         if let Some(changed) = &a.changed
             && !changed
@@ -158,7 +167,7 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
         ));
     }
     out.push_str(&format!("standards: {failed} enforced finding(s)\n"));
-    print!("{out}");
+    stofn::soft::out_text(&out);
     if failed > 0 {
         ExitCode::from(1)
     } else {
@@ -191,7 +200,7 @@ enum Replaced {
 
 /// The `REPLACED.md` in DIR, if there is one.
 fn replaced_in(dir: &Path) -> Option<Replaced> {
-    let text = std::fs::read_to_string(dir.join("REPLACED.md")).ok()?;
+    let text = stofn::fsio::read_to_string(dir.join("REPLACED.md")).ok()?;
     let files = text.lines().find_map(|l| l.strip_prefix("files:"));
     Some(match files {
         None => Replaced::Whole,
@@ -250,13 +259,29 @@ fn walk(
 
 fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Finding> {
     let rel: PathBuf = table::rel(root, file).into();
-    let text = match std::fs::read_to_string(file) {
+    let text = match stofn::fsio::read_to_string(file) {
         Ok(t) => t,
         Err(e) => return vec![parse_failure(rel, krate, e.to_string())],
     };
+    let lines = text.lines().count();
+    let too_long = (lines > MAX_LINES).then(|| Finding {
+        file: rel.clone(),
+        line: lines,
+        id: "standards".into(),
+        rule: "file-size".into(),
+        message: format!(
+            "{lines} lines: a code file has at most {MAX_LINES}; split it along its state types"
+        ),
+        krate: Some(krate.to_string()),
+    });
     let parsed = match syn::parse_file(&text) {
         Ok(p) => p,
-        Err(e) => return vec![parse_failure(rel, krate, e.to_string())],
+        Err(e) => {
+            return too_long
+                .into_iter()
+                .chain([parse_failure(rel, krate, e.to_string())])
+                .collect();
+        }
     };
     let mut rules = scan::Rules {
         ui: table.is_ui(krate),
@@ -289,6 +314,7 @@ fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Findin
             message: h.message,
             krate: Some(krate.to_string()),
         })
+        .chain(too_long)
         .collect()
 }
 
@@ -310,8 +336,9 @@ fn commit_msg(
     members: &[Member],
     msg: &Path,
     files: &[PathBuf],
-) -> Result<ExitCode, String> {
-    let text = std::fs::read_to_string(msg).map_err(|e| format!("{}: {e}", msg.display()))?;
+) -> villa::Result<ExitCode> {
+    let text = stofn::fsio::read_to_string(msg)
+        .map_err(|e| villa::Error::from(e).with_detail(msg.display().to_string()))?;
     let subject = text.lines().find(|l| !l.starts_with('#')).unwrap_or("");
     if subject.starts_with("migrate") {
         return Ok(ExitCode::SUCCESS);
@@ -333,9 +360,9 @@ fn commit_msg(
     if frozen.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
-    println!(
+    stofn::soft::out_line(&format!(
         "standards: this commit touches {}, not clean yet: such a crate takes migration commits only (D15). Start the subject with `migrate` if it is one (docs/develop/standards/README.md).",
         frozen.join(", ")
-    );
+    ));
     Ok(ExitCode::from(1))
 }

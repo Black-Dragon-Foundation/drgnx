@@ -37,7 +37,7 @@ fn show(v: &Value) -> String {
     }
 }
 
-pub fn matches(pattern: &Value, actual: &Value, caps: &mut Captures) -> Result<(), String> {
+pub(crate) fn matches(pattern: &Value, actual: &Value, caps: &mut Captures) -> Result<(), String> {
     at("", pattern, actual, caps)
 }
 

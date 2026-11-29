@@ -261,8 +261,8 @@ shutdown the user starts is unchanged: it does not wait.
 - **Environment:** `env::build(allow, allow_prefixes, set)` copies only the allowed names (and names starting with
   an allowed prefix) from the runtime's environment, then applies `set`. The child starts from an empty environment
   plus that list, so a provider key the runtime holds never reaches it unless a caller names it.
-- **Spawning:** every child leads its own process group, gets SIGPIPE back to ignored before `exec` (std resets it
-  to the default; a write to a pipe whose reader left must be an error), has stdin
+- **Spawning:** every child leads its own process group, gets SIGPIPE, SIGINT and SIGQUIT at their defaults before `exec` (as std does; a
+  user's `yes | head` must end by the signal, not print "Broken pipe"), has stdin
   `/dev/null` unless the caller wants a pipe, and stdout and stderr piped. The last 8000 characters of stderr are
   kept (`Child::stderr_tail`; `Child::stderr` is a `StderrTail` handle to the same text that outlives a move of the
   child, so a caller can read it from another thread while a task waits for the exit). `Child::wait` reports the exit

@@ -19,7 +19,8 @@ fn copy_via(conn: &Connection, dest: &Path) -> Result<u64> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = tmp_of(dest);
-    let _ = std::fs::remove_file(&tmp);
+    // a copy an earlier crash left half made; not there is the usual case
+    stofn::soft::done(std::fs::remove_file(&tmp), "remove a stale backup copy");
     let done = (|| -> Result<u64> {
         let to = tmp
             .to_str()
@@ -33,11 +34,11 @@ fn copy_via(conn: &Connection, dest: &Path) -> Result<u64> {
                 "the copy failed its check: {check}"
             )));
         }
-        std::fs::rename(&tmp, dest)?;
+        eitri::rename_file(&tmp, dest).map_err(std::io::Error::from)?;
         Ok(std::fs::metadata(dest)?.len())
     })();
     if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        stofn::soft::done(std::fs::remove_file(&tmp), "remove a failed backup copy");
     }
     done
 }

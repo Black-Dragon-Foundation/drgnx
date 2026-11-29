@@ -2,11 +2,20 @@
 //! panic past the guard (a panic inside one would show as a crash here only if it escaped), never over the caps.
 #![no_main]
 
+use std::hint::black_box;
+
 use libfuzzer_sys::fuzz_target;
 use sja::abi::{
     Ans, SJA_CLOSE, SJA_DRAIN, SJA_FOLLOW, SJA_GET, SJA_OPEN, SJA_PUSH, SJA_STATS, SJA_WALK,
     call_for_test, int, nil, text,
 };
+
+/// The answer is not the point: a call must not panic, whatever the bytes, so a refusal is kept and dropped.
+fn answered<T, E>(result: Result<T, E>) {
+    if let Err(refusal) = black_box(result) {
+        black_box(refusal);
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
     let Ok(model) = std::str::from_utf8(data) else {
@@ -19,16 +28,16 @@ fuzz_target!(|data: &[u8]| {
         let line = format!(
             "{{\"event\":\"view-model\",\"data\":{{\"base\":{base},\"hub\":1,\"model\":{model}{reset},\"version\":{version},\"view\":\"fuzz-push\"}}}}"
         );
-        let _ = call_for_test(SJA_PUSH, &[text(&line)]);
+        answered(call_for_test(SJA_PUSH, &[text(&line)]));
     }
-    let _ = call_for_test(SJA_DRAIN, &[text("fuzz-push"), nil()]);
+    answered(call_for_test(SJA_DRAIN, &[text("fuzz-push"), nil()]));
     for link in ["up", "down", "left", "right"] {
-        let _ = call_for_test(SJA_FOLLOW, &[int(h), text(link)]);
+        answered(call_for_test(SJA_FOLLOW, &[int(h), text(link)]));
     }
-    let _ = call_for_test(SJA_WALK, &[int(h), text("all"), int(1)]);
-    let _ = call_for_test(SJA_GET, &[int(h), text("classes")]);
+    answered(call_for_test(SJA_WALK, &[int(h), text("all"), int(1)]));
+    answered(call_for_test(SJA_GET, &[int(h), text("classes")]));
     if let Ok(Ans::List(xs)) = call_for_test(SJA_STATS, &[]) {
         assert_eq!(xs.get(3), Some(&Ans::Int(0)), "a panic reached the guard");
     }
-    let _ = call_for_test(SJA_CLOSE, &[int(h)]);
+    answered(call_for_test(SJA_CLOSE, &[int(h)]));
 });

@@ -16,7 +16,10 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
+
+use stofn::proc::Command;
+use stofn::soft::out_line;
 
 use wit_parser::{
     FunctionKind, Handle, Resolve, Type, TypeDefKind, TypeOwner, WorldItem, WorldKey,
@@ -295,7 +298,7 @@ fn fmt_v(v: (u64, u64, u64)) -> String {
 }
 
 /// Whether the new version is the bump the change needs, or an error saying which.
-pub fn check(old_src: &str, new_src: &str) -> Result<(), String> {
+fn check(old_src: &str, new_src: &str) -> Result<(), String> {
     let (old, new) = (surface(old_src)?, surface(new_src)?);
     if new.version < old.version {
         return Err(format!(
@@ -345,7 +348,7 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
+pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
     let mut root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)
@@ -354,14 +357,28 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--root" => root = PathBuf::from(it.next().ok_or("--root needs a directory")?),
-            "--base" => base = Some(it.next().ok_or("--base needs a ref")?),
-            other => return Err(format!("wit-check: unknown option `{other}`")),
+            "--root" => {
+                root = PathBuf::from(
+                    it.next()
+                        .ok_or_else(|| villa::Error::invalid("--root needs a directory"))?,
+                )
+            }
+            "--base" => {
+                base = Some(
+                    it.next()
+                        .ok_or_else(|| villa::Error::invalid("--base needs a ref"))?,
+                )
+            }
+            other => {
+                return Err(villa::Error::invalid(format!(
+                    "wit-check: unknown option `{other}`"
+                )));
+            }
         }
     }
-    let new_src =
-        std::fs::read_to_string(root.join(WIT_PATH)).map_err(|e| format!("{WIT_PATH}: {e}"))?;
-    surface(&new_src)?;
+    let new_src = stofn::fsio::read_to_string(root.join(WIT_PATH))
+        .map_err(|e| villa::Error::from(e).with_detail(WIT_PATH))?;
+    surface(&new_src).map_err(villa::Error::invalid)?;
     let base = match base {
         Some(b) => b,
         None => match git(
@@ -370,23 +387,27 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
         ) {
             Some(t) => t.trim().to_string(),
             None => {
-                println!("wit-check: no api-v* tag yet: nothing to compare with");
+                out_line("wit-check: no api-v* tag yet: nothing to compare with");
                 return Ok(ExitCode::SUCCESS);
             }
         },
     };
     // a baseline that lacks the file is not "nothing to compare": it fails
     let Some(old_src) = git(&root, &["show", &format!("{base}:{WIT_PATH}")]) else {
-        println!("wit-check: {base} has no {WIT_PATH}: the baseline must hold the API file");
+        out_line(&format!(
+            "wit-check: {base} has no {WIT_PATH}: the baseline must hold the API file"
+        ));
         return Ok(ExitCode::from(1));
     };
     match check(&old_src, &new_src) {
         Ok(()) => {
-            println!("wit-check: {WIT_PATH} against {base}: the version is right");
+            out_line(&format!(
+                "wit-check: {WIT_PATH} against {base}: the version is right"
+            ));
             Ok(ExitCode::SUCCESS)
         }
         Err(why) => {
-            println!("wit-check: against {base}: {why}");
+            out_line(&format!("wit-check: against {base}: {why}"));
             Ok(ExitCode::from(1))
         }
     }

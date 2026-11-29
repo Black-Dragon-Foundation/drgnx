@@ -4,7 +4,7 @@ use super::{Out, State, b64};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::process::Command;
+use stofn::proc::Command;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Provider {
@@ -329,11 +329,14 @@ impl Podman {
         let out = cmd.args(["--network", &self.network, &self.image]).output();
         match out {
             Ok(o) if o.status.success() => {}
-            Ok(o) => eprintln!(
+            Ok(o) => stofn::soft::err_line(&format!(
                 "ratatoskr-mock cloud: starting {name} failed: {}",
                 String::from_utf8_lossy(&o.stderr)
-            ),
-            Err(e) => eprintln!("ratatoskr-mock cloud: cannot run {}: {e}", self.bin),
+            )),
+            Err(e) => stofn::soft::err_line(&format!(
+                "ratatoskr-mock cloud: cannot run {}: {e}",
+                self.bin
+            )),
         }
     }
 
@@ -343,7 +346,11 @@ impl Podman {
         if i.seeded || !name.starts_with(&format!("{}-cloud-", self.prefix)) {
             return;
         }
-        let _ = self.cmd(sock).args(["rm", "-f", "-t", "0", &name]).output();
+        // best effort: a container that is gone already is as removed
+        stofn::soft::done(
+            self.cmd(sock).args(["rm", "-f", "-t", "0", &name]).output(),
+            "remove an instance's container",
+        );
     }
 
     /// The instance's console, where the image prints its host keys: the fake runner's `/run/fleet-console` (a
@@ -372,10 +379,10 @@ impl Podman {
             .status()
             .is_ok_and(|s| s.success());
         if !ok {
-            eprintln!(
+            stofn::soft::err_line(&format!(
                 "ratatoskr-mock cloud: new host keys in {} failed",
                 self.container(i)
-            );
+            ));
         }
         true
     }

@@ -7,9 +7,11 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use stofn::proc::{Command, Io};
+use stund::Instant;
 
 pub struct Config {
     pub hub_bin: PathBuf,
@@ -50,7 +52,7 @@ const VAR_NAMES: [&str; 15] = [
     "STATE",
     "MOCK",
     "ROOT",
-    "HOME",
+    stig::HOME_VAR,
     "DATA",
     "LOCK",
     "CAP",
@@ -65,7 +67,7 @@ const ROOT_VARS: [&str; 11] = [
     "CONFIG",
     "STATE",
     "ROOT",
-    "HOME",
+    stig::HOME_VAR,
     "DATA",
     "LOCK",
     "CAP",
@@ -94,7 +96,7 @@ fn root_variable_in(obj: &Map<String, Value>) -> Option<&'static str> {
 /// Run `scenario`; the error says which step failed and why, and (a row not `pending`) when each step ran and how
 /// long it took, with the end of each hub's logs: what a red that will not come again needs, kept before every hub,
 /// helper and root is gone.
-pub fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, Vec<f64>)>) -> R {
+pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, Vec<f64>)>) -> R {
     let mut r = Runner {
         cfg,
         hubs: vec![],
@@ -140,11 +142,11 @@ const FAILURE_LOG_LINES: usize = 60;
 /// or a machine too busy to run it, and these lines tell which.  Best effort: nothing where `/proc` is not there.
 fn proc_waits(pid: u32) -> String {
     let mut out = String::new();
-    if let Ok(load) = std::fs::read_to_string("/proc/loadavg") {
+    if let Ok(load) = stofn::fsio::read_sys_to_string("/proc", "/proc/loadavg") {
         out.push_str(&format!("load average: {}\n", load.trim()));
     }
     let read = |p: String| {
-        std::fs::read_to_string(p)
+        stofn::fsio::read_sys_to_string("/proc", p)
             .unwrap_or_default()
             .trim()
             .to_owned()
@@ -261,8 +263,9 @@ impl Drop for Runner<'_> {
             hub::stop_detached(r);
         }
         for c in self.spawned.values_mut() {
-            let _ = c.kill();
-            let _ = c.wait();
+            // a helper that already exited is the usual case at the end of a scenario
+            stofn::soft::done(c.kill(), "end a spawned helper");
+            stofn::soft::done(c.wait(), "reap a spawned helper");
         }
         // the containers the scenario's runs and hubs left in its roots' podman stores
         let mut roots: Vec<&Arc<hub::Root>> = self.hubs.iter().map(|h| &h.root).collect();
@@ -346,7 +349,7 @@ fn signal_number(name: &str) -> R<i32> {
 
 /// A process's start time as the system prints it (to tell a pid reused later from the process captured).
 pub fn start_time(pid: u32) -> Option<String> {
-    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+    if let Ok(stat) = stofn::fsio::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
         let after = stat.rsplit_once(')')?.1;
         return after.split_whitespace().nth(19).map(str::to_string);
     }
@@ -421,7 +424,6 @@ fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
     let sudo = std::env::var("SUDO").unwrap_or_else(|_| "sudo".into());
     let ok = Command::new(&sudo)
         .args(["-n", "chown", &format!("{uid}:{gid}"), path])
-        .stdin(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
     if ok {
@@ -432,7 +434,7 @@ fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
 }
 
 fn is_zombie(pid: u32) -> bool {
-    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+    if let Ok(stat) = stofn::fsio::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
         return stat
             .rsplit_once(')')
             .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'));
@@ -530,7 +532,6 @@ fn environ_refused(pid: u32) -> R {
                 "cat",
                 &path,
             ])
-            .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("cannot run setpriv: {e}"))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -784,7 +785,7 @@ impl Runner<'_> {
 
     fn rename(&mut self, step: &Step) -> R {
         let (from, to) = (self.path_of(step, "from")?, self.path_of(step, "to")?);
-        std::fs::rename(&from, &to)
+        stofn::fsio::rename(&from, &to)
             .map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()))
     }
 
@@ -967,7 +968,7 @@ impl Runner<'_> {
         let r = root.path().to_string_lossy().into_owned();
         let pre: BTreeMap<&str, String> = BTreeMap::from([
             ("ROOT", r.clone()),
-            ("HOME", format!("{r}/home")),
+            (stig::HOME_VAR, format!("{r}/home")),
             ("RUN", format!("{r}/run")),
             ("DATA", format!("{r}/data")),
             ("CONFIG", format!("{r}/config")),
@@ -1034,15 +1035,17 @@ impl Runner<'_> {
                 root.path().join(format!("run-{}.out", self.started)),
                 root.path().join(format!("run-{}.err", self.started)),
             );
+            let log = |p: &Path| -> R<Io> {
+                eitri::open_append(p, Some(0o644))
+                    .map(|f| Io::file(std::os::fd::OwnedFd::from(f)))
+                    .map_err(|e| format!("{}: {e}", p.display()))
+            };
             let child = Command::new(bin)
                 .args(args)
                 .env_clear()
                 .envs(env)
                 .current_dir(root.path())
-                .stdin(Stdio::null())
-                .stdout(std::fs::File::create(&out_path).map_err(|e| e.to_string())?)
-                .stderr(std::fs::File::create(&err_path).map_err(|e| e.to_string())?)
-                .spawn()
+                .spawn(Io::Null, log(&out_path)?, log(&err_path)?)
                 .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
             children.push((child, out_path, err_path));
         }
@@ -1054,20 +1057,21 @@ impl Runner<'_> {
                     break s;
                 }
                 if Instant::now() > deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    // the child is ended; it may have exited in the meantime
+                    stofn::soft::done(child.kill(), "end a copy that overran");
+                    stofn::soft::done(child.wait(), "reap a copy that overran");
                     return Err(format!(
                         "{} {} did not end within 30 s",
                         bin.display(),
                         args.join(" ")
                     ));
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                stund::sleep_blocking(Duration::from_millis(20));
             };
             done.push((
                 status.code(),
-                std::fs::read_to_string(&out_path).unwrap_or_default(),
-                std::fs::read_to_string(&err_path).unwrap_or_default(),
+                stofn::fsio::read_to_string(&out_path).unwrap_or_default(),
+                stofn::fsio::read_to_string(&err_path).unwrap_or_default(),
             ));
         }
         Ok(done)
@@ -1119,7 +1123,7 @@ impl Runner<'_> {
             match self.check_run(idx, step, &outs) {
                 Ok(()) => return Ok(()),
                 Err(_) if Instant::now() < retry_until => {
-                    std::thread::sleep(Duration::from_millis(100))
+                    stund::sleep_blocking(Duration::from_millis(100))
                 }
                 Err(e) => return Err(e),
             }
@@ -1189,16 +1193,10 @@ impl Runner<'_> {
             Some(_) => return Err("\"capture_stdout\" is {regex, name}".into()),
             None => None,
         };
+        let stdout = if grab.is_some() { Io::Pipe } else { Io::Null };
         let mut child = Command::new(prog)
             .args(rest)
-            .stdin(Stdio::null())
-            .stdout(if grab.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stderr(Stdio::null())
-            .spawn()
+            .spawn(Io::Null, stdout, Io::Null)
             .map_err(|e| format!("cannot start {prog}: {e}"))?;
         let name = str_of(&step.obj, "capture")
             .ok_or("\"capture\" names the pid")?
@@ -1210,8 +1208,9 @@ impl Runner<'_> {
                     self.caps.0.insert(cap, value);
                 }
                 Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    // the helper is ended; it may have exited in the meantime
+                    stofn::soft::done(child.kill(), "end a helper whose capture failed");
+                    stofn::soft::done(child.wait(), "reap a helper whose capture failed");
                     return Err(e);
                 }
             }
@@ -1311,7 +1310,7 @@ impl Runner<'_> {
     ) -> R {
         let hub_nonce = conn.challenge(Duration::from_secs(5))?;
         let client_nonce = random_hex(16);
-        let cap = std::fs::read_to_string(cap_file)
+        let cap = stofn::fsio::read_to_string(cap_file)
             .map(|t| t.trim().to_string())
             .unwrap_or_default();
         let id = conn.next_id;
@@ -1544,7 +1543,7 @@ impl Runner<'_> {
                         within.as_millis()
                     ));
                 }
-                Err(_) => std::thread::sleep(every),
+                Err(_) => stund::sleep_blocking(every),
             }
         }
     }
@@ -1556,7 +1555,7 @@ impl Runner<'_> {
     /// service class) each time.
     fn bad_params(&mut self, step: &Step) -> R {
         let file = self.text(None, step, "registry")?;
-        let text = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+        let text = stofn::fsio::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
         let reg: Value = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let methods = reg
             .get("methods")
@@ -1643,7 +1642,7 @@ impl Runner<'_> {
     /// a fresh one per class, so the matrix never ends a hub it still tests.
     fn class_matrix(&mut self, step: &Step) -> R {
         let file = self.text(None, step, "table")?;
-        let text = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+        let text = stofn::fsio::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
         let table: BTreeMap<String, Vec<String>> =
             serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let agent = str_of(&step.obj, "agent").map(str::to_string);
@@ -1788,7 +1787,7 @@ impl Runner<'_> {
                         self.hubs[i].jsonl_tail()
                     ));
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                stund::sleep_blocking(Duration::from_millis(20));
             }
         } else {
             let name = str_of(&step.obj, "pid")
@@ -1809,7 +1808,7 @@ impl Runner<'_> {
                         within.as_millis()
                     ));
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                stund::sleep_blocking(Duration::from_millis(20));
             }
         };
         if let Some(want) = step.obj.get("code").and_then(Value::as_i64)
@@ -1845,17 +1844,17 @@ impl Runner<'_> {
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
             // a log is written a moment later: wait for it
-            while !std::fs::read_to_string(glob_file(&pattern))
+            while !stofn::fsio::read_to_string(glob_file(&pattern))
                 .is_ok_and(|t| t.matches(text.as_str()).count() >= need)
             {
                 if Instant::now() > deadline {
                     return Err(format!("{pattern} does not contain {text:?}"));
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                stund::sleep_blocking(Duration::from_millis(50));
             }
             // "at_most" N: and no more than N times (a line logged once)
             if let Some(most) = step.obj.get("at_most").and_then(Value::as_u64) {
-                let n = std::fs::read_to_string(glob_file(&pattern))
+                let n = stofn::fsio::read_to_string(glob_file(&pattern))
                     .map_or(0, |t| t.matches(text.as_str()).count());
                 if n > most as usize {
                     return Err(format!(
@@ -1876,7 +1875,7 @@ impl Runner<'_> {
         let meta = meta.map_err(|e| format!("{path}: {e}"))?;
         if step.obj.contains_key("lacks") {
             let text = self.text(idx, step, "lacks")?;
-            if std::fs::read_to_string(&path).is_ok_and(|t| t.contains(&text)) {
+            if stofn::fsio::read_to_string(&path).is_ok_and(|t| t.contains(&text)) {
                 return Err(format!("{path} contains {text:?}"));
             }
         }
@@ -1905,7 +1904,7 @@ impl Runner<'_> {
         }
         if let Some(pattern) = step.obj.get("json") {
             let pattern = self.subst(idx, pattern, false);
-            let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            let text = stofn::fsio::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
             let got: Value =
                 serde_json::from_str(&text).map_err(|e| format!("{path} is not JSON: {e}"))?;
             matcher::matches(&pattern, &got, &mut self.caps).map_err(|e| format!("{path}: {e}"))?;
@@ -1981,7 +1980,14 @@ impl Runner<'_> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
+        // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
+        let written = if path.exists() {
+            stofn::fsio::write_in_place(&path, text)
+        } else {
+            stofn::fsio::write(&path, text)
+        };
+        written.map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(mode) = str_of(&step.obj, "mode") {
             let mode = u32::from_str_radix(mode, 8)
                 .map_err(|_| format!("\"mode\" is octal, not {mode:?}"))?;
@@ -2114,7 +2120,7 @@ impl Runner<'_> {
         // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db-6.sql)
         if step.obj.contains_key("sql_file") {
             let file = self.text(idx, step, "sql_file")?;
-            let sql = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+            let sql = stofn::fsio::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
             db.execute_batch(&sql).map_err(|e| format!("{file}: {e}"))?;
         }
         for sql in self.strings(idx, step, "sql")? {
@@ -2141,27 +2147,21 @@ impl Runner<'_> {
         let (prog, rest) = argv.split_first().ok_or("\"argv\" needs a program")?;
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let mut cmd = Command::new(prog);
-        cmd.args(rest)
-            .env_clear()
-            .envs(self.env_pairs(idx, step)?)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
+        cmd.args(rest).env_clear().envs(self.env_pairs(idx, step)?);
         if step.obj.contains_key("cwd") {
             cmd.current_dir(self.text(idx, step, "cwd")?);
         }
-        match self.current_root(None)? {
+        let stderr = match self.current_root(None)? {
             Some(root) => {
                 let err = root.path().join(format!("spawn-conn-{name}.err"));
-                cmd.stderr(
-                    std::fs::File::create(&err).map_err(|e| format!("{}: {e}", err.display()))?,
-                );
+                let file = eitri::open_append(&err, Some(0o644))
+                    .map_err(|e| format!("{}: {e}", err.display()))?;
+                Io::file(std::os::fd::OwnedFd::from(file))
             }
-            None => {
-                cmd.stderr(Stdio::null());
-            }
-        }
+            None => Io::Null,
+        };
         let child = cmd
-            .spawn()
+            .spawn(Io::Pipe, Io::Pipe, stderr)
             .map_err(|e| format!("cannot start {prog}: {e}"))?;
         self.conns.insert(name, Conn::from_child(child)?);
         Ok(())
@@ -2273,7 +2273,7 @@ impl Runner<'_> {
         let jp = str_of(&step.obj, "json_path").unwrap_or("$");
         let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
         loop {
-            let got = std::fs::read_to_string(&path)
+            let got = stofn::fsio::read_to_string(&path)
                 .map_err(|e| format!("{path}: {e}"))
                 .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| format!("{path}: {e}")))
                 .and_then(|v| {
@@ -2287,7 +2287,7 @@ impl Runner<'_> {
                     return Ok(());
                 }
                 Err(e) if Instant::now() > deadline => return Err(e),
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => stund::sleep_blocking(Duration::from_millis(50)),
             }
         }
     }
@@ -2316,7 +2316,7 @@ impl Runner<'_> {
                     ms(&step.obj, "within_ms", 5000).as_millis()
                 ));
             }
-            std::thread::sleep(Duration::from_millis(20));
+            stund::sleep_blocking(Duration::from_millis(20));
         }
         // "stays_for_ms": and it is still there that long after (a signal sent a moment ago has landed by then)
         if want && let Some(stay) = step.obj.get("stays_for_ms").and_then(Value::as_u64) {
@@ -2325,7 +2325,7 @@ impl Runner<'_> {
                 if !self.process_alive(Some(&name), pid) {
                     return Err(format!("pid {pid} ({name}) ended within {stay} ms"));
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                stund::sleep_blocking(Duration::from_millis(20));
             }
         }
         Ok(())

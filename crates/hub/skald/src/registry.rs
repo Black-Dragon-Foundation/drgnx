@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use huginn::read::{Limits, read_all};
 use huginn::value::{Datum, Node};
@@ -72,7 +72,7 @@ fn from_env() -> State {
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    let mut g = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut g = saman::lock(&STATE);
     f(g.get_or_insert_with(from_env))
 }
 
@@ -100,23 +100,27 @@ fn plist_get<'a>(items: &'a [Node], key: &str) -> Option<&'a Node> {
 
 /// The grammars of the lock LOCK (its `:grammars` list, `((NAME :commit C :lib-sha256 S …)…)`), with the libraries
 /// in GRAMMARS (`<data>/grammars/NAME/COMMIT/libtree-sitter-NAME.so`). A lock with no such list names none.
-pub fn from_lock(lock: &[u8], grammars: &Path) -> Result<Vec<Entry>, String> {
+pub fn from_lock(lock: &[u8], grammars: &Path) -> villa::Result<Vec<Entry>> {
     let limits = Limits {
         max_bytes: 8 << 20,
         ..Limits::default()
     };
-    let forms = read_all(lock, limits).map_err(|e| e.to_string())?;
-    let root = forms.first().and_then(items).ok_or("it holds no plist")?;
+    let forms = read_all(lock, limits).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let root = forms
+        .first()
+        .and_then(items)
+        .ok_or_else(|| villa::Error::invalid("it holds no plist"))?;
     let Some(list) = plist_get(root, ":grammars").and_then(items) else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for e in list {
-        let parts = items(e).ok_or("a grammar entry is not a list")?;
+        let parts =
+            items(e).ok_or_else(|| villa::Error::invalid("a grammar entry is not a list"))?;
         let name = parts
             .first()
             .and_then(text)
-            .ok_or("a grammar entry has no name")?
+            .ok_or_else(|| villa::Error::invalid("a grammar entry has no name"))?
             .to_owned();
         let rest = &parts[1..];
         let (Some(commit), Some(sha)) = (
@@ -148,13 +152,16 @@ pub struct ActivePack {
 
 /// The packs of an `active.eld` (`(:version 1 :packs ((NAME :manifest FILE :grammars ((LANG . DIR)…) …)…))`), in its order.
 /// An entry that does not read is skipped; a file that is not a plist is an error.
-pub fn active_from(active: &[u8]) -> Result<Vec<ActivePack>, String> {
+pub fn active_from(active: &[u8]) -> villa::Result<Vec<ActivePack>> {
     let limits = Limits {
         max_bytes: 8 << 20,
         ..Limits::default()
     };
-    let forms = read_all(active, limits).map_err(|e| e.to_string())?;
-    let root = forms.first().and_then(items).ok_or("it holds no plist")?;
+    let forms = read_all(active, limits).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let root = forms
+        .first()
+        .and_then(items)
+        .ok_or_else(|| villa::Error::invalid("it holds no plist"))?;
     let Some(list) = plist_get(root, ":packs").and_then(items) else {
         return Ok(Vec::new());
     };
@@ -214,11 +221,11 @@ pub fn install(entries: Vec<Entry>) {
 }
 
 /// Install what the lock in LOCK_FILE and the libraries under GRAMMARS name. A lock that is missing names nothing.
-pub fn install_from(lock_file: &Path, grammars: &Path) -> Result<usize, String> {
+pub fn install_from(lock_file: &Path, grammars: &Path) -> villa::Result<usize> {
     let entries = match std::fs::read(lock_file) {
         Ok(b) => from_lock(&b, grammars)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(format!("{}: {e}", lock_file.display())),
+        Err(e) => return Err(villa::Error::io(format!("{}: {e}", lock_file.display()))),
     };
     let n = entries.len();
     install(entries);

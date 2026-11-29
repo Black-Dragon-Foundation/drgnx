@@ -36,8 +36,5 @@ raun.workspace = true
 tempfile.workspace = true
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 
-[profile.release]
-opt-level = 2
-
 [lints]
 workspace = true

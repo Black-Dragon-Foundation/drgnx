@@ -3,6 +3,7 @@
 members = [
     "crates/app",
     "crates/bad",
+    "crates/fuzzy",
     "crates/glitnir",
     "crates/owner",
     "crates/reactive",

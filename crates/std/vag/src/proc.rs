@@ -10,6 +10,9 @@ use crate::Error;
 
 const PROC: &str = "/proc";
 
+/// The most of one `/proc` file read (a `smaps_rollup` or a thread's `status` is a few KiB).
+const READ_CAP: u64 = 1 << 20;
+
 fn io_err(path: &Path, source: io::Error) -> Error {
     Error::Io {
         path: path.to_path_buf(),
@@ -17,8 +20,14 @@ fn io_err(path: &Path, source: io::Error) -> Error {
     }
 }
 
-fn read(path: &Path) -> Result<String, Error> {
-    fs::read_to_string(path).map_err(|e| io_err(path, e))
+/// The text of PATH, a file under ROOT (`/proc`, or a test's stand-in tree): a kernel file, so its links are the
+/// kernel's own and are followed inside ROOT only (`eitri::read_under_string`).
+fn read_in(root: &Path, path: &Path) -> io::Result<String> {
+    eitri::read_under_string(root, path, READ_CAP).map_err(io::Error::from)
+}
+
+fn read(root: &Path, path: &Path) -> Result<String, Error> {
+    read_in(root, path).map_err(|e| io_err(path, e))
 }
 
 /// The proportional set size of `pid` and all its descendants, in KiB (`Pss:` of `/proc/PID/smaps_rollup`).
@@ -38,7 +47,7 @@ pub fn pss_kib_at(root: &Path, pid: u32) -> Result<u64, Error> {
         else {
             continue;
         };
-        if let Some(ppid) = fs::read_to_string(entry.path().join("stat"))
+        if let Some(ppid) = read_in(root, &entry.path().join("stat"))
             .ok()
             .as_deref()
             .and_then(parent_pid)
@@ -64,7 +73,7 @@ pub fn pss_kib_at(root: &Path, pid: u32) -> Result<u64, Error> {
 
 fn own_pss_kib(root: &Path, pid: u32) -> Result<u64, Error> {
     let path = root.join(pid.to_string()).join("smaps_rollup");
-    let text = read(&path)?;
+    let text = read(root, &path)?;
     text.lines()
         .find_map(|l| l.strip_prefix("Pss:"))
         .and_then(|rest| rest.trim().strip_suffix("kB"))
@@ -104,7 +113,7 @@ pub fn wakeups(pid: u32, window: Duration) -> Result<ThreadWakeups, Error> {
 /// [`wakeups`] against another `/proc` root.
 pub fn wakeups_at(root: &Path, pid: u32, window: Duration) -> Result<ThreadWakeups, Error> {
     let before = snapshot(root, pid)?;
-    std::thread::sleep(window);
+    stund::sleep_blocking(window);
     let after = snapshot(root, pid)?;
     let per_thread: Vec<(String, u64)> = after
         .into_iter()
@@ -133,7 +142,7 @@ fn snapshot(root: &Path, pid: u32) -> Result<BTreeMap<u32, (String, u64)>, Error
             continue;
         };
         let path = entry.path().join("status");
-        let text = match fs::read_to_string(&path) {
+        let text = match read_in(root, &path) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue, // the thread just exited
             Err(e) => return Err(io_err(&path, e)),

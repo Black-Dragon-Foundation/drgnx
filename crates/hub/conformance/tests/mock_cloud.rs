@@ -7,8 +7,9 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::time::Duration;
+use stofn::proc::Io;
 
 const MOCK: &str = env!("CARGO_BIN_EXE_ratatoskr-mock");
 const HUB: &str = "hub-1";
@@ -20,8 +21,8 @@ struct Cloud {
 
 impl Drop for Cloud {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stofn::soft::done(self.child.kill(), "end the mock");
+        stofn::soft::done(self.child.wait(), "reap the mock");
     }
 }
 
@@ -46,7 +47,7 @@ fn aws_auth(region: &str) -> String {
 
 impl Cloud {
     fn start(extra: &[&str]) -> Cloud {
-        let mut child = Command::new(MOCK)
+        let mut child = stofn::proc::Command::new(MOCK)
             .args([
                 "cloud",
                 "--listen",
@@ -59,10 +60,7 @@ impl Cloud {
                 "r1",
             ])
             .args(extra)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
+            .spawn(Io::Null, Io::Pipe, Io::Inherit)
             .unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())

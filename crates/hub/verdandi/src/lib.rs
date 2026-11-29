@@ -165,7 +165,7 @@ pub(crate) fn loro(e: impl fmt::Display) -> Error {
 /// Seconds since the epoch, for the rows' own stamps (a document's creation, a preview's).  Records and the settle
 /// rule take the caller's time instead.
 pub(crate) fn wall_secs() -> f64 {
-    std::time::SystemTime::now()
+    stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
 }
