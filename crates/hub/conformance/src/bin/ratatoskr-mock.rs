@@ -76,7 +76,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub(crate) fn die(why: &str) -> ! {
-    stofn::soft::err_line(&format!("ratatoskr-mock: {why}"));
+    annall::err_line(&format!("ratatoskr-mock: {why}"));
     std::process::exit(1)
 }
 
@@ -127,13 +127,13 @@ fn open_log(args: &[String]) -> Option<Mutex<File>> {
 fn log_line(log: &Option<Mutex<File>>, v: &Value) {
     if let Some(f) = log {
         let mut f = saman::lock(f);
-        stofn::soft::done(f.write_all(format!("{v}\n").as_bytes()), "a log line");
+        annall::done(f.write_all(format!("{v}\n").as_bytes()), "a log line");
     }
 }
 
 fn announce(what: &str, listener: &TcpListener) {
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-    stofn::soft::out_line(&format!("{what} {port}"));
+    annall::out_line(&format!("{what} {port}"));
 }
 
 fn parent_gone(pid: i32) -> bool {
@@ -221,7 +221,7 @@ impl Wire for TcpStream {
         self.as_raw_fd()
     }
     fn finish(&mut self) {
-        stofn::soft::done(self.shutdown(Shutdown::Write), "end an answer");
+        annall::done(self.shutdown(Shutdown::Write), "end an answer");
     }
 }
 
@@ -231,8 +231,8 @@ impl Wire for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
     }
     fn finish(&mut self) {
         self.conn.send_close_notify();
-        stofn::soft::done(self.flush(), "flush a TLS answer");
-        stofn::soft::done(self.sock.shutdown(Shutdown::Write), "end a TLS answer");
+        annall::done(self.flush(), "flush a TLS answer");
+        annall::done(self.sock.shutdown(Shutdown::Write), "end a TLS answer");
     }
 }
 
@@ -398,7 +398,7 @@ fn serve(mut w: Box<dyn Wire>, shared: &Shared) {
         log_line(&shared.log, &json!({"closed": true}));
         if shared.print_closed {
             // a reader that is gone is no concern of the mock
-            stofn::soft::out_line("MOCK-LLM-CLOSED");
+            annall::out_line("MOCK-LLM-CLOSED");
         }
     }
 }
@@ -432,7 +432,7 @@ fn tls_config(ca_file: &str) -> Arc<rustls::ServerConfig> {
         .unwrap_or_else(|e| fail(e));
     stofn::fsio::write(ca_file, ca_pem)
         .unwrap_or_else(|e| die(&format!("cannot write the CA to {ca_file}: {e}")));
-    stofn::soft::out_line(&format!("MOCK-LLM-CA {ca_file}"));
+    annall::out_line(&format!("MOCK-LLM-CA {ca_file}"));
     let certs = vec![CertificateDer::from(cert.der().to_vec())];
     let key = PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
     let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
@@ -635,13 +635,13 @@ fn replay_serve(mut sock: TcpStream, replay: &Replay) {
                 .to_string();
             let extra = [("x-drgnx-replay".to_string(), "miss".to_string())];
             // a client that left needs no miss answer
-            stofn::soft::done(
+            annall::done(
                 sock.write_all(head(500, "application/json", Some(text.len()), &extra).as_bytes())
                     .and_then(|()| sock.write_all(text.as_bytes()))
                     .and_then(|()| sock.flush()),
                 "a replay miss answer",
             );
-            stofn::soft::done(sock.shutdown(Shutdown::Write), "end a replay miss answer");
+            annall::done(sock.shutdown(Shutdown::Write), "end a replay miss answer");
         }
     }
 }
@@ -649,17 +649,17 @@ fn replay_serve(mut sock: TcpStream, replay: &Replay) {
 /// A line in the replay's misses file.
 fn replay_miss(replay: &Replay, line: &Value) {
     let Some(path) = &replay.misses else {
-        stofn::soft::err_line(&format!("ratatoskr-mock: replay miss: {}", line["why"]));
+        annall::err_line(&format!("ratatoskr-mock: replay miss: {}", line["why"]));
         return;
     };
     if let Some(parent) = path.parent() {
-        stofn::soft::done(std::fs::create_dir_all(parent), "make the misses folder");
+        annall::done(std::fs::create_dir_all(parent), "make the misses folder");
     }
     match append_to(&path.to_string_lossy()) {
         Ok(mut f) => {
-            stofn::soft::done(f.write_all(format!("{line}\n").as_bytes()), "a miss line");
+            annall::done(f.write_all(format!("{line}\n").as_bytes()), "a miss line");
         }
-        Err(e) => stofn::soft::err_line(&format!(
+        Err(e) => annall::err_line(&format!(
             "ratatoskr-mock: cannot write {}: {e}",
             path.display()
         )),
@@ -670,7 +670,7 @@ fn replay_miss(replay: &Replay, line: &Value) {
 /// end.  No head recorded: the connection is dropped.
 fn replay_answer(sock: &mut TcpStream, replay: &Replay, x: &Recorded) {
     if x.status == 0 {
-        stofn::soft::done(sock.shutdown(Shutdown::Both), "drop a replayed connection");
+        annall::done(sock.shutdown(Shutdown::Both), "drop a replayed connection");
         return;
     }
     let content_type = x
@@ -714,11 +714,11 @@ fn replay_answer(sock: &mut TcpStream, replay: &Replay, x: &Recorded) {
     }
     match x.end.as_deref() {
         Some("complete") => {
-            stofn::soft::done(
+            annall::done(
                 sock.write_all(b"0\r\n\r\n").and_then(|()| sock.flush()),
                 "the last chunk",
             );
-            stofn::soft::done(sock.shutdown(Shutdown::Write), "end a replayed answer");
+            annall::done(sock.shutdown(Shutdown::Write), "end a replayed answer");
         }
         Some("client-left") => {
             // live, the client left here: it must leave again
@@ -734,7 +734,7 @@ fn replay_answer(sock: &mut TcpStream, replay: &Replay, x: &Recorded) {
         }
         // dropped, or the run died: the connection drops without the last chunk
         _ => {
-            stofn::soft::done(sock.shutdown(Shutdown::Both), "drop a replayed connection");
+            annall::done(sock.shutdown(Shutdown::Both), "drop a replayed connection");
         }
     }
 }
@@ -799,7 +799,7 @@ fn tunnel(mut client: TcpStream, log: &Option<Mutex<File>>) {
     let (method, target) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
     if method != "CONNECT" {
         log_line(log, &json!({"refused": format!("{method} {target}")}));
-        stofn::soft::done(
+        annall::done(
             client.write_all(
                 b"HTTP/1.1 405 Method Not Allowed\r\nAllow: CONNECT\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             ),
@@ -809,7 +809,7 @@ fn tunnel(mut client: TcpStream, log: &Option<Mutex<File>>) {
     }
     log_line(log, &json!({"connect": target}));
     let Ok(upstream) = TcpStream::connect(target) else {
-        stofn::soft::done(
+        annall::done(
             client.write_all(
                 b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             ),
@@ -828,21 +828,21 @@ fn tunnel(mut client: TcpStream, log: &Option<Mutex<File>>) {
     };
     // a tunnel ends when either side hangs up: what is left in flight is dropped
     let Ok(up) = saman::spawn_thread("ratatoskr-mock-tunnel", move || {
-        stofn::soft::done(
+        annall::done(
             std::io::copy(&mut client_r, &mut upstream_w),
             "copy to the upstream",
         );
-        stofn::soft::done(upstream_w.shutdown(Shutdown::Write), "end the upstream");
+        annall::done(upstream_w.shutdown(Shutdown::Write), "end the upstream");
     }) else {
         return;
     };
     let (mut upstream_r, mut client_w) = (upstream, client);
-    stofn::soft::done(
+    annall::done(
         std::io::copy(&mut upstream_r, &mut client_w),
         "copy to the client",
     );
-    stofn::soft::done(client_w.shutdown(Shutdown::Write), "end the client");
-    stofn::soft::done(up.join(), "join the tunnel's other half");
+    annall::done(client_w.shutdown(Shutdown::Write), "end the client");
+    annall::done(up.join(), "join the tunnel's other half");
 }
 
 fn proxy(args: &[String]) {
@@ -907,7 +907,7 @@ impl Host {
         } else {
             "HTTP/1.1 404 Not Found\r\n".to_string()
         };
-        stofn::soft::done(
+        annall::done(
             c.write_all(format!("{head}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()),
             "a redirect",
         );
@@ -919,7 +919,7 @@ impl Host {
         };
         let file = path.trim_start_matches('/').split('?').next().unwrap_or("");
         let Ok(mut bytes) = std::fs::read(self.dir.join(file)) else {
-            stofn::soft::done(
+            annall::done(
                 c.write_all(
                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 ),
@@ -960,13 +960,13 @@ impl Host {
         }
         drop(cut);
         // a client that cut the download short (or a `--cut` answer) is the point, not a failure
-        stofn::soft::done(
+        annall::done(
             c.write_all(format!("{head}Connection: close\r\n\r\n").as_bytes())
                 .and_then(|()| c.write_all(body))
                 .and_then(|()| c.flush()),
             "a served file",
         );
-        stofn::soft::done(c.shutdown(Shutdown::Both), "close a served file");
+        annall::done(c.shutdown(Shutdown::Both), "close a served file");
     }
 }
 
@@ -1101,13 +1101,13 @@ fn embed_serve(
         Some(v) => (200, v.to_string()),
         None => (404, "{}".to_string()),
     };
-    stofn::soft::done(
+    annall::done(
         sock.write_all(head(status, "application/json", Some(text.len()), &[]).as_bytes())
             .and_then(|()| sock.write_all(text.as_bytes()))
             .and_then(|()| sock.flush()),
         "an embedding answer",
     );
-    stofn::soft::done(sock.shutdown(Shutdown::Write), "end an embedding answer");
+    annall::done(sock.shutdown(Shutdown::Write), "end an embedding answer");
 }
 
 /// `embed [--dims N] [--log FILE] [--parent PID]`: prints `MOCK-EMBED-PORT N` and serves TEI's and Ollama's embedding
@@ -1151,9 +1151,9 @@ fn llama_server(args: &[String]) {
     let log = Arc::new(open_log(args));
     if args.iter().any(|a| a == "--list-devices") {
         log_line(&log, &json!({"list": true}));
-        stofn::soft::out_line("Available devices:");
+        annall::out_line("Available devices:");
         if let Some(f) = value(&["--devices"]) {
-            stofn::soft::out_text(&stofn::fsio::read_to_string(f).unwrap_or_default());
+            annall::out_text(&stofn::fsio::read_to_string(f).unwrap_or_default());
         }
         return;
     }
@@ -1177,7 +1177,7 @@ fn llama_server(args: &[String]) {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .unwrap_or_else(|e| die(&format!("cannot listen: {e}")));
     let bound = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-    stofn::soft::err_line(&format!(
+    annall::err_line(&format!(
         "main: server is listening on http://127.0.0.1:{bound} - starting the main loop"
     ));
     for sock in listener.incoming().flatten() {
@@ -1276,7 +1276,7 @@ fn llama_serve(
             if let Some(f) = crash_once
                 && !std::path::Path::new(f).exists()
             {
-                stofn::soft::done(stofn::fsio::write(f, b"crashed"), "the crash marker");
+                annall::done(stofn::fsio::write(f, b"crashed"), "the crash marker");
                 std::process::exit(1);
             }
             let vector = |t: &str| {
@@ -1303,13 +1303,13 @@ fn llama_serve(
         Some(v) => (200, v.to_string()),
         None => (404, "{}".to_string()),
     };
-    stofn::soft::done(
+    annall::done(
         sock.write_all(head(status, "application/json", Some(text.len()), &[]).as_bytes())
             .and_then(|()| sock.write_all(text.as_bytes()))
             .and_then(|()| sock.flush()),
         "an embedding answer",
     );
-    stofn::soft::done(sock.shutdown(Shutdown::Write), "end an embedding answer");
+    annall::done(sock.shutdown(Shutdown::Write), "end an embedding answer");
 }
 
 fn hf(args: &[String]) {
@@ -1367,7 +1367,7 @@ fn http_serve(args: &[String]) {
 /// One request: `/download` is TEXT as an attachment, any other path the page.
 fn page(mut c: TcpStream, text: &str) {
     // a browser's spare connection may never send a request
-    stofn::soft::done(
+    annall::done(
         c.set_read_timeout(Some(Duration::from_secs(10))),
         "set a read timeout",
     );
@@ -1394,7 +1394,7 @@ fn page(mut c: TcpStream, text: &str) {
             ),
         )
     };
-    stofn::soft::done(
+    annall::done(
         c.write_all(
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
@@ -1511,7 +1511,7 @@ fn cdp_drive(urls: &[String]) {
     let init = json!({"protocolVersion": "2025-06-18", "capabilities": {},
                       "clientInfo": {"name": "ratatoskr-mock cdp-drive", "version": "1"}});
     if let Err(e) = mcp.call("initialize", init) {
-        stofn::soft::done(child.kill(), "end Playwright MCP");
+        annall::done(child.kill(), "end Playwright MCP");
         die(&format!("cdp-drive: initialize: {e}"));
     }
     mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
@@ -1525,7 +1525,7 @@ fn cdp_drive(urls: &[String]) {
                     .or_else(|| page_title(&nav))
                     .map(str::to_owned)
                     .unwrap_or_else(|| {
-                        stofn::soft::err_line(&format!(
+                        annall::err_line(&format!(
                             "cdp-drive: no page title in the snapshot:\n{snap}"
                         ));
                         "?".into()
@@ -1539,7 +1539,7 @@ fn cdp_drive(urls: &[String]) {
                 format!("ERROR {url}: {why}")
             }
         };
-        stofn::soft::out_line(&line);
+        annall::out_line(&line);
     }
     // closing its stdin ends Playwright MCP, which disconnects from the browser
     drop(mcp);
@@ -1548,8 +1548,8 @@ fn cdp_drive(urls: &[String]) {
         stund::sleep_blocking(Duration::from_millis(50));
     }
     // it has usually ended by now
-    stofn::soft::done(child.kill(), "end Playwright MCP");
-    stofn::soft::done(child.wait(), "reap Playwright MCP");
-    stofn::soft::done(std::fs::remove_dir_all(&snaps), "remove the snapshots");
+    annall::done(child.kill(), "end Playwright MCP");
+    annall::done(child.wait(), "reap Playwright MCP");
+    annall::done(std::fs::remove_dir_all(&snaps), "remove the snapshots");
     std::process::exit(i32::from(failed));
 }

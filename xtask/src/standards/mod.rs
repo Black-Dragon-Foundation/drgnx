@@ -167,7 +167,7 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
         ));
     }
     out.push_str(&format!("standards: {failed} enforced finding(s)\n"));
-    stofn::soft::out_text(&out);
+    annall::out_text(&out);
     if failed > 0 {
         ExitCode::from(1)
     } else {
@@ -360,7 +360,7 @@ fn commit_msg(
     if frozen.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
-    stofn::soft::out_line(&format!(
+    annall::out_line(&format!(
         "standards: this commit touches {}, not clean yet: such a crate takes migration commits only (D15). Start the subject with `migrate` if it is one (docs/develop/standards/README.md).",
         frozen.join(", ")
     ));

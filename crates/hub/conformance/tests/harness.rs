@@ -36,7 +36,7 @@ fn scripted_hub() {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     // a socket left by an earlier run, when there is one
-    stofn::soft::done(std::fs::remove_file(&socket), "remove an old socket");
+    annall::done(std::fs::remove_file(&socket), "remove an old socket");
     stofn::fsio::write(socket.with_extension("cap"), CAP).unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
     for stream in listener.incoming().flatten() {
@@ -47,7 +47,7 @@ fn scripted_hub() {
 fn serve(stream: UnixStream) {
     let mut out = stream.try_clone().unwrap();
     let mut send = move |v: Value| {
-        stofn::soft::done(writeln!(out, "{v}"), "a line to the client");
+        annall::done(writeln!(out, "{v}"), "a line to the client");
     };
     send(json!({"event": "challenge", "data": {"nonce": HUB_NONCE}}));
     let (mut first, mut proven) = (true, false);

@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use annall::out_line;
 use stofn::proc::Command;
-use stofn::soft::out_line;
 
 use wit_parser::{
     FunctionKind, Handle, Resolve, Type, TypeDefKind, TypeOwner, WorldItem, WorldKey,

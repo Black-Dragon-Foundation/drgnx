@@ -264,8 +264,8 @@ impl Drop for Runner<'_> {
         }
         for c in self.spawned.values_mut() {
             // a helper that already exited is the usual case at the end of a scenario
-            stofn::soft::done(c.kill(), "end a spawned helper");
-            stofn::soft::done(c.wait(), "reap a spawned helper");
+            annall::done(c.kill(), "end a spawned helper");
+            annall::done(c.wait(), "reap a spawned helper");
         }
         // the containers the scenario's runs and hubs left in its roots' podman stores
         let mut roots: Vec<&Arc<hub::Root>> = self.hubs.iter().map(|h| &h.root).collect();
@@ -1058,8 +1058,8 @@ impl Runner<'_> {
                 }
                 if Instant::now() > deadline {
                     // the child is ended; it may have exited in the meantime
-                    stofn::soft::done(child.kill(), "end a copy that overran");
-                    stofn::soft::done(child.wait(), "reap a copy that overran");
+                    annall::done(child.kill(), "end a copy that overran");
+                    annall::done(child.wait(), "reap a copy that overran");
                     return Err(format!(
                         "{} {} did not end within 30 s",
                         bin.display(),
@@ -1209,8 +1209,8 @@ impl Runner<'_> {
                 }
                 Err(e) => {
                     // the helper is ended; it may have exited in the meantime
-                    stofn::soft::done(child.kill(), "end a helper whose capture failed");
-                    stofn::soft::done(child.wait(), "reap a helper whose capture failed");
+                    annall::done(child.kill(), "end a helper whose capture failed");
+                    annall::done(child.wait(), "reap a helper whose capture failed");
                     return Err(e);
                 }
             }

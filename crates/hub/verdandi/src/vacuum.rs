@@ -20,7 +20,7 @@ fn copy_via(conn: &Connection, dest: &Path) -> Result<u64> {
     }
     let tmp = tmp_of(dest);
     // a copy an earlier crash left half made; not there is the usual case
-    stofn::soft::done(std::fs::remove_file(&tmp), "remove a stale backup copy");
+    annall::done(std::fs::remove_file(&tmp), "remove a stale backup copy");
     let done = (|| -> Result<u64> {
         let to = tmp
             .to_str()
@@ -38,7 +38,7 @@ fn copy_via(conn: &Connection, dest: &Path) -> Result<u64> {
         Ok(std::fs::metadata(dest)?.len())
     })();
     if done.is_err() {
-        stofn::soft::done(std::fs::remove_file(&tmp), "remove a failed backup copy");
+        annall::done(std::fs::remove_file(&tmp), "remove a failed backup copy");
     }
     done
 }

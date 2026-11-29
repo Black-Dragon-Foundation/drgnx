@@ -147,7 +147,7 @@ pub fn run(args: &[String]) -> ! {
         let mut sig = 0;
         // SAFETY: TERM is an initialised signal set, SIG a valid out-pointer
         if unsafe { libc::sigwait(&term, &mut sig) } == 0 {
-            stofn::soft::done(on_term.send(None), "the end by SIGTERM");
+            annall::done(on_term.send(None), "the end by SIGTERM");
         }
     });
     crate::go(move || {
@@ -159,7 +159,7 @@ pub fn run(args: &[String]) -> ! {
                 return;
             }
         }
-        stofn::soft::done(tx.send(None), "the end of stdin");
+        annall::done(tx.send(None), "the end of stdin");
     });
     loop {
         r.act();
@@ -424,7 +424,7 @@ impl Replay {
 
     /// Take the lowest connection still possible whose claim file this process can make.
     fn claim(&mut self, m: &Value) {
-        stofn::soft::done(
+        annall::done(
             std::fs::create_dir_all(&self.claims),
             "make the claims folder",
         );
@@ -525,7 +525,7 @@ impl Replay {
             "llm" => self.resend(line),
             "exit" => {
                 if let Some(s) = line.msg["stderr"].as_str() {
-                    stofn::soft::err_line(s.trim_end_matches('\n'));
+                    annall::err_line(s.trim_end_matches('\n'));
                 }
                 match line.msg["code"].as_i64() {
                     Some(c) if c != 0 => std::process::exit(c as i32),
@@ -552,10 +552,10 @@ impl Replay {
                 } else if let Ok(rel) = p.strip_prefix(&files) {
                     let to = wt.join(rel);
                     if let Some(parent) = to.parent() {
-                        stofn::soft::done(std::fs::create_dir_all(parent), "make a folder");
+                        annall::done(std::fs::create_dir_all(parent), "make a folder");
                     }
                     if let Err(e) = std::fs::copy(&p, &to) {
-                        stofn::soft::err_line(&format!(
+                        annall::err_line(&format!(
                             "ratatoskr-mock: cannot write {}: {e}",
                             to.display()
                         ));
@@ -569,7 +569,7 @@ impl Replay {
             .filter(|l| !l.is_empty())
         {
             // already gone is as deleted
-            stofn::soft::done(
+            annall::done(
                 std::fs::remove_file(wt.join(gone)),
                 "delete a recorded file",
             );
@@ -640,12 +640,12 @@ impl Replay {
         }
         head.push_str("\r\n");
         let Ok(mut s) = std::net::TcpStream::connect(hostport) else {
-            stofn::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr-mock: cannot reach the gateway at {hostport}"
             ));
             return;
         };
-        stofn::soft::done(
+        annall::done(
             s.set_read_timeout(Some(Duration::from_secs(60))),
             "set a read timeout",
         );
@@ -657,7 +657,7 @@ impl Replay {
         }
         // read it to its end, as the agent did: the turn goes on once the model has answered
         let mut sink = Vec::new();
-        stofn::soft::done(s.read_to_end(&mut sink), "the model's answer");
+        annall::done(s.read_to_end(&mut sink), "the model's answer");
     }
 
     /// A line in the misses file, the request (if M is one) answered -32099, and the end (exit 3).
@@ -672,18 +672,18 @@ impl Replay {
         let line = json!({"connection": n, "code": MISS, "why": why, "path": path,
             "expected": expected, "received": Scrub::default().value(m)});
         if let Some(parent) = self.misses.parent() {
-            stofn::soft::done(std::fs::create_dir_all(parent), "make the misses folder");
+            annall::done(std::fs::create_dir_all(parent), "make the misses folder");
         }
         match crate::append_to(&self.misses.to_string_lossy()) {
             Ok(mut f) => {
-                stofn::soft::done(f.write_all(format!("{line}\n").as_bytes()), "a miss line");
+                annall::done(f.write_all(format!("{line}\n").as_bytes()), "a miss line");
             }
-            Err(e) => stofn::soft::err_line(&format!(
+            Err(e) => annall::err_line(&format!(
                 "ratatoskr-mock: cannot write {}: {e}",
                 self.misses.display()
             )),
         }
-        stofn::soft::err_line(&format!("ratatoskr-mock: replay miss: {why}"));
+        annall::err_line(&format!("ratatoskr-mock: replay miss: {why}"));
         if m.get("method").is_some()
             && let Some(id) = m.get("id")
         {

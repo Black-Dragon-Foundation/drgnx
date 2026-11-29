@@ -197,10 +197,10 @@ impl Exchange {
         match &self.stream {
             // a peer that closed first leaves nothing to shut
             Stream::Tcp(s) => {
-                stofn::soft::done(s.shutdown(std::net::Shutdown::Both), "close the exchange");
+                annall::done(s.shutdown(std::net::Shutdown::Both), "close the exchange");
             }
             Stream::Unix(s) => {
-                stofn::soft::done(s.shutdown(std::net::Shutdown::Both), "close the exchange");
+                annall::done(s.shutdown(std::net::Shutdown::Both), "close the exchange");
             }
         }
     }

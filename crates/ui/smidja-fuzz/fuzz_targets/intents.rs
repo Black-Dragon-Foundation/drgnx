@@ -7,9 +7,9 @@ use std::cell::{Cell, RefCell};
 use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
+use annall::out_line;
 use smidja::Decl;
 use smidja::sim::{run, start};
-use stofn::soft::out_line;
 use stund::Instant;
 
 fn s(x: &str) -> String {

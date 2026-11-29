@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use annall::{err_line, out_line};
 use stofn::proc::{Command, Io};
-use stofn::soft::{err_line, out_line};
 use vag::{Report, pss_kib, wakeups};
 
 /// How long a spawned command gets to start up and go idle before it is measured.
@@ -197,8 +197,8 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
     let measured = measure(pid);
     if let Some(mut c) = child {
         // the measured child is ours to end; one that already exited is no failure of the measurement
-        stofn::soft::done(c.kill(), "end the measured child");
-        stofn::soft::done(c.wait(), "reap the measured child");
+        annall::done(c.kill(), "end the measured child");
+        annall::done(c.wait(), "reap the measured child");
     }
     let (pss, w) = measured?;
 

@@ -6,9 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use annall::out_text;
 use stig::Xdg;
 use stofn::proc::Command;
-use stofn::soft::out_text;
 
 pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -57,7 +57,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         .map_err(|e| villa::Error::io(format!("cargo nextest: {e}")))?;
     // the run's own words, after it (the child's streams are kept, not shared)
     out_text(&String::from_utf8_lossy(&run.stdout));
-    stofn::soft::err_line(String::from_utf8_lossy(&run.stderr).trim_end());
+    annall::err_line(String::from_utf8_lossy(&run.stderr).trim_end());
     let status = run.status;
 
     set_mode(&sentinel, 0o755)?;

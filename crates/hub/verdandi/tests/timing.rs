@@ -84,7 +84,7 @@ fn undone_by_scan_cost_by_later_deletes() {
         let hunks = h.op_hunks(br, op).unwrap();
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(hunks.len(), 1);
-        stofn::soft::err_line(&format!(
+        annall::err_line(&format!(
             "undone-by scan: {later} later deletes, {ms:.1} ms"
         ));
     }

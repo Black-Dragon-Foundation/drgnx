@@ -11,13 +11,13 @@ mod matcher;
 mod report;
 mod scenario;
 
+use annall::{err_line, out_line};
 use report::{Outcome, Report};
 use scenario::{Gate, Host};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use stofn::proc::Command;
-use stofn::soft::{err_line, out_line};
 
 const USAGE: &str = "usage: domr --hub-bin PATH --scenarios DIR [--only GLOB] [--only-tag TAG] [--require-all]\n\
     \x20      [--perf OUT.json] [--shard K/N]\n\
@@ -180,7 +180,7 @@ fn connect_as(argv: &[String]) -> Result<(), String> {
             }
         }
         // the hub may have closed first
-        stofn::soft::done(
+        annall::done(
             to_hub.shutdown(std::net::Shutdown::Write),
             "close the relay's write side",
         );

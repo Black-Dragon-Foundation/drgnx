@@ -243,7 +243,7 @@ pub fn run(args: &[String]) -> ! {
 fn send(v: &Value) {
     let mut out = annall::raw_out();
     // a client that is gone ends the agent at its next read
-    stofn::soft::done(
+    annall::done(
         out.write_all(format!("{v}\n").as_bytes())
             .and_then(|()| out.flush()),
         "a message to the client",
@@ -314,7 +314,7 @@ fn text_of(prompt: &Value) -> String {
 impl Agent {
     fn log(&mut self, key: &str, v: Value) {
         if let Some(f) = &mut self.log {
-            stofn::soft::done(
+            annall::done(
                 f.write_all(format!("{}\n", json!({ key: v })).as_bytes()),
                 "a log line",
             );
@@ -416,10 +416,10 @@ impl Agent {
         let body = json!({"cwd": s.cwd, "turns": s.turns, "history": s.history, "bg": bg});
         // the state folder is made with the first session kept in it
         if let Some(dir) = path.parent() {
-            stofn::soft::done(std::fs::create_dir_all(dir), "make the state folder");
+            annall::done(std::fs::create_dir_all(dir), "make the state folder");
         }
         if let Ok(path) = std::path::absolute(&path) {
-            stofn::soft::done(
+            annall::done(
                 eitri::replace_file(&path, body.to_string().as_bytes()),
                 "a session's state",
             );
@@ -531,10 +531,10 @@ impl Agent {
                 if let Some(path) = flag(&self.argv, "--exit-on-init") {
                     let n = stofn::fsio::read_to_string(&path).map_or(0, |t| t.lines().count()) + 1;
                     if let Ok(mut f) = crate::append_to(&path) {
-                        stofn::soft::done(writeln!(f, "{{\"attempt\":{n}}}"), "an attempt line");
+                        annall::done(writeln!(f, "{{\"attempt\":{n}}}"), "an attempt line");
                     }
                 }
-                stofn::soft::err_line("mock: exiting at initialize");
+                annall::err_line("mock: exiting at initialize");
                 std::process::exit(3)
             }
             // `--v2-init-error`: the ask for v2 is refused with an error, a v1 ask is answered
@@ -549,7 +549,7 @@ impl Agent {
                 if params["protocolVersion"] == json!(2)
                     && self.argv.iter().any(|a| a == "--v2-init-exit") =>
             {
-                stofn::soft::err_line("mock: exiting at the v2 initialize");
+                annall::err_line("mock: exiting at the v2 initialize");
                 std::process::exit(3)
             }
             "initialize"
@@ -1225,8 +1225,8 @@ impl Agent {
                             break;
                         }
                         if self.sleep(sid, Duration::from_millis(100)) {
-                            stofn::soft::done(c.kill(), "end the sleep loop");
-                            stofn::soft::done(c.wait(), "reap the sleep loop");
+                            annall::done(c.kill(), "end the sleep loop");
+                            annall::done(c.wait(), "reap the sleep loop");
                             cancelled = true;
                             break;
                         }
@@ -1295,7 +1295,7 @@ impl Agent {
                 self.fail = Some((code.parse().unwrap_or(-32000), message.trim().to_owned()));
             }
             "crash" => {
-                stofn::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "mock crashed{}{rest}",
                     if rest.is_empty() { "" } else { ": " }
                 ));
@@ -1579,7 +1579,7 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
             .map_while(Result::ok)
         {
             if let Ok(v) = serde_json::from_str::<Value>(&l) {
-                stofn::soft::done(tx.send(v), "a line of the MCP server");
+                annall::done(tx.send(v), "a line of the MCP server");
             }
         }
     });
@@ -1593,7 +1593,7 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
             "params": {"name": tool, "arguments": args}}),
     ];
     for r in requests {
-        stofn::soft::done(stdin.write_all(format!("{r}\n").as_bytes()), "a request");
+        annall::done(stdin.write_all(format!("{r}\n").as_bytes()), "a request");
     }
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut out = "no answer".to_string();
@@ -1617,8 +1617,8 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
     }
     drop(stdin);
     // the server may have ended with its stdin
-    stofn::soft::done(child.kill(), "end the MCP server");
-    stofn::soft::done(child.wait(), "reap the MCP server");
+    annall::done(child.kill(), "end the MCP server");
+    annall::done(child.wait(), "reap the MCP server");
     out
 }
 
@@ -1664,7 +1664,7 @@ fn llm_call(url: &str, prompt: &str) -> u16 {
     let Ok(mut s) = std::net::TcpStream::connect(hostport) else {
         return 0;
     };
-    stofn::soft::done(
+    annall::done(
         s.set_read_timeout(Some(Duration::from_secs(10))),
         "set a read timeout",
     );
@@ -1677,7 +1677,7 @@ fn llm_call(url: &str, prompt: &str) -> u16 {
     }
     let mut resp = String::new();
     // the status line is all that is read: a body cut short is no concern
-    stofn::soft::done(s.read_to_string(&mut resp), "an LLM answer");
+    annall::done(s.read_to_string(&mut resp), "an LLM answer");
     resp.split_whitespace()
         .nth(1)
         .and_then(|c| c.parse().ok())

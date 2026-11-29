@@ -117,5 +117,5 @@ pub fn run(tool: &str, data: &[u8]) {
     }
     drop(w);
     // the folder may be gone already (a failed start made none)
-    stofn::soft::done(std::fs::remove_dir_all(&dir), "remove the fuzz folder");
+    annall::done(std::fs::remove_dir_all(&dir), "remove the fuzz folder");
 }

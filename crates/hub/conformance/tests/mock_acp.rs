@@ -42,7 +42,7 @@ impl Acp {
         saman::spawn_thread("acp-reader", move || {
             for l in BufReader::new(out).lines().map_while(Result::ok) {
                 // the test may have ended and dropped the receiver
-                stofn::soft::done(
+                annall::done(
                     tx.send(serde_json::from_str::<Value>(&l).unwrap()),
                     "a line",
                 );
@@ -154,8 +154,8 @@ impl Acp {
 
 impl Drop for Acp {
     fn drop(&mut self) {
-        stofn::soft::done(self.child.kill(), "end the agent");
-        stofn::soft::done(self.child.wait(), "reap the agent");
+        annall::done(self.child.kill(), "end the agent");
+        annall::done(self.child.wait(), "reap the agent");
     }
 }
 
@@ -814,8 +814,8 @@ fn llm_gets_one_request_per_turn() {
         .iter()
         .filter(|v| v.get("request").is_some())
         .count();
-    stofn::soft::done(llm.kill(), "end the llm mock");
-    stofn::soft::done(llm.wait(), "reap the llm mock");
+    annall::done(llm.kill(), "end the llm mock");
+    annall::done(llm.wait(), "reap the llm mock");
     assert_eq!(n, 2);
 }
 

@@ -152,7 +152,7 @@ impl Root {
         // whatever the build machine's state (a full desktop disk paused tier 2 in the hub tests, 2026-11-24)
         let q = self.path().join("q");
         // a stand-in that is missing reads as the machine's own state: not fatal to the scenario
-        stofn::soft::done(
+        annall::done(
             std::fs::create_dir_all(q.join("devices/system/cpu")),
             "make the stand-in machine's folder",
         );
@@ -161,7 +161,7 @@ impl Root {
             ("loadavg", "0.00 0.00 0.00 1/100 1\n"),
             ("statvfs", "1099511627776 2199023255552\n"),
         ] {
-            stofn::soft::done(
+            annall::done(
                 stofn::fsio::write(q.join(f), text),
                 "write a stand-in machine file",
             );
@@ -264,7 +264,7 @@ pub fn remove_containers(root: &Root) {
         return;
     }
     // best effort: a store with nothing to remove, or no podman, leaves nothing to report
-    stofn::soft::done(
+    annall::done(
         Command::new("podman")
             .args(["rm", "--all", "--force", "--time", "0"])
             .env_clear()
@@ -439,8 +439,8 @@ impl Hub {
         }
         if self.exited().is_none() {
             // the hub may have exited just now
-            stofn::soft::done(self.child.kill(), "end the hub");
-            stofn::soft::done(self.child.wait(), "reap the hub");
+            annall::done(self.child.kill(), "end the hub");
+            annall::done(self.child.wait(), "reap the hub");
         }
     }
 }
@@ -512,7 +512,7 @@ pub fn ping(socket: &Path) -> bool {
     let Ok(mut s) = UnixStream::connect(socket) else {
         return false;
     };
-    stofn::soft::done(
+    annall::done(
         s.set_read_timeout(Some(Duration::from_millis(500))),
         "set a read timeout",
     );
@@ -614,7 +614,7 @@ impl Conn {
                 Err(_) => stund::sleep_blocking(Duration::from_millis(50)),
             }
         };
-        stofn::soft::done(
+        annall::done(
             stream.set_write_timeout(Some(Duration::from_secs(10))),
             "set a write timeout",
         );
@@ -1021,8 +1021,8 @@ impl Drop for Conn {
     fn drop(&mut self) {
         if let Some(mut c) = self.helper.take() {
             // the helper may have exited already
-            stofn::soft::done(c.kill(), "end a connection's helper");
-            stofn::soft::done(c.wait(), "reap a connection's helper");
+            annall::done(c.kill(), "end a connection's helper");
+            annall::done(c.wait(), "reap a connection's helper");
         }
     }
 }

@@ -611,7 +611,7 @@ fn serve(mut s: TcpStream, st: Shared) {
 
 pub(crate) fn unknown(st: &mut State, req: &Req, what: &str) -> Out {
     let line = format!("{} {} ({what})", req.method, req.path);
-    stofn::soft::err_line(&format!("ratatoskr-mock cloud: unknown request: {line}"));
+    annall::err_line(&format!("ratatoskr-mock cloud: unknown request: {line}"));
     st.log(&json!({"unknown": line}));
     st.unknown.push(line.clone());
     Out::json(501, json!({"mock": "unknown request", "request": line}))

@@ -21,7 +21,7 @@ fn cap() -> &'static Cap {
         stofn::fsio::write(&file, "ab".repeat(32)).unwrap();
         let cap = Cap::read(&file).unwrap();
         // the folder is the run's own scratch: one that stays is no failure
-        stofn::soft::done(std::fs::remove_dir_all(&dir), "remove the fuzz folder");
+        annall::done(std::fs::remove_dir_all(&dir), "remove the fuzz folder");
         cap
     })
 }

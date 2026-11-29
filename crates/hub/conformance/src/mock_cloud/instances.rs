@@ -329,11 +329,11 @@ impl Podman {
         let out = cmd.args(["--network", &self.network, &self.image]).output();
         match out {
             Ok(o) if o.status.success() => {}
-            Ok(o) => stofn::soft::err_line(&format!(
+            Ok(o) => annall::err_line(&format!(
                 "ratatoskr-mock cloud: starting {name} failed: {}",
                 String::from_utf8_lossy(&o.stderr)
             )),
-            Err(e) => stofn::soft::err_line(&format!(
+            Err(e) => annall::err_line(&format!(
                 "ratatoskr-mock cloud: cannot run {}: {e}",
                 self.bin
             )),
@@ -347,7 +347,7 @@ impl Podman {
             return;
         }
         // best effort: a container that is gone already is as removed
-        stofn::soft::done(
+        annall::done(
             self.cmd(sock).args(["rm", "-f", "-t", "0", &name]).output(),
             "remove an instance's container",
         );
@@ -379,7 +379,7 @@ impl Podman {
             .status()
             .is_ok_and(|s| s.success());
         if !ok {
-            stofn::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr-mock cloud: new host keys in {} failed",
                 self.container(i)
             ));

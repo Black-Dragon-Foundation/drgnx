@@ -24,7 +24,7 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(e) => {
-            stofn::soft::err_line(&format!("xtask: {e}"));
+            annall::err_line(&format!("xtask: {e}"));
             ExitCode::from(2)
         }
     }

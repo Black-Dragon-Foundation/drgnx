@@ -18,7 +18,8 @@ sha2.workspace = true
 # the 3-way check's private folder
 tempfile.workspace = true
 # the 3-way check runs git (draugr) over files written through eitri; the row stamps read stund's wall clock; a failed
-# backup copy's cleanup is a best-effort result (stofn::soft)
+# backup copy's cleanup is a best-effort result (annall::done)
+annall.workspace = true
 draugr.workspace = true
 eitri.workspace = true
 stund.workspace = true

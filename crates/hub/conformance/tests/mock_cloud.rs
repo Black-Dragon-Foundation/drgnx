@@ -21,8 +21,8 @@ struct Cloud {
 
 impl Drop for Cloud {
     fn drop(&mut self) {
-        stofn::soft::done(self.child.kill(), "end the mock");
-        stofn::soft::done(self.child.wait(), "reap the mock");
+        annall::done(self.child.kill(), "end the mock");
+        annall::done(self.child.wait(), "reap the mock");
     }
 }
 

@@ -1,8 +1,8 @@
 //! What a run prints, and the perf file.
 
+use annall::out_line;
 use serde_json::{Value, json};
 use std::path::Path;
-use stofn::soft::out_line;
 
 pub enum Outcome {
     Pass,
