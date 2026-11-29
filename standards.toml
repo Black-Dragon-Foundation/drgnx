@@ -59,7 +59,7 @@ eitri = { clean = true, state = true }
 draugr = { clean = true }
 ratatoskr = { clean = true }
 stofn = { clean = true }
-eykt = { clean = true }
+eykt = { clean = true, state = true }
 vitni = { clean = true }
 hattr = { clean = true, state = true }
 kall = { clean = true, state = true }

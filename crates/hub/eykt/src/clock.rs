@@ -501,18 +501,17 @@ pub fn virtual_ms() -> u64 {
 #[cfg(all(any(test, feature = "test-support"), feature = "test-hooks"))]
 pub fn on_virtual<F: Future>(f: F) -> F::Output {
     urdr::wait::set(virt::store_wait);
-    virt::install_provider();
-    let clock = std::sync::Arc::new(virt::Virtual::new());
+    let clock = virt::provider(std::sync::Arc::new(virt::Virtual::new()));
     let theirs = clock.clone();
     let rt = saman::Executor::tuned(2, |b| {
-        b.on_thread_start(move || virt::LOCAL.with(|l| *l.borrow_mut() = Some(theirs.clone())))
+        b.on_thread_start(move || stund::set_thread_clock(Some(theirs.clone())))
             .on_thread_park(worker_parks)
             .on_thread_unpark(worker_unparks);
     })
     .unwrap();
-    virt::LOCAL.with(|l| *l.borrow_mut() = Some(clock));
+    let on = stund::on_this_thread(clock);
     let out = rt.block_on(f);
-    virt::LOCAL.with(|l| *l.borrow_mut() = None);
+    drop(on);
     rt.shutdown_background();
     out
 }
@@ -538,21 +537,12 @@ mod virt {
     use std::panic::Location;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+    use std::sync::{Arc, Mutex, MutexGuard};
     use std::task::{Context, Poll, Wake, Waker};
     use std::thread::ThreadId;
     use std::time::{Duration, SystemTime};
     use tokio::sync::Notify;
     use tokio::task::futures::TaskLocalFuture;
-
-    static GLOBAL: OnceLock<Arc<Virtual>> = OnceLock::new();
-
-    // Unit tests run many clocks in one process: a test's runtime threads carry their own.
-    #[cfg(any(test, feature = "test-support"))]
-    thread_local! {
-        pub(super) static LOCAL: std::cell::RefCell<Option<Arc<Virtual>>> =
-            const { std::cell::RefCell::new(None) };
-    }
 
     tokio::task_local! {
         static TASK: Arc<Task>;
@@ -566,27 +556,29 @@ mod virt {
                 "a unit test runs on its own virtual clock (clock::on_virtual), never the process's"
             );
         }
-        annall::done(GLOBAL.set(Arc::new(Virtual::new())), "clock");
+        if current().is_some() {
+            tracing::error!("the virtual clock is installed once per process");
+            return;
+        }
         urdr::wait::set(store_wait);
-        install_provider();
+        stund::install(provider(Arc::new(Virtual::new())));
     }
 
-    /// The other crates' timers (`stund`) read this clock: one provider for the process, which looks the clock up
-    /// from the thread (a unit test's own, else the process's) and falls back to tokio's on a thread with none.
-    pub(super) fn install_provider() {
-        struct Hub;
+    /// V as the clock the other crates' timers (`stund`, which holds it: the process's, or a thread's) read.
+    pub(super) fn provider(v: Arc<Virtual>) -> Arc<dyn stund::Provider> {
+        struct Hub(Arc<Virtual>);
         impl stund::Provider for Hub {
             fn sleep(&self, d: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-                match current() {
-                    Some(v) => Box::pin(Sleep::new(&v, d)),
-                    None => Box::pin(stund::real::sleep(d)),
-                }
+                Box::pin(Sleep::new(&self.0, d))
             }
             fn now(&self) -> Duration {
-                current().map_or_else(Duration::default, |v| v.elapsed())
+                self.0.elapsed()
+            }
+            fn handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+                Some(self.0.clone())
             }
         }
-        stund::install(Arc::new(Hub));
+        Arc::new(Hub(v))
     }
 
     /// urdr's hook: the task that waits for a store thread's answer is inside a real wait until it has it (AT: the urdr
@@ -606,12 +598,13 @@ mod virt {
     /// The next task's spawn ordinal.
     static ORDINALS: AtomicU64 = AtomicU64::new(0);
 
+    /// The virtual clock timers on this thread read now: `stund` holds it (a unit test's own on its threads, else the
+    /// process's); none on the real clock.
     pub(super) fn current() -> Option<Arc<Virtual>> {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(v) = LOCAL.with(|l| l.borrow().clone()) {
-            return Some(v);
-        }
-        GLOBAL.get().cloned()
+        stund::current_provider()?
+            .handle()?
+            .downcast::<Virtual>()
+            .ok()
     }
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -641,9 +634,9 @@ mod virt {
         real: u32,
         /// The [`super::real_long`] waits it is inside (a job's child).
         long: u32,
-        /// Each wait of `real` and `long`: its number, the line that began it and when (real time), for a barrier's
-        /// report of what it waited on.
-        sites: Vec<(u64, &'static Location<'static>, std::time::Instant)>,
+        /// Each wait of `real` and `long`: its number, the line that began it and when (real ms since the clock was
+        /// made), for a barrier's report of what it waited on.
+        sites: Vec<(u64, &'static Location<'static>, u64)>,
     }
 
     impl Flags {
@@ -771,6 +764,8 @@ mod virt {
     pub(crate) struct Virtual {
         base: tokio::time::Instant,
         base_wall: SystemTime,
+        /// When the clock was made, in real time: the origin of the real waits' [`Flags::sites`].
+        real_began: std::time::Instant,
         state: Mutex<State>,
         /// A task polled, registered, ended or dropped a sleeper.
         changed: Notify,
@@ -782,6 +777,7 @@ mod virt {
             Virtual {
                 base: real_instant(),
                 base_wall: stund::real::wall(),
+                real_began: stund::real::instant(),
                 state: Mutex::new(State {
                     elapsed: Duration::ZERO,
                     next_seq: 0,
@@ -797,6 +793,11 @@ mod virt {
                 changed: Notify::new(),
                 one_at_a_time: tokio::sync::Mutex::new(()),
             }
+        }
+
+        /// Real milliseconds since the clock was made.
+        fn real_ms(&self) -> u64 {
+            u64::try_from(self.real_began.elapsed().as_millis()).unwrap_or(u64::MAX)
         }
 
         fn state(&self) -> MutexGuard<'_, State> {
@@ -1081,7 +1082,7 @@ mod virt {
             } else {
                 f.real += 1;
             }
-            f.sites.push((site, at, stund::real::instant()));
+            f.sites.push((site, at, clock.real_ms()));
         }
         Some(InReal {
             clock,
@@ -1209,7 +1210,7 @@ mod virt {
                             "{origin} at {}:{} for {} ms",
                             at.file(),
                             at.line(),
-                            since.elapsed().as_millis()
+                            self.real_ms().saturating_sub(*since)
                         ));
                     }
                     out.waiting.push(origin);

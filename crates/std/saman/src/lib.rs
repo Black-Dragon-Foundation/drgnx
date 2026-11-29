@@ -6,11 +6,14 @@
 //! - [`Handle`]: spawns on one pool from another runtime's thread.
 //! - [`Cancel`]: a cancellation token; [`Cancel::child`] is cancelled with its parent.
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
+//! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
 //! - [`ui`]: [`ui::UiQueue::post`], the only way back to the UI thread, and the [`ui::Watchdog`] that times every UI
 //!   handler.
 //!
 //! This crate owns the concurrency standard: nothing else starts a thread or a runtime, spawns a tokio task or locks a
 //! `std::sync::Mutex` directly.
+
+pub mod stall;
 
 use std::future::Future;
 use std::pin::Pin;
