@@ -7,7 +7,7 @@ use tokio::io::{AsyncWriteExt, BufReader, DuplexStream, duplex};
 
 fn frame(v: &Value) -> Vec<u8> {
     let body = serde_json::to_vec(v).unwrap();
-    let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+    let mut out = vor::frame::head(body.len(), &[]);
     out.extend(body);
     out
 }
@@ -54,7 +54,7 @@ fn an_oversized_a_malformed_or_a_cut_frame_is_a_named_failure_and_no_body_is_rea
             read_frame(&mut r, max).await
         };
         // the length alone is over the cap: refused before the body (there is none)
-        let huge = format!("Content-Length: {}\r\n\r\n", MAX_FRAME + 1).into_bytes();
+        let huge = vor::frame::head(MAX_FRAME + 1, &[]);
         assert_eq!(
             read(huge, MAX_FRAME).await,
             Err(Failure::TooLarge(MAX_FRAME + 1))
@@ -194,7 +194,7 @@ fn an_oversized_frame_in_the_middle_fails_the_waiting_request_without_reading_it
         });
         sent(&mut server_in).await;
         server_out
-            .write_all(format!("Content-Length: {}\r\n\r\n", MAX_FRAME + 5).as_bytes())
+            .write_all(&vor::frame::head(MAX_FRAME + 5, &[]))
             .await
             .unwrap();
         assert_eq!(ask.await.unwrap(), Err(Failure::TooLarge(MAX_FRAME + 5)));
