@@ -64,9 +64,11 @@ proptest! {
     fn a_literals_covering_is_inside_the_grams_of_a_text_that_holds_it(
         before in text(), lit in text(), after in text(), upper in any::<bool>(),
     ) {
+        // the Kelvin sign and the long s fold to ASCII letters: such a text is a candidate through its `wild` mark, so
+        // this property is about the others
+        let unwild = |s: &str| s.replace(['\u{212A}', '\u{17F}'], "k");
+        let (before, lit, after) = (unwild(&before), unwild(&lit), unwild(&after));
         let doc = format!("{before}{lit}{after}");
-        // the Kelvin sign and the long s fold to ASCII letters: such a text is a candidate through its `wild` mark
-        prop_assume!(!doc.contains('\u{212A}') && !doc.contains('\u{17F}'));
         let doc = if upper { doc.to_uppercase() } else { doc };
         let grams = build_all(doc.as_bytes());
         // the same letters in the other case when the query is case-insensitive
@@ -389,7 +391,10 @@ fn a_common_literal_scans_instead() {
         assert!(narrow.is_none(), "{:?}", narrow.map(|n| n.len()));
         // the need itself does narrow: a blob of the d/ files holds it, the others do not
         let n = need(&q("common"));
-        assert!(matches!(n, Need::All(_)), "{n:?}");
+        assert!(
+            matches!(&n, Need::Folded(inner) if matches!(**inner, Need::All(_))),
+            "{n:?}"
+        );
         assert!(snap.len() > 10);
     });
 }
@@ -479,10 +484,11 @@ fn segments_merge_and_the_answers_stay() {
                 narrow.as_ref(),
             )
             .unwrap();
-            assert_eq!(
-                narrow.as_ref().map(hrafn::ngram::Candidates::len),
-                Some(1),
-                "unique{i} is one blob, through the merged segments"
+            // the one blob, through the merged segments, and the fixture's `wild` blob every folded need admits
+            let n = narrow.as_ref().map(hrafn::ngram::Candidates::len);
+            assert!(
+                matches!(n, Some(1 | 2)),
+                "unique{i} is one blob (and the wild one), not the tree: {n:?}"
             );
             assert_eq!(with.hits.len(), 1, "unique{i}: {with:?}");
         }

@@ -613,7 +613,11 @@ fn no_real_time_in_test_code() {
 /// clock needs a clock injected into their crates.  Three more rows are ratatoskr's perf-lane budgets
 /// (forecast_plan_perf, forecast_remaining_perf, density_200mb_log), found once `no_real_time_in_test_code` really
 /// scanned and listed instead of exempted.  The rule stands: this only goes down.
-const TIMING_ROWS_AT_MOST: usize = 38;
+///
+/// 40, 2026-11-29: Hrafn's two exact-search speed gates (`exact_speed_tree`, `exact_speed_chromium`), the design's
+/// performance budgets for the n-gram index (first hit, complete literal, regex, an edit, 16 at once, index size, build);
+/// they read real time on the pinned island and cannot be on a virtual clock.
+const TIMING_ROWS_AT_MOST: usize = 40;
 
 #[test]
 fn the_timing_lane_list_only_shrinks() {

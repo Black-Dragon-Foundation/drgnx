@@ -453,7 +453,15 @@ fn an_unchanged_tree_embeds_nothing_at_query_time() {
 
 /// A project watched through a [`Feed`]; the sender of its events.
 fn watched(p: &Project) -> Sender<WatchEvent> {
+    watched_with(p, Vec::new())
+}
+
+/// [`watched`] with EVENTS already in the channel when the watcher is set (they are there when its wake runs a round).
+fn watched_with(p: &Project, events: Vec<WatchEvent>) -> Sender<WatchEvent> {
     let (tx, rx) = channel();
+    for e in events {
+        tx.send(e).unwrap();
+    }
     let slot = Mutex::new(Some(rx));
     let w = Arc::new(hrafn::ProjectWatch::new(move || {
         Ok(Arc::new(Feed {
@@ -558,9 +566,9 @@ fn a_watcher_set_while_tier2_waits_takes_the_save_in_that_round() {
         .await;
         let left = clock::barrier().await;
         assert!(left.is_empty(), "every task parked: {left:?}");
-        let tx = watched(&fx.p);
+        // the save is in the watcher's channel when the watcher is set, so the round its wake runs has it to take
         append(&fx.root, "core/alpha.el", SUITCASE);
-        tx.send(saved("core/alpha.el")).unwrap();
+        let _tx = watched_with(&fx.p, vec![saved("core/alpha.el")]);
         let left = clock::barrier().await;
         assert!(left.is_empty(), "every task parked: {left:?}");
         assert_eq!(
