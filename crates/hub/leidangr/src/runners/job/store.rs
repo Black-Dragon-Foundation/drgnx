@@ -437,10 +437,13 @@ impl Store {
         let due = due_of(&job.phase, ctx.stop_wait_s);
         put(&tx, &job, None, ctx.now, Due::Set(due))?;
         effect_rows(&tx, &fx, ctx.now)?;
-        let version = super::publish::bump(&tx)?;
-        let sync = sync_of(&tx);
-        tx.commit().map_err(db)?;
-        self.published(version, std::slice::from_ref(&job.id));
+        super::publish::commit(
+            &mut self.changes,
+            tx,
+            std::slice::from_ref(&job.id),
+            |_, _| Ok(()),
+        )?;
+        let sync = sync_of(&self.c);
         self.wrote(Write {
             put: vec![job],
             sync,
@@ -513,10 +516,13 @@ impl Store {
             .map_err(db)?;
         put(&tx, &job, None, at, Due::Set(None))?;
         effect_rows(&tx, &fx, at)?;
-        let version = super::publish::bump(&tx)?;
-        let sync = sync_of(&tx);
-        tx.commit().map_err(db)?;
-        self.published(version, std::slice::from_ref(&job.id));
+        super::publish::commit(
+            &mut self.changes,
+            tx,
+            std::slice::from_ref(&job.id),
+            |_, _| Ok(()),
+        )?;
+        let sync = sync_of(&self.c);
         self.wrote(Write {
             put: vec![job],
             sync,
@@ -562,9 +568,12 @@ impl Store {
         }
         let tx = self.c.unchecked_transaction().map_err(db)?;
         put(&tx, &j, Some(&was_phase), 0, Due::Keep)?;
-        let version = super::publish::bump(&tx)?;
-        tx.commit().map_err(db)?;
-        self.published(version, std::slice::from_ref(&j.id));
+        super::publish::commit(
+            &mut self.changes,
+            tx,
+            std::slice::from_ref(&j.id),
+            |_, _| Ok(()),
+        )?;
         self.wrote(Write {
             put: vec![j.clone()],
             sync: sync_of(&self.c),
@@ -749,23 +758,20 @@ impl Store {
             .collect();
         super::check::end_checks(&tx, &ended)?;
         let ids: Vec<String> = written.iter().map(|j| j.id.clone()).collect();
-        let version = if written.is_empty() {
-            super::publish::version_of(&tx)
-        } else {
-            super::publish::bump(&tx)?
-        };
-        let outcome = super::publish::Outcome {
+        let mut outcome = super::publish::Outcome {
             effects: out,
-            version,
+            version: 0,
         };
-        if let Some(c) = cmd {
-            super::publish::keep_outcome(&tx, c, &outcome)?;
-        }
-        let sync = sync_of(&tx);
-        tx.commit().map_err(db)?;
+        super::publish::commit(&mut self.changes, tx, &ids, |tx, version| {
+            outcome.version = version;
+            match cmd {
+                Some(c) => super::publish::keep_outcome(tx, c, &outcome),
+                None => Ok(()),
+            }
+        })?;
+        let sync = sync_of(&self.c);
         drop(durable);
         if !written.is_empty() {
-            self.published(version, &ids);
             self.wrote(Write { put: written, sync });
         }
         Ok(outcome)

@@ -136,6 +136,15 @@ fn check(wt: &Path, tag: &str) -> (i32, String, String) {
     (rc, text, summary)
 }
 
+/// `jobs green WT --role gate`: its exit status and output (the gate units, which the check above passed or not).
+fn green_gate(wt: &Path) -> (i32, String) {
+    run(
+        wt,
+        &ratatoskr(),
+        &["jobs", "green", wt.to_str().unwrap(), "--role", "gate"],
+    )
+}
+
 /// `jobs check WT --json` (no words): each stage of the check it started, with the job that answers it. A stage whose
 /// tree has a pass is answered by that pass's job, so a check whose every job is an earlier check's runs nothing.
 fn started(wt: &Path, tag: &str) -> Vec<(String, String)> {
@@ -223,11 +232,10 @@ fn end_to_end(name: &str, edit: (&str, &str)) {
         first,
         "{name}: the second check's stages are the first's jobs"
     );
-    let green = |wt: &Path| run(wt, &ratatoskr(), &["jobs", "green", wt.to_str().unwrap()]);
-    let (rc, text) = green(&wt);
+    let (rc, text) = green_gate(&wt);
     assert_eq!(rc, 0, "{name}: green after the check: {text}");
     touch(&wt, edit.0, edit.1);
-    let (rc, text) = green(&wt);
+    let (rc, text) = green_gate(&wt);
     assert_eq!(rc, 1, "{name}: green after an edit: {text}");
     assert!(text.contains("MISSING"), "{name}: {text}");
 }
@@ -306,7 +314,7 @@ fn fleet_fixture_red_on_request_fails_the_test_stage() {
     };
     assert!(line("build").ends_with("rc=0"), "{summary}");
     assert!(!line("test").ends_with("rc=0"), "{summary}");
-    let (rc, text) = run(&wt, &ratatoskr(), &["jobs", "green", wt.to_str().unwrap()]);
+    let (rc, text) = green_gate(&wt);
     assert_eq!(rc, 1, "{text}");
 }
 

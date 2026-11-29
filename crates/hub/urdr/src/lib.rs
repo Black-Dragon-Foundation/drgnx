@@ -18,7 +18,7 @@ pub mod wait;
 use std::fmt;
 
 pub use open::{Mode, StoreSpec, open_readonly, open_store};
-pub use rusqlite::Connection;
+pub use rusqlite::{Connection, Transaction};
 pub use thread::{Handle, Store};
 
 pub type Result<T> = std::result::Result<T, Error>;

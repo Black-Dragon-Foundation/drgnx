@@ -51,7 +51,7 @@ pub struct Change {
 }
 
 /// The store's version after one more commit (in the commit's own transaction TX).
-pub(super) fn bump(tx: &urdr::Connection) -> villa::Result<u64> {
+fn bump(tx: &urdr::Connection) -> villa::Result<u64> {
     tx.execute(
         "insert into job_meta(key, value) values ('version', '1') \
          on conflict(key) do update set value = cast(value as integer) + 1",
@@ -59,6 +59,46 @@ pub(super) fn bump(tx: &urdr::Connection) -> villa::Result<u64> {
     )
     .map_err(db)?;
     Ok(version_of(tx))
+}
+
+/// The one publish point: commits TX, which wrote the jobs IDS, and queues the one [`Change`] on CHANGES (the store's
+/// own list, [`Store::take_changes`]; a field, so the transaction that borrows the connection can be passed with it).
+/// With IDS, the store's version goes up by one first and INSIDE (the commit's own rows that carry the version, such as
+/// a command's kept outcome) is run with it, in the same transaction. With none, nothing is bumped or published and
+/// INSIDE sees the current version. Returns the version.
+pub(super) fn commit(
+    changes: &mut Vec<Change>,
+    tx: urdr::Transaction<'_>,
+    ids: &[String],
+    inside: impl FnOnce(&urdr::Connection, u64) -> villa::Result<()>,
+) -> villa::Result<u64> {
+    let version = if ids.is_empty() {
+        version_of(&tx)
+    } else {
+        bump(&tx)?
+    };
+    inside(&tx, version)?;
+    let instance_id = instance_of(&tx);
+    tx.commit().map_err(db)?;
+    if !ids.is_empty() {
+        changes.push(Change {
+            store: STORE,
+            instance_id,
+            version,
+            entities: ids.to_vec(),
+        });
+    }
+    Ok(version)
+}
+
+/// The store's instance as C sees it.
+fn instance_of(c: &urdr::Connection) -> String {
+    c.query_row(
+        "select value from job_meta where key = 'instance'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap_or_default()
 }
 
 /// The store's version as TX sees it.
@@ -146,26 +186,9 @@ impl Store {
         decode(&body).ok()
     }
 
-    /// A commit of VERSION wrote the jobs IDS: the one change it publishes.
-    pub(super) fn published(&mut self, version: u64, ids: &[String]) {
-        let change = Change {
-            store: STORE,
-            instance_id: self.instance_id(),
-            version,
-            entities: ids.to_vec(),
-        };
-        self.changes.push(change);
-    }
-
     /// This store's instance: made with the file, never changes.
     pub fn instance_id(&self) -> String {
-        self.c
-            .query_row(
-                "select value from job_meta where key = 'instance'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or_default()
+        instance_of(&self.c)
     }
 
     /// The store's version: one more for every commit, durable.
