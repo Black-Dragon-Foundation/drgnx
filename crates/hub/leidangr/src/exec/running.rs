@@ -30,11 +30,20 @@ impl Inner {
             &pguard::Reading::default(),
         );
         let mut t = pguard::Tracker::new(last);
-        // the guard's reading: the slice's use and the log's growth announce nothing, so it is a schedule by its nature
-        let mut due =
-            stund::Schedule::every("the progress guard reads a job's slice and log", period);
+        // the guard's reading: the slice's use and the log's growth announce nothing, so it is a lease with a limit:
+        // the job's time box (and one period, so the tracker's own wall rule, read at the limit, speaks first)
+        let mut due = stund::Lease::new(
+            "a job's slice and log announce no progress",
+            period,
+            Duration::from_secs(l.wall_s) + period,
+        );
         loop {
-            due.next().await;
+            if due.tick().await.is_err() {
+                return pguard::Stop {
+                    rule: pguard::Rule::Wall,
+                    minutes: l.wall_s / 60,
+                };
+            }
             let at = crate::clock::now() - t0;
             last = pguard::read(at, slice.as_deref(), &logs, &last);
             if let Some(s) = t.see(last, &l) {

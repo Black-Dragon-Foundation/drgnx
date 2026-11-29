@@ -420,6 +420,40 @@ pub async fn due(
         .await?)
 }
 
+/// How long from NOW (milliseconds) until [`due`] has something, when nothing is due yet: the quiet period a git change
+/// or a save still has to run (a deadline that each new change moves), or a failed pass's retry. None when nothing
+/// waits on time: the store is idle with no dirty path, or what is due is due now (or waits on `index.lock`, whose
+/// removal the watcher announces).
+pub async fn due_in(
+    store: &CodeStore,
+    now: i64,
+    settle: &Settle,
+    locked: bool,
+) -> Result<Option<i64>, StoreError> {
+    let (save, git) = (ms(settle.save), ms(settle.git));
+    Ok(store
+        .handle()
+        .read(move |c| {
+            let left = |at: i64| (at.saturating_sub(now)).max(0);
+            Ok(match read_state(c)? {
+                IndexState::Building { .. } => None,
+                IndexState::Failed { retry_at, .. } => Some(left(retry_at)),
+                IndexState::Due {
+                    cause: Cause::Git,
+                    at,
+                } => (!locked).then(|| left(at.saturating_add(git))),
+                IndexState::Due { .. } => None,
+                IndexState::Idle => {
+                    let oldest = c.query_row("select min(at) from dirty", [], |r| {
+                        r.get::<_, Option<i64>>(0)
+                    })?;
+                    oldest.map(|at| left(at.saturating_add(save)))
+                }
+            })
+        })
+        .await?)
+}
+
 /// The catch-up at open: every path where LISTED and the base's rows differ (new, changed or gone) is marked dirty for
 /// [`Cause::Startup`] at AT. A path dirty already keeps its row, so a second catch-up changes nothing. How many it marked.
 pub async fn catch_up(store: &CodeStore, listed: &[Listed], at: i64) -> Result<u32, StoreError> {

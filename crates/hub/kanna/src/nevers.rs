@@ -1,6 +1,7 @@
 //! What the web proxies must treat as the host itself, kept live by the hub (docs/develop/hub.md, "The web proxy"):
-//! - the host's own addresses ([`HostAddrsWatch`]): every interface's, read with `getifaddrs` every 5 s; the web
-//!   policy treats each as loopback, reachable only as `host.drgnx.internal`;
+//! - the host's own addresses ([`HostAddrsWatch`]): every interface's, read with `getifaddrs` at the start and at each
+//!   change the kernel announces (every 5 s where it does not); the web policy treats each as loopback, reachable only as
+//!   `host.drgnx.internal`;
 //! - the hub's own TCP endpoints on the host's loopback ([`NeverSetWatch`]): the gateway's port and every other listener
 //!   the hub registers (and on a Mac podman machine's control ports, read every 30 s).  No grant opens these.
 //!
@@ -14,7 +15,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-/// How often the interfaces are read again.
+/// How often the interfaces are read again where the kernel announces no change (not Linux).
 pub const HOST_ADDRS_EVERY: Duration = Duration::from_secs(5);
 /// How often podman machine's ports are read again (a Mac).
 pub const MACHINE_EVERY: Duration = Duration::from_secs(30);
@@ -70,17 +71,58 @@ impl HostAddrsWatch {
         }
     }
 
-    /// [`Self::refresh`] every [`HOST_ADDRS_EVERY`], for good.
+    /// [`Self::refresh`] at the start and at each address change the kernel announces (Linux: a netlink route socket on
+    /// the address groups). Without that source (not Linux, or the socket cannot be made) it is [`Self::refresh`] every
+    /// [`HOST_ADDRS_EVERY`], for good.
     pub async fn run(self) {
+        self.refresh();
+        #[cfg(target_os = "linux")]
+        if let Some(mut changed) = address_changes() {
+            while changed.recv().await.is_some() {
+                // an interface coming up is several messages: one read
+                while changed.try_recv().is_ok() {}
+                self.refresh();
+            }
+            tracing::warn!(
+                "the kernel's address announcements ended: the addresses are read on a schedule"
+            );
+        }
         let mut due = stund::Schedule::every(
-            "the host's interface addresses have no change event here",
+            "no kernel announcement of address changes here",
             HOST_ADDRS_EVERY,
         );
         loop {
-            self.refresh();
             due.next().await;
+            self.refresh();
         }
     }
+}
+
+/// A message for each change of an interface's addresses (IPv4 and IPv6), from the kernel's route socket; one thread
+/// owns the blocking read. None when the socket cannot be made.
+#[cfg(target_os = "linux")]
+fn address_changes() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
+    use rustix::net::{AddressFamily, RecvFlags, SocketType, bind, netlink, recv, socket};
+    let fd = socket(
+        AddressFamily::NETLINK,
+        SocketType::RAW,
+        // no protocol: NETLINK_ROUTE
+        None,
+    )
+    .ok()?;
+    let groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV6_IFADDR) as u32;
+    bind(&fd, &netlink::SocketAddrNetlink::new(0, groups)).ok()?;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    saman::spawn_thread("host-addrs", move || {
+        let mut buf = [0u8; 4096];
+        while recv(&fd, &mut buf, RecvFlags::empty()).is_ok() {
+            if tx.send(()).is_err() {
+                return;
+            }
+        }
+    })
+    .ok()?;
+    Some(rx)
 }
 
 /// Every address of every interface (`getifaddrs`), up or not, loopback included.

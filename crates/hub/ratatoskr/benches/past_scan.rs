@@ -1,5 +1,6 @@
-//! Past sessions' warm scan (design §7, the manager's bound on the 2 s poll): 5,000 Claude session files over 100
-//! project folders in a temp home, one full scan, then 200 scans with nothing changed.  Each scan's thread CPU time
+//! Past sessions' warm scan (design §7, the manager's bound on a scan): 5,000 Claude session files over 100
+//! project folders in a temp home, one full scan, then 200 scans for one session file the OS named, with nothing
+//! changed (what the watcher's event costs).  Each scan's thread CPU time
 //! is measured (`getrusage(RUSAGE_THREAD)`); the 95th percentile must stay under 4 ms.  Ignored in normal runs; the
 //! perf lane runs it pinned:
 //! `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --bench past_scan -- --ignored
@@ -68,10 +69,15 @@ fn past_scan() {
     ));
     assert_eq!(n, 5000);
     let reads = h.reads();
+    let named = home
+        .join(".claude")
+        .join("projects")
+        .join("-w-proj7")
+        .join("00700300-0000-4000-8000-000000000000.jsonl");
     let mut v = Vec::new();
     for _ in 0..200 {
         let t = thread_cpu();
-        let (_, changed) = h.scan_changed().unwrap();
+        let (_, changed) = h.scan_touched(std::slice::from_ref(&named)).unwrap();
         v.push(thread_cpu() - t);
         assert!(!changed);
     }

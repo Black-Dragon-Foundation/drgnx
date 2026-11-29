@@ -326,29 +326,49 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
             project.watch_ref(&b);
         }
     }
-    let rx = Arc::new(Mutex::new(project.tap()));
+    // The watcher's own events are the wake: one thread owns the blocking read of the tap and hands each event on.
+    // Held events are released when the hold ends ([`Hub::idle`]: a session detached), never by looking again.
+    let tap = project.tap();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    if let Err(e) = saman::spawn_thread("history:tap", move || {
+        while let Ok(ev) = tap.recv() {
+            if tx.send(ev).is_err() {
+                return;
+            }
+        }
+    }) {
+        tracing::warn!("history: {} runs unwatched: {e}", tree.root.display());
+        lock(watched).retain(|i| *i != tree.id.0);
+        return;
+    }
     let weak = Arc::downgrade(&hub);
     drop(hub);
     crate::clock::spawn("history:watch", async move {
-        // the watcher's events are drained and the held ones released by their own time ([`Hub::release_held`]): a
-        // schedule by its nature
-        let mut due = stund::Schedule::every(
-            "watcher events are fed and held ones released by time",
-            std::time::Duration::from_secs(1),
-        );
         loop {
+            let Some(idle) = weak.upgrade() else { return };
+            let mut batch = Vec::new();
+            // an event or the end of a hold wakes the pump; what else arrived by then is fed with it
+            tokio::select! {
+                first = events.recv() => match first {
+                    Some(e) => batch.push(e),
+                    None => return,
+                },
+                () = idle.idle.notified() => {}
+            }
+            while let Ok(e) = events.try_recv() {
+                batch.push(e);
+            }
+            drop(idle);
             let Some(hub) = weak.upgrade() else { return };
-            let (t, r, k) = (tree.clone(), rx.clone(), key.clone());
+            let (t, k) = (tree.clone(), key.clone());
             let now = crate::clock::wall_secs();
             annall::done(
                 crate::clock::blocking(move || {
-                    let rx = lock(&r);
-                    watch::pump(&hub, &t, &k, &rx, now);
+                    watch::pump(&hub, &t, &k, batch, now);
                 })
                 .await,
                 "crate::clock::blocking",
             );
-            due.next().await;
         }
     });
 }
