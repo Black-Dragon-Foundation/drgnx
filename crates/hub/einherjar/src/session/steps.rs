@@ -197,6 +197,20 @@ pub async fn write_steps(
                     each
                 }
             };
+        // an edit step closed on a file: the conflict predictor checks it against the other worktrees' changes there.
+        // Told before any step's anchor is awaited, so the check's task exists once its row does: a reader (or a test's
+        // barrier) that sees the row never runs between the row and the check.
+        if let Some(predict) = &sink.predict {
+            for (c, row) in batch.iter().zip(&written) {
+                if let (Ok((id, _, _)), Some(d)) = (row, &c.detail)
+                    && *id != 0
+                    && d.kind.as_deref() == Some("edit")
+                    && let Some(p) = d.path.as_deref().filter(|p| !p.is_empty())
+                {
+                    predict.edited(&ctx.session, ctx.cwd.join(p));
+                }
+            }
+        }
         for ((c, row), edit_col) in batch.into_iter().zip(written).zip(cols) {
             local += 1;
             let (id, seq, log_version) = match row {
@@ -309,14 +323,6 @@ pub async fn write_steps(
                         files,
                     });
                 }
-            }
-            // an edit step closed on a file: the conflict predictor checks it against the other worktrees' changes there
-            if let (Some(predict), Some(d)) = (&sink.predict, &c.detail)
-                && id != 0
-                && d.kind.as_deref() == Some("edit")
-                && let Some(p) = d.path.as_deref().filter(|p| !p.is_empty())
-            {
-                predict.edited(&ctx.session, ctx.cwd.join(p));
             }
             // a shell step closed: what its traced command opened goes out once its listener ended too
             if let (Some(traces), Some(cmd)) = (&sink.traces, &c.command)
