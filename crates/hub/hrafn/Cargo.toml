@@ -28,6 +28,10 @@ tokio = { workspace = true, features = ["io-util"] }  # the searchers' output, r
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
+grep-regex.workspace = true  # the exact engine's matcher (`exact`)
+grep-searcher.workspace = true  # the exact engine's line search and binary detection
+grep-matcher.workspace = true  # the `Matcher` trait the two share
+sha1.workspace = true  # a file's git blob id, to check its bytes are the snapshot's
 rusqlite.workspace = true
 sha2.workspace = true
 tree-sitter.workspace = true

@@ -671,8 +671,8 @@ pub fn plan_scope(job: &Job) -> Option<BudgetScope> {
 }
 
 /// The budget chain above JOB's sessions, from its run up: run, plan, the spec the plan derives from (its `derives`
-/// link in the store), PROJECT.  A plan with no spec sits under the project; a job with no plan has its run alone
-/// under it.
+/// link in the store, from the plan entity: a plan file's is its head, `norn::plan::by_file`), PROJECT.  A plan with
+/// no spec sits under the project; a job with no plan has its run alone under it.
 pub async fn budget_chain(
     front: &dyn Host,
     job: &Job,
@@ -681,10 +681,18 @@ pub async fn budget_chain(
     let mut chain = vec![run_scope(job)];
     if let Some(plan) = plan_scope(job) {
         let id = plan_id(job);
+        let file = job.plan.clone().filter(|p| !p.starts_with("plan:"));
         let spec = front
             .writer()
             .db
             .read(move |c| {
+                let id = match file {
+                    Some(f) => match norn::plan::by_file(c, &f)? {
+                        Some(e) => e.id,
+                        None => return Ok(None),
+                    },
+                    None => id,
+                };
                 c.query_row(
                     "select b.id from link l join entity a on a.n = l.src join entity b on b.n = l.dst \
                      where a.id = ?1 and l.kind = 'derives' and l.tx_to = ?2 \

@@ -4,8 +4,9 @@
 //!   whose `@name` is the name: the grammar's own tags query for Rust, Python, JavaScript, Go and Java; TypeScript's
 //!   (types, `new`) with the calls added; small ones of our own for C (calls; its query has definitions only) and
 //!   shell (commands; bash ships none). Rust's adds calls through a path or inside a macro's tokens, fields (read, set,
-//!   matched), upper-case constants and types (named as a type, or as a capitalised path's qualifier). A name node two
-//!   patterns match counts once. A Rust name reached through a path counts a second time as `Q::name`, Q the path's
+//!   matched), upper-case constants and types (named as a type, or as a capitalised path's qualifier), and every
+//!   segment of a path, called or not (`Params::Variant` in a pattern uses both). A name node two patterns match counts
+//!   once. A Rust name reached through a path counts a second time as `Q::name`, Q the path's
 //!   last segment ([`qualifier`]).
 //! - **Emacs Lisp** takes the symbol atoms of each top-level form, minus the name the form defines, keywords, `&`
 //!   markers, `t`, `nil` and the special forms and core macros ([`LISP_SKIP`]).

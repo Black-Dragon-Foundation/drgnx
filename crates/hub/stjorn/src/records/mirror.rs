@@ -28,7 +28,6 @@ use super::{Piece, RecordKind, data_of, kind_of, pieces_in};
 use crate::coord::fail;
 use norn::lifecycle::card::WithdrawWhy;
 use norn::lifecycle::task as life;
-use norn::scope::Caller;
 use norn::store::{CoordDb, CoordError, WTx};
 use norn::write::cards;
 use saga::record::ParseProblem;
@@ -568,6 +567,15 @@ fn put(tx: &mut WTx<'_>, path: &Path, event: &'static str, to: &State) -> Result
                         ..Default::default()
                     },
                 )?;
+            }
+            // adopted: the hub owns the file's tasks now, so a wait or a question the file kept becomes a real state
+            // (its bound, its card) in this tx, through the task's writer
+            if mark == json!(true)
+                && p.kind == "task"
+                && let Some(e) = entity::by_n(tx.sql(), p.n)?
+            {
+                norn::lifecycle::task::adopted(tx, &e)
+                    .map_err(|r| CoordError::from(urdr::graph::WriteError::from(r)))?;
             }
         }
     }
@@ -1152,8 +1160,7 @@ fn decide(
     // what the edit changes of each task's status, and of the fields only the user may set
     let mut fields: Vec<String> = Vec::new();
     let mut blocked: Vec<(String, String, String)> = Vec::new();
-    let mut ops = ops;
-    for op in ops.iter_mut() {
+    for op in &ops {
         if !edited_ids.contains(&op.id) {
             continue;
         }
@@ -1174,15 +1181,13 @@ fn decide(
                 }
             }
         }
-        if new == "blocked" && old != "blocked" && op.task.is_some() {
+        if life::WAIT_WORDS.contains(&new.as_str()) && new != old && op.task.is_some() {
             let number = op
                 .task
                 .as_ref()
                 .map(|t| t.number.clone())
                 .unwrap_or_default();
             blocked.push((op.id.clone(), number, status_reason(&op.body)));
-            // the lifecycle writes the status; the text's word stays the record's until it does
-            op.status = rec.and_then(|r| r.status.clone());
         }
     }
     if !force && *author != Author::User && !fields.is_empty() {
@@ -1192,18 +1197,15 @@ fn decide(
             card: None,
         }));
     }
-    // a blocked status line is the lifecycle's: a wait, a question, or a refusal (held, nothing applied)
-    let mut events = Vec::new();
+    // a wait the edit says is the lifecycle's: a wait on a task or a merge, a question to the user (the task's writer
+    // makes it as it applies the file's word, `life::file_status`), or, when it names nothing, a hold: nothing applied
     for (id, number, reason) in &blocked {
         let n = by_id.get(id.as_str()).map_or(0, |p| p.n);
-        match life::blocked_on(tx.sql(), n, reason) {
-            Ok(ev) => events.push((id.clone(), number.clone(), ev)),
-            Err(r) => {
-                return Ok(Outcome::Hold(HoldReason::Blocked {
-                    task: number.clone(),
-                    refused: r.to_string(),
-                }));
-            }
+        if let Err(r) = life::blocked_on(tx.sql(), n, reason) {
+            return Ok(Outcome::Hold(HoldReason::Blocked {
+                task: number.clone(),
+                refused: r.to_string(),
+            }));
         }
     }
     let data: Vec<Value> = ops
@@ -1214,33 +1216,10 @@ fn decide(
             d
         })
         .collect();
-    let before: HashMap<i64, String> = live
-        .iter()
-        .filter(|p| p.kind == "task")
-        .map(|p| (p.n, p.status.clone().unwrap_or_default()))
-        .collect();
+    // each task's status moves through its writer (the file's event), with its event row and the notices it raises
     let acts = structure::diff(tx.sql(), &ops, &data)?;
     structure::apply_acts(acts, &ops, &data, Some(&mut *tx))?;
     structure::link_structure(tx, &ops)?;
-    for (_, number, ev) in events {
-        let id = ops
-            .iter()
-            .find(|o| o.task.as_ref().is_some_and(|t| t.number == number))
-            .map(|o| o.id.clone())
-            .unwrap_or_default();
-        if let Err(r) = life::transition(tx, &id, ev, &Caller::user()) {
-            return Err(CoordError::Refused(format!("{BLOCKED}{number}\u{1f}{r}")));
-        }
-    }
-    let user = Caller::user();
-    for p in pieces_in(tx.sql(), path)? {
-        if let Some(old) = before.get(&p.n) {
-            let new = p.status.clone().unwrap_or_default();
-            if *old != new {
-                norn::tracker::notices::on_status_changed(tx, &user, p.n, old, &new)?;
-            }
-        }
-    }
     let stamps = structure::ops_of(kind, path, text, &pieces_in(tx.sql(), path)?)
         .map_err(villa_coord)?
         .into_iter()
@@ -1253,48 +1232,17 @@ fn decide(
     }))
 }
 
-/// The mark a refused lifecycle move carries out of the apply's transaction (which it rolls back).
-const BLOCKED: &str = "mirror-blocked\u{1f}";
-
-/// The applying mirror at PATH: its stored edit applied, held, or (a lifecycle refusal) held after a rollback.
+/// The applying mirror at PATH: its stored edit applied or held.
 async fn apply(db: &CoordDb, path: &Path) -> villa::Result<()> {
     let p = path.to_path_buf();
-    let r = db
+    let text = db
         .write(user_meta("records:mirror"), move |tx| apply_in(tx, &p))
-        .await;
-    let text = match r {
-        Ok(t) => t,
-        Err(CoordError::Refused(m)) if m.starts_with(BLOCKED) => {
-            let rest = &m[BLOCKED.len()..];
-            let (task, refused) = rest.split_once('\u{1f}').unwrap_or((rest, ""));
-            let why = HoldReason::Blocked {
-                task: task.to_owned(),
-                refused: refused.to_owned(),
-            };
-            let p = path.to_path_buf();
-            db.write(hub_meta(), move |tx| hold_in(tx, &p, why))
-                .await
-                .map_err(coord)?;
-            None
-        }
-        Err(e) => return Err(coord(e)),
-    };
+        .await
+        .map_err(coord)?;
     match text {
         Some(t) => write_render(db, path, t).await,
         None => Ok(()),
     }
-}
-
-/// The applying mirror at PATH held for WHY.
-fn hold_in(tx: &mut WTx<'_>, path: &Path, why: HoldReason) -> Result<(), CoordError> {
-    let Some(row) = row_of(tx.sql(), path)? else {
-        return Ok(());
-    };
-    let State::Applying { edit, base, .. } = row.state else {
-        return Ok(());
-    };
-    set_edit_kind(tx, edit, "held")?;
-    put(tx, path, "file-seen", &State::Held { why, edit, base })
 }
 
 /// [`apply`]'s transaction: the text to write next, when the apply ends in a render.

@@ -42,6 +42,7 @@ fn el(path: &str, blob: &str) -> Listed {
         embed: true,
         size: 1,
         digest: None,
+        parsed: true,
     }
 }
 
@@ -299,6 +300,7 @@ fn export_branch_covers_that_tree() {
                 generated: false,
                 size: 1,
                 indexed_at: 0,
+                parsed: true,
             },
             chunks,
             symbols,

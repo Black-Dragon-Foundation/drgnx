@@ -68,8 +68,17 @@ pub const PATCH_KEYS: &[&str] = &[
 const FLAG_KEYS: &[&str] = &["gone", "stale", "range-stale", "merged"];
 const PATH_KEYS: &[&str] = &["worktree", "repo"];
 
-/// The kinds a `file` source holds (`option` only from a repository's `.drgnx/settings.toml`: [`check_option`]).
-const FILE_KINDS: &[&str] = &["plan", "task", "step", "ruling", "todo", "file", "option"];
+/// The kinds a `file` source holds (`option` only from a repository's `.drgnx/settings.toml`: [`check_option`]).  No
+/// `plan` and no `task`: their one owner is the records importer ([`RECORDS_OWN`]).
+const FILE_KINDS: &[&str] = &["step", "ruling", "todo", "file", "option"];
+/// The kinds the scan never makes: a plan file's plan and tasks are the records importer's (`records import`), born
+/// through `plan::write` and `task::born`; two importers of one file would be two owners.
+const RECORDS_OWN: &[&str] = &["plan", "task"];
+
+/// The refusal of a KIND the records importer owns.
+fn records_own(kind: &str) -> String {
+    format!("a {kind} is its plan file's, made by `records import`, not the scan")
+}
 /// The end of a repository's shared settings file's path, the only file whose source holds options.
 const SHARED_SETTINGS: &str = "/.drgnx/settings.toml";
 /// The `data` keys an option of a scan carries (design §12: its printed value, its file and line).
@@ -77,9 +86,7 @@ const OPTION_KEYS: &[&str] = &["value", "file", "line"];
 /// The kinds whose id is `KIND:PATH#SUFFIX` (the others of a file are `KIND:PATH`).
 const SUFFIXED: &[&str] = &["task", "step", "ruling", "todo"];
 /// The kinds the scan makes (Names: "parsed").
-const PARSED_KINDS: &[&str] = &[
-    "spec", "plan", "task", "step", "ruling", "todo", "file", "commit", "branch",
-];
+const PARSED_KINDS: &[&str] = &["spec", "step", "ruling", "todo", "file", "commit", "branch"];
 
 /// The kind an id names (`plan:/x.md` → `plan`).
 fn kind_of(id: &str) -> Option<&str> {
@@ -254,6 +261,9 @@ fn check_shape(tx: &Tx<'_>, s: &ParsedSource) -> Result<(), String> {
     let path = s.source.path.as_ref().map(|p| p.as_str().to_string());
     for e in s.entities.iter().flat_map(|v| v.iter()) {
         let (id, kind) = (e.id.as_str(), e.kind.as_str());
+        if RECORDS_OWN.contains(&kind) {
+            return Err(records_own(kind));
+        }
         let fits = match s.source.kind {
             SourceKind::File => FILE_KINDS.contains(&kind),
             SourceKind::Spec => kind == "spec",
@@ -311,7 +321,8 @@ fn check_shape(tx: &Tx<'_>, s: &ParsedSource) -> Result<(), String> {
     Ok(())
 }
 
-/// An update's checks (door 1 first): a parsed entity, a status from [`STATUSES`] on a task, step or plan, and only
+/// An update's checks (door 1 first): a parsed entity (never a plan or a task: [`RECORDS_OWN`]), a status from
+/// [`STATUSES`] on a step, and only
 /// [`PATCH_KEYS`].
 fn check_update(deny: &DenyList, u: &ParsedUpdate) -> Result<(), String> {
     let id = u.id.as_str();
@@ -324,15 +335,18 @@ fn check_update(deny: &DenyList, u: &ParsedUpdate) -> Result<(), String> {
         return Err(DENIED.into());
     }
     let kind = kind_of(id).unwrap_or("");
+    if RECORDS_OWN.contains(&kind) {
+        return Err(records_own(kind));
+    }
     let path_form = !paths_of(&Source::Recorded, id, &json!({})).is_empty();
     if !PARSED_KINDS.contains(&kind) || (!matches!(kind, "commit" | "branch") && !path_form) {
         return Err(format!("{id} is not a parsed entity"));
     }
     if let Some(st) = &u.status
-        && !(matches!(kind, "task" | "step" | "plan") && STATUSES.contains(&st.as_str()))
+        && !(kind == "step" && STATUSES.contains(&st.as_str()))
     {
         return Err(format!(
-            "an update sets status open or done on a task, step or plan, not {} on a {kind}",
+            "an update sets status open or done on a step, not {} on a {kind}",
             st.as_str()
         ));
     }

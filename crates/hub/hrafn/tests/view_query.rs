@@ -38,6 +38,7 @@ fn listed(path: &str, text: &str) -> Listed {
         embed: true,
         size: text.len() as u64,
         digest: None,
+        parsed: true,
     }
 }
 
@@ -118,6 +119,7 @@ async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
         generated: false,
         size: text.len() as u64,
         indexed_at: 1,
+        parsed: true,
     };
     s.write_file(View::Tree(tree), row, chunks, symbols)
         .await

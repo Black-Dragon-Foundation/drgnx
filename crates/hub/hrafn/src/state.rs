@@ -19,6 +19,7 @@
 use crate::cache::VectorCache;
 use crate::files::Listed;
 use crate::index::Refresh;
+use crate::snapshot::Change;
 use crate::store::{CodeStore, KeyKind, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
@@ -309,23 +310,22 @@ pub async fn mark_dirty(
     cause: Cause,
     at: i64,
 ) -> Result<(), StoreError> {
-    let paths = paths.to_vec();
-    Ok(store
-        .handle()
-        .write(move |c| {
-            for p in &paths {
-                mark(c, p, cause, at)?;
-            }
-            Ok(())
+    let changes = paths
+        .iter()
+        .map(|p| Change::Dirty {
+            path: p.clone(),
+            cause,
+            at,
         })
-        .await?)
+        .collect();
+    store.apply(changes).await?.outcomes().map(drop)
 }
 
 /// A pass over everything is due for CAUSE (a git change, an overflow) since AT. A git change after another moves the
 /// time on (the gitdir's quiet is counted from the last); any other cause wins over git's.
 pub async fn mark_due(store: &CodeStore, cause: Cause, at: i64) -> Result<(), StoreError> {
     Ok(store
-        .handle()
+        .writer()
         .write(move |c| {
             let next = match read_state(c)? {
                 IndexState::Due {
@@ -420,7 +420,7 @@ pub async fn catch_up(store: &CodeStore, listed: &[Listed], at: i64) -> Result<u
         .map(|l| (l.path.clone(), l.blob.clone()))
         .collect();
     Ok(store
-        .handle()
+        .writer()
         .write(move |c| {
             let known = crate::index::known_blobs(c)?;
             let (dirty, _) = dirty_causes(c)?;
@@ -496,31 +496,29 @@ pub async fn apply(
         },
         retry_at: pass.at.saturating_add(ms(RETRY)),
     };
-    if let Err(w) = store.handle().write(move |c| write_state(c, &failed)).await {
+    if let Err(w) = store.apply(vec![Change::IndexState(failed)]).await {
         tracing::warn!("search: tier 1's failure could not be stored: {w}");
     }
     Err(e)
 }
 
-/// A worktree's saves of PATHS, re-checked into TREE's rows, are an edit at AT: they are fresh in its view. (Its
-/// overlay's freshness is its own batch: the overlay's writer takes this over.)
+/// A worktree's saves of PATHS, re-checked into TREE's rows, are an edit at AT: they are fresh in its view (a change
+/// of the one writer, `snapshot.rs`).
 pub async fn stamp_edits(
     store: &CodeStore,
     tree: crate::TreeId,
     paths: &[String],
     at: i64,
 ) -> Result<(), StoreError> {
-    let paths = paths.to_vec();
-    Ok(store
-        .handle()
-        .write(move |c| {
-            let mut st = c.prepare("update file set edit_at = ?3 where tree = ?1 and path = ?2")?;
-            for p in &paths {
-                st.execute(params![tree.0, p, at])?;
-            }
-            Ok(())
-        })
-        .await?)
+    store
+        .apply(vec![Change::EditStamp {
+            tree,
+            paths: paths.to_vec(),
+            at,
+        }])
+        .await?
+        .outcomes()
+        .map(drop)
 }
 
 /// When a key a source failed on alone ([`SkipReason::Poison`]) is tried again: this after its first failure, doubled
@@ -541,7 +539,7 @@ pub async fn skip_key(
 ) -> Result<(), StoreError> {
     let fp = fp.to_string();
     Ok(store
-        .handle()
+        .writer()
         .write(move |c| {
             let attempts: i64 = c
                 .query_row(
@@ -582,7 +580,7 @@ pub async fn skip_key(
 pub async fn revive_keys(store: &CodeStore, fp: &str, now: i64) -> Result<u32, StoreError> {
     let fp = fp.to_string();
     Ok(store
-        .handle()
+        .writer()
         .write(move |c| {
             let n = c.execute(
                 "update key_state set next_try = 0 where fp = ?1 and next_try > 0 and next_try <= ?2",

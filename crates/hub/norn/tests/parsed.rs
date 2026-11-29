@@ -23,6 +23,8 @@ struct Fx {
     home: PathBuf,
     /// A plan file outside `~/org`.
     plan: String,
+    /// A notes file outside `~/org`: the scan's file of todos and a step.
+    file: String,
     deny: DenyList,
 }
 
@@ -44,9 +46,12 @@ fn fx() -> Fx {
     std::fs::create_dir_all(&plans).unwrap();
     let plan = plans.join("p.md");
     crate::put_file(&plan, "# P\n### Task 1: one\n- [ ] a\n");
+    let file = dir.path().join("work/notes.md");
+    crate::put_file(&file, "P\n- [ ] one\n  - [ ] a\n");
     let deny = DenyList::load(&home, &dir.path().join("config"));
     Fx {
         plan: plan.to_string_lossy().into_owned(),
+        file: file.to_string_lossy().into_owned(),
         home,
         deny,
         _dir: dir,
@@ -87,19 +92,81 @@ fn count(c: &Connection, sql: &str) -> i64 {
     c.query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
-/// The plan P as the scan reads it: the plan, task 1 and its step, with the step's parent.
-fn plan_source(p: &str) -> Value {
+/// The notes file P as the scan reads it: the file, todo 2 and its step, with the step's parent and its link to the
+/// todo.  (A plan file's plan and tasks are the records importer's, never the scan's.)
+fn file_source(p: &str) -> Value {
     json!({
         "source": {"kind": "file", "path": p},
         "mtime": 10.0,
         "entities": [
-            {"id": format!("plan:{p}"), "kind": "plan", "title": "P", "status": "open", "data": {"path": p, "line": 1}},
-            {"id": format!("task:{p}#1"), "kind": "task", "title": "one", "status": "open",
-             "data": {"path": p, "line": 2, "parent": format!("plan:{p}"), "ord": 1}},
-            {"id": format!("step:{p}#1.1"), "kind": "step", "title": "a", "status": "open",
-             "data": {"path": p, "line": 3, "parent": format!("task:{p}#1"), "ord": 1}}
-        ]
+            {"id": format!("file:{p}"), "kind": "file", "title": "P", "data": {"path": p, "line": 1}},
+            {"id": format!("todo:{p}#2"), "kind": "todo", "title": "one", "status": "open",
+             "data": {"path": p, "line": 2}},
+            {"id": format!("step:{p}#2.1"), "kind": "step", "title": "a", "status": "open",
+             "data": {"path": p, "line": 3, "parent": format!("todo:{p}#2"), "ord": 1}}
+        ],
+        "links": [{"src": format!("step:{p}#2.1"), "kind": "relates", "dst": format!("todo:{p}#2")}]
     })
+}
+
+/// What a scan from before the records importer stored of the plan file P (rows no put makes now, which an old store
+/// still holds): the plan, task 1 and its step, `parent_of` from the plan to the task to the step.
+fn legacy_scan(c: &mut Connection, p: &str) {
+    let mut tx = Tx::for_test(c, scan(), guard());
+    let mk = |tx: &mut Tx<'_>, id: String, kind: &str, title: &str, data: Value| {
+        entity::create(
+            tx,
+            EntityNew {
+                id,
+                kind: kind.into(),
+                project: None,
+                title: Some(title.into()),
+                status: Some("open".into()),
+                body: None,
+                priority: None,
+                assignee: None,
+                data,
+                origin: Origin::Parsed,
+                source: Some(p.to_string()),
+            },
+        )
+        .unwrap()
+        .n
+    };
+    let plan = mk(
+        &mut tx,
+        format!("plan:{p}"),
+        "plan",
+        "P",
+        json!({"path": p, "line": 1}),
+    );
+    let task = mk(
+        &mut tx,
+        format!("task:{p}#1"),
+        "task",
+        "one",
+        json!({"path": p, "line": 2, "parent": format!("plan:{p}"), "ord": 1}),
+    );
+    let step = mk(
+        &mut tx,
+        format!("step:{p}#1.1"),
+        "step",
+        "a",
+        json!({"path": p, "line": 3, "parent": format!("task:{p}#1"), "ord": 1}),
+    );
+    for (from, to) in [(plan, task), (task, step)] {
+        urdr::graph::link::add(
+            &mut tx,
+            from,
+            "parent_of",
+            to,
+            None,
+            Origin::Parsed,
+            Some(p),
+        )
+        .unwrap();
+    }
+    tx.commit_for_test().unwrap();
 }
 
 /// Nothing anywhere in the store holds the canary or the notes' path.
@@ -187,11 +254,11 @@ fn an_id_path_into_org_is_refused() {
     let mut c = db();
     let notes = f.notes();
     // the source is an allowed file; one entity's id names the notes
-    let mut src = plan_source(&f.plan);
+    let mut src = file_source(&f.file);
     src["entities"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id": format!("task:{notes}#2"), "kind": "task", "title": CANARY}));
+        .push(json!({"id": format!("todo:{notes}#2"), "kind": "todo", "title": CANARY}));
     let a = put(&mut c, &f.deny, json!({"sources": [src]}));
     assert_eq!(refused_why(&a), [DENIED]);
     // the whole source: none of its entities is stored, nor its file's time
@@ -211,14 +278,14 @@ fn data_path_into_org_is_refused() {
         ("repo", f.home.join("org").display().to_string()),
         ("worktree", f.home.join("org").display().to_string()),
     ] {
-        let mut src = plan_source(&f.plan);
+        let mut src = file_source(&f.file);
         src["entities"][1]["data"][key] = json!(value);
         let a = put(&mut c, &f.deny, json!({"sources": [src]}));
         assert_eq!(refused_why(&a), [DENIED], "data.{key}");
     }
     // a parent id into ~/org
-    let mut src = plan_source(&f.plan);
-    src["entities"][2]["data"]["parent"] = json!(format!("task:{notes}#1"));
+    let mut src = file_source(&f.file);
+    src["entities"][2]["data"]["parent"] = json!(format!("todo:{notes}#1"));
     let a = put(&mut c, &f.deny, json!({"sources": [src]}));
     assert_eq!(refused_why(&a), [DENIED]);
     assert_eq!(count(&c, "select count(*) from entity"), 0);
@@ -230,10 +297,10 @@ fn a_link_to_a_denied_id_is_refused() {
     let f = fx();
     let mut c = db();
     let notes = f.notes();
-    let p = &f.plan;
-    let mut src = plan_source(p);
+    let p = &f.file;
+    let mut src = file_source(p);
     src["links"] =
-        json!([{"src": format!("plan:{p}"), "kind": "derives", "dst": format!("spec:{notes}")}]);
+        json!([{"src": format!("todo:{p}#2"), "kind": "relates", "dst": format!("spec:{notes}")}]);
     let a = put(&mut c, &f.deny, json!({"sources": [src]}));
     assert_eq!(refused_why(&a), [DENIED]);
     assert_eq!(count(&c, "select count(*) from entity"), 0);
@@ -245,14 +312,14 @@ fn a_link_to_a_denied_id_is_refused() {
 fn an_entity_path_unlike_its_source_is_refused() {
     let f = fx();
     let mut c = db();
-    let p = &f.plan;
+    let p = &f.file;
     let other = format!("{}/q.md", Path::new(p).parent().unwrap().display());
     // an entity of another file
-    let mut src = plan_source(p);
+    let mut src = file_source(p);
     src["entities"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id": format!("task:{other}#1"), "kind": "task"}));
+        .push(json!({"id": format!("todo:{other}#1"), "kind": "todo"}));
     let a = put(&mut c, &f.deny, json!({"sources": [src]}));
     assert_eq!(a.refused.len(), 1);
     assert!(
@@ -262,12 +329,12 @@ fn an_entity_path_unlike_its_source_is_refused() {
         "{a:?}"
     );
     // a data.path unlike its source's
-    let mut src = plan_source(p);
+    let mut src = file_source(p);
     src["entities"][0]["data"]["path"] = json!(other);
     let a = put(&mut c, &f.deny, json!({"sources": [src]}));
     assert!(a.refused[0].why.contains("data.path"), "{a:?}");
-    // a spec is its own source: a plan file holds none, and a spec source holds only its own spec
-    let mut src = plan_source(p);
+    // a spec is its own source: a file source holds none, and a spec source holds only its own spec
+    let mut src = file_source(p);
     src["entities"]
         .as_array_mut()
         .unwrap()
@@ -291,24 +358,28 @@ fn an_entity_path_unlike_its_source_is_refused() {
 fn unchanged_is_untouched() {
     let f = fx();
     let mut c = db();
-    let a = put(&mut c, &f.deny, json!({"sources": [plan_source(&f.plan)]}));
+    let a = put(&mut c, &f.deny, json!({"sources": [file_source(&f.file)]}));
     assert_eq!((a.changed, a.retired, a.refused.len()), (3, 0, 0));
-    // parent_of from data.parent: plan → task → step
+    // the source's link (the step relates to its todo); a todo's data.parent makes no parent_of
+    assert_eq!(
+        count(&c, "select count(*) from link where kind = 'relates'"),
+        1
+    );
     assert_eq!(
         count(&c, "select count(*) from link where kind = 'parent_of'"),
-        2
+        0
     );
     assert_eq!(
         count(&c, "select count(*) from parsed_file where mtime = 10.0"),
         1
     );
-    let a = put(&mut c, &f.deny, json!({"sources": [plan_source(&f.plan)]}));
+    let a = put(&mut c, &f.deny, json!({"sources": [file_source(&f.file)]}));
     assert_eq!((a.changed, a.retired, a.refused.len()), (0, 0, 0));
     assert_eq!(count(&c, "select count(*) from entity_hist"), 0);
     assert_eq!(count(&c, "select max(ver) from entity"), 1);
-    assert_eq!(count(&c, "select count(*) from link"), 2);
+    assert_eq!(count(&c, "select count(*) from link"), 1);
     // a changed title is one new version, nothing else
-    let mut src = plan_source(&f.plan);
+    let mut src = file_source(&f.file);
     src["entities"][1]["title"] = json!("one, renamed");
     let a = put(&mut c, &f.deny, json!({"sources": [src]}));
     assert_eq!((a.changed, a.retired), (1, 0));
@@ -319,11 +390,12 @@ fn unchanged_is_untouched() {
 fn gone_retires() {
     let f = fx();
     let mut c = db();
-    let p = &f.plan;
-    put(&mut c, &f.deny, json!({"sources": [plan_source(p)]}));
-    // the step left the plan: retired, its parent_of link too
-    let mut src = plan_source(p);
+    let p = &f.file;
+    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
+    // the step left the file: retired, its link too
+    let mut src = file_source(p);
     src["entities"].as_array_mut().unwrap().pop();
+    src["links"] = json!([]);
     let a = put(&mut c, &f.deny, json!({"sources": [src]}));
     assert_eq!((a.changed, a.retired), (0, 1));
     assert_eq!(
@@ -331,10 +403,10 @@ fn gone_retires() {
             &c,
             "select count(*) from link where tx_to = 4611686018427387904"
         ),
-        1
+        0
     );
     // it came back: the same entity again
-    let a = put(&mut c, &f.deny, json!({"sources": [plan_source(p)]}));
+    let a = put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
     assert_eq!((a.changed, a.retired), (1, 0));
     assert_eq!(
         count(&c, "select count(*) from entity where retired_tx is null"),
@@ -365,12 +437,12 @@ fn gone_retires() {
 fn refuses_non_parsed_kinds() {
     let f = fx();
     let mut c = db();
-    let p = &f.plan;
+    let p = &f.file;
     for (id, kind) in [
         ("grant:x".to_string(), "grant"),
         (format!("decision:{p}"), "decision"),
-        ("task:abc-1x2y3".to_string(), "task"),
-        ("task:J1#2".to_string(), "task"),
+        ("todo:abc-1x2y3".to_string(), "todo"),
+        ("todo:J1#2".to_string(), "todo"),
     ] {
         let a = put(
             &mut c,
@@ -525,13 +597,13 @@ fn a_repositorys_settings_file_brings_its_shared_options() {
 fn updates_set_status_from_the_fixed_list() {
     let f = fx();
     let mut c = db();
-    let p = &f.plan;
-    let task = format!("task:{p}#1");
+    let p = &f.file;
+    let task = format!("step:{p}#2.1");
     // folded into the request's own entity: made done at once, one version
     let a = put(
         &mut c,
         &f.deny,
-        json!({"sources": [plan_source(p)], "updates": [{"id": task, "status": "done", "data_patch": {"range-stale": true}}]}),
+        json!({"sources": [file_source(p)], "updates": [{"id": task, "status": "done", "data_patch": {"range-stale": true}}]}),
     );
     assert_eq!((a.changed, a.refused.len()), (3, 0));
     let t = entity::by_id(&c, &task).unwrap().unwrap();
@@ -541,7 +613,7 @@ fn updates_set_status_from_the_fixed_list() {
     let a = put(
         &mut c,
         &f.deny,
-        json!({"sources": [plan_source(p)], "updates": [{"id": task, "status": "done", "data_patch": {"range-stale": true}}]}),
+        json!({"sources": [file_source(p)], "updates": [{"id": task, "status": "done", "data_patch": {"range-stale": true}}]}),
     );
     assert_eq!(a.changed, 0);
     // a later update on its own: a new version
@@ -566,10 +638,7 @@ fn updates_set_status_from_the_fixed_list() {
     let t = entity::by_id(&c, &task).unwrap().unwrap();
     assert_eq!(t.status.as_deref(), Some("open"));
     // a status off the list, or on a kind that takes none
-    for (id, status) in [
-        (task.clone(), "blocked"),
-        (format!("plan:{p}"), "in-review"),
-    ] {
+    for (id, status) in [(task.clone(), "blocked"), (format!("todo:{p}#2"), "done")] {
         let a = put(
             &mut c,
             &f.deny,
@@ -583,9 +652,9 @@ fn updates_set_status_from_the_fixed_list() {
 fn updates_refuse_other_fields() {
     let f = fx();
     let mut c = db();
-    let p = &f.plan;
-    let task = format!("task:{p}#1");
-    put(&mut c, &f.deny, json!({"sources": [plan_source(p)]}));
+    let p = &f.file;
+    let task = format!("step:{p}#2.1");
+    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
     for patch in [
         json!({"title": "x"}),
         json!({"path": "/elsewhere"}),
@@ -602,18 +671,18 @@ fn updates_refuse_other_fields() {
     let a = put(
         &mut c,
         &f.deny,
-        json!({"updates": [{"id": format!("plan:{p}"), "data_patch": {"worktree": f.home.join("org").display().to_string()}}]}),
+        json!({"updates": [{"id": format!("file:{p}"), "data_patch": {"worktree": f.home.join("org").display().to_string()}}]}),
     );
     assert_eq!(refused_why(&a), [DENIED]);
-    // an entity no scan made: a tracker task, and a parsed-looking id recorded by someone else
+    // an entity no scan made: a step with no file, and a parsed-looking id recorded by someone else
     {
         let mut tx = Tx::for_test(&mut c, TxMeta::new("user", Class::User, "test"), guard());
-        for id in ["task:abc-1x2y3".to_string(), format!("task:{p}#9")] {
+        for id in ["step:abc-1x2y3".to_string(), format!("step:{p}#9")] {
             entity::create(
                 &mut tx,
                 EntityNew {
                     id,
-                    kind: "task".into(),
+                    kind: "step".into(),
                     project: None,
                     title: Some("mine".into()),
                     status: Some("open".into()),
@@ -629,7 +698,7 @@ fn updates_refuse_other_fields() {
         }
         tx.commit_for_test().unwrap();
     }
-    for id in ["task:abc-1x2y3".to_string(), format!("task:{p}#9")] {
+    for id in ["step:abc-1x2y3".to_string(), format!("step:{p}#9")] {
         let a = put(
             &mut c,
             &f.deny,
@@ -653,9 +722,9 @@ fn record_with_collected_is_idempotent() {
         let db = CoordDb::spawn(&path);
         let w = db.graph_writer().unwrap().clone();
         let deny = Arc::new(f.deny);
-        let p = f.plan.clone();
+        let p = f.file.clone();
         let req: PutParsed =
-            serde_json::from_value(json!({"sources": [plan_source(&p)], "collected": ["job j3"]}))
+            serde_json::from_value(json!({"sources": [file_source(&p)], "collected": ["job j3"]}))
                 .unwrap();
         let d = deny.clone();
         w.write(scan(), move |tx| parsed::put(tx, &d, req))
@@ -666,7 +735,7 @@ fn record_with_collected_is_idempotent() {
             let mut meta = TxMeta::new("hub", Class::System, "proto:graph/record");
             meta.req = Some(key.into());
             let req: Record = serde_json::from_value(json!({
-                "task": format!("task:{p}#1"), "repo": repo, "collected": key,
+                "task": format!("todo:{p}#2"), "repo": repo, "collected": key,
                 "commits": [{"sha": "aaaa1111", "date": 2.0, "subject": "two", "seq": -1},
                             {"sha": "bbbb2222", "date": 1.0, "subject": "one", "seq": -2}]
             }))
@@ -731,24 +800,22 @@ fn record_with_collected_is_idempotent() {
 fn orphan_commits_and_unnamed_specs_are_retired() {
     let f = fx();
     let mut c = db();
-    let p = &f.plan;
+    let p = &f.file;
     let dir = Path::new(p).parent().unwrap().display().to_string();
+    // a spec no plan derives (no scanned plan can: a plan is the records importer's)
     let spec = format!("{dir}/s.md");
     let ledger = format!("{dir}/p.ledger.md");
-    let task = format!("task:{p}#1");
-    let mut plan = plan_source(p);
-    plan["links"] =
-        json!([{"src": format!("plan:{p}"), "kind": "derives", "dst": format!("spec:{spec}")}]);
+    let task = format!("todo:{p}#2");
     let a = put(
         &mut c,
         &f.deny,
         json!({"sources": [
-            plan,
+            file_source(p),
             {"source": {"kind": "spec", "path": spec}, "entities": [{"id": format!("spec:{spec}"), "kind": "spec", "data": {"path": spec}}]},
             {"source": {"kind": "commit"}, "entities": [{"id": "commit:aaaa1111", "kind": "commit", "data": {"sha": "aaaa1111", "repo": dir}}]},
             {"source": {"kind": "file", "path": ledger},
              "entities": [{"id": format!("file:{ledger}"), "kind": "file", "data": {"path": ledger}}],
-             "links": [{"src": format!("file:{ledger}"), "kind": "ledger-of", "dst": format!("plan:{p}")},
+             "links": [{"src": format!("file:{ledger}"), "kind": "ledger-of", "dst": format!("file:{p}")},
                        {"src": "commit:aaaa1111", "kind": "implements", "dst": task, "origin": "inferred"}]}
         ]}),
     );
@@ -767,15 +834,15 @@ fn orphan_commits_and_unnamed_specs_are_retired() {
         ),
         1
     );
-    // the ledger forgets the commit, the plan forgets its spec: both go at the end of the next put
+    // the ledger forgets the commit, and the spec is not sent again: both go at the end of the next put
     let a = put(
         &mut c,
         &f.deny,
         json!({"sources": [
-            plan_source(p),
+            file_source(p),
             {"source": {"kind": "file", "path": ledger},
              "entities": [{"id": format!("file:{ledger}"), "kind": "file", "data": {"path": ledger}}],
-             "links": [{"src": format!("file:{ledger}"), "kind": "ledger-of", "dst": format!("plan:{p}")}]}
+             "links": [{"src": format!("file:{ledger}"), "kind": "ledger-of", "dst": format!("file:{p}")}]}
         ]}),
     );
     assert_eq!(a.retired, 2, "{a:?}");
@@ -808,7 +875,7 @@ fn projects_for(dir: &Path) -> ProjectCache {
     cache
 }
 
-/// One `graph/record` of commit aaaa1111 with SUBJECT and DATE on task 1 of plan P, its repository P's folder.
+/// One `graph/record` of commit aaaa1111 with SUBJECT and DATE on todo 2 of the file P, its repository P's folder.
 fn record_once(
     c: &mut Connection,
     deny: &DenyList,
@@ -818,7 +885,7 @@ fn record_once(
     date: f64,
 ) -> Vec<String> {
     let req: Record = serde_json::from_value(json!({
-        "task": format!("task:{p}#1"),
+        "task": format!("todo:{p}#2"),
         "repo": Path::new(p).parent().unwrap().display().to_string(),
         "commits": [{"sha": "aaaa1111", "date": date, "subject": subject, "seq": -1}]
     }))
@@ -839,16 +906,16 @@ fn record_once(
 fn a_re_put_brings_project_status_and_data_up_to_date() {
     let f = fx();
     let mut c = db();
-    let p = &f.plan;
+    let p = &f.file;
     let dir = Path::new(p).parent().unwrap();
-    let task = format!("task:{p}#1");
-    put(&mut c, &f.deny, json!({"sources": [plan_source(p)]}));
+    let task = format!("todo:{p}#2");
+    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
     let t = entity::by_id(&c, &task).unwrap().unwrap();
     assert_eq!(
         (t.project, t.status.as_deref(), t.data["line"].clone()),
         (None, Some("open"), json!(2))
     );
-    let mut src = plan_source(p);
+    let mut src = file_source(p);
     src["entities"][1]["status"] = json!("done");
     src["entities"][1]["data"]["line"] = json!(4);
     let req: PutParsed = serde_json::from_value(json!({"sources": [src]})).unwrap();
@@ -856,7 +923,7 @@ fn a_re_put_brings_project_status_and_data_up_to_date() {
     let mut tx = Tx::for_test(&mut c, scan(), guard());
     let a = parsed::put_with(&mut tx, &f.deny, &mut projects, req).unwrap();
     tx.commit_for_test().unwrap();
-    // all three take the project; the task its status and line too
+    // all three take the project; the todo its status and line too
     assert_eq!((a.changed, a.retired, a.refused.len()), (3, 0, 0), "{a:?}");
     let n = projects.project_n(dir).expect("registered");
     let t = entity::by_id(&c, &task).unwrap().unwrap();
@@ -870,11 +937,8 @@ fn a_re_put_brings_project_status_and_data_up_to_date() {
         ),
         (Some(n), Some("done"), json!(4), Some("one"), 2)
     );
-    let plan = entity::by_id(&c, &format!("plan:{p}")).unwrap().unwrap();
-    assert_eq!(
-        (plan.project, plan.status.as_deref()),
-        (Some(n), Some("open"))
-    );
+    let file = entity::by_id(&c, &format!("file:{p}")).unwrap().unwrap();
+    assert_eq!((file.project, file.status.as_deref()), (Some(n), None));
 }
 
 /// A commit recorded again takes its project (resolved meanwhile), its subject and its data as they are now (Task
@@ -883,9 +947,9 @@ fn a_re_put_brings_project_status_and_data_up_to_date() {
 fn a_recorded_commit_again_takes_its_project_subject_and_data() {
     let f = fx();
     let mut c = db();
-    let p = &f.plan;
+    let p = &f.file;
     let dir = Path::new(p).parent().unwrap();
-    put(&mut c, &f.deny, json!({"sources": [plan_source(p)]}));
+    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
     let ids = record_once(
         &mut c,
         &f.deny,
@@ -944,13 +1008,13 @@ fn record_refusal(c: &mut Connection, deny: &DenyList, task: &str, repo: &str) -
 fn record_refuses_a_denied_repo_or_a_denied_task_alone() {
     let f = fx();
     let mut c = db();
-    let p = &f.plan;
-    put(&mut c, &f.deny, json!({"sources": [plan_source(p)]}));
+    let p = &f.file;
+    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
     let org_repo = f.home.join("org/proj");
     std::fs::create_dir_all(&org_repo).unwrap();
-    let task = format!("task:{p}#1");
+    let task = format!("todo:{p}#2");
     let repo = Path::new(p).parent().unwrap().display().to_string();
-    let notes_task = format!("task:{}#1", f.notes());
+    let notes_task = format!("todo:{}#1", f.notes());
     assert_eq!(
         record_refusal(&mut c, &f.deny, &task, &org_repo.display().to_string()),
         DENIED
@@ -963,21 +1027,21 @@ fn record_refuses_a_denied_repo_or_a_denied_task_alone() {
     nothing_of_the_notes(&c, &f);
 }
 
-/// A commit is recorded only on a live task, step or todo: a retired task and a live entity of another kind are
+/// A commit is recorded only on a live task, step or todo: a retired todo and a live entity of another kind are
 /// "no task" (URDR-MUT-RECORD-1, parsed.rs's `&&` of the task filter).
 #[test]
 fn record_needs_a_live_task_of_a_task_kind() {
     let f = fx();
     let mut c = db();
-    let p = &f.plan;
-    put(&mut c, &f.deny, json!({"sources": [plan_source(p)]}));
+    let p = &f.file;
+    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
     let repo = Path::new(p).parent().unwrap().display().to_string();
-    let plan = format!("plan:{p}");
+    let file = format!("file:{p}");
     assert_eq!(
-        record_refusal(&mut c, &f.deny, &plan, &repo),
-        format!("no task {plan}")
+        record_refusal(&mut c, &f.deny, &file, &repo),
+        format!("no task {file}")
     );
-    let task = format!("task:{p}#1");
+    let task = format!("todo:{p}#2");
     let n = entity::by_id(&c, &task).unwrap().unwrap().n;
     let mut tx = Tx::for_test(&mut c, scan(), guard());
     entity::retire(&mut tx, n).unwrap();
@@ -987,7 +1051,7 @@ fn record_needs_a_live_task_of_a_task_kind() {
         format!("no task {task}")
     );
     // the step is still live: a commit on it is recorded
-    let step = format!("step:{p}#1.1");
+    let step = format!("step:{p}#2.1");
     let req: Record = serde_json::from_value(json!({
         "task": step, "repo": repo,
         "commits": [{"sha": "aaaa1111", "date": 1.0, "subject": "s", "seq": -1}]
@@ -1034,7 +1098,7 @@ fn a_plan_the_importer_holds_is_not_stored_again_from_the_scan() {
     let f = fx();
     let mut c = db();
     // the scanner's plan came first, as on an install from before the importer
-    put(&mut c, &f.deny, json!({"sources": [plan_source(&f.plan)]}));
+    legacy_scan(&mut c, &f.plan);
     assert_eq!(
         count(
             &c,
@@ -1043,8 +1107,8 @@ fn a_plan_the_importer_holds_is_not_stored_again_from_the_scan() {
         1
     );
     importer_plan(&mut c, &f.plan);
-    // the next scan sends it again: the scanner's plan, task and step are retired and not put back
-    put(&mut c, &f.deny, json!({"sources": [plan_source(&f.plan)]}));
+    // the next scan: the scanner's plan, task and step are retired
+    put(&mut c, &f.deny, json!({"sources": []}));
     let live: Vec<String> = c
         .prepare("select id from entity where kind = 'plan' and retired_tx is null")
         .unwrap()
@@ -1090,7 +1154,7 @@ fn live_links(c: &Connection) -> Vec<(String, String, String)> {
 fn the_links_of_the_scanners_entities_move_to_the_importers_before_they_retire() {
     let f = fx();
     let mut c = db();
-    put(&mut c, &f.deny, json!({"sources": [plan_source(&f.plan)]}));
+    legacy_scan(&mut c, &f.plan);
     let ledger = format!("{}.ledger.md", f.plan.trim_end_matches(".md"));
     {
         let mut tx = Tx::for_test(&mut c, scan(), guard());
@@ -1191,7 +1255,7 @@ fn the_links_of_the_scanners_entities_move_to_the_importers_before_they_retire()
         .unwrap();
         tx.commit_for_test().unwrap();
     }
-    put(&mut c, &f.deny, json!({"sources": [plan_source(&f.plan)]}));
+    put(&mut c, &f.deny, json!({"sources": []}));
     let after = live_links(&c);
     assert!(
         after.contains(&(

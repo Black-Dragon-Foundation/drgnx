@@ -59,6 +59,12 @@ pub(crate) fn status_line(raw: &str) -> Option<Line> {
     None
 }
 
+/// The reason after the dash on the status line of the task piece RAW (`**Status:** blocked — on task:x` →
+/// `on task:x`), when it has one.
+pub fn status_reason(raw: &str) -> Option<String> {
+    status_line(raw).map(|l| l.reason).filter(|r| !r.is_empty())
+}
+
 /// The tasks of the plan TEXT whose status line holds a word that is no status: (task number, the word).  Their text
 /// stays as it is and the ticks decide; the import reports them.
 pub fn unknown_status_words(text: &str) -> Vec<(String, String)> {
@@ -291,7 +297,8 @@ fn org_keyword(status: &str) -> &'static str {
 
 /// The plan task piece RAW with its status set to STATUS and, when REASON is given, the line's reason; `None`: the text
 /// already says it, or STATUS is no graph status.  A status a tick cannot say goes into the line, its reason kept
-/// (REASON replaces it); `open` and `done` (with steps to tick) go back to the ticks.
+/// (REASON replaces it); `open` and `done` (with steps to tick) go back to the ticks, except an `open` whose line has a
+/// reason: the line stays, as `open — REASON`.
 pub fn task_with_status(raw: &str, status: &str, reason: Option<&str>) -> Option<String> {
     if !STATUSES.contains(&status)
         || (reason.is_none() && status_of("task", "task", raw).as_deref() == Some(status))
@@ -302,6 +309,8 @@ pub fn task_with_status(raw: &str, status: &str, reason: Option<&str>) -> Option
     let reason = reason.unwrap_or(&old);
     let steps: Vec<bool> = raw.lines().filter_map(is_step_line).collect();
     let out = match status {
+        // a line with a reason keeps it: a word that is no state is rewritten to the state it means
+        "open" if !reason.is_empty() => with_line(raw, Some(("open", reason))),
         "open" => {
             let bare = with_line(raw, None);
             if !steps.is_empty() && steps.iter().all(|d| *d) {

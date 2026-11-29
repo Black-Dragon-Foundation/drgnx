@@ -590,16 +590,25 @@ impl Project {
         &self.inner.store
     }
 
+    /// Whether the deny-list lets REL under ROOT (the base or one of its worktrees) in: the `allow` every listing and
+    /// exact scan of this project takes.
+    pub fn allowed_under(&self, root: &Path, rel: &str) -> bool {
+        self.inner.deny.check(&root.join(rel)) == Verdict::Allowed
+    }
+
     pub fn status(&self) -> watch::Receiver<Status> {
         self.inner.status.subscribe()
     }
 
-    /// The watcher's events from now on; `tick` feeds them to the settle core.
+    /// The watcher's events from now on; `tick` feeds them to the settle core, and tier 2 takes them while it waits. A
+    /// tier 2 already waiting with no watcher waits for a wake alone (no timer), so the watcher wakes it: it looks
+    /// again and settles the saves from now on.
     pub fn watch(&self, w: Arc<hrafn::ProjectWatch>) {
         {
             let mut e = saman::lock(&self.inner.events);
             *e = Some(hrafn::Watch::events(&*w));
         }
+        self.inner.wake.notify_one();
         {
             let mut h = saman::lock(&self.inner.watcher);
             *h = Some(w);
@@ -1038,7 +1047,7 @@ impl Project {
         let state = inner.state_of(t).await?;
         let now = clock::now();
         let checking = match state {
-            hrafn::TreeState::Seeding => inner.start(t, Job::Seed) || inner.live(t, |l| l.busy),
+            hrafn::TreeState::Seeding(_) => inner.start(t, Job::Seed) || inner.live(t, |l| l.busy),
             hrafn::TreeState::Live if inner.live(t, |l| l.watched) => false,
             _ => {
                 // every query checks it, never a reading of the last seconds: while a check runs, one more runs
@@ -1047,7 +1056,7 @@ impl Project {
                 inner.start(t, Job::Check) || inner.live(t, |l| l.busy)
             }
         };
-        let seeding = state == hrafn::TreeState::Seeding;
+        let seeding = state.seeding();
         Ok(ViewOf {
             view: if seeding {
                 hrafn::View::Base
@@ -1374,7 +1383,7 @@ impl Inner {
             .await?
             .into_iter()
             .find(|r| r.id == t)
-            .map_or(hrafn::TreeState::Seeding, |r| r.state))
+            .map_or(hrafn::TreeState::Seeding(hrafn::SeedWhy::New), |r| r.state))
     }
 
     /// The tree KEY registered (evicting the least recently used tree past [`RESIDENT_CAP`]), its use noted, and its
@@ -1487,10 +1496,13 @@ impl Inner {
             }
         }
         self.live(lru.id, |l| l.watched = false);
-        if lru.state != hrafn::TreeState::Seeding {
+        if !lru.state.seeding() {
             crate::soft::done(
                 self.store
-                    .tree_mark(lru.id, hrafn::TreeState::Unwatched)
+                    .tree_mark(
+                        lru.id,
+                        hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Evicted),
+                    )
                     .await,
                 "project",
             );
@@ -1608,7 +1620,12 @@ impl Inner {
         });
         // a seed or re-diff leaves the tree live: one the watcher does not serve is checked at query time
         if !watched && !matches!(job, Job::Recheck(_)) {
-            self.store.tree_mark(t, hrafn::TreeState::Unwatched).await?;
+            self.store
+                .tree_mark(
+                    t,
+                    hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched),
+                )
+                .await?;
         }
         Ok(())
     }
@@ -1625,8 +1642,10 @@ impl Inner {
             return Ok(());
         }
         for r in self.store.trees().await? {
-            if stale && r.state != hrafn::TreeState::Seeding {
-                self.store.tree_mark(r.id, hrafn::TreeState::Stale).await?;
+            if stale && !r.state.seeding() {
+                self.store
+                    .tree_mark(r.id, hrafn::TreeState::Stale(hrafn::StaleWhy::LostEvents))
+                    .await?;
             }
             if stale || gits.contains(&r.key) {
                 self.start(r.id, Job::Check);

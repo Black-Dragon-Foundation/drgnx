@@ -289,7 +289,8 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys.len(), 4, "{schema}");
+    // query, scope, k, worktree and the exact modes' mode, case, word, include_ignored and lang
+    assert_eq!(keys.len(), 9, "{schema}");
     assert!(
         !keys.contains(&"root") && !keys.contains(&"path"),
         "{schema}"
@@ -942,6 +943,206 @@ fn an_mcp_query_without_a_worktree_answers_as_before() {
         let (failed, text) = tool!(client, "search", json!({"query": "drgnx-hub-call"}));
         assert!(!failed, "{text}");
         assert!(text.starts_with("core/hub.el:"), "{text}");
+        client.cancel().await.unwrap();
+    })
+}
+
+/// Pattern C (h6 T5). A query whose text is a path the view holds answers that file first (the repo's `docs/index.md`
+/// was ranked out by vector noise before).
+#[test]
+fn a_path_query_answers_that_file_first() {
+    let root = Root::new();
+    let dir = root.dir.path().join("h/proj");
+    let mut files = topic_files();
+    files.push((
+        "docs/index.md".into(),
+        "# The documentation\n\n## Goals\n".into(),
+    ));
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    repo(&dir, &refs);
+    let (_hub, mut c) = ready(&root, 1);
+    let a = call(
+        &mut c,
+        1,
+        "search/query",
+        json!({"root": dir, "text": "docs/index.md", "scope": "all"}),
+    );
+    assert_eq!(
+        hit_paths(&a).first().map(String::as_str),
+        Some("docs/index.md"),
+        "{a}"
+    );
+}
+
+/// Pattern C (h6 T1, T5). Every answer says its epoch and whether it is complete: while a worktree's diff is not yet
+/// applied (it is seeding, the base answers) the answer is not complete, and once it is seeded it is.
+#[test]
+fn an_answer_over_a_pending_tree_diff_is_incomplete() {
+    let root = Root::new();
+    let (_proj, wt) = project_with_tree(&root);
+    let (_hub, mut c) = ready(&root, 1);
+    let first = query(&mut c, 1, &wt, json!({"mode": "text"}));
+    assert_eq!(first["result"]["view"]["state"], "seeding", "{first}");
+    assert_eq!(first["result"]["complete"], false, "{first}");
+    assert!(first["result"]["epoch"].is_u64(), "{first}");
+    let a = seeded_answer(&mut c, &wt);
+    let b = query(&mut c, 2, &wt, json!({"mode": "text"}));
+    assert_eq!(b["result"]["complete"], true, "{a}\n{b}");
+    assert_eq!(
+        b["result"]["exact"][0]["path"], "core/branch.el",
+        "the tree's own file: {b}"
+    );
+    assert!(
+        b["result"]["epoch"].as_u64() >= first["result"]["epoch"].as_u64(),
+        "{b}"
+    );
+}
+
+/// Pattern C (h6 T5). `search/usages` pages by a cursor of the epoch it was read at: each page goes on where the last
+/// ended, and a cursor of an older epoch (the store moved) is refused rather than answered from other rows.
+#[test]
+fn usages_page_by_an_epoch_cursor() {
+    let root = Root::new();
+    let dir = root.dir.path().join("h/proj");
+    let mut files = topic_files();
+    for f in ["a", "b", "c"] {
+        files.push((
+            format!("use/{f}.el"),
+            format!(";;; {f}.el\n\n(defun use-{f} ()\n  (drgnx-hub-call 1))\n"),
+        ));
+    }
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    repo(&dir, &refs);
+    let (_hub, mut c) = ready(&root, 1);
+    let page = |c: &mut Client, id: u64, cursor: Option<&str>| {
+        let mut p = json!({"root": dir, "name": "drgnx-hub-call", "k": 1});
+        if let Some(cur) = cursor {
+            p["cursor"] = json!(cur);
+        }
+        call(c, id, "search/usages", p)
+    };
+    let one = page(&mut c, 1, None);
+    let cur = one["result"]["next"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a next page: {one}"))
+        .to_string();
+    let two = page(&mut c, 2, Some(&cur));
+    let (p1, p2) = (
+        &one["result"]["usages"][0]["path"],
+        &two["result"]["usages"][0]["path"],
+    );
+    assert!(p1.is_string() && p2.is_string() && p1 != p2, "{one}\n{two}");
+    // the store moves on: a cursor of the old epoch is refused
+    ratatoskr::fsio::write(dir.join("use/d.el"), "(drgnx-hub-call 2)\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "two"]);
+    // the watch refreshes the base: the new file is in a later snapshot
+    let mut id = 2;
+    skuld::wait_until("the commit is indexed", FAILED_AFTER.as_secs(), || {
+        id += 1;
+        let a = call(
+            &mut c,
+            id,
+            "search/query",
+            json!({"root": dir, "text": "drgnx-hub-call", "mode": "text"}),
+        );
+        a["result"]["exact"]
+            .as_array()
+            .is_some_and(|x| x.iter().any(|h| h["path"] == "use/d.el"))
+            .then_some(())
+    });
+    let old = page(&mut c, id + 1, Some(&cur));
+    assert_eq!(old["error"]["code"], "invalid-params", "{old}");
+    assert_eq!(old["error"]["path"], "cursor", "{old}");
+}
+
+/// Pattern C (h6b, one-engine design §3a rule 2). `include_ignored` brings in the files git ignores, but never one the
+/// hub's deny-list refuses: neither `search/query` nor the MCP `search` tool answers from it.
+#[test]
+fn an_ignored_file_on_the_deny_list_never_answers() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new();
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
+        let dir = root.dir.path().join("h/proj");
+        repo(
+            &dir,
+            &[
+                (".gitignore", "build/\n"),
+                ("core/a.el", ";;; a.el\n(defun a () 1)\n"),
+            ],
+        );
+        std::fs::create_dir_all(dir.join("build")).unwrap();
+        ratatoskr::fsio::write(dir.join("build/ok.txt"), "zebrafinch kept\n").unwrap();
+        let denied = dir.join("build/notes.txt");
+        ratatoskr::fsio::write(&denied, "zebrafinch private\n").unwrap();
+        ratatoskr::fsio::write(
+            root.dir.path().join("h/c/personal-notes-deny.json"),
+            json!({"version": 1, "entries": [{"kind": "file", "path": denied}]}).to_string(),
+        )
+        .unwrap();
+        let (_hub, mut c) = ready(&root, 1);
+        let a = call(
+            &mut c,
+            1,
+            "search/query",
+            json!({"root": dir, "text": "zebrafinch", "mode": "text", "include_ignored": true}),
+        );
+        let paths: Vec<&str> = a["result"]["exact"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{a}"))
+            .iter()
+            .map(|h| h["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["build/ok.txt"], "{a}");
+        let (_sid, sock) = session(&mut c, 2, &dir);
+        let client = mcp!(&sock.with_file_name("search.sock"));
+        let (failed, text) = tool!(
+            client,
+            "search",
+            json!({"query": "zebrafinch", "mode": "text", "include_ignored": true})
+        );
+        assert!(!failed, "{text}");
+        assert!(text.contains("build/ok.txt:1:"), "{text}");
+        assert!(
+            !text.contains("notes.txt") && !text.contains("private"),
+            "{text}"
+        );
+        client.cancel().await.unwrap();
+    })
+}
+
+/// Pattern C (h6 T5). The MCP `search` tool takes the modes too: `text` lists the exact hits as `path:line: text`, in
+/// path and line order, before anything ranked.
+#[test]
+fn the_mcp_search_tool_takes_a_mode() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new();
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
+        let proj = project(&root, "proj");
+        let (_hub, mut c) = ready(&root, 1);
+        let (_sid, sock) = session(&mut c, 1, &proj);
+        let client = mcp!(&sock.with_file_name("search.sock"));
+        let (failed, text) = tool!(
+            client,
+            "search",
+            json!({"query": "drgnx-hub-call", "mode": "text"})
+        );
+        assert!(!failed, "{text}");
+        let lines: Vec<&str> = text.lines().take(2).collect();
+        assert_eq!(
+            lines,
+            [
+                "core/hub.el:1: ;;; core/hub.el --- drgnx-hub-call",
+                "core/hub.el:3: (defun drgnx-hub-call (arg)"
+            ],
+            "{text}"
+        );
         client.cancel().await.unwrap();
     })
 }

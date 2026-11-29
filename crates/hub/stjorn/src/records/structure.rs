@@ -6,6 +6,7 @@
 
 use super::{Piece, RecordKind, data_of, kind_in, parse_of};
 use crate::coord::fail;
+use norn::lifecycle::task;
 use norn::store::{CoordDb, CoordError, WTx};
 use runstav::wire::{Error, ErrorCode};
 use saga::import::{self, GraphOp};
@@ -352,8 +353,10 @@ pub(super) fn diff(
             None => acts.push(Act::Create(i)),
             Some(e) if e.retired_tx.is_some() => {}
             Some(e) => {
+                // a task's status is its writer's reading of the file's word ([`apply_acts`]); the word is in the
+                // body, so a changed word is a changed body
                 let same = e.title == op.title
-                    && e.status == op.status
+                    && (op.kind == "task" || e.status == op.status)
                     && e.body.as_deref() == Some(op.body.as_str())
                     && patch_is_noop(&e.data, &data[i]);
                 if !same {
@@ -422,6 +425,120 @@ impl Done {
     }
 }
 
+/// A task's or plan's refusal from its writer, as the store's.
+fn refused(r: norn::lifecycle::Refused) -> CoordError {
+    CoordError::from(urdr::graph::WriteError::from(r))
+}
+
+/// The file's word for the task piece OP (its status, none: open) and the status line's reason.
+fn word_of(op: &GraphOp) -> (String, Option<String>) {
+    (
+        op.status.clone().unwrap_or_else(|| "open".into()),
+        saga::status::status_reason(&op.body),
+    )
+}
+
+/// The new piece OP (its DATA) of a file, in TX, by its kind's one writer: a task is born (`task::create`, with the
+/// file's word its next event), a plan's head is made by `plan::write`; another kind is a record entity of its own.
+fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), CoordError> {
+    let caller = norn::lifecycle::caller_of(tx);
+    match op.kind {
+        "task" => {
+            let (word, reason) = word_of(op);
+            let file = data["records"]["file"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            task::create(
+                tx,
+                task::Birth {
+                    id: op.id.clone(),
+                    project: None,
+                    title: op.title.clone(),
+                    body: Some(op.body.clone()),
+                    priority: None,
+                    data: data.clone(),
+                    parent: None,
+                    source: Some(op.source.clone()),
+                    from: task::BirthFrom::File {
+                        file,
+                        status: Some(word),
+                        reason,
+                    },
+                },
+                &caller,
+            )
+            .map_err(refused)?;
+        }
+        "plan" => {
+            norn::plan::write(
+                tx,
+                norn::plan::PlanOp::Create(norn::plan::PlanNew {
+                    id: Some(op.id.clone()),
+                    project: None,
+                    title: op.title.clone(),
+                    body: Some(op.body.clone()),
+                    status: op.status.clone(),
+                    data: data.clone(),
+                    origin: Origin::Imported,
+                    source: Some(op.source.clone()),
+                }),
+                &caller,
+            )?;
+        }
+        kind => {
+            entity::create(
+                tx,
+                EntityNew {
+                    id: op.id.clone(),
+                    kind: kind.into(),
+                    project: None,
+                    title: op.title.clone(),
+                    status: op.status.clone(),
+                    body: Some(op.body.clone()),
+                    priority: None,
+                    assignee: None,
+                    data: data.clone(),
+                    origin: Origin::Imported,
+                    source: Some(op.source.clone()),
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The piece N changed to OP (its DATA), in TX: a task's or a plan head's text and data, then its status through its
+/// writer (a task's: the file's event, `task::file_status`; a plan's: the word its tasks give it, `plan::write`
+/// `Status`); any other piece as the file says.
+fn update_piece(tx: &mut WTx<'_>, n: i64, op: &GraphOp, data: &Value) -> Result<(), CoordError> {
+    if op.kind != "task" && op.kind != "plan" {
+        entity::update(tx, n, None, changes_of(op, data))?;
+        return Ok(());
+    }
+    entity::update(
+        tx,
+        n,
+        None,
+        Changes {
+            status: None,
+            ..changes_of(op, data)
+        },
+    )?;
+    let e = entity::by_n(tx.sql(), n)?
+        .ok_or_else(|| CoordError::Refused(format!("no such piece: {}", op.id)))?;
+    let caller = norn::lifecycle::caller_of(tx);
+    if op.kind == "plan" {
+        if let Some(word) = op.status.clone() {
+            norn::plan::write(tx, norn::plan::PlanOp::Status { plan: e, word }, &caller)?;
+        }
+        return Ok(());
+    }
+    let (word, reason) = word_of(op);
+    task::file_status(tx, &e, &word, reason.as_deref(), &caller).map_err(refused)?;
+    Ok(())
+}
+
 /// Count ACTS, and carry them out when TX is given.
 pub(super) fn apply_acts(
     acts: Vec<Act>,
@@ -435,28 +552,13 @@ pub(super) fn apply_acts(
             Act::Create(i) => {
                 let op = &ops[i];
                 if let Some(tx) = tx.as_deref_mut() {
-                    entity::create(
-                        tx,
-                        EntityNew {
-                            id: op.id.clone(),
-                            kind: op.kind.into(),
-                            project: None,
-                            title: op.title.clone(),
-                            status: op.status.clone(),
-                            body: Some(op.body.clone()),
-                            priority: None,
-                            assignee: None,
-                            data: data[i].clone(),
-                            origin: Origin::Imported,
-                            source: Some(op.source.clone()),
-                        },
-                    )?;
+                    create_piece(tx, op, &data[i])?;
                 }
                 done.created.push(op.id.clone());
             }
             Act::Update(n, i) => {
                 if let Some(tx) = tx.as_deref_mut() {
-                    entity::update(tx, n, None, changes_of(&ops[i], &data[i]))?;
+                    update_piece(tx, n, &ops[i], &data[i])?;
                 }
                 done.updated.push(ops[i].id.clone());
             }

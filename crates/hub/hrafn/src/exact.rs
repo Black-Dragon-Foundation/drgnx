@@ -1,0 +1,582 @@
+//! The exact engine: text and regular expressions over a snapshot's files (one-engine design §3a.3).
+//!
+//! - **What it reads.** Every file of the [`Snapshot`] the one admission lets the caller see ([`visible_name`]), parsed
+//!   or not (a file over the parse cap, or one `.gitattributes` marks generated, is still searched here). Never a file
+//!   the snapshot does not name, so an answer is the snapshot's and its `epoch` says which.
+//! - **Which bytes.** A file's bytes on disk count only when their git blob id (sha1 of `blob <len>\0` and the bytes)
+//!   is the snapshot's blob. Otherwise the door is asked once for the working tree's blob of the files that differ
+//!   (`TreeGit::blobs`, which applies the conversions git does): the same blob means a conversion, and the disk bytes
+//!   count. Any other is a file that changed after the snapshot: it is reported `moved`, never searched in its newer
+//!   state, so no hit points into text the snapshot does not hold.
+//! - **The matcher** is `grep-regex` (the regex crate's linear-time engine, as `rg` uses) and the search
+//!   `grep-searcher`: line by line, or across lines when the pattern asks; CRLF lines, a UTF-8 BOM and bytes that are
+//!   not UTF-8 are searched as they are. A NUL in the first 8 KiB makes the file binary: it is skipped, and said.
+//! - **Complete** is true only when every visible file was searched to its end and no limit cut the hits.
+//!
+//! The edit set (§3a.6) is built here too: each hit as `(path, blob, range, captures, new text)`, and [`check`] lists
+//! the hits a newer snapshot no longer holds. The writer that applies it lands with B2a.
+
+use crate::door::TreeGit;
+use crate::files::{BINARY_PROBE, Caller, visible_name};
+use crate::snapshot::Snapshot;
+use grep_matcher::{Captures, Matcher};
+use grep_regex::{RegexMatcher, RegexMatcherBuilder};
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::ops::Range;
+use std::os::fd::AsFd;
+use std::path::Path;
+
+/// How case counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Case {
+    /// Exactly as typed.
+    Sensitive,
+    /// Unicode simple case folding.
+    Insensitive,
+    /// Insensitive unless the pattern has an upper-case letter.
+    #[default]
+    Smart,
+}
+
+/// One exact query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExactQuery {
+    pub pattern: String,
+    /// A regular expression; else the text is literal.
+    pub regex: bool,
+    pub case: Case,
+    /// Whole words only.
+    pub word: bool,
+    /// A match may span lines (`\n` in the pattern); else lines are searched one by one.
+    pub multiline: bool,
+    /// Ignored files too: dot paths always, secret-looking names only for the user ([`visible_name`]).
+    pub include_ignored: bool,
+    pub caller: Caller,
+    /// At most this many hits; a query cut here is not complete.
+    pub limit: usize,
+}
+
+impl Default for ExactQuery {
+    fn default() -> Self {
+        ExactQuery {
+            pattern: String::new(),
+            regex: false,
+            case: Case::default(),
+            word: false,
+            multiline: false,
+            include_ignored: false,
+            caller: Caller::default(),
+            limit: 10_000,
+        }
+    }
+}
+
+/// One match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExactHit {
+    pub path: String,
+    /// The snapshot's blob of the file the hit is in.
+    pub blob: String,
+    /// The match's first line, 1-based.
+    pub line: u32,
+    /// The match's bytes in the file.
+    pub range: Range<usize>,
+    /// The match's first line's text (lossy where it is not UTF-8), without its line end.
+    pub text: String,
+    /// The regular expression's groups, by number (0 is the whole match); `None` for a group that took no part.
+    pub captures: Vec<Option<String>>,
+}
+
+/// Why a visible file was not searched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    /// A NUL in its first 8000 bytes.
+    Binary,
+    /// It could not be read (gone, a link, or no permission).
+    Unreadable,
+    /// A structural pattern's search could not parse it (not UTF-8, or too large for the parser).
+    NotParsed,
+}
+
+/// The answer, at the snapshot's epoch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExactAnswer {
+    pub epoch: u64,
+    pub hits: Vec<ExactHit>,
+    /// Every visible file was searched to its end and the limit did not cut the hits.
+    pub complete: bool,
+    /// The files whose bytes now are not the snapshot's: not searched.
+    pub moved: Vec<String>,
+    pub skipped: Vec<(String, Skip)>,
+}
+
+#[derive(Debug)]
+pub enum ExactError {
+    /// The pattern does not compile.
+    Pattern(grep_regex::Error),
+    Io(std::io::Error),
+}
+
+impl fmt::Display for ExactError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ExactError::Pattern(e) => write!(f, "pattern: {e}"),
+            ExactError::Io(e) => write!(f, "exact search: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ExactError {}
+
+/// Q's matcher: the pattern as a regular expression (escaped when literal), with Q's case and word rules. It has no
+/// line terminator, so a line search tries each line alone (a `\n` in the pattern matches nothing there) and a
+/// multi-line search may cross lines.
+fn matcher(q: &ExactQuery) -> Result<RegexMatcher, ExactError> {
+    let pattern = if q.regex {
+        q.pattern.clone()
+    } else {
+        regex::escape(&q.pattern)
+    };
+    let mut b = RegexMatcherBuilder::new();
+    match q.case {
+        Case::Sensitive => {}
+        Case::Insensitive => {
+            b.case_insensitive(true);
+        }
+        Case::Smart => {
+            b.case_smart(true);
+        }
+    }
+    b.word(q.word).multi_line(q.multiline);
+    b.build(&pattern).map_err(ExactError::Pattern)
+}
+
+/// The git blob id of BYTES: the sha1 of `blob <len>\0` and the bytes, in hex.
+fn blob_id(bytes: &[u8]) -> String {
+    use sha1::Digest;
+    let mut h = sha1::Sha1::new();
+    h.update(format!("blob {}\0", bytes.len()).as_bytes());
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// One file the scan reads: its path, and the blob its bytes must be (none: an ignored file, outside the snapshot).
+struct Target {
+    path: String,
+    blob: Option<String>,
+}
+
+/// Search Q over SNAP's files under ROOT (the view's checkout), asking DOOR for the blobs of files whose bytes differ,
+/// and, when Q includes ignored files, for the files git ignores that the one admission lets in (ALLOW is the hub's
+/// deny-list, as the listing takes it). The hits are in path order, each file's in file order.
+pub fn scan(
+    snap: &Snapshot,
+    root: &Path,
+    door: &dyn TreeGit,
+    allow: &dyn Fn(&str) -> bool,
+    q: &ExactQuery,
+) -> Result<ExactAnswer, ExactError> {
+    let m = matcher(q)?;
+    let mut searcher = SearcherBuilder::new()
+        .line_number(true)
+        .multi_line(q.multiline)
+        .binary_detection(BinaryDetection::none())
+        .bom_sniffing(false)
+        .encoding(None)
+        .build();
+    over(
+        snap,
+        root,
+        door,
+        allow,
+        q,
+        &|_, _| true,
+        &mut |path, blob, bytes, room| {
+            let mut sink = Hits {
+                m: &m,
+                path,
+                blob,
+                room,
+                hits: Vec::new(),
+            };
+            searcher
+                .search_slice(&m, bytes, &mut sink)
+                .map_err(ExactError::Io)?;
+            Ok(Ok(sink.hits))
+        },
+    )
+}
+
+/// The structural PATTERN's matches (`hrafn::structural`) over SNAP's files of its language, read as [`scan`] reads
+/// them; Q gives the visibility and the limit (its pattern and matcher fields are not read). Each hit's one capture is
+/// the whole match.
+pub fn scan_pattern(
+    snap: &Snapshot,
+    root: &Path,
+    door: &dyn TreeGit,
+    allow: &dyn Fn(&str) -> bool,
+    pattern: &crate::structural::Pattern,
+    q: &ExactQuery,
+) -> Result<ExactAnswer, ExactError> {
+    let lang = pattern.lang();
+    let of_lang = |path: &str, e: Option<&crate::snapshot::Entry>| match e {
+        Some(e) => e.lang == lang.as_str(),
+        None => crate::files::classify(path, b"").0 == lang,
+    };
+    over(
+        snap,
+        root,
+        door,
+        allow,
+        q,
+        &of_lang,
+        &mut |path, blob, bytes, room| {
+            let found = match pattern.find(bytes) {
+                Ok(f) => f,
+                Err(_) => return Ok(Err(Skip::NotParsed)),
+            };
+            Ok(Ok(found
+                .into_iter()
+                .take(room)
+                .map(|m| ExactHit {
+                    path: path.to_string(),
+                    blob: blob.to_string(),
+                    line: m.line,
+                    text: first_line(bytes, m.start),
+                    captures: vec![Some(
+                        String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
+                    )],
+                    range: m.start..m.end,
+                })
+                .collect()))
+        },
+    )
+}
+
+/// The text of the line of BYTES holding byte AT, without its line end (lossy where it is not UTF-8).
+fn first_line(bytes: &[u8], at: usize) -> String {
+    let start = bytes[..at]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |i| i + 1);
+    let end = bytes[at..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(bytes.len(), |i| at + i);
+    let line = &bytes[start..end];
+    String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line)).into_owned()
+}
+
+/// What a search of one file gave: its hits, or why it could not be searched.
+type FileHits = Result<Result<Vec<ExactHit>, Skip>, ExactError>;
+
+/// The search of one file: its path, its blob, its bytes and how many hits it may still add.
+type SearchFile<'a> = dyn FnMut(&str, &str, &[u8], usize) -> FileHits + 'a;
+
+/// The scan's core: the files of SNAP that Q lets its caller see and WANT keeps (by path, and the snapshot's entry;
+/// none for an ignored file), and with `include_ignored` the files git ignores that the one admission lets in (ALLOW,
+/// the deny-list: [`crate::files::ignored_admitted`]), each read once under ROOT and handed
+/// to SEARCH (path, blob, bytes, the hits it may still add) only when its bytes are the snapshot's blob. A file whose
+/// bytes differ waits, holding its bytes, for one question to DOOR at the end; the others are not held. The scan stops
+/// once more than Q's limit is found, and the answer is the first `limit` hits in path order.
+fn over(
+    snap: &Snapshot,
+    root: &Path,
+    door: &dyn TreeGit,
+    allow: &dyn Fn(&str) -> bool,
+    q: &ExactQuery,
+    want: &dyn Fn(&str, Option<&crate::snapshot::Entry>) -> bool,
+    search: &mut SearchFile<'_>,
+) -> Result<ExactAnswer, ExactError> {
+    let root_fd = eitri::open_path(root, eitri::Kind::Dir)
+        .map_err(|e| ExactError::Io(std::io::Error::other(format!("search root: {e}"))))?;
+    let visible = |p: &str| visible_name(p, q.include_ignored, q.caller);
+    let mut targets: Vec<Target> = snap
+        .files()
+        .filter(|(p, e)| visible(p) && want(p, Some(e)))
+        .map(|(p, e)| Target {
+            path: p.to_string(),
+            blob: Some(e.blob.clone()),
+        })
+        .collect();
+    if q.include_ignored {
+        let ignored =
+            crate::files::ignored_admitted(root, door.as_git(), allow).map_err(ExactError::Io)?;
+        targets.extend(
+            ignored
+                .into_iter()
+                .filter(|p| visible(p) && snap.get(p).is_none() && want(p, None))
+                .map(|path| Target { path, blob: None }),
+        );
+        targets.sort_by(|a, b| a.path.cmp(&b.path));
+    }
+    let mut out = ExactAnswer {
+        epoch: snap.epoch,
+        complete: true,
+        ..ExactAnswer::default()
+    };
+    let mut by_file: BTreeMap<String, Vec<ExactHit>> = BTreeMap::new();
+    let mut found = 0usize;
+    // a file's bytes searched, or why not
+    let mut take = |path: String,
+                    blob: &str,
+                    bytes: &[u8],
+                    found: &mut usize,
+                    out: &mut ExactAnswer|
+     -> Result<(), ExactError> {
+        if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
+            out.skipped.push((path, Skip::Binary));
+            return Ok(());
+        }
+        match search(&path, blob, bytes, (q.limit + 1).saturating_sub(*found))? {
+            Ok(hits) => {
+                *found += hits.len();
+                by_file.insert(path, hits);
+            }
+            Err(why) => {
+                out.skipped.push((path, why));
+                out.complete = false;
+            }
+        }
+        Ok(())
+    };
+    let mut differ: Vec<(Target, Vec<u8>)> = Vec::new();
+    for t in targets {
+        if found > q.limit {
+            break;
+        }
+        let Ok(bytes) = eitri::read_regular(root_fd.fd.as_fd(), Path::new(&t.path), u64::MAX)
+        else {
+            out.skipped.push((t.path, Skip::Unreadable));
+            out.complete = false;
+            continue;
+        };
+        match &t.blob {
+            Some(b) if blob_id(&bytes) != *b => differ.push((t, bytes)),
+            Some(b) => take(t.path.clone(), b, &bytes, &mut found, &mut out)?,
+            None => take(
+                t.path.clone(),
+                &blob_id(&bytes),
+                &bytes,
+                &mut found,
+                &mut out,
+            )?,
+        }
+    }
+    if !differ.is_empty() {
+        let paths: Vec<String> = differ.iter().map(|d| d.0.path.clone()).collect();
+        let now = door.blobs(root, &paths).map_err(ExactError::Io)?;
+        for ((t, bytes), b) in differ.into_iter().zip(now) {
+            // the door's blob applies git's conversions: the same blob is the snapshot's text, converted
+            match t.blob {
+                Some(want) if b.id == want => take(t.path, &want, &bytes, &mut found, &mut out)?,
+                _ => {
+                    out.moved.push(t.path);
+                    out.complete = false;
+                }
+            }
+        }
+    }
+    out.hits = by_file.into_values().flatten().collect();
+    if out.hits.len() > q.limit {
+        out.hits.truncate(q.limit);
+        out.complete = false;
+    }
+    out.moved.sort();
+    out.skipped.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// The hits of one file, as the searcher hands over its matching lines.
+struct Hits<'a> {
+    m: &'a RegexMatcher,
+    path: &'a str,
+    blob: &'a str,
+    /// Hits this file may still add: the search of it stops there.
+    room: usize,
+    hits: Vec<ExactHit>,
+}
+
+impl Sink for Hits<'_> {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _s: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        let lines = mat.bytes();
+        let base = mat.absolute_byte_offset() as usize;
+        let first = mat.line_number().unwrap_or(1);
+        let mut caps = self.m.new_captures().map_err(std::io::Error::other)?;
+        let mut found: Vec<(Range<usize>, Vec<Option<String>>)> = Vec::new();
+        self.m
+            .captures_iter(lines, &mut caps, |c| {
+                let Some(whole) = c.get(0) else {
+                    return true;
+                };
+                let groups = (0..c.len())
+                    .map(|i| {
+                        c.get(i).map(|g| {
+                            String::from_utf8_lossy(&lines[g.start()..g.end()]).into_owned()
+                        })
+                    })
+                    .collect();
+                found.push((whole.start()..whole.end(), groups));
+                true
+            })
+            .map_err(std::io::Error::other)?;
+        for (r, captures) in found {
+            if self.hits.len() >= self.room {
+                return Ok(false);
+            }
+            // the hit's first line: from the line start before the match to its end, without `\r\n`
+            let start = lines[..r.start]
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |i| i + 1);
+            let end = lines[r.start..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(lines.len(), |i| r.start + i);
+            let line = &lines[start..end];
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let before = lines[..r.start].iter().filter(|b| **b == b'\n').count() as u64;
+            self.hits.push(ExactHit {
+                path: self.path.to_string(),
+                blob: self.blob.to_string(),
+                line: (first + before) as u32,
+                range: base + r.start..base + r.end,
+                text: String::from_utf8_lossy(line).into_owned(),
+                captures,
+            });
+        }
+        Ok(true)
+    }
+}
+
+/// One edit of an edit set: the hit's bytes in the blob it was found in, and what replaces them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub path: String,
+    pub blob: String,
+    pub range: Range<usize>,
+    pub captures: Vec<Option<String>>,
+    pub new_text: String,
+}
+
+/// The edits a replace over an answer makes, at the answer's epoch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditSet {
+    pub epoch: u64,
+    pub edits: Vec<Edit>,
+}
+
+/// REPLACE over ANSWER's hits: `$1`, `${name}` and `$$` as the regex crate expands them, the literal text for a query
+/// that is not a regular expression.
+pub fn edit_set(
+    q: &ExactQuery,
+    answer: &ExactAnswer,
+    replace: &str,
+) -> Result<EditSet, ExactError> {
+    // the matcher the hits were found by: its groups' names, to expand `${name}`
+    let m = matcher(q)?;
+    let names = |n: &str| m.capture_index(n);
+    let edits = answer
+        .hits
+        .iter()
+        .map(|h| Edit {
+            path: h.path.clone(),
+            blob: h.blob.clone(),
+            range: h.range.clone(),
+            captures: h.captures.clone(),
+            new_text: if q.regex {
+                expand(replace, &h.captures, &names)
+            } else {
+                replace.to_string()
+            },
+        })
+        .collect();
+    Ok(EditSet {
+        epoch: answer.epoch,
+        edits,
+    })
+}
+
+/// TEMPLATE with its group references replaced as the regex crate's `Captures::expand` does: `$$` is `$`; `$N`,
+/// `$name`, `${N}` and `${name}` are the group's text (empty when it took no part or does not exist); `$name` takes
+/// the longest run of letters, digits and `_`.
+fn expand(
+    template: &str,
+    caps: &[Option<String>],
+    names: &dyn Fn(&str) -> Option<usize>,
+) -> String {
+    let group = |r: &str| -> &str {
+        let i = match r.parse::<usize>() {
+            Ok(i) => Some(i),
+            Err(_) => names(r),
+        };
+        i.and_then(|i| caps.get(i))
+            .and_then(|c| c.as_deref())
+            .unwrap_or("")
+    };
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(r) = rest.strip_prefix('$') {
+            out.push('$');
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix('{')
+            && let Some(close) = r.find('}')
+        {
+            out.push_str(group(&r[..close]));
+            rest = &r[close + 1..];
+        } else {
+            let len = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            if len == 0 {
+                out.push('$');
+            } else {
+                out.push_str(group(&rest[..len]));
+            }
+            rest = &rest[len..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// An edit a newer snapshot no longer holds the bytes of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Conflict {
+    /// The file's blob moved from WAS to NOW.
+    Changed {
+        path: String,
+        was: String,
+        now: String,
+    },
+    /// The file is gone from the view.
+    Gone { path: String },
+}
+
+/// The edits of SET whose files NEWER holds at another blob, or not at all: each file once, in path order.
+pub fn check(set: &EditSet, newer: &Snapshot) -> Vec<Conflict> {
+    let files: BTreeMap<&str, &str> = set
+        .edits
+        .iter()
+        .map(|e| (e.path.as_str(), e.blob.as_str()))
+        .collect();
+    files
+        .into_iter()
+        .filter_map(|(path, was)| match newer.get(path) {
+            None => Some(Conflict::Gone { path: path.into() }),
+            Some(e) if e.blob != was => Some(Conflict::Changed {
+                path: path.into(),
+                was: was.into(),
+                now: e.blob.clone(),
+            }),
+            Some(_) => None,
+        })
+        .collect()
+}

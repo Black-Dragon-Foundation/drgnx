@@ -51,13 +51,8 @@ pub fn not_for_mcp(method: &str) -> String {
 
 /// Where a question goes: the hub itself, or (for `search mcp`) the hub's socket.
 pub trait Backend: Send + Sync {
-    fn query<'a>(
-        &'a self,
-        root: &'a Path,
-        text: &'a str,
-        scope: Option<w::Scope>,
-        k: Option<u32>,
-    ) -> BoxFuture<'a, Result<w::QueryAnswer, String>>;
+    /// `search/query` with P, whose root is the pinned root or a worktree of it.
+    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>>;
 
     /// A structural question: the hub method METHOD (`search/symbols`, `search/outline`, `search/map`,
     /// `search/usages`) with PARAMS, which name the
@@ -129,26 +124,10 @@ impl Backend for HubBackend {
         Box::pin(self.structural(method, params))
     }
 
-    fn query<'a>(
-        &'a self,
-        root: &'a Path,
-        text: &'a str,
-        scope: Option<w::Scope>,
-        k: Option<u32>,
-    ) -> BoxFuture<'a, Result<w::QueryAnswer, String>> {
+    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>> {
         Box::pin(async move {
             let front = self.0.upgrade().ok_or("the hub is ending")?;
-            let scope = match scope {
-                Some(w::Scope::Tests) => hrafn::Scope::Tests,
-                Some(w::Scope::Docs) => hrafn::Scope::Docs,
-                Some(w::Scope::All) => hrafn::Scope::All,
-                _ => hrafn::Scope::Code,
-            };
-            front
-                .search
-                .query(&front, root, text, scope, k.unwrap_or(10), false)
-                .await
-                .map_err(|e| e.message)
+            front.search.query(&front, &p).await.map_err(|e| e.message)
         })
     }
 }
@@ -169,6 +148,16 @@ struct Args {
     k: Option<u32>,
     #[serde(default)]
     worktree: Option<String>,
+    #[serde(default)]
+    mode: Option<w::QueryMode>,
+    #[serde(default)]
+    case: Option<w::QueryCase>,
+    #[serde(default)]
+    word: Option<bool>,
+    #[serde(default)]
+    include_ignored: Option<bool>,
+    #[serde(default)]
+    lang: Option<String>,
 }
 
 /// The `search` tool's scopes: the index's, and `history` (the project's commits, `search/commits`).
@@ -286,11 +275,40 @@ fn decode(args: &Value) -> Result<Args, ArgsError> {
     Ok(a)
 }
 
-/// The tool's text answer.
+/// V without its null fields (an argument not given is a field not sent).
+fn strip_nulls(mut v: Value) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        o.retain(|_, x| !x.is_null());
+    }
+    v
+}
+
+/// The exact lines a text answer shows at most; the rest are counted.
+const EXACT_SHOWN: usize = 200;
+
+/// The tool's text answer: the exact group first, as `path:line: text` in path and line order, then the ranked hits.
 pub fn render(a: &w::QueryAnswer) -> String {
     let mut out = String::new();
-    if a.hits.is_empty() {
+    if a.hits.is_empty() && a.exact.is_empty() {
         out.push_str("no results\n");
+    }
+    for e in a.exact.iter().take(EXACT_SHOWN) {
+        out.push_str(&format!("{}:{}: {}\n", e.path, e.line, e.text));
+    }
+    if a.exact.len() > EXACT_SHOWN {
+        out.push_str(&format!(
+            "… {} more exact matches\n",
+            a.exact.len() - EXACT_SHOWN
+        ));
+    }
+    if !a.moved.is_empty() {
+        out.push_str(&format!(
+            "changed since the index read them, not searched: {}\n",
+            a.moved.join(", ")
+        ));
+    }
+    if !a.exact.is_empty() && !a.hits.is_empty() {
+        out.push('\n');
     }
     for h in &a.hits {
         out.push_str(&format!(
@@ -336,7 +354,12 @@ impl Tool<SearchCtx> for Search {
             "properties": {
                 "query": {"type": "string", "description": "a question, or the name of a function, macro or variable"},
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all", "history"], "description": "which files; code by default (tests rank below it); history: the commits"},
-                "k": {"type": "integer", "minimum": 1, "maximum": 50, "description": "how many results; 10 by default"},
+                "k": {"type": "integer", "minimum": 1, "maximum": 50, "description": "how many ranked results; 10 by default (exact hits are all listed)"},
+                "mode": {"type": "string", "enum": ["auto", "text", "regex", "name", "pattern", "meaning"], "description": "auto (default): every exact hit first, then ranked results; text or regex: every match, complete; name: definitions then the name's exact hits; pattern: a structural pattern ($A metavariables) in `lang`; meaning: ranked only"},
+                "case": {"type": "string", "enum": ["smart", "sensitive", "insensitive"], "description": "exact modes: smart by default (any case unless the query has an upper-case letter)"},
+                "word": {"type": "boolean", "description": "exact modes: whole words only"},
+                "include_ignored": {"type": "boolean", "description": "also gitignored files and dot paths (secret-looking files never)"},
+                "lang": {"type": "string", "maxLength": 40, "description": "pattern mode's language: rust, python, typescript, …"},
                 "worktree": worktree_schema()
             },
             "required": ["query"],
@@ -362,11 +385,22 @@ impl Tool<SearchCtx> for Search {
                 let params = json!({"root": root, "query": a.query, "k": a.k});
                 return commits_call(ctx, params).await;
             }
-            match ctx
-                .backend
-                .query(&root, &a.query, a.scope.and_then(ToolScope::files), a.k)
-                .await
-            {
+            let params = json!({
+                "root": root,
+                "text": a.query,
+                "scope": a.scope.and_then(ToolScope::files),
+                "k": a.k,
+                "mode": a.mode,
+                "case": a.case,
+                "word": a.word,
+                "include_ignored": a.include_ignored,
+                "lang": a.lang,
+            });
+            let params: w::QueryParams = match serde_json::from_value(strip_nulls(params)) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::Err(e.to_string()),
+            };
+            match ctx.backend.query(params).await {
                 Ok(answer) => ToolResult::Ok {
                     text: render(&answer),
                     structured: serde_json::to_value(&answer).ok(),
@@ -732,6 +766,9 @@ pub fn render_usages(name: &str, a: &w::UsagesAnswer) -> String {
         }
         None => usage_lines(&mut out, name, &a.defined, &a.usages),
     }
+    if let Some(next) = &a.next {
+        out.push_str(&format!("more: cursor {next}\n"));
+    }
     out.push('\n');
     out.push_str(&fresh_line(&a.fresh));
     out.push('\n');
@@ -883,6 +920,8 @@ struct UsagesArgs {
     #[serde(default)]
     k: Option<u32>,
     #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
     worktree: Option<String>,
 }
 
@@ -917,6 +956,7 @@ impl Tool<SearchCtx> for FindUsages {
                 "names": names_schema(),
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "all by default; tests ranked after code"},
                 "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many places; 20 by default"},
+                "cursor": {"type": "string", "maxLength": 100, "description": "the `next` an answer ended with: the page after it (one name)"},
                 "worktree": worktree_schema()
             },
             "additionalProperties": false
@@ -943,6 +983,7 @@ impl Tool<SearchCtx> for FindUsages {
                 ("names", json!(a.names)),
                 ("scope", json!(a.scope)),
                 ("k", json!(a.k)),
+                ("cursor", json!(a.cursor)),
             ] {
                 if !v.is_null() {
                     params[key] = v;

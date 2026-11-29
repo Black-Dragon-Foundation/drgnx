@@ -286,6 +286,20 @@ pub fn write_plan_task(
     Ok(())
 }
 
+/// The `parent_of` link from PARENT to CHILD, a task being born in this tx ([`task::born`]): the link writer's, with
+/// a parsed parent admitted for its own new part only (an adopted mirror's or a graph plan; never a file only
+/// imported).
+pub(crate) fn link_birth(
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    parent: &Ent,
+    child: &Ent,
+) -> Result<(), WriteError> {
+    let (s, d, _) = ends(tx, caller, &parent.id, "parent_of", &child.id, Why::Birth)?;
+    link::add(tx, s.n, "parent_of", d.n, None, Origin::Recorded, None)?;
+    Ok(())
+}
+
 /// `plans/write`'s `blocks` of a plan's task: TASK waits on DEPS now, as the tx's writer.  The links it had and keeps
 /// stay; the others end ([`unlink`]) and the new ones are made ([`link`]: a cycle refused, the notices sent).
 pub fn write_plan_blocks(tx: &mut Tx<'_>, task: &Ent, deps: &[Ent]) -> Result<(), WriteError> {
@@ -437,24 +451,23 @@ pub fn create(tx: &mut Tx<'_>, caller: &Caller, t: NewTask) -> Result<TaskAnswer
         data["acceptance"] = json!(a);
     }
     let id = new_id(tx, "task", Some(project))?;
-    let e = entity::create(
+    let under = parent.clone();
+    let (e, _) = task::born(
         tx,
-        EntityNew {
+        task::Birth {
             id,
-            kind: "task".into(),
             project: Some(project),
             title: Some(title),
-            status: Some("open".into()),
             body,
             priority: t.priority,
-            assignee: None,
             data,
-            origin: Origin::Recorded,
+            parent,
             source: None,
+            from: task::BirthFrom::Tracker,
         },
+        caller,
     )?;
-    if let Some(p) = parent {
-        link::add(tx, p.n, "parent_of", e.n, None, Origin::Recorded, None)?;
+    if let Some(p) = under {
         notices::changed(tx, caller, &p, &["parts"], None, None)?;
     }
     Ok(done(&e, e.ver, None))
@@ -880,29 +893,26 @@ pub fn split(
             data["labels"] = json!(labels);
         }
         let part_id = new_id(tx, "task", e.project)?;
-        let part = entity::create(
+        // a part of the split (children) is born under it; a replacement duplicates it
+        let (part, _) = task::born(
             tx,
-            EntityNew {
+            task::Birth {
                 id: part_id,
-                kind: "task".into(),
                 project: e.project,
                 title: Some(title),
-                status: Some("open".into()),
                 body: None,
                 priority: e.priority,
-                assignee: None,
                 data,
-                origin: Origin::Recorded,
+                parent: (!replace).then(|| e.clone()),
                 source: None,
+                from: task::BirthFrom::Tracker,
             },
+            caller,
         )?;
         link::add(tx, part.n, "split_from", e.n, None, Origin::Recorded, None)?;
-        let (kind, src, dst) = if replace {
-            ("duplicates", e.n, part.n)
-        } else {
-            ("parent_of", e.n, part.n)
-        };
-        link::add(tx, src, kind, dst, None, Origin::Recorded, None)?;
+        if replace {
+            link::add(tx, e.n, "duplicates", part.n, None, Origin::Recorded, None)?;
+        }
         made.push(part.id);
     }
     let mut ver = ver;
@@ -1032,14 +1042,27 @@ pub fn label(
     Ok(done(&e, ver, None))
 }
 
-/// The two ends of a link op: SRC (CALLER's to change: in its project, not parsed, no job's task) and DST (in scope;
-/// for a link that changes readiness, in CALLER's project, not parsed and no job's task).
+/// Why a link is made ([`ends`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// A link op of the tracker (`link`, `unlink`, a wait, plans/write's blocks).
+    Op,
+    /// A task's birth ([`task::born`], through [`link_birth`] only): `parent_of` from its parent to it, the child made
+    /// in this tx.  It admits a parsed parent (a plan, a file's task) for its own new part, never one of a file only
+    /// imported; the birth's door checked the caller's scope.
+    Birth,
+}
+
+/// The two ends of a link: SRC (CALLER's to change: in its project, not parsed, no job's task) and DST (in scope;
+/// for a link that changes readiness, in CALLER's project, not parsed and no job's task).  A [`Why::Birth`] link
+/// admits a parsed SRC only as `parent_of` to a DST born in this tx.
 fn ends(
     tx: &Tx<'_>,
     caller: &Caller,
     src: &str,
     kind: &str,
     dst: &str,
+    why: Why,
 ) -> Result<(Ent, Ent, &'static kinds::LinkKind), WriteError> {
     let Some(lk) = kinds::link_kind(kind) else {
         let names: Vec<&str> = kinds::LINKS.iter().map(|l| l.name).collect();
@@ -1051,32 +1074,47 @@ fn ends(
     // an adopted file's tasks are records the file only mirrors: they link like tracker tasks (wait points across
     // plans); an imported file's, not adopted, are read-only
     let view = |e: &Ent| e.kind == "task" && e.data["records"]["mirror"] == json!(true);
-    let (s, full) = visible(tx, caller, src, "entity")?;
+    let birth = why == Why::Birth;
+    // a birth's ends are the entities its door already holds (and checked the scope of)
+    let end = |id: &str| -> Result<(Ent, bool), WriteError> {
+        if birth {
+            let e = entity::by_id(tx.sql(), id)?
+                .filter(|e| e.retired_tx.is_none())
+                .ok_or_else(|| refused(format!("no such entity: {id}")))?;
+            Ok((e, true))
+        } else {
+            visible(tx, caller, id, "entity")
+        }
+    };
+    // the child of a birth's `parent_of`, born in this tx
+    let own_part = |d: &Ent| birth && kind == "parent_of" && d.created_tx == tx.id();
+    let (s, full) = end(src)?;
     if let Some(r) = crate::lifecycle::task::imported_not_adopted(&s) {
         return Err(r.into());
     }
-    if is_parsed(&s) && !view(&s) {
+    if is_parsed(&s) && !view(&s) && !(birth && own_part(&end(dst)?.0)) {
         return Err(from_a_file(&s, full));
     }
     if let Some(job) = job_of(&s) {
         return Err(of_a_job(&job));
     }
-    if !caller.may_write_into(s.project)
+    if !birth
+        && !caller.may_write_into(s.project)
         && !(s.kind == "task" && grants::may_write_task(tx.sql(), caller, s.n, &["link"], tx.at())?)
     {
         return Err(refused(format!(
             "{src} is in another project: a read grant opens reading only; link from a task of your project, or ask the user for a write grant"
         )));
     }
-    let (d, full) = visible(tx, caller, dst, "entity")?;
+    let (d, full) = end(dst)?;
     if lk.affects_ready {
-        if is_parsed(&d) && !view(&d) {
+        if is_parsed(&d) && !view(&d) && !own_part(&d) {
             return Err(from_a_file(&d, full));
         }
         if let Some(job) = job_of(&d) {
             return Err(of_a_job(&job));
         }
-        if !caller.may_write_into(d.project) {
+        if !birth && !caller.may_write_into(d.project) {
             return Err(refused(format!(
                 "a {kind} link changes what is ready in {dst}'s project, and writes into another project are not \
                  grantable; link with relates instead"
@@ -1150,7 +1188,7 @@ pub fn link(
     kind: &str,
     dst: &str,
 ) -> Result<TaskAnswer, WriteError> {
-    let (s, d, _) = ends(tx, caller, src, kind, dst)?;
+    let (s, d, _) = ends(tx, caller, src, kind, dst, Why::Op)?;
     if kind == "blocks" {
         no_cycle(tx, &s, &d)?;
     }
@@ -1192,7 +1230,7 @@ pub fn wait_link(
     dst: &str,
     wait: &super::Wait,
 ) -> Result<TaskAnswer, WriteError> {
-    let (s, d, _) = ends(tx, caller, src, "blocks", dst)?;
+    let (s, d, _) = ends(tx, caller, src, "blocks", dst, Why::Op)?;
     no_cycle(tx, &s, &d)?;
     let want = wait.data();
     let had: Option<Option<String>> = super::opt(tx.sql().query_row(
@@ -1225,7 +1263,7 @@ pub fn unlink(
     kind: &str,
     dst: &str,
 ) -> Result<TaskAnswer, WriteError> {
-    let (s, d, _) = ends(tx, caller, src, kind, dst)?;
+    let (s, d, _) = ends(tx, caller, src, kind, dst, Why::Op)?;
     if link::retire(tx, s.n, kind, d.n)? {
         notices::changed(tx, caller, &s, &["links"], None, None)?;
         if d.kind == "task" {

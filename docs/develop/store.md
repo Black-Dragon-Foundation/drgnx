@@ -877,7 +877,7 @@ file (a `records-adopted:` key and pieces marked `records.view`) becomes a `clea
 and piece stamps taken from its `records-rendered:` key; the pieces' mark becomes `data.records.mirror`; the three-way
 merge's `data.records.conflict` flags go; the kv keys `records-adopted:`, `records-rendered:`, `records-base:` and
 `records-view:` go. Nothing else holds a mirror's state (`docs/develop/records.md`). A file of schema 18 is
-`Ready { 18 }` and one above it is read-only. Test: `migrate18::tests::an_adopted_file_becomes_a_clean_mirror_row_once`.
+`Ready { 18 }`. Test: `migrate18::tests::an_adopted_file_becomes_a_clean_mirror_row_once`.
 
 ## Schema 19: the entity vectors' skips (`norn::migrate19`; Hrafn batch 5, F6)
 
@@ -892,6 +892,10 @@ schema 19 is `Ready { 19 }` and one above it is read-only. Tests:
 `search_prefer::f6_a_denied_entity_is_recorded_and_not_listed_again`, and the opening rule's rows against
 `norn::store::SCHEMA`.
 
+Births (`docs/develop/records.md`, "Births") change no table: a store from before them may hold task rows the
+lifecycle cannot read (an import's bare `waiting`), refused as `Corrupt`. There is no migration before launch: such a
+store is deleted, recreated and re-imported from the docs.
+
 ## Parsed entities (Task 15a)
 
 The tracker scan reads plans, specs, ledgers and git; what it finds reaches the graph through two front methods
@@ -902,6 +906,9 @@ after) is never undone by a write that checked the older list.
 
 **`graph/put-parsed`** `{root?, sources?, gone?, updates?, collected?}` → `{changed, retired, refused}`:
 
+- **Not a plan or a task:** a plan file's head and tasks are the records importer's (`records import`, their one
+  maker; `docs/develop/records.md`, "Births"): an entity or update of kind `plan` or `task` is refused, naming
+  `records import`.
 - **A source is typed:** `{kind: "file"|"spec"|"commit"|"branch", path?}`. Its entities are stored with origin
   `parsed` and the source text schema 6 used (the path, `spec PATH`, `commit`, `branch`), so migrated rows and new
   ones are one set. A `file` or `spec` source is whole: an entity or `parsed` link of it that is not sent again is

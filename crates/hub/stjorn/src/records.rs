@@ -2988,4 +2988,6 @@ pub mod fixture {
 }
 
 #[cfg(test)]
+mod births_tests;
+#[cfg(test)]
 pub mod tests;

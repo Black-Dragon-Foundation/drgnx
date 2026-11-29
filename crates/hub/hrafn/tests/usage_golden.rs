@@ -137,6 +137,7 @@ fn listed(path: &str, text: &str) -> Listed {
         embed: true,
         size: text.len() as u64,
         digest: None,
+        parsed: true,
     }
 }
 

@@ -139,8 +139,61 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
         hooks,
         [
             "my-hook".to_string(),
-            format!("{BIN} agents hook pre-bash --kind claude --project {proj}")
+            format!("{BIN} agents hook pre-bash --kind claude --project {proj}"),
+            format!("{BIN} agents hook pre-monitor --kind claude --project {proj}"),
+            format!("{BIN} agents hook pre-edit --kind claude --project {proj}"),
         ]
+    );
+    // every other event has its entry, with the matcher of the tools it judges
+    let entry = |agent_event: &str, event: &str| -> (Value, String) {
+        let list = st["hooks"][agent_event].as_array().unwrap();
+        let e = list
+            .iter()
+            .find(|e| {
+                e["hooks"][0]["command"]
+                    .as_str()
+                    .is_some_and(|c| c.contains(event))
+            })
+            .unwrap_or_else(|| panic!("{agent_event} has no {event}: {list:?}"));
+        (
+            e["matcher"].clone(),
+            e["hooks"][0]["command"].as_str().unwrap().to_owned(),
+        )
+    };
+    for (agent_event, event, matcher) in [
+        ("PreToolUse", "pre-monitor", json!("Monitor")),
+        (
+            "PreToolUse",
+            "pre-edit",
+            json!("Edit|Write|MultiEdit|NotebookEdit"),
+        ),
+        ("PostToolUse", "post-bash", json!("Bash")),
+        ("PostToolUse", "post-edit", json!("Edit|Write|MultiEdit")),
+        ("Stop", "stop", Value::Null),
+        ("SessionEnd", "session-end", Value::Null),
+    ] {
+        let (m, c) = entry(agent_event, event);
+        assert_eq!(m, matcher, "{event}");
+        assert_eq!(
+            c,
+            format!("{BIN} agents hook {event} --kind claude --project {proj}")
+        );
+    }
+    // the check reports a hook that was removed (drift), and a re-run restores it
+    let mut cut = json_of(&settings);
+    cut["hooks"]["SessionEnd"] = json!([]);
+    write(&settings, &cut.to_string());
+    let drift = setup::render(&setup::plan(&s).unwrap());
+    assert!(
+        drift.contains("add the shell hooks of SessionEnd"),
+        "{drift}"
+    );
+    run(&s);
+    assert!(
+        json_of(&settings)["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("agents hook session-end")
     );
     for t in TEXTS {
         let f = p.proj.join(format!(".claude/skills/{}/SKILL.md", t.name));
@@ -215,6 +268,10 @@ fn the_user_scope_serves_every_folder() {
         st["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
         format!("{BIN} agents hook pre-bash --kind claude")
     );
+    assert_eq!(
+        st["hooks"]["Stop"][0]["hooks"][0]["command"],
+        format!("{BIN} agents hook stop --kind claude")
+    );
     assert!(p.home.join(".claude/skills/drgnx-wait/SKILL.md").exists());
     assert!(block(&read(&p.home.join(".claude/CLAUDE.md"))).contains("drgnx-wait"));
     remove(&s);
@@ -244,9 +301,16 @@ fn opencode_gets_its_servers_plugin_and_instructions() {
     );
     assert_eq!(c["instructions"], json!(["docs/mine.md"]), "the user's own");
     let plugin = read(&p.proj.join(".opencode/plugin/drgnx-hook.js"));
+    for event in ["pre-bash", "post-bash", "pre-edit", "post-edit"] {
+        assert!(
+            plugin.contains(&format!("agents hook {event} --kind opencode")),
+            "{event} in {plugin}"
+        );
+    }
+    assert!(plugin.contains(BIN), "{plugin}");
     assert!(
-        plugin.contains("agents hook pre-bash --kind opencode") && plugin.contains(BIN),
-        "{plugin}"
+        !plugin.contains("session-end"),
+        "opencode has no such event"
     );
     let agents = read(&p.proj.join("AGENTS.md"));
     let b = block(&agents);

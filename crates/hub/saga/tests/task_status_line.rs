@@ -45,6 +45,15 @@ fn a_line_and_the_reason_are_kept() {
 }
 
 #[test]
+fn a_word_that_is_no_state_is_rewritten_to_its_state_with_the_reason() {
+    // `in-progress` means running; the hub holds it as open (a lease is an agent's), so the line says open, reason kept
+    let t = "### Task 3: Build it\n\n**Status:** in-progress — on the desktop\n\n- [ ] one\n";
+    let t2 = with_status("task", "task", t, "open").unwrap();
+    assert!(t2.contains("**Status:** open — on the desktop\n"), "{t2:?}");
+    assert_eq!(read(&t2).as_deref(), Some("open"));
+}
+
+#[test]
 fn a_line_wins_over_unticked_or_ticked_steps() {
     let done = "### Task 3: x\n\n**Status:** done — merged\n\n- [ ] one\n";
     assert_eq!(read(done).as_deref(), Some("done"));

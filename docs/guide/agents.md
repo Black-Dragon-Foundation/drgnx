@@ -47,12 +47,30 @@ current, and names `ratatoskr agents setup` when none is.
 
 ## The hook
 
-`ratatoskr agents hook pre-bash` judges one shell command before the agent runs it. The agent CLI calls it with its
-hook JSON on stdin (`tool_input.command`, `cwd`, `session_id`, `agent_type`). When a drgnx tool answers the command
-better, it prints a refusal, and the refusal names the exact call to make instead. For anything else it prints nothing.
+`ratatoskr agents hook EVENT` is the one command the agent CLI calls at each of its hook points, with its hook JSON on
+stdin (`tool_input.command`, `cwd`, `session_id`, `agent_type`, …). `agents setup` writes an entry for every event below
+into Claude Code's settings, and the four tool events into opencode's plugin; `agents setup --check` reports a missing or
+changed entry as drift.
+
+| Event | The agent calls it | What it does |
+|---|---|---|
+| `pre-bash` | before a shell command | judges it by the rules below; a refusal names the call to make instead |
+| `pre-monitor` | before a Monitor | the wait rule only (a Monitor already runs in the background) |
+| `pre-edit` | before an Edit, Write or NotebookEdit | refuses a file that is a mirror of the hub's records, and takes the claim on it |
+| `post-bash` | after a shell command | reports to the hub the files it changed outside the tools (`records/edited`), with a note when it was source |
+| `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
+| `stop` | when the agent stops | asks the agents `agents.hook-stop-decisions` names, once after each of the user's messages, to record what the user decided |
+| `session-end` | when the session ends | releases the session's claims (`records/release`) |
+
+Only `pre-bash`, `pre-monitor` and `pre-edit` can refuse; the rest print nothing (`stop` prints one question). Every
+event talks to the running hub over its socket and never starts one.
+
+**One parse, every rule.** For a shell command the hook parses the line once, judges every rule against it and answers
+with the highest-ranked refusal. The log names every rule that fired, not only the one that answered.
 
 | The command | Refused as | The refusal names |
 |---|---|---|
+| a name or an exact string grepped over code (`grep -rn 'create_dir_all' crates`) | `deny-name` | `find_usages` and `symbols` for a name, `search` for a string; a count or a file list (`grep -c`, `-l`) is allowed |
 | a definition by grep (`grep 'fn dial'`, `'struct A\|struct B'`) | `deny-def` | `symbols name="dial" match=exact`, or `names=["A","B"]` |
 | a body through grep context (`-A`, `-B`, `-C`) | `deny-body` | `symbols` or `outline`, then a Read with offset and limit |
 | a regex search over the project's files | `deny-regex` | `search` with a question |
@@ -61,10 +79,23 @@ better, it prints a refusal, and the refusal names the exact call to make instea
 | sed, awk or perl reading a project file | `deny-read` | Read |
 | sed or perl editing one in place | `deny-edit` | Read, then Edit |
 | a heredoc written into one | `deny-heredoc` | Edit or Write |
+| a loop that sleeps, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
+| a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
+| an Edit or Write of a mirror of the hub's records | `deny-mirror` | `task_write`, `records/write` or `plans/write` |
 
-- **Allowed:** exact strings and names (`-F`, plain words, `a\|b`); that is grep's job. A command over files no root
-  covers is allowed too: only the project's folder and the repositories the hub serves (with their git worktrees)
-  count.
+- **Allowed:** names and exact strings in docs, kb and plans, and a count or a file list over code. A command over files
+  no root covers is allowed too: only the project's folder and the repositories the hub serves (with their git
+  worktrees) count.
+- **The wait rule** refuses a sleep chain in the foreground, and lets a bare `sleep` and a chain that already runs in the
+  background through. A command that forwards its work (`ssh`, or a program in `agents.remote-commands`) is not a local
+  wait or build; neither is `cargo fmt`.
+- **The relax switch.** `agents.hook-search = "relaxed"` lets the search refusals (`deny-name`, `deny-def`, `deny-body`,
+  `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`) through for a session that needs grep: the command runs, and the
+  log names the rule as `relaxed-RULE`. The edit, wait, build and mirror refusals stay. Default `enforce`.
+- **Mirrors and claims.** A shell command that names a mirror of the hub's records (a plan or a spec) takes a claim on it
+  for the session; a claim is a lease held until `session-end` releases it, with no time window. When the hub ended it
+  first (a restart), the release says so and the log records `claim-expired`; otherwise `claim-released`. The claim lets
+  the hub tell a human edit from an agent's. With no hub, nothing is claimed and the work goes on.
 - **A path the hook cannot know** (`$VAR`, a command's output) is allowed (`allow-unknown`), and so is a line the
   shell would not parse (`allow-unparsed`).
 - **Worktrees.** A refusal about a file in a git worktree adds `worktree="…"` to the call, so the answer is that
@@ -76,5 +107,17 @@ better, it prints a refusal, and the refusal names the exact call to make instea
 - **It never blocks work.** The hook asks the running hub for its roots and the setting and never starts one. With no
   hub, or on any error, the command is allowed and the log says why.
 
-The log is `<state>/hub/agents-hook.jsonl`, one line per judged command. `ratatoskr agents hook stats [--since 2d |
+**Settings** (all global, none per project; the hook reads them from the hub):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `agents.hook-search` | `enforce` | `relaxed` lets the search refusals through, logged |
+| `agents.local-builds` | `allow` | `deny` refuses builds, tests and compiler runs on this machine |
+| `agents.check-command` | none | the command the build and wait refusals name, such as a check script |
+| `agents.remote-commands` | `["ssh"]` | programs that forward their work elsewhere |
+| `agents.hook-generators` | the repository's own generators | commands whose changes to source are not reported as hand edits |
+| `agents.hook-stop-decisions` | none | the agents (`main`, or an agent type) the `stop` event asks to record decisions |
+
+The log is `<state>/hub/agents-hook.jsonl`, one line per judged event (`event`, the answering `rule` and every rule that
+`fired`). `ratatoskr agents hook stats [--since 2d |
 24h | 2026-11-28] [--json]` counts the refusals by rule, by agent (a subagent by its type) and by session.

@@ -11,10 +11,10 @@ pub mod chunk;
 pub mod coverage;
 pub mod door;
 pub mod eval;
+pub mod exact;
 pub mod files;
 pub mod fresh;
 pub mod graph;
-pub mod grep;
 pub mod index;
 pub mod inline_scan;
 pub mod map;
@@ -27,6 +27,7 @@ pub mod rank;
 pub mod refs;
 pub mod rules;
 pub mod schema;
+pub mod snapshot;
 pub mod state;
 pub mod store;
 pub mod structural;
@@ -55,11 +56,12 @@ pub use watch::{
 pub use watch::{Adder, HostWatch, Walker};
 
 pub use schema::{MIGRATIONS, encode_symbol};
+pub use snapshot::{Applied, Content, Entry, Outcome, Snapshot};
 pub use store::{
     ChunkIn, CodeStore, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError, SymbolIn,
     chunk_key, path_key, path_text,
 };
-pub use tree::{TreeId, TreeRow, TreeState, View};
+pub use tree::{SeedWhy, StaleWhy, TreeId, TreeRow, TreeState, UnwatchedWhy, View};
 pub use vector_pack::{
     ExportScope, PACK_FORMAT, PackHeader, PackReader, export_keys, read_pack, write_pack,
     write_pack_with_history,

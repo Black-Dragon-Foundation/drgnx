@@ -502,6 +502,41 @@ fn a_saved_edit_is_embedded_before_any_query() {
     })
 }
 
+/// Task 35 (mrg-h6b, 2026-11-29). The order that lost the save: tier 2 idle and already waiting (it looked for a
+/// watcher, found none and waits for a wake with no timer) when the watcher is set. Setting the watcher wakes it, so
+/// the save is still embedded with no query.
+#[test]
+fn a_watcher_set_while_tier2_waits_still_embeds_the_save() {
+    on_hub_runtime(async {
+        let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+        let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+        fx.p.start_tier2();
+        status_until(&fx.p, "idle after the first fill", |s| {
+            s.tier2 == Tier2::Idle
+        })
+        .await;
+        // every task parked (the barrier, not an advance: one waits only for the tasks it woke): tier 2 is in its wait,
+        // unwatched, before the watcher comes
+        let left = clock::barrier().await;
+        assert!(left.is_empty(), "every task parked: {left:?}");
+        let tx = watched(&fx.p);
+        append(&fx.root, "core/alpha.el", SUITCASE);
+        tx.send(saved("core/alpha.el")).unwrap();
+        clock::advance(Duration::from_millis(100)).await;
+        let filled = real_bound(BOUND, async {
+            loop {
+                if m.texts().iter().any(|t| t.contains("pack-the-suitcase")) {
+                    return;
+                }
+                clock::advance(Duration::from_millis(10)).await;
+                stund::real::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(filled.is_some(), "the save was embedded: {:?}", m.texts());
+    })
+}
+
 /// Task 35. Three saves of one file 30 ms apart are one re-chunk after the last settles: the last text is embedded
 /// once and the ones before it never.
 #[test]

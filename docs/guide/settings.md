@@ -70,6 +70,12 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.hook-rules` | no | what an agent runs: hook rules |
 | `agents.hook-rules-off` | no | switches off your hook rules |
 | `agents.hook-exempt` | yes | a project's own logs and scratch files |
+| `agents.hook-search` | no | switches the shell hook's search rules off |
+| `agents.local-builds` | no | decides whether an agent may build on this machine |
+| `agents.check-command` | no | a command the hook's refusals tell an agent to run |
+| `agents.remote-commands` | no | names the commands the hook lets a build through |
+| `agents.hook-generators` | no | names the commands whose file changes the hook reports as a generator's |
+| `agents.hook-stop-decisions` | no | chooses which agents are asked for decisions at their stop |
 | `runners.send` | no | sends jobs to other machines |
 | `runners.heavy` | no | decides which jobs leave the machine |
 | `runners.image` | no | the image a runner uses |

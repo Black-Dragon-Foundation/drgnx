@@ -116,6 +116,7 @@ async fn indexed() -> (
             embed: true,
             size: f.text.len() as u64,
             digest: None,
+            parsed: true,
         })
         .collect();
     let texts: HashMap<&str, &str> = files.iter().map(|f| (f.path, f.text)).collect();
@@ -705,6 +706,7 @@ fn one_key_in_two_files_is_two_hits() {
                 embed: true,
                 size: t.len() as u64,
                 digest: None,
+                parsed: true,
             })
             .collect();
         let by_path: HashMap<&str, &str> = files.iter().copied().collect();
@@ -857,6 +859,7 @@ fn an_unchanged_file_moves_no_hit() {
             embed: true,
             size: text.len() as u64,
             digest: None,
+            parsed: true,
         }];
         refresh(
             &store,
@@ -1031,6 +1034,7 @@ async fn indexed_with(
             embed: true,
             size: t.len() as u64,
             digest: None,
+            parsed: true,
         })
         .collect();
     let texts: HashMap<&str, &str> = files.iter().map(|(p, t, _)| (*p, *t)).collect();

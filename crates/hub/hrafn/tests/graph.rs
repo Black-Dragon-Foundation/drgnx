@@ -14,6 +14,7 @@ fn row(path: &str, class: &str) -> FileRow {
         generated: false,
         size: 1,
         indexed_at: 1,
+        parsed: true,
     }
 }
 

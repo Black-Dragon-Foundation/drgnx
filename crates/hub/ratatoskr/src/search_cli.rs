@@ -2,8 +2,8 @@
 //! first), so the checks are the hub's. `bin/drgnx search` runs it with the same arguments.
 //!
 //! - `search index ROOT [--rebuild] [--now]`: `search/index`.
-//! - `search query ROOT QUESTION… [-k N] [--scope code|tests|docs|all] [--json]`: `search/query`, printed as the MCP
-//!   tool prints it, or as the method's answer with `--json`.
+//! - `search query ROOT QUESTION… [-k N] [--scope code|tests|docs|all] [--mode auto|text|regex|name|pattern|meaning]
+//!   [--json]`: `search/query`, printed as the MCP tool prints it, or as the method's answer with `--json`.
 //! - `search symbols ROOT NAME [--match auto|exact|prefix|contains|regex] [--kind K]… [--path GLOB] [--scope S] [-k N]
 //!   [--json]`: `search/symbols`, printed as the MCP `symbols` tool prints it.
 //! - `search outline ROOT PATH [--no-docs] [--json]`: `search/outline`, printed as the MCP `outline` tool prints it.
@@ -53,6 +53,8 @@ pub enum SearchCommand {
         text: String,
         scope: Option<String>,
         k: Option<u32>,
+        /// `--mode`: auto (default), text, regex, name, pattern, meaning.
+        mode: Option<String>,
         json: bool,
     },
     Mcp {
@@ -314,6 +316,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
                 }
                 mode = Some(m);
             }
+            Long("mode") if name == "query" => {
+                let m = p.value().map_err(e)?.string().map_err(e)?;
+                if !["auto", "text", "regex", "name", "pattern", "meaning"].contains(&m.as_str()) {
+                    return Err(villa::Error::invalid(format!(
+                        "--mode is auto, text, regex, name, pattern or meaning, not {m:?}"
+                    )));
+                }
+                mode = Some(m);
+            }
             Long("kind") if name == "symbols" => {
                 kinds.push(p.value().map_err(e)?.string().map_err(e)?)
             }
@@ -371,6 +382,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
                 text,
                 scope,
                 k,
+                mode,
                 json,
             }
         }
@@ -604,23 +616,13 @@ struct ClientBackend {
 impl Backend for ClientBackend {
     fn query<'a>(
         &'a self,
-        root: &'a Path,
-        text: &'a str,
-        scope: Option<w::Scope>,
-        k: Option<u32>,
+        p: w::QueryParams,
     ) -> mimir::BoxFuture<'a, Result<w::QueryAnswer, String>> {
         Box::pin(async move {
-            let (env, root, text) = (self.env.clone(), root.to_path_buf(), text.to_string());
+            let env = self.env.clone();
             crate::clock::blocking(move || {
-                let mut params = json!({"root": root, "text": text});
-                if let Some(s) = scope {
-                    params["scope"] = json!(s);
-                }
-                if let Some(k) = k {
-                    params["k"] = json!(k);
-                }
                 let v = Client::user(&env, Duration::from_secs(5))
-                    .and_then(|mut c| c.call("search/query", params, CALL))
+                    .and_then(|mut c| c.call("search/query", json!(p), CALL))
                     .map_err(|e| e.message().to_owned())?;
                 serde_json::from_value(v).map_err(|e| e.to_string())
             })
@@ -989,6 +991,7 @@ pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
             text,
             scope,
             k,
+            mode,
             json,
         } => {
             let mut p = json!({"root": absolute(&cwd, root), "text": text});
@@ -997,6 +1000,9 @@ pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
             }
             if let Some(k) = k {
                 p["k"] = json!(k);
+            }
+            if let Some(m) = mode {
+                p["mode"] = json!(m);
             }
             ("search/query", p, *json)
         }
@@ -1155,9 +1161,22 @@ mod tests {
                 text: "where is it".into(),
                 scope: None,
                 k: Some(5),
+                mode: None,
                 json: false
             }
         );
+        assert_eq!(
+            p(&["query", "/r", "fn_x", "--mode", "text"]).unwrap(),
+            SearchCommand::Query {
+                root: "/r".into(),
+                text: "fn_x".into(),
+                scope: None,
+                k: None,
+                mode: Some("text".into()),
+                json: false
+            }
+        );
+        assert!(p(&["query", "/r", "x", "--mode", "fuzzy"]).is_err());
         assert_eq!(p(&["mcp"]).unwrap(), SearchCommand::Mcp { root: None });
         assert!(p(&[]).is_err());
         assert!(p(&["query", "/r"]).is_err());

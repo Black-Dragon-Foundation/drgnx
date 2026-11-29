@@ -1,4 +1,4 @@
-use hrafn::{ChunkIn, CodeStore, FileRow, KeyKind, SymbolIn, chunk_key, encode_symbol};
+use hrafn::{ChunkIn, CodeStore, KeyKind, SymbolIn, chunk_key, encode_symbol};
 
 fn chunk(text: &str, symbols: &str, body: &str) -> ChunkIn {
     ChunkIn {
@@ -23,21 +23,9 @@ async fn count(s: &CodeStore, sql: &'static str) -> i64 {
         .unwrap()
 }
 
-fn file(path: &str) -> FileRow {
-    FileRow {
-        path: path.into(),
-        blob: Some("b".into()),
-        class: "code".into(),
-        lang: "elisp".into(),
-        generated: false,
-        size: 3,
-        indexed_at: 1,
-    }
-}
-
-/// The schema the store's last migration makes.
+/// The schema's version.
 fn latest() -> String {
-    hrafn::schema::MIGRATIONS.last().unwrap().0.to_string()
+    hrafn::schema::SCHEMA_VERSION.to_string()
 }
 
 #[test]
@@ -84,7 +72,10 @@ fn reopen_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("p.db");
         let s = CodeStore::open(&p).unwrap();
-        s.put_file(file("a.el")).await.unwrap();
+        // a parsed row comes with its content (the snapshot owner refuses one without)
+        s.replace_chunks("a.el", "b", vec![chunk("x", "", "alpha")], vec![])
+            .await
+            .unwrap();
         s.meta_set("chunker_version", "1").await.unwrap();
         saman::spawn_blocking("hrafn-test", move || s.shutdown())
             .await
@@ -151,7 +142,6 @@ fn fts_row_deleted_with_chunk() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
-        s.put_file(file("a.el")).await.unwrap();
         let sym = SymbolIn {
             name: "foo-bar".into(),
             kind: "function".into(),
@@ -224,12 +214,10 @@ fn vacuum_keeps_chunk_ids() {
             .await
             .unwrap();
         let first = ids[0];
-        s.handle()
-            .write(move |c| {
-                c.execute("delete from chunk where id = ?1", [first])?;
-                Ok(())
-            })
-            .await
+        // a row gone from outside the hub, to leave a hole for the vacuum
+        rusqlite::Connection::open(s.path())
+            .unwrap()
+            .execute("delete from chunk where id = ?1", [first])
             .unwrap();
         s.vacuum().await.unwrap();
         let left: Vec<i64> = s
