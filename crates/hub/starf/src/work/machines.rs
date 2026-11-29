@@ -89,7 +89,9 @@ impl Registry {
     }
 
     /// The hub's runners, by name. True when that changed the list.
+    /// The hub's own machine is `local` already (one row): a runner of that name, its in-process one, is not listed.
     pub fn set_runners(&mut self, mut names: Vec<String>) -> bool {
+        names.retain(|n| n != LOCAL);
         names.sort();
         names.dedup();
         let changed = self.runners != names;

@@ -648,6 +648,8 @@ impl Queue {
                 }
                 return;
             }
+            // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
+            Frame::Disk(_) if runner == LOCAL => return,
             Frame::Disk(rep) => {
                 for id in &rep.gone {
                     if let Err(e) = st.store.evict_item(runner, id) {

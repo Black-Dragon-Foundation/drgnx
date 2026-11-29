@@ -1409,8 +1409,8 @@ impl Registry {
         for r in self.cfg.store.list().await.map_err(failed)? {
             out.push(self.view(&r).await?);
         }
-        // this machine's own runner, last: it is a machine like the others
-        out.push(self.view(&self.local_record()).await?);
+        // this machine's own runner is the hub's machine, `local`: shown once, by the machine list, never as a row of
+        // the registered runners
         Ok(out)
     }
 
