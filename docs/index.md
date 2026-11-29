@@ -42,6 +42,7 @@ some of them still describe that version's Emacs side, and they are revised as t
 User guides: [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
 to a role); [your agent's tools](guide/agents.md) (`ratatoskr agents setup`, and the hook that points an agent from
 grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
+[memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `ratatoskr memory`);
 [runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`ratatoskr jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
 (`.drgnx/jobs.toml`: a project's builds and tests as data).
 

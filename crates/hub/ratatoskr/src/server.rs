@@ -394,6 +394,7 @@ pub async fn run(args: ServeArgs) -> Exit {
                 due.next().await;
                 let Some(front) = weak.upgrade() else { return };
                 lifecycle_bounds(&front).await;
+                crate::memory::weekly(&front).await;
             }
         });
     }

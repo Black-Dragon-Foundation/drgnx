@@ -85,6 +85,25 @@ fn scope_of(home: &Option<PathBuf>) -> Option<String> {
         .map(|n| n.to_string_lossy().into_owned())
 }
 
+/// The hub's weekly memory check, asked on the hub's timer: it runs when a week has passed since the stored last-run
+/// time ([`stjorn::health::weekly`]), and only when memories are adopted.
+pub async fn weekly(front: &Arc<Front>) {
+    let db = front.tools().db().clone();
+    let Ok(live) = stjorn::records::mirror::live(&db).await else {
+        return;
+    };
+    let Some(root) = root_of_mirrors(&live) else {
+        return;
+    };
+    match stjorn::health::weekly(&db, &root, front.tools().now()).await {
+        Ok(found) if !found.is_empty() => {
+            tracing::info!("the weekly memory check found {} things", found.len())
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("the weekly memory check failed: {e}"),
+    }
+}
+
 /// OP asked for the caller working in HOME: the answer as text (JSON, or the brief's lines).
 pub async fn op(
     front: &Arc<Front>,
