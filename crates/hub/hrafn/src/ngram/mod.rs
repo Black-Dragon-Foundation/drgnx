@@ -36,29 +36,36 @@ pub const SCAN_SHARE: usize = 30;
 /// A literal longer than this is narrowed by its first bytes (a prefix of a required literal is required).
 const MAX_LITERAL: usize = 256;
 
-/// The indexed blobs a query can match in (the store's answer, [`crate::CodeStore::snapshot_narrowed`]).
+/// The indexed blobs a query can match in (the store's answer, [`crate::CodeStore::snapshot_narrowed`]): their index ids,
+/// which a snapshot's entries carry ([`crate::snapshot::Entry::nid`]), so no blob is looked up by name.
 #[derive(Clone, Debug)]
 pub struct Candidates {
-    matching: std::collections::HashSet<String>,
+    /// Ascending, without repeats.
+    ids: Vec<u32>,
 }
 
 impl Candidates {
-    pub(crate) fn new(matching: std::collections::HashSet<String>) -> Candidates {
-        Candidates { matching }
+    pub(crate) fn new(ids: Vec<u32>) -> Candidates {
+        Candidates { ids }
     }
 
     /// Whether the scan must read E's file: its blob is a candidate, or the index does not hold it.
     pub fn admits(&self, e: &crate::snapshot::Entry) -> bool {
-        !e.indexed || self.matching.contains(&e.blob)
+        e.nid.is_none_or(|n| self.ids.binary_search(&n).is_ok())
     }
 
     /// How many indexed blobs qualify.
     pub fn len(&self) -> usize {
-        self.matching.len()
+        self.ids.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.matching.is_empty()
+        self.ids.is_empty()
+    }
+
+    /// The qualifying blobs' ids, ascending.
+    pub(crate) fn ids(&self) -> &[u32] {
+        &self.ids
     }
 }
 
@@ -238,7 +245,7 @@ impl Need {
         }
     }
 
-    /// Whether a blob with GRAMS can hold a match: the pure form of what [`seg::candidates`] asks the store.
+    /// Whether a blob with GRAMS can hold a match: the pure form of what [`seg::plan`] asks the store.
     pub fn admits(&self, grams: &Grams) -> bool {
         match self {
             Need::Any => true,
