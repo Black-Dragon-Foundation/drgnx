@@ -269,14 +269,14 @@ fn line(span: Span) -> usize {
 /// The file's names for paths: `use a::b::C as D` → D = a::b::C, `type T = a::B` → T = a::B, plus the glob
 /// prefixes; `type R<T> = Result<T, String>`'s own type, for the string-error rule.
 #[derive(Default)]
-struct Aliases {
+pub(super) struct Aliases {
     names: BTreeMap<String, Vec<String>>,
     globs: Vec<Vec<String>>,
     types: BTreeMap<String, syn::Type>,
 }
 
 impl Aliases {
-    fn collect(&mut self, file: &syn::File) {
+    pub(super) fn collect(&mut self, file: &syn::File) {
         // twice, so a `use` through an earlier alias (`use std::process; use process::Command as C;`) resolves
         for _ in 0..2 {
             let mut c = Collect { a: self };
@@ -284,7 +284,7 @@ impl Aliases {
         }
     }
 
-    fn resolve(&self, segs: &[String]) -> Vec<Vec<String>> {
+    pub(super) fn resolve(&self, segs: &[String]) -> Vec<Vec<String>> {
         let Some(first) = segs.first() else {
             return Vec::new();
         };
@@ -383,7 +383,7 @@ impl<'ast> Visit<'ast> for Collect<'_> {
     }
 }
 
-fn segments(p: &syn::Path) -> Vec<String> {
+pub(super) fn segments(p: &syn::Path) -> Vec<String> {
     p.segments.iter().map(|s| s.ident.to_string()).collect()
 }
 

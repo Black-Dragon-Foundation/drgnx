@@ -13,6 +13,8 @@
 mod allows;
 mod deps;
 mod scan;
+mod state;
+mod stores;
 mod table;
 
 use std::collections::BTreeMap;
@@ -24,6 +26,9 @@ use table::{Member, Table};
 
 /// The most lines a code file has (AGENTS.md, "State: one owner, one writer", "Size").
 const MAX_LINES: usize = 3000;
+
+/// The id of the standard whose scan rules are the state rules (`state.rs`).
+const STATE_ID: &str = "state";
 
 /// One finding: `file:line: [<id>/<rule>] <message> (docs/develop/standards/<id>.md)`.
 pub struct Finding {
@@ -149,21 +154,41 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
 
 fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
     findings.sort_by(|x, y| (&x.file, x.line).cmp(&(&y.file, y.line)));
-    let enforced = |f: &Finding| f.krate.as_deref().is_none_or(|k| table.is_clean(k));
+    // the state rules (their standard's id is `state`) are enforced on a crate marked `state`, the others on a clean one
+    let enforced = |f: &Finding| {
+        f.krate.as_deref().is_none_or(|k| {
+            if f.id == STATE_ID {
+                table.is_state(k)
+            } else {
+                table.is_clean(k)
+            }
+        })
+    };
     let mut out = String::new();
     let mut later: BTreeMap<String, usize> = BTreeMap::new();
+    let mut later_state: BTreeMap<String, usize> = BTreeMap::new();
     let mut failed = 0;
     for f in &findings {
         out.push_str(&format!("{f}\n"));
         if enforced(f) {
             failed += 1;
         } else if let Some(k) = &f.krate {
-            *later.entry(k.clone()).or_default() += 1;
+            let counts = if f.id == STATE_ID {
+                &mut later_state
+            } else {
+                &mut later
+            };
+            *counts.entry(k.clone()).or_default() += 1;
         }
     }
     for (k, n) in &later {
         out.push_str(&format!(
             "standards: {n} finding(s) in `{k}`, not clean yet (not enforced; its migration owns them)\n"
+        ));
+    }
+    for (k, n) in &later_state {
+        out.push_str(&format!(
+            "standards: {n} state finding(s) in `{k}`, not marked `state` yet (not enforced; its plan's batch owns them)\n"
         ));
     }
     out.push_str(&format!("standards: {failed} enforced finding(s)\n"));
@@ -304,6 +329,21 @@ fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Findin
         }
     }
     let mut hits = scan::scan(&parsed, &rules);
+    let relative = rel.to_string_lossy().into_owned();
+    let ctx = state::Ctx {
+        scan: &rules.scan,
+        hub: relative.starts_with("crates/hub/"),
+        rel: &relative,
+        test_file: is_test_path(&relative),
+        uses_sql: ["rusqlite", "WTx", ".sql()"]
+            .iter()
+            .any(|k| text.contains(k)),
+        stores: &table.store,
+        raw: &table.raw_graph,
+    };
+    if ctx.wanted() {
+        hits.extend(state::scan(&parsed, &ctx));
+    }
     hits.extend(allows::check(&parsed, table, krate));
     hits.into_iter()
         .map(|h| Finding {
@@ -316,6 +356,17 @@ fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Findin
         })
         .chain(too_long)
         .collect()
+}
+
+/// Whether the file at REL (relative to the repository) is test code as a whole: a `tests/` folder, a `tests.rs` or
+/// `…_tests.rs` file, a bench or a fuzz target.
+fn is_test_path(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or_default();
+    rel.contains("/tests/")
+        || rel.contains("/benches/")
+        || rel.contains("/fuzz_targets/")
+        || name == "tests.rs"
+        || name.ends_with("_tests.rs")
 }
 
 fn parse_failure(file: PathBuf, krate: &str, why: String) -> Finding {

@@ -692,6 +692,199 @@ fn open_options_open_fails_scan_like_clippy_does() {
     assert_eq!(at, ["4", "5"], "{out}");
 }
 
+/// The line numbers of the findings of RULE (`[state/RULE]`) in FILE of the fixture's hub crate, in order.
+fn state_lines(out: &str, file: &str, rule: &str) -> Vec<String> {
+    lines(
+        out,
+        &format!("crates/hub/stately/src/{file}"),
+        &format!("[state/{rule}]"),
+    )
+    .iter()
+    .map(|l| l.split(':').nth(1).unwrap().to_string())
+    .collect()
+}
+
+/// The state rules (data-flow design §5): each shown on its planted violations, and not on the code beside them.
+#[test]
+fn global_state_fails_but_atomics_and_a_value_set_once_pass() {
+    let ws = fixture();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    // LOCKED, SHARED, the thread_local! with a RefCell, Box::leak; not COUNT (an atomic) nor ONCE (a OnceLock<String>)
+    assert_eq!(
+        state_lines(&out, "globals.rs", "no-global-state"),
+        ["6", "7", "10", "15"],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_sleep_in_a_loop_is_a_poll_but_a_closure_in_it_is_not() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(state_lines(&out, "polls.rs", "no-poll"), ["5"], "{out}");
+}
+
+#[test]
+fn an_instant_in_a_map_is_a_ttl_cache() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(state_lines(&out, "ttl.rs", "no-ttl"), ["5"], "{out}");
+}
+
+#[test]
+fn blocking_calls_in_async_code_fail_but_awaits_and_closures_pass() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(
+        state_lines(&out, "asyncs.rs", "no-blocking-in-async"),
+        ["4", "5"],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_transition_is_a_plain_fn_and_a_change_is_built_only_in_it() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(
+        state_lines(&out, "transition.rs", "sync-transition"),
+        ["8", "18"],
+        "{out}"
+    );
+    assert_eq!(
+        state_lines(&out, "transition.rs", "publish-in-transition"),
+        ["14"],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_write_outside_the_stores_writer_fails_and_the_writer_and_the_schema_pass() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    // a write of `job`, a table no store names, SQL built at run time; the read, and the test module's scratch table, pass
+    assert_eq!(
+        state_lines(&out, "other.rs", "one-writer"),
+        ["4", "5", "6"],
+        "{out}"
+    );
+    assert!(
+        out.contains("write of table `job` outside the writer of store `jobs`"),
+        "{out}"
+    );
+    assert!(
+        out.contains("table `mystery`, which no `[[store]]` names"),
+        "{out}"
+    );
+    for pass in ["store.rs", "schema.rs"] {
+        assert!(state_lines(&out, pass, "one-writer").is_empty(), "{out}");
+    }
+}
+
+#[test]
+fn a_stores_database_is_named_only_by_its_owner() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(state_lines(&out, "other.rs", "one-door"), ["8"], "{out}");
+}
+
+#[test]
+fn raw_graph_writes_come_only_from_the_graphs_writers_and_a_kind_from_its_own() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(
+        state_lines(&out, "graph_bad.rs", "raw-graph-write"),
+        ["4", "4", "5"],
+        "{out}"
+    );
+    assert!(
+        state_lines(&out, "graph.rs", "raw-graph-write").is_empty(),
+        "{out}"
+    );
+    // graph_other.rs may write raw, but the kind `task` is graph.rs's: `note` has no store
+    assert_eq!(
+        state_lines(&out, "graph_other.rs", "one-writer"),
+        ["6"],
+        "{out}"
+    );
+    assert!(
+        state_lines(&out, "graph_other.rs", "raw-graph-write").is_empty(),
+        "{out}"
+    );
+}
+
+/// A crate not marked `state` has the state rules listed with a count, not enforced.
+#[test]
+fn state_findings_are_enforced_only_on_a_crate_marked_state() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(!out.contains("state finding(s) in `stately`"), "{out}");
+    let table = ws.path().join("standards.toml");
+    let text = get(&table).unwrap();
+    put(
+        &table,
+        text.replace(
+            "stately = { clean = true, state = true }",
+            "stately = { clean = true }",
+        ),
+    )
+    .unwrap();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        out.contains("state finding(s) in `stately`, not marked `state` yet"),
+        "{out}"
+    );
+    // the other findings of the crate stay as they were; the crate's state findings no longer count as enforced
+    assert!(out.contains("crates/hub/stately/src/polls.rs:5:"), "{out}");
+}
+
+/// The store map's own checks: a table named by two stores, and a path that does not exist.
+#[test]
+fn a_table_named_by_two_stores_and_a_missing_writer_fail_the_table() {
+    let ws = fixture();
+    let table = ws.path().join("standards.toml");
+    let text = get(&table).unwrap();
+    put(
+        &table,
+        format!(
+            "{text}\n[[store]]\nname = \"again\"\nowner = \"owner\"\nclass = \"derived\"\ntables = [\"job\"]\nwriters = [\"crates/hub/stately/src/gone.rs\"]\nversion = \"v\"\nrestart = \"r\"\n"
+        ),
+    )
+    .unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("the table `job` is named by two stores (`jobs` and `again`)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("store `again`: the path `crates/hub/stately/src/gone.rs` does not exist"),
+        "{out}"
+    );
+}
+
+/// `docs/develop/store.md` is generated from the rows: stale text is a finding, `--write` mends it.
+#[test]
+fn the_store_page_is_generated_from_the_store_map() {
+    let ws = fixture();
+    let page = ws.path().join("docs/develop/store.md");
+    let text = get(&page).unwrap();
+    assert!(
+        text.contains("| `jobs` | `owner` | source | `runtime.db` | 1 | `job` |"),
+        "{text}"
+    );
+    put(&page, "stale\n").unwrap();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        out.contains("docs/develop/store.md:1: [standards/clippy-config]"),
+        "{out}"
+    );
+    run(ws.path(), &["--write"]);
+    let (_, out) = run(ws.path(), &[]);
+    assert!(!out.contains("docs/develop/store.md"), "{out}");
+}
+
 /// The exit code of `cargo clippy ARGS` on the feature-gate fixture (its own temp target dir).
 fn clippy_on_feature_gate(args: &[&str]) -> i32 {
     let target = tempfile::tempdir().unwrap();

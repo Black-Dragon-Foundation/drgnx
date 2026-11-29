@@ -8,6 +8,7 @@ use stofn::proc::Command;
 use serde::Deserialize;
 
 use super::Finding;
+use super::stores::{self, RawGraph, Store};
 
 /// The rule ids the scanner implements (`scan.rs`).
 pub const SCAN_RULES: &[&str] = &[
@@ -24,6 +25,16 @@ pub const SCAN_RULES: &[&str] = &[
     "command-has-doc",
     "no-ui-observer",
     "no-dependency-list-api",
+    // the state rules (`state.rs`, data-flow design §5): enforced on a crate marked `state`
+    "no-global-state",
+    "no-poll",
+    "no-ttl",
+    "no-blocking-in-async",
+    "sync-transition",
+    "publish-in-transition",
+    "one-writer",
+    "one-door",
+    "raw-graph-write",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -35,6 +46,11 @@ pub struct Table {
     pub standard: Vec<Standard>,
     #[serde(default)]
     pub layer: Vec<Layer>,
+    /// The store map (`stores.rs`).
+    #[serde(default)]
+    pub store: Vec<Store>,
+    #[serde(default)]
+    pub raw_graph: RawGraph,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -44,6 +60,10 @@ pub struct Mark {
     pub clean: bool,
     #[serde(default)]
     pub ui: bool,
+    /// The crate has no finding of the state rules (`one-writer`, `no-global-state`, …): they are enforced on it. A
+    /// crate not marked yet has them listed, with a count, and its plan's batch fixes them.
+    #[serde(default)]
+    pub state: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,6 +117,11 @@ impl Table {
 
     pub fn is_ui(&self, krate: &str) -> bool {
         self.crates.get(krate).is_some_and(|m| m.ui)
+    }
+
+    /// Whether the state rules are enforced on KRATE.
+    pub fn is_state(&self, krate: &str) -> bool {
+        self.crates.get(krate).is_some_and(|m| m.state)
     }
 
     /// Every clippy lint the table denies: the rows' `lints`, and the disallowed-* lints when any row feeds them.
@@ -309,6 +334,7 @@ pub fn check(root: &Path, table: &Table, members: &[Member], separate: &[Member]
             ));
         }
     }
+    out.extend(stores::check(root, &table.store, &table.raw_graph, &names));
     out
 }
 
@@ -517,7 +543,7 @@ fn clippy_config(table: &Table, krate: Option<&str>, dropped: &[&str]) -> String
     s
 }
 
-/// The generated files: one clippy.toml in each clean crate, and the root's. Clippy reads the nearest clippy.toml
+/// The generated files: one clippy.toml in each clean crate, and the root's, and `docs/develop/store.md`. Clippy reads the nearest clippy.toml
 /// above a crate, so the root's carries the lists only once every member is clean; until then a crate not yet clean
 /// sees none (its findings are the scanner's report, and the freeze holds it).
 pub fn clippy_files(root: &Path, table: &Table, members: &[Member]) -> Vec<(PathBuf, String)> {
@@ -535,6 +561,13 @@ pub fn clippy_files(root: &Path, table: &Table, members: &[Member]) -> Vec<(Path
         files.push((
             m.dir.join("clippy.toml"),
             clippy_config(table, Some(&m.name), &external_expansions(&m.dir)),
+        ));
+    }
+    // the store map's page, a registry: it is written from the rows and compared like the configs
+    if !table.store.is_empty() {
+        files.push((
+            root.join("docs/develop/store.md"),
+            stores::doc(&table.store, &table.raw_graph),
         ));
     }
     files
