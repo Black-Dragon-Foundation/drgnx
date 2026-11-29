@@ -191,7 +191,8 @@ and for a pause in typing.
 
 A question asked right after an edit embeds the edited files' missing chunks first, within `search.fresh-ms`
 (150 ms by default; 0 turns it off). What doesn't fit is answered from the vectors there are, and the lag line says
-`N chunks newer than the vectors`.
+`pending: N chunks newer than the vectors`. Chunks without a vector yet are never silently missing: the lag line says
+`vectors: pending: N chunks in M files`, and exact, keyword and symbol search already find them.
 
 The engine stays up between requests (`search.engine.keep-warm`, `"always"` by default), so a question costs
 milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. With the default model

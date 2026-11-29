@@ -1235,7 +1235,7 @@ impl Hub {
         let mut out = wire_answer(&a, view);
         if newer > 0 {
             out.lag_line
-                .push_str(&format!("; {newer} chunks newer than the vectors"));
+                .push_str(&format!("; pending: {newer} chunks newer than the vectors"));
         }
         // clients print the label, not the 64 hex characters
         if let Some(hex) = &a.model

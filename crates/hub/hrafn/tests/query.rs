@@ -367,9 +367,18 @@ fn vector_route_and_lag_line() {
             .files_behind;
         assert!(behind >= 5, "{behind}");
         assert_eq!(a.lag.files_behind, behind);
+        let chunks = a.lag.chunks_behind;
+        assert!(chunks >= 1, "{chunks}");
         assert!(
-            a.lag_line().contains(&format!("{behind} files behind")),
+            a.lag_line()
+                .contains(&format!("pending: {chunks} chunks in {behind} files")),
             "{}",
+            a.lag_line()
+        );
+        assert!(
+            a.lag_line()
+                .contains("exact, keyword and symbol results are current"),
+            "the pending chunks are never silently missing: {}",
             a.lag_line()
         );
     })

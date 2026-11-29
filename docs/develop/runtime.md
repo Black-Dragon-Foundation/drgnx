@@ -1928,7 +1928,8 @@ hub's clock) without one, and started again, once, when it dies inside a request
   leaves the others' fresh; the cause decides, never a count (a first build or a branch switch is the backlog's).
   `search/query` embeds their missing keys (`hrafn::missing_of`, nothing of the rest) before the vector list, within
   `search.fresh-ms` (150 ms by default, from Task 33's 22–58 ms a key), with a chain of its own past the battery rule; a
-  request still in flight at the limit is dropped, and the lag line adds `N chunks newer than the vectors`. Tier 2
+  request still in flight at the limit is dropped, and the lag line adds `pending: N chunks newer than the vectors` (and `Answer::lag_line` says `vectors: pending: N chunks in M
+  files`, with exact, keyword and symbol results named as current). Tier 2
   embeds them before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits, and
   nothing clears them but their vectors.
 - **A key's failures (`key_state`, F6).** A batch a source fails is cut in halves until the one text it breaks on is

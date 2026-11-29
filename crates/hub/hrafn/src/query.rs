@@ -166,8 +166,10 @@ impl Answer {
                     .unwrap_or("no embedding model answered")
             ),
             Some(m) if l.files_behind == 0 => format!("vectors: current ({m}){stale}"),
+            // the chunks not yet embedded are still found by exact and keyword search, never silently missing
             Some(m) => format!(
-                "vectors: {} files behind ({m}); keyword and symbol results are current{stale}",
+                "vectors: pending: {} chunks in {} files ({m}); exact, keyword and symbol results are current{stale}",
+                l.chunks_behind.max(1),
                 l.files_behind
             ),
         }

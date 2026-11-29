@@ -54,8 +54,8 @@ empty prompt searches for it.
 The results are the same kind of list as **Search in Project**: one line per chunk (its first line of text), `RET` or a
 click jumps to the file at that line, and the preview follows the selection. The answer comes after the command
 returned, and the results list then takes the focus. The list header and the echo area say which model took part and
-what lags, in the hub's own words, for example "model granite-embedding-small-english-r2; vectors: 12 files behind
-(…); keyword and symbol results are current". Without a model ready it says why ("built-in model not downloaded") and
+what lags, in the hub's own words, for example "model granite-embedding-small-english-r2; vectors: pending: 40 chunks in 12 files
+(…); exact, keyword and symbol results are current". Without a model ready it says why ("built-in model not downloaded") and
 the keyword, symbol and path results are there at once; without a hub the echo area says why there is no answer.
 
 A hit in a file that changed since it was indexed is looked for again in the file as it is now (its first line, else its
