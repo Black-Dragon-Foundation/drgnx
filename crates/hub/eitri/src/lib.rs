@@ -23,7 +23,9 @@ mod trusted;
 mod write;
 
 pub use open::{Kind, Meta, Pinned, open_beneath, open_path, stat_beneath, stat_in};
-pub use read::{read_file, read_regular, read_string, read_under, read_under_string};
+pub use read::{
+    read_file, read_regular, read_regular_meta, read_string, read_under, read_under_string,
+};
 pub use trusted::{
     TrustedProgram, pin_system_owned_file, root_only_file, system_owned_file, trusted_program,
 };

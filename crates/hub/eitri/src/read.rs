@@ -6,8 +6,8 @@ use std::path::Path;
 use rustix::fs::{FileType, fstat};
 use rustix::io::Errno;
 
-use crate::FsError;
-use crate::open::{How, checked_rel, raw_open};
+use crate::open::{How, checked_rel, meta_of, raw_open};
+use crate::{FsError, Meta};
 
 /// Reads the regular file `rel` beneath `dir`: no link followed, never outside `dir`, at most `cap` bytes.
 ///
@@ -17,6 +17,28 @@ use crate::open::{How, checked_rel, raw_open};
 pub fn read_regular(dir: BorrowedFd<'_>, rel: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
     checked_rel(rel)?;
     let (fd, st) = open_regular(dir, rel)?;
+    read_all(&fd, &st, cap)
+}
+
+/// [`read_regular`], with the file's status as the descriptor that reads it gave it before the first byte and after the
+/// last: a change in between shows as two different statuses (a caller that trusts the bytes by status compares both).
+pub fn read_regular_meta(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    cap: u64,
+) -> Result<(Vec<u8>, Meta, Meta), FsError> {
+    checked_rel(rel)?;
+    let (fd, st) = open_regular(dir, rel)?;
+    let bytes = read_all(&fd, &st, cap)?;
+    let after = fstat(&fd)?;
+    Ok((bytes, meta_of(&st), meta_of(&after)))
+}
+
+fn read_all(
+    fd: &std::os::fd::OwnedFd,
+    st: &rustix::fs::Stat,
+    cap: u64,
+) -> Result<Vec<u8>, FsError> {
     let limit = cap.saturating_add(1);
     let hint = u64::try_from(st.st_size).unwrap_or(0).min(cap).min(1 << 20);
     let mut out = Vec::with_capacity(hint as usize + 1);
@@ -26,7 +48,7 @@ pub fn read_regular(dir: BorrowedFd<'_>, rel: &Path, cap: u64) -> Result<Vec<u8>
         if want == 0 {
             break;
         }
-        let n = match rustix::io::read(&fd, &mut buf[..want]) {
+        let n = match rustix::io::read(fd, &mut buf[..want]) {
             Ok(0) => break,
             Ok(n) => n,
             Err(Errno::INTR) => continue,
