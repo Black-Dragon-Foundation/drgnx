@@ -310,7 +310,7 @@ fn an_agent_connection_cannot_bind() {
         json!({"id": 2, "method": "outside/unbind", "params": {"id": "binding:claude-0123456789ab"}}),
         json!({"id": 3, "method": "outside/bindings", "params": {}}),
     ] {
-        match crate::dispatch::prelude(Class::Agent, 1, None, &line.to_string()) {
+        match crate::dispatch::prelude(Class::Agent, 1, &line.to_string()) {
             Err(crate::dispatch::ErrorAnswerOrDrop::Refused(r)) => {
                 assert_eq!(r.error.code, ErrorCode::NotAllowed, "{line}")
             }

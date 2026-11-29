@@ -115,8 +115,6 @@ pub struct Front {
     refusals: Mutex<Refusals>,
     /// work.db's `meta.schema` at the last look (0: none).
     schema: AtomicU32,
-    /// work.db's schema while it is newer than this hub's, else 0.
-    read_only: AtomicU32,
     /// work.db's `kv.instance` and `kv.reset` at the last look (`status.store`).
     store_marks: Mutex<(Option<String>, Option<String>)>,
     stop: Notify,
@@ -237,7 +235,6 @@ impl Front {
             tool_list,
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
-            read_only: AtomicU32::new(0),
             store_marks: Mutex::new((None, None)),
             stop: Notify::new(),
             restart: AtomicBool::new(false),
@@ -276,38 +273,22 @@ impl Front {
         self.mcp.end_outside();
     }
 
-    /// work.db's schema is SCHEMA now (0: no file): read-only while it is newer than this hub's.  Logged when that
-    /// changes.
+    /// work.db's schema is SCHEMA now (0: no file).  A file of another schema than this hub's is not opened: the writer
+    /// answers not-ready, and the file is deleted and made again at the next start.
     pub fn set_schema(&self, schema: u32) {
-        self.schema.store(schema, Ordering::Relaxed);
-        let ro = if schema > registry::SCHEMA { schema } else { 0 };
-        let was = self.read_only.swap(ro, Ordering::Relaxed);
-        if was != ro {
-            if ro > 0 {
-                tracing::warn!(
-                    schema,
-                    "work.db is schema {schema}, newer than this hub's {}: read-only (methods that write are refused)",
-                    registry::SCHEMA
-                );
-            } else {
-                tracing::info!(
-                    schema,
-                    "work.db is of this hub's schema again: writes allowed"
-                );
-            }
+        let was = self.schema.swap(schema, Ordering::Relaxed);
+        if was != schema && schema != 0 && schema != registry::SCHEMA {
+            tracing::warn!(
+                schema,
+                "work.db is schema {schema}, not this hub's {}: it is deleted and made again at the next start",
+                registry::SCHEMA
+            );
         }
     }
 
     /// work.db's `kv.instance` and `kv.reset` (none: the file has none yet): `status.store`'s `instance` and `reset`.
     pub fn note_store_marks(&self, instance: Option<String>, reset: Option<String>) {
         *saman::lock(&self.store_marks) = (instance, reset);
-    }
-
-    pub fn read_only(&self) -> Option<u32> {
-        match self.read_only.load(Ordering::Relaxed) {
-            0 => None,
-            n => Some(n),
-        }
     }
 
     /// Wait until `shutdown` or `restart` (or restart-when-idle) asks the hub to stop: how it should end.
@@ -371,7 +352,6 @@ impl Front {
             records: Some(u64::from(registry::RECORDS)),
             drgnx_version: Some(COMMIT.into()),
             schema: Some(u64::from(schema)),
-            read_only: self.read_only().map(u64::from),
             store: Some(self.store_status(schema)),
             mcp: Some(self.mcp.status()),
             runtime: Some(Runtime {
@@ -555,8 +535,7 @@ impl Front {
         let mut st = StoreStatus {
             schema: u64::from(schema),
             writer: match schema {
-                s if s == norn::store::SCHEMA => WriterState::Ready,
-                s if s > norn::store::SCHEMA => WriterState::ReadOnly,
+                s if s == registry::SCHEMA => WriterState::Ready,
                 _ => WriterState::NotReady,
             },
             writes: self.writer.signals.writes(),
@@ -585,7 +564,6 @@ impl Front {
             let open = ws.last_open;
             st.writer = match &open {
                 Some(OpenOutcome::Ready { .. }) => WriterState::Ready,
-                Some(OpenOutcome::ReadOnly { .. }) => WriterState::ReadOnly,
                 _ => WriterState::NotReady,
             };
             if let Some(OpenOutcome::Failed(why)) = open {
@@ -607,7 +585,7 @@ impl Front {
     /// is `internal`; a refusal of its own, such as a wrong proof, is counted like the dispatcher's).  A
     /// notification is dispatched and never answered.
     pub async fn line(&self, s: &mut Session, out: &Arc<Outbox>, text: &str) {
-        let call = match dispatch::prelude(s.class, s.proto, self.read_only(), text) {
+        let call = match dispatch::prelude(s.class, s.proto, text) {
             Ok(c) => c,
             Err(ErrorAnswerOrDrop::Drop(why)) => {
                 tracing::info!(conn = s.conn, "dropped {why}");
@@ -1450,22 +1428,19 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_schema_is_read_only_until_it_is_not() {
+    fn a_file_of_another_schema_is_not_ready_and_never_read_only() {
         let dir = tempfile::tempdir().unwrap();
         let f = front(dir.path());
-        f.set_schema(6);
-        assert_eq!(f.read_only(), None);
-        f.set_schema(99);
-        assert_eq!(f.read_only(), Some(99));
+        for schema in [6, 99] {
+            f.set_schema(schema);
+            let v = serde_json::to_value(f.status()).unwrap();
+            assert_eq!(v["schema"], json!(schema));
+            assert_eq!(v["store"]["writer"], json!("not-ready"));
+            assert!(v.get("read_only").is_none(), "{v}");
+        }
+        f.set_schema(registry::SCHEMA);
         let v = serde_json::to_value(f.status()).unwrap();
-        assert_eq!(
-            (v["read_only"].clone(), v["schema"].clone()),
-            (json!(99), json!(99))
-        );
-        f.set_schema(6);
-        assert_eq!(f.read_only(), None);
-        f.set_schema(0);
-        assert_eq!(f.read_only(), None);
+        assert_eq!(v["store"]["writer"], json!("ready"));
     }
 
     #[test]

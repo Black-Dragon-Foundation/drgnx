@@ -36,8 +36,6 @@ pub enum CoordError {
     /// The store is not open, with the text that says why: the graph writer's opening rule's text (a busy file, a
     /// schema below 6, a failed migration's reason).
     NotReady(String),
-    /// The file is a newer schema than this writer knows: readable, never written.
-    ReadOnly { schema: u32 },
     /// Another writer held the database past the busy timeout, or a batch's `COMMIT` failed (retry).
     Busy,
     /// The request is refused (a writer's own rule), with its text.
@@ -50,12 +48,6 @@ impl fmt::Display for CoordError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CoordError::NotReady(text) => f.write_str(text),
-            CoordError::ReadOnly { schema } => {
-                write!(
-                    f,
-                    "work.db is schema {schema}, newer than this drgnx: read-only"
-                )
-            }
             CoordError::Busy => write!(f, "work.db is busy"),
             CoordError::Refused(text) => f.write_str(text),
             CoordError::Sql(text) => write!(f, "sql: {text}"),
@@ -87,7 +79,6 @@ impl From<WriteError> for CoordError {
             WriteError::Refused(text) => CoordError::Refused(text),
             WriteError::Conflict(v) => CoordError::Refused(format!("conflict: {v}")),
             WriteError::Retryable(_) => CoordError::Busy,
-            WriteError::ReadOnly { schema } => CoordError::ReadOnly { schema },
             WriteError::NotReady(text) => CoordError::NotReady(text),
             WriteError::Closed => CoordError::Sql("the store is closed".into()),
             WriteError::Sql(text) => CoordError::Sql(text),
@@ -198,41 +189,33 @@ impl CoordDb {
             Some(OpenOutcome::NotReady(text) | OpenOutcome::Failed(text)) => {
                 CoordError::NotReady(text)
             }
-            Some(OpenOutcome::ReadOnly { schema }) => CoordError::ReadOnly { schema },
             Some(OpenOutcome::Ready { .. }) | None => {
                 CoordError::NotReady("work.db is not open yet".into())
             }
         }
     }
 
-    /// Whether the writer has opened the file (or found it newer: readable).
-    fn open_for(&self, for_write: bool) -> bool {
+    /// Whether the writer has opened the file.
+    fn open_for(&self) -> bool {
         let s = self.graph.status();
-        match s.last_open {
-            Some(OpenOutcome::Ready { .. }) => s.open,
-            Some(OpenOutcome::ReadOnly { .. }) => !for_write,
-            _ => false,
-        }
+        matches!(s.last_open, Some(OpenOutcome::Ready { .. })) && s.open
     }
 
     /// The store is open for FOR_WRITE, else the writer's tick (its opening rule again) and a look once more: a
     /// work.db made or migrated since the last tick is used at once, not at the next tick.  Every write and read goes
     /// through here, the front's methods and the coordination tools alike.
-    async fn gate(&self, for_write: bool) -> Result<(), CoordError> {
-        if !self.open_for(for_write) {
+    async fn gate(&self) -> Result<(), CoordError> {
+        if !self.open_for() {
             self.graph.tick().await;
         }
-        if self.open_for(for_write) {
+        if self.open_for() {
             return Ok(());
-        }
-        if for_write && let Some(OpenOutcome::ReadOnly { schema }) = self.graph.status().last_open {
-            return Err(CoordError::ReadOnly { schema });
         }
         Err(self.closed())
     }
 
     async fn reader(&self) -> Result<Handle, CoordError> {
-        self.gate(false).await?;
+        self.gate().await?;
         let got = saman::lock(&self.state).handle.clone();
         if let Some(h) = got {
             return Ok(h);
@@ -254,7 +237,7 @@ impl CoordDb {
         meta: TxMeta,
         f: impl FnOnce(&mut WTx<'_>) -> Result<R, CoordError> + Send + 'static,
     ) -> Result<R, CoordError> {
-        self.gate(true).await?;
+        self.gate().await?;
         let slot: Arc<Mutex<Option<Result<R, CoordError>>>> = Arc::new(Mutex::new(None));
         let theirs = slot.clone();
         let out = self

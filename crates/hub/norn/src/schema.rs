@@ -15,9 +15,9 @@ use urdr::Connection;
 use urdr::graph::schema::{GRAPH_DDL, SENTINEL};
 use urdr::graph::{OpenOutcome, OpenRule};
 
-/// The schema this module makes: above every number the migrations it replaced went to (7 to 19), so a file they made
-/// is of another schema and is deleted.
-pub const SCHEMA: u32 = 20;
+/// The schema this module makes: the wire's number (`runstav::registry::SCHEMA`, above every number the migrations it
+/// replaced went to, 7 to 19, so a file they made is of another schema and is deleted).
+pub const SCHEMA: u32 = runstav::registry::SCHEMA;
 
 /// The read views' level (`kv` `compat-read`).
 pub const COMPAT_READ: u32 = 6;

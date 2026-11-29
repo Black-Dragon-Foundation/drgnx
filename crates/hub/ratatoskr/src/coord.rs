@@ -715,38 +715,17 @@ mod tests {
     }
 
     #[test]
-    fn not_ready_is_internal_with_its_text() {
+    fn a_file_of_another_schema_is_made_again_and_the_first_write_goes_through() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
+            // a file of another schema is there when the hub starts: it is deleted and made again, never opened
             let file = dir.path().join("work.db");
-            let w = writer(dir.path());
-            // a file of another schema put in place while the hub runs: the opening rule's text, as an internal error
-            // (the next start deletes it)
-            let other = dir.path().join("other.db");
-            norn::schema::make_file(&other).unwrap();
-            urdr::Connection::open(&other)
+            norn::schema::make_file(&file).unwrap();
+            urdr::Connection::open(&file)
                 .unwrap()
                 .execute("update kv set value = '5' where key = 'schema'", [])
                 .unwrap();
-            let replace = |next: &std::path::Path| {
-                for ext in ["-wal", "-shm"] {
-                    annall::done(
-                        std::fs::remove_file(dir.path().join(format!("work.db{ext}"))),
-                        "std::fs::remove_file",
-                    );
-                }
-                eitri::fs::rename(next, &file).unwrap();
-            };
-            replace(&other);
-            let e = call(&w, "cards/settle", json!({"card": 1, "choice": "ok"}))
-                .await
-                .unwrap_err();
-            assert_eq!(e.code, ErrorCode::Internal);
-            assert!(
-                e.message.starts_with("work.db is schema 5, not "),
-                "{}",
-                e.message
-            );
+            let w = writer(dir.path());
             assert_eq!(w.signals.writes(), 0);
             // another method's params come back
             assert!(
@@ -754,16 +733,6 @@ mod tests {
                     .await
                     .is_err()
             );
-            // once a file of this schema is there, the next write goes through (no tick needed)
-            let next = dir.path().join("next.db");
-            norn::schema::make_file(&next).unwrap();
-            for ext in ["-wal", "-shm"] {
-                annall::done(
-                    std::fs::remove_file(dir.path().join(format!("work.db{ext}"))),
-                    "std::fs::remove_file",
-                );
-            }
-            eitri::fs::rename(&next, &file).unwrap();
             let sent = call(
                 &w,
                 "messages/send",

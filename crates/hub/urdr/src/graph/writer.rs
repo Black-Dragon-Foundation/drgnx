@@ -55,10 +55,6 @@ pub enum OpenOutcome {
     },
     /// Re-tried at each [`WriterHandle::tick`]; writes answer [`WriteError::NotReady`] with the text.
     NotReady(String),
-    /// A newer schema: writes answer [`WriteError::ReadOnly`].
-    ReadOnly {
-        schema: u32,
-    },
     /// Never re-tried until the process restarts; writes answer [`WriteError::NotReady`] with the reason.
     Failed(String),
 }
@@ -79,10 +75,6 @@ pub enum WriteError {
     Conflict(serde_json::Value),
     /// The batch's `COMMIT` failed: nothing of it was written; a retry may succeed.
     Retryable(String),
-    /// The file is a newer schema: readable, never written.
-    ReadOnly {
-        schema: u32,
-    },
     /// The store is not open (the rule's text), or its opening failed for good (the reason).
     NotReady(String),
     /// The writer thread is gone.
@@ -96,12 +88,6 @@ impl fmt::Display for WriteError {
             WriteError::Refused(text) | WriteError::NotReady(text) => f.write_str(text),
             WriteError::Conflict(v) => write!(f, "conflict: {v}"),
             WriteError::Retryable(text) => write!(f, "the write was not committed ({text}); retry"),
-            WriteError::ReadOnly { schema } => {
-                write!(
-                    f,
-                    "the store is schema {schema}, newer than this drgnx: read-only"
-                )
-            }
             WriteError::Closed => f.write_str("the store is closed"),
             WriteError::Sql(text) => write!(f, "sql: {text}"),
         }
@@ -651,7 +637,7 @@ impl State {
             }
         };
         let schema = match outcome {
-            OpenOutcome::Ready { schema } | OpenOutcome::ReadOnly { schema } => schema,
+            OpenOutcome::Ready { schema } => schema,
             _ => 0,
         };
         let open = matches!(outcome, OpenOutcome::Ready { .. });
@@ -668,7 +654,7 @@ impl State {
     fn tick(&mut self) {
         match &self.outcome {
             Some(OpenOutcome::Failed(_)) => {}
-            Some(OpenOutcome::Ready { .. } | OpenOutcome::ReadOnly { .. }) => {
+            Some(OpenOutcome::Ready { .. }) => {
                 let now = file_id(&self.path);
                 if now.is_none() || now != self.id {
                     self.open();
@@ -682,9 +668,6 @@ impl State {
     fn writable(&self) -> Result<(), WriteError> {
         match (&self.outcome, &self.conn) {
             (Some(OpenOutcome::Ready { .. }), Some(_)) => Ok(()),
-            (Some(OpenOutcome::ReadOnly { schema }), _) => {
-                Err(WriteError::ReadOnly { schema: *schema })
-            }
             (Some(OpenOutcome::NotReady(text) | OpenOutcome::Failed(text)), _) => {
                 Err(WriteError::NotReady(text.clone()))
             }
@@ -1621,23 +1604,6 @@ pub(crate) mod tests {
                 vec![2],
                 "the new file at the path is written"
             );
-            stop(w).await;
-        })
-    }
-
-    #[test]
-    fn a_newer_schema_is_read_only() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let rule: OpenRule =
-                Arc::new(|_: &mut Connection, _: &Path| OpenOutcome::ReadOnly { schema: 8 });
-            let (w, h) = Writer::spawn(dir.path().join("work.db"), opts(256, 1), rule).unwrap();
-            assert_eq!(
-                h.write(meta(), put(1)).await,
-                Err(WriteError::ReadOnly { schema: 8 })
-            );
-            assert_eq!(h.status().schema, 8);
-            assert!(!h.status().open);
             stop(w).await;
         })
     }

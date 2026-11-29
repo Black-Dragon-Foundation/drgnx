@@ -98,7 +98,6 @@ fn fail(e: WriteError) -> Error {
     let (code, message) = match &e {
         WriteError::Refused(text) => (ErrorCode::InvalidParams, text.clone()),
         WriteError::Conflict(_) => (ErrorCode::InvalidParams, e.to_string()),
-        WriteError::ReadOnly { .. } => (ErrorCode::Schema, e.to_string()),
         WriteError::Retryable(_) => (ErrorCode::Internal, "work.db is busy; retry".into()),
         WriteError::NotReady(text) => (ErrorCode::Internal, text.clone()),
         WriteError::Closed | WriteError::Sql(_) => {
