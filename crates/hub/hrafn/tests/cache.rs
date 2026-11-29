@@ -490,6 +490,30 @@ fn the_centre_is_the_mean_of_the_first_sample_and_every_sign_bit_follows_it() {
     })
 }
 
+/// The eval measures centring both ways (`eval run --no-centre`): a cache told not to centre keeps its sign bits around
+/// zero and makes no centre whatever the sample, and one told to again takes the centre from the next write.
+#[test]
+fn centring_can_be_turned_off_for_a_cache_and_on_again() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let c = writer(dir.path());
+        c.set_centring(false).await.unwrap();
+        let rows: Vec<_> = (0..300u16).map(|n| (key16(n), v(positive(n)))).collect();
+        c.put(KeyKind::Chunk, DIMS, &rows).await.unwrap();
+        assert_eq!(c.centre().await.unwrap(), None, "no centre was made");
+        let got = c.get(KeyKind::Chunk, &[key16(0)]).await.unwrap();
+        assert_eq!(bits_of(&got[0]), 0b1111, "the bits stay around zero");
+        c.set_centring(true).await.unwrap();
+        c.put(KeyKind::Chunk, DIMS, &[(key16(300), v(positive(300)))])
+            .await
+            .unwrap();
+        assert!(
+            c.centre().await.unwrap().is_some(),
+            "the next write makes the centre"
+        );
+    })
+}
+
 /// A query's sign bits are taken around the same centre, its int8 values and scale are not touched; with no centre (or
 /// one of another size) it is `quantize`.
 #[test]

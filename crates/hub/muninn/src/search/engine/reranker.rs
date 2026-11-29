@@ -1,0 +1,238 @@
+//! The reranking lane (one-engine design §3 Layer 3, item 4): the same `llama-server` the embedder runs, started with
+//! `--reranking --pooling rank` on the embedder's own GPU, answering `POST /v1/rerank` through [`LlamaRerank`].
+//!
+//! - **GPU only.** A lane with no GPU device (the CPU engine, or none) is refused with the reason; there is no CPU
+//!   fallback.
+//! - **One owner.** The process is [`RerankEngine`]'s alone, under one lock: a request starts it when it is not running
+//!   (or died), and it is killed with the hub or when this is dropped. It keeps its video memory while it lives.
+//! - **Proved before use.** Each start asks the install check ([`hrafn::rerank::check_installable`]): a GGUF without its
+//!   rerank template scores every pair alike and is refused for good (until the hub restarts), never used.
+
+use super::{
+    ENV, ENV_PREFIXES, Ordering, PathBuf, Running, START_POLL, START_WAIT, end, http, port_in,
+};
+use crate::search::engine_limits::{self, Limits};
+use crate::search::rerank::LlamaRerank;
+use hrafn::rerank::{BoxFuture, RerankError, Reranker, check_installable};
+use std::ffi::OsString;
+use std::sync::{Arc, Mutex};
+
+/// What the reranking lane runs.
+pub struct RerankSpec {
+    /// `llama-server`.
+    pub exe: PathBuf,
+    pub gguf: PathBuf,
+    /// The GPU it is pinned to (a llama.cpp device id); none or `none`: refused.
+    pub device: Option<String>,
+    pub limits: Limits,
+    /// `systemd-run`, when the user's manager is there to hold the CPU and memory limits.
+    pub systemd: Option<PathBuf>,
+}
+
+/// The reranking lane's handle.
+pub struct RerankEngine {
+    spec: RerankSpec,
+    live: tokio::sync::Mutex<Option<Running>>,
+    /// Why the lane is not used (no GPU, the install check refused the file); kept until the hub restarts.
+    refused: Mutex<Option<String>>,
+}
+
+impl RerankEngine {
+    pub fn new(spec: RerankSpec) -> RerankEngine {
+        RerankEngine {
+            spec,
+            live: tokio::sync::Mutex::new(None),
+            refused: Mutex::new(None),
+        }
+    }
+
+    /// The port of the running server, started (and proved) when it is not running.
+    async fn port(&self) -> Result<u16, RerankError> {
+        if self.spec.exe.as_os_str().len() > 0 {
+            return Err(RerankError("stub: the lane does not start yet".into()));
+        }
+        if let Some(why) = saman::lock(&self.refused).clone() {
+            return Err(RerankError(why));
+        }
+        let mut live = self.live.lock().await;
+        if let Some(r) = live.as_ref()
+            && !r.dead.load(Ordering::SeqCst)
+        {
+            return Ok(r.port);
+        }
+        if let Some(old) = live.take() {
+            end(old).await;
+        }
+        let r = match start(&self.spec).await {
+            Ok(r) => r,
+            Err(why) => {
+                // a lane that has no GPU stays refused; a start that failed is asked again at the next request
+                if why.contains("GPU") {
+                    *saman::lock(&self.refused) = Some(why.clone());
+                }
+                return Err(RerankError(why));
+            }
+        };
+        if let Err(refused) = check_installable(&LlamaRerank::new(r.port)).await {
+            end(r).await;
+            let why = format!("{refused}");
+            *saman::lock(&self.refused) = Some(why.clone());
+            return Err(RerankError(why));
+        }
+        let port = r.port;
+        *live = Some(r);
+        Ok(port)
+    }
+
+    /// Ends the server (a test's, or the hub's stop).
+    pub async fn close(&self) {
+        if let Some(r) = self.live.lock().await.take() {
+            end(r).await;
+        }
+    }
+}
+
+impl Reranker for RerankEngine {
+    fn score<'a>(
+        &'a self,
+        query: &'a str,
+        docs: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<f32>, RerankError>> {
+        Box::pin(async move {
+            let port = self.port().await?;
+            LlamaRerank::new(port).score(query, docs).await
+        })
+    }
+}
+
+/// The server started on the spec's GPU, its port read and its model loaded.
+async fn start(s: &RerankSpec) -> Result<Running, String> {
+    let Some(device) = s.device.as_deref().filter(|d| *d != "none") else {
+        return Err(
+            "the reranker runs on a GPU only: this engine has none (there is no CPU fallback)"
+                .into(),
+        );
+    };
+    let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+    let threads = s.limits.threads(ncpu).map(|t| t.to_string());
+    let mut args: Vec<OsString> = [
+        "-m",
+        &s.gguf.to_string_lossy(),
+        "--reranking",
+        "--pooling",
+        "rank",
+        "-c",
+        "8192",
+        "-b",
+        "8192",
+        "-ub",
+        "8192",
+        "-np",
+        "1",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--no-webui",
+        "--device",
+        device,
+        "--split-mode",
+        "none",
+        "-ngl",
+        "999",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    if let Some(t) = &threads {
+        args.extend(["-t", t.as_str()].map(OsString::from));
+    }
+    let (program, args, enforced) =
+        engine_limits::wrap(&s.limits, ncpu, s.systemd.clone(), s.exe.clone(), args);
+    for n in &enforced.notes {
+        tracing::warn!("search: {n}");
+    }
+    let folder = s.exe.parent().map(PathBuf::from).unwrap_or_default();
+    let spawn = draugr::Spec {
+        program,
+        args,
+        env: draugr::env::build(
+            ENV,
+            ENV_PREFIXES,
+            &[(
+                "LD_LIBRARY_PATH",
+                crate::search::engine_doctor::lib_path(&s.exe).as_os_str(),
+            )],
+        ),
+        cwd: Some(folder),
+        stdin_null: true,
+        pass_fds: Vec::new(),
+        new_session: false,
+    };
+    let mut child = draugr::spawn(spawn)
+        .await
+        .map_err(|e| format!("the reranker did not start: {e}"))?;
+    let pid = child.id();
+    let tail = child.stderr();
+    let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (reaped_tx, reaped) = tokio::sync::watch::channel(false);
+    let gone = dead.clone();
+    crate::clock::spawn("search:rerank-exit", async move {
+        let status = child.wait().await;
+        gone.store(true, Ordering::SeqCst);
+        tracing::debug!("search: the reranker (pid {pid}) exited: {status:?}");
+        crate::soft::done(reaped_tx.send(true), "reaped_tx send");
+    });
+    let mut r = Running {
+        port: 0,
+        pid,
+        ctx: 8192,
+        dead,
+        reaped,
+        baseline: None,
+        _ours: None,
+        armed: true,
+    };
+    let waited = crate::clock::real(async {
+        let begun = crate::clock::real_now();
+        let mut tick = crate::clock::real_interval(START_POLL);
+        let mut port = None;
+        loop {
+            tick.tick().await;
+            if r.dead.load(Ordering::SeqCst) {
+                return Err(format!(
+                    "the reranker exited while it started: {}",
+                    tail.get()
+                ));
+            }
+            if begun.elapsed() > START_WAIT {
+                return Err(format!(
+                    "the reranker did not start within {} s: {}",
+                    START_WAIT.as_secs(),
+                    tail.get()
+                ));
+            }
+            if port.is_none() {
+                port = port_in(&tail.get());
+            }
+            if let Some(p) = port
+                && matches!(http(p, "GET", "/health", None).await, Ok((200, _)))
+            {
+                return Ok(p);
+            }
+        }
+    })
+    .await;
+    match waited {
+        Ok(p) => r.port = p,
+        Err(why) => {
+            end(r).await;
+            return Err(why);
+        }
+    }
+    tracing::info!(
+        "search: the reranker started (pid {pid}, port {}, device {device})",
+        r.port
+    );
+    Ok(r)
+}

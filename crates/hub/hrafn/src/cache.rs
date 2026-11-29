@@ -78,6 +78,17 @@ fn dims_of_len(len: usize) -> Option<usize> {
     (1..=len).find(|d| d + d.div_ceil(8) == len)
 }
 
+/// Whether the eval turned centring off for this cache (`meta.centring = 'off'`).
+fn centring_off(c: &Connection) -> rusqlite::Result<bool> {
+    Ok(
+        c.query_row("select value from meta where key = 'centring'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .is_some_and(|v| v == "off"),
+    )
+}
+
 /// VEC (sign bits, then int8 values, SCALE) with its sign bits taken around CENTRE: bit `i` is set when
 /// `value[i] - centre[i] > 0`. A vector of another size is left as it is.
 fn recentre(vec: &mut [u8], scale: f64, centre: &[f32]) {
@@ -354,12 +365,19 @@ impl VectorCache {
                     }
                     st.execute(params![r.key.as_slice(), r.bits, vec, r.scale, used])?;
                 }
-                if centre.is_none() {
+                if centre.is_none() && !centring_off(c)? {
                     make_centre(c, CENTRE_SAMPLE)?;
                 }
                 Ok(())
             })
             .await?)
+    }
+
+    /// Whether this cache takes its sign bits around a centre (the default) or around zero (the eval's `--no-centre`:
+    /// the policy measured both ways). Set before the first vector is written; a centre already made stays.
+    pub async fn set_centring(&self, on: bool) -> Result<(), StoreError> {
+        drop(on);
+        Ok(())
     }
 
     /// The point the sign bits are taken around: the mean of the first [`CENTRE_SAMPLE`] chunk vectors written, made

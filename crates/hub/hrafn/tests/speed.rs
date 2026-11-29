@@ -134,6 +134,183 @@ async fn compare(r: &Repo, what: &str, qs: &[ExactQuery]) -> (Duration, Duration
     (on, off)
 }
 
+/// The grams a need reads, in the order the index's evaluation reads them (`ngram/seg.rs` `eval`).
+fn grams_of(n: &hrafn::ngram::Need, out: &mut Vec<u32>) {
+    use hrafn::ngram::Need;
+    match n {
+        Need::Any => {}
+        Need::All(g) => out.extend(g),
+        Need::And(p) | Need::Or(p) => p.iter().for_each(|x| grams_of(x, out)),
+        Need::Folded(i) => grams_of(i, out),
+    }
+}
+
+fn varints(bytes: &[u8]) -> Vec<i64> {
+    let (mut out, mut v, mut shift, mut prev) = (Vec::new(), 0u64, 0u32, 0i64);
+    for b in bytes {
+        v |= u64::from(b & 0x7f) << shift;
+        if b & 0x80 != 0 {
+            shift += 7;
+        } else {
+            prev += v as i64;
+            out.push(prev);
+            (v, shift) = (0, 0);
+        }
+    }
+    out
+}
+
+/// Measure only: the first hit's time inside the index's candidate lookup (`seg::candidates`) and the scan's. The
+/// lookup is repeated here step by step on the same tables, each step timed, so nothing of the product changes.
+async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
+    use std::collections::BTreeSet;
+    // the snapshot: the kept one (what every query after the first takes)
+    let mut snap_t = Vec::new();
+    for _ in 0..ROUNDS {
+        let began = stund::real::instant();
+        let kept = r.store.snapshot(View::Base).await.unwrap();
+        drop(kept);
+        snap_t.push(began.elapsed());
+    }
+    say(&format!(
+        "profile: snapshot taken (kept) p95 {:?}",
+        p95(snap_t)
+    ));
+    let snap = r.store.snapshot(View::Base).await.unwrap();
+    for query in queries.iter().take(2) {
+        let n = need(query);
+        let mut grams = Vec::new();
+        grams_of(&n, &mut grams);
+        say(&format!(
+            "profile: need of {:?} is {} grams in order {:?}; shape {:?}",
+            query.pattern,
+            grams.len(),
+            grams,
+            std::mem::discriminant(&n)
+        ));
+        let g2 = grams.clone();
+        let lines: Vec<String> = r
+            .store
+            .handle()
+            .read(move |c| {
+                let mut out = Vec::new();
+                let t = stund::real::instant();
+                let segs: Vec<i64> = c
+                    .prepare("select id from ngram_seg")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                out.push(format!("segments: {} listed in {:?}", segs.len(), t.elapsed()));
+                let levels: Vec<(i64, i64)> = c
+                    .prepare("select level, count(*) from ngram_seg group by level order by level")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                out.push(format!("segments by level (level, count): {levels:?}"));
+                let mut get = c.prepare("select ids from ngram_post where seg = ?1 and gram = ?2")?;
+                let mut acc: Option<BTreeSet<i64>> = None;
+                let (mut t_sql, mut t_dec, mut t_set, mut t_and) = (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO);
+                let (mut calls, mut rows_n, mut bytes_n, mut ids_n) = (0u64, 0u64, 0u64, 0u64);
+                for g in &g2 {
+                    let (mut g_ids, mut g_rows, mut g_bytes) = (0u64, 0u64, 0u64);
+                    let tg = stund::real::instant();
+                    let mut holders = BTreeSet::new();
+                    for seg in &segs {
+                        let t = stund::real::instant();
+                        calls += 1;
+                        let mut rows = get.query(rusqlite::params![seg, i64::from(*g)])?;
+                        let mut raw: Vec<Vec<u8>> = Vec::new();
+                        while let Some(row) = rows.next()? {
+                            raw.push(row.get::<_, Vec<u8>>(0)?);
+                        }
+                        t_sql += t.elapsed();
+                        for bytes in raw {
+                            g_rows += 1;
+                            g_bytes += bytes.len() as u64;
+                            let t = stund::real::instant();
+                            let ids = varints(&bytes);
+                            t_dec += t.elapsed();
+                            g_ids += ids.len() as u64;
+                            let t = stund::real::instant();
+                            holders.extend(ids);
+                            t_set += t.elapsed();
+                        }
+                    }
+                    rows_n += g_rows;
+                    bytes_n += g_bytes;
+                    ids_n += g_ids;
+                    let t = stund::real::instant();
+                    acc = Some(match acc.take() {
+                        None => holders,
+                        Some(a) => a.intersection(&holders).copied().collect(),
+                    });
+                    t_and += t.elapsed();
+                    out.push(format!(
+                        "gram {g:#010x}: {g_rows} rows, {g_bytes} bytes, {g_ids} ids, {:?}; running intersection {}",
+                        tg.elapsed(),
+                        acc.as_ref().map_or(0, BTreeSet::len)
+                    ));
+                    if acc.as_ref().is_some_and(BTreeSet::is_empty) {
+                        break;
+                    }
+                }
+                out.push(format!(
+                    "postings: {calls} lookups, {rows_n} rows, {bytes_n} bytes, {ids_n} ids; sql {t_sql:?}, decode {t_dec:?}, set inserts {t_set:?}, intersections {t_and:?}"
+                ));
+                let t = stund::real::instant();
+                let total: i64 = c.query_row("select count(*) from ngram_blob", [], |r| r.get(0))?;
+                out.push(format!("count(*) of ngram_blob = {total}: {:?}", t.elapsed()));
+                let ids = acc.unwrap_or_default();
+                let t = stund::real::instant();
+                let mut name = c.prepare("select blob from ngram_blob where id = ?1")?;
+                for id in &ids {
+                    let _: String = name.query_row([id], |r| r.get(0))?;
+                }
+                out.push(format!("{} names looked up: {:?}", ids.len(), t.elapsed()));
+                Ok(out)
+            })
+            .await
+            .unwrap();
+        for l in lines {
+            say(&format!("profile: {l}"));
+        }
+        // the scan's parts, taken apart: the walk of the snapshot's files, the reads of the candidates, the whole scan
+        let (snap_c, narrow) = r
+            .store
+            .snapshot_narrowed(View::Base, need(query))
+            .await
+            .unwrap();
+        let narrow = narrow.expect("a literal narrows");
+        let t = stund::real::instant();
+        let paths: Vec<String> = snap_c
+            .files()
+            .filter(|(_, e)| narrow.admits(e))
+            .map(|(p, _)| p.to_string())
+            .collect();
+        say(&format!(
+            "profile: walk of the snapshot's {} files for the {} admitted: {:?}",
+            snap.len(),
+            paths.len(),
+            t.elapsed()
+        ));
+        let t = stund::real::instant();
+        let mut bytes = 0usize;
+        for p in &paths {
+            bytes += std::fs::read(r.root.join(p)).map_or(0, |b| b.len());
+        }
+        say(&format!(
+            "profile: {} candidate files read ({bytes} bytes): {:?}",
+            paths.len(),
+            t.elapsed()
+        ));
+        let mut whole = Vec::new();
+        for _ in 0..ROUNDS {
+            let t = stund::real::instant();
+            scan_with(&snap_c, &r.root, &GitCli, &|_| true, query, Some(&narrow)).unwrap();
+            whole.push(t.elapsed());
+        }
+        say(&format!("profile: scan_with of them p95 {:?}", p95(whole)));
+    }
+}
+
 async fn row(b: &Budget) {
     let built = stund::real::instant();
     let owned: Vec<(String, Vec<u8>)> = (0..b.files)
@@ -200,6 +377,8 @@ async fn row(b: &Budget) {
         p95(scan_t),
         cands[cands.len() / 2]
     ));
+
+    profile_first_hit(&r, &needles).await;
 
     // its complete set
     let complete: Vec<ExactQuery> = (0..8)

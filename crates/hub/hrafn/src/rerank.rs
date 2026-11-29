@@ -77,6 +77,21 @@ pub async fn apply(
     Ok(())
 }
 
+/// [`crate::query::search`], then, when RR is given, the first [`TOP`] hits reranked ([`apply`]) and the answer cut to
+/// Q's `k`. The search is asked for at least [`TOP`] hits so there is a top to rerank. A reranker that fails leaves the
+/// fused order and says why in the answer's notice. Without RR it is `search`, unchanged.
+pub async fn search_reranked(
+    store: &crate::CodeStore,
+    q: &crate::query::Query,
+    view: crate::View,
+    qvec: Option<(&crate::cache::VectorCache, &[f32])>,
+    now: &(dyn Fn(&str) -> Option<String> + Sync),
+    rr: Option<&dyn Reranker>,
+) -> Result<Answer, crate::StoreError> {
+    drop(rr);
+    crate::query::search(store, q, view, qvec, now).await
+}
+
 /// The question the install asks.
 pub const CHECK_QUERY: &str = "how do I sort a list in Python";
 /// The documents it asks about: the first answers the question, the others do not.

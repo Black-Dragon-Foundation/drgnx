@@ -615,6 +615,170 @@ fn engine_counts_tokens_for_the_chunker() {
     });
 }
 
+/// The reranking lane (`RerankEngine`): started on the embedder's GPU with the server's rank flags, proved by the
+/// install check and scoring through `/v1/rerank`.
+#[test]
+fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
+    use hrafn::rerank::Reranker;
+    use ratatoskr::search::engine::{RerankEngine, RerankSpec};
+    on_hub_runtime(async {
+        let rig = Rig::new(&[]);
+        let lane = RerankEngine::new(RerankSpec {
+            exe: rig.exe.clone(),
+            gguf: rig.dir.path().join("reranker.gguf"),
+            device: Some("ROCm0".into()),
+            limits: ratatoskr::search::engine_limits::Limits::default(),
+            systemd: None,
+        });
+        let docs = vec![
+            "Bananas ripen faster in a paper bag.".to_string(),
+            "Use sorted() to sort a list in Python.".to_string(),
+        ];
+        let scores = lane.score("how do I sort a list in Python", &docs).await;
+        assert!(scores.is_ok(), "{scores:?}");
+        let scores = scores.unwrap();
+        assert!(scores[1] > scores[0], "{scores:?}");
+        let starts = rig.starts();
+        assert_eq!(starts.len(), 1, "one server, started once: {starts:?}");
+        let args = starts[0].join(" ");
+        for flag in [
+            "--reranking",
+            "--pooling rank",
+            "--device ROCm0",
+            "--split-mode none",
+            "-ngl 999",
+        ] {
+            assert!(args.contains(flag), "{flag} in {args}");
+        }
+        assert!(!args.contains("--embedding"), "{args}");
+        // the next request uses the running server
+        lane.score("sort a list", &docs).await.unwrap();
+        assert_eq!(rig.starts().len(), 1);
+        lane.close().await;
+    });
+}
+
+/// A lane with no GPU (the CPU engine, or no device) is refused at once, with the reason and no server started: the
+/// reranker has no CPU fallback.
+#[test]
+fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
+    use hrafn::rerank::Reranker;
+    use ratatoskr::search::engine::{RerankEngine, RerankSpec};
+    on_hub_runtime(async {
+        let rig = Rig::new(&[]);
+        for device in [None, Some("none".to_string())] {
+            let lane = RerankEngine::new(RerankSpec {
+                exe: rig.exe.clone(),
+                gguf: rig.dir.path().join("reranker.gguf"),
+                device,
+                limits: ratatoskr::search::engine_limits::Limits::default(),
+                systemd: None,
+            });
+            let docs = vec!["a".to_string(), "b".to_string()];
+            let err = lane.score("q", &docs).await.unwrap_err().to_string();
+            assert!(
+                err.contains("GPU") && err.contains("no CPU fallback"),
+                "{err}"
+            );
+        }
+        assert!(rig.starts().is_empty(), "no server was started");
+    });
+}
+
+/// The wiring `Project::set_token_count` is given by the hub (`PoolTokens` over the engine pool): a project indexed with
+/// it fits every embedded chunk to the model's limit as the engine counts (the mock counts a token a byte, and the two
+/// the embedding request adds), asking the engine only for the chunks its bytes do not prove fit.
+#[test]
+fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
+    use ratatoskr::search::engine_pool::{EnginePool, Lane, PoolTokens};
+    use ratatoskr::search::project::{Project, ProjectSpec};
+    on_hub_runtime(async {
+        let rig = Rig::new(&[]);
+        let engine = std::sync::Arc::new(rig.engine());
+        let identity = engine.identity();
+        let lane: std::sync::Arc<dyn Lane> = engine.clone();
+        let pool = std::sync::Arc::new(EnginePool::new(
+            vec![("mock".into(), lane, 1.0)],
+            identity,
+            None,
+        ));
+        let (home, state, power) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let ps = power.path().join("class/power_supply");
+        for (name, ty) in [("AC", "Mains"), ("BAT0", "Battery")] {
+            std::fs::create_dir_all(ps.join(name)).unwrap();
+            ratatoskr::fsio::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
+            ratatoskr::fsio::write(ps.join(name).join("online"), "1\n").unwrap();
+        }
+        let root = home.path().join("src/p");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let st = ratatoskr::proc::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        let long: String = (0..60)
+            .map(|i| format!("(defun long-fn-{i} () \"Doc of {i}.\" {i})\n\n"))
+            .collect();
+        ratatoskr::fsio::write(root.join("long.el"), long).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one long file"]);
+        let p = Project::open(ProjectSpec {
+            root: root.clone(),
+            state: state.path().to_path_buf(),
+            home: home.path().to_path_buf(),
+            config_dir: home.path().join(".config/drgnx"),
+            config: hrafn::Config::default(),
+            embedders: Vec::new(),
+            power_root: power.path().to_path_buf(),
+            base: None,
+            test_permits: Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0))),
+        })
+        .await
+        .unwrap();
+        p.set_token_count(Some(std::sync::Arc::new(PoolTokens(pool))));
+        p.refresh_now().await.unwrap();
+        let texts: Vec<String> = p
+            .store()
+            .handle()
+            .read(|c| {
+                let mut st = c.prepare("select embed_text from chunk where embed = 1")?;
+                Ok(st
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+            .unwrap();
+        assert!(texts.len() > 1, "the file is cut into several chunks");
+        for t in &texts {
+            assert!(
+                t.len() + 2 <= MAX_TOKENS as usize,
+                "{} bytes over the engine's {MAX_TOKENS} tokens: {t:?}",
+                t.len()
+            );
+        }
+        let counted = rig.lines("tokenize");
+        assert!(!counted.is_empty(), "the engine was asked to count");
+        assert!(
+            counted
+                .iter()
+                .all(|n| n.as_u64().is_some_and(|n| n + 2 > u64::from(MAX_TOKENS))),
+            "only texts over the byte bound were counted: {counted:?}"
+        );
+        engine.close().await;
+    });
+}
+
 #[test]
 fn engine_selfcheck_refuses_a_vector_below_0_99_to_the_reference() {
     on_hub_runtime(async {

@@ -114,3 +114,30 @@ fn an_answer_that_is_not_one_score_a_document_is_an_error() {
         assert!(refused.to_string().contains("rerank template"), "{refused}");
     })
 }
+
+/// The eval takes the two policies it measures as switches: `--no-centre` (sign bits around zero) and `--rerank-port`
+/// (a reranking server whose scores reorder the top 30); without them it runs the defaults, centred and not reranked.
+#[test]
+fn the_eval_run_takes_the_centring_and_reranker_switches() {
+    use ratatoskr::eval_cli::{EvalCommand, parse};
+    let args = |a: &[&str]| a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+    let both = parse(args(&["run", "/p", "--no-centre", "--rerank-port", "8081"]));
+    assert!(both.is_ok(), "{both:?}");
+    match both.unwrap() {
+        EvalCommand::Run {
+            no_centre,
+            rerank_port,
+            ..
+        } => assert_eq!((no_centre, rerank_port), (true, Some(8081))),
+        other => panic!("{other:?}"),
+    }
+    match parse(args(&["run", "/p"])).unwrap() {
+        EvalCommand::Run {
+            no_centre,
+            rerank_port,
+            ..
+        } => assert_eq!((no_centre, rerank_port), (false, None)),
+        other => panic!("{other:?}"),
+    }
+    assert!(parse(args(&["run", "/p", "--rerank-port", "nope"])).is_err());
+}

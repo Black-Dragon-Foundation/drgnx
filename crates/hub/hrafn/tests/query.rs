@@ -1261,3 +1261,79 @@ fn a_file_with_no_grammar_is_searched_as_text() {
         );
     })
 }
+
+/// A reranker that scores the later documents higher: the last one first.
+struct Backwards;
+
+impl hrafn::rerank::Reranker for Backwards {
+    fn score<'a>(
+        &'a self,
+        _: &'a str,
+        docs: &'a [String],
+    ) -> hrafn::rerank::BoxFuture<'a, Result<Vec<f32>, hrafn::rerank::RerankError>> {
+        Box::pin(async move { Ok((0..docs.len()).map(|i| i as f32).collect()) })
+    }
+}
+
+/// A reranker that is down.
+struct Down;
+
+impl hrafn::rerank::Reranker for Down {
+    fn score<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a [String],
+    ) -> hrafn::rerank::BoxFuture<'a, Result<Vec<f32>, hrafn::rerank::RerankError>> {
+        Box::pin(async { Err(hrafn::rerank::RerankError("connection refused".into())) })
+    }
+}
+
+/// Pattern D (one-engine design §3 L3.4). `search_reranked` asks the search for the top [`hrafn::rerank::TOP`], puts
+/// the reranker's order on it and cuts the answer back to the question's `k`; without a reranker it is `search`, and a
+/// reranker that fails leaves the fused order and says why.
+#[test]
+fn search_reranked_reorders_the_top_cuts_to_k_and_keeps_the_answer_when_it_fails() {
+    use hrafn::rerank::search_reranked;
+    saman::block_on_current(async {
+        let (_dir, store, texts) = indexed().await;
+        let now = unchanged(texts);
+        let mut query = q("timer", Scope::All);
+        query.k = 3;
+        let plain = search(&store, &query, hrafn::View::Base, None, &now)
+            .await
+            .unwrap();
+        assert_eq!(plain.hits.len(), 3, "{:?}", plain.hits);
+        let none = search_reranked(&store, &query, hrafn::View::Base, None, &now, None)
+            .await
+            .unwrap();
+        assert_eq!(none.hits, plain.hits, "no reranker: the search");
+        let back = search_reranked(
+            &store,
+            &query,
+            hrafn::View::Base,
+            None,
+            &now,
+            Some(&Backwards),
+        )
+        .await
+        .unwrap();
+        assert_eq!(back.hits.len(), 3, "cut to k: {:?}", back.hits);
+        assert!(back.hits.iter().all(|h| h.routes.contains(&"rerank")));
+        assert_ne!(
+            back.hits[0].path, plain.hits[0].path,
+            "the reranker's last is first: {:?}",
+            back.hits
+        );
+        let down = search_reranked(&store, &query, hrafn::View::Base, None, &now, Some(&Down))
+            .await
+            .unwrap();
+        assert_eq!(down.hits, plain.hits, "the fused order stays");
+        assert!(
+            down.notice
+                .as_deref()
+                .is_some_and(|n| n.contains("connection refused")),
+            "{:?}",
+            down.notice
+        );
+    })
+}

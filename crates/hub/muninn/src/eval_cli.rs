@@ -131,6 +131,11 @@ pub enum EvalCommand {
         /// Index only, then write this many of the project's chunk texts (as tier 2 would embed them, evenly spread)
         /// to `--out` as `{"texts": [...]}`: the engine's parity check embeds them elsewhere. No model is opened.
         dump_chunks: Option<usize>,
+        /// Sign bits around zero instead of the centre (the centring policy measured off).
+        no_centre: bool,
+        /// A reranking `llama-server` (`--reranking --pooling rank`) on 127.0.0.1:PORT: the top 30 of every answer are
+        /// reranked by it (the reranker policy measured on).
+        rerank_port: Option<u16>,
     },
     Compare {
         a: PathBuf,
@@ -164,6 +169,7 @@ pub fn parse(args: Vec<OsString>) -> villa::Result<EvalCommand> {
     let (mut models, mut state, mut out, mut map) = (None, None, None, None);
     let (mut source, mut query_source) = (Box::new(SourceArg::Builtin), None);
     let mut dump_chunks = None;
+    let (mut no_centre, mut rerank_port) = (false, None);
     let mut by = eval::Gate::Chunk;
     let mut words: Vec<PathBuf> = Vec::new();
     while let Some(arg) = p.next().map_err(e)? {
@@ -235,6 +241,18 @@ pub fn parse(args: Vec<OsString>) -> villa::Result<EvalCommand> {
                     }
                 }
             }
+            Long("no-centre") if name == "stub" => no_centre = true,
+            Long("rerank-port") if name == "stub" => {
+                let v = p.value().map_err(e)?.string().map_err(e)?;
+                match v.parse::<u16>() {
+                    Ok(n) if n > 0 => rerank_port = Some(n),
+                    _ => {
+                        return Err(villa::Error::invalid(format!(
+                            "--rerank-port is a TCP port, not {v:?}"
+                        )));
+                    }
+                }
+            }
             Word(v) => words.push(PathBuf::from(v)),
             other => return Err(villa::Error::invalid(other.unexpected().to_string())),
         }
@@ -263,6 +281,8 @@ pub fn parse(args: Vec<OsString>) -> villa::Result<EvalCommand> {
             source,
             query_source,
             dump_chunks,
+            no_centre,
+            rerank_port,
         },
         _ => EvalCommand::Compare {
             a: next("two reports").map_err(|e| villa::Error::invalid(e.to_string()))?,
@@ -825,6 +845,27 @@ fn spread<T>(items: Vec<T>, limit: usize) -> Vec<T> {
     items.into_iter().step_by(step).take(limit).collect()
 }
 
+/// The two search policies an eval run measures: whether sign bits are taken around a centre, and whether a reranker
+/// reorders the top 30. Printed in the run's text, so every figure names the setting it was taken with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Policy {
+    centre: bool,
+    rerank_port: Option<u16>,
+}
+
+impl Policy {
+    fn line(self) -> String {
+        format!(
+            "policy: centring {}, reranker {}\n",
+            if self.centre { "on" } else { "off" },
+            match self.rerank_port {
+                Some(p) => format!("on (127.0.0.1:{p})"),
+                None => "off".to_string(),
+            }
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_set(
     root: &Path,
@@ -838,6 +879,7 @@ fn run_set(
     map: Option<usize>,
     source: SourceArg,
     query_source: Option<SourceArg>,
+    policy: Policy,
 ) -> villa::Result<String> {
     let spec = spec_of(model.as_deref())?;
     let rows_path = rows.unwrap_or_else(|| {
@@ -884,6 +926,8 @@ fn run_set(
     // the vectors in STATE's cache, the source's own (a second writer, a hub on the same state, is refused)
     let (fp, record) = eval_fingerprint(&model_id, dims);
     let cache = VectorCache::open_writer(&state_dir.join("vectors"), &fp, &record)
+        .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    rt.block_on(cache.set_centring(policy.centre))
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     crate::soft::err_line(&format!(
         "indexing {} into {}",
@@ -943,6 +987,15 @@ fn run_set(
     let queries = queries.map(RefCell::new);
     let base = root.to_path_buf();
     let phase = RefCell::new(Tally::new("scoring", questions.len(), 25));
+    // the reranker the run names: proved first, as the hub's install proves it, so a file without its template is a
+    // failed run, not a flat column of figures
+    let reranker = policy
+        .rerank_port
+        .map(crate::search::rerank::LlamaRerank::new);
+    if let Some(r) = &reranker {
+        rt.block_on(hrafn::rerank::check_installable(r))
+            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    }
     let ask = |q: &Query| -> Answer {
         let q = &Query {
             path_weight,
@@ -963,12 +1016,13 @@ fn run_set(
             return none();
         };
         let now = |p: &str| crate::fsio::read_to_string(base.join(p)).ok();
-        rt.block_on(hrafn::search(
+        rt.block_on(hrafn::rerank::search_reranked(
             &store,
             q,
             hrafn::View::Base,
             Some((&cache, v.as_slice())),
             &now,
+            reranker.as_ref().map(|r| r as &dyn hrafn::rerank::Reranker),
         ))
         .unwrap_or_else(|_| none())
     };
@@ -1011,6 +1065,7 @@ fn run_set(
     text.push_str(&format!(
         "vector score weights: path {path_weight}, directories {dir_weight}\n"
     ));
+    text.push_str(&policy.line());
     // a target the rules (the defaults and the root's `.drgnx/search.toml`) leave out of the list is a rule bug: the
     // wave gate wants 0
     let kept: std::collections::HashSet<&str> = listed.iter().map(|l| l.path.as_str()).collect();
@@ -1166,6 +1221,8 @@ pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
             source,
             query_source,
             dump_chunks: None,
+            no_centre,
+            rerank_port,
         } => {
             let models = models.unwrap_or_else(|| crate::search::models_root(env));
             done(run_set(
@@ -1180,6 +1237,10 @@ pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
                 map,
                 *source,
                 query_source.map(|q| *q),
+                Policy {
+                    centre: !no_centre,
+                    rerank_port,
+                },
             ))
         }
         EvalCommand::Compare { a, b, by } => match compare_files(&a, &b, by) {
