@@ -341,6 +341,13 @@ pub fn apply(
                 roots.extend(look.roots.iter().cloned());
                 origins.extend(look.origin.iter().cloned());
             }
+            // a checkout is in one project: a place another row held from an earlier guess (a shallow clone put with its
+            // origin's project, whose history then proved to be another) is that row's no more
+            for (j, other) in rows.iter_mut().enumerate() {
+                if j != i && matches!(other.binding, Binding::Bound { .. }) {
+                    other.checkouts.retain(|c| !places.contains(&c.as_str()));
+                }
+            }
             rows[i]
                 .checkouts
                 .extend(places.iter().map(|p| (*p).to_owned()));

@@ -7,7 +7,7 @@
 //!   a second clone and a linked worktree are the same project; a fork with another origin is another; a folder that
 //!   is not a repository is keyed by its path; a shallow clone, a repository with no commit and a git that cannot
 //!   answer are *provisional*, with their reason, until their first full look binds them in place.
-//! - **One writer:** [`register_seen`] is the only function that writes the table: it reads the rows, moves them with
+//! - **One writer:** `place_with` is the only function that writes the table: it reads the rows, moves them with
 //!   [`binding::apply`] and writes what changed, in the caller's transaction. The slugs are `project_alias` rows.
 //! - **Git** is the hardened one of `hello` (`draugr::git` with `Place::Trusted { read_only: true }`, a minimal
 //!   environment, 3 s), run outside any write transaction. The roots are read without replace objects, over the heads,
@@ -413,17 +413,15 @@ fn table(conn: &urdr::Connection) -> Result<Stored, urdr::SqliteError> {
 /// The entity `n` of the project SEEN is in: made when new, its row moved when SEEN taught it something. This is the
 /// table's one writer ([`binding::apply`] is its transition); it writes only what changed. The project's TITLE is its
 /// folder name. Refused, with both ids named, when SEEN matches two projects.
-pub fn register_seen(tx: &mut Tx<'_>, seen: &Seen, title: &str) -> Result<(i64, Row), WriteError> {
-    place_seen(tx, seen, title)?.map_err(|e| WriteError::Refused(e.to_string()))
-}
-
-/// [`register_seen`], with a checkout that matches two projects answered as a value (nothing is written then).
+/// MAIN is the repository's main checkout (the folder itself for one that is not): the entity's `path`, where a new
+/// record of the project is made. A checkout that matches two projects is answered as a value, nothing written then.
 fn place_seen(
     tx: &mut Tx<'_>,
     seen: &Seen,
     title: &str,
+    main: &str,
 ) -> Result<Result<(i64, Row), binding::Refused>, WriteError> {
-    place_with(tx, seen, title, None)
+    place_with(tx, seen, title, main, None)
 }
 
 /// [`place_seen`], a new project taking the id GIVEN when there is one (a fixture's known id) instead of a minted one.
@@ -431,6 +429,7 @@ fn place_with(
     tx: &mut Tx<'_>,
     seen: &Seen,
     title: &str,
+    main: &str,
     given: Option<&str>,
 ) -> Result<Result<(i64, Row), binding::Refused>, WriteError> {
     let (stored, mut taken) = table(tx.sql())?;
@@ -458,7 +457,7 @@ fn place_with(
                     body: None,
                     priority: None,
                     assignee: None,
-                    data: row.to_data(),
+                    data: with_path(row.to_data(), main),
                     origin: Origin::Recorded,
                     source: None,
                 },
@@ -479,27 +478,58 @@ fn place_with(
                 ns[j],
                 None,
                 Changes {
-                    data_patch: Some(row.to_data()),
+                    data_patch: Some(with_path(row.to_data(), main)),
                     ..Changes::default()
                 },
             )?;
         }
     }
+    // the main checkout is read by whoever makes a record in the project: kept current when the row did not move
+    if i < before.len()
+        && rows[i] == before[i]
+        && entity::by_n(tx.sql(), ns[i])?
+            .is_some_and(|e| e.data.get("path").and_then(Value::as_str) != Some(main))
+    {
+        entity::update(
+            tx,
+            ns[i],
+            None,
+            Changes {
+                data_patch: Some(json!({ "path": main })),
+                ..Changes::default()
+            },
+        )?;
+    }
     Ok(Ok((ns[i], rows[i].clone())))
+}
+
+/// DATA (a row's) with the main checkout MAIN as its `path`.
+fn with_path(mut data: Value, main: &str) -> Value {
+    data["path"] = json!(main);
+    data
 }
 
 /// The project entity of ROOT (made when new) and its `n`; its slug becomes an alias when no project has it yet (a
 /// renamed folder adds one; a slug another project holds stays with it).
 pub fn register(tx: &mut Tx<'_>, root: &ProjectRef) -> Result<i64, WriteError> {
-    let (n, _) = register_seen(tx, &Seen::Repo(root.look.clone()), &root.slug)?;
+    let main = root.root.to_string_lossy();
+    let (n, _) = place_seen(tx, &Seen::Repo(root.look.clone()), &root.slug, &main)?
+        .map_err(|e| WriteError::Refused(e.to_string()))?;
     alias(tx, &root.slug, n)?;
     Ok(n)
 }
 
 /// [`register`] for a fixture that needs to know the id: a new project takes ID (`p` and 12 hex) rather than a minted one.
 pub fn register_as(tx: &mut Tx<'_>, root: &ProjectRef, id: &str) -> Result<i64, WriteError> {
-    let (n, _) = place_with(tx, &Seen::Repo(root.look.clone()), &root.slug, Some(id))?
-        .map_err(|e| WriteError::Refused(e.to_string()))?;
+    let main = root.root.to_string_lossy();
+    let (n, _) = place_with(
+        tx,
+        &Seen::Repo(root.look.clone()),
+        &root.slug,
+        &main,
+        Some(id),
+    )?
+    .map_err(|e| WriteError::Refused(e.to_string()))?;
     alias(tx, &root.slug, n)?;
     Ok(n)
 }
@@ -749,12 +779,13 @@ impl Door {
             return Ok(Placed::In(identity(n, &row)));
         }
         let title = observed.title();
+        let main = observed.root().to_string_lossy().into_owned();
         let placed = self
             .db
             .write(
                 TxMeta::new("hub", Class::System, "project:identify"),
                 move |tx| {
-                    let Ok((n, row)) = place_seen(tx, &seen, &title)? else {
+                    let Ok((n, row)) = place_seen(tx, &seen, &title, &main)? else {
                         return Ok(Err(()));
                     };
                     if matches!(seen, Seen::Repo(_)) {

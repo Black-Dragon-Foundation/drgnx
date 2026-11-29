@@ -114,25 +114,27 @@ impl W {
     fn place(&self, slug: &str) -> PathBuf {
         let root = self.dir.path().join(slug);
         std::fs::create_dir_all(&root).unwrap();
-        let sha = format!("{:040x}", 0xabcd_u128 + slug.len() as u128);
-        saman::lock(self.coord.projects()).insert(
-            root.clone(),
-            Some(ProjectRef::fixture(root.to_str().unwrap(), slug, &[&sha])),
-        );
+        saman::lock(self.coord.projects()).insert(root.clone(), Some(self.pref(slug)));
         root
     }
 
-    /// The id of the one project the store holds, as the entity says it.
-    async fn project_id(&self) -> String {
+    /// The project of the folder SLUG that [`W::place`] makes.
+    fn pref(&self, slug: &str) -> ProjectRef {
+        let root = self.dir.path().join(slug);
+        let sha = format!("{:040x}", 0xabcd_u128 + slug.len() as u128);
+        ProjectRef::fixture(root.to_str().unwrap(), slug, &[&sha])
+    }
+
+    /// The id of SLUG's project, as the entity says it (made in the store when it is new).
+    async fn project_id(&self, slug: &str) -> String {
+        let p = self.pref(slug);
         self.db
-            .read(|c| {
-                Ok(c.query_row(
-                    "select id from entity where kind = 'project' and retired_tx is null",
-                    [],
-                    |r| r.get(0),
-                )?)
+            .write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+                let n = norn::project::register(tx, &p)?;
+                Ok(entity::by_n(tx.sql(), n)?.map(|e| e.id))
             })
             .await
+            .unwrap()
             .unwrap()
     }
 
@@ -475,7 +477,7 @@ fn task_read_find_kind_run_finds_a_gate_check_and_a_recording() {
         // one tool call makes the project's entity
         let (err, text, _) = w.call(&a, "task_read", json!({"op": "find"})).await;
         assert!(!err, "{text}");
-        let pid = w.project_id().await;
+        let pid = w.project_id("pa").await;
         let mut gate = sent(|f| f(&end(CheckRole::Gate))).remove(0);
         gate.project = Some(pid.clone());
         let gate_id = record_run(&w.db, &gate).await.unwrap();
@@ -509,7 +511,7 @@ fn graph_read_neighbors_of_a_commit_include_its_runs() {
         let home = w.place("pa");
         let a = w.agent(&home);
         w.call(&a, "task_read", json!({"op": "find"})).await;
-        let pid = w.project_id().await;
+        let pid = w.project_id("pa").await;
         w.commit("c0ffee").await;
         let mut gate = sent(|f| f(&end(CheckRole::Gate))).remove(0);
         gate.project = Some(pid);

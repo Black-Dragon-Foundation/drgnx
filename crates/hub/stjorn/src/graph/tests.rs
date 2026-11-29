@@ -835,6 +835,7 @@ fn a_projects_own_value_beats_the_users_for_its_tasks_only() {
         std::fs::create_dir_all(&config).unwrap();
         let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
         let hub = Arc::new(hattr::Settings::new());
+        hub.bind_projects(project::Door::in_dir(dir.path()));
         hub.open(config, runtime);
         let (mine, theirs) = (dir.path().join("mine"), dir.path().join("theirs"));
         std::fs::create_dir_all(&mine).unwrap();
