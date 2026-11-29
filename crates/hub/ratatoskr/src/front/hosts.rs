@@ -231,6 +231,9 @@ impl einherjar::host::Mcp for crate::sessions::Sessions {
     fn mark_manager(&self, sid: &str) {
         Self::mark_manager(self, sid);
     }
+    fn manager_tools<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()> {
+        Box::pin(Self::manager_tools(self, sid))
+    }
     fn mark_before_tool(&self, sid: &str) {
         Self::mark_before_tool(self, sid);
     }

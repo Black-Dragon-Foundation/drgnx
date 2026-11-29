@@ -1897,8 +1897,10 @@ fn only_an_idle_unheld_session_with_nothing_queued_is_free() {
         cancelled: false,
         jobs: true,
     });
-    assert!(!c.is_free(), "a job's result is awaited");
-    c.ready();
+    assert!(
+        c.is_free(),
+        "whether a job's result is awaited is not the core's to know (read from the running jobs)"
+    );
     c.step(TurnEvent::PauseAfterTool {
         source: HoldSource::User,
     });

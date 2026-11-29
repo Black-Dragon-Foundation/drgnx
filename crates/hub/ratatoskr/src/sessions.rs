@@ -261,6 +261,8 @@ struct Live {
     /// It has the debugger's tools: they came with the session or when its project began to debug, and stay until it
     /// ends (an agent mid-investigation never loses them between two calls).
     debug: bool,
+    /// It has the manager tools: they came with the session or when it was made a manager.
+    manager: bool,
     /// Its `gateway.sock`, once a registration asked for it.
     gateway: Option<PathBuf>,
     /// Its `search.sock`, when the row has one.
@@ -953,6 +955,27 @@ impl Sessions {
         }
     }
 
+    /// Session SID was made a manager after its socket opened (the socket is the session's, and stays through the
+    /// swap that restarts it as one): its socket serves the manager tools now, told to its agent at once.
+    pub async fn manager_tools(&self, sid: &str) {
+        let _one = self.serial.lock().await;
+        let marked = saman::lock(&self.managers).contains(sid);
+        let (row, debug) = {
+            let live = saman::lock(&self.live);
+            match live.get(sid) {
+                Some(l) if marked && !l.manager => (l.row.clone(), l.debug),
+                _ => return,
+            }
+        };
+        let list = self.list_for(&row, debug).await;
+        if let Some(l) = saman::lock(&self.live).get_mut(sid) {
+            l.manager = true;
+            l.tools = list.len();
+            l.tools_tx.send_replace(list);
+            tracing::info!(sid, "the manager's tools came to a running session");
+        }
+    }
+
     /// The tools ROW's socket serves (call 16): the tracker tools as its task says, else as its profile says, else on;
     /// the debugger's when DEBUG.
     async fn list_for(&self, row: &Row, debug: bool) -> ToolList {
@@ -1057,6 +1080,7 @@ impl Sessions {
             row.sid.clone(),
             Live {
                 started_set: row.plugins.clone().unwrap_or_default(),
+                manager: saman::lock(&self.managers).contains(&row.sid),
                 row,
                 dir,
                 path,

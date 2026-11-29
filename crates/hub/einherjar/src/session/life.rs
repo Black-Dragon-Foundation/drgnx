@@ -865,11 +865,12 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             let why = match (why, &how, &cause) {
                 (LaunchFail::Unrestorable { notice, .. }, How::Resume, Some(cause)) => {
                     let epoch = epoch + 1;
+                    // the fallback is not a failed try: the budget counts the launches that are refused
                     row.life = Life::Resuming {
                         epoch,
                         cause: cause.clone(),
                         how: How::Fresh(notice),
-                        tries,
+                        tries: tries - 1,
                         retry_at: None,
                     };
                     return vec![Effect::Launch {

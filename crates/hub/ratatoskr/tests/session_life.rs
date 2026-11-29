@@ -707,12 +707,12 @@ impl Model {
                 if self.socket_open { "open" } else { "released" }
             ));
         }
-        // a launch is under way exactly while the row waits on one
+        // a launch is under way whenever the row waits on one (one that lands after the session ended is dropped)
         let waits_on_launch = matches!(
             life,
             Life::Starting { .. } | Life::Resuming { retry_at: None, .. }
         );
-        if waits_on_launch != self.launching.is_some() {
+        if waits_on_launch && self.launching.is_none() {
             return Err(format!(
                 "{life:?} with the launch under way {:?}",
                 self.launching

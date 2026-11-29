@@ -698,6 +698,19 @@ pub async fn open_with(
     let cell = SessionCell::new(&sid, life::Row::new(), front.hub_cell().clone());
     let (s, done) = assemble(ident, cell, &profile, l, front, hub.step_bus());
     let first = s.landed(1, None, false).unwrap_or_default();
+    // what `asession` records of it, for the cell's snapshot while no process serves it (a close on a job)
+    s.cell().record((
+        s.id.clone(),
+        s.name.clone(),
+        s.profile.clone(),
+        format!("{:?}", s.role).to_lowercase(),
+        s.cwd.to_string_lossy().into_owned(),
+        s.task.clone(),
+        s.job.clone(),
+        s.acp.0.to_string(),
+        s.parent.clone(),
+        s.started,
+    ));
     hub.insert(s.clone());
     crate::stall::spawn("session:run", s.clone().run(rx, done));
     s.perform(first);
@@ -747,7 +760,11 @@ pub(super) async fn bridge(
     job: Option<&str>,
 ) -> Vec<hermod::McpServer> {
     let socket = match front.mcp().socket_of(sid) {
-        Some(path) => path,
+        Some(path) => {
+            // the socket is the session's: one made a manager since it opened serves the manager tools from this launch
+            front.mcp().manager_tools(sid).await;
+            path
+        }
         None => {
             // the columns its abilities run as, before the session opens (a `plugins.sock` is bound with it)
             front.mcp().note_who(sid, who);

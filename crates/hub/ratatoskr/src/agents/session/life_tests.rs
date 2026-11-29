@@ -94,7 +94,7 @@ fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
         assert_eq!(exit.code, Some(3));
         assert!(exit.stderr_tail.contains("mock crashed: boom"), "{exit:?}");
         assert!(
-            agents.find_process(&sid).is_ok(),
+            agents.find_cell(&sid).is_ok(),
             "the session is still the hub's"
         );
         assert!(
@@ -409,6 +409,14 @@ fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
 fn failed_resume_attempt_keeps_the_socket() {
     saman::block_on_current(async move {
         let fx = Fx::new();
+        // the hub's MCP sessions need their store (the fixture's front has none): the session's socket is minted at
+        // its first launch
+        let tmp = fx.dir.path().to_str().unwrap().to_owned();
+        fx.front.mcp.open_store(
+            runstav::paths::Env::new(&[("TMPDIR", tmp.as_str())], fx.front.uid),
+            fx.dir.path().join("hub-x.sock"),
+            fx.runtime.clone(),
+        );
         let sid = start(&fx).await;
         let agents = &fx.front.core.agents;
         agents.find_process(&sid).unwrap().close_now().await;

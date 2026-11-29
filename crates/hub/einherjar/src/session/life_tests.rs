@@ -241,7 +241,7 @@ fn an_unrestorable_resume_is_a_step_and_its_next_attempt_a_fresh_launch() {
         "{fx:?}"
     );
     assert!(
-        matches!(&r.life, Life::Resuming { epoch: 3, how: How::Fresh(n), tries: 1, retry_at: None, .. } if n == "[restarted]"),
+        matches!(&r.life, Life::Resuming { epoch: 3, how: How::Fresh(n), tries: 0, retry_at: None, .. } if n == "[restarted]"),
         "{:?}",
         r.life
     );
@@ -254,7 +254,7 @@ fn an_unrestorable_resume_is_a_step_and_its_next_attempt_a_fresh_launch() {
             Life::Resuming {
                 epoch: 3,
                 how: How::Fresh(_),
-                tries: 2,
+                tries: 1,
                 retry_at: Some(_),
                 ..
             }
@@ -841,12 +841,18 @@ fn a_cut_off_turns_late_answer_holds_nothing_and_the_queue_starts() {
     assert!(r.holds.is_empty(), "{:?}", r.holds);
     step(&mut r, &mut core, Event::Reattach, &p);
     let fx = step(&mut r, &mut core, Event::Launched { epoch: 2 }, &p);
+    // the cut turn's prompt never reached the agent: it goes first, the message behind it stays queued
     assert!(
         fx.iter().any(|e| matches!(
             e,
-            Effect::Turn(TurnEffect::StartTurn { item, .. }) if item.text == "later"
+            Effect::Turn(TurnEffect::StartTurn { item, .. }) if item.text == "one"
         )),
-        "the queued message starts in the new conversation: {fx:?}"
+        "the queue starts in the new conversation: {fx:?}"
+    );
+    assert_eq!(
+        r.queue.texts(),
+        vec!["one".to_string(), "later".to_string()],
+        "the turn's prompt has not reached the agent yet: it stays at the queue's front"
     );
 }
 

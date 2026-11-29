@@ -121,6 +121,8 @@ pub trait Mcp: Send + Sync {
     /// Session SID's sockets go.
     fn close<'a>(&'a self, sid: &'a str) -> Boxed<'a, Result<bool, Error>>;
     fn mark_manager(&self, sid: &str);
+    /// A session made a manager after its socket opened: the socket serves the manager tools now.
+    fn manager_tools<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()>;
     fn mark_before_tool(&self, sid: &str);
     fn mark_project_chat(&self, sid: &str);
     /// Set when the plugins that run for session SID differ from the ones it started with.
