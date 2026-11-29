@@ -97,9 +97,16 @@ const SPLIT: &str = "# Split\n\n## Wave 3 — eykt\n\n### Task 1: eykt\n\n**Stat
 async fn split(f: &Fix) -> (String, String) {
     let p = f.root.join("docs/plans/drgnx/split.md");
     put(&f.root, "docs/plans/drgnx/split.md", SPLIT);
-    let r = stjorn::records::adopt::adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
-        .await
-        .unwrap();
+    let r = stjorn::records::adopt::adopt(
+        f.mirrors.lane(),
+        &f.db,
+        &f.root,
+        std::slice::from_ref(&p),
+        false,
+        false,
+    )
+    .await
+    .unwrap();
     assert!(r.problems.is_empty(), "{r:?}");
     let file = p.to_string_lossy().into_owned();
     f.db.read(move |c| {
@@ -205,6 +212,7 @@ fn a_moved_path_is_compared_after_the_move() {
             "# L\n\n## Wave 4 — hattr\n\n- Moved (`git mv`): `crates/hub/ratatoskr/src/settings/` -> `crates/hub/hattr/src/`.\n",
         );
         let a = stjorn::records::adopt::adopt(
+            f.mirrors.lane(),
             &f.db,
             &f.root,
             std::slice::from_ref(&ledger),

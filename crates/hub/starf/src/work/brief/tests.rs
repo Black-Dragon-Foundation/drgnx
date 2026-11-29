@@ -20,10 +20,16 @@ fn a_lane_brief_names_branch_worktree_last_run_and_next_step() {
         let p = f.root.join("docs/plans/drgnx/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write(&p, PLAN).unwrap();
-        let r =
-            stjorn::records::adopt::adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
-                .await
-                .unwrap();
+        let r = stjorn::records::adopt::adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         assert!(r.problems.is_empty(), "{r:?}");
         let file = p.to_string_lossy().into_owned();
         let (plan, task) = f
