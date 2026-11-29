@@ -254,15 +254,6 @@ impl Hub {
         Ok(true)
     }
 
-    /// S ended: the hub serves its sid no more, its cell gone (a newer launch of it in the cell stays).
-    pub fn remove(&self, s: &Arc<Session>) {
-        let cell = s.cell();
-        cell.uninstall(s);
-        if cell.process().is_none() {
-            self.drop_cell(cell);
-        }
-    }
-
     /// The user's message to a session.
     pub fn send(&self, id: &str, text: String) -> Result<(), Error> {
         self.prompt(id, text, Origin::User)

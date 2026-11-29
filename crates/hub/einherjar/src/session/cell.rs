@@ -456,6 +456,20 @@ impl SessionCell {
 
     /// What is bound to a session with no process, gone: it ended for REASON, its cell leaves the hub's table.
     async fn session_end(self: &Arc<Self>, reason: &life::EndReason) {
+        // the editors' last snapshot of it says why it ended (no process: no entries, so no change number)
+        if let Some(front) = self.front()
+            && let Some(snap) = self.snapshot()
+        {
+            front
+                .editors()
+                .broadcast_agent(&self.id, json!({"id": self.id, "seq": 0, "session": snap}));
+        }
+        self.end_bound(reason, self.role()).await;
+    }
+
+    /// What is bound to the session of ROLE, gone: it ended for REASON.  The one list, for a session with a process
+    /// ([`Session::clean_up`]) and without; its cell leaves the hub's table, its row stays the tombstone.
+    pub(super) async fn end_bound(self: &Arc<Self>, reason: &life::EndReason, role: Role) {
         tracing::info!(sid = self.id, ?reason, "session ended");
         let Some(front) = self.front() else { return };
         let hub = front.agent_hub();
@@ -463,20 +477,15 @@ impl SessionCell {
         front.matrix().drop_delegation(&self.id);
         front
             .budgets()
-            .unenroll(&crate::runner::scope_of(self.role(), &self.id));
+            .unenroll(&crate::runner::scope_of(role, &self.id));
         front.pair().hold(&self.id, false);
         if let Some(db) = hub.db()
             && let Err(e) = store::end_rows(db, &self.id).await
         {
             tracing::warn!(sid = self.id, "an ended session's rows not removed: {e}");
         }
-        // the editors' last snapshot of it says why it ended (no process: no entries, so no change number)
-        if let Some(snap) = self.snapshot() {
-            front
-                .editors()
-                .broadcast_agent(&self.id, json!({"id": self.id, "seq": 0, "session": snap}));
-        }
         front.say().stopped(&self.id);
+        // the session's socket closes here and nowhere else
         crate::soft::done(front.mcp().close(&self.id).await, "session");
         hub.drop_cell(self);
     }

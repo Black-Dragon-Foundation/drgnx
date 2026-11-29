@@ -95,24 +95,10 @@ impl Session {
         asks_gone(&*front, &self.id);
     }
 
-    /// What is bound to the session, gone: it ended for REASON.
+    /// What is bound to the session, gone: it ended for REASON (the cell's one list, [`SessionCell::end_bound`]).
     async fn session_end(self: &Arc<Self>, reason: &life::EndReason) {
-        tracing::info!(sid = self.id, ?reason, "session ended");
-        self.identities.free(&self.id);
-        self.gate.drop_delegation(&self.id);
-        self.budgets.unenroll(&self.scope());
-        self.pair.hold(&self.id, false);
-        if let Some(db) = &self.db
-            && let Err(e) = store::end_rows(db, &self.id).await
-        {
-            tracing::warn!(sid = self.id, "an ended session's rows not removed: {e}");
-        }
         // the editors' last snapshot of it says why it ended
         self.emit();
-        let Some(front) = self.front() else { return };
-        front.say().stopped(&self.id);
-        // the session's socket closes here and nowhere else
-        crate::soft::done(front.mcp().close(&self.id).await, "session");
-        front.agent_hub().remove(self);
+        self.cell.end_bound(reason, self.role).await;
     }
 }
