@@ -579,7 +579,7 @@ fn reason(status: u16) -> &'static str {
 fn serve(mut s: TcpStream, st: Shared) {
     let mut buf = Vec::new();
     while let Some(req) = read_req(&mut s, &mut buf) {
-        let out = handle(&mut st.lock().unwrap(), &req);
+        let out = handle(&mut saman::lock(&st), &req);
         let close = req.header("connection") == Some("close");
         match out {
             Out::Reply(r) => {

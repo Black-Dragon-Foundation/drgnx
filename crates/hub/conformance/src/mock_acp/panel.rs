@@ -57,9 +57,7 @@ pub(super) fn answer(a: &mut Agent, id: &Value, method: &str, params: &Value) {
     a.log("panel", json!({"method": method, "params": params}));
     let result = match method {
         "_drgnx/context/drop" | "_drgnx/context/pin" => json!({}),
-        "_drgnx/compact/preview" => NEXT_PREVIEW
-            .lock()
-            .unwrap()
+        "_drgnx/compact/preview" => saman::lock(&NEXT_PREVIEW)
             .take()
             .unwrap_or_else(|| {
                 json!({"frees": 1200, "kept": [{"id": "f1", "label": "src/a.rs", "tokens": 300}],
@@ -111,7 +109,7 @@ pub(super) fn word(a: &mut Agent, sid: &str, turn: u64, what: &str, rest: &str) 
             let p = serde_json::from_str(json.trim()).unwrap_or(json!({}));
             ask(a, sid, turn, method, p);
         }
-        "preview" => *NEXT_PREVIEW.lock().unwrap() = Some(parsed()),
+        "preview" => *saman::lock(&NEXT_PREVIEW) = Some(parsed()),
         _ => a.say(sid, turn, &format!("no panel word {what}\n")),
     }
 }

@@ -96,16 +96,7 @@ fn root_variable_in(obj: &Map<String, Value>) -> Option<&'static str> {
 /// Run `scenario`; the error says which step failed and why, and (a row not `pending`) when each step ran and how
 /// long it took, with the end of each hub's logs: what a red that will not come again needs, kept before every hub,
 /// helper and root is gone.
-pub fn run_scenario(
-    cfg: &Config,
-    s: &Scenario,
-    perf: &mut Vec<(String, Vec<f64>)>,
-) -> villa::Result<()> {
-    run_steps(cfg, s, perf).map_err(villa::Error::internal)
-}
-
-/// [`run_scenario`]'s steps; the failure is the report text.
-fn run_steps(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, Vec<f64>)>) -> R {
+pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, Vec<f64>)>) -> R {
     let mut r = Runner {
         cfg,
         hubs: vec![],

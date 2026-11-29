@@ -376,7 +376,7 @@ fn serve(mut w: Box<dyn Wire>, shared: &Shared) {
     };
     let body = String::from_utf8_lossy(&req.body).into_owned();
     let entry = {
-        let mut script = shared.script.lock().unwrap();
+        let mut script = saman::lock(&shared.script);
         script
             .iter()
             .position(|e| {
@@ -588,7 +588,7 @@ fn replay_serve(mut sock: TcpStream, replay: &Replay) {
     let (provider, path) = provider_path(&req.path).unwrap_or(("", req.path.as_str()));
     let key = rec::key(provider, path, &body, &replay.here);
     let found = {
-        let mut used = replay.used.lock().unwrap();
+        let mut used = saman::lock(&replay.used);
         let i = (0..replay.exchanges.len()).find(|i| !used[*i] && replay.exchanges[*i].key == key);
         if let Some(i) = i {
             used[i] = true;
@@ -953,7 +953,7 @@ impl Host {
         if head.contains(" 416 ") {
             body = &[];
         }
-        let mut cut = self.cut.lock().unwrap();
+        let mut cut = saman::lock(&self.cut);
         if cut.as_ref().is_some_and(|(name, _)| name == file) {
             let (_, at) = cut.take().unwrap();
             body = &body[..at.min(body.len())];
@@ -1205,7 +1205,7 @@ impl Order {
     /// returned ticket ([`Order::done`]).
     fn wait(&self, inputs: &[String]) -> Option<u64> {
         let ticket = self.serial.then(|| {
-            let mut t = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+            let mut t = saman::lock(&self.tickets);
             let mine = t.0;
             t.0 += 1;
             while t.1 != mine {
@@ -1227,7 +1227,7 @@ impl Order {
 
     fn done(&self, ticket: Option<u64>) {
         if ticket.is_some() {
-            let mut t = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+            let mut t = saman::lock(&self.tickets);
             t.1 += 1;
             self.turn.notify_all();
         }
