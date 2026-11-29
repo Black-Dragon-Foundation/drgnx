@@ -900,7 +900,6 @@ fn a_container_job_on_a_hub_without_podman_ends_at_placement_with_a_doctor_hint(
         r.open(
             d.path().join("exec"),
             Hooks {
-                podman: None,
                 platform: Some(fake_platform(&[])),
                 ..hooks()
             },
@@ -1066,22 +1065,10 @@ fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
 fn a_queued_artifact_build_is_stopped_by_its_id() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let fake = d.path().join("podman");
-        hlaup::write(
-            &fake,
-            format!("#!/bin/sh\n{INFO_ENFORCES}printf '%s\\n' \"$@\"\n"),
-        )
-        .unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
-            Hooks {
-                podman: Some(fake),
-                ..hooks()
-            },
-        );
+        let r = open(d.path());
         let q = r.queue().unwrap();
-        // one runner, never heard from: the build (from the tree, build-net not granted here) waits for it
+        // one runner, never heard from: the build (from the tree, build-net not granted for this machine's own
+        // runner, `place::local_refusal`) is offered to it alone and waits for it
         let c = || {
             crate::runners::transport::Channel::new(
                 Box::new(tokio::io::sink()),

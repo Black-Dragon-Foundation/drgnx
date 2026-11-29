@@ -11,8 +11,9 @@ publish = false
 # The hub's test-only surfaces: admission by count, `DRGNX_TEST_PLAIN_JOBS`, the mock clouds' endpoints.
 # `ratatoskr/test-hooks` forwards to it.
 test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "urdr/test-hooks"]
-# Other crates' tests: a session's job run as the user's (`Hooks::plain_sessions`), `Live::started`.
-test-support = []
+# Other crates' tests: a session's job run as the user's (`Hooks::plain_sessions`), `Live::started`, and the in-process
+# runner on sleipnir's double of the OS (`Hooks::default`), with no systemd.
+test-support = ["sleipnir/fake-platform"]
 
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }

@@ -152,7 +152,7 @@ pub struct ContainerJob {
 
 /// The in-process runner's platform in unit tests: the double of the OS (no systemd, no podman of its own), whose probe
 /// finds FEATURES (`podman`).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn fake_platform(features: &'static [&'static str]) -> crate::runners::here::Platforms {
     Arc::new(move |cfg: &sleipnir::serve::Config| {
         let runtime = cfg.root.join("run");
@@ -275,7 +275,8 @@ pub struct Hooks {
     /// `MemoryMax` of a unit (`agents-job-memory`).
     pub memory: String,
     pub systemd: bool,
-    /// `podman`, found on the PATH when the hub started; none: container jobs are refused.
+    /// The `podman` binary, found on the PATH when the hub started: where a container job placed here runs it, never
+    /// whether this machine has podman (placement reads that from the local runner's probe, `queue::place`).
     pub podman: Option<PathBuf>,
     /// The folder of the relay's binaries (`drgnx-px-<arch>-linux-musl`, next to the hub): the sidecar a container job
     /// granted network runs is imported from there ([`net::prepare_net`]).
@@ -379,10 +380,11 @@ impl Default for Hooks {
             history: None,
             wait_limit: None,
             bundles: None,
-            // unit tests never start the machine's own platform: the double of the OS, with podman
-            #[cfg(test)]
+            // tests (this crate's and the ones that enable `test-support`) never start the machine's own platform: the
+            // double of the OS, with podman
+            #[cfg(any(test, feature = "test-support"))]
             platform: Some(fake_platform(&["podman"])),
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             platform: None,
             #[cfg(any(test, feature = "test-support"))]
             plain_sessions: false,

@@ -1,5 +1,6 @@
 use super::*;
 
+mod local_runner;
 mod pure;
 
 use super::super::transport::{Channel, Channels, LinkError, Login, Transport};
@@ -1433,25 +1434,43 @@ async fn listed_plan_of(
     err: Option<&str>,
     mark: u64,
 ) -> (JobRef, Value) {
+    listed_plan_on(q, heard, "r1", s, text, err, mark).await
+}
+
+/// [`listed_plan_of`] on runner RUNNER, which the job is placed on.
+async fn listed_plan_on(
+    q: &Queue,
+    heard: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+    runner: &str,
+    s: Submit,
+    text: &str,
+    err: Option<&str>,
+    mark: u64,
+) -> (JobRef, Value) {
     let id = s.id.clone();
     let id = id.as_str();
     q.submit(s, 100);
     q.tick(100);
     let r = current(q, id);
-    admitted(q, "r1", &r, 64, 100);
-    started(q, "r1", &r, 100);
+    admitted(q, runner, &r, 64, 100);
+    started(q, runner, &r, 100);
     let f = Frame::Units {
         r: r.clone(),
         text: text.into(),
         err: err.map(String::from),
     };
-    frame(q, "r1", f, 101);
-    let plans = plans_heard(q, "r1", heard, mark).await;
+    frame(q, runner, f, 101);
+    let plans = plans_heard(q, runner, heard, mark).await;
     assert_eq!(plans.len(), 1, "{plans:?}");
     (r, plans[0].clone())
 }
 
 fn passed(q: &Queue, r: &JobRef, rows: &[&str]) {
+    passed_on(q, "r1", r, rows)
+}
+
+/// [`passed`] as runner RUNNER's `finished` frame.
+fn passed_on(q: &Queue, runner: &str, r: &JobRef, rows: &[&str]) {
     let rows: Vec<Value> = rows
         .iter()
         .map(|n| json!({"name": n, "verdict": "pass"}))
@@ -1459,7 +1478,7 @@ fn passed(q: &Queue, r: &JobRef, rows: &[&str]) {
     let result = json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows});
     frame(
         q,
-        "r1",
+        runner,
         Frame::Finished {
             r: r.clone(),
             result,
@@ -1503,45 +1522,47 @@ fn a_gate_runs_pass_is_in_the_store_and_green_reads_it() {
     })
 }
 
-// [D] pure (runners rebuild, items 2 and 3): a gate run on this machine turns green as a runner's does: the local job
-// lists its units and ends through the same end, so `jobs green` is 0 after it (the old local end wrote history only)
+// [D] pure (runners rebuild, items 2 and 3): a gate run on this machine turns green as a runner's does: it is placed on
+// this machine's own runner, lists its units over the link and ends through the same end, so `jobs green` is 0 after it
 #[test]
 fn a_local_gate_run_turns_green() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.submit(unit_job_as("x1", forseti::Role::Gate), 100);
-        assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        let plan = q.units_here("x1", "u1 u1\nu2 u2\n", 101);
+        let (mut heard, _answer) = add_heard(&q, LOCAL);
+        hello(&q, LOCAL, true, 100);
+        ready(&q, LOCAL, 8000, &[], &[], 100);
+        let (r, plan) = listed_plan_on(
+            &q,
+            &mut heard,
+            LOCAL,
+            unit_job_as("x1", forseti::Role::Gate),
+            "u1 u1\nu2 u2\n",
+            None,
+            1,
+        )
+        .await;
         assert_eq!(
-            plan,
-            Some((
-                Some(vec![
-                    "run".into(),
-                    "--package=u1".into(),
-                    "--package=u2".into()
-                ]),
-                false
-            ))
+            plan["argv"],
+            json!(["run", "--package=u1", "--package=u2"]),
+            "{plan:?}"
         );
-        let result = json!({"verdict": "Pass", "wall_s": 1.0, "rows": [
-            {"name": "u1::t", "verdict": "pass"}, {"name": "u2::t", "verdict": "pass"}]});
-        let end = q
-            .ended("x1", Exited::of(&result).unwrap(), 110)
-            .expect("the job ended");
-        assert_eq!(end.verdict, forseti::Verdict::Pass);
+        assert_eq!(
+            missing(&q, forseti::Role::Gate, 105),
+            Some(vec!["u1".to_string(), "u2".to_string()]),
+            "listed, not run"
+        );
+        passed_on(&q, LOCAL, &r, &["u1::t", "u2::t"]);
         assert_eq!(missing(&q, forseti::Role::Gate, 120), Some(vec![]));
     })
 }
 
-// [D] pure (links fed by hand; runners rebuild, the cross-path test): the same job run on a runner and run here ends the
-// same: the same verdict, the same passes at the same keys, one history row each
+// [D] pure (links fed by hand; runners rebuild, the cross-path test's pure half): the same job run on a runner and on
+// this machine's own runner ends the same: the same verdict, the same passes at the same keys, one history row each
 #[test]
 fn the_same_job_run_here_and_on_a_runner_ends_the_same() {
     saman::block_on_current(async move {
         let text = "u1 u1\nu2 u2\n";
-        let rows =
-            json!([{"name": "u1::t", "verdict": "pass"}, {"name": "u2::t", "verdict": "pass"}]);
         // on a runner
         let dir_r = tempfile::tempdir().unwrap();
         let (qr, _rx) = test_queue(dir_r.path(), None, true);
@@ -1551,14 +1572,23 @@ fn the_same_job_run_here_and_on_a_runner_ends_the_same() {
         let (r, _) =
             listed_plan_as(&qr, &mut heard, "x1", forseti::Role::Gate, text, None, 1).await;
         passed(&qr, &r, &["u1::t", "u2::t"]);
-        // here
+        // on this machine's own runner
         let dir_l = tempfile::tempdir().unwrap();
         let (ql, _rx) = test_queue(dir_l.path(), None, false);
-        ql.submit(unit_job_as("x1", forseti::Role::Gate), 100);
-        assert_eq!(ql.tick(100).starts, vec!["x1".to_string()]);
-        ql.units_here("x1", text, 101);
-        let result = json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows});
-        ql.ended("x1", Exited::of(&result).unwrap(), 110);
+        let (mut heard, _answer) = add_heard(&ql, LOCAL);
+        hello(&ql, LOCAL, true, 100);
+        ready(&ql, LOCAL, 8000, &[], &[], 100);
+        let (r, _) = listed_plan_on(
+            &ql,
+            &mut heard,
+            LOCAL,
+            unit_job_as("x1", forseti::Role::Gate),
+            text,
+            None,
+            1,
+        )
+        .await;
+        passed_on(&ql, LOCAL, &r, &["u1::t", "u2::t"]);
         let id = unit_stage(forseti::Role::Gate);
         let keys = id.unit_keys(
             &[

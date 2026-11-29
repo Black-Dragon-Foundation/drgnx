@@ -254,21 +254,6 @@ impl Queue {
         st.store.get(id)?.phase.ended().cloned()
     }
 
-    /// The machine here's `units` frame (runners rebuild, item 3: local is a runner): job ID's listing TEXT, answered as
-    /// a runner's is, from the passes the store holds (`(argv, skip)`: the units that must run, or nothing to run).
-    /// None: the job keeps no passes per unit, or its listing could not be keyed.
-    pub fn units_here(
-        &self,
-        id: &str,
-        text: &str,
-        now: u64,
-    ) -> Option<(Option<Vec<String>>, bool)> {
-        let mut st = self.lock();
-        let ans = Self::plan_units(&mut st, id, text, None, now);
-        ans.run.as_ref()?;
-        Some((ans.argv, ans.skip))
-    }
-
     /// Tests of the job layer: job ID ended on RUNNER with VERDICT at NOW, as the store has it when a runner's `finished`
     /// frame came (what the job layer is told of it is the test's to say, [`crate::exec::Inner::outcomes`]).
     #[cfg(test)]

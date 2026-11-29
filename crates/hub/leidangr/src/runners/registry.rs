@@ -1315,11 +1315,11 @@ impl Registry {
             .ok_or_else(|| refused(format!("no runner named {name}")))
     }
 
-    /// This machine as the runner `local`: its opt-ins as `PROJECT:FEATURE`, and the jobs it runs.
-    fn local_view(&self) -> wire::Runner {
-        let q = &self.cfg.queue;
-        let (all, free) = q.local_slots();
-        wire::Runner {
+    /// This machine as the runner `local`, in the record every runner has: a machine, with its opt-ins as
+    /// `PROJECT:FEATURE`. It is never stored (the queue holds its opt-ins in `runtime.db`) and never dialled; the list
+    /// shows it through [`Self::view`], so its row is built as any runner's is.
+    fn local_record(&self) -> Record {
+        Record {
             name: super::queue::LOCAL.into(),
             host: super::queue::LOCAL.into(),
             trust: Trust::Mine,
@@ -1327,6 +1327,7 @@ impl Registry {
             accept: Accept::All,
             root: String::new(),
             prefix: String::new(),
+            bundle: String::new(),
             arch: std::env::consts::ARCH.into(),
             os: std::env::consts::OS.into(),
             cores: 0,
@@ -1335,20 +1336,22 @@ impl Registry {
             podman: String::new(),
             linger: false,
             landlock_abi: 0,
-            features: q
+            features: self
+                .cfg
+                .queue
                 .local_features()
                 .iter()
                 .map(|(f, p)| format!("{p}:{}", f.name()))
                 .collect(),
             speed: None,
-            state: "ready".into(),
-            strikes: 0,
-            last_strike: None,
-            jobs: (all - free) as u32,
-            checked: None,
+            image: None,
+            allow_own_account: false,
+            allow_admin: false,
             reserve_mib: None,
-            no_room: None,
-            stale_bundle: None,
+            io_pct: None,
+            island: None,
+            enabled: BTreeSet::new(),
+            mem_available_mib: None,
         }
     }
 
@@ -1406,6 +1409,8 @@ impl Registry {
         for r in self.cfg.store.list().await.map_err(failed)? {
             out.push(self.view(&r).await?);
         }
+        // this machine's own runner, last: it is a machine like the others
+        out.push(self.view(&self.local_record()).await?);
         Ok(out)
     }
 
@@ -1519,7 +1524,7 @@ impl Registry {
                     .queue
                     .set_local_feature(&ProjectId::from(p.project.as_str()), f, p.on);
             }
-            return Ok(self.local_view());
+            return self.view(&self.local_record()).await;
         }
         let _g = self.busy.lock().await;
         let mut rec = self.record(p.name.as_str()).await?;
