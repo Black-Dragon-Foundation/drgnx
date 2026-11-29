@@ -25,6 +25,11 @@ trust, profile, features, island and IO limit stay as they were, and nothing nee
 `old bundle:` line saying why. Fix the cause, then run `drgnx runner upgrade NAME` to copy it again now. The old
 bundle's folder goes at the runner's next cleanup.
 
+While the hub copies a bundle (on a slow link it can take a while), the runner's state in `drgnx runner list` is
+`copying the bundle (2 of 3, 41 MB of 120 MB)`: the file it is on, and the megabytes of the files already in. `drgnx
+runner check NAME` answers at once with that state instead of waiting for the copy; only `drgnx runner upgrade NAME`
+waits for it.
+
 Before v1, an upgrade may delete the hub's stores and start them empty. The queue and history then start empty: jobs
 queued at the upgrade are lost (start them again), and the hub learns what each runner holds from that runner's next
 hello, so an artifact a runner holds is not built again (`already-present`) and nothing is rebuilt to find out. Run history starts empty too (each project keeps its own): the first runs of a stage get its
