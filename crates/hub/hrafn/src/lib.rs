@@ -23,8 +23,10 @@ pub mod ngram;
 pub mod notebook;
 pub mod overlay;
 mod proc;
+mod published;
 pub mod query;
 pub mod rank;
+mod reads;
 pub mod refs;
 pub mod rerank;
 pub mod rules;
@@ -52,6 +54,7 @@ pub use index::{
     Lag, Refresh, Window, hold, lag, missing, missing_first, missing_of, missing_ordered,
     missing_window, missing_with, refresh, reset,
 };
+pub use ngram::merge::maintain;
 pub use query::{Answer, Hit, Query, Scope, search};
 pub use watch::{
     AddError, MAIN_TREE, ProjectWatch, Router, TreeSpec, Watch, WatchEvent, WatchState,

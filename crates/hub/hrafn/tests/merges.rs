@@ -116,19 +116,14 @@ fn a_query_and_a_save_during_a_chunked_merge_are_answered() {
         assert_eq!(both(&r, &q("changed4")).await.hits.len(), 1);
         assert!(both(&r, &q("unique4")).await.hits.is_empty());
         let steps = to_idle(&r.store).await;
-        assert!(
-            steps
-                .iter()
-                .any(|s| matches!(s, MergeStep::Swapped | MergeStep::Refused)),
-            "{steps:?}"
-        );
+        assert!(steps.contains(&MergeStep::Swapped), "{steps:?}");
         assert_eq!(both(&r, &q("changed4")).await.hits.len(), 1);
         assert_eq!(both(&r, &q("unique3")).await.hits.len(), 1);
     });
 }
 
-/// A blob the merge had filtered out as dead comes back (a revert) before the swap: the merge is refused, and the
-/// file is still found.
+/// A blob the merge had filtered out as dead comes back (a revert) before the swap: the merge deleted the dead blob's
+/// row with the ids it dropped, so the revert is indexed afresh under a new id, and the file is still found.
 #[test]
 fn a_revert_during_a_chunked_merge_is_found_after_it() {
     saman::block_on_current(async {
@@ -141,10 +136,7 @@ fn a_revert_during_a_chunked_merge_is_found_after_it() {
         put(&r.root, "m/g0.txt", &original);
         assert_eq!(save(&r, &[("m/g0.txt", 2)]).await.fast, ["m/g0.txt"]);
         let steps = to_idle(&r.store).await;
-        assert!(
-            steps.contains(&MergeStep::Refused),
-            "the swap is refused when a blob came back: {steps:?}"
-        );
+        assert!(steps.contains(&MergeStep::Swapped), "{steps:?}");
         let a = both(&r, &q("unique0")).await;
         assert_eq!(a.hits.len(), 1, "{a:?}");
         assert!(a.moved.is_empty(), "{a:?}");

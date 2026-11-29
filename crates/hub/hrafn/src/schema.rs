@@ -13,7 +13,11 @@
 /// [`crate::ngram::WEIGHTS_VERSION`], so a new table moves this version too.
 /// 12: Hrafn h7b (parse rows keyed by blob): `chunk`, `symbol` and `ref` carry `parse` and no path; `file.parse`; the
 /// FTS has no `path` column.
-pub const SCHEMA_VERSION: u32 = 12;
+/// 13: Hrafn speed (the exact-search speed design, `docs/develop/hrafn-index.md`): `ngram_post` is keyed `(gram, seg)` and
+/// carries its count `n`, `wild` is a gram (`-1`), `ngram_blob` has no `wild` column, `ngram_seg` has a state, a blob
+/// count and a merge's cursor; `file` carries the save's `seq`, the parse still `owed` and the file's status
+/// (`dev`, `ino`, `stat_size`, `mtime_ns`, `ctime_ns`, `stat_at`).
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// SQL for a new random (version 4) UUID, lower-case hex in its 8-4-4-4-12 groups.
 macro_rules! new_instance {
@@ -42,7 +46,12 @@ pub(crate) use new_instance;
 ///   matches without regard to case; `ref_name` carries the count, so a name's usages rank on the index alone.
 /// - `path_key` names each base path's key (a directory's ends in `/`), which tier 1 keeps with the file rows.
 /// - `ngram_seg`, `ngram_blob` and `ngram_post` are the sparse n-gram index (`ngram`): immutable segments of
-///   delta-encoded blob ids per gram, written by the one writer in the transaction that writes the files' rows.
+///   delta-encoded blob ids per gram (with their count `n`; `wild` blobs are the gram `-1`), written by the one writer in
+///   the transaction that writes the files' rows. A segment is `building` (a merge's, read by no query), `live` or
+///   `dropped` (merged away, its rows deleted in later chunks); `meta` `ngram_total` is the writer's count of indexed blobs.
+/// - `file.seq`: the watcher's sequence of the save the row holds (a pass keeps it); `file.owed`: the row is a save's and
+///   its chunks, symbols and references come with the next pass; `dev`, `ino`, `stat_size`, `mtime_ns`, `ctime_ns` and
+///   `stat_at` are the file's status when the row's bytes were read and when (git's racy-clean rule, `exact.rs`).
 /// - `dirty` and `key_state` are tier 1's (`state.rs`): the paths changed on disk and not yet written, and the keys a
 ///   source refused alone, per fingerprint.
 /// - `meta` `instance`: a UUID made with the store and again when it is rebuilt (`Change::Reset`), so a reader's
@@ -75,6 +84,14 @@ create table file(
   edit_at integer,
   parsed integer not null default 1,
   parse text,
+  seq integer not null default 0,
+  owed integer not null default 0,
+  dev integer,
+  ino integer,
+  stat_size integer,
+  mtime_ns integer,
+  ctime_ns integer,
+  stat_at integer,
   primary key(tree, path),
   check (blob is not null or tree > 0)
 ) without rowid;
@@ -154,23 +171,27 @@ create index path_key_key on path_key(key);
 
 create table ngram_seg(
   id integer primary key,
-  level integer not null
+  state text not null default 'live' check (state in ('building', 'live', 'dropped')),
+  blobs integer not null default 0,
+  cursor integer,
+  merging integer
 );
 
 create table ngram_blob(
-  id integer primary key,
+  id integer primary key autoincrement,
   blob text not null unique,
-  seg integer not null,
-  wild integer not null default 0
+  seg integer not null
 );
 create index ngram_blob_seg on ngram_blob(seg);
 
 create table ngram_post(
-  seg integer not null,
   gram integer not null,
+  seg integer not null,
+  n integer not null,
   ids blob not null,
-  primary key(seg, gram)
+  primary key(gram, seg)
 ) without rowid;
+create index ngram_post_seg on ngram_post(seg, gram);
 
 create table dirty(
   path text primary key,

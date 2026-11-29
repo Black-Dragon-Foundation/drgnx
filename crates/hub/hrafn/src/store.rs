@@ -240,7 +240,8 @@ pub struct CodeStore {
     store: Option<Store>,
     reader: Reader,
     memo: crate::memo::Shared,
-    kept: crate::snapshot::Kept,
+    /// The published snapshot, the read pool and the settings of the reads (`reads.rs`).
+    shared: Arc<crate::reads::Shared>,
     path: PathBuf,
     attached: Attached,
     /// The embedding model's tokenizer, when the hub has set one (`tokens.rs`): what tier 1 and the overlay fit their
@@ -307,19 +308,26 @@ impl CodeStore {
     /// tree (no migrations before the launch; [`crate::schema`]).
     pub fn open(path: &Path) -> Result<CodeStore, StoreError> {
         rebuild_if_other_schema(path)?;
-        let (store, handle) = Store::spawn(StoreSpec {
+        let spec = || StoreSpec {
             path: path.to_path_buf(),
             mode: Mode::ReadWrite {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
             migrations: MIGRATIONS,
-        })?;
+        };
+        // a merge a kill cut left a `building` segment: it was never live, and it is gone before anything reads
+        {
+            let c = urdr::open_store(&spec())?;
+            crate::snapshot::drop_building(&c)?;
+        }
+        let (store, handle) = Store::spawn(spec())?;
+        let shared = Arc::new(crate::reads::Shared::open(path)?);
         Ok(CodeStore {
             store: Some(store),
             reader: Reader(handle),
             memo: Default::default(),
-            kept: Default::default(),
+            shared,
             path: path.to_path_buf(),
             attached: Default::default(),
             tokens: Mutex::new(None),
@@ -393,9 +401,9 @@ impl CodeStore {
         &self.reader.0
     }
 
-    /// The snapshots kept beside the store, by view, each at its epoch.
-    pub(crate) fn kept(&self) -> crate::snapshot::Kept {
-        self.kept.clone()
+    /// The published snapshot and the read pool (`reads.rs`).
+    pub(crate) fn shared(&self) -> Arc<crate::reads::Shared> {
+        Arc::clone(&self.shared)
     }
 
     /// What queries keep between two changes of the store (`memo.rs`).
