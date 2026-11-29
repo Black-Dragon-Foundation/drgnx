@@ -23,15 +23,7 @@ pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
             Err(e) => tracing::warn!("ended sessions' rows not pruned: {e}"),
         }
     }
-    let files = front.dirs().get().map(|d| transcript::Store::new(&d.hub));
     for row in read_rows(hub, None).await {
-        // the files its state was kept in before `asession` kept it are never read: gone at the first start
-        if let Some(files) = files.clone() {
-            let sid = row.0.clone();
-            if let Ok(Err(e)) = crate::clock::blocking(move || files.remove_old_files(&sid)).await {
-                tracing::warn!(sid = row.0, "old session files not removed: {e}");
-            }
-        }
         if hub.find_cell(&row.0).is_ok() {
             continue;
         }
@@ -213,11 +205,8 @@ pub async fn close_for_swap(old: &Arc<Session>, swap: life::SwapKind) {
 
 /// Session SID's recorded role is now ROLE (the user made it a manager).
 pub async fn record_role(hub: &super::super::Hub, sid: &str, role: &str) {
-    let (s, r) = (sid.to_owned(), role.to_owned());
     if let Some(db) = hub.db()
-        && let Err(e) = db
-            .write(move |c| Ok(c.execute("update asession set role = ?2 where sid = ?1", (s, r))?))
-            .await
+        && let Err(e) = store::set_role(db, sid, role).await
     {
         tracing::warn!(sid, "cannot record a session's role: {e}");
     }

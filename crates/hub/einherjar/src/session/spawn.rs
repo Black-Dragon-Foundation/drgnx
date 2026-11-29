@@ -133,12 +133,24 @@ pub(super) async fn spawn_spec(
         .split_first()
         .ok_or_else(|| invalid("profile", "the profile has no command"))?;
     // the lock's files where the sandbox would show them; Codex's /etc ones have no place outside a sandbox
-    for (path, bytes) in plan.ro_files.iter().filter(|(p, _)| !p.starts_with("/etc")) {
-        if let Some(d) = path.parent() {
-            annall::done(std::fs::create_dir_all(d), "std::fs::create_dir_all");
+    let files: Vec<_> = plan
+        .ro_files
+        .iter()
+        .filter(|(p, _)| !p.starts_with("/etc"))
+        .cloned()
+        .collect();
+    crate::clock::blocking(move || -> Result<(), String> {
+        for (path, bytes) in files {
+            if let Some(d) = path.parent() {
+                annall::done(std::fs::create_dir_all(d), "std::fs::create_dir_all");
+            }
+            eitri::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         }
-        eitri::fs::write(path, bytes).map_err(|e| internal(format!("{}: {e}", path.display())))?;
-    }
+        Ok(())
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?
+    .map_err(internal)?;
     let mut pairs: Vec<(String, std::ffi::OsString)> = p
         .env
         .iter()
@@ -153,9 +165,14 @@ pub(super) async fn spawn_spec(
             .map_err(|e| internal(format!("session dir: {e}")))?;
         let link = run.join(gleipnir::trace::WRAPPER_NAME);
         let exe = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
-        annall::done(std::fs::remove_file(&link), "std::fs::remove_file");
-        std::os::unix::fs::symlink(&exe, &link)
-            .map_err(|e| internal(format!("{}: {e}", link.display())))?;
+        let at = link.clone();
+        crate::clock::blocking(move || -> Result<(), String> {
+            annall::done(std::fs::remove_file(&at), "std::fs::remove_file");
+            std::os::unix::fs::symlink(&exe, &at).map_err(|e| format!("{}: {e}", at.display()))
+        })
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(internal)?;
         pairs.push(("CLAUDE_CODE_SHELL_PREFIX".into(), link.into()));
         pairs.push((
             gleipnir::trace::SOCK_ENV.into(),

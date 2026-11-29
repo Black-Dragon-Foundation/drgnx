@@ -87,15 +87,14 @@ impl SessionCell {
     }
 
     /// The cell's publisher: it looks again at every change of the session's life or of what its snapshot shows
-    /// ([`SessionCell::changed`]) and tells the editors what the snapshot says now, at most once per [`EMIT_EVERY`].  It
+    /// ([`SessionCell::changed`]) and tells the editors what the snapshot says now (changes that come while it is told make one more).  It
     /// is no transition: it never moves the row's version, and it runs with a process or without one.  It ends with the
     /// cell.
     fn publisher(self: &Arc<Self>) {
         let (cell, mut seen) = (Arc::downgrade(self), self.life_tx.subscribe());
         crate::clock::spawn("session:publish", async move {
             while seen.changed().await.is_ok() {
-                crate::clock::sleep(EMIT_EVERY).await;
-                // what changed meanwhile is told by this one
+                // what changes while this one is told is told by the next: the watch holds the latest only
                 seen.borrow_and_update();
                 let Some(cell) = cell.upgrade() else { return };
                 cell.publish();
