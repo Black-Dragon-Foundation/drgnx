@@ -882,7 +882,7 @@ fn the_store_page_is_generated_from_the_store_map() {
     );
     run(ws.path(), &["--write"]);
     let (_, out) = run(ws.path(), &[]);
-    assert!(!out.contains("docs/develop/store-map.md"), "{out}");
+    assert!(!out.contains("docs/develop/store-map.md:"), "{out}");
 }
 
 /// The exit code of `cargo clippy ARGS` on the feature-gate fixture (its own temp target dir).

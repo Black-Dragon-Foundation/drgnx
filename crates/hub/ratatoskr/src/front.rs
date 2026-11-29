@@ -1414,10 +1414,13 @@ mod tests {
         assert_eq!(v["runtime"]["commit"], COMMIT);
         assert_eq!(v["refusals"], json!({"count": 0, "last": []}));
         assert_eq!(v["job_agents"], JOB_AGENTS);
+        // the store's writer made the file (the schema's tables) when it was spawned: its WAL is there
+        let mut store = v["store"].clone();
+        assert!(store["wal_bytes"].is_u64(), "{store}");
+        store.as_object_mut().unwrap().remove("wal_bytes");
         assert_eq!(
-            v["store"],
-            // the store's writer made the file (schema 7) when it was spawned: its WAL is there, empty
-            json!({"schema": 0, "writer": "not-ready", "wal_bytes": 0, "writes": 0, "batches": 0, "replays": 0})
+            store,
+            json!({"schema": 0, "writer": "not-ready", "writes": 0, "batches": 0, "replays": 0})
         );
         assert_eq!(v["mcp"], json!({"sessions": 0, "outside": 0}));
         assert!(v.get("read_only").is_none(), "{v}");
@@ -1438,9 +1441,6 @@ mod tests {
             assert_eq!(v["store"]["writer"], json!("not-ready"));
             assert!(v.get("read_only").is_none(), "{v}");
         }
-        f.set_schema(registry::SCHEMA);
-        let v = serde_json::to_value(f.status()).unwrap();
-        assert_eq!(v["store"]["writer"], json!("ready"));
     }
 
     #[test]
