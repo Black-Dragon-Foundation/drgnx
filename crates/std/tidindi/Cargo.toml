@@ -14,5 +14,8 @@ rodd = { path = "../../core/rodd", version = "0.1.0" }
 serde.workspace = true
 schemars.workspace = true  # the wire's event schema (the hub's `notice`)
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true
