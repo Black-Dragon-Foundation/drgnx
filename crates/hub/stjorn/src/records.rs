@@ -24,6 +24,7 @@ use crate::host::Host;
 use ignore::{GitIgnore, Ignore};
 // the graph-side helpers live with the seam; `write` reaches them as `super::…`
 use norn::deny::{DenyList, RootVerdict, Verdict};
+use norn::recorded::{self, Record};
 use norn::store::CoordDb;
 use runstav::methods::records::{
     ByPath, Conflict, ForgetRootParams, Forgotten, ImportParams, ImportReport, ImportedFile, Keep,
@@ -39,8 +40,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use structure::{apply_acts, diff, link_structure};
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
-use urdr::graph::link;
+use urdr::graph::entity::{self, Changes, Origin};
 use urdr::graph::{Class, TxMeta};
 
 /// The quiet time after the last write of the front's methods before the follower's pass.
@@ -580,7 +580,7 @@ async fn import_one(
         if !retired.is_empty() {
             db.write(crate::records::meta(), move |tx| {
                 for n in retired {
-                    entity::unretire(tx, n)?;
+                    recorded::unretire(tx, n)?;
                 }
                 Ok(())
             })
@@ -691,12 +691,9 @@ async fn kv_put(db: &CoordDb, pairs: Vec<(String, Option<String>)>) -> Result<()
     db.write(meta(), move |tx| {
         for (k, v) in &pairs {
             match v {
-                Some(v) => tx.sql().execute(
-                    "insert or replace into kv (key, value) values (?1, ?2)",
-                    (k, v),
-                )?,
-                None => tx.sql().execute("delete from kv where key = ?1", [k])?,
-            };
+                Some(v) => norn::write::meta::upsert(tx, k, v)?,
+                None => norn::write::meta::delete(tx, k)?,
+            }
         }
         Ok(())
     })
@@ -762,29 +759,9 @@ async fn forget_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
     }
     let p = path.to_string_lossy().into_owned();
     let source = import::source_key(path);
+    // the links the file made (a ledger's commits, a board's items) and the rulings it gave go with it
     db.write(meta(), move |tx| {
-        let live: Vec<i64> = {
-            let mut q = tx
-                .sql()
-                .prepare("select n from entity where source = ?1 and retired_tx is null")?;
-            q.query_map([&source], |r| r.get(0))?
-                .collect::<Result<_, _>>()?
-        };
-        for n in &live {
-            entity::retire(tx, *n)?;
-        }
-        // the links the file made (a ledger's commits, a board's items) and the rulings it gave go with it
-        link::retire_by_source(tx, &p)?;
-        let rulings: Vec<i64> = {
-            let mut q = tx.sql().prepare(
-                "select n from entity where kind = 'ruling' and retired_tx is null and json_extract(data, '$.ledger') = ?1",
-            )?;
-            q.query_map([&p], |r| r.get(0))?.collect::<Result<_, _>>()?
-        };
-        for n in rulings {
-            entity::retire(tx, n)?;
-        }
-        Ok(live.len() as u64)
+        Ok(recorded::forget_file(tx, &source, &p)?)
     })
     .await
     .map_err(fail)
@@ -1016,14 +993,10 @@ async fn clear_ledger_marks(db: &CoordDb, path: &Path) -> Result<(), Error> {
     }
     db.write(meta(), move |tx| {
         for n in marked {
-            entity::update(
+            recorded::mark(
                 tx,
                 n,
-                None,
-                Changes {
-                    data_patch: Some(json!({"ledger": null, "range_stale": null, "stale": null})),
-                    ..Default::default()
-                },
+                json!({"ledger": null, "range_stale": null, "stale": null}),
             )?;
         }
         Ok(())
@@ -1096,15 +1069,7 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
     if !changes.is_empty() {
         db.write(meta(), move |tx| {
             for (n, want) in changes {
-                entity::update(
-                    tx,
-                    n,
-                    None,
-                    Changes {
-                        data_patch: Some(json!({ "ledger": want })),
-                        ..Default::default()
-                    },
-                )?;
+                recorded::mark(tx, n, json!({ "ledger": want }))?;
             }
             Ok(())
         })
@@ -1235,19 +1200,11 @@ async fn plan_spec_links(db: &CoordDb, path: &Path) -> Result<(), Error> {
     db.write(meta(), move |tx| {
         for dst in &have {
             if Some(*dst) != spec_n {
-                link::retire(tx, plan_n, "derives", *dst)?;
+                recorded::unlink(tx, plan_n, "derives", *dst)?;
             }
         }
         if let Some(spec) = spec_n {
-            link::add(
-                tx,
-                plan_n,
-                "derives",
-                spec,
-                None,
-                Origin::Parsed,
-                Some(&file),
-            )?;
+            recorded::link(tx, plan_n, "derives", spec, Origin::Parsed, Some(&file))?;
         }
         Ok(())
     })
@@ -1336,20 +1293,12 @@ async fn board_plan_links(db: &CoordDb, path: &Path) -> Result<(), Error> {
     db.write(meta(), move |tx| {
         for (src, dst) in &want {
             if !have.contains(&(*src, *dst)) {
-                link::add(
-                    tx,
-                    *src,
-                    "parent_of",
-                    *dst,
-                    None,
-                    Origin::Inferred,
-                    Some(&file),
-                )?;
+                recorded::link(tx, *src, "parent_of", *dst, Origin::Inferred, Some(&file))?;
             }
         }
         for (src, dst) in &have {
             if !want.contains(&(*src, *dst)) {
-                link::retire(tx, *src, "parent_of", *dst)?;
+                recorded::unlink(tx, *src, "parent_of", *dst)?;
             }
         }
         Ok(())
@@ -1451,15 +1400,7 @@ async fn commits_reachable(db: &CoordDb, tasks: &[Piece]) -> Result<(), Error> {
             let cur = entity::by_n(tx.sql(), *cn)?;
             let had = cur.as_ref().is_some_and(|c| c.data["gone"] == json!(true));
             if had != *g {
-                entity::update(
-                    tx,
-                    *cn,
-                    None,
-                    Changes {
-                        data_patch: Some(json!({"gone": g.then_some(true)})),
-                        ..Default::default()
-                    },
-                )?;
+                recorded::mark(tx, *cn, json!({"gone": g.then_some(true)}))?;
             }
         }
         for t in &ns {
@@ -1476,15 +1417,7 @@ async fn commits_reachable(db: &CoordDb, tasks: &[Piece]) -> Result<(), Error> {
             let stale = range || any_gone;
             let had = cur.as_ref().is_some_and(|c| c.data["stale"] == json!(true));
             if had != stale {
-                entity::update(
-                    tx,
-                    *t,
-                    None,
-                    Changes {
-                        data_patch: Some(json!({"stale": stale.then_some(true)})),
-                        ..Default::default()
-                    },
-                )?;
+                recorded::mark(tx, *t, json!({"stale": stale.then_some(true)}))?;
             }
         }
         Ok(())
@@ -1610,12 +1543,11 @@ async fn ledger_rulings(
             let data = json!({"ledger": file, "line": line, "parent": parent});
             let r = match entity::by_id(tx.sql(), &id)? {
                 Some(r) => {
-                    entity::unretire(tx, r.n)?;
+                    recorded::unretire(tx, r.n)?;
                     if r.title.as_deref() != Some(title.as_str()) || r.data != data {
-                        entity::update(
+                        recorded::amend(
                             tx,
                             r.n,
-                            None,
                             Changes {
                                 title: Some(Some(title.clone())),
                                 data_patch: Some(data),
@@ -1626,17 +1558,15 @@ async fn ledger_rulings(
                     r.n
                 }
                 None => {
-                    entity::create(
+                    recorded::create(
                         tx,
-                        EntityNew {
+                        Record {
                             id,
                             kind: "ruling".into(),
                             project: None,
                             title: Some(title.clone()),
                             status: None,
                             body: None,
-                            priority: None,
-                            assignee: None,
                             data,
                             origin: Origin::Parsed,
                             source: Some(file.clone()),
@@ -1645,15 +1575,7 @@ async fn ledger_rulings(
                     .n
                 }
             };
-            link::add(
-                tx,
-                parent,
-                "parent_of",
-                r,
-                None,
-                Origin::Inferred,
-                Some(&file),
-            )?;
+            recorded::link(tx, parent, "parent_of", r, Origin::Inferred, Some(&file))?;
         }
         // a ruling of this ledger no line makes now
         let gone: Vec<i64> = {
@@ -1671,7 +1593,7 @@ async fn ledger_rulings(
             .collect()
         };
         for n in gone {
-            entity::retire(tx, n)?;
+            recorded::retire(tx, n)?;
         }
         Ok(())
     })
@@ -1765,61 +1687,33 @@ async fn ledger_branch(
         {
             // facts unchanged: the link is there too
             if let Some(b) = entity::by_id(tx.sql(), &bid)? {
-                link::add(
+                recorded::link(
                     tx,
                     head.n,
                     "on_branch",
                     b.n,
-                    None,
                     Origin::Inferred,
                     Some("branch"),
                 )?;
             }
             return Ok(());
         }
-        entity::update(
+        recorded::mark(tx, head.n, json!({ "git": want }))?;
+        let b = recorded::ensure(
             tx,
-            head.n,
-            None,
-            Changes {
-                data_patch: Some(json!({ "git": want })),
-                ..Default::default()
+            Record {
+                id: bid,
+                kind: "branch".into(),
+                project: cur.and_then(|c| c.project),
+                title: Some(name.clone()),
+                status: None,
+                body: None,
+                data: json!({"repo": top2, "name": name}),
+                origin: Origin::Parsed,
+                source: Some("branch".into()),
             },
         )?;
-        let b = match entity::by_id(tx.sql(), &bid)? {
-            Some(b) => {
-                entity::unretire(tx, b.n)?;
-                b.n
-            }
-            None => {
-                entity::create(
-                    tx,
-                    EntityNew {
-                        id: bid,
-                        kind: "branch".into(),
-                        project: cur.and_then(|c| c.project),
-                        title: Some(name.clone()),
-                        status: None,
-                        body: None,
-                        priority: None,
-                        assignee: None,
-                        data: json!({"repo": top2, "name": name}),
-                        origin: Origin::Parsed,
-                        source: Some("branch".into()),
-                    },
-                )?
-                .n
-            }
-        };
-        link::add(
-            tx,
-            head.n,
-            "on_branch",
-            b,
-            None,
-            Origin::Inferred,
-            Some("branch"),
-        )?;
+        recorded::link(tx, head.n, "on_branch", b, Origin::Inferred, Some("branch"))?;
         Ok(())
     })
     .await
@@ -1942,15 +1836,7 @@ async fn ledger_commits(
             let had = entity::by_n(tx.sql(), task)?
                 .is_some_and(|t| t.data["range_stale"] == json!(true));
             if had != lost {
-                entity::update(
-                    tx,
-                    task,
-                    None,
-                    Changes {
-                        data_patch: Some(json!({"range_stale": lost.then_some(true)})),
-                        ..Default::default()
-                    },
-                )?;
+                recorded::mark(tx, task, json!({"range_stale": lost.then_some(true)}))?;
             }
             let Some((repo, commits)) = found else {
                 continue;
@@ -1960,32 +1846,21 @@ async fn ledger_commits(
             for c in commits {
                 let id = format!("commit:{}", c.sha);
                 let data = json!({"sha": c.sha, "date": c.date, "repo": repo_s, "path": repo_s});
-                let n = match entity::by_id(tx.sql(), &id)? {
-                    Some(cur) => {
-                        entity::unretire(tx, cur.n)?;
-                        cur.n
-                    }
-                    None => {
-                        entity::create(
-                            tx,
-                            EntityNew {
-                                id,
-                                kind: "commit".into(),
-                                project,
-                                title: Some(c.subject.clone()),
-                                status: None,
-                                body: None,
-                                priority: None,
-                                assignee: None,
-                                data,
-                                origin: Origin::Parsed,
-                                source: Some("commit".into()),
-                            },
-                        )?
-                        .n
-                    }
-                };
-                link::add(tx, n, "implements", task, None, Origin::Inferred, Some(&source))?;
+                let n = recorded::ensure(
+                    tx,
+                    Record {
+                        id,
+                        kind: "commit".into(),
+                        project,
+                        title: Some(c.subject.clone()),
+                        status: None,
+                        body: None,
+                        data,
+                        origin: Origin::Parsed,
+                        source: Some("commit".into()),
+                    },
+                )?;
+                recorded::link(tx, n, "implements", task, Origin::Inferred, Some(&source))?;
                 keep.push((n, task));
             }
         }
@@ -2001,7 +1876,7 @@ async fn ledger_commits(
         };
         for (src, dst) in old {
             if task_ns.contains(&dst) && !keep.contains(&(src, dst)) {
-                link::retire(tx, src, "implements", dst)?;
+                recorded::unlink(tx, src, "implements", dst)?;
             }
         }
         Ok(())
@@ -2098,7 +1973,10 @@ async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
         .await
         .map_err(err)?
         .map_err(|e| err(format!("backup: {e}")))?;
-    let to = dir.join("work.db").to_string_lossy().into_owned();
+    let to = dir
+        .join(urdr::graph::WORK_DB)
+        .to_string_lossy()
+        .into_owned();
     db.read(move |c| {
         c.execute("vacuum into ?1", [&to])?;
         Ok(())
@@ -2921,7 +2799,7 @@ pub mod fixture {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             eitri::fs::write(p, text).unwrap();
         }
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let db = CoordDb::spawn(dir.path().join(urdr::graph::WORK_DB));
         let config = dir.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
         let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();

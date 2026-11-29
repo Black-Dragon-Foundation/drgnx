@@ -1630,10 +1630,7 @@ fn settle_browser(
         }
         None => {
             // after the settle: the stored data (its `state` too) gets the mark
-            tx.sql().execute(
-                "update card set data = json_set(data, '$.refused', json('true')) where id = ?1",
-                [card],
-            )?;
+            norn::lifecycle::card::mark_refused(tx, card)?;
             "refused".to_owned()
         }
     };

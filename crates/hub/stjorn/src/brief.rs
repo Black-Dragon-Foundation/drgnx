@@ -11,13 +11,13 @@ use crate::dispatch::Caller;
 use crate::host::Host;
 use crate::matrix_gate::{ActionCtx, MatrixGate};
 use norn::matrix::{Action, Effective, Role, Who};
+use norn::recorded::{self, Record};
 use norn::store::{CoordError, Tx};
 use runstav::methods::plans::{Brief, BriefPart, BriefPartText, BriefSet, BriefSetParams, ByTask};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::path::Path;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
-use urdr::graph::link;
+use urdr::graph::entity::{self, Origin};
 
 /// What a brief may hold in all.
 pub const CAP: usize = 16 * 1024;
@@ -528,35 +528,23 @@ pub fn set_in(tx: &mut norn::store::WTx<'_>, t: &str, text: String) -> Result<St
         .filter(|e| e.kind == "task" && e.retired_tx.is_none())
         .ok_or_else(|| CoordError::Refused(format!("no task {t}")))?;
     match entity::by_id(tx.sql(), &id)?.filter(|e| e.retired_tx.is_none()) {
-        Some(cur) => {
-            entity::update(
-                tx,
-                cur.n,
-                None,
-                Changes {
-                    body: Some(Some(text)),
-                    ..Changes::default()
-                },
-            )?;
-        }
+        Some(cur) => recorded::set_body(tx, cur.n, text)?,
         None => {
-            let e = entity::create(
+            let e = recorded::create(
                 tx,
-                EntityNew {
+                Record {
                     id: id.clone(),
                     kind: "note".into(),
                     project: task.project,
                     title: Some(format!("brief for {t}")),
                     status: None,
                     body: Some(text),
-                    priority: None,
-                    assignee: None,
                     data: json!({"label": "brief"}),
                     origin: Origin::Recorded,
                     source: None,
                 },
             )?;
-            link::add(tx, e.n, "about", task.n, None, Origin::Recorded, None)?;
+            recorded::link(tx, e.n, "about", task.n, Origin::Recorded, None)?;
         }
     }
     Ok(id)

@@ -3,10 +3,11 @@
 //! path and the new one), `data {from, to, wave, plan?, ledger}`.  The overlap forecast (`starf::overlap`) maps paths
 //! through them before it compares two sides.  A move the ledger no longer names is retired.
 
+use norn::recorded::{self, Record};
 use norn::store::{CoordDb, CoordError};
 use serde_json::json;
 use std::path::Path;
-use urdr::graph::entity::{self, EntityNew, Origin};
+use urdr::graph::entity::{self, Origin};
 use urdr::graph::{Class, TxMeta};
 
 /// One `move` record.
@@ -75,27 +76,23 @@ pub async fn record(
             };
             for (n, id) in stale {
                 if !found.iter().any(|(i, _)| *i == id) {
-                    entity::retire(tx, n)?;
+                    recorded::retire(tx, n)?;
                 }
             }
             for (id, m) in &found {
                 match entity::by_id(tx.sql(), id)? {
                     Some(e) if e.retired_tx.is_none() => {}
-                    Some(e) => {
-                        entity::unretire(tx, e.n)?;
-                    }
+                    Some(e) => recorded::unretire(tx, e.n)?,
                     None => {
-                        entity::create(
+                        recorded::create(
                             tx,
-                            EntityNew {
+                            Record {
                                 id: id.clone(),
                                 kind: "move".into(),
                                 project: None,
                                 title: Some(format!("{} -> {}", m.from, m.to)),
                                 status: None,
                                 body: None,
-                                priority: None,
-                                assignee: None,
                                 data: json!({"from": m.from, "to": m.to, "wave": m.wave, "plan": plan,
                                              "ledger": file}),
                                 origin: Origin::Recorded,

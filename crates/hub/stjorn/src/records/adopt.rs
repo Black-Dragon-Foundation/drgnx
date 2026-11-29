@@ -9,11 +9,11 @@
 use super::structure::{self, villa_of as villa_err};
 use super::{RecordKind, pieces};
 use crate::coord::fail;
+use norn::recorded;
 use norn::store::CoordDb;
 use saga::record::{self, ParseProblem};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use urdr::graph::entity::{self, Changes};
 use urdr::graph::{Class, TxMeta};
 
 /// One file adopted: its head entity and how many pieces it holds.
@@ -149,24 +149,15 @@ pub async fn adopt(
             db.write(user_meta("records/adopt"), move |tx| {
                 let patch = json!({"kind": "ledger"});
                 for n in ns {
-                    entity::update(
-                        tx,
-                        n,
-                        None,
-                        Changes {
-                            data_patch: Some(patch.clone()),
-                            ..Default::default()
-                        },
-                    )?;
+                    recorded::mark(tx, n, patch.clone())?;
                 }
                 if let Some(head) = plan_head {
                     for n in all {
-                        urdr::graph::link::add(
+                        recorded::link(
                             tx,
                             n,
                             "about",
                             head,
-                            None,
                             urdr::graph::entity::Origin::Recorded,
                             None,
                         )?;

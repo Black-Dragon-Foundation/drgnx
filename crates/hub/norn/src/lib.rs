@@ -25,6 +25,7 @@ pub mod plan;
 pub mod privacy;
 pub mod project;
 pub mod read;
+pub mod recorded;
 pub mod schema;
 pub mod scope;
 pub mod store;

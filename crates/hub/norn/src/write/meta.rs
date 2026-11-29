@@ -28,12 +28,18 @@ pub(crate) fn put_text(tx: &mut WTx<'_>, key: &str, value: &str) -> Result<(), C
 }
 
 /// `kv[key] = value`, the guard already satisfied by the caller (a transaction whose class the key admits).
-pub(crate) fn upsert(tx: &WTx<'_>, key: &str, value: &str) -> Result<(), urdr::SqliteError> {
+pub fn upsert(tx: &WTx<'_>, key: &str, value: &str) -> Result<(), urdr::SqliteError> {
     tx.sql().execute(
         "insert into kv (key, value) values (?1, ?2) \
          on conflict (key) do update set value = excluded.value",
         (key, value),
     )?;
+    Ok(())
+}
+
+/// `kv[key]` removed, the guard already satisfied by the caller.
+pub fn delete(tx: &WTx<'_>, key: &str) -> Result<(), urdr::SqliteError> {
+    tx.sql().execute("delete from kv where key = ?1", [key])?;
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 pub use super::fixture::{FILES, Fix, fix};
 use super::*;
+use urdr::graph::link;
 
 /// ROOT's git rules, as the importer reads them.
 fn git_rules(root: &Path) -> GitIgnore {

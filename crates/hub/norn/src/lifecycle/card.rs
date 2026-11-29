@@ -516,6 +516,15 @@ pub(crate) fn set_data_keeping_state(
     Ok(())
 }
 
+/// Card ID's stored data marked `refused` (after its settle, so the data's `state` gets the mark too).
+pub fn mark_refused(tx: &Tx<'_>, id: i64) -> Result<(), urdr::SqliteError> {
+    tx.sql().execute(
+        "update card set data = json_set(data, '$.refused', json('true')) where id = ?1",
+        [id],
+    )?;
+    Ok(())
+}
+
 /// Card ID's data replaced by the JSON text DATA.
 pub(crate) fn set_data(tx: &Tx<'_>, id: i64, data: &str) -> Result<(), urdr::SqliteError> {
     tx.sql()

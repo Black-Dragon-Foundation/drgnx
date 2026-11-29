@@ -271,6 +271,13 @@ fn retire_all(
     Ok(())
 }
 
+/// The held copy of the file at PATH forgotten (it is gone, or was removed).
+pub fn forget_held_copy(tx: &urdr::graph::Tx<'_>, path: &str) -> Result<(), urdr::SqliteError> {
+    tx.sql()
+        .execute("delete from held_copy where path = ?1", [path])?;
+    Ok(())
+}
+
 /// Apply DENY, the list just loaded (and already in force, so no door lets back in what goes here), against the
 /// applied state in `kv`: what it now denies is retired and excised, then the applied state and the notice are
 /// written in one tx, then the store is scrubbed. Nothing is written when nothing changed. The caller loads DENY;

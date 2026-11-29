@@ -780,13 +780,22 @@ impl<'ast> Visit<'ast> for State<'_> {
         if let Some(id) = self.rule("one-door") {
             let ctx = self.ctx;
             let rel = ctx.rel;
-            let named = ctx.stores.iter().find(|st| {
+            // several stores share one file (`work.db`): any of their owners may name it
+            let on_file = |st: &&stores::Store| {
                 st.db
                     .as_deref()
                     .is_some_and(|db| v == db || v.ends_with(&format!("/{db}")))
-                    && !st.writes_in(rel)
-                    && !st.migrates_in(rel)
-            });
+            };
+            let named = if ctx
+                .stores
+                .iter()
+                .filter(on_file)
+                .any(|st| st.writes_in(rel) || st.migrates_in(rel))
+            {
+                None
+            } else {
+                ctx.stores.iter().find(on_file)
+            };
             if let Some(st) = named {
                 let message = format!(
                     "\"{v}\" is the database of store `{}`: only its owner opens it, through eitri ({})",
