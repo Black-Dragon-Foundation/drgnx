@@ -560,6 +560,9 @@ const CHECKOUTS_MAX: usize = 4096;
 pub use stjorn::checkout::{checkout_of, main_checkout};
 
 impl Live {
+    /// STUB: the door the repository key is asked from.
+    pub fn bind_projects(&self, _door: norn::project::Door) {}
+
     /// EV into the model; the files it changed go out within [`COALESCE`], once each. The answer is those files (the
     /// Work map reads them at once).
     pub fn apply(self: &Arc<Self>, ev: PresenceEv) -> Vec<RepoPath> {
