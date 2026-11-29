@@ -336,7 +336,7 @@ impl Queue {
         for c in cands.iter().filter(|c| {
             forseti::filter(head, c, q.place.send.forseti(), q.place.machines_cell).is_ok()
         }) {
-            if c.local && head.spec.local_only {
+            if c.local && (head.spec.local_only || !Self::is_runner_job(head, &q)) {
                 let running = st.local_running(eff);
                 for rj in &running {
                     let end = forseti::expected_end(rj.started, rj.expected.minutes * 60.0);
@@ -375,11 +375,13 @@ impl Queue {
         // the job's runs on every machine: each candidate's estimate reads them, with what placement learned
         let history = st.history_of(&forseti::history_key(&job.spec));
         // the kind pin: a job that acts in place (a session's, a sealed, a keyed, a progress-watched one, a server) is
-        // offered this machine's in-place path and no runner; every other job is offered runners only, this machine's
-        // own in-process runner among them
+        // offered this machine's in-place path and no runner; a runner job (a stage of a check, an artifact build) is
+        // offered runners only, this machine's own in-process runner among them; every other job (a plain user
+        // command) is offered this machine's in-place path and the other runners
         let pinned = job.spec.local_only;
+        let runner_job = Self::is_runner_job(job, q);
         let mut cands = vec![];
-        if pinned {
+        if pinned || !runner_job {
             cands.push(Candidate {
                 name: LOCAL.into(),
                 local: true,
@@ -449,8 +451,9 @@ impl Queue {
         let bound = Self::bound_to(st, job);
         let inputs = q.input.as_ref().and_then(|_| st.store.input(&q.id));
         for (name, r) in &st.runners {
-            // this machine's own runner is the in-place candidate's other half: one or the other, by the pin
-            if name == LOCAL && (pinned || local_off) || only_local && name != LOCAL {
+            // this machine's own runner is the in-place candidate's other half: one or the other, by the job's kind
+            if name == LOCAL && (pinned || local_off || !runner_job) || only_local && name != LOCAL
+            {
                 continue;
             }
             if let Some(why) = wrong_arch(name, &r.r.arch) {
@@ -536,6 +539,12 @@ impl Queue {
             }
         }
         (cands, off, no_room)
+    }
+
+    /// Whether JOB is a runner job: a stage of a check (its pack) or an artifact build. It is offered runners only,
+    /// this machine's own among them, never this machine's in-place path.
+    pub(super) fn is_runner_job(job: &Job, q: &QJob) -> bool {
+        q.place.pack.is_some() || job.spec.derived.build.is_some()
     }
 
     /// Whether this machine's own runner has podman: its probe's `podman` feature (a confined login or a missing
@@ -797,8 +806,8 @@ impl Queue {
         // to another
         let slot = sleipnir::sync::slot::SlotFamily::of(&job.spec).id();
         let image = q.place.image.clone();
-        let warmth =
-            |c: &Candidate| Self::warmth(st, &slot, image.as_deref(), c, job.spec.local_only);
+        let in_place = job.spec.local_only || !Self::is_runner_job(job, &q);
+        let warmth = |c: &Candidate| Self::warmth(st, &slot, image.as_deref(), c, in_place);
         let expect =
             |c: &Candidate| forseti::finish_with(job, c, now, &st.learned, warmth(c)).expected_s;
         let held = |c: &Candidate| {
@@ -809,8 +818,10 @@ impl Queue {
         let mut dropped: Vec<(String, String)> = Vec::new();
         let placed = loop {
             let pick = match forseti::pick_with(job, &cands, &ctx, &st.learned, &warmth) {
-                // this machine's candidate of a job not pinned here is its own runner: an offer like any other
-                Pick::Local if !job.spec.local_only => Pick::Runner(LOCAL.into()),
+                // this machine's candidate of a runner job is its own runner: an offer like any other
+                Pick::Local if Self::is_runner_job(job, &q) && !job.spec.local_only => {
+                    Pick::Runner(LOCAL.into())
+                }
                 p => p,
             };
             match pick {

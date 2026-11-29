@@ -1893,6 +1893,11 @@ impl Queue {
         self.lock().runners.len()
     }
 
+    /// How many runners other than this machine's own are known: the machines a job's inputs may need freezing for.
+    pub fn remote_runners(&self) -> usize {
+        self.lock().runners.keys().filter(|n| *n != LOCAL).count()
+    }
+
     /// This machine's job slots, `(all, free)`: what it takes at once ([`LocalRunner::slots`], never fewer than run
     /// here now) and how many of them no queued job here holds.
     pub fn local_slots(&self) -> (usize, usize) {

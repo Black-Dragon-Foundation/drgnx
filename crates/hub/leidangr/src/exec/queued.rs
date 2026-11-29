@@ -333,7 +333,7 @@ impl Inner {
         // inputs frozen at submit, for a job a runner could take: what it syncs, whatever the worktree holds later.
         // One that can't be frozen (not a git worktree, a submodule's change) stays on this machine.
         let mut inputs = None;
-        if self.queue.runners() > 0 && place.may_leave() && place.unregistered.is_none() {
+        if self.queue.remote_runners() > 0 && place.may_leave() && place.unregistered.is_none() {
             let store = self.root.with_file_name("runner-store");
             // a stage of a check: the check's own freeze, made once for all its jobs
             let shared = place
