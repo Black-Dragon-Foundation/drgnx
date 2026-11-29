@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use huginn::read::{Limits, read_all};
 use huginn::value::{Datum, Node};
@@ -72,7 +72,7 @@ fn from_env() -> State {
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    let mut g = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut g = saman::lock(&STATE);
     f(g.get_or_insert_with(from_env))
 }
 
