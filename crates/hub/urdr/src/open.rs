@@ -51,6 +51,18 @@ pub fn open_readonly(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// A connection to the file at PATH (made already, empty) for a database written once and shipped, never opened as a
+/// store: no rollback journal, no sync, no WAL, so the one file is the whole database (a vector pack). The caller makes
+/// its schema; dropping the connection closes it.
+pub fn open_scratch(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(BUSY)?;
+    conn.query_row("pragma journal_mode = off", [], |_| Ok(()))?;
+    conn.execute_batch("pragma synchronous = off")?;
+    Ok(conn)
+}
+
 /// Open per `spec`: a read-only connection, or a read-write one (file created with `file_mode`, WAL, migrated).
 pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
     let (file_mode, synchronous_full) = match spec.mode {

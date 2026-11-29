@@ -18,7 +18,7 @@
 //!   moved by a write and by a holder's taking or dropping the key.
 
 use crate::store::{KeyKind, StoreError};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -260,32 +260,30 @@ impl VectorCache {
         if path.exists() {
             check_fingerprint(&path, fp_hex)?;
         }
-        let (store, handle) = Store::spawn(StoreSpec {
+        let spec = || StoreSpec {
             path: path.clone(),
             mode: Mode::ReadWrite {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
             migrations: CACHE_MIGRATIONS,
-        })?;
-        let cache = VectorCache {
+        };
+        // a new file's identity, from the caller (no runtime needed), before the store thread has the file
+        {
+            let c = urdr::open_store(&spec())?;
+            c.execute(
+                "insert or ignore into meta(key, value) values ('fingerprint', ?1), ('record', ?2)",
+                params![fp_hex, record_json],
+            )?;
+        }
+        let (store, handle) = Store::spawn(spec())?;
+        Ok(VectorCache {
             store: Some(store),
             handle,
             path,
             fp_hex: fp_hex.to_string(),
             _lock: Some(lock),
-        };
-        // a new file's identity, from the caller (no runtime needed): a second connection, beside the thread's
-        let c = Connection::open_with_flags(
-            &cache.path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        c.busy_timeout(Duration::from_secs(5))?;
-        c.execute(
-            "insert or ignore into meta(key, value) values ('fingerprint', ?1), ('record', ?2)",
-            params![fp_hex, record_json],
-        )?;
-        Ok(cache)
+        })
     }
 
     pub fn path(&self) -> &Path {

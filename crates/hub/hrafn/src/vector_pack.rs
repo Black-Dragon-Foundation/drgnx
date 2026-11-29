@@ -13,7 +13,7 @@
 use crate::cache::QuantRow;
 use crate::store::{CodeStore, KeyKind, StoreError};
 use crate::tree::View;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use std::io;
 use std::path::Path;
@@ -252,9 +252,7 @@ pub fn write_pack_with_history(
         return Err(StoreError::Io(io::ErrorKind::AlreadyExists.into()));
     }
     {
-        let mut c = Connection::open(out)?;
-        c.query_row("pragma journal_mode = off", [], |_| Ok(()))?;
-        c.execute_batch("pragma synchronous = off")?;
+        let mut c = urdr::open_scratch(out)?;
         c.execute_batch(SCHEMA)?;
         if !history.is_empty() {
             c.execute_batch(HISTORY_SCHEMA)?;
@@ -312,7 +310,7 @@ pub fn read_pack(path: &Path) -> Result<(PackHeader, PackReader), StoreError> {
     if !path.is_file() {
         return Err(refuse(format!("{}: no such file", path.display())));
     }
-    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let c = urdr::open_readonly(path)?;
     let not_a_pack = |e: StoreError| refuse(format!("{}: not a vector pack ({e})", path.display()));
     let tables = names(
         &c,
