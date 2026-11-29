@@ -87,6 +87,15 @@ fn say(line: &str) {
     annall::cli_err(line).unwrap();
 }
 
+/// A budget that is met or a line saying it was not: every figure of the row is taken and printed, then the row asserts
+/// that none was missed (one run reads them all).
+fn within(missed: &mut Vec<String>, ok: bool, what: String) {
+    if !ok {
+        say(&format!("MISSED: {what}"));
+        missed.push(what);
+    }
+}
+
 /// The query as `search/query` asks it: the snapshot and its candidates in one read, then the scan of those; its time
 /// and its hit count.
 async fn with_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
@@ -138,14 +147,20 @@ async fn row(b: &Budget) {
     let r = Repo::new(&refs).await;
     let build = built.elapsed();
     say(&format!("{} files built and indexed in {build:?}", b.files));
-    assert!(build <= b.build, "build {build:?} over {:?}", b.build);
+    let mut missed: Vec<String> = Vec::new();
+    within(
+        &mut missed,
+        build <= b.build,
+        format!("build {build:?} over {:?}", b.build),
+    );
 
     // the index is small enough to be worth keeping
     let bytes = r.store.ngram_bytes().await.unwrap();
     say(&format!("index {bytes} bytes of {source} bytes of source"));
-    assert!(
+    within(
+        &mut missed,
         bytes as f64 <= source as f64 * SIZE_FACTOR,
-        "index {bytes} over {SIZE_FACTOR} times {source}"
+        format!("index {bytes} over {SIZE_FACTOR} times {source}"),
     );
 
     // a literal's first hit
@@ -153,21 +168,48 @@ async fn row(b: &Budget) {
         .map(|k| q(&format!("needle_{}", k * (b.files / 8) + 1), false, 1))
         .collect();
     let (first, _) = compare(&r, "literal, first hit", &needles).await;
-    assert!(
+    within(
+        &mut missed,
         first <= b.first_hit,
-        "first hit {first:?} over {:?}",
-        b.first_hit
+        format!("first hit {first:?} over {:?}", b.first_hit),
     );
+
+    // where a first hit's time goes: the snapshot and its candidates in one read, then the scan of the candidates
+    let (mut snap_t, mut scan_t, mut cands) = (Vec::new(), Vec::new(), Vec::new());
+    for round in 0..ROUNDS {
+        let query = &needles[round % needles.len()];
+        let began = stund::real::instant();
+        let (snap, narrow) = r
+            .store
+            .snapshot_narrowed(View::Base, need(query))
+            .await
+            .unwrap();
+        snap_t.push(began.elapsed());
+        cands.push(match narrow.as_ref() {
+            Some(n) => snap.files().filter(|(_, e)| n.admits(e)).count(),
+            None => snap.len(),
+        });
+        let began = stund::real::instant();
+        scan_with(&snap, &r.root, &GitCli, &|_| true, query, narrow.as_ref()).unwrap();
+        scan_t.push(began.elapsed());
+    }
+    cands.sort_unstable();
+    say(&format!(
+        "first hit breakdown: snapshot+candidates p95 {:?}, scan p95 {:?}, candidates median {}",
+        p95(snap_t),
+        p95(scan_t),
+        cands[cands.len() / 2]
+    ));
 
     // its complete set
     let complete: Vec<ExactQuery> = (0..8)
         .map(|k| q(&format!("needle_{}", k * (b.files / 8) + 2), false, 10_000))
         .collect();
     let (lit, _) = compare(&r, "literal, complete", &complete).await;
-    assert!(
+    within(
+        &mut missed,
         lit <= b.literal_p95,
-        "literal {lit:?} over {:?}",
-        b.literal_p95
+        format!("literal {lit:?} over {:?}", b.literal_p95),
     );
 
     // a regex with a required literal, and one with none (a full scan)
@@ -181,10 +223,10 @@ async fn row(b: &Budget) {
         })
         .collect();
     let (rl, _) = compare(&r, "regex with a literal, complete", &with_lit).await;
-    assert!(
+    within(
+        &mut missed,
         rl <= b.regex_literal_p95,
-        "regex {rl:?} over {:?}",
-        b.regex_literal_p95
+        format!("regex {rl:?} over {:?}", b.regex_literal_p95),
     );
     let (rs, _) = compare(
         &r,
@@ -192,10 +234,10 @@ async fn row(b: &Budget) {
         &[q("\\w+_\\d+_\\d+\\(", true, 10_000)],
     )
     .await;
-    assert!(
+    within(
+        &mut missed,
         rs <= b.regex_scan_p95,
-        "full scan {rs:?} over {:?}",
-        b.regex_scan_p95
+        format!("full scan {rs:?} over {:?}", b.regex_scan_p95),
     );
 
     // an edit is searchable at once: the file written and added, tier 1's pass over the tree (its listing included),
@@ -215,7 +257,11 @@ async fn row(b: &Budget) {
     }
     let edit = p95(edits);
     say(&format!("an edit searchable: p95 {edit:?}"));
-    assert!(edit <= b.edit, "edit {edit:?} over {:?}", b.edit);
+    within(
+        &mut missed,
+        edit <= b.edit,
+        format!("edit {edit:?} over {:?}", b.edit),
+    );
 
     // sixteen agents at once: the slowest is within twice a lone query
     let one = {
@@ -245,10 +291,12 @@ async fn row(b: &Budget) {
     say(&format!(
         "{PARALLEL} queries at once: p95 {many:?}, one alone {one:?}"
     ));
-    assert!(
+    within(
+        &mut missed,
         many <= one * PARALLEL_FACTOR,
-        "{PARALLEL} at once {many:?} over {PARALLEL_FACTOR} times {one:?}"
+        format!("{PARALLEL} at once {many:?} over {PARALLEL_FACTOR} times {one:?}"),
     );
+    assert!(missed.is_empty(), "budgets missed: {missed:#?}");
 }
 
 #[test]
