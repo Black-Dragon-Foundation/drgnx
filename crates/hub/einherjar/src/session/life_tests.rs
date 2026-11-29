@@ -5,7 +5,7 @@
 //! `agents.after-exit`, bounded resumes, a send to a closed session, the restart of each state).
 
 use super::life::{
-    AfterExit, AgentExit, CloseWhy, Effect, EndReason, Event, Hold, LaunchFail, Life, Policy,
+    AfterExit, AgentExit, CloseWhy, Effect, EndReason, Event, Hold, How, LaunchFail, Life, Policy,
     Refusal, ResumeCause, Row, Source, Stamp, SwapKind, Timer, TurnMark, UserWait, WaitsOn,
     WheelHold, core_of, restart, transition, waiting_on,
 };
@@ -207,6 +207,89 @@ fn every_end_runs_both_cleanup_lists_once() {
     );
 }
 
+/// One launch path: a resume whose conversation cannot be restored is a `LaunchFailed` step, and the next attempt is a
+/// new launch under a new epoch, as a fresh conversation told the notice; of a launch that was not a plain resume it
+/// is a refusal, retried as it was.  A retry keeps its `how`.
+#[test]
+fn an_unrestorable_resume_is_a_step_and_its_next_attempt_a_fresh_launch() {
+    let p = Policy::default();
+    let mut r = row(Life::Resuming {
+        epoch: 2,
+        cause: ResumeCause::UserSend,
+        how: How::Resume,
+        tries: 0,
+        retry_at: None,
+    });
+    let mut core = core_of(&r);
+    let unrestorable = |epoch| Event::LaunchFailed {
+        epoch,
+        why: LaunchFail::Unrestorable {
+            why: "no such conversation".into(),
+            notice: "[restarted]".into(),
+        },
+    };
+    // a late failure of an older epoch changes nothing
+    let late = step(&mut r, &mut core, unrestorable(1), &p);
+    assert!(late.is_empty(), "{late:?}");
+    let fx = step(&mut r, &mut core, unrestorable(2), &p);
+    assert_eq!(launches(&fx), 1, "{fx:?}");
+    assert!(
+        fx.contains(&Effect::Launch {
+            epoch: 3,
+            cause: ResumeCause::UserSend
+        }),
+        "{fx:?}"
+    );
+    assert!(
+        matches!(&r.life, Life::Resuming { epoch: 3, how: How::Fresh(n), tries: 1, retry_at: None, .. } if n == "[restarted]"),
+        "{:?}",
+        r.life
+    );
+    // the fresh launch failing for the same reason is a refusal: retried at its backoff, still fresh
+    let fx = step(&mut r, &mut core, unrestorable(3), &p);
+    assert_eq!(launches(&fx), 0, "{fx:?}");
+    assert!(
+        matches!(
+            &r.life,
+            Life::Resuming {
+                epoch: 3,
+                how: How::Fresh(_),
+                tries: 2,
+                retry_at: Some(_),
+                ..
+            }
+        ),
+        "{:?}",
+        r.life
+    );
+    let fx = step(&mut r, &mut core, Event::Due(Timer::Retry), &p);
+    assert!(
+        fx.contains(&Effect::Launch {
+            epoch: 4,
+            cause: ResumeCause::UserSend
+        }),
+        "{fx:?}"
+    );
+    assert!(
+        matches!(&r.life, Life::Resuming { epoch: 4, how: How::Fresh(n), .. } if n == "[restarted]"),
+        "a retry keeps its how: {:?}",
+        r.life
+    );
+    // a restart resumes the recorded conversation
+    let (again, _) = restart(&r, NOW);
+    assert!(
+        matches!(
+            &again.life,
+            Life::Resuming {
+                how: How::Resume,
+                ..
+            }
+        ),
+        "{:?}",
+        again.life
+    );
+}
+
 /// The coordinator's ruling (2026-11-29): a resume whose profile is gone keeps the session, `LaunchFailed`, waiting on
 /// the user with its queue; the user's send launches it again, a peer's is refused, and a stop ends it.
 #[test]
@@ -215,6 +298,7 @@ fn a_resume_whose_profile_is_gone_keeps_the_session_for_the_user() {
     let mut r = row(Life::Resuming {
         epoch: 2,
         cause: ResumeCause::Restart,
+        how: How::Resume,
         tries: 0,
         retry_at: None,
     });
@@ -589,6 +673,7 @@ fn a_restart_goes_on_from_each_state() {
             row(Life::Resuming {
                 epoch: 3,
                 cause: ResumeCause::Wake("x1".into()),
+                how: How::Resume,
                 tries: 1,
                 retry_at: Some(NOW + 9),
             }),

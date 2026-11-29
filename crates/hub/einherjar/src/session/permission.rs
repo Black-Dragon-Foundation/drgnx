@@ -289,23 +289,32 @@ impl Session {
             resp,
             pair,
         };
-        {
-            let mut st = lock(&self.state);
-            let fx = st.core().step(TurnEvent::PermissionAsked {
+        // the request is this process's doing: the row takes it only while it runs this process; held, it is in the
+        // snapshot under the same lock as the core's step
+        let (stepped, refused) = {
+            let mut l = self.locked();
+            l.policy = self.policy();
+            let stepped = l.proc_step(TurnEvent::PermissionAsked {
                 request,
                 turn,
                 card,
             });
-            if !fx.contains(&TurnEffect::Hold { request }) {
-                drop(st);
-                self.settle(pending, None);
-                // nobody answers its card either
-                self.withdraw_later(Self::withdrawn(&fx));
-                return;
+            if stepped.fx.contains(&TurnEffect::Hold { request }) {
+                l.permissions.push(pending);
+                l.wait_begin();
+                (stepped, None)
+            } else {
+                (stepped, Some(pending))
             }
-            st.permissions.push(pending);
-            st.wait_begin();
+        };
+        if let Some(pending) = refused {
+            // nobody answers its card either: the step withdrew it
+            self.perform(stepped);
+            self.settle(pending, None);
+            return;
         }
+        self.perform(stepped);
+        self.life_changed();
         self.changed();
     }
 

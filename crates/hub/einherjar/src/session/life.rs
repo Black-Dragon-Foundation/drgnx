@@ -10,6 +10,8 @@
 //! - Every prompt is one event, [`Event::Prompt`], through the cell's one door.
 
 use super::super::queue::{Origin, Queue, Queued};
+use super::super::wheel::Taken;
+use super::Attach;
 use super::turn_core::{HoldSource, KillWhy, TurnCore, TurnEffect, TurnEvent};
 use runstav::methods::agents::SessionStatus;
 use serde::{Deserialize, Serialize};
@@ -30,10 +32,13 @@ pub enum Life {
     Live { epoch: u64 },
     /// No process: it was closed on purpose (WHY), and a wake or a send brings it back.
     Closed { why: CloseWhy },
-    /// Its agent process EPOCH is launching again, for CAUSE; TRIES failed before, the next at RETRY_AT.
+    /// Its agent process EPOCH is launching again, for CAUSE, HOW; TRIES failed before, the next at RETRY_AT.  HOW is
+    /// the launch's own, kept across its retries; a restart resumes the recorded conversation (it is not stored).
     Resuming {
         epoch: u64,
         cause: ResumeCause,
+        #[serde(skip)]
+        how: How,
         tries: u32,
         retry_at: Option<Stamp>,
     },
@@ -88,6 +93,30 @@ pub enum ResumeCause {
     Move,
     /// Its agent exited and `agents.after-exit` is `relaunch`.
     Exit,
+}
+
+/// How a launch gets its conversation ([`SessionCell::run_launch`] reads it from the row, its one home).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum How {
+    /// The recorded conversation (`session/resume`, else `session/load`).
+    #[default]
+    Resume,
+    /// A new conversation, told this first (a manager's restart or rotation; a resume that could not restore its
+    /// conversation: the notice and the summary of what the old one left).
+    Fresh(String),
+    /// A fork (a rewind).
+    Fork(Box<ForkHow>),
+}
+
+/// What a rewind's fork needs: ATTACH, its new conversation told TOLD first when the fork lands at its own level.  When
+/// it lands at Summary instead (the agent cannot fork, or the fork failed), it is told SUMMARY and the user's MESSAGE;
+/// with no message the summary waits, held, at the queue's front, so no turn starts unasked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkHow {
+    pub attach: Attach,
+    pub told: Option<String>,
+    pub summary: String,
+    pub message: Option<String>,
 }
 
 /// A conversation swap.
@@ -375,6 +404,9 @@ pub enum LaunchFail {
     ProfileGone { name: String },
     /// The agent did not start or would not resume (WHY): retried.
     Refused { why: String },
+    /// The recorded conversation cannot be restored (WHY): the next attempt starts a new one, told NOTICE first.  Of a
+    /// launch that was not a plain resume it is a refusal.
+    Unrestorable { why: String, notice: String },
 }
 
 /// What happens to a session.
@@ -420,6 +452,35 @@ pub enum Event {
     /// The launch under way is told ITEM first (a fork's summary, a fresh start's notice), the queue held when HOLD
     /// (a summary that waits for the user's message).
     Told { item: Option<Queued>, hold: bool },
+    /// The launch waiting to run is done as HOW (a rewind's fork, a manager's fresh start): a launch under way, or one
+    /// that has landed, keeps its own.
+    Launching { how: How },
+    /// The user's wheel ([`WheelOp`]), or the base measured for the wheel held.
+    Wheel(WheelOp),
+}
+
+/// What the wheel asks of the session's core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WheelOp {
+    /// The user takes the wheel.
+    Take,
+    /// The user gives it back: the first prompt of the next turn is ITEM.
+    Give(Queued),
+    /// The held wheel's base (the step snapshot and history boundary, [`crate::wheel::HeldAt::to_store`]).
+    Base(Option<String>),
+}
+
+/// What the core answered a [`WheelOp`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WheelAnswer {
+    /// Taken (a running turn stops after its tool call, else the wheel is held at once).
+    Taken,
+    /// Taken already: nothing changed.
+    Already,
+    /// Given back.
+    Given,
+    /// Refused (WHY).
+    Refused(String),
 }
 
 /// The timers a session arms.
@@ -455,6 +516,8 @@ pub enum Effect {
     Arm { at: Stamp, timer: Timer },
     /// Refused: why.
     Refused(Refusal),
+    /// The core's answer to a [`WheelOp`].
+    Wheel(WheelAnswer),
 }
 
 /// Why an event was refused.
@@ -529,6 +592,14 @@ pub fn transition(
     fx
 }
 
+/// The epoch of the launch FX asks for (none: it asks for none).
+pub fn launch_epoch(fx: &[Effect]) -> Option<u64> {
+    fx.iter().find_map(|e| match e {
+        Effect::Launch { epoch, .. } => Some(*epoch),
+        _ => None,
+    })
+}
+
 /// Why LIFE has no process while the session lives on, as the wire says it (none: it has one, or it ended).
 pub fn closed_of(life: &Life) -> Option<runstav::methods::agents::Closed> {
     use runstav::methods::agents::Closed;
@@ -592,6 +663,7 @@ fn resume(row: &mut Row, cause: ResumeCause) -> Vec<Effect> {
     row.life = Life::Resuming {
         epoch,
         cause: cause.clone(),
+        how: How::Resume,
         tries: 0,
         retry_at: None,
     };
@@ -776,24 +848,45 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             fx
         }
         Event::LaunchFailed { epoch, why } => {
-            let (cause, tries) = match &row.life {
-                Life::Starting { epoch: e } if *e == epoch => (None, 0),
+            let (cause, how, tries) = match &row.life {
+                Life::Starting { epoch: e } if *e == epoch => (None, How::Resume, 0),
                 Life::Resuming {
                     epoch: e,
                     cause,
+                    how,
                     tries,
                     ..
-                } if *e == epoch => (Some(cause.clone()), *tries),
+                } if *e == epoch => (Some(cause.clone()), how.clone(), *tries),
                 _ => return Vec::new(),
             };
             let tries = tries + 1;
+            // the recorded conversation cannot be restored: the next attempt, at once and under a new epoch, starts a
+            // new one told what happened; of any other launch it is a refusal
+            let why = match (why, &how, &cause) {
+                (LaunchFail::Unrestorable { notice, .. }, How::Resume, Some(cause)) => {
+                    let epoch = epoch + 1;
+                    row.life = Life::Resuming {
+                        epoch,
+                        cause: cause.clone(),
+                        how: How::Fresh(notice),
+                        tries,
+                        retry_at: None,
+                    };
+                    return vec![Effect::Launch {
+                        epoch,
+                        cause: cause.clone(),
+                    }];
+                }
+                (LaunchFail::Unrestorable { why, .. }, ..) => LaunchFail::Refused { why },
+                (why, ..) => why,
+            };
             // a first start that fails is the start's failure (the caller is told; no session was made)
             let Some(cause) = cause else {
                 return match why {
                     LaunchFail::ProfileGone { name } => {
                         end(row, core, EndReason::ProfileGone { name }, now)
                     }
-                    LaunchFail::Refused { why } => {
+                    LaunchFail::Refused { why } | LaunchFail::Unrestorable { why, .. } => {
                         end(row, core, EndReason::ResumeFailed { tries, why }, now)
                     }
                 };
@@ -802,7 +895,7 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             // user, the session kept
             let wait = match &why {
                 LaunchFail::ProfileGone { .. } => None,
-                LaunchFail::Refused { .. } => RESUME_BACKOFF.get(tries as usize - 1),
+                _ => RESUME_BACKOFF.get(tries as usize - 1),
             };
             let Some(wait) = wait else {
                 row.turn = TurnMark::Idle;
@@ -817,6 +910,7 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             row.life = Life::Resuming {
                 epoch,
                 cause,
+                how,
                 tries,
                 retry_at: Some(at),
             };
@@ -956,13 +1050,15 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             Life::Resuming {
                 epoch,
                 cause,
+                how,
                 tries,
                 retry_at: Some(_),
             } => {
-                let (epoch, cause, tries) = (epoch + 1, cause.clone(), *tries);
+                let (epoch, cause, how, tries) = (epoch + 1, cause.clone(), how.clone(), *tries);
                 row.life = Life::Resuming {
                     epoch,
                     cause: cause.clone(),
+                    how,
                     tries,
                     retry_at: None,
                 };
@@ -984,6 +1080,39 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
                 return Vec::new();
             }
             core.told(item, hold);
+            Vec::new()
+        }
+        Event::Wheel(op) => {
+            let turn = |fx: Vec<TurnEffect>, answer| {
+                let mut out: Vec<Effect> = fx.into_iter().map(Effect::Turn).collect();
+                out.push(Effect::Wheel(answer));
+                out
+            };
+            match op {
+                WheelOp::Take => match core.take_wheel() {
+                    Ok((Taken::Already, _)) => vec![Effect::Wheel(WheelAnswer::Already)],
+                    Ok((_, fx)) => turn(fx, WheelAnswer::Taken),
+                    Err(e) => vec![Effect::Wheel(WheelAnswer::Refused(e.message().to_string()))],
+                },
+                WheelOp::Give(item) => match core.give_wheel(item) {
+                    Ok(fx) => turn(fx, WheelAnswer::Given),
+                    Err(e) => vec![Effect::Wheel(WheelAnswer::Refused(e.message().to_string()))],
+                },
+                WheelOp::Base(base) => {
+                    core.set_wheel_base(base);
+                    Vec::new()
+                }
+            }
+        }
+        Event::Launching { how } => {
+            if let Life::Resuming {
+                how: kept,
+                retry_at: None,
+                ..
+            } = &mut row.life
+            {
+                *kept = how;
+            }
             Vec::new()
         }
     }
@@ -1027,13 +1156,15 @@ pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
             cause,
             tries,
             retry_at,
+            ..
         } => {
             // one waiting on its retry is retried now, under a new epoch; a launch under way (none of it ran) is
-            // launched again under its own, so a second restart changes nothing
+            // launched again under its own, so a second restart changes nothing; the recorded conversation resumes
             let epoch = if retry_at.is_some() { epoch + 1 } else { epoch };
             r.life = Life::Resuming {
                 epoch,
                 cause: cause.clone(),
+                how: How::Resume,
                 tries,
                 retry_at: None,
             };

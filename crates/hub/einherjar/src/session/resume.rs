@@ -60,10 +60,11 @@ pub async fn load_cell(
         return Some(cell);
     }
     cell.commit(None).await;
-    if fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
+    if let Some(epoch) = life::launch_epoch(&fx) {
         if rec.3 == "manager" {
-            restart_manager_from_graph(hub, front, &rec, cell.clone()).await;
-        } else if let Err(e) = relaunch(hub, front, rec, Again::Resume, cell.clone()).await {
+            restart_manager_from_graph(front, &rec, &cell).await;
+        }
+        if let Err(e) = cell.run_launch(front, epoch).await {
             tracing::warn!("session not resumed from its row: {}", e.message);
         }
     }
@@ -160,20 +161,20 @@ pub async fn read_rows(hub: &super::super::Hub, only: Option<&str>) -> Vec<Row> 
 /// What a session that could be neither resumed nor loaded is told (it is a new session on the same transcript).
 pub(super) const RESTART_NOTICE: &str = "[the hub restarted and your earlier conversation could not be restored: you are a new session in the same directory; the earlier transcript is kept. Check the task and the repository before you go on.]";
 
-/// A manager restarted from the graph (Task 25) on CELL: a new agent session in the same hub session, told its digest
-/// and open decisions read back from Urdr instead of its conversation.  A launch that fails is retried on the cell.
+/// A manager restarted from the graph (Task 25) on CELL: its launch is a new agent session in the same hub session, told
+/// its digest and open decisions read back from Urdr instead of its conversation ([`life::How::Fresh`]).  A launch
+/// that fails is retried on the cell as that.
 pub(super) async fn restart_manager_from_graph(
-    hub: &super::super::Hub,
     front: &dyn Host,
     row: &Row,
-    cell: Arc<SessionCell>,
+    cell: &Arc<SessionCell>,
 ) {
     front.mcp().mark_manager(&row.0);
     let first = crate::manager::restart_prompt(front, &row.0).await;
     // the hub just started: no socket is open yet, so the manager mark is read when the launch opens it
-    if let Err(e) = relaunch(hub, front, row.clone(), Again::Fresh(first), cell).await {
-        tracing::warn!(sid = row.0, "manager not restarted: {}", e.message);
-    }
+    cell.apply(life::Event::Launching {
+        how: life::How::Fresh(first),
+    });
 }
 
 /// Manager SID closed and started afresh with FIRST (its digest and open decisions): the rotation past
@@ -183,15 +184,17 @@ pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first:
         return false;
     };
     close_for_swap(&old, life::SwapKind::Rotate).await;
-    let Some(row) = read_rows(hub, Some(sid)).await.into_iter().next() else {
-        return false;
-    };
-    if old.reattach_row().await.is_none() {
+    if read_rows(hub, Some(sid)).await.is_empty() {
         return false;
     }
-    relaunch(hub, front, row, Again::Fresh(first), old.cell().clone())
-        .await
-        .is_ok()
+    let cell = old.cell().clone();
+    let Some(epoch) = old.reattach_row().await else {
+        return false;
+    };
+    cell.apply(life::Event::Launching {
+        how: life::How::Fresh(first),
+    });
+    cell.run_launch(front, epoch).await.is_ok()
 }
 
 /// OLD's agent ends so another conversation can take its hub session (SWAP: a rotation, a rewind): `Detached` in its
@@ -305,22 +308,12 @@ impl Session {
     }
 }
 
-/// How [`relaunch`] brings a recorded session back.
-pub enum Again {
-    /// Its recorded conversation (`session/resume`, else `session/load`), else a fresh one told what happened.
-    Resume,
-    /// A fresh conversation told this first (a manager's restart or rotation).
-    Fresh(String),
-    /// A fork (a rewind): ATTACH, its new conversation told TOLD first when the fork lands at its own level.  When it
-    /// lands at Summary instead (the agent cannot fork, or the fork failed), it is told SUMMARY and the user's
-    /// MESSAGE; with no message the summary waits, held, at the queue's front, so no turn starts unasked.
-    #[cfg_attr(not(test), allow(dead_code, reason = "made by the rewind"))]
-    Fork {
-        attach: Attach,
-        told: Option<String>,
-        summary: String,
-        message: Option<String>,
-    },
+/// Why one attempt of a launch did not give a running session.
+enum Failed {
+    /// The attempt failed (WHY, as the row's step takes it): the row steps, and the next attempt, if any, follows.
+    Attempt(life::LaunchFail, Error),
+    /// The row waits on no such launch, or the session ended while it ran: nothing to step.
+    Gone(Error),
 }
 
 /// The seq of session SID's last step in the step table, 0 when it has none (or the table cannot be read).
@@ -337,296 +330,298 @@ pub(super) async fn last_step(db: &norn::store::CoordDb, sid: &str) -> i64 {
     .unwrap_or(0)
 }
 
-/// The launch of EPOCH for CELL's row failed (WHY): a retry at its backoff, armed on the cell; past the last, or with
-/// its profile gone, `LaunchFailed`, the cell kept for the user's resume; a first start's failure ends it
-/// ([`life::transition`]).
-async fn launch_failed(cell: &Arc<SessionCell>, epoch: u64, why: life::LaunchFail) {
-    let fx = cell.apply(life::Event::LaunchFailed { epoch, why });
-    cell.commit(None).await;
-    // a first start that failed ends the session (no process ran: its own list only)
-    cell.clean_up(&fx, Going::Exited).await;
-}
-
-/// The session of REC (its record) running again as AGAIN says, on CELL (its row waits on the launch: `Starting`, or
-/// `Resuming` with no retry pending), under its own id, row, transcript and queue: the level a fork landed at (none
-/// for any other way back), or why it is not running.  A launch that fails is a step of the row (a retry at its
-/// backoff, or the session's end); the row's conversation is written only once the launch has landed.
-pub async fn relaunch(
-    hub: &super::super::Hub,
-    front: &dyn Host,
-    rec: Row,
-    again_how: Again,
-    cell: Arc<SessionCell>,
-) -> Result<Option<RestoreLevel>, Error> {
-    let (sid, name, profile_name, role, cwd, task, job, acp, parent, at) = rec;
-    // its notes, as `asession` keeps them
-    let meta = match hub.db() {
-        Some(db) => store::read_meta(db, &sid).await.unwrap_or_else(|e| {
-            tracing::warn!(sid, "the session's notes not read: {e}");
-            Value::Null
-        }),
-        None => Value::Null,
-    };
-    let epoch = match cell.life() {
-        life::Life::Starting { epoch }
-        | life::Life::Resuming {
-            epoch,
-            retry_at: None,
-            ..
-        } => epoch,
-        _ => {
-            return Err(invalid(
-                "sid",
-                format!("session {sid} is not waiting to launch"),
-            ));
-        }
-    };
-    // a restart cut its sent turn off: the transcript says so before the queue goes on
-    let interrupted = cell.row().turn == life::TurnMark::Interrupted;
-    // a worker a manager started gets back what the manager delegated, before its first tool call
-    if parent.is_some() {
-        crate::manager::restore_delegation(front, &sid).await;
-    }
-    let Some(profile) = find_profile(front, &profile_name) else {
-        tracing::warn!(
-            sid,
-            "session not resumed: no agent profile {profile_name:?}"
-        );
-        launch_failed(
-            &cell,
-            epoch,
-            life::LaunchFail::ProfileGone {
-                name: profile_name.clone(),
-            },
-        )
-        .await;
-        return Err(invalid(
-            "profile",
-            format!("no agent profile {profile_name:?}"),
-        ));
-    };
-    let refused = |e: &Error| life::LaunchFail::Refused {
-        why: e.message.clone(),
-    };
-    let ident = Ident {
-        id: sid.clone(),
-        name,
-        started: at,
-        role: serde_json::from_value(json!(role)).unwrap_or(Role::Chat),
-        cwd: PathBuf::from(&cwd),
-        task: task.clone(),
-        job: job.clone(),
-        parent,
-        about: meta
-            .get("about")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        document: meta
-            .get("document")
-            .and_then(Value::as_str)
-            .map(PathBuf::from),
-    };
-    let role_of = serde_json::from_value(json!(role)).unwrap_or(Role::Chat);
-    // what the editor's modules added at its start goes again
-    let env = kept_env(front, &sid, &meta);
-    let again = |attach: Attach| {
-        let (front, profile, sid, cwd, task, job, env) = (
-            front,
-            profile.clone(),
-            sid.clone(),
-            cwd.clone(),
-            task.clone(),
-            job.clone(),
-            env.clone(),
-        );
-        async move {
-            launch(
-                front,
-                &profile,
-                role_of,
-                &sid,
-                Path::new(&cwd),
-                &attach,
-                (task.as_deref(), job.as_deref(), &env),
-            )
-            .await
-        }
-    };
-    // `session/resume`, else `session/load` (both inside `launch`), else the summary handoff of Task 26, else a fresh
-    // session that is told what happened (its transcript stays)
-    let mut handoff: Option<String> = None;
-    let tried = match &again_how {
-        Again::Resume => Some(again(Attach::Resume(acp.clone())).await),
-        Again::Fresh(_) | Again::Fork { .. } => None,
-    };
-    let (l, rx, fresh) = match tried {
-        None => {
-            let attach = match &again_how {
-                Again::Fork { attach, .. } => attach.clone(),
-                _ => Attach::New,
+impl SessionCell {
+    /// The launch of EPOCH, which the row waits on (`Starting`, or `Resuming` with no retry pending), run: the one
+    /// path every [`life::Effect::Launch`] takes, a door's, a restart's, a retry's, a swap's.  It is done as the row's
+    /// [`life::How`] says, under the session's own id, row, transcript and queue; the level a fork landed at (none for
+    /// any other way back), or why it is not running.  An attempt that fails is a [`life::Event::LaunchFailed`] step of
+    /// the row: its next attempt (a resume that could not restore its conversation starts a new one at once) follows
+    /// here, its retry at the backoff on the cell's timer, or `LaunchFailed`/the session's end.  Each attempt touches
+    /// only the resources it made; the session's MCP socket is not one.
+    pub async fn run_launch(
+        self: &Arc<Self>,
+        front: &dyn Host,
+        epoch: u64,
+    ) -> Result<Option<RestoreLevel>, Error> {
+        let mut epoch = epoch;
+        loop {
+            let (why, err) = match self.attempt(front, epoch).await {
+                Ok(level) => return Ok(level),
+                Err(Failed::Gone(e)) => return Err(e),
+                Err(Failed::Attempt(why, e)) => (why, e),
             };
-            match again(attach).await {
-                Ok((l, rx)) => (l, rx, true),
-                Err(e) => {
-                    tracing::warn!(sid, "session not started afresh: {}", e.message);
-                    launch_failed(&cell, epoch, refused(&e)).await;
-                    return Err(e);
-                }
+            let fx = self.apply(life::Event::LaunchFailed { epoch, why });
+            self.commit(None).await;
+            // a first start that failed ends the session (no process ran: its own list only)
+            self.clean_up(&fx, Going::Exited).await;
+            match life::launch_epoch(&fx) {
+                Some(next) => epoch = next,
+                None => return Err(err),
             }
         }
-        Some(Ok((l, rx))) => (l, rx, false),
-        Some(Err(e)) if e.code == ErrorCode::Internal => {
+    }
+
+    /// One attempt of the launch of EPOCH ([`SessionCell::run_launch`]).
+    async fn attempt(
+        self: &Arc<Self>,
+        front: &dyn Host,
+        epoch: u64,
+    ) -> Result<Option<RestoreLevel>, Failed> {
+        let hub = front.agent_hub();
+        let cell = self.clone();
+        let Some(rec) = read_rows(hub, Some(&self.id)).await.into_iter().next() else {
+            return Err(Failed::Gone(internal(format!(
+                "session {} is not recorded",
+                self.id
+            ))));
+        };
+        let (sid, name, profile_name, role, cwd, task, job, acp, parent, at) = rec;
+        // its notes, as `asession` keeps them
+        let meta = match hub.db() {
+            Some(db) => store::read_meta(db, &sid).await.unwrap_or_else(|e| {
+                tracing::warn!(sid, "the session's notes not read: {e}");
+                Value::Null
+            }),
+            None => Value::Null,
+        };
+        let how = match self.life() {
+            life::Life::Starting { epoch: e } if e == epoch => life::How::Resume,
+            life::Life::Resuming {
+                epoch: e,
+                how,
+                retry_at: None,
+                ..
+            } if e == epoch => how,
+            _ => {
+                return Err(Failed::Gone(invalid(
+                    "sid",
+                    format!("session {sid} is not waiting to launch"),
+                )));
+            }
+        };
+        // a restart cut its sent turn off: the transcript says so before the queue goes on
+        let interrupted = cell.row().turn == life::TurnMark::Interrupted;
+        // a worker a manager started gets back what the manager delegated, before its first tool call
+        if parent.is_some() {
+            crate::manager::restore_delegation(front, &sid).await;
+        }
+        let Some(profile) = find_profile(front, &profile_name) else {
             tracing::warn!(
                 sid,
-                "session cannot be resumed ({}); starting it afresh",
-                e.message
+                "session not resumed: no agent profile {profile_name:?}"
             );
-            // the summary handoff (Task 26): a new session on the same hub id, told what the old one left
-            handoff = Some(
-                super::super::handoff::summary(front, &sid, Path::new(&cwd), task.as_deref(), None)
-                    .await,
+            return Err(Failed::Attempt(
+                life::LaunchFail::ProfileGone {
+                    name: profile_name.clone(),
+                },
+                invalid("profile", format!("no agent profile {profile_name:?}")),
+            ));
+        };
+        let ident = Ident {
+            id: sid.clone(),
+            name,
+            started: at,
+            role: serde_json::from_value(json!(role)).unwrap_or(Role::Chat),
+            cwd: PathBuf::from(&cwd),
+            task: task.clone(),
+            job: job.clone(),
+            parent,
+            about: meta
+                .get("about")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            document: meta
+                .get("document")
+                .and_then(Value::as_str)
+                .map(PathBuf::from),
+        };
+        let role_of = serde_json::from_value(json!(role)).unwrap_or(Role::Chat);
+        // what the editor's modules added at its start goes again
+        let env = kept_env(front, &sid, &meta);
+        let again = |attach: Attach| {
+            let (front, profile, sid, cwd, task, job, env) = (
+                front,
+                profile.clone(),
+                sid.clone(),
+                cwd.clone(),
+                task.clone(),
+                job.clone(),
+                env.clone(),
             );
-            match again(Attach::New).await {
-                Ok((l, rx)) => (l, rx, true),
-                Err(e) => {
-                    tracing::warn!(sid, "session not resumed: {}", e.message);
-                    launch_failed(&cell, epoch, refused(&e)).await;
-                    return Err(e);
+            async move {
+                launch(
+                    front,
+                    &profile,
+                    role_of,
+                    &sid,
+                    Path::new(&cwd),
+                    &attach,
+                    (task.as_deref(), job.as_deref(), &env),
+                )
+                .await
+            }
+        };
+        // `session/resume`, else `session/load` (both inside `launch`); a conversation that cannot be restored is the
+        // row's step (`Unrestorable`): the next attempt is a fresh one told what happened (its transcript stays)
+        let attach = match &how {
+            life::How::Resume => Attach::Resume(acp.clone()),
+            life::How::Fresh(_) => Attach::New,
+            life::How::Fork(f) => f.attach.clone(),
+        };
+        let (l, rx) = match again(attach).await {
+            Ok(launched) => launched,
+            Err(e) if how == life::How::Resume && e.code == ErrorCode::Internal => {
+                tracing::warn!(
+                    sid,
+                    "session cannot be resumed ({}); starting it afresh",
+                    e.message
+                );
+                // the summary handoff (Task 26): a new session on the same hub id, told what the old one left
+                let handoff = super::super::handoff::summary(
+                    front,
+                    &sid,
+                    Path::new(&cwd),
+                    task.as_deref(),
+                    None,
+                )
+                .await;
+                let why = life::LaunchFail::Unrestorable {
+                    why: e.message.clone(),
+                    notice: format!("{RESTART_NOTICE}\n\n{handoff}"),
+                };
+                return Err(Failed::Attempt(why, e));
+            }
+            Err(e) => {
+                tracing::warn!(sid, "session not started: {}", e.message);
+                let why = life::LaunchFail::Refused {
+                    why: e.message.clone(),
+                };
+                return Err(Failed::Attempt(why, e));
+            }
+        };
+        let fresh = how != life::How::Resume;
+        let level = l.level;
+        let (s, done) = assemble(ident, cell, &profile, l, front, hub.step_bus());
+        // a manager's restart or rotation, and a resume that could not restore, are told FIRST; a fork what its level
+        // needs
+        let (told, hold) = match how {
+            life::How::Fork(f) => {
+                let life::ForkHow {
+                    attach,
+                    told,
+                    summary,
+                    message,
+                } = *f;
+                let wanted = match attach {
+                    Attach::Fork { level, .. } => Some(level),
+                    _ => Some(RestoreLevel::Summary),
+                };
+                if level == wanted {
+                    (told, false)
+                } else {
+                    match message {
+                        Some(m) => (Some(format!("{summary}\n\n{m}")), false),
+                        None => (Some(summary), true),
+                    }
                 }
             }
+            life::How::Fresh(first) => (Some(first), false),
+            life::How::Resume => (None, false),
+        };
+        if fresh && let Some(db) = hub.db() {
+            insert_row(db, &s).await;
         }
-        Some(Err(e)) => {
-            tracing::warn!(sid, "session not resumed: {}", e.message);
-            launch_failed(&cell, epoch, refused(&e)).await;
-            return Err(e);
-        }
-    };
-    let level = l.level;
-    let (s, done) = assemble(ident, cell, &profile, l, front, hub.step_bus());
-    // a manager's restart or rotation is told FIRST; a fork what its level needs; any other fresh start the notice
-    // and the summary handoff
-    let (told, hold) = match again_how {
-        Again::Fork {
-            attach,
-            told,
-            summary,
-            message,
-        } => {
-            let wanted = match attach {
-                Attach::Fork { level, .. } => Some(level),
-                _ => Some(RestoreLevel::Summary),
-            };
-            if level == wanted {
-                (told, false)
-            } else {
-                match message {
-                    Some(m) => (Some(format!("{summary}\n\n{m}")), false),
-                    None => (Some(summary), true),
-                }
+        // the transcript as it was, read off the hub's workers
+        let kept = match s.store.clone() {
+            Some(store) => {
+                let id = sid.clone();
+                crate::clock::blocking(move || store.load(&id)).await.ok()
             }
-        }
-        Again::Fresh(f) => (fresh.then_some(f), false),
-        Again::Resume => (
-            fresh.then(|| match handoff {
-                Some(h) => format!("{RESTART_NOTICE}\n\n{h}"),
-                None => RESTART_NOTICE.to_string(),
-            }),
-            false,
-        ),
-    };
-    if fresh && let Some(db) = hub.db() {
-        insert_row(db, &s).await;
-    }
-    // the transcript as it was, read off the hub's workers
-    let kept = match s.store.clone() {
-        Some(store) => {
-            let id = sid.clone();
-            crate::clock::blocking(move || store.load(&id)).await.ok()
-        }
-        None => None,
-    };
-    // the ask it goes on under: its last user message (a worker has none: it takes the ask that dispatched it),
-    // told before the session can write (its first prompt, and what its jobs wake it with, come after this)
-    s.asks.restoring(&sid);
-    s.asks.restore(
-        &sid,
-        kept.as_ref()
-            .and_then(|entries| last_user_message(entries, s.ask_channel())),
-    );
-    // its Always grants as its records keep them, revoked ones too: a revoked one is asked again (F4)
-    s.grants
-        .restore(load_grants(&front.writer().db, &sid).await);
-    if let Some(entries) = kept {
-        // its steps go on from its last in the step table: an entry's `step` is that table's seq
-        let last = last_step(&front.writer().db, &sid).await;
-        let mut st = lock(&s.state);
-        st.flushed = entries.len();
-        st.entries = entries;
-        st.steps_begun = st.steps_begun.max(last);
-        // a tool call that still runs in it ran in a process that is gone (an exit marks its own: this is a restart's);
-        // each is a revision of the file at the next flush
-        st.orphan_running("hub-restarted");
-        if interrupted {
-            let mut rest = Map::new();
-            rest.insert("stop".into(), json!("Interrupted"));
-            rest.insert("why".into(), json!("hub-restarted"));
-            st.push(EntryType::Stop, rest);
-        }
-        drop(st);
-        s.flush_transcript();
-    }
-    // the queue and the holds as the row keeps them (a restart's through its rules: a pause on a turn that is gone
-    // drops with it, a wheel being taken is held), what it is told first at the queue's front (a fork's, a fresh
-    // start's), held when a fork's summary waits for the user's message; the core is made from it as the launch lands
-    let told = told.map(|text| Queued {
-        text,
-        origin: Origin::Hub,
-        steer: false,
-        key: None,
-    });
-    let Some(first) = s.landed(epoch, told, hold) else {
-        // a stop or a kill reached the session while its agent launched: the session has ended, and the process
-        // that came up goes with no session to serve
-        tracing::info!(
-            sid,
-            epoch,
-            "the session ended while it launched; its new process goes"
+            None => None,
+        };
+        // the ask it goes on under: its last user message (a worker has none: it takes the ask that dispatched it),
+        // told before the session can write (its first prompt, and what its jobs wake it with, come after this)
+        s.asks.restoring(&sid);
+        s.asks.restore(
+            &sid,
+            kept.as_ref()
+                .and_then(|entries| last_user_message(entries, s.ask_channel())),
         );
-        s.end_launched().await;
-        return Err(invalid(
-            "sid",
-            format!("session {sid} ended while it launched"),
-        ));
-    };
-    // the user held its wheel when the hub ended: still held, from the same snapshot
-    if lock(&s.state).core().wheel().is_some() {
-        s.pair.hold(&sid, true);
+        // its Always grants as its records keep them, revoked ones too: a revoked one is asked again (F4)
+        s.grants
+            .restore(load_grants(&front.writer().db, &sid).await);
+        if let Some(entries) = kept {
+            // its steps go on from its last in the step table: an entry's `step` is that table's seq
+            let last = last_step(&front.writer().db, &sid).await;
+            let mut st = lock(&s.state);
+            st.flushed = entries.len();
+            st.entries = entries;
+            st.steps_begun = st.steps_begun.max(last);
+            // a tool call that still runs in it ran in a process that is gone (an exit marks its own: this is a restart's);
+            // each is a revision of the file at the next flush
+            st.orphan_running("hub-restarted");
+            if interrupted {
+                let mut rest = Map::new();
+                rest.insert("stop".into(), json!("Interrupted"));
+                rest.insert("why".into(), json!("hub-restarted"));
+                st.push(EntryType::Stop, rest);
+            }
+            drop(st);
+            s.flush_transcript();
+        }
+        // the queue and the holds as the row keeps them (a restart's through its rules: a pause on a turn that is gone
+        // drops with it, a wheel being taken is held), what it is told first at the queue's front (a fork's, a fresh
+        // start's), held when a fork's summary waits for the user's message; the core is made from it as the launch lands
+        let told = told.map(|text| Queued {
+            text,
+            origin: Origin::Hub,
+            steer: false,
+            key: None,
+        });
+        let Some(first) = s.landed(epoch, told, hold) else {
+            // a stop or a kill reached the session while its agent launched: the session has ended, and the process
+            // that came up goes with no session to serve
+            tracing::info!(
+                sid,
+                epoch,
+                "the session ended while it launched; its new process goes"
+            );
+            s.end_launched().await;
+            return Err(Failed::Gone(invalid(
+                "sid",
+                format!("session {sid} ended while it launched"),
+            )));
+        };
+        // the user held its wheel when the hub ended: still held, from the same snapshot
+        if lock(&s.state).core().wheel().is_some() {
+            s.pair.hold(&sid, true);
+        }
+        // a job it started still runs (re-attached before the sessions): it waits for it as before the restart
+        let waiting = s.has_jobs();
+        if waiting && s.status() != SessionStatus::Busy {
+            lock(&s.state).step_begin(StepClass::JobWait, None);
+        }
+        s.commit().await;
+        // `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS` (test-hooks): the session is back in the hub's table that late after its
+        // agent has resumed or loaded, as when the machine is loaded (a restart serves while it brings the sessions back)
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) = std::env::var("RATATOSKR_TEST_RESUME_INSERT_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            crate::clock::sleep(Duration::from_millis(ms)).await;
+        }
+        hub.insert(s.clone());
+        crate::stall::spawn("session:run", s.clone().run(rx, done));
+        // what the launch decided (its first turn), now that the session serves its sid; then the wait on its jobs
+        s.perform(first);
+        if waiting {
+            s.apply(life::Event::JobsRunning);
+            s.persist();
+        }
+        s.changed();
+        Ok(level)
     }
-    // a job it started still runs (re-attached before the sessions): it waits for it as before the restart
-    let waiting = s.has_jobs();
-    if waiting && s.status() != SessionStatus::Busy {
-        lock(&s.state).step_begin(StepClass::JobWait, None);
-    }
-    s.commit().await;
-    // `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS` (test-hooks): the session is back in the hub's table that late after its
-    // agent has resumed or loaded, as when the machine is loaded (a restart serves while it brings the sessions back)
-    #[cfg(feature = "test-hooks")]
-    if let Some(ms) = std::env::var("RATATOSKR_TEST_RESUME_INSERT_DELAY_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-    {
-        crate::clock::sleep(Duration::from_millis(ms)).await;
-    }
-    hub.insert(s.clone());
-    crate::stall::spawn("session:run", s.clone().run(rx, done));
-    // what the launch decided (its first turn), now that the session serves its sid; then the wait on its jobs
-    s.perform(first);
-    if waiting {
-        s.apply(life::Event::JobsRunning);
-        s.persist();
-    }
-    s.changed();
-    Ok(level)
 }
 
 /// The last words the user said to a session, from its transcript ENTRIES: its current ask after a restart (CHANNEL is

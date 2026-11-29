@@ -297,8 +297,8 @@ impl SessionCell {
         self.commit(None).await;
         for e in fx {
             match e {
-                life::Effect::Launch { .. } => {
-                    if let Err(e) = self.relaunch(front, Again::Resume).await {
+                life::Effect::Launch { epoch, .. } => {
+                    if let Err(e) = self.run_launch(front, epoch).await {
                         return Err(internal(format!(
                             "session {} cannot be resumed: {}",
                             self.id, e.message
@@ -346,8 +346,8 @@ impl SessionCell {
         self.commit(wake).await;
         for e in fx {
             match e {
-                life::Effect::Launch { .. } => {
-                    if let Err(e) = self.relaunch(front, Again::Resume).await {
+                life::Effect::Launch { epoch, .. } => {
+                    if let Err(e) = self.run_launch(front, epoch).await {
                         return Err(internal(format!(
                             "session {} cannot be resumed: {}",
                             self.id, e.message
@@ -363,31 +363,17 @@ impl SessionCell {
         Ok(self.process())
     }
 
-    /// The launch the row waits on (`Starting`, `Resuming`), AGAIN as it says, from what `asession` records of the
-    /// session.
-    pub(super) async fn relaunch(
-        self: &Arc<Self>,
-        front: &dyn Host,
-        again: Again,
-    ) -> Result<Option<RestoreLevel>, Error> {
-        let hub = front.agent_hub();
-        let Some(rec) = read_rows(hub, Some(&self.id)).await.into_iter().next() else {
-            return Err(internal(format!("session {} is not recorded", self.id)));
-        };
-        relaunch(hub, front, rec, again, self.clone()).await
-    }
-
     /// The launch FX asks for (a retry, a relaunch after an exit), in a task of its own, as a boxed `Send` future (the
     /// reader task asks for it, and a launch spawns a reader task).
     pub(super) fn launch(self: &Arc<Self>, fx: &[life::Effect]) {
-        if !fx.iter().any(|e| matches!(e, life::Effect::Launch { .. })) {
+        let Some(epoch) = life::launch_epoch(fx) else {
             return;
-        }
+        };
         let me = self.clone();
         let go: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
             Box::pin(async move {
                 let Some(front) = me.front() else { return };
-                if let Err(e) = me.relaunch(&*front, Again::Resume).await {
+                if let Err(e) = me.run_launch(&*front, epoch).await {
                     tracing::warn!(sid = me.id, "session not resumed: {}", e.message);
                 }
             });

@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// The session's turn core, locked for reading (no `DerefMut`: a process's code cannot change it).
+pub(super) struct CoreRead<'a>(MutexGuard<'a, TurnCore>);
+
+impl std::ops::Deref for CoreRead<'_> {
+    type Target = TurnCore;
+
+    fn deref(&self) -> &TurnCore {
+        &self.0
+    }
+}
+
 impl State {
     /// A state with a core of its own (a unit test's: no cell).
     #[cfg(test)]
@@ -58,10 +69,11 @@ impl State {
         }
     }
 
-    /// The session's turn core (the cell's), locked: last in the lock order, so never held across a call that takes the
-    /// cell's row or this state.
-    pub(super) fn core(&self) -> MutexGuard<'_, TurnCore> {
-        lock(&self.core)
+    /// The session's turn core (the cell's), locked, to read: last in the lock order, so never held across a call that
+    /// takes the cell's row or this state.  Read-only: the core changes only by [`life::transition`] ([`State::life_step`]
+    /// for a process, [`SessionCell::apply`] for none), the session's one writer.
+    pub(super) fn core(&self) -> CoreRead<'_> {
+        CoreRead(lock(&self.core))
     }
 
     /// What the transcript file is given next: each entry it does not hold yet, and each one it holds that changed
@@ -367,7 +379,7 @@ impl State {
             return Stepped::default();
         }
         // the core's lock is held for the step only: what follows (`stepped`) reads it again
-        let fx = life::transition(row, &mut self.core(), ev, now_ms(), &self.policy);
+        let fx = life::transition(row, &mut lock(&self.core), ev, now_ms(), &self.policy);
         let (mut turn, mut rest) = (Vec::new(), Vec::new());
         for e in fx {
             match e {

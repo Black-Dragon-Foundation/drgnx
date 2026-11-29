@@ -292,6 +292,14 @@ fn call_status(rest: &Map<String, Value>) -> crate::work::presence::CallStatus {
     }
 }
 
+/// The core's answer to a wheel step, from what [`State::life_step`] returned (none: the step was refused).
+fn wheel_answer(stepped: &Stepped) -> Option<life::WheelAnswer> {
+    stepped.life.iter().find_map(|e| match e {
+        life::Effect::Wheel(a) => Some(a.clone()),
+        _ => None,
+    })
+}
+
 /// What a turn core step decided, with the permission requests it took out of the snapshot.
 #[derive(Default)]
 struct Stepped {
@@ -534,7 +542,7 @@ struct Ident {
 
 /// How a launched agent gets its conversation: a new one, the recorded one again (`session/resume`, else
 /// `session/load`), or a fork of SOURCE at AT expected to restore LEVEL (`session/fork` in this new process).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Attach {
     New,
     Resume(String),
@@ -827,14 +835,14 @@ impl Session {
     }
 
     fn schedule(self: &Arc<Self>) {
-        let fx = lock(&self.state).core().step(TurnEvent::Changed);
+        let fx = self.proc_event(TurnEvent::Changed);
         if !fx.contains(&TurnEffect::ArmEmit) {
             return;
         }
         let me = self.clone();
         crate::clock::spawn("session:emit", async move {
             crate::clock::sleep(EMIT_EVERY).await;
-            let fx = lock(&me.state).core().step(TurnEvent::EmitTick);
+            let fx = me.proc_event(TurnEvent::EmitTick);
             if fx.contains(&TurnEffect::Emit) {
                 me.emit();
             }
@@ -1386,7 +1394,7 @@ impl Session {
         let me = self.clone();
         crate::clock::spawn("session:stop-answer", async move {
             crate::clock::sleep(STOP_ANSWER).await;
-            let fx = lock(&me.state).core().step(TurnEvent::Kill {
+            let fx = me.proc_event(TurnEvent::Kill {
                 why: KillWhy::StopDue { turn },
             });
             if fx.contains(&TurnEffect::KillProcess) {
@@ -1432,15 +1440,15 @@ impl Session {
     /// in the session's row (a hub killed right after the answer still holds the wheel when it starts again).
     pub async fn wheel_take(self: &Arc<Self>) -> Result<(), Error> {
         let stepped = {
-            let mut st = lock(&self.state);
-            let (taken, fx) = st
-                .core()
-                .take_wheel()
-                .map_err(|e| invalid("id", e.message()))?;
-            if taken == wheel::Taken::Already {
-                return Ok(());
+            let mut l = self.locked();
+            l.policy = self.policy();
+            let stepped = l.life_step(life::Event::Wheel(life::WheelOp::Take));
+            match wheel_answer(&stepped) {
+                Some(life::WheelAnswer::Already) => return Ok(()),
+                Some(life::WheelAnswer::Taken) => stepped,
+                Some(life::WheelAnswer::Refused(why)) => return Err(invalid("id", why)),
+                _ => return Err(invalid("id", "the session has ended")),
             }
-            st.stepped(fx)
         };
         // a paired chat's door closes at the take: its writes still queued in an editor are dropped
         self.pair.hold(&self.id, true);
@@ -1461,9 +1469,13 @@ impl Session {
                 None => None,
             };
             let op = me.history_boundary().await;
-            lock(&me.state)
-                .core()
-                .set_wheel_base(wheel::HeldAt { tree, op }.to_store());
+            {
+                let mut l = me.locked();
+                l.policy = me.policy();
+                l.life_step(life::Event::Wheel(life::WheelOp::Base(
+                    wheel::HeldAt { tree, op }.to_store(),
+                )));
+            }
             me.commit().await;
             me.changed();
             me.editors.broadcast(
@@ -1516,12 +1528,16 @@ impl Session {
         };
         let diff = format!("{history}{}", wheel::untracked_only(&snapshot, &tracked));
         let stepped = {
-            let mut st = lock(&self.state);
-            let fx = st
-                .core()
-                .give_wheel(wheel::give_text(&diff))
-                .map_err(|e| refuse(e.message()))?;
-            st.stepped(fx)
+            let mut l = self.locked();
+            l.policy = self.policy();
+            let stepped = l.life_step(life::Event::Wheel(life::WheelOp::Give(wheel::give_text(
+                &diff,
+            ))));
+            match wheel_answer(&stepped) {
+                Some(life::WheelAnswer::Given) => stepped,
+                Some(life::WheelAnswer::Refused(why)) => return Err(refuse(&why)),
+                _ => return Err(refuse("the session has ended")),
+            }
         };
         self.pair.hold(&self.id, false);
         self.commit().await;
@@ -1975,14 +1991,12 @@ impl Session {
         self.clean_up(&fx, Going::Closed).await;
     }
 
-    /// The swap's new conversation launches: the row `Resuming` under a new epoch, written before the launch.  None
-    /// when the row is not waiting on a swap.
-    pub(super) async fn reattach_row(self: &Arc<Self>) -> Option<life::Row> {
+    /// The swap's new conversation launches: the row `Resuming` under a new epoch, written before the launch; that
+    /// epoch ([`SessionCell::run_launch`] runs it).  None when the row is not waiting on a swap.
+    pub(super) async fn reattach_row(self: &Arc<Self>) -> Option<u64> {
         let fx = self.apply(life::Event::Reattach);
         self.commit().await;
-        fx.iter()
-            .any(|e| matches!(e, life::Effect::Launch { .. }))
-            .then(|| self.row())
+        life::launch_epoch(&fx)
     }
 
     /// The session ends by EV (a stop, a kill, a lock broken), its process going as GOING: the row a tombstone, and

@@ -4,7 +4,7 @@
 //! [`rewind_conversation`] and [`fork_conversation`] are the conversation half of a revert and a fork
 //! (`history::revert`, `history::branches`).
 
-use super::session::{self, Again, Attach};
+use super::session::{self, Attach};
 use super::{Hub, Origin, handoff};
 use crate::dispatch::Caller;
 use crate::host::Host;
@@ -342,20 +342,18 @@ pub async fn rewind_conversation(
     // the swap's launch goes on from the session's own row (`Detached`, then `Resuming`); one with no process running
     // is resumed for it on its cell
     let cell = hub.cell(front, &t.sid).await?;
-    let mut launching = false;
+    let mut launching = None;
     if let Some(s) = live {
         s.detach();
         session::close_for_swap(&s, session::life::SwapKind::Rewind).await;
-        launching = s.reattach_row().await.is_some();
+        launching = s.reattach_row().await;
     }
-    if !launching {
+    if launching.is_none() {
         let fx = cell.apply(session::life::Event::Resume);
         cell.commit(None).await;
         // a launch under way already is not launched twice
-        if !fx
-            .iter()
-            .any(|e| matches!(e, session::life::Effect::Launch { .. }))
-        {
+        launching = session::life::launch_epoch(&fx);
+        if launching.is_none() {
             return Err(session::invalid(
                 "sid",
                 format!("session {} is launching; rewind it once it runs", t.sid),
@@ -367,19 +365,18 @@ pub async fn rewind_conversation(
         at: point.at.clone(),
         level: point.level,
     };
-    let landed = session::relaunch(
-        hub,
-        front,
-        row,
-        Again::Fork {
+    cell.apply(session::life::Event::Launching {
+        how: session::life::How::Fork(Box::new(session::life::ForkHow {
             attach,
             told,
             summary,
             message: first,
-        },
-        cell,
-    )
-    .await?;
+        })),
+    });
+    let landed = match launching {
+        Some(epoch) => cell.run_launch(front, epoch).await?,
+        None => None,
+    };
     Ok(landed.unwrap_or(RestoreLevel::Summary))
 }
 
