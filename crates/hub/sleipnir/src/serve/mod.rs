@@ -500,6 +500,17 @@ pub struct Serve<W: Write> {
 
 /// Runs `serve` with CFG on INPUT and OUTPUT until the link ends; the exit status.
 pub fn run<R: Read + Send + 'static, W: Write>(cfg: Config, input: R, output: W) -> i32 {
+    run_on(cfg, input, output, platform::native)
+}
+
+/// [`run`] on the platform MAKE builds for the config (the machine's own: [`platform::native`]).  MAKE runs on the
+/// calling thread, which is the one `serve` runs on: a platform need not be `Send`.
+pub fn run_on<R: Read + Send + 'static, W: Write>(
+    cfg: Config,
+    input: R,
+    output: W,
+    make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
+) -> i32 {
     let (tx, rx) = mpsc::channel();
     let ended = tx.clone();
     let reading = saman::spawn_thread("serve-link", move || {
@@ -520,7 +531,7 @@ pub fn run<R: Read + Send + 'static, W: Write>(cfg: Config, input: R, output: W)
         crate::eline!("sleipnir serve: {e}");
         return 2;
     }
-    let mut s = match Serve::new(cfg, output) {
+    let mut s = match make(&cfg).and_then(|p| Serve::with_platform(cfg, output, p)) {
         Ok(s) => s,
         Err(e) => {
             crate::eline!("sleipnir serve: {e}");
@@ -578,12 +589,8 @@ impl<W: Write> Drop for Serve<W> {
 impl<W: Write> Serve<W> {
     /// `serve` on this machine's platform.
     pub fn new(cfg: Config, output: W) -> villa::Result<Serve<W>> {
-        let exe = cfg.exe_path()?;
-        #[cfg(target_os = "linux")]
-        let platform = platform::LinuxPlatform::new(&cfg, &exe)?;
-        #[cfg(target_os = "macos")]
-        let platform = platform::DarwinPlatform::new(&cfg, &exe)?;
-        Serve::with_platform(cfg, output, Box::new(platform))
+        let platform = platform::native(&cfg)?;
+        Serve::with_platform(cfg, output, platform)
     }
 
     /// `serve` on PLATFORM.

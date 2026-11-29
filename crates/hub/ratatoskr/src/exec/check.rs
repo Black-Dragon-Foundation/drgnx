@@ -614,13 +614,11 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 image: image.clone(),
                 caps: caps(),
                 net: None,
-                artifact: None,
             }),
             (None, Some(b)) => Some(ContainerJob {
                 image: b.name.clone(),
                 caps: caps(),
                 net: None,
-                artifact: Some(b),
             }),
             (None, None) => None,
         };

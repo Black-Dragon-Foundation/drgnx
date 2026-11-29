@@ -378,6 +378,10 @@ impl Queue {
                 }
                 // and hears what to keep on its disk
                 Self::send_pins(st, runner);
+                // this machine's own runner follows the user's live switches (battery, heavy hold, job ceiling)
+                if runner == LOCAL {
+                    self.send_rules(st);
+                }
                 AEvent::Hello {
                     runner: runner.into(),
                     listed: attempts.iter().map(Listed::from).collect(),

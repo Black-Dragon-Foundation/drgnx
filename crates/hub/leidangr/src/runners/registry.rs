@@ -302,7 +302,7 @@ struct Out {
 }
 
 /// The version a bundle is copied under: the first 16 hex of its `sleipnir`'s sha256 (`<root>/bin/<version>/`).
-fn bundle_version(sleipnir: &[u8]) -> String {
+pub(super) fn bundle_version(sleipnir: &[u8]) -> String {
     hex(&Sha256::digest(sleipnir))[..16].to_string()
 }
 

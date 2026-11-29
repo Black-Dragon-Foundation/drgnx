@@ -21,6 +21,8 @@ pub(in crate::serve) const OUTPUTS_DIR: &str = "outputs";
 mod artifacts;
 #[cfg(target_os = "macos")]
 mod darwin;
+#[cfg(any(test, feature = "fake-platform"))]
+pub mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
 
@@ -30,6 +32,16 @@ pub use darwin::DarwinPlatform;
 pub use linux::LinuxPlatform;
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::serve) use linux::{job_caps, mount_of, net_helper, unallocated};
+
+/// This machine's own platform for CFG (its binary, [`super::Config::exe_path`]).
+pub fn native(cfg: &super::Config) -> villa::Result<Box<dyn Platform>> {
+    let exe = cfg.exe_path()?;
+    #[cfg(target_os = "linux")]
+    let platform = LinuxPlatform::new(cfg, &exe)?;
+    #[cfg(target_os = "macos")]
+    let platform = DarwinPlatform::new(cfg, &exe)?;
+    Ok(Box::new(platform))
+}
 
 /// The owner's disk cap a runner's own config sets, GB: the `quota_gb = N` line under `[disk]` of its `runner.conf`.
 /// Only that one shape is read (a TOML subset); anything else is ignored. The hub's value can lower it, never raise it

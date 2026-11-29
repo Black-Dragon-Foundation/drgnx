@@ -32,7 +32,7 @@ gleipnir = { path = "../gleipnir", version = "0.1.0" }
 mimir = { path = "../mimir", version = "0.1.0" }
 norn = { path = "../norn", version = "0.1.0" }
 bifrost = { path = "../bifrost", version = "0.1.0" }
-sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # the shared podman argv; inputs frozen at submit
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync", "runner"] }  # the shared podman argv; inputs frozen at submit; `serve`, the in-process runner
 vordr = { path = "../vordr", version = "0.1.0" }  # job rows and failure classes
 forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: the queue's order, placement and admission
 hlaup = { path = "../hlaup", version = "0.1.0" }  # files written or copied and then run, never busy (ETXTBSY)
@@ -67,6 +67,7 @@ openssh.workspace = true
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # exe::pin_exe_for_test
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["fake-platform"] }  # the in-process runner on a double of the OS, no systemd
 tokio = { workspace = true, features = ["test-util"] }
 saman = { workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests; ratatoskr-mock, built once

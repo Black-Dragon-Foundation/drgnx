@@ -343,7 +343,23 @@ impl Queue {
             self.local.set_max_job_mib((m > 0).then_some(m));
         }
         let (b, until, ceiling) = self.local.switches();
+        if battery_ok.is_some() || heavy_for_min.is_some() || max_job_mib.is_some() {
+            self.send_rules(&self.lock());
+        }
         (b, until.filter(|u| *u > now), ceiling)
+    }
+
+    /// The switches as they stand, to this machine's own runner (a `rules` frame: its admission follows them as the
+    /// in-place path's does).
+    pub(super) fn send_rules(&self, st: &St) {
+        let (battery_ok, heavy_until, max_job_mib) = self.local.switches();
+        if let Some(r) = st.runners.get(LOCAL) {
+            r.session.send(Frame::Rules {
+                battery_ok,
+                heavy_until,
+                max_job_mib,
+            });
+        }
     }
 
     /// The graph now, or as it was at AT (replayed from the kept events).

@@ -36,20 +36,13 @@ impl Inner {
         Some(text.lines().map(String::from).collect())
     }
 
-    /// The machine job ID's attempt is on, or ran on, as the job store says: `local`, or a runner's name; none while it
-    /// waits, and for a job the store no longer holds (`jobs.ended-days`).
-    pub(super) fn machine_of(&self, id: &str) -> Option<String> {
-        let j = self.queue.job(id)?;
-        j.phase.site().map(|s| s.name().to_string())
-    }
-
     /// Job ID's facts, with the machine it ran on: only while the job store holds the job (an older job's machine is
     /// not known, so it is no one's evidence).
     pub(super) fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
         let text = std::fs::read(self.dir(id).join(FACTS)).ok()?;
         let mut f: vordr::facts::Facts = serde_json::from_slice(&text).ok()?;
-        self.queue.job(id)?;
-        if let Some(m) = self.machine_of(id)
+        let job = self.queue.job(id)?;
+        if let Some(m) = job.phase.site().map(|s| s.name().to_string())
             && m != queue::LOCAL
         {
             f.platform = format!("runner/{m}");
@@ -585,12 +578,6 @@ impl Inner {
             .pending(&id)
             .and_then(|v| serde_json::from_value::<Pending>(v).ok());
         let mut permit = Some(slot);
-        // an image artifact's job carries no start request: the queue's spec is what this machine builds
-        let build = pending
-            .is_none()
-            .then(|| self.queue.spec(&id))
-            .flatten()
-            .filter(|s| s.derived.build.as_ref().is_some_and(|b| b.kind == "image"));
         // stopped since the tick placed it (the store holds it stopping, or ended): it never starts
         let stopped = !self
             .queue
@@ -598,12 +585,6 @@ impl Inner {
             .is_some_and(|j| matches!(j.phase, crate::runners::job::Phase::Running { .. }));
         let failed = if stopped {
             None
-        } else if let Some(s) = build {
-            let slot = permit.take().expect("the slot");
-            match self.clone().build_image(&id, &dir, &s, slot).await {
-                Ok(()) => return,
-                Err(e) => Some(e.message),
-            }
         } else {
             match pending {
                 None => Some("its start request is gone".to_string()),

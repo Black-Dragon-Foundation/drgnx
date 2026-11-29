@@ -336,7 +336,7 @@ impl Queue {
         for c in cands.iter().filter(|c| {
             forseti::filter(head, c, q.place.send.forseti(), q.place.machines_cell).is_ok()
         }) {
-            if c.local {
+            if c.local && head.spec.local_only {
                 let running = st.local_running(eff);
                 for rj in &running {
                     let end = forseti::expected_end(rj.started, rj.expected.minutes * 60.0);
@@ -374,24 +374,31 @@ impl Queue {
     ) -> (Vec<Candidate>, Vec<Refusal>, Option<(String, WaitReason)>) {
         // the job's runs on every machine: each candidate's estimate reads them, with what placement learned
         let history = st.history_of(&forseti::history_key(&job.spec));
-        let mut cands = vec![Candidate {
-            name: LOCAL.into(),
-            local: true,
-            trust: RunnerTrust::Mine,
-            keys_allowed: vec![],
-            os: Os::Linux,
-            features: job.spec.features.clone(),
-            state: RunnerState::Ready,
-            accept: Accept::All,
-            link_bps: None,
-            // an artifact built on a runner is bytes this machine lacks
-            missing_bytes: artifact_gap(st, job, LOCAL),
-            start_s: 0.0,
-            wait_s: 0.0,
-            speed: 1.0,
-            history: history.clone(),
-            cloud: None,
-        }];
+        // the kind pin: a job that acts in place (a session's, a sealed, a keyed, a progress-watched one, a server) is
+        // offered this machine's in-place path and no runner; every other job is offered runners only, this machine's
+        // own in-process runner among them
+        let pinned = job.spec.local_only;
+        let mut cands = vec![];
+        if pinned {
+            cands.push(Candidate {
+                name: LOCAL.into(),
+                local: true,
+                trust: RunnerTrust::Mine,
+                keys_allowed: vec![],
+                os: Os::Linux,
+                features: job.spec.features.clone(),
+                state: RunnerState::Ready,
+                accept: Accept::All,
+                link_bps: None,
+                // an artifact built on a runner is bytes this machine lacks
+                missing_bytes: artifact_gap(st, job, LOCAL),
+                start_s: 0.0,
+                wait_s: 0.0,
+                speed: 1.0,
+                history: history.clone(),
+                cloud: None,
+            });
+        }
         let need = need_of(job);
         let (mut off, mut no_room) = (vec![], None);
         let never = |m: &str, why: String| refusal(m, WaitReason::Trust(why), Class::Never, None);
@@ -402,11 +409,14 @@ impl Queue {
             want.filter(|w| *w != have)
                 .map(|w| format!("it is for {w}; {machine} is {have}"))
         };
+        let mut local_off = false;
         if let Some(why) = wrong_arch("this machine", LOCAL_ARCH) {
             cands.clear();
+            local_off = true;
             off.push(never(LOCAL, why));
         } else if let Some((why, class)) = Self::local_refusal(st, job) {
             cands.clear();
+            local_off = true;
             off.push(refusal(LOCAL, why, class, None));
         }
         let leave = if q.place.unregistered.is_some() {
@@ -422,17 +432,27 @@ impl Queue {
         } else {
             None
         };
+        // a job in no registered project stays on this machine: its own runner takes it, as the in-place path does
+        let only_local = leave.is_some() && q.place.unregistered.is_some() && !pinned && !local_off;
         if let Some(why) = leave {
             for name in st.runners.keys() {
-                off.push(refusal(name, why.clone(), Class::Never, None));
+                if !(only_local && name == LOCAL) {
+                    off.push(refusal(name, why.clone(), Class::Never, None));
+                }
             }
-            return (cands, off, no_room);
+            if !only_local {
+                return (cands, off, no_room);
+            }
         }
         // an artifact made on a runner keeps the job to that runner, whatever its class: the runner takes it as if
         // everything were sent and accepted there (place's `send` too), since nowhere else can run it
         let bound = Self::bound_to(st, job);
         let inputs = q.input.as_ref().and_then(|_| st.store.input(&q.id));
         for (name, r) in &st.runners {
+            // this machine's own runner is the in-place candidate's other half: one or the other, by the pin
+            if name == LOCAL && (pinned || local_off) || only_local && name != LOCAL {
+                continue;
+            }
             if let Some(why) = wrong_arch(name, &r.r.arch) {
                 off.push(never(name, why));
                 continue;
@@ -478,7 +498,8 @@ impl Queue {
             } + artifact_gap(st, job, name);
             cands.push(Candidate {
                 name: name.clone(),
-                local: false,
+                // this machine's runner takes no transfer and no trust check: the tree is here
+                local: name == LOCAL,
                 trust: r.r.trust,
                 keys_allowed: vec![],
                 os: r.r.os,
@@ -517,44 +538,53 @@ impl Queue {
         (cands, off, no_room)
     }
 
-    /// Why this machine may not run the container job SPEC: it has no podman (found at the hub's start,
-    /// [`Queue::set_local_podman`]). The one rule for it: placement keeps such a job off this machine, and a user's
-    /// server, which is never placed, is refused by it. None: it may, or SPEC is no container job.
+    /// Whether this machine's own runner has podman: its probe's `podman` feature (a confined login or a missing
+    /// podman leaves it out). The one source of the fact, as for any runner. None: its probe is not in yet (the runner
+    /// is linking, or its health check has not passed).
+    fn local_podman(st: &St) -> Option<bool> {
+        let r = st.runners.get(LOCAL)?;
+        matches!(r.state, RunnerState::Ready).then(|| r.features.iter().any(|f| f == "podman"))
+    }
+
+    /// Why this machine may not run the container job SPEC: its runner's probe has no podman
+    /// ([`Self::local_podman`]). The one rule for it: placement keeps such a job off this machine, and a user's
+    /// server, which is never placed, is refused by it. A runner whose probe is not in yet is waited for, and a machine
+    /// with no runner of its own has no podman. None: it may, or SPEC is no container job.
     pub(super) fn no_podman_here(st: &St, spec: &forseti::JobSpec) -> Option<(WaitReason, Class)> {
-        (spec.derived.container && !st.local_podman).then(|| {
-            (
+        if !spec.derived.container {
+            return None;
+        }
+        Self::podman_missing(st)
+    }
+
+    /// Why this machine can't use podman now: its runner's probe has none ([`Self::local_podman`]), or isn't in yet.
+    fn podman_missing(st: &St) -> Option<(WaitReason, Class)> {
+        match (st.runners.contains_key(LOCAL), Self::local_podman(st)) {
+            (_, Some(true)) => None,
+            (true, None) => Some((
+                WaitReason::Trust("this machine's runner has not reported its podman yet".into()),
+                Class::Transient,
+            )),
+            _ => Some((
                 WaitReason::Trust("container jobs need podman, none here".into()),
                 Class::NeedsUser("drgnx doctor".into()),
-            )
-        })
+            )),
+        }
     }
 
     /// Why this machine may not take JOB, with how that ends: a container job without podman here
-    /// ([`Self::no_podman_here`]), an artifact build it can't make (a `command` artifact's builds on a runner; an
-    /// image's needs podman here and, built from the tree, build-net granted here for the project: the user's grant), or
-    /// an artifact JOB uses that is elsewhere (no artifact moves between machines). None: it may.
+    /// ([`Self::no_podman_here`]), an image build it can't make (it needs podman here and, built from the tree,
+    /// build-net granted here for the project: the user's grant), or an artifact JOB uses that is elsewhere (no
+    /// artifact moves between machines). None: it may.
     fn local_refusal(st: &St, job: &Job) -> Option<(WaitReason, Class)> {
         if let Some(r) = Self::no_podman_here(st, &job.spec) {
             return Some(r);
         }
-        if let Some(b) = &job.spec.derived.build {
-            if b.kind != "image" {
-                return Some((
-                    WaitReason::Trust(format!(
-                        "the {} artifact {} is built on a runner, never here",
-                        b.kind, b.name
-                    )),
-                    Class::Never,
-                ));
-            }
-            if !st.local_podman {
-                return Some((
-                    WaitReason::Trust(format!(
-                        "the image build of {} needs podman: no podman",
-                        b.name
-                    )),
-                    Class::Never,
-                ));
+        if let Some(b) = &job.spec.derived.build
+            && b.kind == "image"
+        {
+            if let Some(r) = Self::podman_missing(st) {
+                return Some(r);
             }
             let from_tree = b.image.as_ref().is_none_or(|i| i.digest.is_none());
             let project = &job.spec.project;
@@ -639,6 +669,10 @@ impl Queue {
             each.push(refusal(LOCAL, why, class, None));
         }
         for (name, r) in &st.runners {
+            // this machine's runner is the first entry (above): one row for the machine
+            if name == LOCAL {
+                continue;
+            }
             if let Some(o) = off.iter().find(|o| o.machine == *name) {
                 each.push(o.clone());
                 continue;
@@ -666,7 +700,11 @@ impl Queue {
                 each.push(o.clone());
             }
         }
-        if st.runners.is_empty() && q.place.may_leave() && q.place.unregistered.is_none() {
+        // this machine's own runner is no other machine to send a job to
+        if st.runners.keys().all(|n| n == LOCAL)
+            && q.place.may_leave()
+            && q.place.unregistered.is_none()
+        {
             each.push(refusal(
                 "runners",
                 WaitReason::NoRunner,
@@ -679,8 +717,14 @@ impl Queue {
 
     /// How a start of the job whose slot is SLOT, in IMAGE, would be on C: warm when C's last `ready` lists both.
     /// Unknown on this machine, and on a runner that sent no `ready`.
-    fn warmth(st: &St, slot: &str, image: Option<&str>, c: &Candidate) -> Option<Warmth> {
-        if c.local {
+    fn warmth(
+        st: &St,
+        slot: &str,
+        image: Option<&str>,
+        c: &Candidate,
+        pinned: bool,
+    ) -> Option<Warmth> {
+        if c.local && pinned {
             return None;
         }
         let rd = st.runners.get(&c.name)?.ready.as_ref()?;
@@ -753,7 +797,8 @@ impl Queue {
         // to another
         let slot = sleipnir::sync::slot::SlotFamily::of(&job.spec).id();
         let image = q.place.image.clone();
-        let warmth = |c: &Candidate| Self::warmth(st, &slot, image.as_deref(), c);
+        let warmth =
+            |c: &Candidate| Self::warmth(st, &slot, image.as_deref(), c, job.spec.local_only);
         let expect =
             |c: &Candidate| forseti::finish_with(job, c, now, &st.learned, warmth(c)).expected_s;
         let held = |c: &Candidate| {
@@ -763,7 +808,12 @@ impl Queue {
         // the machines the pick passed over after choosing them: held for the head, or refused by admission here
         let mut dropped: Vec<(String, String)> = Vec::new();
         let placed = loop {
-            match forseti::pick_with(job, &cands, &ctx, &st.learned, &warmth) {
+            let pick = match forseti::pick_with(job, &cands, &ctx, &st.learned, &warmth) {
+                // this machine's candidate of a job not pinned here is its own runner: an offer like any other
+                Pick::Local if !job.spec.local_only => Pick::Runner(LOCAL.into()),
+                p => p,
+            };
+            match pick {
                 Pick::Local => {
                     let c = cands.iter().find(|c| c.local).expect("this machine");
                     if let Some(why) = held(c) {
@@ -788,14 +838,11 @@ impl Queue {
                     }
                 }
                 Pick::Runner(n) => {
-                    let c = cands
-                        .iter()
-                        .find(|c| !c.local && c.name == n)
-                        .expect("the runner");
+                    let c = cands.iter().find(|c| c.name == n).expect("the runner");
                     if let Some(why) = held(c) {
                         dropped.push((n.clone(), wait_text(&why)));
                         seen.insert(n.clone(), why);
-                        cands.retain(|c| c.local || c.name != n);
+                        cands.retain(|c| c.name != n);
                         continue;
                     }
                     let warm = warmth(c).is_some_and(Warmth::warm);

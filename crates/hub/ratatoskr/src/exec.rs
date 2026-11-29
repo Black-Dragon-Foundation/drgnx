@@ -131,6 +131,8 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
                 .filter_map(|p| p.key_env.clone())
                 .collect()
             }),
+            // the in-process runner's `serve` is installed from the hub's built bundles
+            bundles: Some(crate::runners::methods::bundles()),
             ..Hooks::default()
         };
         if let Some((serde_json::Value::String(m), _)) =
@@ -579,7 +581,6 @@ async fn start_as(
             image: image.to_string(),
             caps: crate::settings::containers::caps(&f.settings.current().loaded.values),
             net,
-            artifact: None,
         }),
         (None, CheckKind::Container) => {
             return Err(error(

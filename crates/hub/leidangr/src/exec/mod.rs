@@ -148,10 +148,20 @@ pub struct ContainerJob {
     pub image: String,
     pub caps: container::Caps,
     pub net: Option<NetCell>,
-    /// The image artifact the job runs in (a pack stage's `toolchain` or `image`): here, the image this machine made
-    /// for its key (the queue's artifact job, [`Inner::build_image`]), never the allow-list's `image`.
-    #[serde(default)]
-    pub artifact: Option<forseti::ArtifactBuild>,
+}
+
+/// The in-process runner's platform in unit tests: the double of the OS (no systemd, no podman of its own), whose probe
+/// finds FEATURES (`podman`).
+#[cfg(test)]
+pub(crate) fn fake_platform(features: &'static [&'static str]) -> crate::runners::here::Platforms {
+    Arc::new(move |cfg: &sleipnir::serve::Config| {
+        let runtime = cfg.root.join("run");
+        std::fs::create_dir_all(&runtime)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", runtime.display())))?;
+        let mut fake = sleipnir::serve::platform::fake::Fake::new(runtime);
+        fake.features = features.iter().map(|f| f.to_string()).collect();
+        Ok(Box::new(fake) as Box<dyn sleipnir::serve::platform::Platform>)
+    })
 }
 
 /// What the hub hears of the jobs: a job's end.  (`Queued` and `Admitted` are no longer sent: a job that finds the
@@ -299,6 +309,12 @@ pub struct Hooks {
     pub history: Option<Arc<dyn ReturnedHistory>>,
     /// `jobs.wait-limit` as the settings say now, read at each of the queue's transitions; none: the default (an hour).
     pub wait_limit: Option<queue::WaitLimit>,
+    /// The hub's built runner bundles (`<bundles>/<arch>/sleipnir`): the in-process runner's `serve` is installed from
+    /// there ([`crate::runners::here`]); none: it runs this process's own binary (tests).
+    pub bundles: Option<PathBuf>,
+    /// The platform the in-process runner's `serve` runs on; none: this machine's.  Tests pass the double of the OS
+    /// (`sleipnir`'s `fake-platform`).
+    pub platform: Option<crate::runners::here::Platforms>,
     /// Unit tests: a session's job runs as the user's do (they have no sandbox helper).
     #[cfg(any(test, feature = "test-support"))]
     pub plain_sessions: bool,
@@ -362,6 +378,12 @@ impl Default for Hooks {
             guard_read: None,
             history: None,
             wait_limit: None,
+            bundles: None,
+            // unit tests never start the machine's own platform: the double of the OS, with podman
+            #[cfg(test)]
+            platform: Some(fake_platform(&["podman"])),
+            #[cfg(not(test))]
+            platform: None,
             #[cfg(any(test, feature = "test-support"))]
             plain_sessions: false,
         }
@@ -586,7 +608,7 @@ impl ExecSpec {
             .unwrap_or_else(|| mem_mib(self.user.memory_max.as_deref().unwrap_or(memory)))
             .max(s.mem_mib.min);
         s.project = project.clone();
-        s.local_only = self.place.local_only;
+        s.local_only = self.place.local_only || self.in_place();
         s.lane = self.place.lane.clone();
         s.keys = self.place.keys.clone();
         s.writes = self.place.writes.clone();
@@ -620,6 +642,22 @@ impl ExecSpec {
         // placement keeps it off a machine without podman
         s.derived.container = self.container.is_some();
         s
+    }
+
+    /// Whether the job acts in place, on this machine's own tree and user (the kind pin: placement offers it this
+    /// machine's in-place path, `exec::running::launch`, and no runner): a session's job (the Gleipnir sandbox), a sealed
+    /// one, one with keys (the key socket), a container job (its relay and cards), one the progress guard watches and a
+    /// server.  A stage, a build or a canary of a check, and any other user command, is placed like any job, this
+    /// machine's own runner among the machines.
+    fn in_place(&self) -> bool {
+        self.place.pack.is_none()
+            && (self.starter.session().is_some()
+                || matches!(self.starter, Starter::Sealed(_))
+                || !self.place.keys.is_empty()
+                || self.container.is_some()
+                || self.user.stall_s.is_some()
+                || self.user.silent_s.is_some()
+                || self.user.no_timebox)
     }
 
     /// The priority the hub gives it: the user's own choice, else who started it and how.
@@ -708,8 +746,6 @@ const FACTS: &str = "facts.json";
 
 /// The job folder's list of the protected files its sandbox made empty in its tree (`sandbox::note_missing`).
 const STUBS: &str = "stubs";
-/// The name of a container stage's own layer over its tree in its job folder (`sleipnir::linux::overlay`).
-const LAYER: &str = "tree";
 
 /// The job folder's tree as its key read it at submit ([`Snap`]).
 const SNAP: &str = "snap.json";
@@ -899,13 +935,17 @@ impl Runner {
             if let Some(read) = hooks.wait_limit.clone() {
                 queue.read_wait_limit(read);
             }
-            // this machine's own probe: it runs container jobs and builds image artifacts only with podman, and a confined
-            // `user_u` login can't run rootless podman at all (placement reads this one fact, as it reads a runner's)
-            #[cfg(target_os = "linux")]
-            let confined = sleipnir::linux::confined::refusal().is_some();
-            #[cfg(not(target_os = "linux"))]
-            let confined = false;
-            queue.set_local_podman(hooks.podman.is_some() && !confined);
+            // this machine as a runner, for every job that can be placed (its probe says podman, a confined login, kvm)
+            if let Err(e) = crate::runners::here::start(
+                &queue,
+                crate::runners::here::Spec {
+                    root: root.with_file_name("runner"),
+                    bundles: hooks.bundles.clone(),
+                    platform: hooks.platform.clone(),
+                },
+            ) {
+                tracing::warn!("runners: this machine is not a runner: {e}");
+            }
             let inner = Arc::new(Inner {
                 root,
                 hooks,

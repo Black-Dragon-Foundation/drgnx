@@ -1,224 +1,13 @@
 //! `serve` against a fake [`Platform`]: the protocol loop reaches the machine only through it (the platform split,
 //! `docs/develop/sleipnir.md`, "Platforms").
 
-use super::platform::{LaunchReq, Platform};
+use super::platform::fake::{Calls, Fake, Up};
 use super::*;
-use crate::linux::reserve::Reservations;
-use crate::linux::resize;
-use crate::proto::{Facts, Missing};
-use crate::sync::guard::{Df, GB, Why};
+use crate::sync::guard::{GB, Why};
 use crate::sync::register::Register;
 use forseti::disk::{DiskItem, ItemKind};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-
-/// What the fake platform was asked, in order.
-#[derive(Default)]
-struct Calls {
-    launched: Vec<(String, PathBuf)>,
-    killed: Vec<String>,
-    /// The jobs the ladder paused and let go on, in order.
-    paused: Vec<String>,
-    unpaused: Vec<String>,
-    cleanups: usize,
-    /// The thread each cleanup pass ran on, by name.
-    cleanup_threads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    /// The island set on (its CPUs) or off, in order.
-    islands: Vec<Option<String>>,
-    /// Each launched attempt's environment.
-    envs: Vec<Vec<(String, String)>>,
-    /// The runner folder's free bytes the fake's `df` says, of 1000 GB: one reading each, the last for good (none:
-    /// 500 GB).
-    disk_free: std::collections::VecDeque<u64>,
-    /// Its `runner.conf`'s disk cap, GB.
-    quota_gb: Option<u64>,
-    /// The filesystems the fake's adapters read, the runner folder's first.
-    fs: Vec<forseti::disk::FsReading>,
-    /// The kind of storage it says it works on.
-    storage: super::platform::Storage,
-    /// What the fake's units command prints (none: it fails), and each command it was asked to run.
-    units: Option<String>,
-    listed: Vec<Vec<String>>,
-    /// The command each launched attempt ran with, in order.
-    commands: Vec<Vec<String>>,
-}
-
-struct Fake {
-    runtime: PathBuf,
-    calls: Rc<RefCell<Calls>>,
-    /// The attempts' units the fake says are up.
-    up: Up,
-    /// The kernel's memory-pressure level, as a Mac's event would set it (none: the PSI ladder).
-    pressure: Rc<Cell<Option<Level>>>,
-}
-
-impl Platform for Fake {
-    fn machine(&self, now: u64, _limits: &Limits) -> io::Result<forseti::MachineState> {
-        Ok(forseti::MachineState {
-            name: "fake".into(),
-            profile: Profile::Dedicated,
-            now,
-            boot_id: "fake-boot".into(),
-            mem_total_mib: 32_768,
-            mem_available_mib: 16_384,
-            psi: Default::default(),
-            disk_free_gb: 500,
-            disk_total_gb: 1000,
-            disk_unused_gib: 0,
-            disk_health: Default::default(),
-            on_ac: true,
-            last_start: None,
-            last_start_small: false,
-            running: vec![],
-            features: vec![],
-            reachable: true,
-            others: vec![],
-            island: None,
-        })
-    }
-    fn limits(&self, profile: Profile) -> Limits {
-        Limits::for_profile(profile, 32_768, 8)
-    }
-    fn boot_id(&self) -> String {
-        "fake-boot".into()
-    }
-    fn contract(&self) -> Result<Facts, Vec<Missing>> {
-        Err(vec![Missing {
-            what: "fake item".into(),
-            fix: "nothing to do".into(),
-        }])
-    }
-    fn survives_link(&self) -> bool {
-        true
-    }
-    fn job_runner(&self) -> (Option<String>, Vec<String>) {
-        (None, vec!["fake-feature".into()])
-    }
-    fn reservations(&self) -> Reservations {
-        Reservations::at(&self.runtime)
-    }
-    fn start_time(&self, _pid: u32) -> io::Result<u64> {
-        Ok(7)
-    }
-    fn current_mib(&self, _job: &str) -> Option<u64> {
-        Some(10)
-    }
-    fn list_units(&self, _req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
-        let mut c = self.calls.borrow_mut();
-        c.listed.push(argv.to_vec());
-        c.units
-            .clone()
-            .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
-    }
-    fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
-        self.calls
-            .borrow_mut()
-            .commands
-            .push(req.meta.spec.command.clone());
-        let unit = format!("fake-{}", req.meta.r.job);
-        self.calls
-            .borrow_mut()
-            .launched
-            .push((req.meta.r.job.clone(), req.src.to_path_buf()));
-        self.calls.borrow_mut().envs.push(req.env.to_vec());
-        // what job-exec would leave: its log and its result
-        crate::fsio::write(req.dir.join(LOG), b"hello from the fake\n").unwrap();
-        ResultJson {
-            verdict: Verdict::Pass,
-            infra: None,
-            counts: Default::default(),
-            rows: vec![],
-            failing: vec![],
-            machine: "fake".into(),
-            grant: req.meta.grant,
-            wall_s: 0.0,
-            cpu_s: 0.0,
-            mem_peak_mib: 0,
-            io_mib: 0,
-            mem_overshoot_mib: None,
-            peaks: vec![],
-            disturbed: false,
-            log: String::new(),
-        }
-        .write(req.dir)
-        .unwrap();
-        self.up.borrow_mut().insert(unit.clone());
-        Ok((unit, 4242))
-    }
-    fn active(&self, unit: &str) -> bool {
-        self.up.borrow().contains(unit)
-    }
-    fn kill(&self, id: &str) -> villa::Result<()> {
-        self.calls.borrow_mut().killed.push(id.to_string());
-        Ok(())
-    }
-    fn pause(&self, id: &str) -> villa::Result<()> {
-        self.calls.borrow_mut().paused.push(id.to_string());
-        Ok(())
-    }
-    fn unpause(&self, id: &str) -> villa::Result<()> {
-        self.calls.borrow_mut().unpaused.push(id.to_string());
-        Ok(())
-    }
-    fn grow_candidate(&self, _id: &str, _cap_mib: u64, _max_mib: u64) -> Option<resize::Sized> {
-        None
-    }
-    fn resize(&self, _r: &resize::Resize) -> villa::Result<()> {
-        Ok(())
-    }
-    fn weight_unit(&self, _id: &str) -> Option<String> {
-        None
-    }
-    fn set_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
-        Ok(())
-    }
-    fn hand_key(&self, _dir: &Path, _name: &str, _value: &[u8]) -> io::Result<()> {
-        Err(io::ErrorKind::NotFound.into())
-    }
-    fn island_check(&self, _island: &str) -> villa::Result<()> {
-        Ok(())
-    }
-    fn island(&self, on: Option<&str>) -> villa::Result<()> {
-        self.calls.borrow_mut().islands.push(on.map(str::to_string));
-        Ok(())
-    }
-    fn cleanup_pass(&self, _root: &Path, _owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
-        let mut c = self.calls.borrow_mut();
-        c.cleanups += 1;
-        let threads = c.cleanup_threads.clone();
-        Box::new(move || {
-            let name = std::thread::current().name().unwrap_or("").to_string();
-            saman::lock(&threads).push(name);
-        })
-    }
-    fn pressure(&self) -> Option<Level> {
-        self.pressure.get()
-    }
-    fn df(&self, _root: &Path) -> io::Result<Df> {
-        let mut c = self.calls.borrow_mut();
-        let avail = if c.disk_free.len() > 1 {
-            c.disk_free.pop_front()
-        } else {
-            c.disk_free.front().copied()
-        };
-        Ok(Df {
-            total: 1000 * GB,
-            avail: avail.unwrap_or(500 * GB),
-        })
-    }
-    fn btrfs_unallocated(&self, _root: &Path) -> Option<u64> {
-        Some(3 * GB)
-    }
-    fn disk_quota_gb(&self) -> Option<u64> {
-        self.calls.borrow().quota_gb
-    }
-    fn fs_readings(&self, _roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
-        self.calls.borrow().fs.clone()
-    }
-    fn storage(&self) -> super::platform::Storage {
-        self.calls.borrow().storage
-    }
-}
 
 /// What `serve` wrote, shared with the test.
 #[derive(Clone, Default)]
@@ -246,9 +35,6 @@ impl Out {
         v
     }
 }
-
-/// The units the fake says are up, shared with the test.
-type Up = Rc<RefCell<BTreeSet<String>>>;
 
 fn serve(d: &Path) -> (Serve<Out>, Out, Rc<RefCell<Calls>>, Up) {
     serve_with(d, Profile::Dedicated, Rc::default())
@@ -337,10 +123,10 @@ fn try_serve_as(
     let runtime = d.join("run");
     fs::create_dir_all(&runtime).unwrap();
     let fake = Fake {
-        runtime,
         calls: calls.clone(),
         up: up.clone(),
         pressure,
+        ..Fake::new(runtime)
     };
     let mut cfg = Config {
         root: d.join("root"),

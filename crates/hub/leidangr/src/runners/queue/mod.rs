@@ -736,9 +736,6 @@ struct St {
     disk: super::disk::DiskRegister,
     /// What each project allows its jobs to pull or run ([`super::allow`]).
     allow: super::allow::Allow,
-    /// Podman is on this machine's PATH ([`Queue::set_local_podman`]): it runs container jobs and builds image
-    /// artifacts ([`Queue::no_podman_here`]).
-    local_podman: bool,
     /// This machine's opt-in features per project (`drgnx runner feature local FEATURE on --project P`), kept in the
     /// job store's `local_feature` table ([`Queue::set_local_feature`]).
     local_enabled: BTreeSet<(Feature, ProjectId)>,
@@ -816,7 +813,6 @@ impl St {
             prefs: Default::default(),
             disk: Default::default(),
             allow,
-            local_podman: false,
             local_enabled,
             entering: Default::default(),
             telemetry: Default::default(),
@@ -1990,11 +1986,6 @@ impl Queue {
     /// PROJECT's CLASS allow-list.
     pub fn allow_list(&self, project: &ProjectId, class: &str) -> Vec<String> {
         self.lock().allow.list(project, class)
-    }
-
-    /// Whether this machine has podman (exec's hooks, at open): without it, an image artifact is never built here.
-    pub fn set_local_podman(&self, on: bool) {
-        self.lock().local_podman = on;
     }
 
     /// FEATURE switched ON or off on this machine for PROJECT's jobs, kept in the job store (`local_feature`); the set

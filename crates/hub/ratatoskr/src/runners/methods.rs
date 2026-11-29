@@ -103,6 +103,18 @@ pub async fn project_remove(f: &Front, _: &Caller, p: ProjectRemoveParams) -> Re
     r.map(|()| true).map_err(|e| invalid_at(e, "id"))
 }
 
+/// Where the built bundles are: `DRGNX_RUNNER_BUNDLES`, else `bundle/` beside the hub's own build folder
+/// (`runtime/target/bundle`, where `drgnx build runner-bundle` puts them).
+pub(crate) fn bundles() -> std::path::PathBuf {
+    if let Some(p) = std::env::var_os("DRGNX_RUNNER_BUNDLES") {
+        return p.into();
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent()?.parent().map(|d| d.join("bundle")))
+        .unwrap_or_else(|| std::path::PathBuf::from("bundle"))
+}
+
 #[cfg(all(unix, not(target_os = "android")))]
 mod on {
     use super::*;
@@ -246,18 +258,6 @@ mod on {
             ));
         }
         Ok(dir)
-    }
-
-    /// Where the built bundles are: `DRGNX_RUNNER_BUNDLES`, else `bundle/` beside the hub's own build folder
-    /// (`runtime/target/bundle`, where `drgnx build runner-bundle` puts them).
-    fn bundles() -> PathBuf {
-        if let Some(p) = std::env::var_os("DRGNX_RUNNER_BUNDLES") {
-            return p.into();
-        }
-        std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent()?.parent().map(|d| d.join("bundle")))
-            .unwrap_or_else(|| PathBuf::from("bundle"))
     }
 
     pub(super) fn map(e: RegError) -> Error {

@@ -77,6 +77,31 @@ fn add_unproven(q: &Arc<Queue>, name: &str, grace_s: u64) {
     );
 }
 
+/// This machine's own runner (the in-process one) linked, its bundle proven and ready, with the FEATURES its probe
+/// found (`podman`, `kvm`): the machine a job that is not pinned here is offered, as to any runner.
+fn local_runner(q: &Arc<Queue>, features: &[&str]) {
+    add(q, LOCAL, 600);
+    hello(q, LOCAL, true, 100);
+    ready(q, LOCAL, 8000, &[], &[], 100);
+    q.set_features(LOCAL, features.iter().map(|f| f.to_string()).collect());
+}
+
+/// Job ID, offered to runner RUNNER, ended with VERDICT at NOW as that runner's `finished` frame says.
+fn finished_on(q: &Queue, runner: &str, id: &str, verdict: &str, now: u64) {
+    let r = current(q, id);
+    admitted(q, runner, &r, 256, now);
+    started(q, runner, &r, now);
+    frame(
+        q,
+        runner,
+        Frame::Finished {
+            r,
+            result: json!({ "verdict": verdict }),
+        },
+        now,
+    );
+}
+
 fn frame(q: &Queue, runner: &str, f: Frame, now: u64) -> Vec<Outcome> {
     q.on_link(
         LinkEvent::Frame {
@@ -593,7 +618,6 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
 /// A container job `x1` (any job may leave this machine) on a queue whose machine is free and has no podman.
 fn container_job_without_local_podman(dir: &std::path::Path) -> Arc<Queue> {
     let (q, _rx) = test_queue(dir, None, false);
-    q.set_local_podman(false);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.derived.container = true;
     q.submit(s, 100);

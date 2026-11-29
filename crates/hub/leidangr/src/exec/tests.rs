@@ -21,7 +21,12 @@ fn spec(starter: Starter, cwd: &Path, script: &str, timebox: Duration) -> ExecSp
         kind: CheckKind::Other,
         container: None,
         user: UserJob::default(),
-        place: Placement::default(),
+        // these rows are the in-place path's (the process, its unit, its log, its end): placement keeps the job on this
+        // machine's own tree; the runner path's rows are the ones that place a job without it
+        place: Placement {
+            local_only: true,
+            ..Placement::default()
+        },
     }
 }
 
@@ -417,7 +422,6 @@ fn a_container_jobs_grant_is_the_hosts_a_runner_gets() {
         image: "fedora".into(),
         caps: caps.clone(),
         net,
-        artifact: None,
     };
     let want =
         crate::sandbox::allowed_hosts(NetCell::ProviderAndPackages, &d.values.agents_net_hosts);
@@ -879,15 +883,14 @@ fn container_spec(cwd: &Path) -> ExecSpec {
                 pins: vec![],
             },
             net: None,
-            artifact: None,
         }),
         user: UserJob::default(),
         place: Placement::default(),
     }
 }
 
-/// [D] (w5f gate step 2: placement is the one owner of where a container job runs) a hub without podman tells its
-/// queue so at open; a container job it can place nowhere else ends there, never launched, its end naming
+/// [D] (w5f gate step 2: placement is the one owner of where a container job runs) a machine whose own runner's probe
+/// finds no podman: a container job it can place nowhere else ends there, never launched, its end naming
 /// `drgnx doctor` (`runners::queue`'s rows hold the rule itself)
 #[test]
 fn a_container_job_on_a_hub_without_podman_ends_at_placement_with_a_doctor_hint() {
@@ -898,6 +901,7 @@ fn a_container_job_on_a_hub_without_podman_ends_at_placement_with_a_doctor_hint(
             d.path().join("exec"),
             Hooks {
                 podman: None,
+                platform: Some(fake_platform(&[])),
                 ..hooks()
             },
         );
@@ -987,34 +991,18 @@ fn a_container_job_runs_the_fixed_podman_line() {
     })
 }
 
-/// [D] (the org hub's step 9, 2026-11-28): a stage whose toolchain is an image artifact, with this machine alone: the
-/// image's job runs here through the shared builder (here a pull by digest, on the recipe's allow-list), and the stage
-/// then runs in that image, not on the host
+/// [D] (the org hub's step 9, 2026-11-28; runners rebuild, item 3: local is a runner): a stage whose toolchain is an
+/// image artifact, with this machine alone: the image's job and then the stage are placed on this machine's own runner
+/// (the shared builder `serve` uses makes the image, the stage runs in it there), never launched in place by the hub
 #[test]
-fn a_local_toolchain_image_is_made_by_the_shared_builder_and_its_stage_runs_in_it() {
+fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let fake = d.path().join("podman");
-        let calls = d.path().join("calls");
-        hlaup::write(
-            &fake,
-            format!(
-                "#!/bin/sh\n{INFO_ENFORCES}echo \"$@\" >> {}\nif [ \"$1\" = image ] || [ \"$1\" = pull ]; then \
-                 exit 0; fi\nprintf '%s\\n' \"$@\"\n",
-                calls.display()
-            ),
-        )
-        .unwrap();
+        let w = d.path().join("w");
+        repo_with_a_commit(&w);
         let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
-            Hooks {
-                podman: Some(fake),
-                ..hooks()
-            },
-        );
+        r.open(d.path().join("exec"), hooks());
         let digest = format!("sha256:{}", "c".repeat(64));
-        let reference = format!("registry.example/ci@{digest}");
         let key = forseti::ArtifactKey("d".repeat(64));
         let build = forseti::ArtifactBuild {
             kind: "image".into(),
@@ -1033,16 +1021,16 @@ fn a_local_toolchain_image_is_made_by_the_shared_builder_and_its_stage_runs_in_i
         };
         let mut bspec = queue::blank_spec("build");
         bspec.derived.build = Some(build.clone());
-        let mut spec = container_spec(d.path());
-        let c = spec.container.as_mut().unwrap();
-        c.image = "ci".into();
-        c.artifact = Some(build);
+        let role = bspec.role;
+        let mut spec = container_spec(&w);
+        spec.worktree = Some(w.clone());
+        spec.container.as_mut().unwrap().image = "ci".into();
         spec.place.pack = Some(crate::runners::check::PackJob {
             artifacts: vec![forseti::ArtifactUse {
                 name: "ci".into(),
                 kind: "image".into(),
                 use_: "toolchain".into(),
-                key,
+                key: key.clone(),
                 route: None,
                 build: Some(Box::new(bspec)),
             }],
@@ -1050,22 +1038,24 @@ fn a_local_toolchain_image_is_made_by_the_shared_builder_and_its_stage_runs_in_i
         });
         let id = r.start(spec).await.unwrap();
         let row = ended(&r, &id).await;
-        let log = r.log_slice(&id, 0, 100);
-        assert_eq!(row.status, ExecStatus::Done, "{log:?}");
-        let made = crate::fsio::read_to_string(&calls).unwrap_or_default();
-        assert!(made.contains(&format!("pull -q {reference}")), "{made}");
-        assert_eq!(log.first().map(String::as_str), Some("run"));
-        assert_eq!(&log[log.len() - 3..], [reference.as_str(), "make", "test"]);
-        // the stage writes its tree in its own layer, never the worktree, and the layer goes with the job
-        let jd = d.path().join("exec").join(&id);
-        let layer = format!(
-            "{}:/work:O,upperdir={},workdir={}",
-            d.path().display(),
-            jd.join("tree.upper").display(),
-            jd.join("tree.work").display()
+        assert_eq!(row.status, ExecStatus::Done, "{row:?}");
+        // the image's job and the stage both ran through the runner `local`, as any runner's do
+        let q = r.queue().unwrap();
+        let art = crate::runners::artifacts::job_id(&key, role).0;
+        let ran_on = |job: &str| {
+            q.job(job)
+                .and_then(|j| j.phase.site())
+                .map(|s| s.name().to_string())
+        };
+        assert_eq!(ran_on(&id).as_deref(), Some(queue::LOCAL), "the stage");
+        assert_eq!(ran_on(&art).as_deref(), Some(queue::LOCAL), "its image");
+        assert!(
+            q.job(&id).is_some_and(|j| matches!(
+                j.phase.site(),
+                Some(crate::runners::job::Site::Runner(_))
+            )),
+            "never launched in place"
         );
-        assert!(log.contains(&layer), "{log:?}");
-        assert!(!jd.join("tree.upper").exists() && !jd.join("tree.work").exists());
     })
 }
 

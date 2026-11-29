@@ -30,6 +30,7 @@ pub mod frozen;
 pub mod graph;
 pub mod green;
 pub mod health;
+pub mod here;
 pub mod images;
 pub mod job;
 pub mod jobpack;

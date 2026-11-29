@@ -176,15 +176,14 @@ impl Inner {
             (saman::lock(&self.unsettled.jobs)).push((id.to_string(), PathBuf::from(&meta.cwd)));
         }
         let dir = self.dir(id);
-        // where it ran, as the job store says (a job it never held ran here)
-        let here = self.machine_of(id).is_none_or(|m| m == queue::LOCAL);
+        // whether it ran in place on this machine's own tree, as the job store says (a job it never held ran here); one
+        // that ran through this machine's runner ran on a copy of its inputs, as on any runner
+        let here = self.queue.job(id).is_none_or(|j| {
+            j.phase
+                .site()
+                .is_none_or(|s| matches!(s, crate::runners::job::Site::Local))
+        });
         crate::sandbox::remove_made(&dir.join(STUBS));
-        // a container stage's layer goes with it: what it wrote in its tree is never kept
-        let layer = sleipnir::linux::overlay::at(&dir, LAYER);
-        crate::soft::done(
-            crate::clock::blocking(move || sleipnir::linux::overlay::remove(&layer)).await,
-            "crate::clock::blocking",
-        );
         // the job's slice goes with it (what is left in it, and the limit set on it)
         #[cfg(target_os = "linux")]
         if self.hooks.systemd && here {

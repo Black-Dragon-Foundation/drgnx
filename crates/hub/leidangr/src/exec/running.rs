@@ -50,113 +50,13 @@ impl Inner {
         }
     }
 
-    /// The folder of this machine's image artifact KEY: the build's dnf cache and the image ID it wrote (kept per key,
-    /// not in the job's folder, which is pruned).
-    fn artifact_dir(&self, key: &forseti::ArtifactKey) -> PathBuf {
-        self.root.with_file_name("artifacts").join(&key.0)
-    }
-
-    /// This machine's podman, for a container job or an image build placed here. Placement decides where those run
-    /// (`runners::queue`: none is placed on a machine without podman), so a miss here is the hub's own fault, not the
+    /// This machine's podman, for a container job placed here. Placement decides where those run (`runners::queue`:
+    /// none is placed on a machine whose runner probe has no podman), so a miss here is the hub's own fault, not the
     /// user's: no hint.
     fn podman(&self) -> Result<PathBuf, Refusal> {
         self.hooks.podman.clone().ok_or_else(|| {
             setup("no podman here, yet a container job was placed here (a hub fault)")
         })
-    }
-
-    /// Image artifact job ID of SPEC, admitted here: its pull or build (the builder `sleipnir serve` uses,
-    /// `sleipnir::artifact::image::job_argv`) runs as the user's command job in the consumer's tree, with the network
-    /// only when the project has `build-net` here. Its pass makes the artifact present here (the queue's end of a job
-    /// that ran here).
-    pub(super) async fn build_image(
-        self: Arc<Self>,
-        id: &str,
-        dir: &Path,
-        spec: &forseti::JobSpec,
-        slot: queue::Slot,
-    ) -> Result<(), Refusal> {
-        let b = spec
-            .derived
-            .build
-            .as_ref()
-            .ok_or_else(|| setup("no artifact to build"))?;
-        let podman = self.podman()?;
-        let art = self.artifact_dir(&b.key);
-        for d in [dir, art.as_path()] {
-            std::fs::create_dir_all(d).map_err(|e| setup(format!("{}: {e}", d.display())))?;
-        }
-        let mut ra = container::placement(&container::owner_tag(), None);
-        if self
-            .queue
-            .local_feature(&spec.project, sleipnir::linux::podman::Feature::BuildNet)
-        {
-            ra.allowed.push(sleipnir::linux::podman::Feature::BuildNet);
-        }
-        let mut argv = vec![podman.display().to_string()];
-        argv.extend(
-            sleipnir::artifact::image::job_argv(b, &spec.tree, &art, &ra)
-                .map_err(|e| setup(e.message()))?,
-        );
-        let timebox = match spec.timeout_s {
-            0 => Duration::from_secs(3600),
-            t => Duration::from_secs(t),
-        };
-        let job = ExecSpec {
-            starter: Starter::User,
-            cwd: spec.tree.clone(),
-            worktree: Some(spec.tree.clone()),
-            argv,
-            timebox,
-            kind: CheckKind::Other,
-            container: None,
-            user: UserJob {
-                name: Some(format!("artifact {}", b.name)),
-                ..UserJob::default()
-            },
-            place: Placement::default(),
-        };
-        self.launch(id, dir, job, Some(slot)).await
-    }
-
-    /// The image a local job runs in for its artifact B (made here by [`Inner::build_image`]), and the reference its
-    /// pull check and relay name: a pulled one by its digest (added to CAPS' list, as the recipe's allow-list let it
-    /// be pulled), a built one by the ID its build wrote, only when the image carries the key's label.
-    fn artifact_image(
-        &self,
-        b: &forseti::ArtifactBuild,
-        caps: &mut container::Caps,
-    ) -> Result<(sleipnir::linux::podman::ImageRef, String), Refusal> {
-        use sleipnir::linux::podman::{ContainerImage, ImageRef};
-        if let Some(i) = &b.image
-            && let Some(d) = &i.digest
-        {
-            let reference = format!("{}@{d}", i.repo);
-            caps.images.push(ContainerImage {
-                name: b.name.clone(),
-                image: reference.clone(),
-            });
-            return Ok((ImageRef::Digest(reference.clone()), reference));
-        }
-        let podman = self.podman()?;
-        let iid = self
-            .artifact_dir(&b.key)
-            .join(sleipnir::artifact::image::IIDFILE);
-        let id = sleipnir::artifact::image::built_id(&iid).map_err(|e| {
-            setup(format!(
-                "the image of artifact {} is not built here: {e}",
-                b.name
-            ))
-        })?;
-        let label = container::label_of(&self.hooks.shell_env, &podman, &id)?;
-        Ok((
-            ImageRef::Id {
-                id: id.clone(),
-                key: b.key.clone(),
-                label,
-            },
-            id,
-        ))
     }
 
     async fn container_spec(
@@ -177,14 +77,11 @@ impl Inner {
             .strip_prefix(&worktree)
             .map(Path::to_path_buf)
             .map_err(|_| refusal("the job's folder is outside its worktree"))?;
-        // a stage's toolchain artifact is the image this machine made for its key; any other job's is the allow-list's
-        let (image, reference) = match &job.artifact {
-            Some(b) => self.artifact_image(b, &mut caps)?,
-            None => (
-                job.image.as_str().into(),
-                container::resolve(&caps, &job.image)?.to_string(),
-            ),
-        };
+        // the image is the allow-list's
+        let (image, reference) = (
+            job.image.as_str().into(),
+            container::resolve(&caps, &job.image)?.to_string(),
+        );
         let req = container::ContainerReq {
             features: vec![],
             image,
@@ -203,25 +100,8 @@ impl Inner {
                     .map(|n| (n.clone(), n.clone()))
                     .collect(),
             }),
-            // a stage writes its tree in its own layer, as on a runner: the worktree stays as it was, so its key holds
-            // (`finish` removes the layer); any other container job writes its session's worktree
-            runner: match &job.artifact {
-                Some(_) => Some(container::RunnerMounts {
-                    writes_tree: false,
-                    overlay: Some(
-                        sleipnir::linux::overlay::make(dir, LAYER)
-                            .map_err(|e| setup(format!("the stage's layer: {e}")))?,
-                    ),
-                    outputs: vec![],
-                    caches: vec![],
-                    git_ro: None,
-                    jobserver: None,
-                    uses: vec![],
-                    out: None,
-                    env: vec![],
-                }),
-                None => None,
-            },
+            // a container job writes its session's worktree
+            runner: None,
         };
         let p = podman.clone();
         let shell = self.hooks.shell_env.clone();
@@ -372,12 +252,6 @@ impl Inner {
     ) -> Result<(), Refusal> {
         // a suite whose rows a runner may split runs here whole
         spec.argv = local_argv(&spec.argv, spec.place.suite.as_ref());
-        // a stage's tools are looked up in its image before its command, as a runner does (`forseti::toolcheck`)
-        if spec.container.is_some()
-            && let Some(p) = &spec.place.pack
-        {
-            spec.argv = forseti::toolcheck::argv(&p.derived.tools, spec.argv);
-        }
         let name = self.hooks.systemd.then(|| unit::unit_name(id));
         let mut relay = None;
         // a keyed command job asks the hub for its keys on a socket of its own, through drgnx-key in front of it; a

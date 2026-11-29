@@ -23,6 +23,9 @@ std-owners = ["dep:villa", "dep:eitri", "dep:draugr", "dep:stund", "dep:saman", 
 runner = ["proto", "sync", "linux", "dep:gleipnir", "dep:tokio", "dep:ferja", "dep:hlaup"]
 # test-only entry points; compiled away otherwise
 test-hooks = []
+# `serve::platform::fake`: a double of the OS under `serve` (no systemd, no podman), for another crate's tests of the
+# in-process runner; only ever enabled from a dev-dependency
+fake-platform = []
 
 [dependencies]
 serde.workspace = true

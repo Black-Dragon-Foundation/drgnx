@@ -726,30 +726,29 @@ fn image_consumer(id: &str, key: char) -> (Submit, String) {
     (s, art)
 }
 
-fn pass(q: &Queue, id: &str, at: u64) {
-    q.ended(id, Exited::new(Verdict::Pass, 5.0), at);
-    q.release(id);
-}
-
 // [D] pure (the org hub's step 9, 2026-11-28: a toolchain's image build was admitted here, where nothing built it,
 // and every stage waited on it): with this machine alone, podman here and build-net granted to the project here,
-// the image is built here (the build job carries the consumer's tree), then its stage runs here
+// the image is built by this machine's own runner (the build job carries the consumer's tree), then its stage runs there
 #[test]
 fn this_machine_alone_builds_an_image_artifact_when_granted_then_runs_its_stage() {
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
-    q.set_local_podman(true);
-    q.set_local_feature(&ProjectId::from("p"), Feature::BuildNet, true);
-    let (s, art) = image_consumer("use", 'a');
-    q.submit(s, 100);
-    assert_eq!(q.tick(100).starts, vec![art.clone()]);
-    assert_eq!(
-        q.spec(&art).map(|s| s.tree),
-        Some(PathBuf::from("/w/tree")),
-        "the build reads the consumer's tree"
-    );
-    pass(&q, &art, 110);
-    assert_eq!(q.tick(111).starts, vec!["use".to_string()]);
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        local_runner(&q, &["podman"]);
+        q.set_local_feature(&ProjectId::from("p"), Feature::BuildNet, true);
+        let (s, art) = image_consumer("use", 'a');
+        q.submit(s, 100);
+        assert!(q.tick(100).starts.is_empty(), "never started in place");
+        assert_eq!(q.row(&art).unwrap().machine.as_deref(), Some(LOCAL));
+        assert_eq!(
+            q.spec(&art).map(|s| s.tree),
+            Some(PathBuf::from("/w/tree")),
+            "the build reads the consumer's tree"
+        );
+        finished_on(&q, LOCAL, &art, "Pass", 110);
+        q.tick(111);
+        assert_eq!(q.row("use").unwrap().machine.as_deref(), Some(LOCAL));
+    })
 }
 
 // [D] pure: with build-net not granted here, an image build never runs here: while its runner is away it waits
@@ -760,7 +759,7 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.set_local_podman(true);
+        local_runner(&q, &["podman"]);
         add(&q, "r1", 600);
         let (s, art) = image_consumer("use", 'b');
         q.submit(s, 100);
@@ -787,31 +786,34 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
 // clears the old end, and the rebuild's pass makes the artifact present here
 #[test]
 fn a_rebuild_under_the_same_id_has_no_old_end() {
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
-    q.set_local_podman(true);
-    q.set_local_feature(&ProjectId::from("p"), Feature::BuildNet, true);
-    let (s, art) = image_consumer("use1", 'd');
-    q.submit(s, 100);
-    q.tick(100);
-    q.ended(&art, Exited::new(Verdict::Red, 5.0), 105);
-    q.release(&art);
-    q.tick(106);
-    let (s, _) = image_consumer("use2", 'd');
-    q.submit(s, 107);
-    assert!(
-        q.job(&art).is_some_and(|j| j.phase.ended().is_none()),
-        "the old end is gone"
-    );
-    assert_eq!(q.tick(108).starts, vec![art.clone()]);
-    pass(&q, &art, 110);
-    assert_eq!(
-        q.lock()
-            .store
-            .present(&"d".repeat(64), forseti::Role::Author)
-            .map(|(r, _)| r),
-        Some(LOCAL.to_string())
-    );
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        local_runner(&q, &["podman"]);
+        q.set_local_feature(&ProjectId::from("p"), Feature::BuildNet, true);
+        let (s, art) = image_consumer("use1", 'd');
+        q.submit(s, 100);
+        q.tick(100);
+        finished_on(&q, LOCAL, &art, "Red", 105);
+        q.release(&art);
+        q.tick(106);
+        let (s, _) = image_consumer("use2", 'd');
+        q.submit(s, 107);
+        assert!(
+            q.job(&art).is_some_and(|j| j.phase.ended().is_none()),
+            "the old end is gone"
+        );
+        q.tick(108);
+        assert_eq!(q.row(&art).unwrap().machine.as_deref(), Some(LOCAL));
+        finished_on(&q, LOCAL, &art, "Pass", 110);
+        assert_eq!(
+            q.lock()
+                .store
+                .present(&"d".repeat(64), forseti::Role::Author)
+                .map(|(r, _)| r),
+            Some(LOCAL.to_string())
+        );
+    })
 }
 
 // [D] pure: an artifact stays on the machine that made it, so its stage runs there: one made on a runner keeps its
@@ -853,7 +855,7 @@ fn a_job_no_machine_can_take_ends_at_once_saying_why() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.set_local_podman(true);
+        local_runner(&q, &["podman"]);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
@@ -885,7 +887,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         // no runner at all
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.set_local_podman(true);
+        local_runner(&q, &["podman"]);
         let (s, art) = image_consumer("use", 'k');
         q.submit(s, 100);
         let end = end_of(&q.tick(100), &art).unwrap_or_default();
@@ -896,7 +898,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         // its one runner benched
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.set_local_podman(true);
+        local_runner(&q, &["podman"]);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
@@ -972,7 +974,6 @@ fn a_stop_of_a_build_offered_to_a_runner_answers_stopping() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.set_local_podman(true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
