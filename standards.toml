@@ -86,6 +86,20 @@ sja = { clean = true }
 smidja = { clean = true }
 runstav = { clean = true }
 tafl = { clean = true, ui = true }
+drgnx = { clean = true }
+skald = { clean = true }
+verdandi = { clean = true }
+vag = { clean = true }
+rodd = { clean = true }
+xtask = { clean = true }
+domr = { clean = true }
+heimdall = { clean = true }
+hrista = { clean = true }
+plugin-fixtures = { clean = true }
+my-plugin = { clean = true }
+glitnir-fuzz = { clean = true }
+sja-fuzz = { clean = true }
+smidja-fuzz = { clean = true }
 
 [[standard]]
 id = "errors"
