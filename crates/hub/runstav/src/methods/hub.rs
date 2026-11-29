@@ -122,10 +122,15 @@ pub struct StoreStatus {
     pub writer: WriterState,
     /// The transactions the front's methods committed since the hub started.
     pub writes: u64,
-    /// When the move from schema 6 committed (unix seconds; none for a file made at schema 7).
+    /// This incarnation of the file (`kv.instance`, made with it): a file made again after a reset has another, so a
+    /// subscriber resyncs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub migrated_at: Option<f64>,
-    /// Why the move from schema 6 failed (it is not tried again until the hub restarts; `work.db` is still schema 6).
+    pub instance: Option<String>,
+    /// What the file was made again from (`kv.reset`, e.g. "schema 19 to 20"): no migrations before launch, a file of
+    /// another schema is deleted and the records are imported again. None for a file that was not reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset: Option<String>,
+    /// Why the file could not be made (it is not tried again until the hub restarts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
     /// The size of `work.db-wal` (0 without one).
@@ -141,10 +146,6 @@ pub struct StoreStatus {
     /// copy was made since the hub started).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_backup: Option<bool>,
-    /// The copies that still hold what the migration's deny-list kept out of work.db (the pre-migration copy,
-    /// `work.db.schema5`): the doctor offers removing them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub denied_in: Vec<String>,
     /// The graph writer's batches (group commits) since the hub started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batches: Option<u64>,

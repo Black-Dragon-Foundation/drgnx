@@ -73,18 +73,6 @@ fn main() -> ExitCode {
         Command::BrowserHost { args } => return code(ratatoskr::browser::host_main(args)),
         // Its own single-threaded runtime; it reads no environment variable but, outside, the data dir's.
         Command::McpBridge(args) => return ExitCode::from(ratatoskr::bridge::main(args)),
-        // No runtime: the migration and the copy run on this thread, and refuse while a hub holds the store.
-        Command::Store(cli::StoreCommand::MigrateCheck { db, scratch, json }) => {
-            return code(ratatoskr::store_cli::migrate_check(
-                &Env::process(),
-                &db,
-                &scratch,
-                json,
-            ));
-        }
-        Command::Store(cli::StoreCommand::RestorePre7 { yes }) => {
-            return code(ratatoskr::store_cli::restore_pre7(&Env::process(), yes));
-        }
         // No runtime: a blocking client of the running hub (started first when none runs).
         Command::Graph(g) => return code(ratatoskr::graph_cli::run(&Env::process(), g)),
         // The same: one call to the running hub.

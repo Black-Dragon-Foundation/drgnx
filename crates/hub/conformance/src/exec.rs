@@ -2117,7 +2117,7 @@ impl Runner<'_> {
         }
         let db =
             rusqlite::Connection::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db-6.sql)
+        // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db.sql)
         if step.obj.contains_key("sql_file") {
             let file = self.text(idx, step, "sql_file")?;
             let sql = stofn::fsio::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;

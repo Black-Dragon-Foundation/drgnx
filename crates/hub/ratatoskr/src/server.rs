@@ -7,8 +7,8 @@
 //! 4. only while holding it: a stale socket removed, the cap written (0600, temp + rename), the socket bound and made
 //!    0600, and the agent sockets (test-hooks) bound as `s/SID/hub.sock`, each session's dir private;
 //! 5. `runtime.db`, then the read-only `work.db` reader, whose schema is read now and at each 2 s tick, and the
-//!    store (`open_store`): the graph writer with `norn::migrate7`'s opening rule (a missing file made at schema 7,
-//!    a schema-6 one migrated after a checked copy), waited for, so a migration ends before the first request; the
+//!    store (`open_store`): the graph writer with `norn::schema`'s opening rule (a missing file made whole, a file of
+//!    another schema deleted first), waited for, so the file is made before the first request; the
 //!    coordination writer (`norn::store::CoordDb`) on the same file, and the graph store the tools use
 //!    ([`crate::coord`]);
 //! 6. the process groups `runtime.db` recorded reaped (a crashed hub's children, an old hub's Lisp backend), the
@@ -443,15 +443,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     }
     // read-only at start and at each tick while work.db is newer than this hub
     front.set_schema(front.work_db.schema().await.unwrap_or(0));
-    front.note_migration(
-        front
-            .work_db
-            .meta(norn::migrate7::REPORT_KEY)
-            .await
-            .ok()
-            .flatten()
-            .as_deref(),
-    );
+    note_store_marks(&front).await;
     crate::clock::spawn("server:watch-schema", watch_schema(front.clone()));
     crate::clock::spawn(
         "coord:broadcast-events",
@@ -916,11 +908,10 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
 }
 
 /// The store at start (Urdr Task 11): the data dir made when missing, the graph writer spawned on `<data>/work.db` with
-/// the migration's opening rule (`norn::migrate7`: a missing file made at schema 7, a schema-6 one migrated after a
-/// checked copy in `<data>/backup/`), and its first answer waited for, so a migration ends before the first request;
-/// then the coordination store on the same file, and the graph store the tools use (a read pool, the deny-list).  A
-/// migration that failed or waits is no reason not to start: writes answer its text, `status.store` and the doctor
-/// say why.
+/// the opening rule (`norn::schema`: a missing file made whole; a file of another schema deleted first, no migrations
+/// before launch), and its first answer waited for, so the file is made before the first request; then the
+/// coordination store on the same file, and the graph store the tools use (a read pool, the deny-list).  A file that
+/// could not be made is no reason not to start: writes answer its text, `status.store` and the doctor say why.
 async fn open_store(
     env: &Env,
 ) -> Result<
@@ -948,11 +939,6 @@ async fn open_store(
     let config = paths::config_dir(env);
     let path = data.join("work.db");
     crate::backup_timer::seed(&data.join("backup"));
-    let opts = norn::migrate7::MigrateOpts {
-        backup_dir: data.join("backup"),
-        home: home.clone(),
-        config_dir: config.clone(),
-    };
     let mut guard = urdr::graph::guard::Guard::default();
     norn::grants::register(&mut guard);
     let (writer, handle) = urdr::graph::Writer::spawn(
@@ -961,7 +947,7 @@ async fn open_store(
             guard: Arc::new(guard),
             ..urdr::graph::WriterOpts::default()
         },
-        norn::migrate7::open_rule(opts),
+        norn::schema::open_rule(&path),
     )
     .map_err(|e| e.to_string())?;
     // the writer runs the rule before it serves anything: a tick's answer comes after it
@@ -987,6 +973,16 @@ async fn open_store(
     Ok((writer, graph, db, home))
 }
 
+/// work.db's `instance` and `reset` into `status.store`; a read that fails keeps the last ones.
+async fn note_store_marks(front: &Front) {
+    if let (Ok(instance), Ok(reset)) = (
+        front.work_db.meta("instance").await,
+        front.work_db.meta("reset").await,
+    ) {
+        front.note_store_marks(instance, reset);
+    }
+}
+
 /// work.db's schema every 2 s: read-only while it is newer than this hub's.  A read that fails keeps the last state.
 /// The writer looks at the file too (opened when it is there, again when it was replaced), and the `events`
 /// broadcaster sends what another process wrote meanwhile (its 2 s tick).
@@ -1004,9 +1000,7 @@ async fn watch_schema(front: Arc<Front>) {
             Ok(n) => front.set_schema(n),
             Err(e) => tracing::warn!("cannot read work.db's schema: {e}"),
         }
-        if let Ok(report) = front.work_db.meta(norn::migrate7::REPORT_KEY).await {
-            front.note_migration(report.as_deref());
-        }
+        note_store_marks(&front).await;
         let db = front.writer.db.clone();
         annall::done(
             crate::clock::blocking(move || db.tick()).await,

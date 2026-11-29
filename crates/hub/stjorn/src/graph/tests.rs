@@ -3,7 +3,6 @@ use norn::store::CoordDb;
 use norn::write::cards::NewCard;
 use runstav::registry::Class;
 
-const DDL: &str = include_str!("../../../../../test/fixtures/work-db-6.sql");
 const MINE: &str = "project:aaaaaaaaaaaa";
 const THEIRS: &str = "project:bbbbbbbbbbbb";
 
@@ -20,13 +19,10 @@ fn system() -> TxMeta {
     TxMeta::new("hub", TxClass::System, "test")
 }
 
-/// A store at schema 7 with two projects (their `n`).
+/// A store made whole by the schema, with two projects (their `n`).
 async fn fixture() -> (tempfile::TempDir, Writer, i64, i64) {
     let dir = tempfile::tempdir().unwrap();
-    urdr::Connection::open(dir.path().join("work.db"))
-        .unwrap()
-        .execute_batch(DDL)
-        .unwrap();
+    norn::schema::make_file(&dir.path().join("work.db")).unwrap();
     let w = Writer {
         db: CoordDb::spawn(dir.path().join("work.db")),
         signals: Arc::default(),

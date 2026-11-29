@@ -117,9 +117,8 @@ pub struct Front {
     schema: AtomicU32,
     /// work.db's schema while it is newer than this hub's, else 0.
     read_only: AtomicU32,
-    /// From work.db's `migrate-7` report: when the move from schema 6 committed, and the copies that still hold what
-    /// its deny-list kept out.
-    migration: Mutex<(Option<f64>, Vec<String>)>,
+    /// work.db's `kv.instance` and `kv.reset` at the last look (`status.store`).
+    store_marks: Mutex<(Option<String>, Option<String>)>,
     stop: Notify,
     /// The stop asked for is a restart.
     restart: AtomicBool,
@@ -239,7 +238,7 @@ impl Front {
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
             read_only: AtomicU32::new(0),
-            migration: Mutex::new((None, Vec::new())),
+            store_marks: Mutex::new((None, None)),
             stop: Notify::new(),
             restart: AtomicBool::new(false),
             next_conn: AtomicU64::new(1),
@@ -299,23 +298,9 @@ impl Front {
         }
     }
 
-    /// work.db's `migrate-7` report REPORT (its JSON text; none for a file made at schema 7): `status.store`'s
-    /// `migrated_at` and `denied_in`.
-    pub fn note_migration(&self, report: Option<&str>) {
-        let v: Value = report
-            .and_then(|r| serde_json::from_str(r).ok())
-            .unwrap_or(Value::Null);
-        let at = v["at"].as_f64().filter(|a| *a > 0.0);
-        let copies: Vec<String> = v["denied_in"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        *saman::lock(&self.migration) = (at, copies);
+    /// work.db's `kv.instance` and `kv.reset` (none: the file has none yet): `status.store`'s `instance` and `reset`.
+    pub fn note_store_marks(&self, instance: Option<String>, reset: Option<String>) {
+        *saman::lock(&self.store_marks) = (instance, reset);
     }
 
     pub fn read_only(&self) -> Option<u32> {
@@ -563,10 +548,10 @@ impl Front {
         self.writer.signals.answers_changed();
     }
 
-    /// `status.store`: with the hub's graph writer, its opening rule's last answer (a failed migration's reason in
+    /// `status.store`: with the hub's graph writer, its opening rule's last answer (why the file could not be made, in
     /// `failed`) and the WAL's size; without one (the tests' fronts), from the schema at the last tick.
     fn store_status(&self, schema: u32) -> StoreStatus {
-        let (migrated_at, denied_in) = saman::lock(&self.migration).clone();
+        let (instance, reset) = saman::lock(&self.store_marks).clone();
         let mut st = StoreStatus {
             schema: u64::from(schema),
             writer: match schema {
@@ -575,13 +560,13 @@ impl Front {
                 _ => WriterState::NotReady,
             },
             writes: self.writer.signals.writes(),
-            migrated_at,
+            instance,
+            reset,
             failed: None,
             wal_bytes: None,
             last_backup: None,
             backup_ok: None,
             history_backup: crate::backup_timer::last_history().map(|(_, ok)| ok),
-            denied_in,
             batches: None,
             replays: None,
             readers: None,

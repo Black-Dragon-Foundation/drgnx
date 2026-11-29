@@ -2,14 +2,14 @@
 //!
 //! `doctor --json` is
 //! `{binary: {path, commit, test_hooks}, running: {commit, pid}?, gateway: {port, registrations, providers, keys_held,
-//! warnings, keys_refused?}?, store: {schema, writer, failed, denied_in}?, watch: {max_user_watches?, projects: [{root, watched, error?}]}?,
+//! warnings, keys_refused?}?, store: {schema, writer, failed, instance?, reset?}?, watch: {max_user_watches?, projects: [{root, watched, error?}]}?,
 //! socket_dir: {path, mode, ok}, sqlite,
 //! engine ({installed, asset, missing_libs, devices, backend, gpu, why_not} of the first installed build, `asset` null with none; and
 //! assets: [{asset, backend, installed, bytes, ...its check}], vendors, plan, more_gpus, on_battery, limits, settings_errors}),
 //! job_agents, exe_mode (`private-table`, `lock` or `direct`: how a file written and run is kept from ETXTBSY), sandbox: {backend, version, ok, reason, fix, landlock_abi, in_use, pins_note}}`.  `store` is the running hub's
-//! work.db: a failed move to schema 7, and the copies that still hold what its deny-list kept out; and from files
+//! work.db: why it could not be made, its `instance` and (after a reset) what it was made again from; and from files
 //! (also with no hub, when work.db exists) `wal_bytes`, `last_backup`, `backup_ok`, `backup_age_s`, `deny_list:
-//! {opted_in, warnings}`, `copies: {pre7, schema5}` and `warnings` (a WAL above 64 MiB, a backup older than 48 h or
+//! {opted_in, warnings}` and `warnings` (a WAL above 64 MiB, a backup older than 48 h or
 //! one that failed its check, the opt-in file's problems).
 //! `gateway` is the running hub's (its `status`): `keys_held` names providers only,
 //! `warnings` are its clear-text providers (the settings' provider table), and `keys_refused` (only when there is one) says why
@@ -250,9 +250,8 @@ pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Chec
                 "schema": s["schema"],
                 "writer": s["writer"],
                 "failed": s.get("failed").cloned().unwrap_or(Value::Null),
-                "denied_in": s.get("denied_in").cloned().unwrap_or_else(|| json!([])),
             });
-            for k in ["wal_bytes", "last_backup", "backup_ok"] {
+            for k in ["instance", "reset", "wal_bytes", "last_backup", "backup_ok"] {
                 if let Some(x) = s.get(k) {
                     v["store"][k] = x.clone();
                 }
@@ -439,8 +438,7 @@ fn now_secs() -> u64 {
 pub(crate) use vitni::log::parse_rfc3339;
 
 /// The store section's facts that live in files, and its warnings: the WAL's size, the newest dated copy, the
-/// personal-notes opt-in file (norn's deny-list as it loads now), and the copies a deny-list kept text out of
-/// (`work-pre7-*.db`, `work.db.schema5`).  The section appears when the hub told its `store` or `work.db` exists.
+/// personal-notes opt-in file (norn's deny-list as it loads now).  The section appears when the hub told its `store` or `work.db` exists.
 /// The FTS and integrity checks run on each nightly copy before it is kept (`backup_ok`); the live file is never
 /// opened here (one writer, and `integrity-check` is a write).
 fn store_files(env: &Env, v: &mut Value, now: u64) {
@@ -478,8 +476,7 @@ fn store_files(env: &Env, v: &mut Value, now: u64) {
             let name = e.file_name().to_string_lossy().into_owned();
             let at = e.metadata().ok()?.modified().ok()?;
             let at = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-            (name.starts_with("work-") && name.ends_with(".db") && !name.starts_with("work-pre7-"))
-                .then_some((at, name))
+            (name.starts_with("work-") && name.ends_with(".db")).then_some((at, name))
         })
         .collect();
     dated.sort();
@@ -555,20 +552,6 @@ fn store_files(env: &Env, v: &mut Value, now: u64) {
         });
         warnings.extend(deny.warnings().iter().cloned());
     }
-    // the copies that may hold what the deny-list kept out
-    let pre7: Vec<String> = std::fs::read_dir(&backup)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("work-pre7-"))
-        .collect();
-    let mut schema5 = work.as_os_str().to_owned();
-    schema5.push(".schema5");
-    v["store"]["copies"] = json!({
-        "pre7": pre7,
-        "schema5": std::path::PathBuf::from(schema5).exists(),
-    });
     v["store"]["warnings"] = json!(warnings);
 }
 
@@ -614,14 +597,18 @@ fn history_rows(env: &Env, warnings: &mut Vec<String>) -> Vec<Value> {
     rows
 }
 
-/// What the doctor and `status` say of work.db beyond "ready": a migration that failed (and how to go back), and the
-/// copies that still hold what the migration's deny-list kept out.
+/// What the doctor and `status` say of work.db beyond "ready": a file that could not be made, and a file that was made
+/// again (no migrations before launch: a file of another schema is deleted and the records are imported again).
 fn store_lines(store: &Value) -> String {
     let mut out = String::new();
     if let Some(why) = store.get("failed").and_then(Value::as_str) {
+        out.push_str(&format!("\nwork.db: {why}"));
+    }
+    if let Some(reset) = store.get("reset").and_then(Value::as_str) {
+        let instance = store.get("instance").and_then(Value::as_str).unwrap_or("?");
         out.push_str(&format!(
-            "\nwork.db: {why} (work.db is still schema 6; `ratatoskr store restore-pre7` puts the pre-migration copy \
-             back if it is needed)"
+            "\nwork.db: made again ({reset}, instance {instance}): the old file was deleted, its records are imported \
+             again from the docs"
         ));
     }
     for w in store
@@ -654,16 +641,6 @@ fn store_lines(store: &Value) -> String {
         .filter_map(Value::as_str)
     {
         out.push_str(&format!("\nhistory: {w}"));
-    }
-    if let Some(copies) = store.get("denied_in").and_then(Value::as_array)
-        && !copies.is_empty()
-    {
-        let names: Vec<&str> = copies.iter().filter_map(Value::as_str).collect();
-        out.push_str(&format!(
-            "\nwork.db: the migration kept personal notes out; these copies still hold them, remove them once you \
-             no longer need them: {}",
-            names.join(", ")
-        ));
     }
     out
 }
@@ -1132,7 +1109,7 @@ mod tests {
                     "warnings": [{"provider": "lan", "text": "lan's key travels in clear text over http://192.0.2.10; use https"}]}),
                 ),
                 store: Some(json!({"schema": 6, "writer": "not-ready", "writes": 0,
-                    "failed": "the move of work.db to schema 7 failed: x", "denied_in": ["/d/backup/work-pre7-1.db"]})),
+                    "failed": "work.db: cannot make the schema: x", "instance": "i1", "reset": "schema 19 to 20"})),
                 watch: Some(watch_json()),
             }),
             &working(),
@@ -1141,8 +1118,9 @@ mod tests {
         for (k, want) in [
             ("schema", json!(6)),
             ("writer", json!("not-ready")),
-            ("failed", json!("the move of work.db to schema 7 failed: x")),
-            ("denied_in", json!(["/d/backup/work-pre7-1.db"])),
+            ("failed", json!("work.db: cannot make the schema: x")),
+            ("instance", json!("i1")),
+            ("reset", json!("schema 19 to 20")),
             ("warnings", json!([])),
         ] {
             assert_eq!(up["store"][k], want, "{k}");
@@ -1152,8 +1130,11 @@ mod tests {
             json!({"opted_in": 0, "warnings": []})
         );
         let lines = store_lines(&up["store"]);
-        assert!(lines.contains("restore-pre7"), "{lines}");
-        assert!(lines.contains("/d/backup/work-pre7-1.db"), "{lines}");
+        assert!(lines.contains("cannot make the schema: x"), "{lines}");
+        assert!(
+            lines.contains("made again (schema 19 to 20, instance i1)"),
+            "{lines}"
+        );
         assert_eq!(up["running"], json!({"pid": 7, "commit": "abc"}));
         // the gateway's ids and warnings only, never its traffic
         assert_eq!(
@@ -1261,9 +1242,9 @@ mod tests {
         );
     }
 
-    /// The store section from files alone: a big WAL, a stale backup, a bad opt-in file and the copies kept.
+    /// The store section from files alone: a big WAL, a stale backup and a bad opt-in file.
     #[test]
-    fn the_store_section_warns_and_lists_the_copies() {
+    fn the_store_section_warns_from_files() {
         let dir = tempfile::tempdir().unwrap();
         let (data, home, config) = (
             dir.path().join("d"),
@@ -1278,8 +1259,6 @@ mod tests {
             .map_err(std::io::Error::from)
             .unwrap();
         wal.set_len(WAL_WARN + (1 << 20)).unwrap();
-        crate::fsio::write(data.join("work.db.schema5"), b"x").unwrap();
-        crate::fsio::write(data.join("backup/work-pre7-1.db"), b"x").unwrap();
         crate::fsio::write(data.join("backup/work-20200101.db"), b"x").unwrap();
         // an opt-in file anyone can write is refused with a warning
         let allow = config.join("personal-notes-allow.json");
@@ -1305,10 +1284,7 @@ mod tests {
             w.contains("writable") || w.contains("personal-notes-allow"),
             "{w}"
         );
-        assert_eq!(
-            s["copies"],
-            json!({"pre7": ["work-pre7-1.db"], "schema5": true})
-        );
+        assert!(s.get("copies").is_none());
         assert_eq!(s["deny_list"]["opted_in"], 0);
         assert!(s["backup_age_s"].as_u64().unwrap() > BACKUP_STALE);
         // no work.db and no hub: no section
