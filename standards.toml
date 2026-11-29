@@ -289,7 +289,7 @@ restart = "read from the file; the writer thread starts empty"
 name = "outbox"
 owner = "urdr"
 class = "live"
-db = "work.db"
+db = "work.db and runtime.db"
 tables = ["outbox"]
 writers = ["crates/hub/urdr/src/outbox.rs"]
 migrations = ["crates/hub/urdr/src/outbox.rs"]
@@ -493,9 +493,9 @@ class = "source"
 db = "runtime.db"
 tables = [
     "job", "job_event", "job_input", "job_units", "job_meta", "job_cmd", "job_check", "job_tests", "job_listing",
-    "job_unit_pass", "job_artifact", "job_presence", "attempt", "artifacts", "gone", "runner_health", "runner_allow",
+    "job_unit_pass", "job_artifact", "job_presence", "attempt", "runner_health", "runner_allow",
     "local_feature", "disk_fs", "disk_items", "disk_evictions", "graph_event", "projects", "project_clones",
-    "rq_rows", "rq_history", "rq_job", "rq_attempt", "rq_input", "rq_offer", "rq_wait", "rq_admission", "rq_detached",
+    "rq_rows", "rq_history",
 ]
 writers = ["crates/hub/leidangr/src/runners/"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
