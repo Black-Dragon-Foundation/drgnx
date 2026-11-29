@@ -23,7 +23,7 @@ use crate::agents_kit::log::{self, Entry};
 use crate::agents_kit::setup::{self, Kind, Scope, Setup};
 use crate::client::Client;
 
-pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|stop|session-end [--kind claude|opencode] [--project DIR]\n\
+pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR]\n\
     \x20      ratatoskr agents hook stats [--since DAY|Nh|Nd] [--json]\n\
     \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]";
 
@@ -42,10 +42,16 @@ pub enum HookEvent {
     PreMonitor,
     Stop,
     SessionEnd,
+    /// The session starts (or resumes, or restarts after a compaction): the memory brief goes into its context.
+    SessionStart,
+    /// The user's prompt: what memory recalls for it goes into the turn's context.
+    Prompt,
+    /// The agent is about to compact: the transcript's end is the boundary of the next recap.
+    PreCompact,
 }
 
 impl HookEvent {
-    pub const ALL: [HookEvent; 7] = [
+    pub const ALL: [HookEvent; 10] = [
         HookEvent::PreBash,
         HookEvent::PostBash,
         HookEvent::PreEdit,
@@ -53,6 +59,9 @@ impl HookEvent {
         HookEvent::PreMonitor,
         HookEvent::Stop,
         HookEvent::SessionEnd,
+        HookEvent::SessionStart,
+        HookEvent::Prompt,
+        HookEvent::PreCompact,
     ];
 
     pub fn word(self) -> &'static str {
@@ -64,6 +73,9 @@ impl HookEvent {
             HookEvent::PreMonitor => "pre-monitor",
             HookEvent::Stop => "stop",
             HookEvent::SessionEnd => "session-end",
+            HookEvent::SessionStart => "session-start",
+            HookEvent::Prompt => "prompt",
+            HookEvent::PreCompact => "pre-compact",
         }
     }
 
@@ -293,7 +305,15 @@ fn hook_call(env: &Env, event: HookEvent, kind: &str, project: Option<&Path>) ->
             }
         }
         Err(e) => {
-            entry.rule = "allow-error".into();
+            // the hub could not be asked: a write of a memory or research file goes through and is logged by its name
+            let unrouted = event == HookEvent::PreEdit
+                && events::edited_path(&input).is_some_and(|f| events::looks_like_memory(&f));
+            entry.rule = if unrouted {
+                "unrouted-memory-write"
+            } else {
+                "allow-error"
+            }
+            .into();
             entry.error = Some(e.to_string());
         }
     }
@@ -428,8 +448,92 @@ fn handle(
                 home: home_of(env),
                 ..Context::default()
             };
+            // a write of a memory or research file becomes a record write, made by the hub as this agent
+            if let Some(route) = events::route_of(input, &cx) {
+                let kind = c
+                    .call(
+                        "records/mirror-kind",
+                        json!({"path": route.path}),
+                        HOOK_CALL,
+                    )
+                    .ok()
+                    .and_then(|v| v["kind"].as_str().map(str::to_owned));
+                if matches!(kind.as_deref(), Some("memory" | "research")) {
+                    let mut params = json!({
+                        "op": "hook-write", "path": route.path, "content": route.content,
+                        "old": route.old, "new": route.new, "replace_all": route.replace_all,
+                    });
+                    if let Some(a) = &agent {
+                        params["agent"] = json!(a);
+                    }
+                    return Ok(match c.call("memory/write", params, HOOK_CALL) {
+                        Ok(v) => Done {
+                            rule: "route-memory".into(),
+                            fired: vec!["route-memory".into()],
+                            out: Some(events::routed_output(
+                                v["saved"].as_str().unwrap_or("saved as a record"),
+                            )),
+                        },
+                        Err(e) => Done {
+                            rule: "deny-memory".into(),
+                            fired: vec!["deny-memory".into()],
+                            out: Some(events::route_refused_output(&e.to_string())),
+                        },
+                    });
+                }
+            }
             let (v, out) = events::guard(input, &cx, &live_mirrors(&mut c)?);
             Ok(Done::of(v, out))
+        }
+        HookEvent::SessionStart => {
+            let v = c.call(
+                "memory/read",
+                json!({"op": "brief", "home": cwd}),
+                HOOK_CALL,
+            )?;
+            let text = v["text"].as_str().unwrap_or_default();
+            Ok(Done {
+                rule: "session-brief".into(),
+                fired: vec!["session-brief".into()],
+                out: (!text.is_empty()).then(|| events::context_output("SessionStart", text)),
+            })
+        }
+        HookEvent::Prompt => {
+            let prompt = input["prompt"].as_str().unwrap_or_default();
+            if prompt.chars().count() < events::PROMPT_MIN {
+                return Ok(Done::allow());
+            }
+            let v = c.call(
+                "memory/read",
+                json!({"op": "recall", "home": cwd, "query": prompt, "k": 3}),
+                HOOK_CALL,
+            )?;
+            let text = events::recalled_text(&v["rows"][0]["hits"]);
+            Ok(Done {
+                rule: "prompt-recall".into(),
+                fired: vec!["prompt-recall".into()],
+                out: text.map(|t| events::context_output("UserPromptSubmit", &t)),
+            })
+        }
+        HookEvent::PreCompact => {
+            let entries = input["transcript_path"]
+                .as_str()
+                .filter(|p| !p.is_empty())
+                .and_then(|p| eitri::fs::read_to_string(p).ok())
+                .map_or(0, |t| t.lines().count() as u64);
+            let fired = match c.call(
+                "memory/write",
+                json!({"op": "boundary", "session": session, "entry": entries}),
+                HOOK_CALL,
+            ) {
+                Ok(_) => "boundary-recorded",
+                Err(_) => "boundary-dropped",
+            };
+            Ok(Done {
+                rule: fired.into(),
+                fired: vec![fired.into()],
+                out: None,
+            })
         }
         HookEvent::PostEdit => {
             let mut done = Done::allow();
@@ -467,22 +571,38 @@ fn handle(
                 return Ok(Done::allow());
             }
             let text = eitri::fs::read_to_string(transcript)?;
-            let stamp = events::stamp_path(&state, "stop", session);
-            let was: u64 = eitri::fs::read_to_string(&stamp)
-                .ok()
-                .and_then(|t| t.trim().parse().ok())
-                .unwrap_or(0);
-            let Some((now, out)) = events::stop(input, &text, was) else {
-                return Ok(Done::allow());
+            let counted = |kind: &str| -> (PathBuf, u64) {
+                let stamp = events::stamp_path(&state, kind, session);
+                let n = eitri::fs::read_to_string(&stamp)
+                    .ok()
+                    .and_then(|t| t.trim().parse().ok())
+                    .unwrap_or(0);
+                (stamp, n)
             };
-            if let Some(dir) = stamp.parent() {
-                std::fs::create_dir_all(dir)?;
+            let (stamp, was) = counted("stop");
+            let (capture_stamp, was_captured) = counted("capture");
+            let decisions = events::stop(input, &text, was).map(|(n, _)| n);
+            let capture = events::capture(input, &text, was_captured);
+            if decisions.is_none() && capture.is_none() {
+                return Ok(Done::allow());
             }
-            eitri::fs::write(&stamp, now.to_string())?;
+            let mut fired = Vec::new();
+            for (path, n, word) in [
+                (&stamp, decisions, "stop-asked"),
+                (&capture_stamp, capture, "capture-asked"),
+            ] {
+                if let Some(n) = n {
+                    if let Some(dir) = path.parent() {
+                        std::fs::create_dir_all(dir)?;
+                    }
+                    eitri::fs::write(path, n.to_string())?;
+                    fired.push(word.to_owned());
+                }
+            }
             Ok(Done {
-                rule: "stop-asked".into(),
-                fired: vec!["stop-asked".into()],
-                out: Some(out),
+                rule: fired[0].clone(),
+                fired,
+                out: Some(events::stop_block(decisions.is_some(), capture.is_some())),
             })
         }
         HookEvent::SessionEnd => {

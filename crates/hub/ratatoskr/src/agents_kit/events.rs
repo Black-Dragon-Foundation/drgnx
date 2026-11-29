@@ -59,6 +59,136 @@ pub fn guard(input: &Value, cx: &Context, mirrors: &[PathBuf]) -> (Verdict, Opti
     (v, Some(out))
 }
 
+/// An agent's Edit or Write of a memory or research file, as the hub's `memory/write hook-write` takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub path: String,
+    pub content: Option<String>,
+    pub old: Option<String>,
+    pub new: Option<String>,
+    pub replace_all: bool,
+}
+
+/// The write INPUT makes, when it is a `Write` (the whole text) or an `Edit` (one old text changed to a new one); none
+/// for any other call (a `MultiEdit` stays refused as a mirror: it names no one text).
+pub fn route_of(input: &Value, cx: &Context) -> Option<Route> {
+    let file = edited_path(input)?;
+    let cwd = input["cwd"].as_str().unwrap_or("/");
+    let path = cx.norm(cwd, &file);
+    let t = &input["tool_input"];
+    match input["tool_name"].as_str()? {
+        "Write" => Some(Route {
+            path,
+            content: Some(t["content"].as_str()?.to_owned()),
+            old: None,
+            new: None,
+            replace_all: false,
+        }),
+        "Edit" => Some(Route {
+            path,
+            content: None,
+            old: Some(t["old_string"].as_str()?.to_owned()),
+            new: Some(t["new_string"].as_str()?.to_owned()),
+            replace_all: t["replace_all"].as_bool().unwrap_or(false),
+        }),
+        _ => None,
+    }
+}
+
+/// Whether PATH is where a memory or research file lives (`…/kb/memory/NAME.md`, `…/docs/research/DIR/FILE.md`): what
+/// the log calls `unrouted-memory-write` when the hub could not be asked.
+pub fn looks_like_memory(path: &str) -> bool {
+    let p = Path::new(path);
+    let parts: Vec<&str> = p
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    let tail = |n: usize| parts.len() >= n && p.extension().is_some_and(|e| e == "md");
+    (tail(3) && parts[parts.len() - 3..parts.len() - 1] == ["kb", "memory"])
+        || (tail(4) && parts[parts.len() - 4..parts.len() - 2] == ["docs", "research"])
+}
+
+/// The deny the hook prints when the hub made the record write: SAVED is the hub's words (`saved as memory NAME`).
+pub fn routed_output(saved: &str) -> String {
+    super::hook::deny_output(&format!(
+        "{saved}: memories are records; use memory_write next time"
+    ))
+}
+
+/// The deny the hook prints when the hub refused the record write: WHY is its sentence.
+pub fn route_refused_output(why: &str) -> String {
+    super::hook::deny_output(&format!(
+        "not saved: {why} (a memory is a record: write it with memory_write, and research with research_write)"
+    ))
+}
+
+/// What the Stop hook adds when the user corrected the agent since the last capture ask.
+pub const CAPTURE_ASK: &str = "The user corrected you in this session. If a correction holds beyond this task, call memory_write with candidate=true: a name, a one-line description, and a body that stands alone (what is true, and why). The user confirms it before anyone recalls it. If nothing lasts, say nothing.";
+
+static CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(no[,.! ]|nope|wrong|not that|that'?s not|don'?t |do not |stop |i said|actually[, ])")
+        .expect("a fixed pattern")
+});
+
+/// How many messages the user typed in TRANSCRIPT that open as a correction ("no, …", "don't …", "I said …").
+pub fn corrections(transcript: &str) -> u64 {
+    transcript
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["type"] == "user")
+        .filter_map(|v| v["message"]["content"].as_str().map(str::to_owned))
+        .filter(|t| CORRECTION.is_match(t))
+        .count() as u64
+}
+
+/// `stop`'s capture part: the count of corrections to remember, when the user corrected the agent since the last ask (WAS
+/// corrections were counted then): one ask per signal, never twice for the same correction.
+pub fn capture(input: &Value, transcript: &str, was: u64) -> Option<u64> {
+    if input["stop_hook_active"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let now = corrections(transcript);
+    (now > was).then_some(now)
+}
+
+/// The Stop block's reason from its parts: the decisions' ask when DECISIONS, the capture ask when CAPTURE.
+pub fn stop_block(decisions: bool, capture: bool) -> String {
+    let mut parts = Vec::new();
+    if decisions {
+        parts.push(ASK);
+    }
+    if capture {
+        parts.push(CAPTURE_ASK);
+    }
+    json!({"decision": "block", "reason": parts.join(" ")}).to_string()
+}
+
+/// A prompt shorter than this many characters asks memory nothing ("yes", "go on").
+pub const PROMPT_MIN: usize = 12;
+
+/// What memory recalled for a prompt (the `hits` of `memory/read recall`), as lines for the turn's context; none when
+/// nothing was recalled. An episodic hit says it has no authority.
+pub fn recalled_text(hits: &Value) -> Option<String> {
+    let lines: Vec<String> = hits
+        .as_array()?
+        .iter()
+        .filter_map(|h| {
+            let line = h["line"].as_str()?;
+            let tag = h["authority"]
+                .as_str()
+                .unwrap_or("unconfirmed, from an old session");
+            Some(format!("- {line} ({tag})"))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| format!("Memory recalled for this prompt:\n{}", lines.join("\n")))
+}
+
+/// The text the hook prints to give the agent the memory brief or a recall at EVENT (`SessionStart`,
+/// `UserPromptSubmit`, `PreCompact`): the agent CLI puts it in the model's context.
+pub fn context_output(event: &str, text: &str) -> String {
+    json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}).to_string()
+}
+
 /// The MIRRORS a shell command names: by full path, by path from PROJECT, or by file name.
 pub fn named_mirrors(cmd: &str, project: &Path, mirrors: &[PathBuf]) -> Vec<PathBuf> {
     mirrors

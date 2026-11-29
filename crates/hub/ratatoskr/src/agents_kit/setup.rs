@@ -107,6 +107,9 @@ const CLAUDE_HOOKS: &[(&str, Option<&str>, &str)] = &[
     ("PostToolUse", Some("Edit|Write|MultiEdit"), "post-edit"),
     ("Stop", None, "stop"),
     ("SessionEnd", None, "session-end"),
+    ("SessionStart", None, "session-start"),
+    ("UserPromptSubmit", None, "prompt"),
+    ("PreCompact", None, "pre-compact"),
 ];
 
 /// The hook events opencode's plugin answers: the ones its tool hooks reach (a shell command and a file edit).
