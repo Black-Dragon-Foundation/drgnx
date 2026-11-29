@@ -2,9 +2,10 @@
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
+use stofn::proc::{Command, Io};
 
 const MOCK: &str = env!("CARGO_BIN_EXE_ratatoskr-mock");
 
@@ -34,18 +35,20 @@ impl Acp {
             .envs(env.iter().copied())
             .arg("acp")
             .args(extra)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .spawn(Io::Pipe, Io::Pipe, Io::Pipe)
             .unwrap();
         let out = child.stdout.take().unwrap();
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
+        saman::spawn_thread("acp-reader", move || {
             for l in BufReader::new(out).lines().map_while(Result::ok) {
-                let _ = tx.send(serde_json::from_str::<Value>(&l).unwrap());
+                // the test may have ended and dropped the receiver
+                stofn::soft::done(
+                    tx.send(serde_json::from_str::<Value>(&l).unwrap()),
+                    "a line",
+                );
             }
-        });
+        })
+        .unwrap();
         let stdin = child.stdin.take().unwrap();
         Acp {
             child,
@@ -78,8 +81,9 @@ impl Acp {
                 // the editor's side of the file calls: read and write what the path names
                 match m["method"].as_str() {
                     Some("fs/read_text_file") => {
-                        let text = std::fs::read_to_string(m["params"]["path"].as_str().unwrap())
-                            .unwrap_or_default();
+                        let text =
+                            stofn::fsio::read_to_string(m["params"]["path"].as_str().unwrap())
+                                .unwrap_or_default();
                         self.write(
                             json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": text}}),
                         );
@@ -87,7 +91,7 @@ impl Acp {
                         continue;
                     }
                     Some("fs/write_text_file") => {
-                        std::fs::write(
+                        stofn::fsio::write(
                             m["params"]["path"].as_str().unwrap(),
                             m["params"]["content"].as_str().unwrap(),
                         )
@@ -150,8 +154,8 @@ impl Acp {
 
 impl Drop for Acp {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stofn::soft::done(self.child.kill(), "end the agent");
+        stofn::soft::done(self.child.wait(), "reap the agent");
     }
 }
 
@@ -160,7 +164,7 @@ fn dir() -> tempfile::TempDir {
 }
 
 fn log_lines(path: &std::path::Path) -> Vec<Value> {
-    std::fs::read_to_string(path)
+    stofn::fsio::read_to_string(path)
         .unwrap_or_default()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -220,21 +224,20 @@ fn gemini_has_no_fork_list_resume_or_close() {
 fn dsh_boots_only_on_a_patch_list() {
     let d = dir();
     let map = d.path().join("map.yml");
-    std::fs::write(
+    stofn::fsio::write(
         &map,
         "sandbox:\n  mode: danger-full-access\napproval:\n  policy: ask\nplugins:\n  drgnx-ask:\n    kinds: [execute]\n",
     )
     .unwrap();
     let out = Command::new(MOCK)
         .args(["acp", "--as", "dsh", "--patch", map.to_str().unwrap()])
-        .stdin(Stdio::null())
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("must be a top-level YAML array"), "{err}");
     let list = d.path().join("list.yml");
-    std::fs::write(
+    stofn::fsio::write(
         &list,
         "# x\n- id: sandbox-policy\n  config:\n    mode: danger-full-access\n\n- id: approval\n  config:\n    policy: ask\n\n\
          - insert:\n    - id: drgnx-ask\n      name: '@deepseek-ai/dsh-acp-drgnx-ask'\n      config:\n        kinds: [execute, edit]\n",
@@ -272,7 +275,7 @@ fn gemini_loads_or_drops_its_admin_policy() {
     for (name, text, want) in [("good", good, "loaded"), ("bad", bad, "dropped")] {
         let file = d.path().join(format!("{name}.toml"));
         let log = d.path().join(format!("{name}.log"));
-        std::fs::write(&file, text).unwrap();
+        stofn::fsio::write(&file, text).unwrap();
         let mut a = Acp::start(&[
             "--as",
             "gemini",
@@ -303,14 +306,14 @@ fn gemini_loads_or_drops_its_admin_policy() {
 fn gemini_fork_reports_its_admin_policy() {
     let d = dir();
     let good = d.path().join("good.toml");
-    std::fs::write(
+    stofn::fsio::write(
         &good,
         "[[rule]]\ntoolName = \"read_file\"\ndecision = \"ask_user\"\npriority = 999\n\n\
          [[rule]]\nmcpName = \"*\"\ntoolName = \"*\"\ndecision = \"ask_user\"\npriority = 999\n",
     )
     .unwrap();
     let bad = d.path().join("bad.toml");
-    std::fs::write(
+    stofn::fsio::write(
         &bad,
         "[[rule]]\nmcpName = \"*\"\ndecision = \"ask_user\"\npriority = 999\n",
     )
@@ -586,7 +589,7 @@ fn claude_forks_at_a_message_codex_at_a_turn() {
 #[test]
 fn tool_words_read_edit_exec() {
     let d = dir();
-    std::fs::write(d.path().join("f.txt"), "content here\n").unwrap();
+    stofn::fsio::write(d.path().join("f.txt"), "content here\n").unwrap();
     let mut a = Acp::start(&["--as", "claude"]);
     a.init();
     let sid = a.new_session(d.path().to_str().unwrap(), json!({}));
@@ -609,7 +612,7 @@ fn tool_words_read_edit_exec() {
             .contains("hi")
     );
     assert!(
-        std::fs::read_to_string(d.path().join("f.txt"))
+        stofn::fsio::read_to_string(d.path().join("f.txt"))
             .unwrap()
             .contains("edited by ratatoskr-mock")
     );
@@ -673,7 +676,7 @@ fn commit_commits_in_the_cwd() {
         );
     };
     git(&["init", "-q"]);
-    std::fs::write(p.join("a.txt"), "x").unwrap();
+    stofn::fsio::write(p.join("a.txt"), "x").unwrap();
     let mut a = Acp::start(&["--as", "claude"]);
     a.init();
     let sid = a.new_session(p.to_str().unwrap(), json!({}));
@@ -755,7 +758,7 @@ fn crash_exits_three() {
 fn a_script_gives_each_turn_its_line() {
     let d = dir();
     let script = d.path().join("script");
-    std::fs::write(&script, "tool:exec echo first\n\ntool:exec echo second\n").unwrap();
+    stofn::fsio::write(&script, "tool:exec echo first\n\ntool:exec echo second\n").unwrap();
     let mut a = Acp::start(&["--as", "gemini", "--script", script.to_str().unwrap()]);
     a.init();
     let sid = a.new_session(d.path().to_str().unwrap(), json!({}));
@@ -781,7 +784,7 @@ fn llm_gets_one_request_per_turn() {
     let d = dir();
     let llm_log = d.path().join("llm.jsonl");
     let script = d.path().join("llm.json");
-    std::fs::write(&script, r#"[{"path": "/", "status": 200, "body": "{}"}]"#).unwrap();
+    stofn::fsio::write(&script, r#"[{"path": "/", "status": 200, "body": "{}"}]"#).unwrap();
     let mut llm = Command::new(MOCK)
         .args([
             "llm",
@@ -790,8 +793,7 @@ fn llm_gets_one_request_per_turn() {
             "--log",
             llm_log.to_str().unwrap(),
         ])
-        .stdout(Stdio::piped())
-        .spawn()
+        .spawn(Io::Null, Io::Pipe, Io::Inherit)
         .unwrap();
     let mut line = String::new();
     BufReader::new(llm.stdout.as_mut().unwrap())
@@ -812,15 +814,15 @@ fn llm_gets_one_request_per_turn() {
         .iter()
         .filter(|v| v.get("request").is_some())
         .count();
-    let _ = llm.kill();
-    let _ = llm.wait();
+    stofn::soft::done(llm.kill(), "end the llm mock");
+    stofn::soft::done(llm.wait(), "reap the llm mock");
     assert_eq!(n, 2);
 }
 
 /// A session in a fresh directory holding `a.txt`; the agent started as WHO.
 fn editing(who: &str, text: &str) -> (tempfile::TempDir, Acp, String) {
     let d = dir();
-    std::fs::write(d.path().join("a.txt"), text).unwrap();
+    stofn::fsio::write(d.path().join("a.txt"), text).unwrap();
     let mut a = Acp::start(&["--as", who]);
     a.init();
     let sid = a.new_session(d.path().to_str().unwrap(), json!({}));
@@ -930,7 +932,7 @@ fn gemini_whole_diff_has_no_raw_input_and_writes_through_the_editor() {
     let at = |method: &str| a.seen.iter().position(|m| m["method"] == method).unwrap();
     assert!(at("fs/read_text_file") < at("fs/write_text_file"));
     assert_eq!(
-        std::fs::read_to_string(d.path().join("a.txt")).unwrap(),
+        stofn::fsio::read_to_string(d.path().join("a.txt")).unwrap(),
         new
     );
     assert_eq!(u.last().unwrap()["status"], "completed");
@@ -952,7 +954,7 @@ fn native_edit_is_attempted_in_each_personalitys_shape_and_fails() {
         );
         assert_eq!(u[1]["status"], "failed", "{who}");
         assert_eq!(
-            std::fs::read_to_string(d.path().join("a.txt")).unwrap(),
+            stofn::fsio::read_to_string(d.path().join("a.txt")).unwrap(),
             "one\n",
             "{who}"
         );
@@ -1012,13 +1014,13 @@ fn claude_resume_needs_the_conversation_where_claude_code_reads_it() {
     // the file in the right folder: resumed
     let file = claude_conversation(&config, cwd, id);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "{}\n").unwrap();
+    stofn::fsio::write(&file, "{}\n").unwrap();
     let r = a.call("session/resume", params(cwd, id));
     assert!(r["result"].is_object(), "{r}");
     // the wrong cwd, or another id, finds nothing (a session the process holds already resumes whatever the cwd)
     let id2 = "5f0c1e2a-0000-4000-8000-000000000003";
     let file2 = claude_conversation(&config, cwd, id2);
-    std::fs::write(&file2, "{}\n").unwrap();
+    stofn::fsio::write(&file2, "{}\n").unwrap();
     let r = a.call("session/resume", params("/w/other", id2));
     assert_eq!(r["error"]["code"], -32002, "{r}");
     let r = a.call("session/resume", params(cwd, "s1"));
@@ -1033,7 +1035,7 @@ fn claude_resume_is_logged_with_its_cwd() {
     let id = "5f0c1e2a-0000-4000-8000-000000000002";
     let file = claude_conversation(&config, "/w/pear", id);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "{}\n").unwrap();
+    stofn::fsio::write(&file, "{}\n").unwrap();
     let mut a = Acp::start_env(
         &["--as", "claude", "--log", log.to_str().unwrap()],
         &[("CLAUDE_CONFIG_DIR", config.to_str().unwrap())],
@@ -1043,7 +1045,7 @@ fn claude_resume_is_logged_with_its_cwd() {
         "session/resume",
         json!({"sessionId": id, "cwd": "/w/pear", "mcpServers": []}),
     );
-    let logged = std::fs::read_to_string(&log).unwrap();
+    let logged = stofn::fsio::read_to_string(&log).unwrap();
     assert!(
         logged.lines().any(|l| {
             let v: Value = serde_json::from_str(l).unwrap();
@@ -1307,7 +1309,7 @@ fn exit_on_init_counts_its_attempts() {
         a.write(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}));
         assert!(exits_silently(&mut a));
     }
-    let lines = std::fs::read_to_string(&log).unwrap();
+    let lines = stofn::fsio::read_to_string(&log).unwrap();
     assert_eq!(
         lines.lines().collect::<Vec<_>>(),
         [r#"{"attempt":1}"#, r#"{"attempt":2}"#, r#"{"attempt":3}"#]

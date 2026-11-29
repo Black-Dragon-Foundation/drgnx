@@ -1562,6 +1562,8 @@ dependencies = [
 name = "domr"
 version = "0.1.0"
 dependencies = [
+ "annall",
+ "eitri",
  "getrandom 0.4.3",
  "hlaup",
  "hmac",
@@ -1570,9 +1572,14 @@ dependencies = [
  "runstav",
  "rusqlite",
  "rustls",
+ "saman",
  "serde_json",
  "sha2 0.11.1",
+ "stig",
+ "stofn",
+ "stund",
  "tempfile",
+ "villa",
 ]
 
 [[package]]
@@ -1600,6 +1607,10 @@ dependencies = [
 [[package]]
 name = "drgnx"
 version = "0.1.0"
+dependencies = [
+ "annall",
+ "villa",
+]
 
 [[package]]
 name = "drm-fourcc"
@@ -6521,13 +6532,17 @@ dependencies = [
 name = "rodd"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "read-fonts",
+ "saman",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "skrifa",
+ "stofn",
  "unicode-segmentation",
  "unicode-width",
+ "villa",
 ]
 
 [[package]]
@@ -8703,8 +8718,11 @@ dependencies = [
 name = "vag"
 version = "0.1.0"
 dependencies = [
+ "eitri",
+ "saman",
  "serde",
  "serde_json",
+ "stund",
 ]
 
 [[package]]
@@ -8739,11 +8757,15 @@ dependencies = [
 name = "verdandi"
 version = "0.1.0"
 dependencies = [
+ "draugr",
+ "eitri",
  "loro",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "stofn",
+ "stund",
  "tempfile",
  "urdr",
 ]
@@ -9917,10 +9939,14 @@ dependencies = [
  "proc-macro2",
  "serde",
  "serde_json",
+ "stig",
+ "stofn",
+ "stund",
  "syn 2.0.119",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "vag",
+ "villa",
  "wit-parser",
 ]
 

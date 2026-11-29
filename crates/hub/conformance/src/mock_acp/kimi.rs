@@ -62,9 +62,9 @@ pub fn mode_update(mode: &str) -> Value {
 
 /// The tool names of `$KIMI_CODE_HOME/config.toml`'s ask rules (`tool = "NAME"` lines).
 fn asked() -> Vec<String> {
-    let Some(text) = std::env::var_os("KIMI_CODE_HOME")
-        .and_then(|h| std::fs::read_to_string(std::path::Path::new(&h).join("config.toml")).ok())
-    else {
+    let Some(text) = std::env::var_os("KIMI_CODE_HOME").and_then(|h| {
+        stofn::fsio::read_to_string(std::path::Path::new(&h).join("config.toml")).ok()
+    }) else {
         return Vec::new();
     };
     text.lines()
@@ -77,9 +77,9 @@ fn asked() -> Vec<String> {
 /// Whether `$KIMI_CODE_HOME/config.toml` has a deny rule for tool NAME (a `[[permission.rules]]` with `decision =
 /// "deny"`): the tool is refused without asking.
 pub fn denied(name: &str) -> bool {
-    let Some(text) = std::env::var_os("KIMI_CODE_HOME")
-        .and_then(|h| std::fs::read_to_string(std::path::Path::new(&h).join("config.toml")).ok())
-    else {
+    let Some(text) = std::env::var_os("KIMI_CODE_HOME").and_then(|h| {
+        stofn::fsio::read_to_string(std::path::Path::new(&h).join("config.toml")).ok()
+    }) else {
         return false;
     };
     text.split("[[permission.rules]]").any(|rule| {

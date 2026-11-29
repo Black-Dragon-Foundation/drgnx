@@ -84,9 +84,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use stofn::proc::{Command, Io};
+use stund::Instant;
 
 /// Whether Claude Code's conversation SID is where it reads it for the session's `cwd`: `$CLAUDE_CONFIG_DIR` (else
 /// `$HOME/.claude`) `/projects/<cwd, every character that is not an ASCII letter or digit as `-`>/<SID>.jsonl`.
@@ -97,7 +98,7 @@ fn claude_conversation_exists(sid: &str, params: &Value) -> bool {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")));
+        .or_else(|| std::env::var_os(stig::HOME_VAR).map(|h| PathBuf::from(h).join(".claude")));
     let Some(dir) = dir else { return false };
     let mut folder = String::new();
     for c in cwd.chars() {
@@ -194,7 +195,7 @@ pub fn run(args: &[String]) -> ! {
     }
     let script = flag(args, "--script")
         .map(|p| {
-            std::fs::read_to_string(&p)
+            stofn::fsio::read_to_string(&p)
                 .unwrap_or_else(|e| crate::die(&format!("cannot read the script {p}: {e}")))
                 .lines()
                 .map(str::trim)
@@ -204,14 +205,11 @@ pub fn run(args: &[String]) -> ! {
         })
         .unwrap_or_default();
     let log = flag(args, "--log").map(|p| {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&p)
+        crate::append_to(&p)
             .unwrap_or_else(|e| crate::die(&format!("cannot open the log {p}: {e}")))
     });
     let (tx, rx) = channel();
-    std::thread::spawn(move || {
+    crate::go(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if let Ok(v) = serde_json::from_str::<Value>(&line)
@@ -243,9 +241,13 @@ pub fn run(args: &[String]) -> ! {
 }
 
 fn send(v: &Value) {
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(format!("{v}\n").as_bytes());
-    let _ = out.flush();
+    let mut out = annall::raw_out();
+    // a client that is gone ends the agent at its next read
+    stofn::soft::done(
+        out.write_all(format!("{v}\n").as_bytes())
+            .and_then(|()| out.flush()),
+        "a message to the client",
+    );
 }
 
 fn rpc_error(id: &Value, code: i64, message: &str) {
@@ -312,7 +314,10 @@ fn text_of(prompt: &Value) -> String {
 impl Agent {
     fn log(&mut self, key: &str, v: Value) {
         if let Some(f) = &mut self.log {
-            let _ = f.write_all(format!("{}\n", json!({ key: v })).as_bytes());
+            stofn::soft::done(
+                f.write_all(format!("{}\n", json!({ key: v })).as_bytes()),
+                "a log line",
+            );
         }
     }
 
@@ -411,18 +416,20 @@ impl Agent {
         let body = json!({"cwd": s.cwd, "turns": s.turns, "history": s.history, "bg": bg});
         // the state folder is made with the first session kept in it
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            stofn::soft::done(std::fs::create_dir_all(dir), "make the state folder");
         }
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, body.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        if let Ok(path) = std::path::absolute(&path) {
+            stofn::soft::done(
+                eitri::replace_file(&path, body.to_string().as_bytes()),
+                "a session's state",
+            );
         }
     }
 
     /// Session SID as its state file kept it (with `--state`), with the tools PARAMS give it now.
     fn load(&self, sid: &str, params: &Value) -> Option<Session> {
         let v: Value =
-            serde_json::from_str(&std::fs::read_to_string(self.state_file(sid)?).ok()?).ok()?;
+            serde_json::from_str(&stofn::fsio::read_to_string(self.state_file(sid)?).ok()?).ok()?;
         let history = v["history"]
             .as_array()?
             .iter()
@@ -522,16 +529,12 @@ impl Agent {
             // `--exit-on-init FILE`: exits at every initialize, one `{"attempt":N}` line in FILE per start
             "initialize" if self.argv.iter().any(|a| a == "--exit-on-init") => {
                 if let Some(path) = flag(&self.argv, "--exit-on-init") {
-                    let n = std::fs::read_to_string(&path).map_or(0, |t| t.lines().count()) + 1;
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&path)
-                    {
-                        let _ = writeln!(f, "{{\"attempt\":{n}}}");
+                    let n = stofn::fsio::read_to_string(&path).map_or(0, |t| t.lines().count()) + 1;
+                    if let Ok(mut f) = crate::append_to(&path) {
+                        stofn::soft::done(writeln!(f, "{{\"attempt\":{n}}}"), "an attempt line");
                     }
                 }
-                eprintln!("mock: exiting at initialize");
+                stofn::soft::err_line("mock: exiting at initialize");
                 std::process::exit(3)
             }
             // `--v2-init-error`: the ask for v2 is refused with an error, a v1 ask is answered
@@ -546,7 +549,7 @@ impl Agent {
                 if params["protocolVersion"] == json!(2)
                     && self.argv.iter().any(|a| a == "--v2-init-exit") =>
             {
-                eprintln!("mock: exiting at the v2 initialize");
+                stofn::soft::err_line("mock: exiting at the v2 initialize");
                 std::process::exit(3)
             }
             "initialize"
@@ -732,12 +735,11 @@ impl Agent {
             .pointer("/_meta/jetbrains/air/fork/messageId")
             .and_then(Value::as_str);
         let mut history = src.history.clone();
-        let (level, turns) = if self.kind == Kind::Claude {
-            ("message", 0)
+        let level = if self.kind == Kind::Claude {
+            "message"
         } else {
-            ("turn", 0)
+            "turn"
         };
-        let _ = turns;
         if let Some(at) = at {
             match history.iter().position(|(_, m)| m == at) {
                 Some(p) if level == "message" => history.truncate(p + 1),
@@ -876,8 +878,8 @@ impl Agent {
         match head {
             "tool:read" => {
                 let path = cwd.join(rest);
-                let body =
-                    std::fs::read_to_string(&path).unwrap_or_else(|e| format!("cannot read: {e}"));
+                let body = stofn::fsio::read_to_string(&path)
+                    .unwrap_or_else(|e| format!("cannot read: {e}"));
                 self.tool(
                     sid,
                     turn,
@@ -912,10 +914,7 @@ impl Agent {
             }
             "tool:edit" => {
                 let path = cwd.join(rest);
-                let r = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
+                let r = crate::append_to(&path.to_string_lossy())
                     .and_then(|mut f| f.write_all(b"edited by ratatoskr-mock\n"));
                 let out = match r {
                     Ok(()) => "edited".to_string(),
@@ -955,7 +954,6 @@ impl Agent {
                     Some(prefix) => Command::new(prefix)
                         .arg(rest)
                         .current_dir(&cwd)
-                        .stdin(Stdio::null())
                         .output()
                         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                         .unwrap_or_else(|e| format!("cannot run: {e}")),
@@ -1058,7 +1056,7 @@ impl Agent {
                 let old = self
                     .response(rid)
                     .and_then(|r| r["result"]["content"].as_str().map(String::from))
-                    .or_else(|| std::fs::read_to_string(cwd.join(&path)).ok())
+                    .or_else(|| stofn::fsio::read_to_string(cwd.join(&path)).ok())
                     .unwrap_or_default();
                 let new = format!("{old}edited by ratatoskr-mock\n");
                 let tid = self.tool_id(turn);
@@ -1219,10 +1217,7 @@ impl Agent {
                         .arg("-c")
                         .arg(cmd)
                         .current_dir(&cwd)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
+                        .spawn(Io::Null, Io::Null, Io::Null)
                         .ok();
                     let mut cancelled = false;
                     while let Some(c) = child.as_mut() {
@@ -1230,8 +1225,8 @@ impl Agent {
                             break;
                         }
                         if self.sleep(sid, Duration::from_millis(100)) {
-                            let _ = c.kill();
-                            let _ = c.wait();
+                            stofn::soft::done(c.kill(), "end the sleep loop");
+                            stofn::soft::done(c.wait(), "reap the sleep loop");
                             cancelled = true;
                             break;
                         }
@@ -1300,10 +1295,10 @@ impl Agent {
                 self.fail = Some((code.parse().unwrap_or(-32000), message.trim().to_owned()));
             }
             "crash" => {
-                eprintln!(
+                stofn::soft::err_line(&format!(
                     "mock crashed{}{rest}",
                     if rest.is_empty() { "" } else { ": " }
-                );
+                ));
                 std::process::exit(3);
             }
             _ if head.starts_with("call:") => {
@@ -1572,45 +1567,34 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
             cmd.env(n, v);
         }
     }
-    let Ok(mut child) = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
+    let Ok(mut child) = cmd.spawn(Io::Pipe, Io::Pipe, Io::Null) else {
         return "cannot start the MCP server".into();
     };
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = channel();
-    std::thread::spawn(move || {
+    crate::go(move || {
         for l in std::io::BufReader::new(stdout)
             .lines()
             .map_while(Result::ok)
         {
             if let Ok(v) = serde_json::from_str::<Value>(&l) {
-                let _ = tx.send(v);
+                stofn::soft::done(tx.send(v), "a line of the MCP server");
             }
         }
     });
     let args: Value = serde_json::from_str(args).unwrap_or(json!({}));
-    let _ = stdin.write_all(format!("{}\n", json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ratatoskr-mock", "version": "0.1.0"}}})).as_bytes());
-    let _ = stdin.write_all(
-        format!(
-            "{}\n",
-            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        )
-        .as_bytes(),
-    );
-    let _ = stdin.write_all(
-        format!(
-            "{}\n",
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": tool, "arguments": args}})
-        )
-        .as_bytes(),
-    );
+    // a server that did not read its requests answers nothing, which the wait below reports
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ratatoskr-mock", "version": "0.1.0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}}),
+    ];
+    for r in requests {
+        stofn::soft::done(stdin.write_all(format!("{r}\n").as_bytes()), "a request");
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut out = "no answer".to_string();
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -1632,8 +1616,9 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
         }
     }
     drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
+    // the server may have ended with its stdin
+    stofn::soft::done(child.kill(), "end the MCP server");
+    stofn::soft::done(child.wait(), "reap the MCP server");
     out
 }
 
@@ -1642,7 +1627,6 @@ fn sh(cwd: &PathBuf, cmd: &str) -> String {
         .arg("-c")
         .arg(cmd)
         .current_dir(cwd)
-        .stdin(Stdio::null())
         .output()
     {
         Ok(o) => format!(
@@ -1680,7 +1664,10 @@ fn llm_call(url: &str, prompt: &str) -> u16 {
     let Ok(mut s) = std::net::TcpStream::connect(hostport) else {
         return 0;
     };
-    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    stofn::soft::done(
+        s.set_read_timeout(Some(Duration::from_secs(10))),
+        "set a read timeout",
+    );
     let req = format!(
         "POST {path} HTTP/1.1\r\nHost: {hostport}\r\nContent-Type: application/json\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -1689,7 +1676,8 @@ fn llm_call(url: &str, prompt: &str) -> u16 {
         return 0;
     }
     let mut resp = String::new();
-    let _ = s.read_to_string(&mut resp);
+    // the status line is all that is read: a body cut short is no concern
+    stofn::soft::done(s.read_to_string(&mut resp), "an LLM answer");
     resp.split_whitespace()
         .nth(1)
         .and_then(|c| c.parse().ok())
