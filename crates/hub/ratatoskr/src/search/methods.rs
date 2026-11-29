@@ -17,6 +17,9 @@
 //!   with its `Start` and end with `Done` or `Fail`; a second one while one runs joins it (`started: false`) or, for an
 //!   import, is refused.
 
+mod serve;
+mod transfer;
+
 use super::engine_pool::EnginePool;
 use super::install::{By, Event, ImportError, Install, Refused};
 use super::manage::{PauseWhy, RootState};
@@ -766,8 +769,11 @@ impl Hub {
         // another model), and a server that does not answer has none
         let mut fingerprints: Vec<String> = Vec::new();
         // the local engine first, when the role names it and it may run (it knows its fingerprint without a start)
+        // and its tokenizer, which Hrafn fits the chunks to (none without the engine)
+        let mut tokens: Option<Arc<dyn hrafn::TokenCount>> = None;
         if let Some((_, e)) = self.engine(front).await {
             fingerprints.push(e.identity().fp.hex());
+            tokens = Some(Arc::new(super::engine_pool::PoolTokens(e.clone())));
             embedders.push(e);
         }
         for (i, s) in self.servers(front).into_iter().enumerate() {
@@ -814,6 +820,7 @@ impl Hub {
             && o.sig == sig
         {
             o.project.set_battery_engine(battery_engine);
+            o.project.set_token_count(tokens);
             if o.sources != sources_sig {
                 o.project
                     .set_sources(self.sources_of(front, embedders, remotes), wait);
@@ -842,6 +849,7 @@ impl Hub {
             .await
             .map_err(project_error)?,
         );
+        project.set_token_count(tokens);
         project.set_sources(self.sources_of(front, embedders, remotes), wait);
         let common = real.join(".git");
         let watch = Arc::new(hrafn::ProjectWatch::new(move || {
@@ -1014,7 +1022,16 @@ impl Hub {
                 .is_touched(Path::new(q.root.as_str()))
                 .await
                 .unwrap_or(true);
-        let snap = p.store().snapshot(of.view).await.map_err(internal)?;
+        // the index narrows which files are read, never what they answer (a file it does not hold is read anyway)
+        let need = match &pattern {
+            Some(pat) => hrafn::ngram::need_of_pattern(pat.literals()),
+            None => hrafn::exact::need(&eq),
+        };
+        let (snap, narrow) = p
+            .store()
+            .snapshot_narrowed(of.view, need)
+            .await
+            .map_err(internal)?;
         let root = of.root.clone();
         let project = Arc::clone(p);
         let found = crate::clock::blocking(move || {
@@ -1022,10 +1039,23 @@ impl Hub {
             // the deny-list holds for the ignored files too (one-engine design §3a rule 2)
             let allow = |rel: &str| project.allowed_under(&root, rel);
             match &pattern {
-                Some(pat) => {
-                    hrafn::exact::scan_pattern(&snap, &root, door.as_ref(), &allow, pat, &eq)
-                }
-                None => hrafn::exact::scan(&snap, &root, door.as_ref(), &allow, &eq),
+                Some(pat) => hrafn::exact::scan_pattern(
+                    &snap,
+                    &root,
+                    door.as_ref(),
+                    &allow,
+                    pat,
+                    &eq,
+                    narrow.as_ref(),
+                ),
+                None => hrafn::exact::scan_with(
+                    &snap,
+                    &root,
+                    door.as_ref(),
+                    &allow,
+                    &eq,
+                    narrow.as_ref(),
+                ),
             }
         })
         .await
@@ -1193,16 +1223,46 @@ impl Hub {
                     .left;
             }
         }
+        // `search.rerank`: the local reranker (the engine's GPU lane) reorders the top 30; without it installed or its
+        // GPU the answer is the fused one, with a notice
+        let mut rerank_notice = None;
+        let reranker = if front.settings.current().loaded.values.search_rerank {
+            match self
+                .engine(front)
+                .await
+                .and_then(|(_, pool)| pool.reranker())
+            {
+                Some(r) => Some(r),
+                None => {
+                    rerank_notice = Some(
+                        "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)"
+                            .to_string(),
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let (pr, at) = (p.clone(), of.root.clone());
-        let mut a = hrafn::search(
+        let mut a = hrafn::rerank::search_reranked(
             p.store(),
             &q,
             of.view,
             qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())),
             &move |rel: &str| pr.read_now_in(&at, rel),
+            reranker
+                .as_deref()
+                .map(|r| r as &dyn hrafn::rerank::Reranker),
         )
         .await
         .map_err(internal)?;
+        if let Some(n) = rerank_notice {
+            a.notice = Some(match a.notice.take() {
+                Some(old) => format!("{old}; {n}"),
+                None => n,
+            });
+        }
         if a.model.is_none() {
             a.notice = notice.or(a.notice);
         }
@@ -1210,7 +1270,7 @@ impl Hub {
         let mut out = wire_answer(&a, view);
         if newer > 0 {
             out.lag_line
-                .push_str(&format!("; {newer} chunks newer than the vectors"));
+                .push_str(&format!("; pending: {newer} chunks newer than the vectors"));
         }
         // clients print the label, not the 64 hex characters
         if let Some(hex) = &a.model
@@ -1787,8 +1847,8 @@ impl Hub {
             .read(|c| {
                 let mut st = c.prepare(
                     "select f.class, count(*), coalesce(sum(n.n), 0) from file f
-                     left join (select path, blob, count(*) as n from chunk group by path, blob) n
-                       on n.path = f.path and n.blob = f.blob
+                     left join (select parse, count(*) as n from chunk group by parse) n
+                       on n.parse = f.parse
                      where f.tree = 0 group by f.class order by f.class",
                 )?;
                 let classes = st
@@ -2145,7 +2205,10 @@ impl Hub {
                 Some("model"),
             ));
         }
-        let mut items: Vec<(String, u64)> = vec![(gguf.id.to_string(), gguf.bytes)];
+        // the pinned models first (the embedder's GGUF, the reranker's), then this machine's engine assets
+        let pins = hrafn_embed::engine_pins();
+        let mut items: Vec<(String, u64)> =
+            pins.iter().map(|p| (p.id.to_string(), p.bytes)).collect();
         for a in &assets {
             items.push((a.id(), a.bytes));
             if let Some(rt) = a.runtime {
@@ -2192,8 +2255,16 @@ impl Hub {
             let held = |have: u64| {
                 saman::lock(&state).insert(gguf.id.to_owned(), Progress { have, total });
             };
-            let mut result = super::download_gguf(gguf, &models, &base, &held).await;
-            let mut before = gguf.bytes;
+            let mut result: Result<(), super::DownloadError> = Ok(());
+            let mut before: u64 = 0;
+            for pin in &pins {
+                if result.is_err() {
+                    break;
+                }
+                let at = before;
+                result = super::download_pin(pin, &models, &base, &|have| held(at + have)).await;
+                before += pin.bytes;
+            }
             for (asset, dir) in assets.iter().zip(&engine_dirs) {
                 if result.is_err() {
                     break;
@@ -2408,141 +2479,6 @@ impl Hub {
         ))
     }
 
-    /// `search/export`: the vectors of ROOT's tree (or BRANCH's, or every tree's) as a vector pack.
-    async fn export(&self, front: &Front, p: w::ExportParams) -> Result<w::ExportAnswer, Error> {
-        let all = p.all_trees == Some(true);
-        if all && p.branch.is_some() {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "a branch or all trees, not both",
-                Some("branch"),
-            ));
-        }
-        let root = PathBuf::from(p.root.as_str());
-        let (project, of) = self.view_of(front, &root, false).await?;
-        let scope = if all {
-            hrafn::ExportScope::AllTrees
-        } else if let Some(b) = &p.branch {
-            hrafn::ExportScope::View(Self::branch_view(&project, b).await?)
-        } else {
-            hrafn::ExportScope::View(of.view)
-        };
-        // without `out` the pack goes into the repo's own `.drgnx/packs/`, under a temporary name until its sha is known
-        let given = p.out.as_ref().map(|o| PathBuf::from(o.as_str()));
-        let write_to = match &given {
-            Some(o) => o.clone(),
-            None => {
-                let dir = project.base_root().join(".drgnx/packs");
-                let d = dir.clone();
-                clock::blocking(move || std::fs::create_dir_all(d))
-                    .await
-                    .map_err(internal)?
-                    .map_err(internal)?;
-                dir.join(format!("pending-{}.vpack", std::process::id()))
-            }
-        };
-        let created = clock::wall_secs() as i64;
-        let history = if p.wants_history() {
-            project.history_sync().await.map_err(project_error)?;
-            Some(project.history().await.map_err(project_error)?)
-        } else {
-            None
-        };
-        let done = super::packs::export_with(
-            project.caches(),
-            project.store(),
-            scope,
-            &write_to,
-            created,
-            (None, None),
-            history.as_deref(),
-        )
-        .await
-        .map_err(pack_error)?;
-        let mut path = done.path.clone();
-        if given.is_none() {
-            let to = write_to.with_file_name(format!("{}.vpack", &done.sha256[..16]));
-            let (from, dest) = (write_to.clone(), to.clone());
-            clock::blocking(move || crate::fsio::rename(from, dest))
-                .await
-                .map_err(internal)?
-                .map_err(internal)?;
-            path = to;
-        }
-        Ok(w::ExportAnswer {
-            path: runstav::types::AbsPath::new(path.to_string_lossy().into_owned())
-                .map_err(internal)?,
-            sha256: done.sha256,
-            keys: done.keys,
-            warning: super::packs::WARNING.to_string(),
-        })
-    }
-
-    /// `search/import`: FILE's vectors merged into the caches, for the keys a repo store of this machine references.
-    async fn import(&self, front: &Front, p: w::ImportParams) -> Result<w::ImportAnswer, Error> {
-        let dirs = self.dirs()?;
-        let caches = super::caches::Caches::shared(&paths::state_dir(&dirs.env));
-        if let Some(root) = &p.root {
-            let project = self.project(front, Path::new(root.as_str())).await?;
-            project.fresh_for_query().await.map_err(project_error)?;
-        }
-        // what this machine can make query vectors for: the servers that answer, and the built-in model
-        let mut known: Vec<Fingerprint> = Vec::new();
-        for s in self.servers(front) {
-            if let Some(id) = self.probed(&s).await {
-                known.push(id.fp);
-            }
-        }
-        if Self::builtin_on(front) {
-            known.push(super::builtin_identity(default_model()).fp);
-        }
-        // the local engine (Wave 7), when the embed role names it and it may run: its vectors are this machine's too
-        if let Some((_, engine)) = self.engine(front).await {
-            known.push(engine.identity().fp);
-        }
-        let projects: Vec<Arc<Project>> = self
-            .projects
-            .lock()
-            .await
-            .values()
-            .map(|o| o.project.clone())
-            .collect();
-        let open: Vec<super::packs::HeldStore<'_>> = projects
-            .iter()
-            .map(|p| super::packs::HeldStore {
-                store: p.store(),
-                root: p.base_root(),
-            })
-            .collect();
-        // the open projects' histories as read so far (no read here: a first one of a large repo takes minutes): a
-        // pack's history row of a commit none of them has is dropped
-        let mut histories = Vec::new();
-        for pr in &projects {
-            histories.push(pr.history().await.map_err(project_error)?);
-        }
-        let hist: Vec<&super::history::History> = histories.iter().map(|h| h.as_ref()).collect();
-        let now_ms = (clock::wall_secs() * 1000.0) as i64;
-        let got = super::packs::import_with(
-            &caches,
-            Path::new(p.file.as_str()),
-            &open,
-            &hist,
-            &known,
-            p.keep_all == Some(true),
-            now_ms,
-        )
-        .await
-        .map_err(pack_error)?;
-        Ok(w::ImportAnswer {
-            fingerprint: got.fingerprint,
-            label: got.label,
-            keys_in_pack: got.keys_in_pack,
-            kept: got.kept,
-            skipped_unreferenced: got.skipped_unreferenced,
-            already_had: got.already_had,
-        })
-    }
-
     async fn index(&self, front: &Front, i: w::IndexParams) -> Result<w::Started, Error> {
         let p = self.project(front, Path::new(i.root.as_str())).await?;
         if i.now == Some(true) {
@@ -2752,82 +2688,6 @@ impl Hub {
             .runtime_db()
             .ok_or_else(|| internal("runtime.db is not open"))?;
         Ok(crate::gateway::kv_del(&db, &super::remote::pin_key(&p.provider)).await)
-    }
-
-    /// `embed/serve-start`: this machine's caches and its local embedders (the engine, the built-in model) served.
-    async fn serve_start(
-        &self,
-        front: &Front,
-        p: w::ServeStartParams,
-    ) -> Result<w::ServeAnswer, Error> {
-        let listen: std::net::SocketAddr = p.listen.parse().map_err(|e| {
-            error(
-                ErrorCode::InvalidParams,
-                format!("ADDR:PORT: {e}"),
-                Some("listen"),
-            )
-        })?;
-        let mut serving = self.serve.lock().await;
-        if let Some(r) = serving.take() {
-            r.stop();
-        }
-        let dirs = self.dirs()?;
-        let state = paths::state_dir(&dirs.env);
-        let mut embedders: Vec<Arc<dyn DocEmbedder>> = Vec::new();
-        if let Some((_, e)) = self.engine(front).await {
-            embedders.push(e);
-        }
-        if Self::builtin_on(front)
-            && let Some(b) = self.builtin().await
-        {
-            embedders.push(b);
-        }
-        let serve = Arc::new(
-            crate::embed_serve::CacheServe::new(super::caches::Caches::shared(&state), embedders)
-                .with_ledger(front.gate.ledger()),
-        );
-        let (running, token) = crate::embed_serve::start(
-            crate::embed_serve::ServeSpec {
-                listen,
-                plain: p.plain == Some(true),
-                no_embed: p.no_embed == Some(true),
-                dir: state.join("embed-serve"),
-            },
-            serve,
-        )
-        .await
-        .map_err(|e| error(ErrorCode::InvalidParams, e, Some("listen")))?;
-        let answer = w::ServeAnswer {
-            url: running.url().to_owned(),
-            cert_sha256: running.cert_sha256().map(str::to_owned),
-            token,
-        };
-        *serving = Some(running);
-        Ok(answer)
-    }
-
-    async fn serve_stop(&self) -> bool {
-        match self.serve.lock().await.take() {
-            Some(r) => {
-                r.stop();
-                true
-            }
-            None => false,
-        }
-    }
-
-    async fn serve_token(&self) -> Result<w::ServeToken, Error> {
-        let serving = self.serve.lock().await;
-        let r = serving.as_ref().ok_or_else(|| {
-            error(
-                ErrorCode::InvalidParams,
-                "no vector server runs: embed serve --listen first",
-                None,
-            )
-        })?;
-        Ok(w::ServeToken {
-            token: hulda::Secret::new(r.new_token().map_err(internal)?),
-        })
     }
 }
 

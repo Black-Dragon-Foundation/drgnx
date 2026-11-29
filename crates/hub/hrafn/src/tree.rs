@@ -267,6 +267,7 @@ impl CodeStore {
                     chunks,
                     symbols,
                     refs,
+                    grams: None,
                 }),
                 force: false,
                 edit_at: None,

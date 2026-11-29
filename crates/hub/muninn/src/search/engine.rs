@@ -294,6 +294,11 @@ enum Cmd {
     Check {
         reply: oneshot::Sender<Result<f32, EmbedError>>,
     },
+    /// TEXT's tokens as the engine's tokenizer counts them, the engine started for it.
+    Count {
+        text: String,
+        reply: oneshot::Sender<Result<usize, EmbedError>>,
+    },
     Close {
         reply: oneshot::Sender<()>,
     },
@@ -303,6 +308,8 @@ enum Cmd {
 enum Answer {
     Vectors(oneshot::Sender<Result<Vec<Vec<f32>>, EmbedError>>),
     Cosine(oneshot::Sender<Result<f32, EmbedError>>),
+    /// The one text's tokens, as counted ([`Cmd::Count`]).
+    Count(oneshot::Sender<Result<usize, EmbedError>>),
 }
 
 impl Answer {
@@ -310,6 +317,7 @@ impl Answer {
         match self {
             Answer::Vectors(t) => t.is_closed(),
             Answer::Cosine(t) => t.is_closed(),
+            Answer::Count(t) => t.is_closed(),
         }
     }
 
@@ -317,6 +325,7 @@ impl Answer {
         match self {
             Answer::Vectors(t) => t.closed().await,
             Answer::Cosine(t) => t.closed().await,
+            Answer::Count(t) => t.closed().await,
         }
     }
 
@@ -325,6 +334,7 @@ impl Answer {
         match self {
             Answer::Vectors(t) => drop(t.send(Err(e))),
             Answer::Cosine(t) => drop(t.send(Err(e))),
+            Answer::Count(t) => drop(t.send(Err(e))),
         }
     }
 }
@@ -436,7 +446,7 @@ fn port_in(log: &str) -> Option<u16> {
 }
 
 /// One HTTP/1.1 request to the engine on PORT: its status and body; an error when the connection broke.
-async fn http(
+pub(super) async fn http(
     port: u16,
     method: &str,
     path: &str,
@@ -965,6 +975,11 @@ impl Owner {
                     let job = Job::new(Vec::new(), true, Answer::Cosine(reply), self.spec.ubatch);
                     self.questions.push_back(job);
                 }
+                Woke::Cmd(Some(Cmd::Count { text, reply })) => {
+                    // a document request's turn: a question is never made to wait for a count
+                    let job = Job::new(vec![text], false, Answer::Count(reply), self.spec.ubatch);
+                    saman::lock(&self.shared.docs).push_back(job);
+                }
                 Woke::Cmd(Some(Cmd::Close { reply })) => {
                     // the start's process may have been spawned with its word not read yet: a close waits for it too
                     while let Ok(p) = prx.try_recv() {
@@ -1250,6 +1265,22 @@ impl Owner {
         if job.texts.is_empty() {
             return Next::Done(Ok(()));
         }
+        if matches!(job.answer, Answer::Count(_)) {
+            // the text is counted whatever its bytes say, with no limit to hold it to: the caller fits it
+            if job.counted[0] {
+                return Next::Done(Ok(()));
+            }
+            let ctx = fits(1);
+            return match self.port_for(ctx) {
+                Some(port) => {
+                    let text = job.texts[0].clone();
+                    Next::Step(Box::pin(async move {
+                        Step::Counted(0, count(port, text).await)
+                    }))
+                }
+                None => Next::Engine(ctx),
+            };
+        }
         if let Some(i) = (0..job.texts.len()).find(|&i| job.tokens[i] > max && !job.counted[i]) {
             let known = job.tokens.iter().copied().filter(|&n| n <= max).max();
             let ctx = fits(known.unwrap_or(1));
@@ -1335,7 +1366,7 @@ impl Owner {
             Step::Counted(i, Ok(n)) => {
                 job.tokens[i] = n;
                 job.counted[i] = true;
-                if n > max as usize {
+                if n > max as usize && !matches!(job.answer, Answer::Count(_)) {
                     return self.finish(
                         job,
                         Err(EmbedError(format!(
@@ -1401,6 +1432,7 @@ impl Owner {
                         .ok_or_else(|| EmbedError("the engine has no self-check".into())),
                 ),
             ),
+            (Answer::Count(t), Ok(())) => drop(t.send(Ok(job.tokens[0]))),
         }
     }
 }
@@ -1557,6 +1589,18 @@ impl LocalEngine {
             .ok_or_else(|| EmbedError("the engine answered no vector".into()))
     }
 
+    /// TEXT's tokens as the engine's tokenizer counts them (the model's own, special tokens included, as the never-cut
+    /// check counts): the engine started if it is not running, in a document request's turn. An error says why there is
+    /// no count (refused, held, ended).
+    pub async fn count_tokens(&self, text: &str) -> Result<usize, EmbedError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Cmd::Count {
+            text: text.to_owned(),
+            reply,
+        });
+        self.answer(rx).await
+    }
+
     /// The self-check's cosine: the engine started (or running) and its check passed; an error says why it was refused.
     pub async fn selfcheck(&self) -> Result<f32, EmbedError> {
         let (reply, rx) = oneshot::channel();
@@ -1623,6 +1667,10 @@ impl super::DocEmbedder for LocalEngine {
 }
 
 impl super::engine_pool::Lane for LocalEngine {
+    fn count<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<usize, EmbedError>> {
+        Box::pin(self.count_tokens(text))
+    }
+
     fn holding(&self) -> Option<String> {
         LocalEngine::holding(self)
     }
@@ -1656,6 +1704,9 @@ impl Embedder for LocalEngine {
         self.identity.fp.hex()
     }
 }
+
+mod reranker;
+pub use reranker::{RerankEngine, RerankSpec};
 
 #[cfg(test)]
 mod tests {

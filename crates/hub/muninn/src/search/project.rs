@@ -885,6 +885,12 @@ impl Project {
         self.inner.wake.notify_one();
     }
 
+    /// The tokenizer the chunks are fitted to (the local engine's, when it is this project's source; none: the byte
+    /// bound alone). Applies to the files chunked from now on.
+    pub fn set_token_count(&self, tokens: Option<Arc<dyn hrafn::TokenCount>>) {
+        self.inner.store.set_token_count(tokens);
+    }
+
     /// `search.battery-engine` as it is now: the local sources run on battery. Applies at the next pass.
     pub fn set_battery_engine(&self, on: bool) {
         let was = self
@@ -1215,8 +1221,8 @@ impl Project {
             .read(|c| {
                 // the base's chunks: the store holds worktrees' content too
                 let mut st = c.prepare(
-                    "select c.path, count(*) from chunk c
-                     join file f on f.tree = 0 and f.path = c.path and f.blob = c.blob group by c.path",
+                    "select f.path, count(*) from file f
+                     join chunk c on c.parse = f.parse where f.tree = 0 group by f.path",
                 )?;
                 let rows = st
                     .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -2353,12 +2359,14 @@ impl Inner {
     async fn until_missing(self: &Arc<Self>, due: Option<Duration>) {
         let end = due.map(|d| clock::now() + d);
         loop {
-            let watched = saman::lock(&self.events).is_some();
+            // read twice: here only to choose how long to wait, after the wait for whether to take events (a watcher
+            // set while this waited has events a wake's round must take)
+            let watching = saman::lock(&self.events).is_some();
             let left = end.map(|e| e.saturating_duration_since(clock::now()));
             if left.is_some_and(|l| l.is_zero()) {
                 return;
             }
-            let poll = match (watched, left) {
+            let poll = match (watching, left) {
                 (true, Some(l)) => Some(l.min(SAVE_DEBOUNCE)),
                 (true, None) => Some(SAVE_DEBOUNCE),
                 (false, l) => l,
@@ -2375,6 +2383,7 @@ impl Inner {
                     true
                 }
             };
+            let watched = saman::lock(&self.events).is_some();
             if watched {
                 match self.take_events().await {
                     Ok(Some(due)) => match self.refresh_locked(Some(due_cause(&due)), None).await {

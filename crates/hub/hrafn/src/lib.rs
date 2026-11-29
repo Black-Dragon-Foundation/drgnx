@@ -19,12 +19,14 @@ pub mod index;
 pub mod inline_scan;
 pub mod map;
 mod memo;
+pub mod ngram;
 pub mod notebook;
 pub mod overlay;
 mod proc;
 pub mod query;
 pub mod rank;
 pub mod refs;
+pub mod rerank;
 pub mod rules;
 pub mod schema;
 pub mod snapshot;
@@ -32,6 +34,7 @@ pub mod state;
 pub mod store;
 pub mod structural;
 pub mod symbols;
+pub mod tokens;
 pub mod tree;
 pub mod vector_pack;
 pub mod watch;
@@ -61,6 +64,7 @@ pub use store::{
     ChunkIn, CodeStore, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError, SymbolIn,
     chunk_key, path_key, path_text,
 };
+pub use tokens::TokenCount;
 pub use tree::{SeedWhy, StaleWhy, TreeId, TreeRow, TreeState, UnwatchedWhy, View};
 pub use vector_pack::{
     ExportScope, PACK_FORMAT, PackHeader, PackReader, export_keys, read_pack, write_pack,

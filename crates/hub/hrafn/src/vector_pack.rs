@@ -203,7 +203,7 @@ pub async fn export_keys(
                     concat!(
                         "select distinct c.key from chunk c cross join ",
                         crate::query::seen_through!("c", "?1"),
-                        " where c.embed = 1 and f.blob = c.blob"
+                        " where c.embed = 1"
                     ),
                     &[&v.tree()],
                 )?,

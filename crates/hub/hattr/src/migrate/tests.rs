@@ -41,6 +41,7 @@ fn the_old_defaults_convert_to_the_new_defaults() {
         ".work.integration-branches",
         ".work.flake-proof-runs",
         ".jobs.wait-limit",
+        ".search.rerank",
     ] {
         shipped.remove(k);
     }

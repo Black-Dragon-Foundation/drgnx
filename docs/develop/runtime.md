@@ -1189,30 +1189,39 @@ paths. Its git and file-watcher doors sit behind the traits `Git` and `Watch` un
 ### The code store
 
 `CodeStore::open(<state>/code/<project-id>.db)` opens one SQLite file through `urdr` (one owning thread, WAL, mode
-0600, migrations as data). Schema v8 (the store keeps keys only: the vectors are in the machine-wide cache, below):
+0600, migrations as data). Schema v12 (the store keeps keys only: the vectors are in the machine-wide cache, below):
 
 | Table | Holds |
 |---|---|
 | `tree` | the worktrees with an overlay: `key` (history's worktree id), root, git dir, branch, head, `seeded_from`, git `door` (`cli`/`gix`), `state` (`seeding`, `live`, `stale`, `unwatched`), `last_used` |
 | `file` | one row per `(tree, path)`: git blob, class, language, generated flag, size, indexed time. `tree = 0` is the base checkout; a worktree has rows only where its blob differs from the base's, a NULL blob marking a path it does not have. The only per-tree table |
-| `chunk` | path and `blob` (the content it was cut from), byte and line span, symbol, content `key`, `embed` flag, and `embed_text` (the only copy of a chunk's text, because `chunk_fts` is contentless) |
-| `chunk_fts` | FTS5 over `path, symbols, doc, body`, contentless with `contentless_delete=1`; rowid = `chunk.id`; a trigger removes the row, and the chunk's symbols, with the chunk |
-| `symbol`, `symbol_fts` | defined names with kind, span and lines, signature (`sig`: the definition's lines up to the one that names it, cut before a `{`), `(path, blob)`, chunk and definer (`id` an explicit rowid, so it survives `VACUUM`); a trigram FTS over the names |
-| `ref` | the names a pair's content uses: `(path, blob, name)`, how often (`n`) and the first 8 lines it is used on; `ref_name` (`name, path, blob, n`) finds a name's users and their counts on the index alone (v6) |
+| `chunk` | `parse` (the parse key of the content it was cut from, below; no path), byte and line span, symbol, content `key`, `embed` flag, and `embed_text` (the only copy of a chunk's text, because `chunk_fts` is contentless) |
+| `chunk_fts` | FTS5 over `symbols, doc, body`, contentless with `contentless_delete=1`; rowid = `chunk.id`; a trigger removes the row, and the chunk's symbols, with the chunk |
+| `symbol`, `symbol_fts` | defined names with kind, span and lines, signature (`sig`: the definition's lines up to the one that names it, cut before a `{`), `parse`, chunk and definer (`id` an explicit rowid, so it survives `VACUUM`); a trigram FTS over the names |
+| `ref` | the names a parse key's content uses: `(parse, name)`, how often (`n`) and the first 8 lines it is used on; `ref_name` (`name, parse, n`) finds a name's users and their counts on the index alone |
 | `path_key` | the base's paths that want vectors and their directories (`dir/`), each with its path vector's `key` (v7) |
 | `meta` | `urdr`'s table: the schema version, `chunker_version`, `parse_version`, `built_from` and the like |
 
-**Shared content.** Chunks, symbols and references belong to a `(path, blob)` pair, not to a tree: every `file` row
-that names the pair shares one copy, so sibling worktrees on one line cost one copy of each changed file. A write is by
-content: a row is set, the pair is chunked only when nothing stores it yet, and the pair the row named before is swept
-(its chunks, FTS rows, symbols and references deleted) when no `file` row names it any more. There is no reference counter; the
-`file_path_blob` index answers "is it still named". A query sees a row when the view's `file` row of its path names
-its blob (`blob_V(p) = r.blob`); every route applies that before its `limit`, the base view too, and joins `file` on
-`(tree, path)`. Schema 3 migrates a schema-2 store in place: `chunk` gains `blob` (ids kept), `symbol` is rebuilt
-with `id` set from its old rowid, `file` gets `tree = 0`; the FTS tables are untouched, so nothing is
-re-chunked. Schema 8 drops the store's own `vec` table (v7 and before kept a store's vectors in it): every key is
-embedded again, into the cache. A chunker change or `index::reset` drops every worktree's rows and marks the trees
-`stale`.
+**Shared content (schema 12).** Chunks, symbols and references are keyed by the **parse key**
+`<blob>:<lang>:<generated 0/1>` (`FileRow::parse_key`), not by a path or a tree, and carry no path. The key is more
+than the blob because the rows depend on the language and on the no-embed flag, which come from the path: the same
+bytes under another extension or flag are another parse. Every `file` row with the same key (`file.parse`) shares one
+copy, so sibling worktrees on one line, a rename and a copy cost one copy. A write is by content: a row is set, the
+key is chunked only when nothing stores it yet, and the key the row named before is swept (its chunks, FTS rows,
+symbols and references deleted) when no `file` row names it any more. There is no reference counter; the `file_parse`
+index answers "is it still named". A query reaches content through the file: it joins `file f on f.parse = ROW.parse`
+and keeps the row whose `(tree, path)` is the view's (`seen_through!`: the highest tree among the view's own and the
+base), so the view's predicate is applied before the `limit`, the base view too. A text in two files is one chunk and
+one ranked hit on every route (`META_SQL` and `KEY_CHUNKS_SQL` name its first path). There is no migration: a store of another schema version is deleted and recreated. A chunker
+change or `index::reset` drops every worktree's rows and marks the trees `stale`.
+
+**The token budget (`hrafn::tokens`).** No chunk text reaches the embedding model over the model's stated limit
+(`max_tokens` of its fingerprint record), counted by the model's own tokenizer: the hub's llama engine (`/tokenize`,
+`LocalEngine::count_tokens`, through `TokenCount`, set on the store by `Project::set_token_count`). There is no margin.
+A text of at most `limit - 2` bytes fits whatever the tokenizer says (a token is at least one byte), so only a longer
+text is counted. A file with a chunk over the limit is chunked again with half the character budget until every
+embedded chunk fits (or the budget is 8 characters). Without an engine, or when counting fails, a text over the byte
+bound counts as over.
 
 **Worktree overlays** (`hrafn::overlay`). A worktree T's rows are the paths where its admitted blob differs from the
 base's: a row naming T's blob, or a tombstone (NULL blob) where the base has the path and T does not admit it.
@@ -1229,17 +1238,17 @@ again, and one still changing after three rounds is left to the hint its write s
 `branch` and `seeded_from`; one cut short is simply run again. Tier 1 moves every tree that is not seeding in the same
 transaction as each base change (a tree whose row equals the new base content loses it; a tree with no row gets one
 naming the old content, a tombstone if there was none), so no tree reads a file for it; and tier 1 neither reads nor
-chunks a `(path, blob)` a worktree already stores.
+chunks a parse key a worktree already stores.
 
 **Views.** `hrafn::search(store, query, view, qvec, now)` (`qvec`: the fingerprint's `VectorCache` and the query's
 vector) and `hrafn::lag(store, cache, view)` take a `View`: `Base`,
 or `Tree(id)`, the base with T's rows over it. A path resolves to one `file` row per view (T's over the base's: at
-most two primary-key probes), and a chunk or symbol is seen when that row names its blob; every route (the pinned,
+most two primary-key probes), and a chunk or symbol is seen when that row names its parse key; every route (the pinned,
 name, path, keyword and vector lists, and a hit's metadata) applies it before its `limit`, and the vector scan takes
 the first chunk of a key the view sees. A tombstone hides the base's file; a tree's new file is in that tree only.
 `now` reads the view's root (the caller builds it), so a hit is found again in T's file. The lag is the view's: the
 base's counts the base's content only, and a tree's adds its rows' chunks and takes away the base chunks it
-shadows, read through `chunk_path_blob (path, blob, embed, key)`; its line starts "worktree: N files differ from the
+shadows, read through `chunk_parse (parse, embed, key)`; its line starts "worktree: N files differ from the
 base". `tests/view_query.rs` holds the plan rows: no route scans `chunk`, `symbol` or `file`.
 
 **Worktrees in the hub** (`search::project`). `Project::view_for(root, touched)` resolves a query's root: the main
@@ -1291,6 +1300,7 @@ so one vector serves every repo, clone, branch and worktree that has the text.
 | Table | Holds |
 |---|---|
 | `chunk_vec`, `path_vec` | one quantized vector per key (`key, bits, vec, scale, last_used`): the sign bits, then the int8 values, and their scale (`urdr::graph::search::vec::quantize`) |
+| `meta` `centre` | the mean of the first 256 chunk vectors written (`cache::CENTRE_SAMPLE`), made once per fingerprint: every sign bit, stored or queried, is taken around it (`cache::quantize_around`), and a row that arrives in another source's stored form has its bits taken again from its int8 values. `query::nearest` reads it with the signs and reads the signs again when it changes |
 | `holder` | the repo stores that hold keys: `id` (the store file's stem), the checkout `root`, `live`, `last_refresh` (ms) |
 | `held` | `(holder, kind, key)`: which holder holds which key |
 | `meta` | `urdr`'s table, with `fingerprint` (all 64 hex characters) and its `record` |
@@ -1607,6 +1617,31 @@ One engine for every mode, over one snapshot:
   are asked for; a binary file is skipped and said. The answer is `complete` only when every visible file was searched
   to its end and no limit (10 000) cut it. `edit_set` turns an answer into `(path, blob, range, captures, new_text)`
   (`$1`, `${name}`, `$$` expanded), and `check` names the files a newer snapshot holds at another blob, or not at all.
+- **The n-gram index** (`hrafn::ngram`; one-engine design §3 Layer 1, §3a.4, §3a.9). It only narrows which files the scan
+  reads: `exact::scan_with` takes the candidates of `CodeStore::snapshot_narrowed(view, need)` (the snapshot and the
+  candidates in one read of the store), and the answer is the one `scan` gives. A *gram* is a substring of 3 to 10
+  bytes whose two edge byte pairs both weigh more than every pair inside (`pair_weight`, table version
+  `WEIGHTS_VERSION`; the test looks at the gram alone, so a gram selected in a literal is selected in every text that
+  holds it); texts are indexed by all their grams (`build_all`), a literal is covered by the fewest (`covering`).
+  Grams are over ASCII-folded UTF-8, keyed by a 32-bit FNV-1a hash, so one index serves both cases; a blob holding the
+  Kelvin sign or the long s is `wild` and a candidate of every `Need::Folded` (a case-insensitive reading, or a
+  case-insensitive group of a regex). `need_of_text` takes the literal runs a regex's every match holds (alternations
+  are `Or`, `x*` and classes are nothing); `need_of_pattern` takes a structural pattern's `Pattern::literals()`. Storage
+  is `ngram_seg`, `ngram_blob`, `ngram_post` (schema 11): a segment per batch of whole files, written by the one
+  writer in that batch's transaction (`Content.grams`), merged by level (`Change::MergeNgrams`, fan-out 8, blobs no
+  row names dropped). A blob with no grams (`Entry.indexed` false: written by a path that gives none, or not parsed)
+  is always read; more than 30 % of the indexed blobs qualifying returns no candidates, and the scan reads every file.
+  A new weight table moves the schema version, and the store is rebuilt.
+- **The speed benchmarks** (`crates/hub/hrafn/tests/speed.rs`: `exact_speed_tree`, `exact_speed_chromium`). They time
+  the exact search against the design's budgets on a synthetic tree of 4,000 and of 400,000 files. They are benchmarks,
+  not rows of the timing lane: `#[ignore = "timing: …"]`, absent from `test/timing-rust.txt`, run only on request, alone
+  on the pinned island of the desktop (they read real time, so the user says when):
+  `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p hrafn --test it -- --ignored --nocapture --test-threads 1 speed::`
+  (or one row by its name). A row takes every figure, prints each (a missed budget as a `MISSED:` line) and asserts
+  once at its end, so one run reads them all. The first hit's time is also taken apart: the snapshot taken, the
+  candidate lookup (the segments, each gram's postings with its rows, bytes and ids in the order read, the
+  intersections, the `count(*)`, the names), and the scan (the walk of the snapshot's files, the candidate files' reads,
+  the whole `scan_with`).
 - **The planner** (`search/query`'s `mode`): `text`, `regex` and `pattern` (with `lang`) answer the exact group alone;
   `auto` and `name` (the text as a whole word) put it before the ranked hits; `meaning` is the ranked hits alone. Every
   answer has `epoch` and `complete` (never while a worktree seeds: the base answered), `exact` and `moved`.
@@ -1913,7 +1948,8 @@ hub's clock) without one, and started again, once, when it dies inside a request
   leaves the others' fresh; the cause decides, never a count (a first build or a branch switch is the backlog's).
   `search/query` embeds their missing keys (`hrafn::missing_of`, nothing of the rest) before the vector list, within
   `search.fresh-ms` (150 ms by default, from Task 33's 22–58 ms a key), with a chain of its own past the battery rule; a
-  request still in flight at the limit is dropped, and the lag line adds `N chunks newer than the vectors`. Tier 2
+  request still in flight at the limit is dropped, and the lag line adds `pending: N chunks newer than the vectors` (and `Answer::lag_line` says `vectors: pending: N chunks in M
+  files`, with exact, keyword and symbol results named as current). Tier 2
   embeds them before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits, and
   nothing clears them but their vectors.
 - **A key's failures (`key_state`, F6).** A batch a source fails is cut in halves until the one text it breaks on is
@@ -2017,14 +2053,14 @@ hub's clock) without one, and started again, once, when it dies inside a request
 - **The query (`hrafn::query`).** Lists from the routes, fused by RRF (k = 60): an exact one-identifier query pins its
   definitions first (non-test before test, then by kind); prefix and trigram name matches from the identifier-like
   tokens of a question add a list that is never pinned; a token that names a file adds a path list; `bm25(chunk_fts, 5,
-  5, 2, 1)` ranks identifier phrases on `symbols` and words over `doc` and `body` on the FTS index alone
+  2, 1)` ranks identifier phrases on `symbols` and words over `doc` and `body` on the FTS index alone
   (`KEYWORD_RANK_SQL`, the best 400), and the view's predicate (`VISIBLE_SQL`) is applied to that ranking in order
   until 100 chunks are seen (the ranking is asked again for four times as many when the view hides most of it: still
   filtered before the limit, but only candidates are probed; joining every match first was 80 of 143 ms at 50,000
   chunks, where a common word matches 40,000); vectors are scanned by Hamming
   distance over the sign bits of the cache's chunk vectors whose keys are the store's own, and the nearest 200 keys
   are re-ranked: each key is every place the view
-  sees its text (`KEY_CHUNKS_SQL`: one chunk per `(path, blob)`, at most 8, so a text in two files is two hits), and
+  sees its text (`KEY_CHUNKS_SQL`: one place per chunk row, at most 8, under its first path: a text in two files of one parse key is one hit, as on the keyword route), and
   each place scores `dot8(q, chunk) + PATH_WEIGHT · dot8(q, its path's vector) + DIR_WEIGHT · the best dot8(q, one of
   its directories' vectors)`, the best 50 kept (`Query::path_weight` and `dir_weight`, `hrafn::query`'s constants
   except in an eval that tunes them: both 0.1, the best mean chunk MRR@10 of the four sets' dev halves with Qwen3; a path or directory without a vector adds nothing; each is read once per query,
@@ -2062,6 +2098,35 @@ hub's clock) without one, and started again, once, when it dies inside a request
   checkout's git, indexes them and asks `find_usages` (a text: the search); every listed definition and site must be
   found, and a miss prints per kind with every answer. A pattern the reference queries miss fails this row rather than
   an agent's search; a new pattern gets a case here. Move the pin only by rewriting the cases' lines and sites at it.
+- **The hand-written set (`hrafn::eval::hand`, `eval/drgnx/hand.jsonl`).** Fifty questions about drgnx's own code, written
+  by hand (none names its file or a path), one stratum `hand`, the history sets' row format: `eval run --set hand` runs
+  it with the same runner, and `eval compare` gates a change on it beside the history questions (it keeps a change from
+  being tuned to how commits are worded). Its rows are frozen: a question whose file moved is replaced by a new id.
+  The test `hand_set` holds the shape (50 rows, every answer a file of the tree, no question names its answer) and
+  scores it on fixture answers; the run that uses the model and the GPU is the user's to start.
+- **The reranker (`hrafn::rerank`, `muninn::search::rerank`).** A cross-encoder over the first 30 hits of the fused
+  list (`rerank::apply` puts them in its order, marks them with the route `rerank`, and leaves the answer alone when it
+  fails). The engine is the embedder's own process kind: `LlamaRerank` posts `llama-server --reranking --pooling rank`'s
+  `/v1/rerank` and reads each document's `relevance_score` by `index`. The install's proof (`rerank::check_installable`)
+  asks a known set of three documents and refuses a model whose scores are all alike (a GGUF without its
+  `tokenizer.chat_template.rerank` scores every pair near zero) or whose first-ranked is not the answering one.
+  - **The model** is `hrafn_embed::RERANK_MODEL` (Qwen3-Reranker-0.6B Q8_0 from `ggml-org`, pinned by commit, sha256
+    and size; Apache-2.0). `search/model-download` takes the list `hrafn_embed::engine_pins()` (the embedder's GGUF,
+    then the reranker's), so the consent names both and its total is their sum with the engine asset; both land in the
+    model store as `<models>/<id>/<file>`. The embedder's install row alone says the engine is installed: the reranker
+    is used when its file is there at its size.
+  - **The lane** (`muninn::search::engine::RerankEngine`) is `llama-server --reranking --pooling rank -c 8192 -np 1` on
+    the first member's engine build and GPU (`--device D --split-mode none -ngl 999`), under the hub's limits. A lane
+    with no GPU device is refused with the reason: there is no CPU fallback. It starts at the first request, is proved
+    by `check_installable` at each start (a file that fails is refused until the hub restarts), and its process group is
+    killed when it is dropped or dies and starts again. The pool hands it out (`EnginePool::reranker`).
+  - **The switch** is `search.rerank` (default off, machine setting). On, `search/query` calls
+    `rerank::search_reranked`: the search asks for at least 30 hits, the first 30 are reordered, the answer is cut to
+    `k`, and a failing or absent reranker leaves the fused answer with a notice. Its default is the eval's to set: a
+    significant MRR@10 gain for at most 40 ms added.
+  - **The eval switches** `eval run … --no-centre` (sign bits around zero: `VectorCache::set_centring(false)`) and
+    `--rerank-port N` (a running reranking server, proved first) measure the two policies, so each default is set by a
+    number; the run's text names the policy it was taken with.
 - **The eval (`hrafn::eval`, `ratatoskr search eval`).** `eval gen ROOT` makes questions from the project's own history
   (commit subjects without ticket ids, dropping those that name an identifier; the answer is the top-level forms the
   commit changed, found again at HEAD by name) into `crates/hub/hrafn/eval/<project>/{dev,test}.jsonl`, which are

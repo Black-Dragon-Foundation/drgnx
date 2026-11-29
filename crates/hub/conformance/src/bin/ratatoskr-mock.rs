@@ -1261,6 +1261,38 @@ fn llama_serve(
             log_line(log, &json!({"tokenize": n}));
             Some(json!({"tokens": vec![0; n]}))
         }
+        ("POST", "/v1/rerank") => {
+            // a stand-in for `llama-server --reranking`: a document scores the number of the query's words (longer than
+            // two letters, case folded) it holds; the results list the best first, each with its document's `index`
+            let words = |s: &str| -> Vec<String> {
+                s.split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| w.chars().count() > 2)
+                    .map(str::to_lowercase)
+                    .collect()
+            };
+            let query = words(parsed["query"].as_str().unwrap_or_default());
+            let docs: Vec<String> = parsed["documents"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|d| d.as_str().map(str::to_lowercase))
+                        .collect()
+                })
+                .unwrap_or_default();
+            log_line(log, &json!({"rerank": docs.len()}));
+            let mut scored: Vec<(usize, usize)> = docs
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (i, query.iter().filter(|w| words(d).contains(w)).count()))
+                .collect();
+            scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            Some(json!({
+                "results": scored
+                    .iter()
+                    .map(|(i, s)| json!({"index": i, "relevance_score": *s as f64}))
+                    .collect::<Vec<_>>()
+            }))
+        }
         ("POST", "/v1/embeddings") => {
             let inputs: Vec<String> = match &parsed["input"] {
                 Value::String(s) => vec![s.clone()],

@@ -617,7 +617,8 @@ fn denied_root_refused_and_canary_never_embedded() {
                 .handle()
                 .read(move |c| {
                     Ok(c.query_row(
-                        "select count(*) from chunk where embed_text like ?1 or path like 'org/%'",
+                        "select count(*) from chunk c where c.embed_text like ?1
+                           or exists (select 1 from file f where f.parse = c.parse and f.path like 'org/%')",
                         [&like],
                         |r| r.get(0),
                     )?)
@@ -1159,7 +1160,7 @@ async fn base_names(p: &Project) -> Vec<String> {
         .handle()
         .read(|c| {
             let mut st = c.prepare(
-                "select s.name from symbol s join file f on f.tree = 0 and f.path = s.path and f.blob = s.blob
+                "select s.name from symbol s join file f on f.tree = 0 and f.parse = s.parse
                  order by s.name",
             )?;
             Ok(st

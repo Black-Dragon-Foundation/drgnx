@@ -371,7 +371,7 @@ fn a_new_parse_version_re_derives_without_re_embedding() {
             let s = s.handle().clone();
             async move {
                 s.read(|c| {
-                    let mut q = c.prepare("select key from chunk order by path, start")?;
+                    let mut q = c.prepare("select key from chunk order by parse, start")?;
                     let v = q
                         .query_map([], |r| r.get::<_, Vec<u8>>(0))?
                         .collect::<Result<Vec<_>, _>>()?;
