@@ -2192,6 +2192,354 @@
     {
       "data": {
         "$defs": {
+          "Cause": {
+            "additionalProperties": false,
+            "description": "The change another store's commit caused (data-flow design §8.4): a subscriber applies a change only after it has\napplied its cause.",
+            "properties": {
+              "store": {
+                "$ref": "#/$defs/StoreId"
+              },
+              "version": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "store",
+              "version"
+            ],
+            "type": "object"
+          },
+          "Delta": {
+            "description": "What one commit changed, typed per store. A delta names the entities it wrote, never their rows: a subscriber reads\nthe owner at the change's version (or later) for the rest. Two deltas of one kind join into one, so a large import is\none entry in a ring instead of thousands ([`Delta::join`]).",
+            "oneOf": [
+              {
+                "description": "work.db: records (entities of the graph) written.",
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "kind": {
+                    "const": "records",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ids"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "runtime.db job store: jobs written.",
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "kind": {
+                    "const": "jobs",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ids"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "runtime.db sessions: sessions written.",
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "kind": {
+                    "const": "sessions",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ids"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Settings: keys set.",
+                "properties": {
+                  "keys": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "kind": {
+                    "const": "settings",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "keys"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "history.db: documents whose history grew.",
+                "properties": {
+                  "docs": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "kind": {
+                    "const": "history",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "docs"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "work.db's coordination tables (cards, messages, events, spend, lanes, agents, review marks): rows written, named\n`table:id`.",
+                "properties": {
+                  "kind": {
+                    "const": "coord",
+                    "type": "string"
+                  },
+                  "rows": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "kind",
+                  "rows"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The privacy opt-ins: projects whose opt-in changed.",
+                "properties": {
+                  "kind": {
+                    "const": "privacy",
+                    "type": "string"
+                  },
+                  "projects": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "kind",
+                  "projects"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The plugins: plugins whose approval, switch or hash changed.",
+                "properties": {
+                  "kind": {
+                    "const": "plugins",
+                    "type": "string"
+                  },
+                  "names": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "kind",
+                  "names"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The runners' registry: runners added, removed or changed.",
+                "properties": {
+                  "kind": {
+                    "const": "runners",
+                    "type": "string"
+                  },
+                  "names": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "kind",
+                  "names"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.",
+                "properties": {
+                  "kind": {
+                    "const": "snapshot",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "StoreId": {
+            "description": "A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "One commit as the bus carries it: whose, which instance of the store, which version, what caused it and what it\nwrote. Built by the owner's `transition`, after its commit, and only there.",
+        "properties": {
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Cause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delta": {
+            "$ref": "#/$defs/Delta"
+          },
+          "instance_id": {
+            "description": "The store's instance: made with the file, new when it is made again (a restore, a clone, a reset).",
+            "type": "string"
+          },
+          "store": {
+            "$ref": "#/$defs/StoreId"
+          },
+          "version": {
+            "description": "One more than the commit before it (the store's own counter: work.db's `tx` id, `urdr::version`, Hrafn's epoch).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "store",
+          "instance_id",
+          "version",
+          "delta"
+        ],
+        "title": "Change",
+        "type": "object"
+      },
+      "doc": "a store committed a change, to the connections that subscribed (bus/subscribe) and follow that store: the store, its instance, the version (one more than the commit before), the cause in another store when one is named, and the entities written; in commit order per store, at most once",
+      "name": "bus/change"
+    },
+    {
+      "data": {
+        "$defs": {
+          "Cursor": {
+            "additionalProperties": false,
+            "description": "A subscriber's place in one store: every change after `version` of `instance_id` is still to come.",
+            "properties": {
+              "instance_id": {
+                "type": "string"
+              },
+              "store": {
+                "$ref": "#/$defs/StoreId"
+              },
+              "version": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "store",
+              "instance_id",
+              "version"
+            ],
+            "type": "object"
+          },
+          "Reason": {
+            "description": "Why a cursor can no longer be served from the ring.",
+            "oneOf": [
+              {
+                "const": "behind",
+                "description": "The ring no longer holds that far back, or the subscriber waited too long on a cause.",
+                "type": "string"
+              },
+              {
+                "const": "instance_changed",
+                "description": "The store is another instance than the cursor's (a restore, a clone, a reset), or the cursor is new.",
+                "type": "string"
+              }
+            ]
+          },
+          "StoreId": {
+            "description": "A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "One typed answer to a cursor the bus cannot serve (data-flow design §3, §8.6). `head` is the snapshot handle: the\nsubscriber reads the owner's state at that version or later, and continues from `head`. Nothing is pushed.",
+        "properties": {
+          "head": {
+            "$ref": "#/$defs/Cursor"
+          },
+          "reason": {
+            "$ref": "#/$defs/Reason"
+          },
+          "store": {
+            "$ref": "#/$defs/StoreId"
+          }
+        },
+        "required": [
+          "store",
+          "reason",
+          "head"
+        ],
+        "title": "Resync",
+        "type": "object"
+      },
+      "doc": "a cursor of the connection's bus subscription cannot be served (reason behind: the hub holds no change that far back or the subscriber waited too long on a cause; instance_changed: the store is another instance, or the cursor is new): read the store at head's version or later, and continue from head",
+      "name": "bus/resync"
+    },
+    {
+      "data": {
+        "$defs": {
           "CardChoice": {
             "additionalProperties": false,
             "description": "One answer a card lists.",
@@ -13370,6 +13718,188 @@
         },
         "title": "BudgetTree",
         "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "every store's instance and newest version",
+      "name": "bus/heads",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "Cursor": {
+            "additionalProperties": false,
+            "description": "A subscriber's place in one store: every change after `version` of `instance_id` is still to come.",
+            "properties": {
+              "instance_id": {
+                "type": "string"
+              },
+              "store": {
+                "$ref": "#/$defs/StoreId"
+              },
+              "version": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "store",
+              "instance_id",
+              "version"
+            ],
+            "type": "object"
+          },
+          "StoreId": {
+            "description": "A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`bus/heads`' answer: every store the hub knows, with its instance and its newest version: the snapshot handle a\n`bus/resync` names, for a subscriber that starts from nothing.",
+        "properties": {
+          "heads": {
+            "items": {
+              "$ref": "#/$defs/Cursor"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "heads"
+        ],
+        "title": "Heads",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "follow the stores' changes from these cursors: every change after a cursor comes as a bus/change event in commit order per store, and a cursor the hub cannot serve (it is behind the ring, its store is another instance, or it is new) as one bus/resync naming the head to read a snapshot at; a second call replaces the first",
+      "name": "bus/subscribe",
+      "params": {
+        "$defs": {
+          "Cursor": {
+            "additionalProperties": false,
+            "description": "A subscriber's place in one store: every change after `version` of `instance_id` is still to come.",
+            "properties": {
+              "instance_id": {
+                "type": "string"
+              },
+              "store": {
+                "$ref": "#/$defs/StoreId"
+              },
+              "version": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "store",
+              "instance_id",
+              "version"
+            ],
+            "type": "object"
+          },
+          "StoreId": {
+            "description": "A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`bus/subscribe`'s params: the cursors of the stores to follow, one each. A store the connection has seen nothing of\ntakes `Cursor::start`'s `{instance_id: \"\", version: 0}`: it hears one `bus/resync` to the head, then the changes.\nA second `bus/subscribe` on a connection replaces its first.",
+        "properties": {
+          "cursors": {
+            "items": {
+              "$ref": "#/$defs/Cursor"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cursors"
+        ],
+        "title": "SubscribeParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "Cursor": {
+            "additionalProperties": false,
+            "description": "A subscriber's place in one store: every change after `version` of `instance_id` is still to come.",
+            "properties": {
+              "instance_id": {
+                "type": "string"
+              },
+              "store": {
+                "$ref": "#/$defs/StoreId"
+              },
+              "version": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "store",
+              "instance_id",
+              "version"
+            ],
+            "type": "object"
+          },
+          "StoreId": {
+            "description": "A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`bus/subscribe`'s answer: the cursors the subscription starts from, as the hub took them (a cursor of a store the hub\nhas no change of yet is kept as asked).",
+        "properties": {
+          "cursors": {
+            "items": {
+              "$ref": "#/$defs/Cursor"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cursors"
+        ],
+        "title": "Subscribed",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "stop the connection's bus subscription",
+      "name": "bus/unsubscribe",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "boolean",
+        "type": "boolean"
       },
       "writes": false
     },
