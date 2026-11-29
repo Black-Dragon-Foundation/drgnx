@@ -165,7 +165,7 @@ impl Fixture {
             .read(|c| {
                 let mut st = c.prepare(
                     "select f.tree, f.path, f.blob from file f where f.blob is not null and f.parsed = 1 and not exists
-                       (select 1 from chunk c where c.path = f.path and c.blob = f.blob)",
+                       (select 1 from chunk c where c.parse = f.parse)",
                 )?;
                 Ok(st
                     .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -342,7 +342,7 @@ async fn chunk_ids(s: &CodeStore, path: &str, blob: &str) -> Vec<i64> {
     s.handle()
         .read(move |c| {
             let mut st =
-                c.prepare("select id from chunk where path = ?1 and blob = ?2 order by id")?;
+                c.prepare("select distinct c.id from file f join chunk c on c.parse = f.parse where f.path = ?1 and f.blob = ?2 order by c.id")?;
             Ok(st
                 .query_map([p, b], |r| r.get(0))?
                 .collect::<Result<_, _>>()?)
@@ -686,7 +686,7 @@ fn row_blob_matches_the_bytes_chunked() {
             .handle()
             .read(move |c| {
                 Ok(c.query_row(
-                    "select group_concat(embed_text, '') from chunk where path = 'b.txt' and blob = ?1",
+                    "select group_concat(embed_text, '') from chunk where parse like ?1 || ':%'",
                     [blob],
                     |r| r.get(0),
                 )?)

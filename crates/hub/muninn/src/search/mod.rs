@@ -25,13 +25,14 @@ pub mod packs;
 pub mod power;
 pub mod project;
 pub mod remote;
+pub mod rerank;
 pub mod saved;
 pub mod scope;
 pub mod sources;
 pub mod tei_support;
 pub mod worker;
 
-pub use download::{Consent, DownloadError, download, download_gguf};
+pub use download::{Consent, DownloadError, download, download_gguf, download_pin};
 
 use bifrost::Uri;
 use hrafn::Lag;
@@ -325,6 +326,8 @@ impl Search {
         )));
         let mut lanes: Vec<(String, Arc<dyn engine_pool::Lane>, f64)> = Vec::new();
         let mut identity = None;
+        // the reranking lane: the first member's engine build and GPU, when the reranker's GGUF is installed (at its size)
+        let mut reranker = None;
         for (asset, device) in members {
             let exe = resolved
                 .assets
@@ -332,6 +335,19 @@ impl Search {
                 .find(|s| s.asset == asset)
                 .and_then(|s| s.exe.clone())
                 .ok_or_else(not_installed)?;
+            if reranker.is_none() {
+                let rr = hrafn_embed::RERANK_MODEL;
+                let path = self.models.join(rr.id).join(rr.file);
+                if std::fs::metadata(&path).is_ok_and(|m| m.len() == rr.bytes) {
+                    reranker = Some(Arc::new(engine::RerankEngine::new(engine::RerankSpec {
+                        exe: exe.clone(),
+                        gguf: path,
+                        device: Some(device.clone()),
+                        limits: settings.limits,
+                        systemd: ncpu_systemd.clone(),
+                    })));
+                }
+            }
             let engine = Arc::new(engine::LocalEngine::new(engine::EngineSpec {
                 exe,
                 gguf: engine_install::gguf_path(&self.models, gguf),
@@ -374,7 +390,9 @@ impl Search {
                 tracing::warn!("search: the engine's rates were not saved: {e}");
             }
         });
-        let pool = Arc::new(engine_pool::EnginePool::new(lanes, identity, Some(on_rate)));
+        let pool = Arc::new(
+            engine_pool::EnginePool::new(lanes, identity, Some(on_rate)).with_reranker(reranker),
+        );
         *held = Some(HeldEngine {
             key,
             devices,

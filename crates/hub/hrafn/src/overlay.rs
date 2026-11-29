@@ -29,7 +29,7 @@
 
 use crate::door::{Blob, TreeGit};
 use crate::files::{Config, Probe, listed, listed_unparsed, probe, read_admitted};
-use crate::index::{Built, META_BUILT_FROM, build, known_blobs, row_of};
+use crate::index::{Built, META_BUILT_FROM, build_fitted, known_blobs, row_of};
 use crate::rules::{Admit, RuleSet, Rules, builtin_rules};
 use crate::snapshot::{Applied, Change, Content, content_ids};
 use crate::store::{CodeStore, FileRow, StoreError};
@@ -310,10 +310,13 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
     want.sort_by(|a, b| a.0.cmp(&b.0));
 
     // the whole diff is one batch of the one writer, published at once with the tree's `live` (a seed or re-diff)
-    let pairs: Vec<(String, String)> = want
+    let keys: Vec<(String, String)> = want
         .iter()
         .filter_map(|(p, w)| match w {
-            Want::Row { blob, .. } => Some((p.clone(), blob.clone())),
+            Want::Row { blob, bytes } => {
+                let l = listed(p.clone(), blob.clone(), bytes, facts[p]);
+                Some((p.clone(), row_of(&l).parse_key()?))
+            }
             _ => None,
         })
         .collect();
@@ -322,8 +325,8 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         .handle()
         .read(move |c| {
             let mut s = HashSet::new();
-            for (p, b) in pairs {
-                if !content_ids(c, &p, &b)?.is_empty() {
+            for (p, k) in keys {
+                if !content_ids(c, &k)?.is_empty() {
                     s.insert(p);
                 }
             }
@@ -331,6 +334,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         })
         .await?;
     let view = View::Tree(cx.tree);
+    let counter = cx.store.token_count();
     let mut writes: Vec<Write> = Vec::with_capacity(want.len());
     for (p, w) in want {
         writes.push(match w {
@@ -354,7 +358,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
                     Write::Row(row_of(&l), Some(bytes))
                 } else {
                     out.chunked += 1;
-                    Write::Built(build(&l, &bytes))
+                    Write::Built(build_fitted(&l, &bytes, counter.as_deref()).await)
                 }
             }
         });
@@ -382,6 +386,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
                         chunks: b.chunks.clone(),
                         symbols: b.symbols.clone(),
                         refs: b.refs.clone(),
+                        grams: b.grams.clone(),
                     }),
                     force: false,
                     edit_at: None,
@@ -413,7 +418,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
                     &bytes,
                     !row.generated,
                 );
-                *w = Write::Built(build(&l, &bytes));
+                *w = Write::Built(build_fitted(&l, &bytes, counter.as_deref()).await);
             }
         }
     }

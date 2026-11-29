@@ -23,6 +23,9 @@ use std::time::UNIX_EPOCH;
 
 /// Files rebuilt in one transaction.
 const FILE_BATCH: usize = 64;
+/// ... and the bytes of the files one transaction holds, at most (a single larger file is a batch of its own), so a
+/// batch stays inside the transition budget.
+pub const BATCH_BYTES: usize = 1 << 20;
 
 pub(crate) const META_CHUNKER: &str = "chunker_version";
 /// The parse whose symbols (and later references) the stored rows hold ([`PARSE_VERSION`]).
@@ -39,6 +42,8 @@ pub struct Refresh {
     pub files_changed: u32,
     pub chunks_written: u32,
     pub keys_missing: u32,
+    /// The transactions the pass's files were written in (each bounded in files and in bytes).
+    pub batches: u32,
 }
 
 /// How far behind the index is.
@@ -73,7 +78,19 @@ pub(crate) fn known_blobs(c: &Connection) -> urdr::Result<HashMap<String, String
     Ok(rows)
 }
 
-fn now_secs() -> i64 {
+/// [`known_blobs`] for the pass: a row whose parse is owed (a save wrote it) has no blob here, so the pass writes it again
+/// with its chunks, symbols and references.
+fn known_parsed(c: &Connection) -> urdr::Result<HashMap<String, String>> {
+    let mut q = c.prepare(
+        "select path, case when owed = 1 then '' else blob end from file where tree = 0",
+    )?;
+    let rows = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<HashMap<String, String>, _>>()?;
+    Ok(rows)
+}
+
+pub(crate) fn now_secs() -> i64 {
     stund::wall()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
@@ -111,6 +128,8 @@ pub(crate) struct Built {
     pub(crate) chunks: Vec<ChunkIn>,
     pub(crate) symbols: Vec<SymbolIn>,
     pub(crate) refs: Vec<RefIn>,
+    /// The n-gram index's grams of the bytes (a file listed unparsed is not indexed: its bytes are not read).
+    pub(crate) grams: Option<crate::ngram::Grams>,
 }
 
 /// A listed file's `file` row.
@@ -137,14 +156,48 @@ enum Pending {
 /// L's rows from BYTES: its chunks, symbols and references, none for a file listed unparsed (its bytes are not looked
 /// at).
 pub(crate) fn build(l: &Listed, bytes: &[u8]) -> Built {
+    build_with(l, bytes, BUDGET)
+}
+
+/// [`build`] with a chunk budget of BUDGET non-whitespace characters, then every chunk that is embedded fitted to the
+/// model's tokens (`tokens.rs`): a file with a chunk over the limit is chunked again with half the budget, until each
+/// fits (or the budget is [`MIN_BUDGET`] characters, which fits any limit).
+pub(crate) async fn build_fitted(
+    l: &Listed,
+    bytes: &[u8],
+    counter: Option<&dyn crate::tokens::TokenCount>,
+) -> Built {
+    let limit = counter.map_or(crate::tokens::DEFAULT_LIMIT, |c| c.limit());
+    let mut budget = BUDGET;
+    loop {
+        let b = build_with(l, bytes, budget);
+        if budget <= crate::tokens::MIN_BUDGET {
+            return b;
+        }
+        let mut all = true;
+        for c in b.chunks.iter().filter(|c| c.embed) {
+            if !crate::tokens::fits(&c.embed_text, limit, counter).await {
+                all = false;
+                break;
+            }
+        }
+        if all {
+            return b;
+        }
+        budget /= 2;
+    }
+}
+
+fn build_with(l: &Listed, bytes: &[u8], budget: usize) -> Built {
     let (chunks, symbols, refs) = if l.parsed {
         let text = String::from_utf8_lossy(bytes);
-        chunk_file_refs(&l.path, l.lang, l.generated || !l.embed, &text, BUDGET)
+        chunk_file_refs(&l.path, l.lang, l.generated || !l.embed, &text, budget)
     } else {
         Default::default()
     };
     Built {
         force: false,
+        grams: l.parsed.then(|| crate::ngram::build_all(bytes)),
         row: row_of(l),
         refs: refs
             .into_iter()
@@ -210,8 +263,9 @@ pub fn built_refs(l: &Listed, bytes: &[u8]) -> (Vec<ChunkIn>, Vec<SymbolIn>, Vec
 /// those of the fingerprints tier 2 fills, for `keys_missing`. This is [`crate::state::apply`] with a pass of no
 /// cause of its own (a startup's, now, with no commit), which the hub's passes name.
 ///
-/// Every write is by content: a file's base row is replaced, its `(path, blob)` is chunked only when no row (a
-/// worktree's) has its content already, and the pair the row named before is swept only when no worktree still names
+/// Every write is by content: a file's base row is replaced, its content is chunked only when no row (another path's,
+/// a worktree's) has its parse key already (`FileRow::parse_key`: the blob, its language and its no-embed flag), so a
+/// rename or a branch switch parses nothing, and the key the row named before is swept only when no row still names
 /// it. A chunker change clears every worktree's rows first (they re-seed), so all content is written by the new one.
 /// Each batch's transaction holds whole files: their rows, content and path keys.
 ///
@@ -228,6 +282,7 @@ pub async fn refresh(
         cause: Cause::Startup,
         head: None,
         at: now_secs().saturating_mul(1000),
+        mark: u64::MAX,
     };
     crate::state::apply(store, Ok(listed.to_vec()), read, caches, &pass).await
 }
@@ -275,6 +330,25 @@ pub async fn langs_stale(store: &CodeStore) -> Result<bool, StoreError> {
 /// The page cache tier 1 writes with, in KiB.
 pub const TIER1_CACHE_KIB: u32 = 64 * 1024;
 
+/// CHANGED in batches of whole files, each at most [`FILE_BATCH`] files and [`BATCH_BYTES`] bytes (a file over the bytes
+/// is a batch of its own), so a transaction stays short.
+fn batches_of<'a, 'b>(changed: &'b [&'a Listed]) -> Vec<&'b [&'a Listed]> {
+    let mut out = Vec::new();
+    let (mut from, mut bytes) = (0, 0usize);
+    for (i, l) in changed.iter().enumerate() {
+        let size = usize::try_from(l.size).unwrap_or(usize::MAX);
+        if i > from && (i - from >= FILE_BATCH || bytes.saturating_add(size) > BATCH_BYTES) {
+            out.push(&changed[from..i]);
+            (from, bytes) = (i, 0);
+        }
+        bytes = bytes.saturating_add(size);
+    }
+    if from < changed.len() {
+        out.push(&changed[from..]);
+    }
+    out
+}
+
 async fn refresh_files(
     store: &CodeStore,
     listed: &[Listed],
@@ -293,7 +367,7 @@ async fn refresh_files(
         .handle()
         .read(move |c| {
             Ok((
-                known_blobs(c)?,
+                known_parsed(c)?,
                 known_flags(c)?,
                 urdr::meta(c, META_CHUNKER)?,
                 urdr::meta(c, META_PARSE)?,
@@ -321,8 +395,9 @@ async fn refresh_files(
             .get(&l.path)
             .is_some_and(|g| *g != (l.generated || !l.embed))
     };
-    let built = |l: &Listed, bytes: &[u8]| {
-        let mut b = build(l, bytes);
+    let counter = store.token_count();
+    let built = async |l: &Listed, bytes: &[u8]| {
+        let mut b = build_fitted(l, bytes, counter.as_deref()).await;
         b.force = flipped(l);
         b
     };
@@ -338,17 +413,17 @@ async fn refresh_files(
     let stored: HashSet<String> = if rebuild {
         HashSet::new()
     } else {
-        let pairs: Vec<(String, String)> = changed
+        let keys: Vec<(String, String)> = changed
             .iter()
             .filter(|l| !flipped(l))
-            .map(|l| (l.path.clone(), l.blob.clone()))
+            .filter_map(|l| Some((l.path.clone(), row_of(l).parse_key()?)))
             .collect();
         store
             .handle()
             .read(move |c| {
                 let mut out = HashSet::new();
-                for (p, b) in pairs {
-                    if !content_ids(c, &p, &b)?.is_empty() {
+                for (p, k) in keys {
+                    if !content_ids(c, &k)?.is_empty() {
                         out.insert(p);
                     }
                 }
@@ -365,7 +440,7 @@ async fn refresh_files(
             .is_none_or(|d| <[u8; 32]>::from(Sha256::digest(&bytes)) == d);
         same.then_some(bytes)
     };
-    for batch in changed.chunks(FILE_BATCH) {
+    for batch in batches_of(&changed) {
         let mut pending = Vec::with_capacity(batch.len());
         let mut marks: Vec<(String, Cause)> = Vec::new();
         for l in batch {
@@ -375,11 +450,11 @@ async fn refresh_files(
             }
             // a file listed unparsed is its row alone: nothing of it is read
             if !l.parsed {
-                pending.push(Pending::Built(built(l, &[])));
+                pending.push(Pending::Built(built(l, &[]).await));
                 continue;
             }
             match read(&l.path).map(|b| take(l, b)) {
-                Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes))),
+                Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await)),
                 Ok(None) => {
                     let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                     marks.push((l.path.clone(), cause));
@@ -395,7 +470,9 @@ async fn refresh_files(
         // one batch of whole files; a reused pair swept since it was looked up refuses it: that file is read and
         // chunked after all, and the batch applied again
         loop {
-            let mut changes = base_changes(&pending, rebuild, &stamps);
+            // a row a save wrote after this pass listed the tree is the save's
+            let mut changes = vec![Change::Guard { mark: pass.mark }];
+            changes.extend(base_changes(&pending, rebuild, &stamps));
             changes.extend(marks.iter().map(|(p, cause)| Change::Dirty {
                 path: p.clone(),
                 cause: *cause,
@@ -403,6 +480,7 @@ async fn refresh_files(
             }));
             let missed = match store.apply(changes).await? {
                 Applied::Published { .. } => {
+                    out.batches += 1;
                     out.files_changed += pending.len() as u32;
                     out.chunks_written += pending
                         .iter()
@@ -422,7 +500,7 @@ async fn refresh_files(
             });
             for l in batch.iter().filter(|l| missed.contains(&l.path)) {
                 match read(&l.path).map(|b| take(l, b)) {
-                    Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes))),
+                    Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await)),
                     Ok(None) => {
                         let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                         marks.push((l.path.clone(), cause));
@@ -641,8 +719,8 @@ async fn window_of(
                 let mut by_path = c.prepare(concat!(
                     // (`+c.embed` keeps the planner on the path index; a key's first chunk is found by the key
                     // index, not by grouping every chunk of the store once per path)
-                    "select c.key, c.embed_text, c.path from chunk c
-                     where c.path = ?1 and +c.embed = 1
+                    "select c.key, c.embed_text, f.path from file f cross join chunk c on c.parse = f.parse
+                     where f.tree = 0 and f.path = ?1 and +c.embed = 1
                        and not exists (select 1 from chunk d where d.embed = 1 and d.key = c.key and d.id < c.id)
                        and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
                     not_skipped!("c.key", "0"),
@@ -672,7 +750,9 @@ async fn window_of(
             let mut q = c.prepare(concat!(
                 // (`not indexed`: the chunks in id order from the cursor, stopping at the limit; the planner's
                 // choice, the `embed` index, reads every missing chunk and sorts them)
-                "select c.key, c.embed_text, c.path, c.id from chunk c not indexed
+                "select c.key, c.embed_text,
+                        coalesce((select min(f.path) from file f where f.parse = c.parse), ''), c.id
+                 from chunk c not indexed
                  where c.embed = 1 and c.id > ?2
                    and not exists (select 1 from vc.chunk_vec v where v.key = c.key)
                    and not exists (select 1 from chunk d where d.embed = 1 and d.key = c.key and d.id < c.id)",
@@ -799,6 +879,7 @@ fn base_changes(
                     chunks: b.chunks.clone(),
                     symbols: b.symbols.clone(),
                     refs: b.refs.clone(),
+                    grams: b.grams.clone(),
                 }),
                 rebuild || b.force,
             ),
@@ -827,17 +908,18 @@ pub async fn reset(store: &CodeStore) -> Result<(), StoreError> {
 /// their text, so a scan of the table reads the whole store: 100 ms of every query at 50,000 chunks). They count the
 /// base's content only (a chunk the base's row of its path names), probing `file` by its key per chunk, and the
 /// attached cache's `chunk_vec` by its key.
-pub const LAG_TOTAL_SQL: &str = "select count(*) from chunk c where c.embed = 1
-     and exists (select 1 from file f where f.tree = 0 and f.path = c.path and f.blob = c.blob)";
+pub const LAG_TOTAL_SQL: &str =
+    "select count(*) from file f cross join chunk c on c.parse = f.parse
+     where f.tree = 0 and c.embed = 1";
 pub const LAG_BEHIND_SQL: &str = concat!(
-    "select count(*) from chunk c where c.embed = 1
-     and exists (select 1 from file f where f.tree = 0 and f.path = c.path and f.blob = c.blob)
+    "select count(*) from file f cross join chunk c on c.parse = f.parse
+     where f.tree = 0 and c.embed = 1
      and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
     not_skipped!("c.key", "0")
 );
 pub const LAG_FILES_SQL: &str = concat!(
-    "select count(distinct c.path) from chunk c where c.embed = 1
-     and exists (select 1 from file f where f.tree = 0 and f.path = c.path and f.blob = c.blob)
+    "select count(distinct f.path) from file f cross join chunk c on c.parse = f.parse
+     where f.tree = 0 and c.embed = 1
      and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
     not_skipped!("c.key", "0")
 );
@@ -850,16 +932,16 @@ pub const LAG_TREE_SQL: &str = concat!(
        (select count(*) from file where tree = ?1)
      from (
        select 1 as sign,
-         (select count(*) from chunk c where c.path = t.path and c.blob = t.blob and c.embed = 1) as total,
-         (select count(*) from chunk c where c.path = t.path and c.blob = t.blob and c.embed = 1
+         (select count(*) from chunk c where c.parse = t.parse and c.embed = 1) as total,
+         (select count(*) from chunk c where c.parse = t.parse and c.embed = 1
             and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
     not_skipped!("c.key", "0"),
     ") as behind
        from file t where t.tree = ?1 and t.blob is not null
        union all
        select -1,
-         (select count(*) from chunk c where c.path = b.path and c.blob = b.blob and c.embed = 1),
-         (select count(*) from chunk c where c.path = b.path and c.blob = b.blob and c.embed = 1
+         (select count(*) from chunk c where c.parse = b.parse and c.embed = 1),
+         (select count(*) from chunk c where c.parse = b.parse and c.embed = 1
             and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
     not_skipped!("c.key", "0"),
     ")

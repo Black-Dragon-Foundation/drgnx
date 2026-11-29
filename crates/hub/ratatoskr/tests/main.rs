@@ -25,6 +25,7 @@ mod search_manage;
 mod search_packs;
 mod search_prefer;
 mod search_query;
+mod search_rerank;
 mod search_sources;
 mod search_state;
 mod search_tei_support;

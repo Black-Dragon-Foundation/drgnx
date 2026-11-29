@@ -238,7 +238,10 @@ impl Hub {
                 Some("model"),
             ));
         }
-        let mut items: Vec<(String, u64)> = vec![(gguf.id.to_string(), gguf.bytes)];
+        // the pinned models first (the embedder's GGUF, the reranker's), then this machine's engine assets
+        let pins = hrafn_embed::engine_pins();
+        let mut items: Vec<(String, u64)> =
+            pins.iter().map(|p| (p.id.to_string(), p.bytes)).collect();
         for a in &assets {
             items.push((a.id(), a.bytes));
             if let Some(rt) = a.runtime {
@@ -286,8 +289,17 @@ impl Hub {
             let held = |have: u64| {
                 saman::lock(&state).insert(gguf.id.to_owned(), Progress { have, total });
             };
-            let mut result = super::super::download_gguf(gguf, &models, &base, &held).await;
-            let mut before = gguf.bytes;
+            let mut result: Result<(), super::super::DownloadError> = Ok(());
+            let mut before: u64 = 0;
+            for pin in &pins {
+                if result.is_err() {
+                    break;
+                }
+                let at = before;
+                result =
+                    super::super::download_pin(pin, &models, &base, &|have| held(at + have)).await;
+                before += pin.bytes;
+            }
             for (asset, dir) in assets.iter().zip(&engine_dirs) {
                 if result.is_err() {
                     break;

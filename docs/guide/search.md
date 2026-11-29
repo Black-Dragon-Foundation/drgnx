@@ -63,6 +63,15 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 a file whose name looks like a key or a secret (`*.pem`, `.env`, `id_rsa`) is never in an agent's answer, and a file
 on your deny-list (`personal-notes-deny.json`) is never in any answer.
 
+The text and regex modes read only the files that can hold a match: an index of short byte sequences (sparse n-grams)
+names them, and a file the index does not hold yet (one you just saved) is always read. The index only narrows, so the
+answer is the one a search of every file gives; it is built with the rest of the index and rebuilt with it.
+
+A file you just saved is found by the next text or regex search, with no wait. Its symbols, chunks and references come
+with the next indexing pass, a moment later; until then the other modes (`name`, `meaning`, `symbols`) do not have the
+new version, and the answer says `pending: N saved files not parsed yet`. How it works:
+[Hrafn's exact index and snapshot](../develop/hrafn-index.md).
+
 `find_usages` pages: `k` is the page size, and an answer with more says `next`, a cursor for the next page. A cursor
 is of the index as it was; once a file changed, it is refused, and the first page is asked again.
 
@@ -110,17 +119,19 @@ import, rows of commits your clone does not have are dropped with their vectors.
 and the exact command to run. Run that command (`--consent-bytes N`) to consent and start the download. A wrong number
 is refused with the right command.
 
-The model is 639,150,592 bytes. The engine is the build for your GPU, and the total is the sum:
+The download holds two models, both Apache-2.0 and pinned by their sha256: the embedding model (639,150,592 bytes) and
+the reranker, Qwen3-Reranker-0.6B (639,153,184 bytes; used only when `search.rerank` is on). The engine is the build
+for your GPU, and the total is the sum:
 
 | Your GPU | Engine build | Total download (bytes) |
 |---|---|---|
-| NVIDIA, Linux x64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 1,252,982,236 |
-| NVIDIA, Linux x64, driver 570 to 579 | CUDA 12.8 (plus its runtime libraries) | 1,421,666,499 |
-| NVIDIA, Linux arm64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 1,363,796,812 |
-| AMD, Linux x64, with ROCm 7.x installed | ROCm | 894,679,652 |
-| Apple silicon | Metal | 655,859,017 |
-| Intel, and any GPU the vendor build cannot drive, Linux x64 | Vulkan | 675,033,530 |
-| The same, Linux arm64 | Vulkan | 668,343,524 |
+| NVIDIA, Linux x64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 1,892,135,420 |
+| NVIDIA, Linux x64, driver 570 to 579 | CUDA 12.8 (plus its runtime libraries) | 2,060,819,683 |
+| NVIDIA, Linux arm64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 2,002,949,996 |
+| AMD, Linux x64, with ROCm 7.x installed | ROCm | 1,533,832,836 |
+| Apple silicon | Metal | 1,295,012,201 |
+| Intel, and any GPU the vendor build cannot drive, Linux x64 | Vulkan | 1,314,186,714 |
+| The same, Linux arm64 | Vulkan | 1,307,496,708 |
 
 `ratatoskr doctor` names the build chosen for your machine and why a vendor build was not used (an old driver, no
 `/dev/kfd`, an AMD card outside ROCm's list).
@@ -187,7 +198,8 @@ and for a pause in typing.
 
 A question asked right after an edit embeds the edited files' missing chunks first, within `search.fresh-ms`
 (150 ms by default; 0 turns it off). What doesn't fit is answered from the vectors there are, and the lag line says
-`N chunks newer than the vectors`.
+`pending: N chunks newer than the vectors`. Chunks without a vector yet are never silently missing: the lag line says
+`vectors: pending: N chunks in M files`, and exact, keyword and symbol search already find them.
 
 The engine stays up between requests (`search.engine.keep-warm`, `"always"` by default), so a question costs
 milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. With the default model

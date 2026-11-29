@@ -90,11 +90,22 @@ pub async fn download_gguf(
     base: &Uri,
     progress: &(dyn Fn(u64) + Sync),
 ) -> Result<(), DownloadError> {
-    let url = file_url(base, spec.repo, spec.revision, spec.file)?;
+    download_pin(&spec.pin(), models, base, progress).await
+}
+
+/// The pinned file PIN into `<models>/<id>/` from BASE, as [`download_gguf`] (the hub's model download takes a list of
+/// these: the embedder's GGUF, then the reranker's).
+pub async fn download_pin(
+    pin: &hrafn_embed::Pin,
+    models: &Path,
+    base: &Uri,
+    progress: &(dyn Fn(u64) + Sync),
+) -> Result<(), DownloadError> {
+    let url = file_url(base, pin.repo, pin.revision, pin.file)?;
     fetch_one(
         url,
-        &models.join(spec.id),
-        &spec.model_file(),
+        &models.join(pin.id),
+        &pin.model_file(),
         false,
         progress,
     )

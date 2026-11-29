@@ -476,8 +476,7 @@ fn overlay_predicates_use_indexes() {
                 assert!(!scans, "{line}\n{plan}\n{sql}");
             }
             assert!(
-                plan.contains("PRIMARY KEY (tree=")
-                    || plan.contains("file_path_blob (path=? AND blob=? AND tree=?)"),
+                plan.contains("PRIMARY KEY (tree=") || plan.contains("file_parse (parse=?)"),
                 "file by (tree, path):\n{plan}\n{sql}"
             );
         }

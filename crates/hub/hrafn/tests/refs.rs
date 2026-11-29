@@ -222,11 +222,12 @@ fn a_view_sees_its_own_references_and_the_sweep_takes_them() {
         let left: i64 = s
             .handle()
             .read(|c| {
-                Ok(
-                    c.query_row("select count(*) from ref where path = 'b.rs'", [], |r| {
-                        r.get(0)
-                    })?,
-                )
+                Ok(c.query_row(
+                    "select count(*) from ref r
+                          where not exists (select 1 from file f where f.parse = r.parse)",
+                    [],
+                    |r| r.get(0),
+                )?)
             })
             .await
             .unwrap();

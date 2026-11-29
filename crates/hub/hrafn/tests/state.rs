@@ -95,6 +95,7 @@ fn pass(cause: Cause, at: i64) -> Pass {
         cause,
         head: Some("head".into()),
         at,
+        mark: u64::MAX,
     }
 }
 
@@ -338,7 +339,9 @@ async fn snapshot(
                 Ok(rows)
             };
             let files = pairs("select path, blob from file where tree = 0")?;
-            let chunks = pairs("select distinct path, blob from chunk")?;
+            let chunks = pairs(
+                "select distinct f.path, f.blob from file f join chunk c on c.parse = f.parse where f.tree = 0",
+            )?;
             let mut st = c.prepare("select path from path_key")?;
             let keys = st
                 .query_map([], |r| r.get(0))?

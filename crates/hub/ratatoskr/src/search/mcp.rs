@@ -12,7 +12,7 @@
 //!   root. The question then goes to that worktree, whose view the hub answers from. Any other path is refused, so the
 //!   agent still cannot ask about another project.
 //! - **The text answer** lists each hit as `path:first-last  symbol  [routes]` with a few lines of the chunk, and ends
-//!   with the lag line, e.g. "vectors: 12 files behind (…); keyword and symbol results are current".
+//!   with the lag line, e.g. "vectors: pending: 40 chunks in 12 files (…); exact, keyword and symbol results are current".
 
 use crate::front::Front;
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};

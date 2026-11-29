@@ -27,6 +27,8 @@ pub(crate) struct Signs {
     pub model: String,
     pub dims: usize,
     pub bytes: usize,
+    /// The centre the bits were taken around (`query::centre_tag`; 0: zero): another one reads them again.
+    pub centre: u64,
     pub keys: Vec<[u8; 32]>,
     pub bits: Vec<u8>,
     /// The store's embeddable keys as of the last read.

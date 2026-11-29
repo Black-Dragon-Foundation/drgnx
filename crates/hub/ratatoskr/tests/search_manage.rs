@@ -453,7 +453,11 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
                 .store()
                 .handle()
                 .read(move |c| {
-                    Ok(c.query_row("select key from chunk where path = ?1", [rel], |r| r.get(0))?)
+                    Ok(c.query_row(
+                        "select c.key from file f join chunk c on c.parse = f.parse where f.path = ?1",
+                        [rel],
+                        |r| r.get(0),
+                    )?)
                 })
                 .await
                 .unwrap();

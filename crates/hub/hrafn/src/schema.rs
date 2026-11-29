@@ -9,7 +9,15 @@
 
 /// The schema's version. Bump it with every change to [`SCHEMA`]: a store of another version is rebuilt.
 /// 10: Hrafn h6 (the snapshot owner and the one admission): `file.parsed`, `tree.why`, the `instance` meta row.
-pub const SCHEMA_VERSION: u32 = 10;
+/// 11: Hrafn h7 (the sparse n-gram index): `ngram_seg`, `ngram_blob`, `ngram_post`; its weight table is
+/// [`crate::ngram::WEIGHTS_VERSION`], so a new table moves this version too.
+/// 12: Hrafn h7b (parse rows keyed by blob): `chunk`, `symbol` and `ref` carry `parse` and no path; `file.parse`; the
+/// FTS has no `path` column.
+/// 13: Hrafn speed (the exact-search speed design, `docs/develop/hrafn-index.md`): `ngram_post` is keyed `(gram, seg)` and
+/// carries its count `n`, `wild` is a gram (`-1`), `ngram_blob` has no `wild` column, `ngram_seg` has a state, a blob
+/// count and a merge's cursor; `file` carries the save's `seq`, the parse still `owed` and the file's status
+/// (`dev`, `ino`, `stat_size`, `mtime_ns`, `ctime_ns`, `stat_at`).
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// SQL for a new random (version 4) UUID, lower-case hex in its 8-4-4-4-12 groups.
 macro_rules! new_instance {
@@ -24,8 +32,10 @@ pub(crate) use new_instance;
 ///
 /// - **Views over shared content** (H16 overlay design §3, §9). `tree` registers the worktrees; `file` is the only
 ///   per-tree table (`tree = 0` is the base), and a NULL `blob` in a tree's row marks a path the tree does not have (a
-///   tombstone). Chunks, symbols and references are keyed by `(path, blob)` and shared by every `file` row that names
-///   the pair; the pair's rows go when the last such row goes (the reference sweep, `store::sweep`).
+///   tombstone). Chunks, symbols and references are keyed by the content's `parse` key, the file's blob with the two
+///   things of its path the parse reads, its language and its no-embed flag (`FileRow::parse_key`), so a path and a
+///   branch that hold the same blob share one set of rows and an unchanged blob is never parsed again. The rows go
+///   when the last `file` row naming the key goes (the reference sweep, `snapshot::sweep`). A path is the `file` row's.
 /// - `file.parsed`: 0 for a file listed for the exact modes alone (`files::Listed::parsed`): it has a row and no
 ///   chunks, symbols or references. `file.edit_at`: when an edit's pass wrote the base row.
 /// - `tree.why`: the reason of every state but `live` (`tree::TreeState`).
@@ -35,6 +45,13 @@ pub(crate) use new_instance;
 /// - `chunk_embed` serves the lag's counts on the index alone; `symbol_name_nc` the symbol-name prefix, which `like`
 ///   matches without regard to case; `ref_name` carries the count, so a name's usages rank on the index alone.
 /// - `path_key` names each base path's key (a directory's ends in `/`), which tier 1 keeps with the file rows.
+/// - `ngram_seg`, `ngram_blob` and `ngram_post` are the sparse n-gram index (`ngram`): immutable segments of
+///   delta-encoded blob ids per gram (with their count `n`; `wild` blobs are the gram `-1`), written by the one writer in
+///   the transaction that writes the files' rows. A segment is `building` (a merge's, read by no query), `live` or
+///   `dropped` (merged away, its rows deleted in later chunks); `meta` `ngram_total` is the writer's count of indexed blobs.
+/// - `file.seq`: the watcher's sequence of the save the row holds (a pass keeps it); `file.owed`: the row is a save's and
+///   its chunks, symbols and references come with the next pass; `dev`, `ino`, `stat_size`, `mtime_ns`, `ctime_ns` and
+///   `stat_at` are the file's status when the row's bytes were read and when (git's racy-clean rule, `exact.rs`).
 /// - `dirty` and `key_state` are tier 1's (`state.rs`): the paths changed on disk and not yet written, and the keys a
 ///   source refused alone, per fingerprint.
 /// - `meta` `instance`: a UUID made with the store and again when it is rebuilt (`Change::Reset`), so a reader's
@@ -66,14 +83,23 @@ create table file(
   indexed_at integer not null default 0,
   edit_at integer,
   parsed integer not null default 1,
+  parse text,
+  seq integer not null default 0,
+  owed integer not null default 0,
+  dev integer,
+  ino integer,
+  stat_size integer,
+  mtime_ns integer,
+  ctime_ns integer,
+  stat_at integer,
   primary key(tree, path),
   check (blob is not null or tree > 0)
 ) without rowid;
-create index file_path_blob on file(path, blob);
+create index file_blob on file(blob);
+create index file_parse on file(parse);
 
 create table chunk(
   id integer primary key,
-  path text not null,
   start integer not null,
   end integer not null,
   line_start integer not null,
@@ -82,14 +108,14 @@ create table chunk(
   key blob not null,
   embed integer not null default 1,
   embed_text text not null,
-  blob text not null default ''
+  parse text not null
 );
 create index chunk_key on chunk(key);
-create index chunk_path_blob on chunk(path, blob, embed, key);
-create index chunk_embed on chunk(embed, key, path, blob);
+create index chunk_parse on chunk(parse, embed, key);
+create index chunk_embed on chunk(embed, key, parse);
 
 create virtual table chunk_fts using fts5(
-  path, symbols, doc, body,
+  symbols, doc, body,
   content = '', contentless_delete = 1
 );
 
@@ -97,8 +123,7 @@ create table symbol(
   id integer primary key,
   name text not null,
   kind text not null,
-  path text not null,
-  blob text not null,
+  parse text not null,
   start integer not null,
   end integer not null,
   chunk integer not null,
@@ -111,7 +136,7 @@ create table symbol(
 create index symbol_name on symbol(name);
 create index symbol_name_nc on symbol(name collate nocase);
 create index symbol_chunk on symbol(chunk);
-create index symbol_path_blob on symbol(path, blob);
+create index symbol_parse on symbol(parse);
 
 create virtual table symbol_fts using fts5(
   name,
@@ -130,20 +155,43 @@ create trigger chunk_ad after delete on chunk begin
 end;
 
 create table ref(
-  path text not null,
-  blob text not null,
+  parse text not null,
   name text not null,
   n integer not null,
   lines text not null,
-  primary key(path, blob, name)
+  primary key(parse, name)
 ) without rowid;
-create index ref_name on ref(name, path, blob, n);
+create index ref_name on ref(name, parse, n);
 
 create table path_key(
   path text primary key,
   key blob not null
 ) without rowid;
 create index path_key_key on path_key(key);
+
+create table ngram_seg(
+  id integer primary key,
+  state text not null default 'live' check (state in ('building', 'live', 'dropped')),
+  blobs integer not null default 0,
+  cursor integer,
+  merging integer
+);
+
+create table ngram_blob(
+  id integer primary key autoincrement,
+  blob text not null unique,
+  seg integer not null
+);
+create index ngram_blob_seg on ngram_blob(seg);
+
+create table ngram_post(
+  gram integer not null,
+  seg integer not null,
+  n integer not null,
+  ids blob not null,
+  primary key(gram, seg)
+) without rowid;
+create index ngram_post_seg on ngram_post(seg, gram);
 
 create table dirty(
   path text primary key,

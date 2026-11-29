@@ -62,7 +62,8 @@ async fn chunks_of(s: &CodeStore, path: &str, text: &str) -> i64 {
     s.handle()
         .read(move |c| {
             Ok(c.query_row(
-                "select count(*) from chunk where path = ?1 and embed_text = ?2",
+                "select count(*) from chunk c where c.embed_text = ?2 and exists
+                   (select 1 from file f where f.parse = c.parse and f.path = ?1)",
                 [p, t],
                 |r| r.get::<_, i64>(0),
             )?)

@@ -215,7 +215,7 @@ pub async fn repo_map(store: &CodeStore, view: View, ask: &MapAsk) -> Result<Rep
             let mut loaded: HashMap<u32, Loaded> = HashMap::new();
             for &(f, _) in &cands {
                 if let std::collections::hash_map::Entry::Vacant(v) = loaded.entry(f) {
-                    let entries = entries(c, &g.paths[f as usize], &g.blobs[f as usize])?;
+                    let entries = entries(c, &g.parses[f as usize])?;
                     v.insert(Loaded { entries });
                 }
             }
@@ -330,36 +330,36 @@ pub async fn usages(
             let mut q = c.prepare(crate::refs::COUNTS_SQL)?;
             let mut it = q.query(rusqlite::params![name])?;
             while let Some(r) = it.next()? {
-                let Some(i) = g.node(r.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?) else {
-                    continue;
-                };
-                let (path, blob) = (&g.paths[i as usize], &g.blobs[i as usize]);
-                if blob != r.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?
-                    || !scope.admits(g.class[i as usize].as_str())
-                {
-                    continue;
+                let parse = r.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+                let count: u32 = r.get(1)?;
+                // a key's rows count for every file of the view that holds the content
+                for &i in g.nodes_of(parse) {
+                    let (path, parse) = (&g.paths[i as usize], &g.parses[i as usize]);
+                    if !scope.admits(g.class[i as usize].as_str()) {
+                        continue;
+                    }
+                    let mut n = count;
+                    let mut lines = None;
+                    if defining.contains(path) {
+                        let all = crate::refs::lines(c, parse, &name)?;
+                        let defs = entries(c, parse)?;
+                        let own: Vec<u32> = all
+                            .iter()
+                            .copied()
+                            .filter(|&l| {
+                                !defs
+                                    .iter()
+                                    .any(|d| d.name == name && d.line_start <= l && l <= d.line_end)
+                            })
+                            .collect();
+                        n = n.saturating_sub((all.len() - own.len()) as u32);
+                        lines = Some(own);
+                    }
+                    if n == 0 {
+                        continue;
+                    }
+                    out.push((rank[i as usize] * (1.0 + f64::from(n)).ln(), i, n, lines));
                 }
-                let mut n: u32 = r.get(2)?;
-                let mut lines = None;
-                if defining.contains(path) {
-                    let all = crate::refs::lines(c, path, blob, &name)?;
-                    let defs = entries(c, path, blob)?;
-                    let own: Vec<u32> = all
-                        .iter()
-                        .copied()
-                        .filter(|&l| {
-                            !defs
-                                .iter()
-                                .any(|d| d.name == name && d.line_start <= l && l <= d.line_end)
-                        })
-                        .collect();
-                    n = n.saturating_sub((all.len() - own.len()) as u32);
-                    lines = Some(own);
-                }
-                if n == 0 {
-                    continue;
-                }
-                out.push((rank[i as usize] * (1.0 + f64::from(n)).ln(), i, n, lines));
             }
             // a pair's path is unique in the view, so it settles every tie
             out.sort_by(|a, b| {
@@ -372,10 +372,10 @@ pub async fn usages(
             out.truncate(k.max(1));
             let mut kept = Vec::with_capacity(out.len());
             for (rank, i, n, lines) in out {
-                let (path, blob) = (&g.paths[i as usize], &g.blobs[i as usize]);
+                let (path, parse) = (&g.paths[i as usize], &g.parses[i as usize]);
                 let lines = match lines {
                     Some(l) => l,
-                    None => crate::refs::lines(c, path, blob, &name)?,
+                    None => crate::refs::lines(c, parse, &name)?,
                 };
                 let line = lines.first().copied().unwrap_or(0);
                 kept.push(Usage {
@@ -384,7 +384,7 @@ pub async fn usages(
                     line,
                     lines,
                     n,
-                    enclosing: entries(c, path, blob)?
+                    enclosing: entries(c, parse)?
                         .into_iter()
                         .filter(|d| d.line_start <= line && line <= d.line_end)
                         .min_by_key(|d| (d.line_end - d.line_start, u32::MAX - d.depth))

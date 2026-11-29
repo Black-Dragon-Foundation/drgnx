@@ -373,6 +373,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "Whether the local sources embed on battery.",
     ),
     setting(
+        "search.rerank",
+        S,
+        "Whether the top of a search is reranked by the local reranker (Qwen3-Reranker, on the GPU).",
+    ),
+    setting(
         "search.gpus",
         S,
         "Which GPUs the local engine pool uses: all, top:N or ids:DEVICE,...",
@@ -615,6 +620,8 @@ pub struct RuntimeValues {
     pub search_cache_cap: Option<u64>,
     /// Whether the local sources (the built-in model, the local engine) embed on battery (default: they wait for AC).
     pub search_battery_engine: bool,
+    /// `search.rerank`: Whether the top of a search is reranked by the local reranker (default off: the eval sets it).
+    pub search_rerank: bool,
     /// `search.gpus`: Which GPUs the local engine pool uses: `all`, `top:N` or `ids:DEVICE,...` (none: the fastest only, and `doctor` offers the others).
     pub search_gpus: Option<String>,
     /// `search.battery-gpu`: What the local engine does on battery: `pause` (default), `igpu` (the integrated GPU) or `dgpu` (the chosen GPUs).

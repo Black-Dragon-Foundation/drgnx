@@ -187,6 +187,16 @@ pub fn path_key(path: &str) -> [u8; 32] {
 }
 
 impl FileRow {
+    /// The key of the rows parsed from this file's content (`chunk.parse`, `symbol.parse`, `ref.parse`): its blob, and
+    /// the two things of its path the parse reads, its language and its no-embed flag. So a rename, a copy or a branch
+    /// switch that keeps the three reads the rows already there, and the same bytes under another language or flag are
+    /// their own rows. None: a tombstone, or a file listed unparsed (it has no rows).
+    pub fn parse_key(&self) -> Option<String> {
+        let blob = self.blob.as_deref()?;
+        self.parsed
+            .then(|| format!("{blob}:{}:{}", self.lang, u8::from(self.generated)))
+    }
+
     /// A worktree's tombstone of PATH.
     pub fn tombstone(path: &str) -> FileRow {
         FileRow {
@@ -230,9 +240,13 @@ pub struct CodeStore {
     store: Option<Store>,
     reader: Reader,
     memo: crate::memo::Shared,
-    kept: crate::snapshot::Kept,
+    /// The published snapshot, the read pool and the settings of the reads (`reads.rs`).
+    shared: Arc<crate::reads::Shared>,
     path: PathBuf,
     attached: Attached,
+    /// The embedding model's tokenizer, when the hub has set one (`tokens.rs`): what tier 1 and the overlay fit their
+    /// chunks to.
+    tokens: Mutex<Option<Arc<dyn crate::tokens::TokenCount>>>,
 }
 
 /// `file:PATH?mode=ro`, with what a SQLite URI treats specially percent-encoded.
@@ -294,22 +308,41 @@ impl CodeStore {
     /// tree (no migrations before the launch; [`crate::schema`]).
     pub fn open(path: &Path) -> Result<CodeStore, StoreError> {
         rebuild_if_other_schema(path)?;
-        let (store, handle) = Store::spawn(StoreSpec {
+        let spec = || StoreSpec {
             path: path.to_path_buf(),
             mode: Mode::ReadWrite {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
             migrations: MIGRATIONS,
-        })?;
+        };
+        // a merge a kill cut left a `building` segment: it was never live, and it is gone before anything reads
+        {
+            let c = urdr::open_store(&spec())?;
+            crate::snapshot::drop_building(&c)?;
+        }
+        let (store, handle) = Store::spawn(spec())?;
+        let shared = Arc::new(crate::reads::Shared::open(path)?);
         Ok(CodeStore {
             store: Some(store),
             reader: Reader(handle),
             memo: Default::default(),
-            kept: Default::default(),
+            shared,
             path: path.to_path_buf(),
             attached: Default::default(),
+            tokens: Mutex::new(None),
         })
+    }
+
+    /// The tokenizer the chunks are fitted to from now on (none: the byte bound alone; `tokens.rs`). Files already
+    /// chunked keep their rows: they are fitted when their content next changes.
+    pub fn set_token_count(&self, tokens: Option<Arc<dyn crate::tokens::TokenCount>>) {
+        *saman::lock(&self.tokens) = tokens;
+    }
+
+    /// The tokenizer chunks are fitted to now.
+    pub(crate) fn token_count(&self) -> Option<Arc<dyn crate::tokens::TokenCount>> {
+        saman::lock(&self.tokens).clone()
     }
 
     /// The store's file.
@@ -368,9 +401,9 @@ impl CodeStore {
         &self.reader.0
     }
 
-    /// The snapshots kept beside the store, by view, each at its epoch.
-    pub(crate) fn kept(&self) -> crate::snapshot::Kept {
-        self.kept.clone()
+    /// The published snapshot and the read pool (`reads.rs`).
+    pub(crate) fn shared(&self) -> Arc<crate::reads::Shared> {
+        Arc::clone(&self.shared)
     }
 
     /// What queries keep between two changes of the store (`memo.rs`).
@@ -441,7 +474,7 @@ impl CodeStore {
                 content: Some(Content {
                     chunks,
                     symbols,
-                    refs: Vec::new(),
+                    ..Content::default()
                 }),
                 force: true,
                 edit_at: None,

@@ -24,6 +24,10 @@ pub trait Lane: Send + Sync + 'static {
     fn holding(&self) -> Option<String> {
         None
     }
+    /// TEXT's tokens as its model's tokenizer counts them.
+    fn count<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, Result<usize, EmbedError>> {
+        Box::pin(async { Err(EmbedError("this engine has no tokenizer to ask".into())) })
+    }
 }
 
 /// How much of a new measurement the rate takes.
@@ -101,6 +105,8 @@ pub struct EnginePool {
     members: Vec<Arc<Member>>,
     identity: Identity,
     on_rate: Option<OnRate>,
+    /// The reranking lane on the first member's GPU, when the reranker's GGUF is installed (one-engine design §3 L3.4).
+    reranker: Option<Arc<super::engine::RerankEngine>>,
 }
 
 /// N texts split over WEIGHTS: each gets its share, the rounding going to the largest remainders; the shares sum to N.
@@ -157,7 +163,22 @@ impl EnginePool {
                 .collect(),
             identity,
             on_rate,
+            reranker: None,
         }
+    }
+
+    /// The pool with its reranking lane.
+    pub fn with_reranker(
+        mut self,
+        reranker: Option<Arc<super::engine::RerankEngine>>,
+    ) -> EnginePool {
+        self.reranker = reranker;
+        self
+    }
+
+    /// The reranking lane, when the reranker is installed.
+    pub fn reranker(&self) -> Option<Arc<super::engine::RerankEngine>> {
+        self.reranker.clone()
     }
 
     pub fn identity(&self) -> Identity {
@@ -304,6 +325,19 @@ impl EnginePool {
         best.lane.query(q, instruction).await
     }
 
+    /// TEXT's tokens, counted by a live member (every member runs the same model, so the first one that answers is
+    /// the count).
+    pub async fn count_tokens(&self, text: &str) -> Result<usize, EmbedError> {
+        let mut last = EmbedError("every engine of the pool failed".into());
+        for m in self.alive() {
+            match m.lane.count(text).await {
+                Ok(n) => return Ok(n),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
     pub fn len(&self) -> usize {
         self.members.len()
     }
@@ -351,6 +385,24 @@ impl super::DocEmbedder for EnginePool {
         _overriding: bool,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(EnginePool::embed_docs(self, texts))
+    }
+}
+
+/// The pool's tokenizer as Hrafn's chunker asks for it: the model's own limit, the engine's own count.
+pub struct PoolTokens(pub Arc<EnginePool>);
+
+impl hrafn::TokenCount for PoolTokens {
+    fn limit(&self) -> usize {
+        self.0.identity.record.max_tokens as usize
+    }
+
+    fn count<'a>(&'a self, text: &'a str) -> BoxFuture<'a, std::io::Result<usize>> {
+        Box::pin(async move {
+            self.0
+                .count_tokens(text)
+                .await
+                .map_err(|e| std::io::Error::other(e.0))
+        })
     }
 }
 

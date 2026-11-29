@@ -154,6 +154,9 @@ pub struct Pass {
     pub cause: Cause,
     pub head: Option<String>,
     pub at: i64,
+    /// The watcher's sequence when the pass's listing began: a row whose save is newer (`file.seq` above it) is not
+    /// overwritten by the pass, which listed the file before that save. `u64::MAX`: no guard.
+    pub mark: u64,
 }
 
 /// Why a key is skipped.
@@ -295,7 +298,12 @@ pub(crate) fn dirty_causes(c: &Connection) -> urdr::Result<(HashMap<String, Caus
 /// The end of a pass that served the dirty rows up to stamp SERVED, inside its last transaction: those rows go, and the
 /// pass is `Idle`, unless a change came while it ran (a `Due` newer than the pass stays).
 pub(crate) fn end_pass(c: &Connection, served: i64, pass: &Pass) -> urdr::Result<()> {
-    c.execute("delete from dirty where seq <= ?1", [served])?;
+    // a path whose parse is still owed (a save wrote its row after the pass listed it) stays dirty for the next pass
+    c.execute(
+        "delete from dirty where seq <= ?1
+           and path not in (select path from file where tree = 0 and owed = 1)",
+        [served],
+    )?;
     let next = match read_state(c)? {
         s @ IndexState::Due { at, .. } if at > pass.at => s,
         _ => IndexState::Idle,
@@ -454,7 +462,7 @@ pub async fn fresh_of(
             let mut st = c.prepare(concat!(
                 "select f.path, max(f.edit_at) as at from file f
                  where f.edit_at >= ?1
-                   and exists (select 1 from chunk k where k.path = f.path and k.blob = f.blob and k.embed = 1
+                   and exists (select 1 from chunk k where k.parse = f.parse and k.embed = 1
                                  and not exists (select 1 from vc.chunk_vec v where v.key = k.key)",
                 crate::index::not_skipped!("k.key", "0"),
                 ") group by f.path

@@ -13,19 +13,30 @@
 //! - **Invariants the writer keeps.** A base row's change moves every tree that is not seeding first (H16 overlay design
 //!   §5.1 item 4: a tree's view never moves with the base), and a pair's chunks, symbols and references go when the last
 //!   row naming it goes (the reference sweep).
-//! - **The snapshot.** [`CodeStore::snapshot`] is the published value of a view at the epoch: path → file entry, read
-//!   in one read of the store, so every mode that takes it sees the same bytes. It is kept beside the store keyed by
-//!   the epoch (a version key: a write makes it a miss, never a stale answer).
+//! - **The snapshot.** [`CodeStore::snapshot`] is the published value of a view at the epoch: path → file entry, so
+//!   every mode that takes it sees the same bytes. The base view's value is **write-through** (speed design §2.3): the
+//!   writer derives the next value from the batch's own changes and publishes it right after the commit, in the same
+//!   store-thread job (`published.rs`), so it is never read back from the rows. A worktree's view is read from the rows
+//!   and kept by its epoch (a version key: a write makes it a miss, never a stale answer).
+//! - **The index's writes** are in `snapshot/ngram.rs`: they run in the same transaction as the rows they follow.
+
+mod ngram;
 
 use crate::door::DoorKind;
 use crate::index::{META_BUILT_FROM, META_CHUNKER, META_LANGS, META_PARSE};
+use crate::ngram::merge::MergeStep;
+use crate::published::Effects;
+use crate::reads::Shared;
 use crate::schema::encode_symbol;
 use crate::state::{Cause, IndexState, Pass};
 use crate::store::{ChunkIn, CodeStore, FileRow, RefIn, StoreError, SymbolIn, path_key};
 use crate::tree::{StaleWhy, TreeId, TreeState, View};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::collections::HashSet;
+use std::sync::Arc;
+
+pub use crate::published::{Entry, Fold, Snapshot, Stat};
+pub(crate) use ngram::{drop_building, tier};
 
 /// The meta row of the epoch.
 const META_EPOCH: &str = "epoch";
@@ -38,6 +49,9 @@ pub struct Content {
     pub chunks: Vec<ChunkIn>,
     pub symbols: Vec<SymbolIn>,
     pub refs: Vec<RefIn>,
+    /// What the n-gram index keeps of the file's bytes ([`crate::ngram::build_all`]); none: the blob is not indexed, and
+    /// the exact scan reads it whatever it asks.
+    pub grams: Option<crate::ngram::Grams>,
 }
 
 /// One write to the corpus. The writer applies a batch's changes in order, in one transaction.
@@ -98,12 +112,42 @@ pub enum Change {
         paths: Vec<String>,
         at: i64,
     },
+    /// One step of the index's merge (`ngram/merge.rs`): at most CHUNK grams of each input copied. The index never
+    /// changes what a scan answers, so no epoch moves.
+    Merge { chunk: usize },
+    /// The base rows the next changes of the batch write are a pass's, which listed the tree when the watcher's
+    /// sequence was MARK: a row whose save is newer (`file.seq` above MARK) is left as the save wrote it.
+    Guard { mark: u64 },
+    /// The base row of PATH, when it is at BLOB, was read at AT (nanoseconds) with the status STAT: a scan trusts the
+    /// bytes whose status is it (git's racy-clean rule; the caller checked the window).
+    Stat {
+        path: String,
+        blob: String,
+        stat: Stat,
+        at: i64,
+    },
+    /// A save of PATH (speed design §2.6): VIEW's row written from the bytes the saver read (a blob, a status, the
+    /// grams), its parse owed, in one small segment, unless the row already holds a save at or after SEQ (the watcher's
+    /// sequence, which only grows).
+    Saved {
+        view: View,
+        row: FileRow,
+        grams: Option<crate::ngram::Grams>,
+        stat: Option<(Stat, i64)>,
+        seq: u64,
+    },
+    /// PATH is gone from VIEW (a save found it deleted), unless the row holds a save at or after SEQ.
+    Gone { view: View, path: String, seq: u64 },
 }
 
 /// What one change gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Done,
+    /// A `Saved` or `Gone` the row's own save (or a pass's guard) outranks: nothing written.
+    Refused,
+    /// A `Merge`'s step.
+    Merge(MergeStep),
     /// A `TreeOpen`'s id.
     Tree(TreeId),
     /// A `Put`'s chunk ids of the pair, in order (none for a tombstone).
@@ -132,54 +176,68 @@ impl Applied {
     }
 }
 
-/// One file as a snapshot holds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    pub blob: String,
-    pub class: String,
-    pub lang: String,
-    pub generated: bool,
-    /// Whether its content was parsed (symbols, chunks, vectors): false for a visible text file over the parse cap or
-    /// one `.gitattributes` marks generated or vendored, which only the exact modes read.
-    pub parsed: bool,
-    pub size: u64,
+/// What a planned read of the index gave (speed design §2.1, §2.5): the snapshot, the candidates of the need at the
+/// snapshot's epoch, and the lists the plan read.
+#[derive(Clone, Debug)]
+pub struct Narrowed {
+    pub snap: Arc<Snapshot>,
+    pub narrow: Option<crate::ngram::Candidates>,
+    pub reads: Vec<PlanRead>,
 }
 
-/// A view's files at one epoch: an immutable value, read in one read of the store.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Snapshot {
-    pub epoch: u64,
-    pub view: View,
-    files: BTreeMap<String, Entry>,
+/// One list the plan decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanRead {
+    /// The blobs that hold this gram.
+    Gram(crate::ngram::Gram),
+    /// The blobs that hold a code point a folded match may reach through another byte.
+    Wild,
 }
 
-impl Snapshot {
-    /// PATH's entry.
-    pub fn get(&self, path: &str) -> Option<&Entry> {
-        self.files.get(path)
-    }
+/// A write in flight: readers who find a commit not published yet wait for it while this is held.
+struct Writing(Arc<Shared>);
 
-    /// Every file, by path.
-    pub fn files(&self) -> impl Iterator<Item = (&str, &Entry)> {
-        self.files.iter().map(|(p, e)| (p.as_str(), e))
-    }
-
-    pub fn len(&self) -> usize {
-        self.files.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
+impl Writing {
+    fn begin(shared: &Arc<Shared>) -> Writing {
+        shared.published.begin_write();
+        Writing(Arc::clone(shared))
     }
 }
 
-/// The snapshots kept beside the store, by view, each at its epoch.
-pub(crate) type Kept = Arc<Mutex<HashMap<View, Arc<Snapshot>>>>;
+impl Drop for Writing {
+    fn drop(&mut self) {
+        self.0.published.end_write();
+    }
+}
+
+/// F on the blocking pool (a read of the pool's connections is blocking).
+async fn blocking<R: Send + 'static>(
+    f: impl FnOnce() -> urdr::Result<R> + Send + 'static,
+) -> Result<R, StoreError> {
+    match saman::spawn_blocking("hrafn-read", f).await {
+        Ok(r) => Ok(r?),
+        Err(e) => Err(StoreError::Io(std::io::Error::other(e.to_string()))),
+    }
+}
 
 impl CodeStore {
-    /// The one writer: CHANGES made in one transaction, all or none (see the module doc).
+    /// The one writer: CHANGES made in one transaction, all or none (see the module doc). The base view's next snapshot is
+    /// published in the same store-thread job, after the commit.
     pub async fn apply(&self, changes: Vec<Change>) -> Result<Applied, StoreError> {
-        Ok(self.writer().write(move |c| apply_in(c, &changes)).await?)
+        let shared = self.shared();
+        let _writing = Writing::begin(&shared);
+        let (applied, _) = self
+            .writer()
+            .write_then(
+                move |c| apply_in(c, &changes),
+                move |done| {
+                    if let Some((Applied::Published { epoch, .. }, fx)) = done {
+                        shared.published.publish(*epoch, fx);
+                    }
+                },
+            )
+            .await?;
+        Ok(applied)
     }
 
     /// `VACUUM` (outside a transaction). Chunk ids are `INTEGER PRIMARY KEY` rowids, so they survive, and so does the
@@ -190,6 +248,119 @@ impl CodeStore {
             .read(|c| {
                 c.execute_batch("vacuum")?;
                 Ok(())
+            })
+            .await?)
+    }
+
+    /// VIEW's snapshot ([`CodeStore::snapshot`]) and, in the same read of the store, the indexed blobs that can hold a
+    /// match of NEED, for [`crate::exact::scan_with`]. One read, so every file the
+    /// snapshot calls indexed is in the index the candidates come from. No candidates: the index does not narrow this
+    /// query (NEED asks for nothing the grams can say, or too many blobs qualify), and the scan reads every file.
+    pub async fn snapshot_narrowed(
+        &self,
+        view: View,
+        need: crate::ngram::Need,
+    ) -> Result<(Arc<Snapshot>, Option<crate::ngram::Candidates>), StoreError> {
+        let n = self.snapshot_planned(view, need).await?;
+        Ok((n.snap, n.narrow))
+    }
+
+    /// [`snapshot_narrowed`](Self::snapshot_narrowed) with the lists the plan read. The read runs on a read-only
+    /// connection of the store's pool, in a job of the blocking pool: it needs the store thread for nothing, so a long
+    /// write does not hold a query.
+    pub async fn snapshot_planned(
+        &self,
+        view: View,
+        need: crate::ngram::Need,
+    ) -> Result<Narrowed, StoreError> {
+        let shared = self.shared();
+        blocking(move || shared.planned(view, &need)).await
+    }
+
+    /// How many times a view's snapshot was built by reading every file row (at open, and for a view the owner does not
+    /// write through).
+    pub fn snapshot_reads(&self) -> u64 {
+        self.shared().snapshot_reads()
+    }
+
+    /// A seam for rows: F runs in each planned read after its transaction began and before it looks for its snapshot.
+    pub fn on_read_begin(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.shared().set_hook(Some(Arc::new(f)));
+    }
+
+    /// Fold VIEW's delta into a new base, computed now; none when the delta is under the fold's threshold (the base
+    /// view's only: a worktree's snapshot has no delta).
+    pub async fn fold_begin(&self, view: View) -> Result<Option<Fold>, StoreError> {
+        if view != View::Base {
+            return Ok(None);
+        }
+        let shared = self.shared();
+        let snap = shared.published.current();
+        let due = snap.delta_len() >= shared.fold_min().max(snap.len() / 100);
+        if !due {
+            return Ok(None);
+        }
+        blocking(move || Ok(Some(snap.fold()))).await
+    }
+
+    /// Swap FOLD's base in, keeping the delta entries written after it was computed. The epoch does not move.
+    pub async fn fold_swap(&self, fold: Fold) -> Result<(), StoreError> {
+        self.shared().published.swap(&fold);
+        Ok(())
+    }
+
+    /// The delta size from which a fold is due (default: 1,024 paths or 1% of the base, whichever is more).
+    pub fn set_fold_min(&self, n: usize) {
+        self.shared().set_fold_min(n);
+    }
+
+    /// How many grams of each input a merge step reads ([`crate::ngram::merge::CHUNK`] unless set).
+    pub fn set_merge_chunk(&self, n: usize) {
+        self.shared().set_merge_chunk(n);
+    }
+
+    pub(crate) fn merge_chunk(&self) -> usize {
+        self.shared().merge_chunk()
+    }
+
+    /// The paths whose parse is owed (a save wrote their row; the chunks, symbols and references come with the next
+    /// pass): the parse modes answer "pending" for them.
+    pub async fn owed_paths(&self) -> Result<Vec<String>, StoreError> {
+        Ok(self
+            .handle()
+            .read(|c| {
+                Ok(
+                    c.prepare("select path from file where tree = 0 and owed = 1 order by path")?
+                        .query_map([], |r| r.get(0))?
+                        .collect::<Result<_, _>>()?,
+                )
+            })
+            .await?)
+    }
+
+    /// The index's size: its segments and the blobs they hold (what `doctor` shows, and the merge rows read).
+    pub async fn ngram_stats(&self) -> Result<(u32, u32), StoreError> {
+        Ok(self
+            .handle()
+            .read(|c| {
+                let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, u32>(0));
+                Ok((
+                    n("select count(*) from ngram_seg")?,
+                    n("select count(*) from ngram_blob")?,
+                ))
+            })
+            .await?)
+    }
+
+    /// The index's bytes: the postings and the blob rows (the speed gate's "index size ≤ 1.5× the source").
+    pub async fn ngram_bytes(&self) -> Result<u64, StoreError> {
+        Ok(self
+            .handle()
+            .read(|c| {
+                let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
+                let post = n("select coalesce(sum(length(ids) + 8), 0) from ngram_post")?;
+                let blobs = n("select coalesce(sum(length(blob) + 16), 0) from ngram_blob")?;
+                Ok((post + blobs).max(0) as u64)
             })
             .await?)
     }
@@ -209,28 +380,15 @@ impl CodeStore {
             .unwrap_or_default())
     }
 
-    /// VIEW's snapshot at the epoch now: the one kept for this epoch, else read (the epoch and the rows in one read)
-    /// and kept. A write moves the epoch, so a kept snapshot of an older one is a miss, never a stale answer.
+    /// VIEW's snapshot at the epoch now. The base view's is the one the writer published (no read of the rows); a
+    /// worktree's is read in a transaction of the pool and kept by its epoch (a write moves the epoch, so an older one is
+    /// a miss, never a stale answer).
     pub async fn snapshot(&self, view: View) -> Result<Arc<Snapshot>, StoreError> {
-        let kept = self.kept().clone();
-        Ok(self
-            .handle()
-            .read(move |c| {
-                let epoch = read_epoch(c)?;
-                if let Some(s) = saman::lock(&kept).get(&view)
-                    && s.epoch == epoch
-                {
-                    return Ok(Arc::clone(s));
-                }
-                let s = Arc::new(Snapshot {
-                    epoch,
-                    view,
-                    files: read_files(c, view)?,
-                });
-                saman::lock(&kept).insert(view, Arc::clone(&s));
-                Ok(s)
-            })
-            .await?)
+        let shared = self.shared();
+        match view {
+            View::Base => Ok(shared.published.current()),
+            View::Tree(_) => blocking(move || shared.snapshot(view)).await,
+        }
     }
 }
 
@@ -246,21 +404,49 @@ fn moves_files(ch: &Change) -> bool {
     )
 }
 
-/// The batch in the caller's transaction: every change in order, inside a savepoint that a refused batch rolls back.
-fn apply_in(c: &Connection, changes: &[Change]) -> urdr::Result<Applied> {
+/// What the batch's changes share as they are made: the effects on the base view's files, the pass's guard and the time.
+struct Ctx {
+    fx: Effects,
+    /// A base row whose save is newer than this is not written by a `Put` (a pass's).
+    guard: u64,
+    /// Now, in milliseconds.
+    now: i64,
+}
+
+/// The batch in the caller's transaction: every change in order, inside a savepoint that a refused batch rolls back. The
+/// effects on the base view's files travel with the result to the publish.
+fn apply_in(c: &Connection, changes: &[Change]) -> urdr::Result<(Applied, Effects)> {
     c.execute_batch("savepoint batch")?;
+    let mut ctx = Ctx {
+        fx: Effects::default(),
+        guard: u64::MAX,
+        now: crate::index::now_secs().saturating_mul(1000),
+    };
     let mut outcomes = Vec::with_capacity(changes.len());
     let mut missed = Vec::new();
+    // the batch's parsed blobs are one segment of the index, in this transaction (all or none, as their rows)
+    let grams: Vec<(&str, &crate::ngram::Grams)> = changes
+        .iter()
+        .filter_map(|ch| match ch {
+            Change::Put {
+                row,
+                content: Some(Content { grams: Some(g), .. }),
+                ..
+            } if row.parsed => row.blob.as_deref().map(|b| (b, g)),
+            _ => None,
+        })
+        .collect();
+    ngram::write_segment(c, &grams)?;
     for ch in changes {
-        outcomes.push(change(c, ch, &mut missed)?);
+        outcomes.push(change(c, ch, &mut missed, &mut ctx)?);
     }
     if !missed.is_empty() {
         c.execute_batch("rollback to batch; release batch")?;
-        return Ok(Applied::NeedsContent(missed));
+        return Ok((Applied::NeedsContent(missed), Effects::default()));
     }
     // the one publish point: the epoch is durable (meta, in this transaction) and only ever moves up, a reset included
     let mut epoch = read_epoch(c)?;
-    if changes.iter().any(moves_files) {
+    if changes.iter().any(moves_files) || ctx.fx.moved {
         epoch += 1;
         c.execute(
             "insert or replace into meta(key, value) values (?1, ?2)",
@@ -268,17 +454,39 @@ fn apply_in(c: &Connection, changes: &[Change]) -> urdr::Result<Applied> {
         )?;
     }
     c.execute_batch("release batch")?;
-    Ok(Applied::Published { epoch, outcomes })
+    Ok((Applied::Published { epoch, outcomes }, ctx.fx))
 }
 
-/// VIEW's files: the base's rows, under a worktree's own (its tombstones hide the base's).
-fn read_files(c: &Connection, view: View) -> urdr::Result<BTreeMap<String, Entry>> {
+/// VIEW's files: the base's rows, under a worktree's own (its tombstones hide the base's), with the index's id of each
+/// blob and the status each row was written with.
+pub(crate) fn read_rows(c: &Connection, view: View) -> urdr::Result<Vec<(String, Entry)>> {
     let mut st = c.prepare(
-        "select f.path, f.blob, f.class, f.lang, f.generated, f.parsed, f.size from file f
+        "select f.path, f.blob, f.class, f.lang, f.generated, f.parsed, f.size, f.owed,
+                f.dev, f.ino, f.stat_size, f.mtime_ns, f.ctime_ns,
+                (select n.id from ngram_blob n where n.blob = f.blob) from file f
          where f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)
            and f.blob is not null",
     )?;
     let rows = st.query_map([view.tree()], |r| {
+        let stat = match (
+            r.get::<_, Option<i64>>(8)?,
+            r.get::<_, Option<i64>>(9)?,
+            r.get::<_, Option<i64>>(10)?,
+            r.get::<_, Option<i64>>(11)?,
+            r.get::<_, Option<i64>>(12)?,
+        ) {
+            (Some(dev), Some(ino), Some(size), Some(mtime_ns), Some(ctime_ns)) => Some(Stat {
+                dev: dev as u64,
+                ino: ino as u64,
+                size: size as u64,
+                mtime_ns,
+                ctime_ns,
+            }),
+            _ => None,
+        };
+        let nid = r
+            .get::<_, Option<i64>>(13)?
+            .and_then(|i| u32::try_from(i).ok());
         Ok((
             r.get::<_, String>(0)?,
             Entry {
@@ -288,10 +496,39 @@ fn read_files(c: &Connection, view: View) -> urdr::Result<BTreeMap<String, Entry
                 generated: r.get(4)?,
                 parsed: r.get(5)?,
                 size: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
+                indexed: nid.is_some(),
+                nid,
+                owed: r.get(7)?,
+                stat,
             },
         ))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The entry a base row of ROW makes (its blob's index id looked up now), OWED while its parse is owed, STAT as written.
+fn entry_of(
+    c: &Connection,
+    row: &FileRow,
+    owed: bool,
+    stat: Option<Stat>,
+) -> urdr::Result<Option<Entry>> {
+    let Some(blob) = row.blob.as_deref() else {
+        return Ok(None);
+    };
+    let nid = crate::ngram::seg::id_of(c, blob)?;
+    Ok(Some(Entry {
+        blob: blob.to_string(),
+        class: row.class.clone(),
+        lang: row.lang.clone(),
+        generated: row.generated,
+        parsed: row.parsed,
+        size: row.size,
+        indexed: nid.is_some(),
+        nid,
+        owed,
+        stat,
+    }))
 }
 
 /// The epoch the store holds (0: no batch has moved a file yet).
@@ -302,7 +539,12 @@ pub(crate) fn read_epoch(c: &Connection) -> urdr::Result<u64> {
 }
 
 /// One change; a `Put` whose pair has no content and none given adds its path to MISSED and writes nothing.
-fn change(c: &Connection, ch: &Change, missed: &mut Vec<String>) -> urdr::Result<Outcome> {
+fn change(
+    c: &Connection,
+    ch: &Change,
+    missed: &mut Vec<String>,
+    ctx: &mut Ctx,
+) -> urdr::Result<Outcome> {
     match ch {
         Change::Put {
             view,
@@ -312,6 +554,13 @@ fn change(c: &Connection, ch: &Change, missed: &mut Vec<String>) -> urdr::Result
             edit_at,
         } => {
             let tree = view.tree();
+            // a pass listed this path before a save wrote it: the save stands
+            if tree == 0
+                && ctx.guard != u64::MAX
+                && row_seq(c, 0, &row.path)? > i64::try_from(ctx.guard).unwrap_or(i64::MAX)
+            {
+                return Ok(Outcome::Refused);
+            }
             if tree == 0 {
                 transition(c, &row.path, row.blob.as_deref())?;
             }
@@ -326,15 +575,112 @@ fn change(c: &Connection, ch: &Change, missed: &mut Vec<String>) -> urdr::Result
                 c.prepare("update file set edit_at = ?3 where tree = ?1 and path = ?2")?
                     .execute(params![tree, row.path, at])?;
             }
+            if tree == 0 {
+                ctx.fx.put(row.path.clone(), entry_of(c, row, false, None)?);
+            }
             Ok(Outcome::Chunks(ids))
         }
         Change::Remove { view, path } => {
             if view.tree() == 0 {
                 transition(c, path, None)?;
+                ctx.fx.put(path.clone(), None);
             }
             remove_file_row(c, view.tree(), path)?;
             Ok(Outcome::Done)
         }
+        Change::Guard { mark } => {
+            ctx.guard = *mark;
+            Ok(Outcome::Done)
+        }
+        Change::Stat {
+            path,
+            blob,
+            stat,
+            at,
+        } => {
+            let n = c
+                .prepare(
+                    "update file set dev = ?3, ino = ?4, stat_size = ?5, mtime_ns = ?6, ctime_ns = ?7, stat_at = ?8
+                     where tree = 0 and path = ?1 and blob = ?2",
+                )?
+                .execute(params![
+                    path,
+                    blob,
+                    stat.dev as i64,
+                    stat.ino as i64,
+                    stat.size as i64,
+                    stat.mtime_ns,
+                    stat.ctime_ns,
+                    at
+                ])?;
+            if n > 0 {
+                ctx.fx.stamp(path, blob, Some(*stat));
+            }
+            Ok(Outcome::Done)
+        }
+        Change::Saved {
+            view,
+            row,
+            grams,
+            stat,
+            seq,
+        } => {
+            let tree = view.tree();
+            if row_seq(c, tree, &row.path)? >= *seq as i64 {
+                return Ok(Outcome::Refused);
+            }
+            if tree == 0 {
+                transition(c, &row.path, row.blob.as_deref())?;
+            }
+            if let (true, Some(g), Some(blob)) = (row.parsed, grams.as_ref(), row.blob.as_deref()) {
+                ngram::write_segment(c, &[(blob, g)])?;
+            }
+            // the parse is owed unless the pair has its chunks already (a revert to content stored)
+            let have = match row.parse_key() {
+                Some(k) => !content_ids(c, &k)?.is_empty(),
+                None => true,
+            };
+            write_file_row(c, tree, row)?;
+            let owed = !have;
+            let (s, at) = (stat.map(|s| s.0), stat.map(|s| s.1));
+            c.prepare(
+                "update file set seq = ?3, owed = ?4, edit_at = ?5, dev = ?6, ino = ?7, stat_size = ?8,
+                   mtime_ns = ?9, ctime_ns = ?10, stat_at = ?11 where tree = ?1 and path = ?2",
+            )?
+            .execute(params![
+                tree,
+                row.path,
+                *seq as i64,
+                owed,
+                ctx.now,
+                s.map(|s| s.dev as i64),
+                s.map(|s| s.ino as i64),
+                s.map(|s| s.size as i64),
+                s.map(|s| s.mtime_ns),
+                s.map(|s| s.ctime_ns),
+                at
+            ])?;
+            crate::state::mark(c, &row.path, Cause::Edit, ctx.now)?;
+            if tree == 0 {
+                ctx.fx.put(row.path.clone(), entry_of(c, row, owed, s)?);
+            }
+            ctx.fx.moved = true;
+            Ok(Outcome::Done)
+        }
+        Change::Gone { view, path, seq } => {
+            let tree = view.tree();
+            if row_seq(c, tree, path)? >= *seq as i64 {
+                return Ok(Outcome::Refused);
+            }
+            if tree == 0 {
+                transition(c, path, None)?;
+                ctx.fx.put(path.clone(), None);
+            }
+            remove_file_row(c, tree, path)?;
+            ctx.fx.moved = true;
+            Ok(Outcome::Done)
+        }
+        Change::Merge { chunk } => Ok(Outcome::Merge(ngram::merge_step(c, *chunk)?)),
         Change::TreeOpen {
             key,
             root,
@@ -407,6 +753,8 @@ fn change(c: &Connection, ch: &Change, missed: &mut Vec<String>) -> urdr::Result
             c.execute("delete from ref", [])?;
             c.execute("delete from file", [])?;
             c.execute("delete from path_key", [])?;
+            ngram::clear(c)?;
+            ctx.fx.reset();
             stale_all(c, StaleWhy::Reset)?;
             c.execute(
                 "delete from meta where key in (?1, ?2, ?3, ?4)",
@@ -458,6 +806,16 @@ fn change(c: &Connection, ch: &Change, missed: &mut Vec<String>) -> urdr::Result
             Ok(Outcome::Done)
         }
     }
+}
+
+/// The save sequence TREE's row of PATH holds (0: none, or never saved).
+fn row_seq(c: &Connection, tree: i64, path: &str) -> urdr::Result<i64> {
+    Ok(
+        c.prepare("select seq from file where tree = ?1 and path = ?2")?
+            .query_row(params![tree, path], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0),
+    )
 }
 
 /// Every tree that is not seeding goes stale for WHY.
@@ -517,11 +875,16 @@ fn transition(c: &Connection, path: &str, new: Option<&str>) -> urdr::Result<()>
     Ok(())
 }
 
-/// TREE's row of a file, as it is (`insert or replace`).
+/// TREE's row of a file, as it is: written over the row there, which keeps its save sequence (`seq`) and has no edit
+/// stamp, no owed parse and no status any more (they belonged to the bytes it named before).
 fn insert_row(c: &Connection, tree: i64, f: &FileRow) -> urdr::Result<()> {
     c.prepare(
-        "insert or replace into file(tree, path, blob, class, lang, generated, size, indexed_at, parsed)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "insert into file(tree, path, blob, class, lang, generated, size, indexed_at, parsed, parse)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         on conflict(tree, path) do update set blob = excluded.blob, class = excluded.class, lang = excluded.lang,
+           generated = excluded.generated, size = excluded.size, indexed_at = excluded.indexed_at,
+           parsed = excluded.parsed, parse = excluded.parse, edit_at = null, owed = 0, dev = null, ino = null,
+           stat_size = null, mtime_ns = null, ctime_ns = null, stat_at = null",
     )?
     .execute(params![
         tree,
@@ -532,7 +895,8 @@ fn insert_row(c: &Connection, tree: i64, f: &FileRow) -> urdr::Result<()> {
         f.generated,
         f.size as i64,
         f.indexed_at,
-        f.parsed
+        f.parsed,
+        f.parse_key()
     ])?;
     Ok(())
 }
@@ -551,99 +915,102 @@ pub(crate) fn row_blob(
     })
 }
 
-/// The reference sweep of one pair: `(path, blob)`'s chunks (their FTS rows and symbols go by trigger) and references
-/// are deleted when no `file` row names the pair any more. Whether they went.
-fn sweep(c: &Connection, path: &str, blob: &str) -> urdr::Result<bool> {
+/// TREE's parse key of PATH: none when TREE has no row, or its row has none (a tombstone, an unparsed file). A read.
+fn row_parse(c: &Connection, tree: i64, path: &str) -> urdr::Result<Option<String>> {
+    Ok(
+        c.prepare("select parse from file where tree = ?1 and path = ?2")?
+            .query_row(params![tree, path], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten(),
+    )
+}
+
+/// The reference sweep of one parse key: its chunks (their FTS rows and symbols go by trigger) and references are
+/// deleted when no `file` row names the key any more. Whether they went.
+fn sweep(c: &Connection, parse: &str) -> urdr::Result<bool> {
     let named: bool = c
-        .prepare("select exists(select 1 from file where path = ?1 and blob = ?2)")?
-        .query_row(params![path, blob], |r| r.get(0))?;
+        .prepare("select exists(select 1 from file where parse = ?1)")?
+        .query_row([parse], |r| r.get(0))?;
     if named {
         return Ok(false);
     }
-    c.prepare("delete from chunk where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
-    c.prepare("delete from ref where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
+    c.prepare("delete from chunk where parse = ?1")?
+        .execute([parse])?;
+    c.prepare("delete from ref where parse = ?1")?
+        .execute([parse])?;
     Ok(true)
 }
 
-/// Every pair no `file` row names, swept at once (after a bulk delete of rows).
+/// Every parse key no `file` row names, swept at once (after a bulk delete of rows).
 fn sweep_all(c: &Connection) -> urdr::Result<()> {
     c.execute(
-        "delete from chunk where not exists
-           (select 1 from file f where f.path = chunk.path and f.blob = chunk.blob)",
+        "delete from chunk where not exists (select 1 from file f where f.parse = chunk.parse)",
         [],
     )?;
     c.execute(
-        "delete from ref where not exists
-           (select 1 from file f where f.path = ref.path and f.blob = ref.blob)",
+        "delete from ref where not exists (select 1 from file f where f.parse = ref.parse)",
         [],
     )?;
     Ok(())
 }
 
-/// `(path, blob)`'s chunk ids, in order (empty: the pair has no content stored). A read.
-pub(crate) fn content_ids(c: &Connection, path: &str, blob: &str) -> urdr::Result<Vec<i64>> {
-    let mut st = c.prepare("select id from chunk where path = ?1 and blob = ?2 order by id")?;
+/// PARSE's chunk ids, in order (empty: the key has no content stored). A read.
+pub(crate) fn content_ids(c: &Connection, parse: &str) -> urdr::Result<Vec<i64>> {
+    let mut st = c.prepare("select id from chunk where parse = ?1 order by id")?;
     let ids = st
-        .query_map(params![path, blob], |r| r.get(0))?
+        .query_map([parse], |r| r.get(0))?
         .collect::<Result<Vec<i64>, _>>()?;
     Ok(ids)
 }
 
-/// TREE's row of a file; the pair the row named before is swept.
+/// TREE's row of a file; the parse key the row named before is swept.
 fn write_file_row(c: &Connection, tree: i64, f: &FileRow) -> urdr::Result<()> {
-    let old = row_blob(c, tree, &f.path)?.flatten();
+    let old = row_parse(c, tree, &f.path)?;
     insert_row(c, tree, f)?;
-    if let Some(o) = old.filter(|o| Some(o) != f.blob.as_ref()) {
-        sweep(c, &f.path, &o)?;
+    if let Some(o) = old.filter(|o| Some(o) != f.parse_key().as_ref()) {
+        sweep(c, &o)?;
     }
     Ok(())
 }
 
-/// TREE's row of PATH removed, and its pair swept.
+/// TREE's row of PATH removed, and its parse key swept.
 fn remove_file_row(c: &Connection, tree: i64, path: &str) -> urdr::Result<()> {
-    let old = row_blob(c, tree, path)?.flatten();
+    let old = row_parse(c, tree, path)?;
     c.prepare("delete from file where tree = ?1 and path = ?2")?
         .execute(params![tree, path])?;
     if let Some(o) = old {
-        sweep(c, path, &o)?;
+        sweep(c, &o)?;
     }
     Ok(())
 }
 
-/// `(path, blob)`'s chunks, FTS rows, symbols and references in place of what the pair had. The new chunk ids, in
-/// order.
+/// PARSE's chunks, FTS rows, symbols and references in place of what the key had. The new chunk ids, in order.
 fn write_chunks(
     c: &Connection,
-    path: &str,
-    blob: &str,
+    parse: &str,
     chunks: &[ChunkIn],
     symbols: &[SymbolIn],
     refs: &[RefIn],
 ) -> urdr::Result<Vec<i64>> {
-    c.prepare("delete from chunk where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
-    c.prepare("delete from ref where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
-    let mut insert =
-        c.prepare("insert into ref(path, blob, name, n, lines) values (?1, ?2, ?3, ?4, ?5)")?;
+    c.prepare("delete from chunk where parse = ?1")?
+        .execute([parse])?;
+    c.prepare("delete from ref where parse = ?1")?
+        .execute([parse])?;
+    let mut insert = c.prepare("insert into ref(parse, name, n, lines) values (?1, ?2, ?3, ?4)")?;
     for r in refs {
         let lines: Vec<String> = r.lines.iter().map(u32::to_string).collect();
-        insert.execute(params![path, blob, r.name, r.n, lines.join(" ")])?;
+        insert.execute(params![parse, r.name, r.n, lines.join(" ")])?;
     }
     let mut ids = Vec::with_capacity(chunks.len());
     let mut chunk_insert = c.prepare(
-        "insert into chunk(path, blob, start, end, line_start, line_end, symbol, key, embed, embed_text)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "insert into chunk(parse, start, end, line_start, line_end, symbol, key, embed, embed_text)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
-    let mut fts_insert = c.prepare(
-        "insert into chunk_fts(rowid, path, symbols, doc, body) values (?1, ?2, ?3, ?4, ?5)",
-    )?;
+    let mut fts_insert =
+        c.prepare("insert into chunk_fts(rowid, symbols, doc, body) values (?1, ?2, ?3, ?4)")?;
     for ch in chunks {
         chunk_insert.execute(params![
-            path,
-            blob,
+            parse,
             ch.start,
             ch.end,
             ch.line_start,
@@ -654,26 +1021,19 @@ fn write_chunks(
             ch.embed_text
         ])?;
         let id = c.last_insert_rowid();
-        fts_insert.execute(params![
-            id,
-            path,
-            encode_symbol(&ch.symbols),
-            ch.doc,
-            ch.body
-        ])?;
+        fts_insert.execute(params![id, encode_symbol(&ch.symbols), ch.doc, ch.body])?;
         ids.push(id);
     }
     let mut symbol_insert = c.prepare(
-        "insert into symbol(name, kind, path, blob, start, end, chunk, definer, doc1, line_start, line_end, sig)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        "insert into symbol(name, kind, parse, start, end, chunk, definer, doc1, line_start, line_end, sig)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
     for s in symbols {
         let chunk = ids.get(s.chunk).copied().ok_or(urdr::Error::Aborted)?;
         symbol_insert.execute(params![
             s.name,
             s.kind,
-            path,
-            blob,
+            parse,
             s.start,
             s.end,
             chunk,
@@ -698,15 +1058,11 @@ fn write_version(
     built: Option<(&[ChunkIn], &[SymbolIn], &[RefIn])>,
     force: bool,
 ) -> urdr::Result<Option<Vec<i64>>> {
-    let Some(blob) = f.blob.as_deref() else {
+    let Some(parse) = f.parse_key() else {
         write_file_row(c, tree, f)?;
         return Ok(Some(vec![]));
     };
-    if !f.parsed {
-        write_file_row(c, tree, f)?;
-        return Ok(Some(vec![]));
-    }
-    let have = content_ids(c, &f.path, blob)?;
+    let have = content_ids(c, &parse)?;
     if !have.is_empty() && !force {
         write_file_row(c, tree, f)?;
         return Ok(Some(have));
@@ -715,7 +1071,7 @@ fn write_version(
         return Ok(None);
     };
     write_file_row(c, tree, f)?;
-    write_chunks(c, &f.path, blob, chunks, symbols, refs).map(Some)
+    write_chunks(c, &parse, chunks, symbols, refs).map(Some)
 }
 
 /// The base's `path_key` rows made the set its file rows name: each parsed path whose content wants vectors

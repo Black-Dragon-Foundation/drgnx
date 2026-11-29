@@ -41,8 +41,8 @@ async fn head_of(store: &CodeStore) -> Result<Head, String> {
         .read(|c| {
             let mut by_name: HashMap<String, Vec<(String, String)>> = HashMap::new();
             let mut q = c.prepare(
-                "select s.name, s.path, coalesce(c.symbol, '') from symbol s join chunk c on c.id = s.chunk
-                 join file f on f.tree = 0 and f.path = s.path and f.blob = s.blob",
+                "select s.name, f.path, coalesce(c.symbol, '') from symbol s join chunk c on c.id = s.chunk
+                 join file f on f.tree = 0 and f.parse = s.parse",
             )?;
             for r in q.query_map([], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))

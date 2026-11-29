@@ -416,6 +416,8 @@ struct Inner {
     jobs: Mutex<Vec<crate::clock::Spawned<()>>>,
     /// The history feed is attached.
     fed: std::sync::atomic::AtomicBool,
+    /// The sequence of the saves the main checkout's watcher gave (it only grows): a save's, and a pass's mark.
+    save_seq: std::sync::atomic::AtomicU64,
     /// When the trees were last swept.
     swept: Mutex<Option<tokio::time::Instant>>,
     /// Directories Hrafn watches at most: half of `max_user_watches`.
@@ -543,6 +545,7 @@ impl Project {
                 trees: Mutex::new(HashMap::new()),
                 jobs: Mutex::new(Vec::new()),
                 fed: false.into(),
+                save_seq: 0.into(),
                 swept: Mutex::new(None),
                 watch_budget: Mutex::new(None),
                 listing: Mutex::new(Default::default()),
@@ -885,6 +888,12 @@ impl Project {
         self.inner.wake.notify_one();
     }
 
+    /// The tokenizer the chunks are fitted to (the local engine's, when it is this project's source; none: the byte
+    /// bound alone). Applies to the files chunked from now on.
+    pub fn set_token_count(&self, tokens: Option<Arc<dyn hrafn::TokenCount>>) {
+        self.inner.store.set_token_count(tokens);
+    }
+
     /// `search.battery-engine` as it is now: the local sources run on battery. Applies at the next pass.
     pub fn set_battery_engine(&self, on: bool) {
         let was = self
@@ -1215,8 +1224,8 @@ impl Project {
             .read(|c| {
                 // the base's chunks: the store holds worktrees' content too
                 let mut st = c.prepare(
-                    "select c.path, count(*) from chunk c
-                     join file f on f.tree = 0 and f.path = c.path and f.blob = c.blob group by c.path",
+                    "select f.path, count(*) from file f
+                     join chunk c on c.parse = f.parse where f.tree = 0 group by f.path",
                 )?;
                 let rows = st
                     .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -1752,8 +1761,33 @@ impl Inner {
         }
         let now = now_ms();
         if !saves.is_empty() {
-            let saves: Vec<String> = saves.into_iter().collect();
-            hrafn::state::mark_dirty(&self.store, &saves, Cause::Edit, now).await?;
+            // each save is one small commit with its row, grams and snapshot; what the fast path cannot vouch for is
+            // dirty for the pass, and a change of the rules' or git's own files makes every path's answers due again
+            let saves: Vec<hrafn::save::Save> = saves
+                .into_iter()
+                .map(|path| hrafn::save::Save {
+                    path,
+                    seq: self
+                        .save_seq
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        + 1,
+                })
+                .collect();
+            let ctx = hrafn::save::SaveCtx {
+                root: &self.base,
+                git: &GitCli,
+                door: &GitCli,
+                config: &self.config,
+                allow: &|p: &str| self.allowed(p),
+            };
+            let out = hrafn::save::saved(&self.store, &ctx, &saves).await?;
+            if !out.to_pass.is_empty() {
+                hrafn::state::mark_dirty(&self.store, &out.to_pass, Cause::Edit, now).await?;
+            }
+            if out.full_pass {
+                hrafn::state::mark_due(&self.store, Cause::Git, now).await?;
+            }
+            hrafn::maintain(&self.store).await?;
         }
         if overflow {
             hrafn::state::mark_due(&self.store, Cause::Overflow, now).await?;
@@ -1873,6 +1907,8 @@ impl Inner {
         cause: Option<Cause>,
         listed: Option<Vec<Listed>>,
     ) -> Result<Refresh, ProjectError> {
+        // a row a save wrote after this point is the save's: the pass listed the tree before it
+        let mark = self.save_seq.load(std::sync::atomic::Ordering::SeqCst);
         let built = self.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
         let head = GitCli.head(&self.base).ok();
         let cause = cause.unwrap_or(match &built {
@@ -1908,8 +1944,14 @@ impl Inner {
             cause,
             head,
             at: now_ms(),
+            mark,
         };
         let r = hrafn::state::apply(&self.store, listed, &read, &refs, &pass).await?;
+        hrafn::maintain(&self.store).await?;
+        // the rows the pass wrote are stamped with their files' status once the racy window has passed (git's racy-clean
+        // rule), so a scan trusts their bytes without a hash
+        let now_ns = (clock::wall_secs() * 1e9) as i128;
+        hrafn::save::restamp(&self.store, &self.base, now_ns).await?;
         self.note_recent(saved.iter());
         // the store's live key set, to each cache (MP-21); a fingerprint first proved later is held by tier 2
         for c in &caches {
@@ -2353,12 +2395,14 @@ impl Inner {
     async fn until_missing(self: &Arc<Self>, due: Option<Duration>) {
         let end = due.map(|d| clock::now() + d);
         loop {
-            let watched = saman::lock(&self.events).is_some();
+            // read twice: here only to choose how long to wait, after the wait for whether to take events (a watcher
+            // set while this waited has events a wake's round must take)
+            let watching = saman::lock(&self.events).is_some();
             let left = end.map(|e| e.saturating_duration_since(clock::now()));
             if left.is_some_and(|l| l.is_zero()) {
                 return;
             }
-            let poll = match (watched, left) {
+            let poll = match (watching, left) {
                 (true, Some(l)) => Some(l.min(SAVE_DEBOUNCE)),
                 (true, None) => Some(SAVE_DEBOUNCE),
                 (false, l) => l,
@@ -2375,6 +2419,7 @@ impl Inner {
                     true
                 }
             };
+            let watched = saman::lock(&self.events).is_some();
             if watched {
                 match self.take_events().await {
                     Ok(Some(due)) => match self.refresh_locked(Some(due_cause(&due)), None).await {

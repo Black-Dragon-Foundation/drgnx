@@ -1019,9 +1019,11 @@ fn the_user_guide_states_the_totals() {
         }
         out
     };
+    let rerank = hrafn_embed::RERANK_MODEL.bytes;
     assert!(guide.contains(&group(gguf)), "the model's bytes");
+    assert!(guide.contains(&group(rerank)), "the reranker's bytes");
     for e in ENGINES.iter().filter(|e| e.os != "windows") {
-        let total = group(gguf + e.total_bytes());
+        let total = group(gguf + rerank + e.total_bytes());
         assert!(
             guide.contains(&total),
             "{} costs {total} bytes with the model",
