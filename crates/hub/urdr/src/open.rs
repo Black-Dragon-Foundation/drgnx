@@ -65,13 +65,10 @@ pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
         } => (file_mode, synchronous_full),
     };
     let known = spec.migrations.last().map_or(0, |m| m.0);
-    // An existing file is judged read-only first, so a newer one is refused without a byte written.
-    if spec.path.exists() {
-        let found = migrate::schema(&open_readonly(&spec.path)?)?;
-        if found > known {
-            return Err(Error::NewerSchema { found, known });
-        }
-    } else {
+    // No migrations before launch: a file of another schema is deleted before it is opened (the one decision, here, for
+    // every store), and made again below
+    let reset = reset_on_mismatch(&spec.path, known)?;
+    if !spec.path.exists() {
         // a taken name is fine: another opener made it first
         eitri::create_new(&spec.path, file_mode)?;
     }
@@ -85,7 +82,41 @@ pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
         if synchronous_full { "FULL" } else { "NORMAL" },
     )?;
     migrate::run(&conn, spec.migrations)?;
+    if let Some(found) = reset {
+        // what `ratatoskr doctor` names: the store was made again, and from which schema
+        conn.execute(
+            "insert or replace into meta(key, value) values ('reset', ?1)",
+            [format!("schema {found} to {known}")],
+        )?;
+    }
     Ok(conn)
+}
+
+/// The file at PATH of a schema other than KNOWN, older or newer, is deleted with its `-wal` and `-shm` (never opened for
+/// writing, never kept aside); the schema it had is returned. A missing file, an empty one and one of KNOWN are left.
+fn reset_on_mismatch(path: &Path, known: u32) -> Result<Option<u32>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let found = migrate::schema(&open_readonly(path)?)?;
+    if found == 0 || found == known {
+        return Ok(None);
+    }
+    for ext in ["", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(ext);
+        match std::fs::remove_file(&name) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    tracing::warn!(
+        path = %path.display(),
+        found,
+        known,
+        "a database of another schema was deleted and is made again (no migrations before launch)"
+    );
+    Ok(Some(found))
 }
 
 /// An existing file, read-write, of exactly schema `expect`. Nothing is created, migrated or written: the schema is
