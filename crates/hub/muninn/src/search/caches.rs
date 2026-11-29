@@ -27,7 +27,7 @@ pub struct Caches {
     /// The caches opened, by fingerprint hex (a lock held across an open, so a fingerprint is opened once).
     open: tokio::sync::Mutex<HashMap<String, Arc<VectorCache>>>,
     cap: Mutex<Option<u64>>,
-    last_sweep: Mutex<Option<stund::Pace<tokio::time::Instant>>>,
+    last_sweep: Mutex<Option<stund::Pace>>,
 }
 
 /// Several states' caches in one process, by state directory (a test hub with more than one state): one owner, whose
@@ -139,7 +139,7 @@ impl Caches {
     /// milliseconds): gone holders released, then each open cache collected. How many vectors went; none when not due.
     pub async fn sweep_if_due(
         &self,
-        now: tokio::time::Instant,
+        now: stund::Instant,
         now_ms: i64,
     ) -> Result<Option<u32>, StoreError> {
         {

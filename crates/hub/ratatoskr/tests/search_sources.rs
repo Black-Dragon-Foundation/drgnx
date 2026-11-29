@@ -43,13 +43,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::time::Instant;
+use stund::Instant;
 use urdr::graph::search::{BoxFuture, EmbedError};
 
 const DIMS: usize = 8;
 
 fn t0() -> Instant {
-    Instant::from_std(skuld::origin())
+    Instant::ORIGIN
 }
 
 /// An identity of the tiny test model under another name: its own fingerprint, 8 dims.

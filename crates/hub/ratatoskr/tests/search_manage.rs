@@ -207,7 +207,7 @@ async fn open(
 /// Until tier 2 publishes a state F accepts.
 async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
     let mut rx = p.status();
-    tokio::time::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
+    stund::real::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
         .await
         .unwrap_or_else(|_| panic!("tier 2 never {what}: {:?}", p.status().borrow().tier2))
         .unwrap();
@@ -216,7 +216,7 @@ async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
 /// Until the source has begun N requests.
 async fn until_calls(s: &Gated, n: usize) {
     let mut rx = s.calls.subscribe();
-    tokio::time::timeout(LIMIT, rx.wait_for(|c| *c >= n))
+    stund::real::timeout(LIMIT, rx.wait_for(|c| *c >= n))
         .await
         .unwrap_or_else(|_| panic!("the source got {} requests, not {n}", s.calls()))
         .unwrap();
@@ -875,7 +875,7 @@ fn settled(p: &Project) -> bool {
 
 async fn until_settled(p: &Project) {
     let mut rx = p.status();
-    let got = tokio::time::timeout(LIMIT, async {
+    let got = stund::real::timeout(LIMIT, async {
         loop {
             if settled(p) {
                 return;

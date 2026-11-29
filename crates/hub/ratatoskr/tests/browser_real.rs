@@ -28,10 +28,10 @@ use ratatoskr::browser::Secret;
 use ratatoskr::browser::broker::{self, BrokerCfg, GateFn};
 use ratatoskr::matrix_gate::Gate;
 use serde_json::{Value, json};
+use stund::real::timeout;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::mpsc;
-use tokio::time::timeout;
 
 const RATATOSKR: &str = env!("CARGO_BIN_EXE_ratatoskr");
 /// Playwright MCP in the image, as `ratatoskr-mock cdp-drive` runs it.

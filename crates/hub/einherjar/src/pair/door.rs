@@ -164,7 +164,7 @@ impl SessionPair {
 }
 
 /// When a file's last refusal of a session's write was: a second one within [`REFUSAL_WINDOW`] makes the agent wait.
-type LastRefusal = stund::Pace<tokio::time::Instant>;
+type LastRefusal = stund::Pace;
 
 #[derive(Default)]
 struct St {

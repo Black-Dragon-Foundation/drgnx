@@ -140,7 +140,7 @@ pub enum EngineState {
     /// It may not run, and why, until RETRY_AT (the hub's clock) or its settings change.
     Refused {
         reason: Refusal,
-        retry_at: tokio::time::Instant,
+        retry_at: stund::Instant,
     },
 }
 
@@ -267,7 +267,7 @@ async fn end(mut r: Running) {
 struct Refused {
     reason: Refusal,
     why: String,
-    retry_at: tokio::time::Instant,
+    retry_at: stund::Instant,
 }
 
 /// What callers read, written by the owner alone.
@@ -906,7 +906,7 @@ struct Owner {
     starting: Option<watch::Receiver<bool>>,
     /// The starts begun: the number of the one in flight.
     starts: u64,
-    last_use: tokio::time::Instant,
+    last_use: stund::Instant,
 }
 
 impl Owner {

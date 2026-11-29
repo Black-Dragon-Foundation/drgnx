@@ -379,7 +379,7 @@ mod tests {
                 Matcher::builder().build(),
             )
             .unwrap();
-            let err = tokio::time::timeout(
+            let err = stund::real::timeout(
                 Duration::from_millis(200),
                 up.send(get(&format!("http://127.0.0.1:{port}/"))),
             )

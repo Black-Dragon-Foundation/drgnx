@@ -151,10 +151,10 @@ fn next_due_is_the_wait_to_the_earliest_timer() {
     assert_eq!(clock.next_due(), Some(Duration::from_secs(5)));
 }
 
-/// `real::tokio_instant` is tokio's clock: a test that pauses and advances it moves it.
+/// With no clock installed `stund::Instant` is tokio's: a test that pauses and advances tokio's time moves it.
 #[tokio::test(start_paused = true)]
-async fn the_tokio_instant_follows_tokios_paused_clock() {
-    let a = stund::real::tokio_instant();
+async fn the_instant_follows_tokios_paused_clock_when_none_is_installed() {
+    let a = stund::Instant::now();
     tokio::time::advance(Duration::from_secs(3600)).await;
     assert!(a.elapsed() >= Duration::from_secs(3600));
 }

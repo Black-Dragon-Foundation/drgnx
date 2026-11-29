@@ -110,6 +110,9 @@ pub fn now() -> Duration {
 pub struct Instant(Duration);
 
 impl Instant {
+    /// The clock's origin: a fixed reading, for a pure core's tests that need one point to count from.
+    pub const ORIGIN: Instant = Instant(Duration::ZERO);
+
     /// The installed clock's reading now (see [`now`]).
     pub fn now() -> Instant {
         Instant(now())
@@ -211,14 +214,99 @@ pub fn wall() -> std::time::SystemTime {
 pub mod real {
     use std::time::Duration;
 
-    /// The system's monotonic clock as a `std::time::Instant`.
-    pub fn instant() -> std::time::Instant {
-        std::time::Instant::now()
+    /// A reading of the system's monotonic clock, whatever clock is installed: the only way a crate holds the system's
+    /// time (`std::time::Instant` is named here and nowhere else). Only differences between two of them mean anything.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Instant(std::time::Instant);
+
+    impl Instant {
+        /// The system's monotonic clock now.
+        pub fn now() -> Instant {
+            Instant(std::time::Instant::now())
+        }
+
+        /// The time since this reading.
+        pub fn elapsed(&self) -> Duration {
+            self.0.elapsed()
+        }
+
+        /// The time from EARLIER to this reading; zero when EARLIER is later.
+        pub fn saturating_duration_since(&self, earlier: Instant) -> Duration {
+            self.0.saturating_duration_since(earlier.0)
+        }
+
+        /// The time from EARLIER to this reading; zero when EARLIER is later.
+        pub fn duration_since(&self, earlier: Instant) -> Duration {
+            self.saturating_duration_since(earlier)
+        }
+
+        /// The time from EARLIER to this reading, or `None` when EARLIER is later.
+        pub fn checked_duration_since(&self, earlier: Instant) -> Option<Duration> {
+            self.0.checked_duration_since(earlier.0)
+        }
+
+        /// This reading moved on by D, or `None` on overflow.
+        pub fn checked_add(&self, d: Duration) -> Option<Instant> {
+            self.0.checked_add(d).map(Instant)
+        }
     }
 
-    /// The monotonic time of tokio's own clock: the system's, or the paused one inside a test that paused tokio's time.
-    pub fn tokio_instant() -> tokio::time::Instant {
-        tokio::time::Instant::now()
+    impl std::ops::Add<Duration> for Instant {
+        type Output = Instant;
+        fn add(self, d: Duration) -> Instant {
+            Instant(self.0 + d)
+        }
+    }
+
+    impl std::ops::AddAssign<Duration> for Instant {
+        fn add_assign(&mut self, d: Duration) {
+            self.0 += d;
+        }
+    }
+
+    impl std::ops::Sub<Duration> for Instant {
+        type Output = Instant;
+        fn sub(self, d: Duration) -> Instant {
+            Instant(self.0 - d)
+        }
+    }
+
+    impl std::ops::Sub<Instant> for Instant {
+        type Output = Duration;
+        fn sub(self, earlier: Instant) -> Duration {
+            self.0 - earlier.0
+        }
+    }
+
+    /// The system's monotonic clock now.
+    pub fn instant() -> Instant {
+        Instant::now()
+    }
+
+    /// F, or [`super::Elapsed`] once D has passed on tokio's clock (the system's, or the paused one inside a test that
+    /// paused tokio's time), whatever clock is installed: for a limit on something outside the process.
+    pub async fn timeout<F: std::future::Future>(
+        d: Duration,
+        f: F,
+    ) -> Result<F::Output, super::Elapsed> {
+        tokio::time::timeout(d, f).await.map_err(|_| super::Elapsed)
+    }
+
+    /// Ticks every PERIOD of tokio's clock, the first at once; a late tick moves the next ones.
+    pub fn interval(period: Duration) -> Interval {
+        let mut t = tokio::time::interval(period);
+        t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        Interval(t)
+    }
+
+    /// See [`interval`].
+    pub struct Interval(tokio::time::Interval);
+
+    impl Interval {
+        /// Waits for the next tick.
+        pub async fn tick(&mut self) {
+            self.0.tick().await;
+        }
     }
 
     /// The system's time of day, whatever clock is installed: for the base a virtual clock itself starts from.

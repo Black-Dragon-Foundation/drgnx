@@ -139,7 +139,20 @@ clippy = [
     "std::time::SystemTime::now",
     "std::thread::sleep",
     "tokio::time::sleep",
+    "tokio::time::sleep_until",
+    "tokio::time::timeout",
+    "tokio::time::timeout_at",
+    "tokio::time::interval",
+    "tokio::time::interval_at",
     "tokio::time::Instant::now",
+]
+# one clock (the hub's is `stund::Instant`, the system's `stund::real::Instant`): a time type of std or tokio is named
+# only in stund, so a stored time is a `stund::Instant`, a `stund::Deadline` or a `stund::Pace`
+clippy_types = [
+    "std::time::Instant",
+    "tokio::time::Instant",
+    "tokio::time::Interval",
+    "tokio::time::Sleep",
 ]
 scan = ["no-calendar-math"]
 conformance = "crates/hub/stund/tests/conformance.rs"

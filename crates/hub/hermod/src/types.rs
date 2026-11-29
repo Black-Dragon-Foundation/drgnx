@@ -5,7 +5,9 @@ use crate::schema::v1;
 use serde_json::Value;
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use stund::real::Instant;
 
 pub use v1::{
     AgentCapabilities, AuthMethod, ClientCapabilities as ClientCaps, ContentBlock, McpServer,

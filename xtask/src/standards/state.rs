@@ -487,16 +487,12 @@ fn instant_wrappers(file: &syn::File) -> Vec<String> {
 }
 
 /// Every path segment name in a type: `HashMap<String, (Instant, u8)>` gives HashMap, String, Instant, u8.
-/// The two stated time types (`stund::Deadline`, `stund::Pace`) stand for themselves: what they are built on is not
-/// listed, so a stored time that is one of them is not an `Instant` held in a collection.
 fn type_idents(ty: &syn::Type) -> Vec<String> {
     struct Idents(Vec<String>);
     impl<'ast> Visit<'ast> for Idents {
         fn visit_path_segment(&mut self, s: &'ast syn::PathSegment) {
             self.0.push(s.ident.to_string());
-            if s.ident != "Deadline" && s.ident != "Pace" {
-                visit::visit_path_segment(self, s);
-            }
+            visit::visit_path_segment(self, s);
         }
     }
     let mut v = Idents(Vec::new());

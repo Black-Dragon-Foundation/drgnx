@@ -767,21 +767,21 @@ fn send_status(sink: &dyn Sink, open: &Open, state: &str, cell: Option<&str>, qu
 
 /// How many tails may go out in a second: a window that opens at the first and counts.
 pub(crate) struct Budget {
-    start: tokio::time::Instant,
+    start: stund::Pace,
     sent: usize,
 }
 
 impl Budget {
-    pub(crate) fn new(now: tokio::time::Instant) -> Budget {
+    pub(crate) fn new(now: stund::Instant) -> Budget {
         Budget {
-            start: now,
+            start: stund::Pace::sent_at(now),
             sent: 0,
         }
     }
 
     /// Whether another may go at NOW.
-    pub(crate) fn allowed(&mut self, now: tokio::time::Instant) -> bool {
-        if now.duration_since(self.start) >= Duration::from_secs(1) {
+    pub(crate) fn allowed(&mut self, now: stund::Instant) -> bool {
+        if self.start.ready(now, Duration::from_secs(1)) {
             *self = Budget::new(now);
         }
         self.sent < TAILS_PER_SEC
@@ -793,7 +793,7 @@ impl Budget {
 }
 
 /// A cell's pace: when its tail was last sent, or its output last shown (a [`stund::Pace`], not a cache).
-type Stamp = stund::Pace<tokio::time::Instant>;
+type Stamp = stund::Pace;
 
 /// The task of one kernel.
 struct Pump {

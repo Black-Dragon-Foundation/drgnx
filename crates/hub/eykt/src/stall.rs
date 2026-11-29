@@ -15,7 +15,9 @@ use std::borrow::Cow;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use stund::real::Instant;
 
 // The task names live with the concurrency standard (`saman::stall`); the watchdog and the hub's spawn read them here.
 use saman::stall::holders;

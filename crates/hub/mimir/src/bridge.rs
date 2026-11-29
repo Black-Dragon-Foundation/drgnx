@@ -508,7 +508,7 @@ struct Waiting {
     call: bool,
     modern: bool,
     /// When it is given up on.
-    until: stund::Deadline<Instant>,
+    until: stund::Deadline,
 }
 
 enum Ev<T> {

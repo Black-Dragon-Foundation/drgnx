@@ -4,8 +4,8 @@ use super::session::{self, End, Op, Proc, Request, Sig, Start, Stop, Update};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use stund::Instant;
 use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::time::Instant;
 use vor::mock::{Log, Mock, Script};
 
 /// How the fake adapter process ends.

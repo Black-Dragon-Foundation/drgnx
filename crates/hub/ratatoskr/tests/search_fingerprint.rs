@@ -384,7 +384,7 @@ fn wrong_dims_are_refused_on_write() {
         let f = project(vec![e as Arc<dyn DocEmbedder>]).await;
         f.project.start_tier2();
         let mut rx = f.project.status();
-        let why = tokio::time::timeout(
+        let why = stund::real::timeout(
             std::time::Duration::from_secs(60),
             rx.wait_for(|s| matches!(s.tier2, Tier2::Failed { .. })),
         )

@@ -294,7 +294,7 @@ type Said = (u64, Option<(u64, String, Vec<i32>, Option<String>)>);
 
 /// The DRM clients as the last look read them, and when: the next look measures the busy time between the two.
 struct Sample {
-    at: std::time::Instant,
+    at: stund::real::Instant,
     clients: Vec<Client>,
 }
 

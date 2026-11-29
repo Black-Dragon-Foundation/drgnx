@@ -28,11 +28,11 @@ use ferja::sidecar;
 use gleipnir::net::host::parse_target;
 use gleipnir::net::proxy::{self, Listener, ProxyConfig, SystemResolver};
 use sha2::{Digest, Sha256};
+use stund::real::timeout;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::unix::pipe;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{mpsc, watch};
-use tokio::time::timeout;
 
 const PX: &str = env!("CARGO_BIN_EXE_drgnx-px");
 const STREAMS: usize = 64;

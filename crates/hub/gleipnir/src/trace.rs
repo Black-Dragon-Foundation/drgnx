@@ -32,7 +32,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use stund::real::Instant;
 
 /// The wrapper finds the supervisor's socket here.
 pub const SOCK_ENV: &str = "GLEIPNIR_TRACE_SOCK";

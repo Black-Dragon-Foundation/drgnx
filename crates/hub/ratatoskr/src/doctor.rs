@@ -717,7 +717,7 @@ fn summary(v: &Value) -> String {
 /// hung one ends with the process.
 struct BoundedCheck {
     rx: std::sync::mpsc::Receiver<Check>,
-    started: std::time::Instant,
+    started: stund::real::Instant,
     limit: Duration,
 }
 

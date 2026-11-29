@@ -122,7 +122,7 @@ fn a_runner_is_told_the_jobs_folder_inside_its_tree() {
 /// is an event the subscription already holds. The deadline only bounds a failure.
 async fn ended(r: &Runner, id: &str) -> ExecRow {
     let mut events = r.subscribe();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    stund::real::timeout(Duration::from_secs(30), async {
         loop {
             let row = r.get(id).expect("the job");
             if !matches!(row.status, ExecStatus::Running | ExecStatus::Queued) {
@@ -252,7 +252,7 @@ fn a_stop_on_the_test_clock_answers_an_end_recorded_after_its_first_look() {
         .await;
         saman::lock(&inner.finishing).remove(&id);
         inner.finish(&id).await;
-        let row = tokio::time::timeout(Duration::from_secs(10), stop)
+        let row = stund::real::timeout(Duration::from_secs(10), stop)
             .await
             .expect("the stop answers without an advance")
             .unwrap()
@@ -274,7 +274,7 @@ fn a_stop_on_the_test_clock_whose_end_never_comes_fails_naming_the_job() {
         let id = r.start(s).await.unwrap();
         let inner = r.inner.get().unwrap().clone();
         saman::lock(&inner.finishing).insert(id.clone());
-        let answer = tokio::time::timeout(Duration::from_secs(20), inner.clone().stop(&id))
+        let answer = stund::real::timeout(Duration::from_secs(20), inner.clone().stop(&id))
             .await
             .expect("the stop answers once its real-time bound runs out");
         let e = answer.expect_err("no end came, so no row");
@@ -1402,7 +1402,7 @@ fn a_job_on_a_full_machine_is_queued_and_starts_when_a_slot_frees() {
             .unwrap();
         // the first job holds the only slot until the gate is written, below: a start that waited for the slot would wait
         // for ever (the deadline only bounds that failure)
-        let second = tokio::time::timeout(
+        let second = stund::real::timeout(
             Duration::from_secs(30),
             r.start(agents(d.path(), "echo second")),
         )
@@ -1662,12 +1662,12 @@ fn waiting_for_a_process_ends_with_the_process() {
         child.kill().unwrap();
         child.wait().unwrap();
         // the deadlines here only bound a failure
-        tokio::time::timeout(Duration::from_secs(30), waiter)
+        stund::real::timeout(Duration::from_secs(30), waiter)
             .await
             .expect("the wait ended with the process")
             .unwrap();
         // a pid that is not that process (reused) is not waited on
-        tokio::time::timeout(
+        stund::real::timeout(
             Duration::from_secs(30),
             wait_gone(std::process::id() as i32, 1),
         )
@@ -2567,7 +2567,7 @@ async fn run_to_done(r: &Runner, cwd: &Path, script: &str) -> String {
         .start(spec(Starter::User, cwd, script, Duration::from_secs(30)))
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    stund::real::timeout(Duration::from_secs(30), async {
         loop {
             match events.recv().await {
                 Ok(JobEvent::Done(d)) if d.id == id => return,

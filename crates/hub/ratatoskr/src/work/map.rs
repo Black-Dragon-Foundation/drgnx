@@ -532,7 +532,7 @@ pub struct Map {
     strip: Mutex<Vec<String>>,
     /// The front, for a session a step or presence names before its first snapshot reached the map.
     front: OnceLock<Weak<Front>>,
-    origin: OnceLock<tokio::time::Instant>,
+    origin: OnceLock<stund::Instant>,
     /// What Detail reads of the plans' forecasts: the forecast of each plan's newest job, filled in the background (a read of the
     /// job store and the history), so the editor never waits for it.
     forecasts: Mutex<budget_detail::ForecastCache>,

@@ -1501,7 +1501,7 @@ mod drill {
         name: &str,
         runners: &[&str],
         set: usize,
-        clock: &dyn Fn() -> std::time::Instant,
+        clock: &dyn Fn() -> stund::real::Instant,
     ) -> std::time::Duration {
         let mut d = Drill::new(name, runners[0], "dedicated");
         d.a_set = true;

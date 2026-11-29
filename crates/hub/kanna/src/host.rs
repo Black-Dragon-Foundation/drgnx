@@ -29,7 +29,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use stund::real::Instant;
 
 use heimdall::codec::{FrameDecoder, HEADER_LEN, KIND_CDP, KIND_CONTROL, Nul};
 use serde_json::{Value, json};

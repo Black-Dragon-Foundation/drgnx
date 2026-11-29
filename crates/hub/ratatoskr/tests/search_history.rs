@@ -896,7 +896,7 @@ async fn project(
 /// Until tier 2 publishes a state F accepts.
 async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
     let mut rx = p.status();
-    tokio::time::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
+    stund::real::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
         .await
         .unwrap_or_else(|_| panic!("tier 2 never {what}: {:?}", p.status().borrow().tier2))
         .unwrap();

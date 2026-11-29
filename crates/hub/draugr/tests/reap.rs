@@ -8,8 +8,8 @@ use draugr::{
 };
 use std::sync::Mutex;
 use std::time::Duration;
+use stund::real::timeout;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::time::timeout;
 
 /// No reap in these tests may take longer (SIGKILL after 2 s, a 5 s wait after that).
 const LIMIT: Duration = Duration::from_secs(20);

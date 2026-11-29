@@ -199,7 +199,7 @@ fn a_real_wait_is_waited_for_and_one_that_lasts_is_named() {
         assert!(a.busy.is_empty(), "{a:?}");
         assert_eq!(waiting(ms(100), &[]).await, ["job:watch"]);
         // an allowed origin is not waited for (the bound would fail the test's own), and is still named
-        let allowed = tokio::time::timeout(
+        let allowed = stund::real::timeout(
             Duration::from_secs(10),
             waiting(Duration::from_secs(60), &["job:watch".into()]),
         )
@@ -297,7 +297,7 @@ fn what_is_in_flight_outside_is_waited_for() {
         );
         n.store(0, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
-            tokio::time::timeout(
+            stund::real::timeout(
                 Duration::from_secs(10),
                 settle_real(Duration::from_secs(60), &[])
             )
@@ -495,7 +495,7 @@ fn a_real_wait_that_never_ends_holds_the_barrier_until_the_callers_deadline() {
             real(std::future::pending::<()>()).await;
         });
         advance(Duration::ZERO).await;
-        let r = tokio::time::timeout(BUSY_AFTER + Duration::from_secs(2), barrier()).await;
+        let r = stund::real::timeout(BUSY_AFTER + Duration::from_secs(2), barrier()).await;
         assert!(r.is_err(), "the barrier answered {r:?}");
     });
 }

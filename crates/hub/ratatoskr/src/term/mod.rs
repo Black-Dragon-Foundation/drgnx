@@ -958,7 +958,7 @@ fn epoch_ms() -> u64 {
 
 /// Milliseconds on the hub's clock.
 fn mono_ms() -> u64 {
-    static START: OnceLock<tokio::time::Instant> = OnceLock::new();
+    static START: OnceLock<stund::Instant> = OnceLock::new();
     let start = *START.get_or_init(crate::clock::now);
     crate::clock::now().duration_since(start).as_millis() as u64
 }

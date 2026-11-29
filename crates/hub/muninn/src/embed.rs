@@ -32,9 +32,9 @@ use norn::store::{CoordDb, CoordError};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::time::Duration;
+use stund::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::time::Instant;
 use urdr::graph::search::{BoxFuture, EmbedError, Embedder, vec_put, vec_skip, vec_stale};
 use urdr::graph::{Class, TxMeta};
 
@@ -1361,7 +1361,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_round_starts_after_a_quiet_minute() {
-        let t0 = Instant::from_std(skuld::origin());
+        let t0 = Instant::ORIGIN;
         let mut t = Timer::new(t0);
         assert!(!t.due(0, t0 + IDLE / 2));
         assert!(t.due(0, t0 + IDLE));
@@ -1455,7 +1455,7 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let db = CoordDb::spawn(dir.path().join("work.db"));
             claimed_job(&db).await;
-            let t0 = Instant::from_std(skuld::origin());
+            let t0 = Instant::ORIGIN;
             let mut t = Timer::new(t0);
             let mut by_writes = Timer::new(t0);
             let (w0, x0) = counts(&db);
@@ -1497,7 +1497,7 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let db = CoordDb::spawn(dir.path().join("work.db"));
             claimed_job(&db).await;
-            let t0 = Instant::from_std(skuld::origin());
+            let t0 = Instant::ORIGIN;
             let mut t = Timer::new(t0);
             let (_, x0) = counts(&db);
             assert!(!t.due(x0, t0));
@@ -1556,7 +1556,7 @@ pub(crate) mod tests {
                 model: model.to_owned(),
                 up: std::sync::atomic::AtomicBool::new(up),
                 calls: Default::default(),
-                at: std::sync::Mutex::new(Instant::from_std(skuld::origin())),
+                at: std::sync::Mutex::new(Instant::ORIGIN),
             }
         }
 
@@ -1656,7 +1656,7 @@ pub(crate) mod tests {
             chain.sync(&["tei:tei".to_owned(), "builtin".to_owned()]);
             let mut changes = Vec::new();
             let mut reads = 0;
-            let now = Instant::from_std(skuld::origin());
+            let now = Instant::ORIGIN;
             let out = fill_chain(
                 &db,
                 &[&tei, &builtin],
@@ -1784,7 +1784,7 @@ pub(crate) mod tests {
             let db = CoordDb::spawn(dir.path().join("work.db"));
             put(&db, "task:a", None, "one", json!({})).await;
             let tei = Toy::new("tei:tei", false);
-            let t0 = Instant::from_std(skuld::origin());
+            let t0 = Instant::ORIGIN;
             let mut d = Driver::new(t0);
             let deny = allow_all(dir.path());
             ticks(&mut d, &db, &[&tei], &deny, 0, t0, t0 + MIN * 60 * 13).await;
@@ -1811,7 +1811,7 @@ pub(crate) mod tests {
             put(&db, "task:a", None, "one", json!({})).await;
             put(&db, "task:b", None, "two", json!({})).await;
             let (tei, builtin) = (Toy::new("tei:tei", false), Toy::new("builtin", true));
-            let t0 = Instant::from_std(skuld::origin());
+            let t0 = Instant::ORIGIN;
             let mut d = Driver::new(t0);
             let deny = allow_all(dir.path());
             // TEI down: the built-in model fills; its probes at +1 and +6 min fail
@@ -1875,7 +1875,7 @@ pub(crate) mod tests {
                 .await;
             }
             let (a, b) = (Toy::new("tei:a", false), Toy::new("ollama:b:m", false));
-            let t0 = Instant::from_std(skuld::origin());
+            let t0 = Instant::ORIGIN;
             let mut d = Driver::new(t0);
             let deny = allow_all(dir.path());
             // the first round reads its batch and both fail it
@@ -1899,7 +1899,7 @@ pub(crate) mod tests {
             let db = CoordDb::spawn(dir.path().join("work.db"));
             put(&db, "task:a", None, "one", json!({})).await;
             let tei = Toy::new("tei:tei", false);
-            let t0 = Instant::from_std(skuld::origin());
+            let t0 = Instant::ORIGIN;
             let mut d = Driver::new(t0);
             let deny = allow_all(dir.path());
             // 60 failing minutes: one change (it went down), whatever the probes
@@ -1926,7 +1926,7 @@ pub(crate) mod tests {
             let db = CoordDb::spawn(dir.path().join("work.db"));
             put(&db, "task:a", None, "one", json!({})).await;
             let tei = Toy::new("tei:tei", false);
-            let t0 = Instant::from_std(skuld::origin());
+            let t0 = Instant::ORIGIN;
             let mut d = Driver::new(t0);
             let deny = allow_all(dir.path());
             ticks(&mut d, &db, &[&tei], &deny, 0, t0, t0 + MIN * 2).await;

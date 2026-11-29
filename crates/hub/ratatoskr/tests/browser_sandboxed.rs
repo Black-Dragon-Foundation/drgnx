@@ -649,7 +649,7 @@ fn everything_is_gone_after_the_session() {
         );
         // the agent ends: so does its session
         eitri::fs::write(wt.join("go"), "").unwrap();
-        let status = tokio::time::timeout(Duration::from_secs(20), child.wait())
+        let status = stund::real::timeout(Duration::from_secs(20), child.wait())
             .await
             .unwrap_or_else(|_| {
                 panic!("the agent's exit ended no sandbox\n{}", child.stderr_tail())

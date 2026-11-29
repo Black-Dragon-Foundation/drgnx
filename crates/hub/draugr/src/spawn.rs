@@ -955,12 +955,12 @@ mod tests {
             // The blocking thread retires after 100 ms idle; a child forked there would get SIGKILL as the thread
             // exits. Wait for the retirement itself: the runtime says it is stopping, and its /proc entry goes after
             // the kernel has sent the signals of its exit. (The deadline only bounds a failure.)
-            let tid = tokio::time::timeout(Duration::from_secs(30), stopped.recv())
+            let tid = stund::real::timeout(Duration::from_secs(30), stopped.recv())
                 .await
                 .expect("the blocking thread retired within 30 s")
                 .expect("the runtime is running");
             let entry = format!("/proc/self/task/{tid}");
-            tokio::time::timeout(Duration::from_secs(30), async {
+            stund::real::timeout(Duration::from_secs(30), async {
                 while std::path::Path::new(&entry).exists() {
                     tokio::task::yield_now().await;
                 }

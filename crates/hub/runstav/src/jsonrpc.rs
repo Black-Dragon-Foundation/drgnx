@@ -5,7 +5,7 @@ use crate::line;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::time::Instant;
+use stund::Instant;
 
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
@@ -161,7 +161,7 @@ pub struct Pending<T> {
 /// A request in flight: its value and the time it is given up.
 #[derive(Debug)]
 struct Due<T> {
-    deadline: stund::Deadline<Instant>,
+    deadline: stund::Deadline,
     value: T,
 }
 
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn pending_ends_once() {
-        let t0 = skuld::origin();
+        let t0 = stund::Instant::ORIGIN;
         let mut p: Pending<&str> = Pending::new();
         assert!(
             p.insert(Id::Num(1), t0 + Duration::from_secs(1), "a")

@@ -32,7 +32,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use stofn::origin::{HoldSource, Origin};
-use tokio::time::Instant;
 
 /// The most steps a slice carries.
 pub const SLICE_MAX: u64 = 50;
@@ -65,7 +64,7 @@ fn debounce() -> Duration {
 
 struct Mgr {
     since_tx: i64,
-    last: Option<stund::Pace<Instant>>,
+    last: Option<stund::Pace>,
 }
 
 #[derive(Default)]

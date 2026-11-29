@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::time::Instant; // the hub clock's (`crate::clock::now`)
+use stund::Instant; // the hub clock's (`crate::clock::now`)
 
 /// How many recent searches a project keeps.
 pub const RECENT_MAX: usize = 50;
@@ -52,7 +52,7 @@ struct Project {
 struct Pending {
     spec: SearchSpec,
     /// When it was offered: the [`PAUSE`] counts from here.
-    at: stund::Pace<Instant>,
+    at: stund::Pace,
 }
 
 impl Project {

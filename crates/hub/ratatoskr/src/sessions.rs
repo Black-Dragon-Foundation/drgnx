@@ -318,8 +318,8 @@ pub const SLOW_OPEN: Duration = Duration::from_secs(1);
 /// [`SLOW_OPEN`]: where a late answer spent its time is then in the hub's log.  One that is still running after
 /// [`SLOW_OPEN`] says so at that time, with the last stage it finished: a request that never ends leaves its place.
 struct Stages {
-    start: std::time::Instant,
-    last: std::time::Instant,
+    start: stund::real::Instant,
+    last: stund::real::Instant,
     done: Vec<(&'static str, u128)>,
     /// What the late notice reads: the last stage finished, and whether the open has ended.
     place: Arc<StagePlace>,

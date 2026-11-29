@@ -112,19 +112,14 @@ impl std::fmt::Display for Elapsed {
 
 impl std::error::Error for Elapsed {}
 
-/// The hub's monotonic time.
-#[inline]
-pub fn now() -> tokio::time::Instant {
-    #[cfg(feature = "test-hooks")]
-    if let Some(v) = virt::current() {
-        return v.now();
-    }
-    real_instant()
-}
+/// The hub's instants (`stund`'s, which the virtual clock is installed behind) and the system's own ([`real_now`]).
+pub use stund::real::Instant as RealInstant;
+pub use stund::{Deadline, Instant, Pace};
 
-/// Tokio's monotonic time, whatever clock the hub runs on: the system's, or a paused test's.
-fn real_instant() -> tokio::time::Instant {
-    stund::real::tokio_instant()
+/// The hub's monotonic time: `stund`'s clock, which the virtual clock is installed behind.
+#[inline]
+pub fn now() -> stund::Instant {
+    stund::Instant::now()
 }
 
 /// The hub's time of day.
@@ -155,16 +150,14 @@ pub fn tap_now() -> stund::Instant {
 /// Real time, whatever clock the hub runs on: only for a limit on a blocking thread's wait for something outside the
 /// hub (a podman pull), which a virtual clock, standing still, would never end.
 #[inline]
-pub fn real_now() -> std::time::Instant {
+pub fn real_now() -> stund::real::Instant {
     stund::real::instant()
 }
 
 /// Ticks every PERIOD of real time, whatever clock the hub runs on: only for watching something outside the hub (a
 /// parent process), which no test advance decides and which a woken virtual sleeper outside a task would muddle.
-pub fn real_interval(period: Duration) -> tokio::time::Interval {
-    let mut t = tokio::time::interval(period);
-    t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    t
+pub fn real_interval(period: Duration) -> stund::real::Interval {
+    stund::real::interval(period)
 }
 
 /// Wait D on the hub's clock.
@@ -184,7 +177,7 @@ pub async fn timeout<F: Future>(d: Duration, f: F) -> Result<F::Output, Elapsed>
     if let Some(v) = virt::current() {
         return virt::timeout(&v, d, f).await;
     }
-    tokio::time::timeout(d, f).await.map_err(|_| Elapsed)
+    stund::real::timeout(d, f).await.map_err(|_| Elapsed)
 }
 
 /// Ticks every PERIOD on the hub's clock, the first at once; a late tick moves the next ones (tokio's
@@ -200,16 +193,14 @@ pub fn interval(period: Duration) -> Interval {
             next,
         });
     }
-    let mut t = tokio::time::interval(period);
-    t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    Interval(Ticks::Real(t))
+    Interval(Ticks::Real(stund::real::interval(period)))
 }
 
 /// See [`interval`].
 pub struct Interval(Ticks);
 
 enum Ticks {
-    Real(tokio::time::Interval),
+    Real(stund::real::Interval),
     #[cfg(feature = "test-hooks")]
     Virtual {
         clock: std::sync::Arc<virt::Virtual>,
@@ -220,9 +211,12 @@ enum Ticks {
 
 impl Interval {
     /// The next tick: waits for it, and returns when it was due.
-    pub async fn tick(&mut self) -> tokio::time::Instant {
+    pub async fn tick(&mut self) -> stund::Instant {
         match &mut self.0 {
-            Ticks::Real(t) => t.tick().await,
+            Ticks::Real(t) => {
+                t.tick().await;
+                stund::Instant::now()
+            }
             #[cfg(feature = "test-hooks")]
             Ticks::Virtual {
                 clock,
@@ -232,7 +226,7 @@ impl Interval {
                 virt::Sleep::until(clock, *next).await;
                 let at = clock.elapsed().max(*next);
                 *next = at + *period;
-                clock.at(at)
+                stund::Instant::now()
             }
         }
     }
@@ -486,7 +480,7 @@ pub async fn settle_barrier(ok: &[String]) -> Settled {
 /// standing virtual clock would never end (the hub's end: the sequencer's, the connections', the store threads').
 #[inline]
 pub async fn real_timeout<F: Future>(d: Duration, f: F) -> Result<F::Output, Elapsed> {
-    tokio::time::timeout(d, f).await.map_err(|_| Elapsed)
+    stund::real::timeout(d, f).await.map_err(|_| Elapsed)
 }
 
 /// The virtual clock's time since it was installed, in ms; 0 on the real clock (test-hooks).
@@ -530,7 +524,7 @@ pub fn sleepers() -> usize {
 
 #[cfg(feature = "test-hooks")]
 mod virt {
-    use super::{Advanced, BUSY_AFTER, Elapsed, Origin, real_instant};
+    use super::{Advanced, BUSY_AFTER, Elapsed, Origin};
     use std::cell::Cell;
     use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
     use std::future::Future;
@@ -541,6 +535,7 @@ mod virt {
     use std::task::{Context, Poll, Wake, Waker};
     use std::thread::ThreadId;
     use std::time::{Duration, SystemTime};
+    use stund::real::instant as real_instant;
     use tokio::sync::Notify;
     use tokio::task::futures::TaskLocalFuture;
 
@@ -762,10 +757,9 @@ mod virt {
     }
 
     pub(crate) struct Virtual {
-        base: tokio::time::Instant,
         base_wall: SystemTime,
         /// When the clock was made, in real time: the origin of the real waits' [`Flags::sites`].
-        real_began: std::time::Instant,
+        real_began: stund::real::Instant,
         state: Mutex<State>,
         /// A task polled, registered, ended or dropped a sleeper.
         changed: Notify,
@@ -775,7 +769,6 @@ mod virt {
     impl Virtual {
         pub(super) fn new() -> Virtual {
             Virtual {
-                base: real_instant(),
                 base_wall: stund::real::wall(),
                 real_began: stund::real::instant(),
                 state: Mutex::new(State {
@@ -811,14 +804,6 @@ mod virt {
         #[cfg(any(test, feature = "test-support"))]
         pub(super) fn sleepers(&self) -> usize {
             self.state().queue.len()
-        }
-
-        pub(super) fn at(&self, elapsed: Duration) -> tokio::time::Instant {
-            self.base + elapsed
-        }
-
-        pub(super) fn now(&self) -> tokio::time::Instant {
-            self.at(self.elapsed())
         }
 
         pub(super) fn wall(&self) -> SystemTime {
@@ -917,7 +902,11 @@ mod virt {
                 } else {
                     give_up
                 };
-                if tokio::time::timeout_at(next, note).await.is_err() && real_instant() >= give_up {
+                if stund::real::timeout(next.saturating_duration_since(real_instant()), note)
+                    .await
+                    .is_err()
+                    && real_instant() >= give_up
+                {
                     for t in &last {
                         busy.insert(t.origin.as_str().to_string());
                     }
@@ -1179,7 +1168,9 @@ mod virt {
                 } else {
                     give_up
                 };
-                if tokio::time::timeout_at(next, note).await.is_err()
+                if stund::real::timeout(next.saturating_duration_since(real_instant()), note)
+                    .await
+                    .is_err()
                     && real_instant() >= give_up
                     && !held
                 {

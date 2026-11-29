@@ -483,7 +483,7 @@ mod tests {
             let (bad_port, good_port) = (ports[0], ports[1]);
             let mut c = TcpStream::connect(("127.0.0.1", bad_port)).await.unwrap();
             let mut buf = Vec::new();
-            let n = tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut buf))
+            let n = stund::real::timeout(Duration::from_secs(5), c.read_to_end(&mut buf))
                 .await
                 .expect("closed, not hung");
             assert!(n.is_err() || n.unwrap() == 0);

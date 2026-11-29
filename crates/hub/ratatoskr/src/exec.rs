@@ -613,8 +613,8 @@ async fn start_as(
 /// An `exec/start`'s phases in real time: each [`Phases::end`] closes one; [`Phases::log_if_slow`] logs them all when
 /// the whole start took over a second (a slow start lets a review overtake the run it should see).
 struct Phases {
-    began: std::time::Instant,
-    last: std::time::Instant,
+    began: stund::real::Instant,
+    last: stund::real::Instant,
     done: Vec<(&'static str, Duration)>,
 }
 

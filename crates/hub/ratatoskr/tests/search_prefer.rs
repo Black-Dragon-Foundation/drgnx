@@ -436,7 +436,7 @@ fn entity_vectors_fill_with_builtin() {
         }
         let deny = DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
         let mut chain = embed::Chain::default();
-        let (now, mut changes) = (tokio::time::Instant::from_std(skuld::origin()), Vec::new());
+        let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
         let out = embed::run(&db, &[&down, &own], &deny, &mut chain, now, &mut changes).await;
         assert_eq!(
             out,
@@ -480,7 +480,7 @@ fn entity_round_writes_fingerprint_hex() {
         }
         let deny = DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
         let mut chain = embed::Chain::default();
-        let (now, mut changes) = (tokio::time::Instant::from_std(skuld::origin()), Vec::new());
+        let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
         let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;
         assert_eq!(
             out,
@@ -519,7 +519,7 @@ fn f6_a_denied_entity_is_recorded_and_not_listed_again() {
         .await;
         let deny = DenyList::load(&home, &dir.path().join("config"));
         let mut chain = embed::Chain::default();
-        let (now, mut changes) = (tokio::time::Instant::from_std(skuld::origin()), Vec::new());
+        let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
         let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;
         assert_eq!(
             out,

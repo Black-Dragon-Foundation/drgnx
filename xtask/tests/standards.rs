@@ -761,6 +761,21 @@ fn a_local_wrapper_of_instant_in_a_collection_is_a_ttl_cache() {
 }
 
 #[test]
+fn a_tokio_or_std_instant_is_refused_and_stunds_are_not() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    let at: Vec<String> = lines(
+        &out,
+        "crates/hub/stately/src/clocks.rs",
+        "[time/disallowed-type]",
+    )
+    .iter()
+    .map(|l| l.split(':').nth(1).unwrap().to_string())
+    .collect();
+    assert_eq!(at, ["5", "6"], "{out}");
+}
+
+#[test]
 fn the_stated_time_types_are_not_a_ttl_cache() {
     let ws = fixture();
     let (_, out) = run(ws.path(), &[]);

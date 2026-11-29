@@ -5,7 +5,7 @@
 //! Each change of state is one [`Change`] (one log line).
 
 use std::time::Duration;
-use tokio::time::Instant;
+use stund::Instant;
 
 /// How long a down embedder waits before it is asked again, after its first, second, third and later failures in a row:
 /// 1, 5 and 30 minutes, then every 6 hours (on the hub's clock, virtual in tests).
@@ -30,7 +30,7 @@ pub enum Health {
     /// It failed FAILURES times in a row; it is asked again, with one text, at UNTIL.
     Down {
         failures: u32,
-        until: stund::Deadline<Instant>,
+        until: stund::Deadline,
         why: String,
     },
 }

@@ -452,7 +452,7 @@ impl History {
     pub async fn backfill(
         &self,
         slots: &mut [Slot],
-        now: tokio::time::Instant,
+        now: stund::Instant,
         limit: usize,
     ) -> villa::Result<Backfill> {
         let mut out = Backfill::default();

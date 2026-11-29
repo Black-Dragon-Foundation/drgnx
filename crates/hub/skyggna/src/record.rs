@@ -361,7 +361,7 @@ struct Live {
     meta: RunMeta,
     file: RunFile,
     /// When the recording started: [`Live::t_ms`] counts from here.
-    t0: stund::Pace<tokio::time::Instant>,
+    t0: stund::Pace,
     seq: u64,
     rate: Rate,
     bp_hits: BTreeMap<(String, u32), u32>,

@@ -1695,7 +1695,7 @@ async fn propose_job(
 
 /// The ends of a call's stages on the hub's clock (`clock::now`: virtual under a test clock), as milliseconds each.
 struct Stages {
-    last: tokio::time::Instant,
+    last: stund::Instant,
     took: Vec<(&'static str, f64)>,
 }
 

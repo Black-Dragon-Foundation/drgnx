@@ -12,76 +12,42 @@
 //!   the time since (a run's start). It holds no answer either: it says only whether the gap has passed.
 //!
 //! Neither is a cache: neither stands in for a value that could be asked again, and neither decides whether a stored
-//! value is still true.
+//! value is still true. Both read [`crate::Instant`], the installed clock's, so a virtual clock moves them.
 
 use std::time::Duration;
 
-/// A reading of a clock that [`Deadline`] and [`Pace`] compare: `std::time::Instant`, `tokio::time::Instant`, and
-/// [`crate::Instant`] (which follows the installed clock) are.
-pub trait Moment: Copy + Ord {
-    /// The time from EARLIER to this one; zero when EARLIER is later.
-    fn since(self, earlier: Self) -> Duration;
-    /// This one moved on by D.
-    fn after(self, d: Duration) -> Self;
-}
+use crate::Instant;
 
-impl Moment for std::time::Instant {
-    fn since(self, earlier: Self) -> Duration {
-        self.saturating_duration_since(earlier)
-    }
-    fn after(self, d: Duration) -> Self {
-        self + d
-    }
-}
-
-impl Moment for tokio::time::Instant {
-    fn since(self, earlier: Self) -> Duration {
-        self.saturating_duration_since(earlier)
-    }
-    fn after(self, d: Duration) -> Self {
-        self + d
-    }
-}
-
-impl Moment for crate::Instant {
-    fn since(self, earlier: Self) -> Duration {
-        self.saturating_duration_since(earlier)
-    }
-    fn after(self, d: Duration) -> Self {
-        self + d
-    }
-}
-
-/// The time a request in flight is given up: `Deadline::after(now, within)`, then [`Deadline::passed`] at a later reading.
+/// The time something in flight is given up: `Deadline::after(now, within)`, then [`Deadline::passed`] at a later reading.
 ///
 /// What it is not: a cache. It never holds nor vouches for an answer; the entry that carries it is removed when it
 /// resolves or when the deadline passes, and nothing is read from it after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Deadline<I: Moment>(I);
+pub struct Deadline(Instant);
 
-impl<I: Moment> Deadline<I> {
+impl Deadline {
     /// The deadline WITHIN after NOW.
-    pub fn after(now: I, within: Duration) -> Self {
-        Deadline(now.after(within))
+    pub fn after(now: Instant, within: Duration) -> Self {
+        Deadline(now + within)
     }
 
     /// The deadline at the reading AT.
-    pub fn at(at: I) -> Self {
+    pub fn at(at: Instant) -> Self {
         Deadline(at)
     }
 
     /// Whether NOW is at or after the deadline.
-    pub fn passed(&self, now: I) -> bool {
+    pub fn passed(&self, now: Instant) -> bool {
         self.0 <= now
     }
 
     /// The time left at NOW; zero once it has passed.
-    pub fn remaining(&self, now: I) -> Duration {
-        self.0.since(now)
+    pub fn remaining(&self, now: Instant) -> Duration {
+        self.0.saturating_duration_since(now)
     }
 
     /// The reading it falls at.
-    pub fn moment(&self) -> I {
+    pub fn moment(&self) -> Instant {
         self.0
     }
 }
@@ -91,33 +57,33 @@ impl<I: Moment> Deadline<I> {
 /// What it is not: a cache. It remembers when something last went out, never what went out; the next send is made from
 /// the owner's state as it is then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pace<I: Moment> {
-    last: I,
+pub struct Pace {
+    last: Instant,
 }
 
-impl<I: Moment> Pace<I> {
+impl Pace {
     /// A pace whose last send was at NOW.
-    pub fn sent_at(now: I) -> Self {
+    pub fn sent_at(now: Instant) -> Self {
         Pace { last: now }
     }
 
     /// Whether at least GAP has passed since the last send, at NOW.
-    pub fn ready(&self, now: I, gap: Duration) -> bool {
-        now.since(self.last) >= gap
+    pub fn ready(&self, now: Instant, gap: Duration) -> bool {
+        now.saturating_duration_since(self.last) >= gap
     }
 
     /// The reading of the last send.
-    pub fn last(&self) -> I {
+    pub fn last(&self) -> Instant {
         self.last
     }
 
     /// The time since the last send, at NOW.
-    pub fn since(&self, now: I) -> Duration {
-        now.since(self.last)
+    pub fn since(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.last)
     }
 
     /// A send at NOW.
-    pub fn sent(&mut self, now: I) {
+    pub fn sent(&mut self, now: Instant) {
         self.last = now;
     }
 }
@@ -125,7 +91,6 @@ impl<I: Moment> Pace<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn a_deadline_passes_at_its_time_and_not_before() {
@@ -135,6 +100,8 @@ mod tests {
         assert!(!d.passed(t0 + Duration::from_secs(4)));
         assert!(d.passed(t0 + Duration::from_secs(5)));
         assert!(d.passed(t0 + Duration::from_secs(6)));
+        assert_eq!(d.remaining(t0), Duration::from_secs(5));
+        assert_eq!(d.remaining(t0 + Duration::from_secs(9)), Duration::ZERO);
     }
 
     #[test]

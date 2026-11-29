@@ -107,7 +107,7 @@ pub struct Confirmed {
 struct Held {
     pending: Pending,
     /// When nobody answering stops mattering: [`PENDING_WAIT`] after it was held.
-    deadline: stund::Deadline<tokio::time::Instant>,
+    deadline: stund::Deadline,
 }
 
 #[derive(Default)]
@@ -951,7 +951,7 @@ impl Settings {
     }
 
     /// Drop every held override that waited [`PENDING_WAIT`] by NOW: each is a refusal with its notice.
-    pub fn expire(&self, now: tokio::time::Instant) -> Vec<Value> {
+    pub fn expire(&self, now: stund::Instant) -> Vec<Value> {
         let mut held = saman::lock(&self.held);
         let (late, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut held.list)
             .into_iter()

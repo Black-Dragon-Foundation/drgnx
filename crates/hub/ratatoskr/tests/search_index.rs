@@ -467,7 +467,7 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
 
 async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> Status {
     let mut rx = p.status();
-    let got = tokio::time::timeout(BOUND, rx.wait_for(|s| f(s)))
+    let got = stund::real::timeout(BOUND, rx.wait_for(|s| f(s)))
         .await
         .unwrap_or_else(|_| {
             panic!(

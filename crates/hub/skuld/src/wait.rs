@@ -1,7 +1,9 @@
 //! The real-time reads Rust tests may use, in one file that the time check (`tests/real_time_in_tests.rs`) exempts.
 
 use std::future::Future;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
+
+use stund::real::Instant;
 
 /// Polls `f` every 10 ms until it returns a value, and returns it. Panics naming `what` when `secs` pass first. The
 /// deadline only bounds a failure: a passing test never waits on it, so it is never a reason to widen one.

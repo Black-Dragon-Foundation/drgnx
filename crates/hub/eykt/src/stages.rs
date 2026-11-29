@@ -7,7 +7,7 @@
 pub struct Stages {
     what: &'static str,
     id: String,
-    t0: std::time::Instant,
+    t0: stund::real::Instant,
 }
 
 impl Stages {

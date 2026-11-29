@@ -494,7 +494,7 @@ mod tests {
             until(after_first + 1).await;
             // the cgroup goes: the watch ends
             std::fs::remove_file(&file).unwrap();
-            tokio::time::timeout(Duration::from_secs(10), watch)
+            stund::real::timeout(Duration::from_secs(10), watch)
                 .await
                 .expect("the watch ended")
                 .unwrap();

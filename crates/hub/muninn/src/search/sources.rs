@@ -29,7 +29,7 @@ use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::Instant;
+use stund::Instant;
 use urdr::graph::search::{BoxFuture, EmbedError};
 
 /// One key to fill: its kind, its key and the text its key was made of.

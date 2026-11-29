@@ -276,7 +276,7 @@ pub enum Tier2 {
     /// The last pass failed; tried again at RETRY_AT (the hub's clock), or at the next change.
     Failed {
         reason: Fault,
-        retry_at: Option<tokio::time::Instant>,
+        retry_at: Option<stund::Instant>,
     },
 }
 
@@ -355,14 +355,14 @@ struct Live {
     busy: bool,
     /// A check was asked for while one ran: it runs again after.
     again: bool,
-    checked: Option<stund::Pace<tokio::time::Instant>>,
+    checked: Option<stund::Pace>,
     checks: u64,
     last: Option<hrafn::overlay::Seed>,
 }
 
 #[derive(Default)]
 struct Gate {
-    hold_until: Option<tokio::time::Instant>,
+    hold_until: Option<stund::Instant>,
     /// A task waits for the hold to end.
     timer: bool,
 }
@@ -422,7 +422,7 @@ struct Inner {
     /// The sequence of the saves the main checkout's watcher gave (it only grows): a save's, and a pass's mark.
     save_seq: std::sync::atomic::AtomicU64,
     /// When the trees were last swept.
-    swept: Mutex<Option<tokio::time::Instant>>,
+    swept: Mutex<Option<stund::Instant>>,
     /// Directories Hrafn watches at most: half of `max_user_watches`.
     watch_budget: Mutex<Option<usize>>,
     /// What the base's last listing read: the next reads and hashes only the files whose status moved.

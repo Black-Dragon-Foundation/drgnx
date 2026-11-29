@@ -1782,7 +1782,7 @@ mod tests {
         );
         s.write_all(req.as_bytes()).await.unwrap();
         let mut answer = Vec::new();
-        tokio::time::timeout(
+        stund::real::timeout(
             std::time::Duration::from_secs(20),
             s.read_to_end(&mut answer),
         )

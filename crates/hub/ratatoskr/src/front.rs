@@ -1544,7 +1544,7 @@ mod tests {
             let stop = f.stopped();
             tokio::pin!(stop);
             assert!(
-                tokio::time::timeout(Duration::from_millis(50), &mut stop)
+                stund::real::timeout(Duration::from_millis(50), &mut stop)
                     .await
                     .is_err(),
                 "nothing asked to stop yet"
@@ -1552,7 +1552,7 @@ mod tests {
             f.line(&mut s, &out, r#"{"id":4,"method":"shutdown"}"#)
                 .await;
             assert_eq!(answers(&out), vec![json!({"id": 4, "result": true})]);
-            tokio::time::timeout(Duration::from_secs(5), stop)
+            stund::real::timeout(Duration::from_secs(5), stop)
                 .await
                 .unwrap();
         })
@@ -1568,7 +1568,7 @@ mod tests {
             let out = Arc::new(Outbox::new(s.conn));
             f.line(&mut s, &out, r#"{"id":1,"method":"restart"}"#).await;
             assert_eq!(answers(&out), vec![json!({"id": 1, "result": true})]);
-            let how = tokio::time::timeout(Duration::from_secs(5), f.stopped())
+            let how = stund::real::timeout(Duration::from_secs(5), f.stopped())
                 .await
                 .unwrap();
             assert_eq!(how, Exit::Restart);
@@ -1577,7 +1577,7 @@ mod tests {
             g.line(&mut s, &out, r#"{"id":2,"method":"shutdown"}"#)
                 .await;
             assert_eq!(
-                tokio::time::timeout(Duration::from_secs(5), g.stopped())
+                stund::real::timeout(Duration::from_secs(5), g.stopped())
                     .await
                     .unwrap(),
                 Exit::Stopped
@@ -1603,7 +1603,7 @@ mod tests {
                 }
                 tried.push(m.name);
                 let line = json!({"id": 1, "method": m.name, "params": {}}).to_string();
-                tokio::time::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
+                stund::real::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
                     .await
                     .unwrap_or_else(|_| panic!("{} was not answered within 10 s", m.name));
                 for a in answers(&out) {
@@ -1645,7 +1645,7 @@ mod tests {
                     }
                     tried.push(m.name);
                     let line = json!({"id": 1, "method": m.name, "params": {}}).to_string();
-                    tokio::time::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
+                    stund::real::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
                         .await
                         .unwrap_or_else(|_| panic!("{} was not answered within 10 s", m.name));
                     answers(&out);
@@ -1790,7 +1790,7 @@ mod tests {
             f.end_connections().await;
             // the bridge reads its end of file at the hub's end, not at the process's exit (the bound is only the failure)
             let mut buf = [0u8; 64];
-            let n = tokio::time::timeout(Duration::from_secs(10), bridge.read(&mut buf))
+            let n = stund::real::timeout(Duration::from_secs(10), bridge.read(&mut buf))
                 .await
                 .expect("the hub's end closes the bridge's connection")
                 .unwrap();

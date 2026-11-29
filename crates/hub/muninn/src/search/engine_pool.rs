@@ -94,7 +94,7 @@ pub enum MemberState {
     /// It failed (the reason), and is left out until UNTIL (the hub's clock).
     Down {
         reason: String,
-        until: stund::Deadline<tokio::time::Instant>,
+        until: stund::Deadline,
     },
 }
 

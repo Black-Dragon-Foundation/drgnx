@@ -174,7 +174,7 @@ struct Tapped {
 }
 
 /// When a provider's missing keys were last named: a [`stund::Pace`] on the event, not a cache of anything.
-type Told = stund::Pace<Instant>;
+type Told = stund::Pace;
 
 /// The gateway: what every listener of one hub shares.
 pub struct Gateway {

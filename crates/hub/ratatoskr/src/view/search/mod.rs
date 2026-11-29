@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::time::Instant;
+use stund::Instant;
 
 /// The mark of the agent a match was handed to, as the editor gives it: the face of its colour, its glyph and its
 /// name; and the hand-off (`h:N`) it came with.

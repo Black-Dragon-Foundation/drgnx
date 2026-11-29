@@ -40,15 +40,15 @@ use serde_json::{Value, json};
 use shared_caches::Shared as _;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
+use stund::Instant;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::time::Instant;
 
 const DIMS: usize = 8;
 
 /// The chain's "now" (its backoff's clock, nothing here waits on it): the virtual origin, as `search_sources` has it.
 fn t0() -> Instant {
-    Instant::from_std(skuld::origin())
+    Instant::ORIGIN
 }
 
 /// A machine that serves: its state (cache, `embed-serve/`), TEI as its embedder, the server, and the first token.

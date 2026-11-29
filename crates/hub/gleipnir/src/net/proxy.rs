@@ -878,7 +878,7 @@ async fn handle(sh: Arc<Shared>, mut client: Box<dyn Client>, tag: u64, _slot: S
     let mut upstream = None;
     for a in addrs {
         // a connect that never completes (a blackhole) is that address failing
-        if let Ok(Ok(s)) = tokio::time::timeout(sh.connect_timeout, (sh.connect)(a)).await {
+        if let Ok(Ok(s)) = stund::real::timeout(sh.connect_timeout, (sh.connect)(a)).await {
             upstream = Some(s);
             break;
         }
@@ -1102,9 +1102,9 @@ mod tests {
     use super::*;
     use std::net::Ipv4Addr;
     use std::path::{Path, PathBuf};
+    use stund::real::timeout;
     use tokio::net::UnixStream;
     use tokio::sync::oneshot;
-    use tokio::time::timeout;
 
     /// Stands for a public answer: the test connector sends it to a fixture on loopback, so nothing leaves the host.
     const PUBLIC: Ipv4Addr = Ipv4Addr::new(93, 184, 215, 14);

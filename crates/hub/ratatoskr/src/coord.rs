@@ -804,7 +804,7 @@ mod tests {
             };
             // the tools call `notify` after each write: the records' follower wakes
             hub.notify();
-            tokio::time::timeout(Duration::from_millis(500), signals.records.notified())
+            stund::real::timeout(Duration::from_millis(500), signals.records.notified())
                 .await
                 .expect("the follower was not woken");
         })

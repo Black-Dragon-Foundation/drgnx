@@ -848,7 +848,7 @@ async fn web_upstream_conn(mut s: tokio::net::TcpStream) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
-        let n = match tokio::time::timeout(FAILED_AFTER, s.read(&mut chunk)).await {
+        let n = match stund::real::timeout(FAILED_AFTER, s.read(&mut chunk)).await {
             Ok(Ok(n)) if n > 0 => n,
             _ => return,
         };
