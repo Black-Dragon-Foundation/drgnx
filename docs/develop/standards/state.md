@@ -51,6 +51,10 @@ Test code (a `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is no
 The layers rows keep the UI crates away from the stores: a UI crate may not depend on `rusqlite` or the hub's storage
 crates (`ui-never-waits`). Clippy's `await_holding_lock` and `await_holding_refcell_ref` are denied workspace-wide.
 
+`no-content-length-framing` looks only at the message framing of JSON-RPC, LSP and DAP (a header block that ends in the
+length line). An HTTP head is another protocol: it starts with a request or status line and is written by the HTTP
+crates, so the rule does not see it.
+
 Owner: `saman`, with `stund` as co-owner (the time crate holds the lease and schedule types a wait goes through).
 Conformance: `crates/std/saman/tests/conformance.rs`.
 
