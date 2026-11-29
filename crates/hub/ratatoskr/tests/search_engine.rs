@@ -745,10 +745,10 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
         .await
         .unwrap();
         p.set_token_count(Some(std::sync::Arc::new(PoolTokens(pool))));
-        let long: String = (0..60)
-            .map(|i| format!("(defun long-fn-{i} () \"Doc of {i}.\" {i})\n\n"))
+        let long: String = (0..200)
+            .map(|i| format!("line {i} says alpha beta gamma delta\n"))
             .collect();
-        ratatoskr::fsio::write(root.join("long.el"), long).unwrap();
+        ratatoskr::fsio::write(root.join("long.txt"), long).unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "one long file"]);
         p.refresh_now().await.unwrap();
