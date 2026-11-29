@@ -1577,7 +1577,6 @@ dependencies = [
  "libc",
  "rcgen",
  "runstav",
- "rusqlite",
  "rustls",
  "saman",
  "serde_json",
@@ -1586,6 +1585,7 @@ dependencies = [
  "stofn",
  "stund",
  "tempfile",
+ "urdr",
  "villa",
 ]
 
