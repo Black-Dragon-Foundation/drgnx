@@ -1,6 +1,6 @@
-pub struct Change {
-    pub n: u32,
-}
+// the bus's change: built only inside a `transition`
+use straumr::Change;
+// (another type called `Change` is not one: own_change.rs)
 
 pub struct Owner;
 

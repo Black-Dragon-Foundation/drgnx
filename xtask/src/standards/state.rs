@@ -8,7 +8,8 @@
 //! - `no-ttl`: a cache-shaped field that holds an `Instant`: a cache is keyed by a version, never by time.
 //! - `no-blocking-in-async`: `std::fs`, `rusqlite`, `block_on` and a blocking `recv`, `join` or `wait` in `async` code.
 //! - `sync-transition`: an owner's `transition` is a plain `fn`: no `async`, no `.await`, no blocking receive in it.
-//! - `publish-in-transition`: a `Change` is built only inside `transition`.
+//! - `publish-in-transition`: the bus's `Change` (`straumr::Change`, by path or `use`) is built only inside `transition`;
+//!   another type called `Change` is not a published change.
 //! - `one-writer`: SQL that writes a table, or a raw graph write of a lifecycle kind, only from the store's writer modules;
 //!   a table no store names is a finding; SQL built at run time lives only in a writer (`stores.rs`).
 //! - `one-door`: a store's database file is named only by its owner.
@@ -172,6 +173,15 @@ impl State<'_> {
 
     fn in_async(&self) -> bool {
         self.asyncs.last().copied().unwrap_or(false)
+    }
+
+    /// Whether PATH names the bus's `Change` (`straumr::Change`, as written or through a `use`): another type that is
+    /// called `Change` (a file's, a text edit's) is not a published change.
+    fn is_bus_change(&self, path: &[String]) -> bool {
+        self.aliases.resolve(path).iter().any(|full| {
+            full.first().map(String::as_str) == Some("straumr")
+                && full.last().map(String::as_str) == Some("Change")
+        })
     }
 
     fn in_transition(&self) -> bool {
@@ -664,6 +674,7 @@ impl<'ast> Visit<'ast> for State<'_> {
                 );
             }
             if before == Some("Change")
+                && self.is_bus_change(&segs[..segs.len() - 1])
                 && !self.in_transition()
                 && let Some(id) = self.rule("publish-in-transition")
             {
@@ -720,6 +731,7 @@ impl<'ast> Visit<'ast> for State<'_> {
             .unwrap_or_default();
         let span = s.path.span();
         if last == "Change"
+            && self.is_bus_change(&segments(&s.path))
             && !self.in_transition()
             && let Some(id) = self.rule("publish-in-transition")
         {

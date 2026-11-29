@@ -757,6 +757,11 @@ fn a_transition_is_a_plain_fn_and_a_change_is_built_only_in_it() {
         ["14"],
         "{out}"
     );
+    // a type of the same name that is not the bus's `Change` is not a published change
+    assert!(
+        state_lines(&out, "own_change.rs", "publish-in-transition").is_empty(),
+        "{out}"
+    );
 }
 
 #[test]
