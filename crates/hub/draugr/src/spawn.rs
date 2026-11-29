@@ -1,4 +1,4 @@
-//! Starting a child: an explicit environment, its own process group, SIGPIPE ignored, stderr kept as a bounded
+//! Starting a child: an explicit environment, its own process group, SIGPIPE at its default, stderr kept as a bounded
 //! tail, exactly one exit status. Descriptors: the child gets 0–2 and the [`PassFd`]s at their numbers, nothing
 //! else. Sandboxed children start from one long-lived thread ([`spawn_pinned`]).
 
@@ -141,9 +141,10 @@ pub struct Child {
 }
 
 /// Start `spec`'s program in a process group of its own (a session of its own with `new_session`), with exactly
-/// `spec.env` as its environment, SIGINT and SIGQUIT at their defaults (a background-job parent ignores them) and SIGPIPE
-/// ignored (std resets it to the default in a child; a child writing to a pipe whose reader left gets EPIPE
-/// instead of dying). No `PR_SET_PDEATHSIG`: it fires when the forking thread exits, and tokio's threads come and go.
+/// `spec.env` as its environment, and SIGPIPE, SIGINT and SIGQUIT at their defaults, as under std's `Command` (a
+/// background-job parent ignores INT and QUIT; a Rust parent ignores PIPE, and a child that inherited that would see
+/// EPIPE in a pipeline that should end it: `yes | head` printing "Broken pipe"). std also clears the signal mask; no
+/// other disposition is changed. No `PR_SET_PDEATHSIG`: it fires when the forking thread exits, and tokio's threads come and go.
 ///
 /// The child gets 0–2 and each [`PassFd`] at its target, nothing else (`move_above_targets`, `child_fds`). The spec
 /// is consumed: its `PassFd`s are dropped once the child is started.
@@ -163,7 +164,7 @@ pub fn spawn_std(spec: &Spec, opts: &Opts) -> io::Result<std::process::Child> {
 }
 
 /// The calling process becomes SPEC's program (`exec`): its environment is exactly `spec.env`, its directory `spec.cwd`,
-/// its signals SIGPIPE ignored and SIGINT and SIGQUIT at their defaults. Only returns on a failure, with its error:
+/// its SIGPIPE, SIGINT and SIGQUIT at their defaults. Only returns on a failure, with its error:
 /// for a wrapper that must be the traced command itself, not its parent. `pass_fds`, `new_session` and `opts` do not
 /// apply (the process keeps the descriptors and session it has).
 pub fn exec(spec: &Spec) -> io::Error {
@@ -178,10 +179,7 @@ pub fn exec(spec: &Spec) -> io::Error {
     // SAFETY: runs in the forked child before exec; signal(2) is async-signal-safe.
     unsafe {
         cmd.pre_exec(|| {
-            if libc::signal(libc::SIGPIPE, libc::SIG_IGN) == libc::SIG_ERR {
-                return Err(io::Error::last_os_error());
-            }
-            for sig in [libc::SIGINT, libc::SIGQUIT] {
+            for sig in [libc::SIGPIPE, libc::SIGINT, libc::SIGQUIT] {
                 if libc::signal(sig, libc::SIG_DFL) == libc::SIG_ERR {
                     return Err(io::Error::last_os_error());
                 }
@@ -370,11 +368,9 @@ fn launch<C>(
                 if new_session && libc::setsid() < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                if libc::signal(libc::SIGPIPE, libc::SIG_IGN) == libc::SIG_ERR {
-                    return Err(io::Error::last_os_error());
-                }
-                // a parent run as a background job ignores these, and exec keeps an ignored signal ignored
-                for sig in [libc::SIGINT, libc::SIGQUIT] {
+                // a parent run as a background job ignores INT and QUIT, and a Rust parent ignores PIPE; exec keeps an
+                // ignored signal ignored, so each is put back to its default, as std does for PIPE
+                for sig in [libc::SIGPIPE, libc::SIGINT, libc::SIGQUIT] {
                     if libc::signal(sig, libc::SIG_DFL) == libc::SIG_ERR {
                         return Err(io::Error::last_os_error());
                     }
@@ -1031,17 +1027,15 @@ mod tests {
     }
 
     #[test]
-    fn own_process_group_and_sigpipe_ignored() {
+    fn own_process_group() {
         saman::block_on_current(async {
-            // The shell sends itself SIGPIPE and lives to say so only if it started with SIGPIPE ignored. (Reading the
-            // disposition back is not portable: macOS's /bin/sh, bash 3.2, leaves a signal ignored at entry out of `trap`.)
-            let mut child = spawn(sh("kill -s PIPE $$; echo alive; read x; exit 0", false))
+            let mut child = spawn(sh("echo alive; read x; exit 0", false))
                 .await
                 .unwrap();
             let pid = child.id();
             let mut lines = BufReader::new(child.take_stdout().unwrap()).lines();
             let first = lines.next_line().await.unwrap();
-            assert_eq!(first.as_deref(), Some("alive"), "the child died of SIGPIPE");
+            assert_eq!(first.as_deref(), Some("alive"));
             // While the child waits on its stdin: it leads its own group, not ours.
             assert_eq!(unsafe { libc::getpgid(pid) }, pid);
             assert_ne!(pid, unsafe { libc::getpgrp() });
