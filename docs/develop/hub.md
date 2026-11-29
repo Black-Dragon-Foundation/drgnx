@@ -1087,8 +1087,8 @@ else (Gemini, an agent without the capability) `summary`.
   conversation told the labelled summary. A finished source is read from its `session:<sid>` entity (profile, cwd).
   The new session is linked `forked_from` its source with `{seq, level}`, and the user's message is its first prompt.
 - **The turn core across the swap** (`TurnEvent::Detach`, `TurnEvent::Reattach { told }`): `Detach` cancels a
-  running turn (`CancelTurn`) and cuts it off, so its later `PromptDone`/`PromptFailed` (which name their turn)
-  changes nothing; a prompt whose `Sending` had not answered `Prompt` goes back to the queue's front; no turn starts
+  running turn (`CancelTurn`) and cuts it off, so its later `PromptDone`/`PromptFailed` change nothing (they are the
+  old process's events: the row is `Detached` and drops them, see "A process's events carry its epoch"); a prompt whose `Sending` had not answered `Prompt` goes back to the queue's front; no turn starts
   while detached, a `Send` queues and a Stop holds the queue. `Reattach` puts `told` ahead of the queue, as
   `TurnCore::resume` does, then starts the next prompt unless the queue is held. The core decides; the rewind only
   sends the two events.
@@ -2076,7 +2076,10 @@ What the core keeps:
   job's result lift no user's hold: they queue behind it. A raise without
   resume lifts the budget's hold with no "Continue." (a turn starts only for what is queued). A delivery between a
   Stop and its turn's end lifts nothing: the
-  end holds the queue, and the delivery's prompt waits behind it. `paused()` is any `Held`, or a `Pausing` whose
+  end holds the queue, and the delivery's prompt waits behind it. **Holds across a swap** (a rewind, a rotation, a
+  move): the holds bound to the old conversation, a revert's and a move's (`Pausing` or `Held`), are lifted by the
+  swap's `Reattach`, because that conversation is gone; a hold the user set (a Stop, `agents/pause`, an error) stays
+  until they lift it. `paused()` is any `Held`, or a `Pausing` whose
   cancel is under way.
 - A prompt sent while the process is being ended for good (`agents/kill`, `agents/stop` with no turn running, a
   Stop's deadline) is refused as exited, and the session is not free then: the sender keeps it (a peer's message goes

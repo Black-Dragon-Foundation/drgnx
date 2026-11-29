@@ -260,6 +260,18 @@ pub fn held_after_turn(holds: &mut Holds) -> bool {
     wheel
 }
 
+/// Whether HOLD stands for the conversation a swap replaces (a revert's, a move's): the swap's `Reattach` lifts it.
+fn bound_to_conversation(hold: &Hold) -> bool {
+    matches!(
+        hold,
+        Hold::Pausing {
+            source: Source::Revert | Source::Move
+        } | Hold::Held {
+            source: Source::Revert | Source::Move
+        }
+    )
+}
+
 /// Where its process's turn is, as the row keeps it for a restart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -883,6 +895,9 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
                 SwapKind::Rotate => ResumeCause::Rotate,
                 SwapKind::Move => ResumeCause::Move,
             };
+            // the old conversation is gone, and with it the holds bound to it (a revert's own, a move's); a hold the
+            // user set stays until they lift it
+            row.holds.retain(|h| !bound_to_conversation(h));
             resume(row, cause)
         }
         Event::Exited(exit) => {
