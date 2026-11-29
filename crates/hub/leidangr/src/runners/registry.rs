@@ -2172,28 +2172,46 @@ mod tests {
             let r = rig_gated(Some(b"the new sleipnir"), None, Some(gate.clone())).await;
             with_choices(&r).await;
             let start = r.reg.connect_all();
-            let meanwhile = async {
-                // the copy is running: its command is open and holds the sessions
-                for _ in 0..10_000 {
-                    if saman::lock(&r.opened).iter().any(|c| c[0] == "sh") {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+            tokio::pin!(start);
+            // every wait below is a count of executor turns, never a clock: the copy's command is open and holds the
+            // sessions (the start is polled meanwhile, as the hub's task would be)
+            let mut turns = 0;
+            while !saman::lock(&r.opened).iter().any(|c| c[0] == "sh") {
+                turns += 1;
+                assert!(turns < 10_000, "the start's copy never began");
+                tokio::select! {
+                    biased;
+                    () = &mut start => panic!("the start ended before its copy began"),
+                    () = tokio::task::yield_now() => {}
                 }
-                let check = r.reg.check("r1");
-                tokio::pin!(check);
-                // the check runs as far as it can while the copy holds, then the copy ends
-                for _ in 0..200 {
-                    tokio::select! {
-                        biased;
-                        done = &mut check => return done,
-                        () = tokio::task::yield_now() => {}
-                    }
+            }
+            let check = r.reg.check("r1");
+            tokio::pin!(check);
+            // the check is read as a state: still waiting while the copy holds the sessions (a refusal is an answer)
+            for _ in 0..500 {
+                tokio::select! {
+                    biased;
+                    answer = &mut check => panic!("the check answered while the copy held the sessions: {answer:?}"),
+                    () = &mut start => panic!("the start ended with its copy held"),
+                    () = tokio::task::yield_now() => {}
                 }
-                gate.add_permits(100);
-                check.await
-            };
-            let ((), checked) = tokio::join!(start, meanwhile);
+            }
+            // the copy ends: both finish, the check linked (not refused)
+            gate.add_permits(100);
+            let (mut started, mut checked) = (false, None);
+            for _ in 0..20_000 {
+                if started && checked.is_some() {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut start, if !started => started = true,
+                    answer = &mut check, if checked.is_none() => checked = Some(answer),
+                    () = tokio::task::yield_now() => {}
+                }
+            }
+            assert!(started, "the start never ended after its copy was released");
+            let checked = checked.expect("the check never answered after the copy ended");
             assert!(checked.is_ok(), "{checked:?}");
             assert_eq!(
                 stored(&r).await.bundle,
