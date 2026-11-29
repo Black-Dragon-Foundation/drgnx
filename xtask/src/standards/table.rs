@@ -106,7 +106,7 @@ impl Standard {
 impl Table {
     pub fn load(root: &Path) -> villa::Result<Table> {
         let path = root.join("standards.toml");
-        let text = stofn::fsio::read_to_string(&path)
+        let text = eitri::fs::read_to_string(&path)
             .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))?;
         toml::from_str(&text).map_err(|e| villa::Error::invalid(format!("standards.toml: {e}")))
     }
@@ -430,7 +430,7 @@ pub fn check_separate(root: &Path, table: &Table, separate: &[Member]) -> Vec<Fi
 }
 
 fn read_toml(path: &Path) -> Option<toml::Table> {
-    stofn::fsio::read_to_string(path).ok()?.parse().ok()
+    eitri::fs::read_to_string(path).ok()?.parse().ok()
 }
 
 /// [workspace.lints.clippy] of the root Cargo.toml, as lint → level.

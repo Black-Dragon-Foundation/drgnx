@@ -159,7 +159,7 @@ fn a_kernel_that_never_binds_is_killed_with_its_group_at_the_deadline() {
             .err()
             .unwrap();
         assert!(e.message().contains("not ready within"), "{e}");
-        let pid: i32 = crate::fsio::read_to_string(&pidfile)
+        let pid: i32 = eitri::fs::read_to_string(&pidfile)
             .unwrap()
             .trim()
             .parse()
@@ -484,7 +484,7 @@ fn a_start_that_is_dropped_part_way_kills_the_kernel_it_began() {
             .await
         });
         let pid: i32 = skuld::wait_until("the kernel's pid", 30, || {
-            crate::fsio::read_to_string(&pidfile)
+            eitri::fs::read_to_string(&pidfile)
                 .ok()?
                 .trim()
                 .parse()
@@ -543,7 +543,7 @@ fn workers_a_kernel_forked_go_with_it_and_nothing_is_signalled_after_it_is_gone(
         .await
         .unwrap();
         let worker: i32 = skuld::wait_until("the worker's pid", 30, || {
-            crate::fsio::read_to_string(&workers)
+            eitri::fs::read_to_string(&workers)
                 .ok()?
                 .trim()
                 .parse()
@@ -635,7 +635,7 @@ fn recording(log: &Path, transport: Transport, tail: &str) -> Kernelspec {
 }
 
 fn transports(log: &Path) -> Vec<String> {
-    crate::fsio::read_to_string(log)
+    eitri::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
         .map(|l| l.replace("\"transport\":", "").replace('"', ""))

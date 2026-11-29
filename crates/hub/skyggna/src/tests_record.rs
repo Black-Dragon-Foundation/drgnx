@@ -291,12 +291,12 @@ fn meta(id: &str, root: &str, ended_days_ago: Option<f64>, now: f64) -> RunMeta 
 
 fn put_run(dir: &Path, m: &RunMeta, bytes: usize) {
     std::fs::create_dir_all(dir).unwrap();
-    crate::fsio::write(
+    eitri::fs::write(
         dir.join(format!("{}.json", m.id)),
         serde_json::to_string(m).unwrap(),
     )
     .unwrap();
-    crate::fsio::write(dir.join(format!("{}.drun", m.id)), vec![0u8; bytes]).unwrap();
+    eitri::fs::write(dir.join(format!("{}.drun", m.id)), vec![0u8; bytes]).unwrap();
 }
 
 #[test]
@@ -444,9 +444,9 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         let project = d.path().join("proj");
         std::fs::create_dir_all(&project).unwrap();
         let file = project.join("stock.py");
-        crate::fsio::write(&file, "shortfall = 16\nprint(shortfall)\nprint('done')\n").unwrap();
+        eitri::fs::write(&file, "shortfall = 16\nprint(shortfall)\nprint('done')\n").unwrap();
         let other = project.join("other.py");
-        crate::fsio::write(&other, "x = 1\n").unwrap();
+        eitri::fs::write(&other, "x = 1\n").unwrap();
         let root = project.to_string_lossy().into_owned();
         let path = file.to_string_lossy().into_owned();
 
@@ -462,7 +462,7 @@ fn a_run_is_recorded_against_the_files_that_ran() {
                 path: path.clone(),
                 line: 1,
                 expr: "shortfall".into(),
-                text: crate::fsio::read_to_string(&file).unwrap(),
+                text: eitri::fs::read_to_string(&file).unwrap(),
                 lang: super::probes::Lang::Python,
             })
             .unwrap()
@@ -518,7 +518,7 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         rec.heap(&id, epoch, json!({"graph": "h1", "nodes": [], "n": 2}));
         rec.heap(&id, epoch, json!({"graph": "h2", "nodes": []}));
         // the file changes on disk after the launch: the run keeps the launch's text
-        crate::fsio::write(&file, "changed\n").unwrap();
+        eitri::fs::write(&file, "changed\n").unwrap();
         dbg.control(&id, Op::Next { thread: None }).await.unwrap();
         until("the step stop", || {
             dbg.stop_of(&id).is_some_and(|s| s.reason == "step")
@@ -627,7 +627,7 @@ fn an_unknown_run_is_refused() {
     })
 }
 
-/// A stop's write that waits on the disk (here the run file held: `fsio::disk`) holds no async worker
+/// A stop's write that waits on the disk (here the run file held: `eitri::fs::disk`) holds no async worker
 /// and no lock the session's events wait for: the step's frame is still published.
 #[test]
 fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
@@ -636,7 +636,7 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
         let project = d.path().join("proj");
         std::fs::create_dir_all(&project).unwrap();
         let file = project.join("app.py");
-        crate::fsio::write(&file, "a = 1\nb = 2\nc = 3\nd = 4\n").unwrap();
+        eitri::fs::write(&file, "a = 1\nb = 2\nc = 3\nd = 4\n").unwrap();
         let root = project.to_string_lossy().into_owned();
         let path = file.to_string_lossy().into_owned();
         let ev = Arc::new(Events::default());
@@ -685,7 +685,7 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
         .await;
         let run = rec.list(&root)[0].id.clone();
         let drun = runs.join(format!("{run}.drun"));
-        let slow = crate::fsio::disk::slow(&drun);
+        let slow = eitri::fs::disk::slow(&drun);
         // the step's stop is written to the run file, which waits for the disk
         dbg.control(&id, Op::Next { thread: None }).await.unwrap();
         until(

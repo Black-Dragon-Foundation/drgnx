@@ -89,7 +89,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
 
 /// `-E 'package(a) | package(b) …'` over the crates standards.toml marks clean.
 fn clean_selection(root: &Path) -> villa::Result<Vec<String>> {
-    let text = stofn::fsio::read_to_string(root.join("standards.toml"))?;
+    let text = eitri::fs::read_to_string(root.join("standards.toml"))?;
     let t: toml::Table = text
         .parse()
         .map_err(|e| villa::Error::invalid(format!("standards.toml: {e}")))?;

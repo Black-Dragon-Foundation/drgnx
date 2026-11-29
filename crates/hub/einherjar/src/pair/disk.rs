@@ -486,11 +486,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
         let f = root.join("a.txt");
-        crate::fsio::write(&f, "one\n").unwrap();
+        eitri::fs::write(&f, "one\n").unwrap();
         let user = rustix::fs::setxattr(&f, "user.drgnx", b"1", XattrFlags::empty()).is_ok();
         let label = xattr(&f, "security.selinux");
         let lost = replace(&root, &f, |_| Ok(b"two\n".to_vec()), None, "raced").unwrap();
-        assert_eq!(crate::fsio::read_to_string(&f).unwrap(), "two\n");
+        assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "two\n");
         assert_eq!(
             xattr(&f, "security.selinux"),
             label,
@@ -511,7 +511,7 @@ mod tests {
         let co = root.join("co");
         let f = co.join("x/y/new.txt");
         assert_eq!(write(&co, &f, None, &whole("hi\n"), None).unwrap(), "hi\n");
-        assert_eq!(crate::fsio::read_to_string(&f).unwrap(), "hi\n");
+        assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "hi\n");
         let out = root.join("out/new.txt");
         assert!(write(&co, &out, None, &whole("hi\n"), None).is_err());
         assert!(

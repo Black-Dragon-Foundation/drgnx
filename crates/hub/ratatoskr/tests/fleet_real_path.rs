@@ -166,8 +166,8 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     // the project: one stage that needs no tool, in the runner's base image
     let wt = top.join("p");
     std::fs::create_dir_all(wt.join(".drgnx")).unwrap();
-    ratatoskr::fsio::write(wt.join("README"), "real path\n").unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(wt.join("README"), "real path\n").unwrap();
+    eitri::fs::write(
         wt.join(".drgnx/jobs.toml"),
         format!(
             "jobs = 1\nproject = \"real-path\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{image}\"\n\n\
@@ -216,7 +216,7 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
             out.to_str().unwrap(),
         ],
     );
-    let summary = ratatoskr::fsio::read_to_string(out.join("summary.txt")).unwrap_or_default();
+    let summary = eitri::fs::read_to_string(out.join("summary.txt")).unwrap_or_default();
     assert_eq!(
         rc,
         0,
@@ -225,7 +225,7 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     );
     assert_eq!(summary.trim(), "ok rc=0", "{text}");
     // the line the stage printed on r1 came back in its log
-    let log = ratatoskr::fsio::read_to_string(out.join("ok.log")).unwrap_or_default();
+    let log = eitri::fs::read_to_string(out.join("ok.log")).unwrap_or_default();
     assert!(
         log.contains(RAN),
         "the stage's log in {}: {log:?}\n{text}",

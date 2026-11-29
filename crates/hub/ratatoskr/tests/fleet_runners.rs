@@ -579,8 +579,7 @@ mod queue {
                 light.waiting.as_deref().is_some_and(|w| !w.is_empty()),
                 "{light:?}"
             );
-            let log =
-                ratatoskr::fsio::read_to_string(dir.path().join("xheavy/log")).unwrap_or_default();
+            let log = eitri::fs::read_to_string(dir.path().join("xheavy/log")).unwrap_or_default();
             assert!(log.contains("heavy"), "{log}");
         })
     }
@@ -681,7 +680,7 @@ mod drill {
                 &mut outcomes,
                 "row 150 in the hub's copy of the log",
                 |_, _| {
-                    ratatoskr::fsio::read_to_string(&log)
+                    eitri::fs::read_to_string(&log)
                         .ok()
                         .filter(|l| l.contains("ok 1 - t150"))
                         .map(|_| ())
@@ -727,9 +726,8 @@ mod drill {
                     .map(String::from)
                     .collect()
             };
-            let first =
-                rows(&ratatoskr::fsio::read_to_string(dir.path().join("xdrill/log.1")).unwrap());
-            let second = rows(&ratatoskr::fsio::read_to_string(&log).unwrap());
+            let first = rows(&eitri::fs::read_to_string(dir.path().join("xdrill/log.1")).unwrap());
+            let second = rows(&eitri::fs::read_to_string(&log).unwrap());
             assert_eq!(first.len(), 150, "{first:?}");
             assert_eq!(
                 second.len(),

@@ -1635,7 +1635,7 @@ mod tests {
             format!("{root}/docs/plans/kept.md"),
         );
         std::fs::create_dir_all(dir.path().join("docs/plans")).unwrap();
-        crate::fsio::write(&kept, "# K\n").unwrap();
+        eitri::fs::write(&kept, "# K\n").unwrap();
         let mut c = urdr::Connection::open_in_memory().unwrap();
         c.execute_batch(GRAPH_DDL).unwrap();
         c.execute_batch(

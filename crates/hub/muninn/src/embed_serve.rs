@@ -459,7 +459,7 @@ fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
     f.write_all(bytes)?;
     f.sync_all()?;
-    crate::fsio::rename(&tmp, dir.join(name))
+    eitri::fs::rename(&tmp, dir.join(name))
 }
 
 /// A new token (32 random bytes, hex), its sha256 kept in DIR.
@@ -534,7 +534,7 @@ pub async fn start(
             .create(&spec.dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", spec.dir.display())))?;
     }
-    let kept = crate::fsio::read_to_string(spec.dir.join(TOKEN_FILE))
+    let kept = eitri::fs::read_to_string(spec.dir.join(TOKEN_FILE))
         .ok()
         .and_then(|t| key_of(t.trim()));
     let (token_sha, token) = match kept {

@@ -937,7 +937,7 @@ fn lines_of(served: Option<&Served>, real: &Path, kind: &WriteKind) -> Option<Ed
             if !small {
                 return None;
             }
-            disk = crate::fsio::read_to_string(real).ok()?;
+            disk = eitri::fs::read_to_string(real).ok()?;
             disk.as_str()
         }
     };
@@ -995,7 +995,7 @@ mod tests {
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
             let root = d.path().canonicalize().unwrap();
-            crate::fsio::write(root.join("a.txt"), "a\n").unwrap();
+            eitri::fs::write(root.join("a.txt"), "a\n").unwrap();
             let editors = Arc::new(Editors::default());
             let out = Arc::new(Outbox::new(1));
             editors.subscribe(1, out.clone());
@@ -1027,7 +1027,7 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, PathBuf, Arc<Door>, Arc<Outbox>) {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
-        crate::fsio::write(root.join("a.txt"), "a\n").unwrap();
+        eitri::fs::write(root.join("a.txt"), "a\n").unwrap();
         let editors = Arc::new(Editors::default());
         let out = Arc::new(Outbox::new(1));
         editors.subscribe(1, out.clone());
@@ -1355,7 +1355,7 @@ mod tests {
                 .canonicalize()
                 .unwrap()
                 .join(format!("pair-out-{}", std::process::id()));
-            crate::fsio::write(&outside, "secret\n").unwrap();
+            eitri::fs::write(&outside, "secret\n").unwrap();
             std::os::unix::fs::symlink(root.join("a.txt"), root.join("in.txt")).unwrap();
             std::os::unix::fs::symlink(&outside, root.join("out.txt")).unwrap();
             std::os::unix::fs::symlink(root.join("nothing"), root.join("dangling.txt")).unwrap();
@@ -1372,7 +1372,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                crate::fsio::read_to_string(root.join("a.txt")).unwrap(),
+                eitri::fs::read_to_string(root.join("a.txt")).unwrap(),
                 "A\n"
             );
             assert!(
@@ -1383,7 +1383,7 @@ mod tests {
                     .is_symlink()
             );
             assert_eq!(
-                crate::fsio::read_to_string(root.join("hard.txt")).unwrap(),
+                eitri::fs::read_to_string(root.join("hard.txt")).unwrap(),
                 "a\n",
                 "the hard link is broken"
             );
@@ -1414,7 +1414,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(r.0.contains("names nothing"), "{r}");
-            assert_eq!(crate::fsio::read_to_string(&outside).unwrap(), "secret\n");
+            assert_eq!(eitri::fs::read_to_string(&outside).unwrap(), "secret\n");
             assert!(!root.join("nothing").exists());
             std::fs::remove_file(&outside).unwrap();
             assert!(events(&out).is_empty(), "no editor was asked");
@@ -1458,7 +1458,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(crate::fsio::read_to_string(&f).unwrap(), "b\n");
+            assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "b\n");
             assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o640);
             if user.is_ok() {
                 let mut v = [0u8; 16];

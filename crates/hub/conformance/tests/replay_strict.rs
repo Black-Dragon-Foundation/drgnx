@@ -13,7 +13,7 @@ fn recording(dir: &std::path::Path) {
     std::fs::create_dir_all(dir.join("acp")).unwrap();
     let manifest = json!({"format": "drgnx-recording", "version": 1, "status": "complete",
         "provenance": "mock", "roots": {}, "connections": [{"n": 1}]});
-    stofn::fsio::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    eitri::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
     let lines = [
         json!({"seq": 1, "t_ms": 0, "dir": "in", "msg": {"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": 1}}}),
@@ -29,7 +29,7 @@ fn recording(dir: &std::path::Path) {
             "result": {"stopReason": "end_turn"}}}),
     ];
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    stofn::fsio::write(dir.join("acp/1.jsonl"), text).unwrap();
+    eitri::fs::write(dir.join("acp/1.jsonl"), text).unwrap();
 }
 
 /// Replay DIR, send the first two requests, wait for their answers, close stdin: the exit code, and the misses file.
@@ -75,10 +75,7 @@ fn replay_ended(strict: bool, term: bool) -> (Option<i32>, String) {
         drop(stdin);
     }
     let code = child.wait().unwrap().code();
-    (
-        code,
-        stofn::fsio::read_to_string(&misses).unwrap_or_default(),
-    )
+    (code, eitri::fs::read_to_string(&misses).unwrap_or_default())
 }
 
 /// A recording made under the root `/rec/base` (an update names a path in it, as a recorded token and as raw text),
@@ -90,7 +87,7 @@ fn a_replay_under_another_root_sends_its_own_paths() {
     std::fs::create_dir_all(run.join("acp")).unwrap();
     let manifest = json!({"format": "drgnx-recording", "version": 1, "status": "complete",
         "provenance": "mock", "roots": {"$HOME": "/rec/base"}, "connections": [{"n": 1}]});
-    stofn::fsio::write(run.join("manifest.json"), manifest.to_string()).unwrap();
+    eitri::fs::write(run.join("manifest.json"), manifest.to_string()).unwrap();
     let lines = [
         json!({"seq": 1, "t_ms": 0, "dir": "in", "msg": {"jsonrpc": "2.0", "id": 1, "method": "session/new",
             "params": {"cwd": "/rec/base/work", "mcpServers": []}}}),
@@ -100,7 +97,7 @@ fn a_replay_under_another_root_sends_its_own_paths() {
             "params": {"sessionId": "s1", "raw": "/rec/base/work/a.txt", "token": "$HOME/work/b.txt"}}}),
     ];
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    stofn::fsio::write(run.join("acp/1.jsonl"), text).unwrap();
+    eitri::fs::write(run.join("acp/1.jsonl"), text).unwrap();
     let mut child = Command::new(MOCK)
         .args(["acp", "--replay"])
         .arg(&run)

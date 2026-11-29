@@ -54,7 +54,7 @@ fn vars(dir: &std::path::Path) -> Vars {
 fn tmp() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(d.path().join("src")).unwrap();
-    crate::fsio::write(d.path().join("src/main.py"), "").unwrap();
+    eitri::fs::write(d.path().join("src/main.py"), "").unwrap();
     d
 }
 

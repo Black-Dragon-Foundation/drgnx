@@ -34,7 +34,7 @@ pub fn exe_path(asset: &EngineAsset, dir: &Path) -> PathBuf {
 /// `llama-server` of ASSET in DIR, when the asset was unpacked whole there: the download's own check, so a download
 /// asked again skips what it holds. Whether the engine may run is the install row's, never this.
 pub fn installed(asset: &EngineAsset, dir: &Path) -> Option<PathBuf> {
-    let mark = crate::fsio::read_to_string(dir.join(MARKER)).ok()?;
+    let mark = eitri::fs::read_to_string(dir.join(MARKER)).ok()?;
     if mark.trim() != asset.sha256 {
         return None;
     }
@@ -173,11 +173,11 @@ fn unpack(asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
     if bin.exists() {
         std::fs::remove_dir_all(&bin).map_err(disk)?;
     }
-    crate::fsio::rename(&staging, &bin).map_err(disk)?;
+    eitri::fs::rename(&staging, &bin).map_err(disk)?;
     std::fs::remove_file(&archive).map_err(disk)?;
     if let Some(rt) = asset.runtime {
         std::fs::remove_file(dir.join(rt.file_name())).map_err(disk)?;
     }
-    crate::fsio::write(dir.join(MARKER), asset.sha256).map_err(disk)?;
+    eitri::fs::write(dir.join(MARKER), asset.sha256).map_err(disk)?;
     Ok(bin.join(asset.binary))
 }

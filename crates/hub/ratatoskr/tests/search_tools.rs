@@ -54,7 +54,7 @@ fn project(root: &Root, name: &str) -> (PathBuf, PathBuf) {
     for (p, text) in FILES {
         let f = dir.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        ratatoskr::fsio::write(f, text).unwrap();
+        eitri::fs::write(f, text).unwrap();
     }
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "one"]);
@@ -63,7 +63,7 @@ fn project(root: &Root, name: &str) -> (PathBuf, PathBuf) {
         &dir,
         &["worktree", "add", "-q", "-b", "topic", wt.to_str().unwrap()],
     );
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         wt.join("src/branch.rs"),
         "pub fn branch_only() {\n    make_widget();\n}\n",
     )
@@ -74,7 +74,7 @@ fn project(root: &Root, name: &str) -> (PathBuf, PathBuf) {
 fn settings(root: &Root, body: &str) {
     let dir = root.dir.path().join("h/c");
     std::fs::create_dir_all(&dir).unwrap();
-    ratatoskr::fsio::write(dir.join("settings.toml"), format!("{body}\n")).unwrap();
+    eitri::fs::write(dir.join("settings.toml"), format!("{body}\n")).unwrap();
 }
 
 fn ready(root: &Root) -> (Hub, Client) {
@@ -158,7 +158,7 @@ fn why_names_layer_and_rule() {
     let root = Root::new();
     let (proj, _wt) = project(&root, "proj");
     std::fs::create_dir_all(proj.join(".drgnx")).unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         proj.join(".drgnx/search.toml"),
         "ignore = [\"src/user.rs\"]\n",
     )

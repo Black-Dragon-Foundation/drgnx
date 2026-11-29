@@ -43,7 +43,7 @@ pub(crate) mod tests {
     }
 
     fn commit(dir: &Path, file: &str, text: &str, msg: &str) -> String {
-        crate::fsio::write(dir.join(file), text).unwrap();
+        eitri::fs::write(dir.join(file), text).unwrap();
         sh(dir, &["add", "."]);
         sh(dir, &["commit", "-q", "-m", msg]);
         git(dir, &["rev-parse", "HEAD"]).unwrap().trim().to_owned()

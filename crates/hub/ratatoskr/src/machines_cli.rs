@@ -104,7 +104,7 @@ fn read_slots(from: &str) -> Result<String, String> {
             .read_to_string(&mut text)
             .map_err(|e| format!("standard input: {e}"))?;
     } else {
-        text = crate::fsio::read_to_string(from).map_err(|e| format!("{from}: {e}"))?;
+        text = eitri::fs::read_to_string(from).map_err(|e| format!("{from}: {e}"))?;
     }
     Ok(text)
 }

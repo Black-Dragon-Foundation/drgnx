@@ -142,11 +142,11 @@ const FAILURE_LOG_LINES: usize = 60;
 /// or a machine too busy to run it, and these lines tell which.  Best effort: nothing where `/proc` is not there.
 fn proc_waits(pid: u32) -> String {
     let mut out = String::new();
-    if let Ok(load) = stofn::fsio::read_sys_to_string("/proc", "/proc/loadavg") {
+    if let Ok(load) = eitri::fs::read_sys_to_string("/proc", "/proc/loadavg") {
         out.push_str(&format!("load average: {}\n", load.trim()));
     }
     let read = |p: String| {
-        stofn::fsio::read_sys_to_string("/proc", p)
+        eitri::fs::read_sys_to_string("/proc", p)
             .unwrap_or_default()
             .trim()
             .to_owned()
@@ -349,7 +349,7 @@ fn signal_number(name: &str) -> R<i32> {
 
 /// A process's start time as the system prints it (to tell a pid reused later from the process captured).
 pub fn start_time(pid: u32) -> Option<String> {
-    if let Ok(stat) = stofn::fsio::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
+    if let Ok(stat) = eitri::fs::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
         let after = stat.rsplit_once(')')?.1;
         return after.split_whitespace().nth(19).map(str::to_string);
     }
@@ -434,7 +434,7 @@ fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
 }
 
 fn is_zombie(pid: u32) -> bool {
-    if let Ok(stat) = stofn::fsio::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
+    if let Ok(stat) = eitri::fs::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
         return stat
             .rsplit_once(')')
             .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'));
@@ -785,7 +785,7 @@ impl Runner<'_> {
 
     fn rename(&mut self, step: &Step) -> R {
         let (from, to) = (self.path_of(step, "from")?, self.path_of(step, "to")?);
-        stofn::fsio::rename(&from, &to)
+        eitri::fs::rename(&from, &to)
             .map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()))
     }
 
@@ -1070,8 +1070,8 @@ impl Runner<'_> {
             };
             done.push((
                 status.code(),
-                stofn::fsio::read_to_string(&out_path).unwrap_or_default(),
-                stofn::fsio::read_to_string(&err_path).unwrap_or_default(),
+                eitri::fs::read_to_string(&out_path).unwrap_or_default(),
+                eitri::fs::read_to_string(&err_path).unwrap_or_default(),
             ));
         }
         Ok(done)
@@ -1310,7 +1310,7 @@ impl Runner<'_> {
     ) -> R {
         let hub_nonce = conn.challenge(Duration::from_secs(5))?;
         let client_nonce = random_hex(16);
-        let cap = stofn::fsio::read_to_string(cap_file)
+        let cap = eitri::fs::read_to_string(cap_file)
             .map(|t| t.trim().to_string())
             .unwrap_or_default();
         let id = conn.next_id;
@@ -1555,7 +1555,7 @@ impl Runner<'_> {
     /// service class) each time.
     fn bad_params(&mut self, step: &Step) -> R {
         let file = self.text(None, step, "registry")?;
-        let text = stofn::fsio::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+        let text = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
         let reg: Value = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let methods = reg
             .get("methods")
@@ -1642,7 +1642,7 @@ impl Runner<'_> {
     /// a fresh one per class, so the matrix never ends a hub it still tests.
     fn class_matrix(&mut self, step: &Step) -> R {
         let file = self.text(None, step, "table")?;
-        let text = stofn::fsio::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+        let text = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
         let table: BTreeMap<String, Vec<String>> =
             serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let agent = str_of(&step.obj, "agent").map(str::to_string);
@@ -1844,7 +1844,7 @@ impl Runner<'_> {
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
             // a log is written a moment later: wait for it
-            while !stofn::fsio::read_to_string(glob_file(&pattern))
+            while !eitri::fs::read_to_string(glob_file(&pattern))
                 .is_ok_and(|t| t.matches(text.as_str()).count() >= need)
             {
                 if Instant::now() > deadline {
@@ -1854,7 +1854,7 @@ impl Runner<'_> {
             }
             // "at_most" N: and no more than N times (a line logged once)
             if let Some(most) = step.obj.get("at_most").and_then(Value::as_u64) {
-                let n = stofn::fsio::read_to_string(glob_file(&pattern))
+                let n = eitri::fs::read_to_string(glob_file(&pattern))
                     .map_or(0, |t| t.matches(text.as_str()).count());
                 if n > most as usize {
                     return Err(format!(
@@ -1875,7 +1875,7 @@ impl Runner<'_> {
         let meta = meta.map_err(|e| format!("{path}: {e}"))?;
         if step.obj.contains_key("lacks") {
             let text = self.text(idx, step, "lacks")?;
-            if stofn::fsio::read_to_string(&path).is_ok_and(|t| t.contains(&text)) {
+            if eitri::fs::read_to_string(&path).is_ok_and(|t| t.contains(&text)) {
                 return Err(format!("{path} contains {text:?}"));
             }
         }
@@ -1904,7 +1904,7 @@ impl Runner<'_> {
         }
         if let Some(pattern) = step.obj.get("json") {
             let pattern = self.subst(idx, pattern, false);
-            let text = stofn::fsio::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            let text = eitri::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
             let got: Value =
                 serde_json::from_str(&text).map_err(|e| format!("{path} is not JSON: {e}"))?;
             matcher::matches(&pattern, &got, &mut self.caps).map_err(|e| format!("{path}: {e}"))?;
@@ -1983,9 +1983,9 @@ impl Runner<'_> {
         // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
         // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
         let written = if path.exists() {
-            stofn::fsio::write_in_place(&path, text)
+            eitri::fs::write_in_place(&path, text)
         } else {
-            stofn::fsio::write(&path, text)
+            eitri::fs::write(&path, text)
         };
         written.map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(mode) = str_of(&step.obj, "mode") {
@@ -2120,7 +2120,7 @@ impl Runner<'_> {
         // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db.sql)
         if step.obj.contains_key("sql_file") {
             let file = self.text(idx, step, "sql_file")?;
-            let sql = stofn::fsio::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+            let sql = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
             db.execute_batch(&sql).map_err(|e| format!("{file}: {e}"))?;
         }
         for sql in self.strings(idx, step, "sql")? {
@@ -2273,7 +2273,7 @@ impl Runner<'_> {
         let jp = str_of(&step.obj, "json_path").unwrap_or("$");
         let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
         loop {
-            let got = stofn::fsio::read_to_string(&path)
+            let got = eitri::fs::read_to_string(&path)
                 .map_err(|e| format!("{path}: {e}"))
                 .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| format!("{path}: {e}")))
                 .and_then(|v| {

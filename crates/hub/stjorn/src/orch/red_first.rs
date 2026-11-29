@@ -172,7 +172,7 @@ mod tests {
     fn commit(dir: &Path, file: &str, text: &str) -> String {
         let p = dir.join(file);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        crate::fsio::write(p, text).unwrap();
+        eitri::fs::write(p, text).unwrap();
         sh(dir, &["add", "-A"]);
         sh(dir, &["commit", "-q", "-m", file]);
         sh(dir, &["rev-parse", "HEAD"])

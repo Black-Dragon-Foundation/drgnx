@@ -278,7 +278,7 @@ impl Forks {
                         .map_err(|e| format!("{}: {e}", d.display()))
                         .map_err(|e| villa::Error::invalid(e.to_string()))?;
                 }
-                crate::fsio::write(&at, bytes)
+                eitri::fs::write(&at, bytes)
                     .map_err(|e| format!("{}: {e}", at.display()))
                     .map_err(|e| villa::Error::invalid(e.to_string()))?;
             }
@@ -508,7 +508,7 @@ impl Forks {
                             .map_err(|e| format!("{rel}: {e}"))
                             .map_err(|e| villa::Error::invalid(e.to_string()))?;
                     }
-                    crate::fsio::write(&at, text)
+                    eitri::fs::write(&at, text)
                         .map_err(|e| format!("{rel}: {e}"))
                         .map_err(|e| villa::Error::invalid(e.to_string()))?;
                 }

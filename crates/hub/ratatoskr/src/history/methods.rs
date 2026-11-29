@@ -368,9 +368,9 @@ mod tests {
         let root = home.path().join("proj");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
-        crate::fsio::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+        eitri::fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
         for (p, t) in files {
-            crate::fsio::write(root.join(p), t).unwrap();
+            eitri::fs::write(root.join(p), t).unwrap();
         }
         git(&root, &["add", "."]);
         git(&root, &["commit", "-q", "-m", "base"]);
@@ -385,7 +385,7 @@ mod tests {
         let cfg = home.path().join("config");
         std::fs::create_dir_all(&cfg).unwrap();
         let deny_file = cfg.join(norn::deny::DENY_FILE);
-        crate::fsio::write(
+        eitri::fs::write(
             &deny_file,
             serde_json::json!({"version": 1, "entries": [{"kind": "file", "path": root.join("notes.org")}]}).to_string(),
         )
@@ -421,9 +421,9 @@ mod tests {
     #[test]
     fn register_untracked_path_says_untracked() {
         let f = fx(&[("a.txt", "x\n")]);
-        crate::fsio::write(f.tree.root.join("ignored.txt"), "i\n").unwrap();
-        crate::fsio::write(f.tree.root.join(".env"), "KEY=1\n").unwrap();
-        crate::fsio::write(f.tree.root.join("notes.org"), "mine\n").unwrap();
+        eitri::fs::write(f.tree.root.join("ignored.txt"), "i\n").unwrap();
+        eitri::fs::write(f.tree.root.join(".env"), "KEY=1\n").unwrap();
+        eitri::fs::write(f.tree.root.join("notes.org"), "mine\n").unwrap();
         for (path, why) in [
             ("ignored.txt", "ignored"),
             (".env", "secret"),
@@ -446,7 +446,7 @@ mod tests {
     fn a_file_changed_since_the_commit_is_the_disks_before_any_batch() {
         let f = fx(&[("a.txt", "one\ntwo\n")]);
         let disk = "zero\none\ntwo\n";
-        crate::fsio::write(f.tree.root.join("a.txt"), disk).unwrap();
+        eitri::fs::write(f.tree.root.join("a.txt"), disk).unwrap();
         f.hub
             .register(&f.tree, "a.txt", "b1", &f.deny, 5.0)
             .unwrap();
@@ -468,7 +468,7 @@ mod tests {
             )]
         );
         // a new file, in no commit: its text, all of it the disk's
-        crate::fsio::write(f.tree.root.join("new.txt"), "fresh\n").unwrap();
+        eitri::fs::write(f.tree.root.join("new.txt"), "fresh\n").unwrap();
         f.hub
             .register(&f.tree, "new.txt", "b2", &f.deny, 6.0)
             .unwrap();

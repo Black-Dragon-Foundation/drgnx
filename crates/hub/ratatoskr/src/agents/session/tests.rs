@@ -76,7 +76,7 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
             )
         };
         git(&["init", "-q", "-b", "main"]);
-        crate::fsio::write(work.join("a.txt"), "one\n").unwrap();
+        eitri::fs::write(work.join("a.txt"), "one\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
         let hubs = Arc::new(crate::history::wire::Hubs::default());
@@ -183,7 +183,7 @@ fn an_edit_step_rescans_the_files_it_named() {
             )
         };
         git(&["init", "-q", "-b", "main"]);
-        crate::fsio::write(work.join("a.txt"), "one\n").unwrap();
+        eitri::fs::write(work.join("a.txt"), "one\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
         let hubs = Arc::new(crate::history::wire::Hubs::default());
@@ -196,9 +196,9 @@ fn an_edit_step_rescans_the_files_it_named() {
         };
         hub.on_agent_write(&tree, "a.txt", b"one\ntwo\n", "a1", cause, 10.5)
             .unwrap();
-        crate::fsio::write(work.join("a.txt"), "one\ntwo\n").unwrap();
+        eitri::fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
         // the agent's own edit tool wrote note.txt in its process: the hub never saw it
-        crate::fsio::write(work.join("note.txt"), "new\n").unwrap();
+        eitri::fs::write(work.join("note.txt"), "new\n").unwrap();
         let writer = crate::coord::Writer {
             db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
             signals: Arc::new(crate::coord::Signals::default()),

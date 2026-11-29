@@ -179,7 +179,7 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
         // every listed row reached the hub's copy before the link was lost
         std::fs::create_dir_all(dir.path().join("x1")).unwrap();
         let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
-        crate::fsio::write(dir.path().join("x1/log"), rows).unwrap();
+        eitri::fs::write(dir.path().join("x1/log"), rows).unwrap();
         let out = q.on_link(
             LinkEvent::Lost {
                 runner: "r1".into(),
@@ -326,8 +326,8 @@ fn a_local_job_counts_what_its_slice_uses() {
     let slice = crate::exec::unit::job_slice_name("x1");
     let at = manager.join(sleipnir::linux::probe::slice_path(&slice));
     std::fs::create_dir_all(&at).unwrap();
-    crate::fsio::write(at.join("memory.current"), format!("{}\n", 3u64 << 30)).unwrap();
-    crate::fsio::write(
+    eitri::fs::write(at.join("memory.current"), format!("{}\n", 3u64 << 30)).unwrap();
+    eitri::fs::write(
         at.join("memory.stat"),
         format!("anon 1\nfile {}\n", 512u64 << 20),
     )
@@ -1032,7 +1032,7 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
         BTreeMap::new(),
     );
     std::fs::create_dir_all(dir.path().join("x1")).unwrap();
-    crate::fsio::write(dir.path().join("x1/log"), "boxed out\n").unwrap();
+    eitri::fs::write(dir.path().join("x1/log"), "boxed out\n").unwrap();
     q.ended("x1", Exited::new(Verdict::Timeout, 3.0), 104);
     q.release("x1");
     q.take_check_ends();

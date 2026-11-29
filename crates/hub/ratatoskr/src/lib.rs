@@ -113,7 +113,7 @@ pub mod exec;
 pub mod extensions;
 pub mod forecast;
 pub mod front;
-pub use stofn::{fsio, proc, shell_env};
+pub use stofn::{proc, shell_env};
 pub mod gateway;
 pub mod git_actions;
 pub use stjorn::graph;

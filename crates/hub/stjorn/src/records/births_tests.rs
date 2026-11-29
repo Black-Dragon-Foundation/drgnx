@@ -11,7 +11,7 @@ const REL: &str = "docs/plans/drgnx/births.md";
 fn write(f: &Fix, text: &str) {
     let p = f.root.join(REL);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    crate::fsio::write(&p, text).unwrap();
+    eitri::fs::write(&p, text).unwrap();
 }
 
 /// Task NUMBER of the file: its id, status and data.

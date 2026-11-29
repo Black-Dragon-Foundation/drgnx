@@ -373,7 +373,7 @@ mod tests {
     fn the_socket_must_be_a_socket() {
         let root = private_dir();
         let file = root.path().join("mcp.sock");
-        crate::fsio::write(&file, "").unwrap();
+        eitri::fs::write(&file, "").unwrap();
         assert!(is_socket(&file).unwrap_err().ends_with("is not a socket"));
         assert!(is_socket(&root.path().join("none")).is_err());
         let socket = root.path().join("real.sock");

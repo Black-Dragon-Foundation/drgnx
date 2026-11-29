@@ -541,9 +541,9 @@ pub(crate) fn git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
     if dot.is_dir() {
         return Some((dot.clone(), dot));
     }
-    let text = crate::fsio::read_to_string(&dot).ok()?;
+    let text = eitri::fs::read_to_string(&dot).ok()?;
     let gitdir = root.join(text.strip_prefix("gitdir:")?.trim());
-    let common = crate::fsio::read_to_string(gitdir.join("commondir"))
+    let common = eitri::fs::read_to_string(gitdir.join("commondir"))
         .map(|c| gitdir.join(c.trim()))
         .unwrap_or_else(|_| gitdir.clone());
     Some((gitdir, common))

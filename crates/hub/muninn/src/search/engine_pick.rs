@@ -315,7 +315,7 @@ impl Machine {
         cards.sort();
         // `class/drm/cardN` and its `device` are links the kernel owns
         let read = |p: &Path| {
-            crate::fsio::read_sys_to_string(sys, p)
+            eitri::fs::read_sys_to_string(sys, p)
                 .ok()
                 .map(|s| s.trim().to_owned())
         };
@@ -439,7 +439,7 @@ fn kfd_gfx(sys: &Path) -> Vec<String> {
     });
     nodes
         .iter()
-        .filter_map(|n| crate::fsio::read_sys_to_string(sys, n.join("properties")).ok())
+        .filter_map(|n| eitri::fs::read_sys_to_string(sys, n.join("properties")).ok())
         .filter_map(|props| {
             props.lines().find_map(|l| {
                 l.strip_prefix("gfx_target_version ")
@@ -949,11 +949,11 @@ impl Pin {
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let tmp = path.with_extension("json.new");
-        crate::fsio::write(
+        eitri::fs::write(
             &tmp,
             json!({"key": self.key, "rates": self.rates}).to_string(),
         )?;
-        crate::fsio::rename(tmp, path)
+        eitri::fs::rename(tmp, path)
     }
 }
 
@@ -984,7 +984,7 @@ mod sysfs_tests {
         let pci = sys.join(format!("devices/pci0000:00/0000:0{n}:00.0"));
         let drm = pci.join(format!("drm/card{n}"));
         std::fs::create_dir_all(&drm).unwrap();
-        crate::fsio::write(pci.join("vendor"), format!("{vendor}\n")).unwrap();
+        eitri::fs::write(pci.join("vendor"), format!("{vendor}\n")).unwrap();
         std::fs::create_dir_all(sys.join("class/drm")).unwrap();
         symlink(&drm, sys.join(format!("class/drm/card{n}"))).unwrap();
         symlink(&pci, drm.join("device")).unwrap();
@@ -1007,7 +1007,7 @@ mod sysfs_tests {
         let sys = tempfile::tempdir().unwrap();
         let topo = sys.path().join("devices/virtual/kfd/kfd/topology/nodes/1");
         std::fs::create_dir_all(&topo).unwrap();
-        crate::fsio::write(topo.join("properties"), "gfx_target_version 110000\n").unwrap();
+        eitri::fs::write(topo.join("properties"), "gfx_target_version 110000\n").unwrap();
         std::fs::create_dir_all(sys.path().join("class/kfd")).unwrap();
         symlink(
             sys.path().join("devices/virtual/kfd/kfd"),

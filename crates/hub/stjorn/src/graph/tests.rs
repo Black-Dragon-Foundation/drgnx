@@ -125,7 +125,7 @@ impl Race {
         let config = dir.path().join("config");
         std::fs::create_dir_all(home.join("org")).unwrap();
         std::fs::create_dir_all(&config).unwrap();
-        crate::fsio::write(home.join("org/reading.org"), format!("* {CANARY}\n")).unwrap();
+        eitri::fs::write(home.join("org/reading.org"), format!("* {CANARY}\n")).unwrap();
         let file = dir.path().join("work.db");
         let db = CoordDb::spawn(&file);
         db.write(system(), |_| Ok(())).await.unwrap();
@@ -163,7 +163,7 @@ impl Race {
     }
 
     fn allow(&self, paths: &[&Path]) {
-        crate::fsio::write(
+        eitri::fs::write(
             self.config.join(norn::deny::ALLOW_FILE),
             json!({"version": 1, "paths": paths}).to_string(),
         )
@@ -209,7 +209,7 @@ fn backups_held_after_a_no_are_offered_again() {
         put_parsed(&race.w, &race.coord, p).await.unwrap();
         let backup = race.dir.path().join("backup/old.db");
         std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
-        crate::fsio::write(&backup, format!("row {CANARY} end")).unwrap();
+        eitri::fs::write(&backup, format!("row {CANARY} end")).unwrap();
         let dirs = StoreDirs {
             home: race.home.clone(),
             config: race.config.clone(),
@@ -254,7 +254,7 @@ fn held_copies_survive_a_restart() {
         put_parsed(&race.w, &race.coord, p).await.unwrap();
         let backup = race.dir.path().join("backup/old.db");
         std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
-        crate::fsio::write(&backup, format!("row {CANARY} end")).unwrap();
+        eitri::fs::write(&backup, format!("row {CANARY} end")).unwrap();
         let dirs = StoreDirs {
             home: race.home.clone(),
             config: race.config.clone(),
@@ -349,7 +349,7 @@ fn a_record_resolved_before_a_deny_entry_stores_nothing() {
             record(&w, &coord, &user(), p).await
         });
         reached.await.unwrap();
-        crate::fsio::write(
+        eitri::fs::write(
             race.config.join(norn::deny::DENY_FILE),
             json!({"version": 1, "entries": [{"kind": "folder", "path": repo}]}).to_string(),
         )
@@ -868,8 +868,8 @@ async fn excise_with_copies(flags: Value) -> (Value, PathBuf, PathBuf, tempfile:
     std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
     std::fs::create_dir_all(&sessions).unwrap();
     let transcript = sessions.join("s1.jsonl");
-    crate::fsio::write(&backup, format!("row {TEXT} end")).unwrap();
-    crate::fsio::write(&transcript, format!("{{\"text\": \"{TEXT}\"}}\n")).unwrap();
+    eitri::fs::write(&backup, format!("row {TEXT} end")).unwrap();
+    eitri::fs::write(&transcript, format!("{{\"text\": \"{TEXT}\"}}\n")).unwrap();
     let mut p = json!({"target": id, "reason": "r"});
     p.as_object_mut()
         .unwrap()
@@ -904,7 +904,7 @@ fn the_excise_removes_and_redacts_the_copies_when_asked() {
         );
         assert_eq!(a["transcripts_holding"], json!([]), "{a}");
         assert!(!backup.exists());
-        let t = crate::fsio::read_to_string(&transcript).unwrap();
+        let t = eitri::fs::read_to_string(&transcript).unwrap();
         assert!(!t.contains("secret title"), "{t}");
     })
 }
@@ -927,11 +927,11 @@ fn the_excise_leaves_the_copies_alone_unless_asked() {
         );
         assert_eq!(a["transcripts_redacted"], json!([]), "{a}");
         assert_eq!(
-            crate::fsio::read_to_string(&backup).unwrap(),
+            eitri::fs::read_to_string(&backup).unwrap(),
             "row secret title of the task end"
         );
         assert!(
-            crate::fsio::read_to_string(&transcript)
+            eitri::fs::read_to_string(&transcript)
                 .unwrap()
                 .contains("secret title of the task")
         );

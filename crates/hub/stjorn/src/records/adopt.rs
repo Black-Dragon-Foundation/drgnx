@@ -101,7 +101,7 @@ pub async fn adopt(
             ));
             continue;
         };
-        let text = match crate::fsio::read_to_string(path) {
+        let text = match eitri::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) => {
                 report.problems.push(whole(path, e.to_string()));

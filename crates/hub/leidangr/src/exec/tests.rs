@@ -362,7 +362,7 @@ fn exec_survives_a_hub_restart() {
             (Some("running"), true, false)
         );
         // opens the pipe once the job's shell is reading it
-        crate::fsio::write_pipe(&go, "go\n").unwrap();
+        eitri::fs::write_pipe(&go, "go\n").unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Done);
         assert_eq!(row.summary.unwrap().lines, vec!["survived".to_string()]);
@@ -1414,7 +1414,7 @@ fn a_job_on_a_full_machine_is_queued_and_starts_when_a_slot_frees() {
         assert_eq!(r.get(&first).unwrap().status, ExecStatus::Running);
         assert_eq!(r.list(None, true).len(), 2, "queued counts as live");
         assert_eq!(r.live().ids("S1").len(), 2);
-        crate::fsio::write(&gate, "").unwrap();
+        eitri::fs::write(&gate, "").unwrap();
         assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
         let row = ended(&r, &second).await;
         assert_eq!(row.status, ExecStatus::Done);
@@ -1448,7 +1448,7 @@ fn a_queued_job_is_listed_once_as_queued() {
         want.sort();
         assert_eq!(r.live().places("S1"), want);
         assert!(r.live().places("S2").is_empty());
-        crate::fsio::write(&gate, "").unwrap();
+        eitri::fs::write(&gate, "").unwrap();
         assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
         assert_eq!(ended(&r, &second).await.status, ExecStatus::Done);
         assert!(r.live().places("S1").is_empty());
@@ -1476,7 +1476,7 @@ fn a_queued_job_can_be_stopped_and_survives_a_restart() {
         let kept = r.start(agents(d.path(), "echo kept")).await.unwrap();
         assert_eq!(r.stop(&stopped).await.unwrap().status, ExecStatus::Stopped);
         // the next hub: its own runner on the same folder, the first job's slot free again
-        crate::fsio::write(&gate, "").unwrap();
+        eitri::fs::write(&gate, "").unwrap();
         assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
         assert_eq!(ended(&r, &kept).await.status, ExecStatus::Done);
         assert!(!d.path().join("ran-stopped").exists());
@@ -1596,7 +1596,7 @@ fn a_log_that_is_not_text_is_read_with_replacements() {
         let r = open(d.path());
         let dir = d.path().join("exec/xbytes");
         std::fs::create_dir_all(&dir).unwrap();
-        crate::fsio::write(dir.join("log"), b"one\n\xff two\nthree\n").unwrap();
+        eitri::fs::write(dir.join("log"), b"one\n\xff two\nthree\n").unwrap();
         assert_eq!(r.log_slice("xbytes", 1, 5), ["\u{fffd} two", "three"]);
         assert_eq!(r.log_slice("xbytes", 0, 1), ["one"]);
         // its end too
@@ -1613,7 +1613,7 @@ fn the_end_of_a_log_is_its_last_bytes() {
         let r = open(d.path());
         let dir = d.path().join("exec/xtail");
         std::fs::create_dir_all(&dir).unwrap();
-        crate::fsio::write(dir.join("log"), "one\ntwo\nthree\nh\u{e9}llo\n").unwrap();
+        eitri::fs::write(dir.join("log"), "one\ntwo\nthree\nh\u{e9}llo\n").unwrap();
         assert_eq!(
             r.log_tail("xtail", 1000),
             ["one", "two", "three", "h\u{e9}llo"]
@@ -1693,11 +1693,11 @@ fn info_net(version: &str, rootless: bool) -> String {
 fn net_hooks(d: &Path, info: &str) -> Hooks {
     let mut ready = Vec::new();
     ferja::frame::encode(&ferja::frame::Frame::ready(net::LISTEN), &mut ready);
-    crate::fsio::write(d.join("ready"), ready).unwrap();
+    eitri::fs::write(d.join("ready"), ready).unwrap();
     let px = d.join("px");
     std::fs::create_dir_all(&px).unwrap();
     for arch in ["amd64", "arm64"] {
-        crate::fsio::write(ferja::image::binary_for(&px, arch), b"px").unwrap();
+        eitri::fs::write(ferja::image::binary_for(&px, arch), b"px").unwrap();
     }
     let fake = d.join("podman");
     let d = d.display();
@@ -1724,7 +1724,7 @@ fn net_spec(cwd: &Path) -> ExecSpec {
 }
 
 fn ran(d: &Path) -> Vec<String> {
-    crate::fsio::read_to_string(d.join("ran"))
+    eitri::fs::read_to_string(d.join("ran"))
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
@@ -1764,8 +1764,8 @@ fn a_graceful_stop_ends_networked_jobs() {
         r.end_networked().await;
         let row = ended(&r, &networked).await;
         assert_eq!(row.status, ExecStatus::Infra);
-        let log = crate::fsio::read_to_string(d.path().join("exec").join(&networked).join("log"))
-            .unwrap();
+        let log =
+            eitri::fs::read_to_string(d.path().join("exec").join(&networked).join("log")).unwrap();
         assert!(log.contains("infra: proxy: the hub stopped"), "{log}");
         let job = container::name_of(&networked).unwrap();
         let rm = ran(d.path());
@@ -1788,7 +1788,7 @@ fn a_graceful_stop_ends_networked_jobs() {
 fn a_sidecar_exit_ends_the_job_infra() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        crate::fsio::write(d.path().join("die"), "").unwrap();
+        eitri::fs::write(d.path().join("die"), "").unwrap();
         let r = Runner::default();
         r.open(
             d.path().join("exec"),
@@ -1797,7 +1797,7 @@ fn a_sidecar_exit_ends_the_job_infra() {
         let id = r.start(net_spec(d.path())).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Infra);
-        let log = crate::fsio::read_to_string(d.path().join("exec").join(&id).join("log")).unwrap();
+        let log = eitri::fs::read_to_string(d.path().join("exec").join(&id).join("log")).unwrap();
         assert!(log.contains("exited 4: the channel broke a rule"), "{log}");
         assert!(log.contains("bad frame"), "{log}");
     })
@@ -1956,7 +1956,7 @@ fn reattach_ends_a_networked_job() {
         r.open(d.path().join("exec"), hooks);
         let row = ended(&r, "xnet").await;
         assert_eq!(row.status, ExecStatus::Infra);
-        let log = crate::fsio::read_to_string(d.path().join("exec/xnet/log")).unwrap_or_default();
+        let log = eitri::fs::read_to_string(d.path().join("exec/xnet/log")).unwrap_or_default();
         assert!(log.contains(net::HUB_RESTARTED), "{log}");
         assert!(
             ran(d.path()).contains(&"rm drgnx-job-xnet".to_string()),
@@ -2006,7 +2006,7 @@ fn a_hub_with_no_jobs_folder_is_restored_at_once() {
 
 /// The rows a job's `summary.json` keeps, as JSON (`[{name, verdict, class?, symbols?}]`).
 fn result_rows(root: &Path, id: &str) -> Vec<serde_json::Value> {
-    let text = crate::fsio::read_to_string(root.join("exec").join(id).join(RECORDED)).unwrap();
+    let text = eitri::fs::read_to_string(root.join("exec").join(id).join(RECORDED)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["rows"].as_array().cloned().unwrap_or_default()
 }
@@ -2167,7 +2167,7 @@ fn a_moved_job_names_the_files_that_changed() {
         let d = tempfile::tempdir().unwrap();
         let w = d.path().join("w");
         repo_with_a_commit(&w);
-        crate::fsio::write(w.join("a.txt"), "uncommitted\n").unwrap();
+        eitri::fs::write(w.join("a.txt"), "uncommitted\n").unwrap();
         let r = open(d.path());
         let writes = spec(
             Starter::User,
@@ -2218,7 +2218,7 @@ fn repo_with_a_commit(dir: &Path) -> String {
     };
     std::fs::create_dir_all(dir).unwrap();
     git(&["init", "-q"]);
-    crate::fsio::write(dir.join("a.txt"), "a\n").unwrap();
+    eitri::fs::write(dir.join("a.txt"), "a\n").unwrap();
     git(&["add", "a.txt"]);
     git(&["commit", "-q", "-m", "one"]);
     git(&["rev-parse", "HEAD^{tree}"])
@@ -2256,7 +2256,7 @@ fn a_job_records_what_it_ran_on() {
         assert!(!f.env_stamp.is_empty());
 
         // uncommitted work is another tree key
-        crate::fsio::write(w.join("a.txt"), "changed\n").unwrap();
+        eitri::fs::write(w.join("a.txt"), "changed\n").unwrap();
         let c = r.start(green).await.unwrap();
         assert!(c != a);
         ended(&r, &c).await;
@@ -2384,7 +2384,7 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
         let id = r.start(s).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Done);
-        let log = crate::fsio::read_to_string(d.path().join("exec").join(&id).join("log")).unwrap();
+        let log = eitri::fs::read_to_string(d.path().join("exec").join(&id).join("log")).unwrap();
         let mask = "*".repeat(value.len());
         assert!(log.contains("socket-there"), "{log}");
         assert!(!log.contains(value), "{log}");
@@ -2445,7 +2445,7 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
         let d = tempfile::tempdir().unwrap();
         let h = net_hooks(d.path(), &info_net("5.4.2", true));
         // podman's arguments recorded, then the stand-in
-        crate::fsio::rename(d.path().join("podman"), d.path().join("podman-real")).unwrap();
+        eitri::fs::rename(d.path().join("podman"), d.path().join("podman-real")).unwrap();
         let rec = d.path().join("podman");
         hlaup::write(
             &rec,
@@ -2470,13 +2470,13 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
         let end = end_text(&r, &refused);
         assert!(end.contains("static drgnx-key"), "{end}");
         for arch in ["amd64", "arm64"] {
-            crate::fsio::write(px.join(keys::static_key_name(arch)), b"key").unwrap();
+            eitri::fs::write(px.join(keys::static_key_name(arch)), b"key").unwrap();
         }
         let id = r.start(keyed()).await.unwrap();
         let dir = d.path().join("exec").join(&id);
         // the launch follows the start's answer (the queue starts the job once its machine's probe is in)
         let sidecar = skuld::wait_until_async("the job's sidecar", 30, || {
-            let args = crate::fsio::read_to_string(d.path().join("args")).unwrap_or_default();
+            let args = eitri::fs::read_to_string(d.path().join("args")).unwrap_or_default();
             std::future::ready(
                 args.lines()
                     .find(|l| l.starts_with("run -i"))
@@ -2488,7 +2488,7 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
         assert!(sidecar.ends_with("--keys drgnx-key"), "{sidecar}");
         let name = container::name_of(&id).unwrap();
         let job = skuld::wait_until_async("the job's run", 30, || {
-            let args = crate::fsio::read_to_string(d.path().join("args")).unwrap_or_default();
+            let args = eitri::fs::read_to_string(d.path().join("args")).unwrap_or_default();
             std::future::ready(
                 args.lines()
                     .find(|l| l.contains(&name) && l.starts_with("run "))
@@ -2671,7 +2671,7 @@ fn idle_slice(root: &Path) -> PathBuf {
         ("io.stat", ""),
         ("memory.events", "oom 0\noom_kill 0\n"),
     ] {
-        crate::fsio::write(s.join(f), t).unwrap();
+        eitri::fs::write(s.join(f), t).unwrap();
     }
     s
 }
@@ -2689,12 +2689,12 @@ fn local_stuck(root: &Path, row: &ExecRow, id: &str, rule: &str) {
     assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
     let dir = root.join("exec").join(id);
     assert_eq!(
-        crate::fsio::read_to_string(dir.join("why")).unwrap(),
+        eitri::fs::read_to_string(dir.join("why")).unwrap(),
         format!("infra: stuck ({rule})")
     );
-    let report = crate::fsio::read_to_string(dir.join("stuck.txt")).unwrap();
+    let report = eitri::fs::read_to_string(dir.join("stuck.txt")).unwrap();
     assert!(report.starts_with(&format!("stuck ({rule}): ")), "{report}");
-    let log = crate::fsio::read_to_string(dir.join("log")).unwrap();
+    let log = eitri::fs::read_to_string(dir.join("log")).unwrap();
     assert!(
         log.lines()
             .last()
@@ -2732,7 +2732,7 @@ fn a_stuck_local_job_keeps_its_report_in_the_reports_folder() {
             .filter(|e| e.file_name().to_string_lossy().contains(&id))
             .collect();
         assert_eq!(kept.len(), 1, "one report for {id}");
-        let text = crate::fsio::read_to_string(kept[0].path()).unwrap();
+        let text = eitri::fs::read_to_string(kept[0].path()).unwrap();
         assert!(text.contains("stuck (stall)"), "{text}");
     })
 }
@@ -2903,7 +2903,7 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
                         annall::done(
                             crate::clock::blocking(move || {
                                 annall::done(
-                                    crate::fsio::write_pipe(&go, "go\n"),
+                                    eitri::fs::write_pipe(&go, "go\n"),
                                     "the job reads the pipe",
                                 );
                                 // the last dot ends the job: its end is what the last reading waits for
@@ -2938,7 +2938,7 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
         assert_eq!(stored.exit, Some(0));
         let dir = exec.join(&id);
         assert!(!dir.join("stuck.txt").exists());
-        let log = crate::fsio::read_to_string(dir.join("log")).unwrap();
+        let log = eitri::fs::read_to_string(dir.join("log")).unwrap();
         let deadline: f64 = log
             .lines()
             .find_map(|l| l.strip_prefix("deadline="))

@@ -78,10 +78,10 @@ impl Inner {
                                 tracing::warn!("the stuck report: {e}");
                             }
                             use std::io::Write;
-                            if let Ok(mut f) = crate::fsio::append(d.join("log"), false) {
+                            if let Ok(mut f) = eitri::fs::append(d.join("log"), false) {
                                 annall::done(writeln!(f, "{}", pguard::log_line(&s)), "writeln");
                             }
-                            annall::done(crate::fsio::write(d.join("why"), format!("infra: {}", pguard::verdict_text(&s))), "the why of an infra stop");
+                            annall::done(eitri::fs::write(d.join("why"), format!("infra: {}", pguard::verdict_text(&s))), "the why of an infra stop");
                         })
                         .await, "crate::clock::blocking");
                         crate::clock::real(async {
@@ -110,7 +110,7 @@ impl Inner {
                         .await;
                     }
                     () = time_up => {
-                        annall::done(crate::fsio::write(dir.join("why"), "timed-out"), "the why of a time box");
+                        annall::done(eitri::fs::write(dir.join("why"), "timed-out"), "the why of a time box");
                         // the kill ends by itself, within its grace: an advance past the time box waits for it
                         crate::clock::real(async {
                             draugr::kill_group(c.id(), Duration::from_secs(2), &draugr::RealSignaller).await;
@@ -129,7 +129,7 @@ impl Inner {
                 tokio::select! {
                     () = gone => {}
                     () = time_up => {
-                        annall::done(crate::fsio::write(dir.join("why"), "timed-out"), "the why of a time box");
+                        annall::done(eitri::fs::write(dir.join("why"), "timed-out"), "the why of a time box");
                         if let Some(p) = meta.pid {
                             crate::clock::real(draugr::kill_group(
                                 p,
@@ -215,12 +215,12 @@ impl Inner {
                     some_paths(&files)
                 );
                 annall::done(
-                    crate::fsio::rename(dir.join(FACTS), dir.join(FACTS_MOVED)),
-                    "crate::fsio::rename",
+                    eitri::fs::rename(dir.join(FACTS), dir.join(FACTS_MOVED)),
+                    "eitri::fs::rename",
                 );
                 annall::done(
-                    crate::fsio::write(dir.join(MOVED), files.join("\n")),
-                    "crate::fsio::write",
+                    eitri::fs::write(dir.join(MOVED), files.join("\n")),
+                    "eitri::fs::write",
                 );
             }
         }
@@ -233,7 +233,7 @@ impl Inner {
             .is_some_and(|j| j.phase.ended().is_none())
         {
             let exit = unit::read_exit(&dir);
-            let why = crate::fsio::read_to_string(dir.join("why")).ok();
+            let why = eitri::fs::read_to_string(dir.join("why")).ok();
             let verdict = match (why.as_deref(), exit) {
                 (Some("stopped"), _) => forseti::Verdict::Cancelled,
                 (Some("timed-out"), _) => forseti::Verdict::Timeout,
@@ -272,18 +272,18 @@ impl Inner {
             &dir.join("log").display().to_string(),
         );
         // rows that ran over several attempts: the split first
-        if let Ok(line) = crate::fsio::read_to_string(dir.join(SPLIT)) {
+        if let Ok(line) = eitri::fs::read_to_string(dir.join(SPLIT)) {
             summary.lines.insert(0, line);
         }
         if let Some(files) = self.moved(id) {
             summary.lines.push(moved_line(&files));
         }
         // what a runner returned, and where it went
-        if let Ok(text) = crate::fsio::read_to_string(dir.join(RETURNED)) {
+        if let Ok(text) = eitri::fs::read_to_string(dir.join(RETURNED)) {
             summary.lines.extend(text.lines().map(String::from));
         }
         // a shared runner's output reaches the summary, and so the starter's wake, labelled untrusted
-        if let Ok(runner) = crate::fsio::read_to_string(dir.join(SHARED)) {
+        if let Ok(runner) = eitri::fs::read_to_string(dir.join(SHARED)) {
             summary
                 .lines
                 .insert(0, crate::runners::returned::shared_label(runner.trim()));
@@ -320,8 +320,8 @@ impl Inner {
             rows: end.rows.clone(),
         };
         let tmp = dir.join("summary.tmp");
-        let written = crate::fsio::write(&tmp, serde_json::to_vec(&recorded).unwrap_or_default())
-            .and_then(|()| crate::fsio::rename(&tmp, dir.join(RECORDED)));
+        let written = eitri::fs::write(&tmp, serde_json::to_vec(&recorded).unwrap_or_default())
+            .and_then(|()| eitri::fs::rename(&tmp, dir.join(RECORDED)));
         if let Err(e) = written {
             tracing::warn!("job {id}: summary not written: {e}");
         }
@@ -343,10 +343,10 @@ impl Inner {
         self.queue.set_guard_line(id, None);
         // the progress guard stopped it: its report is kept in the reports folder and one notice says so
         if status == ExecStatus::Infra
-            && let Ok(why) = crate::fsio::read_to_string(dir.join("why"))
+            && let Ok(why) = eitri::fs::read_to_string(dir.join("why"))
             && why.starts_with("infra: stuck")
         {
-            let body = crate::fsio::read_to_string(dir.join("stuck.txt")).unwrap_or_default();
+            let body = eitri::fs::read_to_string(dir.join("stuck.txt")).unwrap_or_default();
             let reports = self.root.with_file_name("reports");
             match crate::runners::waits::write_report(
                 &reports,
@@ -566,8 +566,8 @@ impl Inner {
                         }
                         let dir = me.dir(&id);
                         annall::done(
-                            crate::fsio::write(dir.join("why"), KEYED_RESTART),
-                            "crate::fsio::write",
+                            eitri::fs::write(dir.join("why"), KEYED_RESTART),
+                            "eitri::fs::write",
                         );
                         me.finish(&id).await;
                     });

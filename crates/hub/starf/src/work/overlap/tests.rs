@@ -31,7 +31,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn put(dir: &Path, rel: &str, text: &str) {
     let p = dir.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    crate::fsio::write(p, text).unwrap();
+    eitri::fs::write(p, text).unwrap();
 }
 
 fn commit(r: &Path, files: &[(&str, &str)]) {

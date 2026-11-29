@@ -85,7 +85,7 @@ fn listeners() -> Vec<u16> {
     let owned = owned_sockets();
     let mut out = vec![];
     for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(t) = crate::fsio::read_to_string(f) else {
+        let Ok(t) = eitri::fs::read_to_string(f) else {
             continue;
         };
         for line in t.lines().skip(1) {
@@ -140,7 +140,7 @@ async fn ended(ev: &Events) {
 
 fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
     let p = dir.join(name);
-    crate::fsio::write(&p, text).unwrap();
+    eitri::fs::write(&p, text).unwrap();
     p
 }
 
@@ -166,7 +166,7 @@ async fn run(
     let tmp = dir.join("tmp");
     std::fs::create_dir_all(&tmp).unwrap();
     let preload = tmp.join(blocked::PRELOAD_NAME);
-    crate::fsio::write(&preload, blocked::PRELOAD).unwrap();
+    eitri::fs::write(&preload, blocked::PRELOAD).unwrap();
     let env = Env {
         path: vec![],
         tools: dir.to_path_buf(),
@@ -372,7 +372,7 @@ fn a_child_past_the_blocks_ports_runs_without_the_debugger_and_says_so() {
         "{ports:?}: {held:?}"
     );
     // the second child ran, with no inspector, and said why
-    assert_eq!(crate::fsio::read_to_string(&out).unwrap(), "undefined");
+    assert_eq!(eitri::fs::read_to_string(&out).unwrap(), "undefined");
     let refused: Vec<String> = std::fs::read_dir(tmp.join(blocked::CLAIMS_DIR))
         .unwrap()
         .flatten()

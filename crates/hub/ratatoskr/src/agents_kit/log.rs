@@ -56,7 +56,7 @@ pub fn append(path: &Path, entry: &Entry) -> villa::Result<()> {
     let mut line = serde_json::to_string(&entry)
         .map_err(|e| villa::Error::internal("the hook's log line does not write").with_source(e))?;
     line.push('\n');
-    let mut f = crate::fsio::append(path, true)?;
+    let mut f = eitri::fs::append(path, true)?;
     f.write_all(line.as_bytes())?;
     Ok(())
 }

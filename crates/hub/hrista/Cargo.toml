@@ -34,6 +34,7 @@ tokio = { version = "1.54", features = ["rt", "io-util", "time", "sync"] }
 saman = { path = "../../std/saman" }
 stund = { path = "../stund" }
 stofn = { path = "../stofn" }
+eitri = { path = "../eitri" }
 annall = { path = "../../std/annall" }
 
 [workspace]

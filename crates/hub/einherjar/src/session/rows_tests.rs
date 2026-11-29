@@ -656,7 +656,7 @@ mod panel_blocks {
             "/../../../test/fixtures/agent-blocks/transcript.json"
         );
         let v: Value =
-            serde_json::from_str(&crate::fsio::read_to_string(path).expect("the fixture"))
+            serde_json::from_str(&eitri::fs::read_to_string(path).expect("the fixture"))
                 .expect("JSON");
         serde_json::from_value(v["entries"].clone()).expect("entries")
     }

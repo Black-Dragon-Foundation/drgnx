@@ -343,7 +343,7 @@ fn write_atomic(path: &Path, body: &[u8], mode: u32) -> std::io::Result<()> {
         let mut f = eitri::create_exclusive(&tmp, mode).map_err(std::io::Error::from)?;
         f.write_all(body)?;
         f.sync_all()?;
-        crate::fsio::rename(&tmp, path)
+        eitri::fs::rename(&tmp, path)
     })();
     if result.is_err() {
         annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");

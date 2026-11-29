@@ -12,9 +12,8 @@
 //! - [`kernel_log`]: what a kernel sent that answered no cell.
 //! - [`spec`]: the installed kernelspecs, and a kernel's connection file (0600, in a 0700 folder, deleted when the kernel ends).
 
-// The hub's paths, as the files had them in ratatoskr: `crate::clock`, `crate::fsio` and the rest.
+// The hub's paths, as the files had them in ratatoskr: `crate::clock` and the rest.
 use eykt::clock;
-use stofn::fsio;
 
 pub mod book;
 pub mod hub;

@@ -231,7 +231,7 @@ mod tests {
     fn put(root: &Path, rel: &str, text: &str) {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        crate::fsio::write(p, text).unwrap();
+        eitri::fs::write(p, text).unwrap();
     }
 
     #[test]

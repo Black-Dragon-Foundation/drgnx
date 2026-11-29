@@ -7,12 +7,12 @@ use stofn::proc::Command;
 
 /// TEXT as the whole file at PATH, through the files standard's owner.
 fn put(path: impl AsRef<Path>, text: impl AsRef<[u8]>) -> std::io::Result<()> {
-    stofn::fsio::write(path, text)
+    eitri::fs::write(path, text)
 }
 
 /// The file at PATH as text, through the files standard's owner.
 fn get(path: impl AsRef<Path>) -> std::io::Result<String> {
-    stofn::fsio::read_to_string(path)
+    eitri::fs::read_to_string(path)
 }
 
 fn copy(from: &Path, to: &Path) {

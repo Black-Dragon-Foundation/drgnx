@@ -405,7 +405,7 @@ fn new_token_revokes_old() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let m = Machine::start(true, false).await;
         let kept = m.state.path().join("embed-serve/token.sha256");
-        let at_rest = ratatoskr::fsio::read_to_string(&kept).unwrap();
+        let at_rest = eitri::fs::read_to_string(&kept).unwrap();
         assert!(!at_rest.contains(&m.token), "the token itself is kept");
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(

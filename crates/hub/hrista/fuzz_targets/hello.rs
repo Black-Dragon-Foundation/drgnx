@@ -18,7 +18,7 @@ fn cap() -> &'static Cap {
         let dir = std::env::temp_dir().join(format!("drgnx-fuzz-cap-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("cap");
-        stofn::fsio::write(&file, "ab".repeat(32)).unwrap();
+        eitri::fs::write(&file, "ab".repeat(32)).unwrap();
         let cap = Cap::read(&file).unwrap();
         // the folder is the run's own scratch: one that stays is no failure
         annall::done(std::fs::remove_dir_all(&dir), "remove the fuzz folder");

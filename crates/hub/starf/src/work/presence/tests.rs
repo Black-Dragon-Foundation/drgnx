@@ -371,7 +371,7 @@ fn a_file_is_found_by_a_name_through_a_link() {
     let dir = tempfile::tempdir().unwrap();
     let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
     std::fs::create_dir(&real).unwrap();
-    crate::fsio::write(real.join("a.txt"), "one\n").unwrap();
+    eitri::fs::write(real.join("a.txt"), "one\n").unwrap();
     let link = real.with_file_name("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let file = place(&link, "a.txt");
@@ -802,7 +802,7 @@ fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let main = root.join("main");
     std::fs::create_dir_all(main.join("src")).unwrap();
-    crate::fsio::write(main.join("src/a.rs"), "fn a() {}\n").unwrap();
+    eitri::fs::write(main.join("src/a.rs"), "fn a() {}\n").unwrap();
     git(&main, &["init", "-q", "-b", "main"]);
     git(&main, &["add", "-A"]);
     git(&main, &["commit", "-q", "-m", "one"]);

@@ -364,10 +364,9 @@ fn write_recording(kind: &Kind, product: &str, rec: &Recording) {
     let Some(dir) = std::env::var_os("DRGNX_TEST_RECORD_DIR") else {
         return;
     };
-    let pw: Value = serde_json::from_str(
-        &ratatoskr::fsio::read_to_string(format!("{PW_MCP}/package.json")).unwrap(),
-    )
-    .unwrap();
+    let pw: Value =
+        serde_json::from_str(&eitri::fs::read_to_string(format!("{PW_MCP}/package.json")).unwrap())
+            .unwrap();
     let mut out = json!({"note": format!(
         "Recorded by ratatoskr's tests/browser_real.rs: {product} ({}) with Playwright MCP {} as the agent; \
          the browser side only (what the broker sent, what the browser answered), strings over 300 bytes elided",
@@ -383,7 +382,7 @@ fn write_recording(kind: &Kind, product: &str, rec: &Recording) {
         out.push('\n');
     }
     let path = Path::new(&dir).join(format!("real-{}.jsonl", kind.name));
-    ratatoskr::fsio::write(&path, out).unwrap();
+    eitri::fs::write(&path, out).unwrap();
     annall::err_line(&format!(
         "browser_real {}: recorded {}",
         kind.name,
@@ -509,7 +508,7 @@ fn run(kind: &Kind) {
         .expect("the download's broker event within 10 s");
         assert_eq!(event, format!("{}/{guid}", heimdall::DOWNLOAD_DIR));
         assert_eq!(
-            ratatoskr::fsio::read_to_string(format!("{OWN_DIR}/downloads/{guid}")).unwrap(),
+            eitri::fs::read_to_string(format!("{OWN_DIR}/downloads/{guid}")).unwrap(),
             text
         );
 

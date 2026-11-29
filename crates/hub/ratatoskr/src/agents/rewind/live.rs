@@ -49,7 +49,7 @@ async fn turn(fx: &Fx, sid: &str, text: &str) -> i64 {
 }
 
 fn lines(path: &PathBuf, key: &str) -> Vec<Value> {
-    crate::fsio::read_to_string(path)
+    eitri::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -155,7 +155,7 @@ fn rewind_after_agent_cancelled_answer_keeps_no_hold() {
             .unwrap();
         prompted(&fx, "a.log", "linger").await;
         hub(&fx).send(&sid, "later".into()).unwrap();
-        crate::fsio::write(&gate, "go").unwrap();
+        eitri::fs::write(&gate, "go").unwrap();
         rewind_conversation(hub(&fx), &fx.front, &target(&sid, seq), None)
             .await
             .expect("the rewind");

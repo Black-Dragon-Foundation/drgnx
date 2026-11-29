@@ -15,15 +15,15 @@ const AGENT: &str = "ext:claude:1-ab";
 
 /// The file at P with FROM replaced by TO (a save): the new text.
 fn edit(p: &Path, from: &str, to: &str) -> String {
-    let text = crate::fsio::read_to_string(p).unwrap();
+    let text = eitri::fs::read_to_string(p).unwrap();
     assert!(text.contains(from), "{from:?} in {text:?}");
     let new = text.replacen(from, to, 1);
-    crate::fsio::write(p, &new).unwrap();
+    eitri::fs::write(p, &new).unwrap();
     new
 }
 
 fn text(p: &Path) -> String {
-    crate::fsio::read_to_string(p).unwrap()
+    eitri::fs::read_to_string(p).unwrap()
 }
 
 async fn now(f: &Fix, p: &Path) -> Option<State> {
@@ -160,7 +160,7 @@ fn an_untick_equal_to_an_older_render_is_held() {
         let s = records_changed(&f.db, &p).await.unwrap();
         assert!(matches!(s, State::Clean { .. }), "{s:?}");
         assert_ne!(text(&p), old);
-        crate::fsio::write(&p, &old).unwrap();
+        eitri::fs::write(&p, &old).unwrap();
         let s = file_seen(&f.db, &p, Author::User).await.unwrap();
         assert!(
             matches!(
@@ -299,8 +299,8 @@ fn a_save_raced_by_the_render_is_kept() {
         on_step(&p, Step::BeforeSwap, move || {
             let q = q.clone();
             async move {
-                let t = crate::fsio::read_to_string(&q).unwrap();
-                crate::fsio::write(&q, t.replacen("- [ ] y", "- [ ] y and z", 1)).unwrap();
+                let t = eitri::fs::read_to_string(&q).unwrap();
+                eitri::fs::write(&q, t.replacen("- [ ] y", "- [ ] y and z", 1)).unwrap();
                 Hook::Go
             }
         });
@@ -841,7 +841,7 @@ fn a_mirror_whose_file_became_ignored_is_detached_not_rewritten() {
         let f = fix();
         let p = adopted(&f, REL, SMALL).await;
         let before = text(&p);
-        crate::fsio::write(f.root.join(".gitignore"), format!("{REL}\n")).unwrap();
+        eitri::fs::write(f.root.join(".gitignore"), format!("{REL}\n")).unwrap();
         set_status(&f, &p, "2", "parked").await;
         let s = records_changed(&f.db, &p).await.unwrap();
         assert!(

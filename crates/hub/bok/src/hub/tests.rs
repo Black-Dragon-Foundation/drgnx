@@ -90,14 +90,14 @@ fn world(interrupt: &str) -> World {
     let kernels = d.path().join("kernels");
     std::fs::create_dir_all(kernels.join("fake")).unwrap();
     let argv = r#"["sh", "-c", "sleep 600", "kernel", "{connection_file}"]"#;
-    crate::fsio::write(
+    eitri::fs::write(
         kernels.join("fake/kernel.json"),
         format!(r#"{{"argv": {argv}, "display_name": "Fake", "language": "fake", "interrupt_mode": "{interrupt}"}}"#),
     )
     .unwrap();
     let folder = private_folder(&d.path().join("s")).unwrap();
     let path = d.path().join("n.ipynb");
-    crate::fsio::write(&path, NB).unwrap();
+    eitri::fs::write(&path, NB).unwrap();
     let events = Arc::new(Events::default());
     let t = Timeouts {
         ready: Duration::from_secs(30),
@@ -795,7 +795,7 @@ fn a_start_that_fails_leaves_the_slot_free() {
             .contains("no kernel")
     );
     std::fs::create_dir_all(w.d.path().join("kernels/fake")).unwrap();
-    crate::fsio::write(
+    eitri::fs::write(
         w.d.path().join("kernels/fake/kernel.json"),
         r#"{"argv": ["sh", "-c", "sleep 600", "kernel", "{connection_file}"], "display_name": "Fake", "language": "fake"}"#,
     )

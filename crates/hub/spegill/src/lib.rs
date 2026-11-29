@@ -39,7 +39,7 @@ use serde_json::{Map, Value, json};
 // the hub's modules this file was written against, from the crates they moved to
 use eykt::clock;
 use hattr as settings;
-use stofn::{fsio, proc};
+use stofn::proc;
 
 /// What this hub does with its run.
 enum Mode {
@@ -359,7 +359,7 @@ impl Recorder {
         let started = stund::rfc3339(crate::clock::wall_secs() as u64);
         let manifest = rec::manifest(provenance, &started, commit, build, &roots);
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-        crate::fsio::write(dir.join("manifest.json"), text + "\n")
+        eitri::fs::write(dir.join("manifest.json"), text + "\n")
             .map_err(|e| format!("cannot write {}/manifest.json: {e}", dir.display()))?;
         let (tx, rx) = mpsc::channel::<(String, String)>();
         let into = dir.to_path_buf();
@@ -431,8 +431,8 @@ impl Recorder {
         f(&mut m);
         let text = serde_json::to_string_pretty(&*m).unwrap_or_default() + "\n";
         let tmp = self.dir.join("manifest.json.tmp");
-        if let Err(e) = crate::fsio::write(&tmp, text)
-            .and_then(|()| crate::fsio::rename(&tmp, self.dir.join("manifest.json")))
+        if let Err(e) = eitri::fs::write(&tmp, text)
+            .and_then(|()| eitri::fs::rename(&tmp, self.dir.join("manifest.json")))
         {
             tracing::error!("the recording's manifest cannot be written: {e}");
         }
@@ -448,7 +448,7 @@ fn write_lines(dir: &Path, rx: &mpsc::Receiver<(String, String)>) {
             if let Some(parent) = path.parent() {
                 annall::done(std::fs::create_dir_all(parent), "std::fs::create_dir_all");
             }
-            match crate::fsio::append(&path, true) {
+            match eitri::fs::append(&path, true) {
                 Ok(f) => {
                     files.insert(stream.clone(), f);
                 }
@@ -775,7 +775,7 @@ impl AcpTap {
             if let Some(p) = to.parent() {
                 annall::done(std::fs::create_dir_all(p), "std::fs::create_dir_all");
             }
-            if let Err(e) = crate::fsio::write(&to, bytes) {
+            if let Err(e) = eitri::fs::write(&to, bytes) {
                 tracing::error!("the recording cannot write {}: {e}", to.display());
             }
         }
@@ -783,8 +783,8 @@ impl AcpTap {
             deleted.sort();
             let list: String = deleted.iter().map(|d| format!("{d}\n")).collect();
             annall::done(
-                crate::fsio::write(out.join("deleted.txt"), list),
-                "crate::fsio::write",
+                eitri::fs::write(out.join("deleted.txt"), list),
+                "eitri::fs::write",
             );
         }
         let mut msg = json!({"path": rel});

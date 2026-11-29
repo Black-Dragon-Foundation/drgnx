@@ -4370,6 +4370,7 @@ name = "las"
 version = "0.1.0"
 dependencies = [
  "brokkr",
+ "eitri",
  "eykt",
  "gleipnir",
  "hattr",
@@ -7576,6 +7577,7 @@ dependencies = [
  "annall",
  "bifrost",
  "draugr",
+ "eitri",
  "eykt",
  "hattr",
  "hermod",
@@ -7677,6 +7679,7 @@ name = "starf"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "eitri",
  "eykt",
  "gleipnir",
  "hattr",
@@ -9955,6 +9958,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "eitri",
  "proc-macro2",
  "serde",
  "serde_json",

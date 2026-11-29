@@ -86,7 +86,7 @@ fn rig_with(mode: &str, port: Option<u16>, fill: Vec<Fill>) -> Rig {
     let root = dir.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let file = root.join("Main.java");
-    ratatoskr::fsio::write(&file, "class Main {}").unwrap();
+    eitri::fs::write(&file, "class Main {}").unwrap();
     let bin = Path::new(BIN);
     let mut server = vec![
         "{tools}/ratatoskr".to_owned(),

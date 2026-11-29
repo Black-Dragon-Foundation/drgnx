@@ -633,7 +633,7 @@ mod tests {
     fn rig(text: &str) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.toml");
-        stofn::fsio::write(&file, text).unwrap();
+        eitri::fs::write(&file, text).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let (_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
         Rig { dir, db, _store }
@@ -874,7 +874,7 @@ mod tests {
                 let file = file.clone();
                 tasks.push(eykt::clock::spawn_untracked(module_path!(), async move {
                     if i % 3 == 0 {
-                        stofn::fsio::write(&file, format!("agents.mcp = [\"f{i}\"]\n")).unwrap();
+                        eitri::fs::write(&file, format!("agents.mcp = [\"f{i}\"]\n")).unwrap();
                         s.refresh().await;
                     } else {
                         let v = json!(format!("v{i}"));

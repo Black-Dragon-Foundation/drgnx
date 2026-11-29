@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 const BIN: &str = "/opt/drgnx/bin/ratatoskr";
 
 fn read(p: &Path) -> String {
-    ratatoskr::fsio::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    eitri::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 fn json_of(p: &Path) -> Value {
@@ -22,7 +22,7 @@ fn json_of(p: &Path) -> Value {
 
 fn write(p: &Path, text: &str) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    ratatoskr::fsio::write(p, text).unwrap();
+    eitri::fs::write(p, text).unwrap();
 }
 
 struct Place {

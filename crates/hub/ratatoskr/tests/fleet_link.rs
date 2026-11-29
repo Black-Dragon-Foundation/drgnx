@@ -55,11 +55,11 @@ impl Harness {
         );
         let pw = passwd_home();
         assert_eq!(pw, Path::new("/root"), "the harness runs as its own root");
-        let base = ratatoskr::fsio::read_to_string(home.join(".ssh/config")).unwrap();
+        let base = eitri::fs::read_to_string(home.join(".ssh/config")).unwrap();
         let ssh = pw.join(".ssh");
         std::fs::create_dir_all(&ssh).unwrap();
         let user_config = ssh.join("config");
-        ratatoskr::fsio::write(&user_config, format!("{extra}\n{base}")).unwrap();
+        eitri::fs::write(&user_config, format!("{extra}\n{base}")).unwrap();
         Harness {
             user_config,
             tmp: tempfile::tempdir().unwrap(),
@@ -434,9 +434,9 @@ exec sleep 600
                 Ok(Ok(_)) => panic!("opened past a login prompt"),
                 Err(_) => panic!("the dial waits for a login instead of ending as needs login"),
             }
-            let runs = ratatoskr::fsio::read_to_string(fake.path().join("runs")).unwrap();
+            let runs = eitri::fs::read_to_string(fake.path().join("runs")).unwrap();
             assert_eq!(runs.lines().count(), 1, "ssh started once: {runs:?}");
-            if let Ok(pid) = ratatoskr::fsio::read_to_string(fake.path().join("pid")) {
+            if let Ok(pid) = eitri::fs::read_to_string(fake.path().join("pid")) {
                 Command::new("kill")
                     .arg(pid.trim())
                     .stdin(Stdio::null())

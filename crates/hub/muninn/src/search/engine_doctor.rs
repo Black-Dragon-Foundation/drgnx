@@ -440,7 +440,7 @@ mod tests {
     /// A script named NAME in DIR that prints BODY's lines (a fake engine or `ldd`).
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
-        crate::fsio::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        eitri::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }

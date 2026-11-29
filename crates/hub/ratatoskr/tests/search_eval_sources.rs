@@ -68,7 +68,7 @@ impl Server {
 
     /// What reached the server: `(path, body)`, in order.
     fn requests(&self) -> Vec<(String, Value)> {
-        ratatoskr::fsio::read_to_string(&self.log)
+        eitri::fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -124,12 +124,12 @@ fn fixture(dir: &Path) -> (PathBuf, PathBuf) {
     let root = dir.join("proj");
     std::fs::create_dir_all(&root).unwrap();
     git(&root, &["init", "-q"]);
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         root.join("greet.py"),
         "def build_greeting(name):\n    return 'hello ' + name\n",
     )
     .unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         root.join("math_ops.py"),
         "def add_numbers(a, b):\n    return a + b\n",
     )
@@ -142,7 +142,7 @@ fn fixture(dir: &Path) -> (PathBuf, PathBuf) {
                "age_days": 0, "dir": ".", "half": "test"})
         .to_string()
     };
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &rows,
         format!(
             "{}\n{}\n",

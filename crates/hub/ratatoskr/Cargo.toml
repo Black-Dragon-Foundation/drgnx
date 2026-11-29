@@ -119,7 +119,7 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 lexopt.workspace = true
 sha2.workspace = true  # the merge gate's diff hashes
-stofn = { path = "../stofn", version = "0.1.0" }  # the shims (fsio, proc, soft), the shell environment, the unpacker and the helpers that need no clock
+stofn = { path = "../stofn", version = "0.1.0" }  # the process shim (proc), the shell environment, the unpacker and the helpers that need no clock
 eykt = { path = "../eykt", version = "0.1.0" }  # the clock (one virtual clock per process), the stall watchdog, the ordered disk writer, the step snapshots, the project of a folder
 vitni = { path = "../vitni", version = "0.1.0" }  # the hub log, runtime.db (schema and opener) and its kv calls
 hattr = { path = "../hattr", version = "0.1.0" }  # the settings the hub reads itself (`settings` re-exports it)
@@ -150,7 +150,7 @@ notify.workspace = true  # the mirrors' OS watch on their folders (records::watc
 
 [dev-dependencies]
 tree-sitter.workspace = true  # tests/hrafn_parse.rs parses with Hrafn's grammars
-stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # fsio::disk (a slow disk) and exe::pin_exe_for_test
+stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # eitri::fs::disk (a slow disk) and exe::pin_exe_for_test
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # log::capture, this thread's log lines
 skyggna = { path = "../skyggna", version = "0.1.0", features = ["test-support"] }  # marks::with_limit

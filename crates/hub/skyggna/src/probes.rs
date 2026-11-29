@@ -299,7 +299,7 @@ impl Probes {
     pub fn open(file: Option<PathBuf>) -> Probes {
         let data = file
             .as_ref()
-            .and_then(|f| crate::fsio::read_to_string(f).ok())
+            .and_then(|f| eitri::fs::read_to_string(f).ok())
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         let disk = file.as_ref().map(|_| {
@@ -322,7 +322,7 @@ impl Probes {
             if let Some(dir) = f.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            crate::fsio::write_atomic(&f, &text)
+            eitri::fs::write_atomic(&f, &text)
         });
     }
 

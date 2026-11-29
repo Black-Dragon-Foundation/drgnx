@@ -82,7 +82,7 @@ const RECORDS_BASELINE: &str = "crates/std/vag/baselines/records_org_scale.json"
 
 /// This machine's name, as the kernel gives it.
 fn hostname() -> String {
-    stofn::fsio::read_to_string("/proc/sys/kernel/hostname")
+    eitri::fs::read_to_string("/proc/sys/kernel/hostname")
         .unwrap_or_default()
         .trim()
         .to_string()
@@ -132,7 +132,7 @@ fn records_org_scale(args: &[String]) -> villa::Result<ExitCode> {
             String::from_utf8_lossy(&run.stderr)
         )));
     }
-    let text = stofn::fsio::read_to_string(&json)?;
+    let text = eitri::fs::read_to_string(&json)?;
     let metrics: BTreeMap<String, f64> = serde_json::from_str(&text)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", json.display())))?;
     let report = Report {
@@ -162,7 +162,7 @@ fn on_island(island: Option<&str>, allowed: &str) -> Result<(), String> {
 
 /// The cores this process may run on, as `Cpus_allowed_list` in `/proc/self/status` says.
 fn cpus_allowed() -> String {
-    stofn::fsio::read_sys_to_string("/proc", "/proc/self/status")
+    eitri::fs::read_sys_to_string("/proc", "/proc/self/status")
         .unwrap_or_default()
         .lines()
         .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))

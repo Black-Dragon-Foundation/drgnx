@@ -61,7 +61,7 @@ impl SnapState {
         for sid in gone {
             if let Some(m) = self.marker(sid) {
                 let made = m.parent().map(std::fs::create_dir_all).transpose();
-                if let Err(e) = made.and_then(|_| crate::fsio::write(&m, b"")) {
+                if let Err(e) = made.and_then(|_| eitri::fs::write(&m, b"")) {
                     tracing::warn!(sid, "the pruned mark was not kept: {e}");
                 }
             }

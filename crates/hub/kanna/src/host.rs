@@ -197,7 +197,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
 /// Whether this process runs under the browser layer: `no_new_privs` is set (`/proc/self/status`), and a TCP bind on
 /// loopback is refused. The browser layer binds no port at all; the agent's own layer and an unsandboxed process may.
 pub fn check_layered() -> villa::Result<()> {
-    let status = crate::fsio::read_to_string("/proc/self/status")
+    let status = eitri::fs::read_to_string("/proc/self/status")
         .map_err(|e| villa::Error::io(format!("cannot read /proc/self/status: {e}")))?;
     let nnp = status
         .lines()
@@ -496,7 +496,7 @@ impl StderrSink {
 }
 
 fn write_tail(path: &Path, tail: &mut VecDeque<u8>) {
-    if let Err(e) = crate::fsio::write(path, tail.make_contiguous()) {
+    if let Err(e) = eitri::fs::write(path, tail.make_contiguous()) {
         annall::err_line(&format!("ratatoskr browser-host: {}: {e}", path.display()));
     }
 }
@@ -1165,7 +1165,7 @@ mod tests {
                 .unwrap()
                 .filter_map(Result::ok)
                 .any(|e| {
-                    let Ok(stat) = crate::fsio::read_to_string(e.path().join("stat")) else {
+                    let Ok(stat) = eitri::fs::read_to_string(e.path().join("stat")) else {
                         return false;
                     };
                     // after the command's ")": state ppid pgrp …
@@ -1196,7 +1196,7 @@ mod tests {
         assert_eq!(r["result"]["echo"]["method"], "Browser.getVersion", "{r}");
         let e = fx.event("stderr", Duration::from_secs(5));
         assert_eq!(e["line"], "fake-chromium: up");
-        let tail = crate::fsio::read_to_string(fx.bdir().join(STDERR_TAIL_FILE)).unwrap();
+        let tail = eitri::fs::read_to_string(fx.bdir().join(STDERR_TAIL_FILE)).unwrap();
         assert!(tail.contains("fake-chromium: up"), "{tail:?}");
         let argv = std::fs::read(fx.bdir().join("argv")).unwrap();
         let argv: Vec<String> = argv
@@ -1249,7 +1249,7 @@ mod tests {
         let mut line = String::new();
         fx.ready.read_to_string(&mut line).unwrap();
         let hold = fx.bdir().join("exited-hold");
-        crate::fsio::write(&hold, "").unwrap();
+        eitri::fs::write(&hold, "").unwrap();
         struct Release(PathBuf);
         impl Drop for Release {
             fn drop(&mut self) {
@@ -1393,7 +1393,7 @@ mod tests {
         fx.cdp(r#"{"id":1,"method":"Fake.stray"}"#);
         fx.reply(1);
         let stray = skuld::wait_until("the stray's pid", 5, || {
-            crate::fsio::read_to_string(fx.bdir().join("stray"))
+            eitri::fs::read_to_string(fx.bdir().join("stray"))
                 .ok()
                 .and_then(|p| p.trim().parse::<libc::pid_t>().ok())
         });

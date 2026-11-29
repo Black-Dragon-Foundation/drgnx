@@ -571,7 +571,7 @@ fn a_whole_tree_spec_hands_its_listener_over() {
     let dir = fixture();
     let root = dir.path().canonicalize().unwrap();
     let marker = root.join("marker");
-    ratatoskr::fsio::write(&marker, "seen\n").unwrap();
+    eitri::fs::write(&marker, "seen\n").unwrap();
     let sock = root.join("trace.sock");
     let mut s = spec(&root);
     s.landlock.unix_connect_roots = vec![sock.clone()];
@@ -737,10 +737,7 @@ fn a_reduced_run_end_to_end() {
         o.stdout,
         format!("{}\nout-refused\ntcp-refused\n", root.join("w").display())
     );
-    assert_eq!(
-        ratatoskr::fsio::read_to_string(root.join("w/f")).unwrap(),
-        "in\n"
-    );
+    assert_eq!(eitri::fs::read_to_string(root.join("w/f")).unwrap(), "in\n");
     assert!(!out.join("f").exists());
 }
 

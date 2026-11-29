@@ -119,13 +119,10 @@ impl JobKeys {
     fn not_delivered(&self, name: &str) {
         let why = self.dir.join("why");
         if !why.exists() {
-            annall::done(
-                crate::fsio::write(&why, not_delivered()),
-                "crate::fsio::write",
-            );
+            annall::done(eitri::fs::write(&why, not_delivered()), "eitri::fs::write");
         }
         use std::io::Write;
-        if let Ok(mut f) = crate::fsio::append(self.dir.join("log"), true) {
+        if let Ok(mut f) = eitri::fs::append(self.dir.join("log"), true) {
             annall::done(
                 writeln!(
                     f,
@@ -201,7 +198,7 @@ pub fn serve(path: &Path, keys: Arc<JobKeys>) -> io::Result<Socket> {
     annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     let l = std::os::unix::net::UnixListener::bind(&tmp)?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    crate::fsio::rename(&tmp, path)?;
+    eitri::fs::rename(&tmp, path)?;
     l.set_nonblocking(true)?;
     let l = tokio::net::UnixListener::from_std(l)?;
     let task = crate::clock::spawn("exec:key-socket", async move {
@@ -246,7 +243,7 @@ pub async fn pump(
     redact: Arc<Mutex<Redactor>>,
 ) {
     use zeroize::Zeroize;
-    let Ok(mut f) = crate::fsio::append(&log, true).map(tokio::fs::File::from_std) else {
+    let Ok(mut f) = eitri::fs::append(&log, true).map(tokio::fs::File::from_std) else {
         return;
     };
     let mut buf = vec![0u8; 16 << 10];
@@ -404,10 +401,10 @@ mod tests {
             assert!(!d.path().join("why").exists());
             assert_eq!(&jk.answer("get NEVER").await[..], keyline::TIMEOUT);
             assert_eq!(
-                crate::fsio::read_to_string(d.path().join("why")).unwrap(),
+                eitri::fs::read_to_string(d.path().join("why")).unwrap(),
                 "infra: key not delivered"
             );
-            let log = crate::fsio::read_to_string(d.path().join("log")).unwrap();
+            let log = eitri::fs::read_to_string(d.path().join("log")).unwrap();
             assert!(log.contains("NEVER"), "{log}");
         })
     }

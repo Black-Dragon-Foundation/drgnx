@@ -809,9 +809,9 @@ fn chain_golden_matches_vegvisir() {
         .join("../../../test/fixtures/work-space/model-thirty.json");
     let text = serde_json::to_string_pretty(&golden).expect("json") + "\n";
     if std::env::var_os("UPDATE_VEGVISIR_GOLDEN").is_some() {
-        crate::fsio::write(&path, &text).expect("write the golden");
+        eitri::fs::write(&path, &text).expect("write the golden");
     }
-    let have = crate::fsio::read_to_string(&path)
+    let have = eitri::fs::read_to_string(&path)
         .expect("the golden (UPDATE_VEGVISIR_GOLDEN=1 writes it)");
     assert!(
         have == text,

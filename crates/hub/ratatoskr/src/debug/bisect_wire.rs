@@ -70,8 +70,7 @@ pub fn stage_repo(root: &Path, source: &Path, objects: &[PathBuf]) -> villa::Res
         text.push_str(&o.to_string_lossy());
         text.push('\n');
     }
-    crate::fsio::write(info.join("alternates"), text)
-        .map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::write(info.join("alternates"), text).map_err(|e| villa::Error::io(e.to_string()))?;
     Ok(repo)
 }
 

@@ -365,7 +365,7 @@ fn made(repo: &Path) -> villa::Result<()> {
     let done = std::fs::create_dir(&tmp)
         .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))
         .and_then(|()| git(&tmp, None, None, &["init", "--bare", "-q", "."]))
-        .and_then(|_| match crate::fsio::rename(&tmp, repo) {
+        .and_then(|_| match eitri::fs::rename(&tmp, repo) {
             Ok(()) => Ok(()),
             Err(_) if repo.join("HEAD").exists() => Ok(()),
             Err(e) => Err(villa::Error::io(format!("{}: {e}", repo.display()))),
@@ -821,9 +821,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
         std::fs::create_dir_all(&wt).unwrap();
-        crate::fsio::write(wt.join("a.txt"), "one").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "one").unwrap();
         let t1 = take(&root, &wt, "s1", 1, &[]).unwrap();
-        crate::fsio::write(wt.join("a.txt"), "two").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "two").unwrap();
         let t2 = take(&root, &wt, "s1", 2, &[]).unwrap();
         assert_ne!(t1, t2);
         let repo = repo_of(&root, &wt);
@@ -848,7 +848,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
             std::fs::create_dir_all(&wt).unwrap();
-            crate::fsio::write(wt.join("a.txt"), "one").unwrap();
+            eitri::fs::write(wt.join("a.txt"), "one").unwrap();
             let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
             let takers: Vec<_> = (0..8)
                 .map(|i| {
@@ -878,7 +878,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
         std::fs::create_dir_all(&wt).unwrap();
-        crate::fsio::write(wt.join("a.txt"), "one\n").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "one\n").unwrap();
         let base = take_base(&root, &wt, "job/1-1").unwrap();
         // the base is kept as a ref of its own, which a prune leaves alone
         let repo = repo_of(&root, &wt);
@@ -911,7 +911,7 @@ mod tests {
         ] {
             let p = wt.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            crate::fsio::write(p, "x").unwrap();
+            eitri::fs::write(p, "x").unwrap();
         }
         let t = take(&root, &wt, "s1", 1, &["keep/own-secret.txt".into()]).unwrap();
         assert_eq!(listing(&repo_of(&root, &wt), &t), ["a.txt"]);
@@ -922,9 +922,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
         std::fs::create_dir_all(&wt).unwrap();
-        crate::fsio::write(wt.join("big"), noise(1, 60_000)).unwrap();
+        eitri::fs::write(wt.join("big"), noise(1, 60_000)).unwrap();
         take(&root, &wt, "old", 1, &[]).unwrap();
-        crate::fsio::write(wt.join("big"), noise(2, 60_000)).unwrap();
+        eitri::fs::write(wt.join("big"), noise(2, 60_000)).unwrap();
         take(&root, &wt, "live", 1, &[]).unwrap();
         let repos = vec![repo_of(&root, &wt)];
         let before = size(&repos);
@@ -970,7 +970,7 @@ mod tests {
     fn repo_with_a_commit(dir: &Path) -> String {
         std::fs::create_dir_all(dir).unwrap();
         fixture_git(dir, &["init", "-q", "."]);
-        crate::fsio::write(dir.join("a.txt"), "one\n").unwrap();
+        eitri::fs::write(dir.join("a.txt"), "one\n").unwrap();
         fixture_git(dir, &["add", "a.txt"]);
         fixture_git(dir, &["commit", "-q", "-m", "one"]);
         fixture_git(dir, &["rev-parse", "HEAD"])
@@ -998,7 +998,7 @@ mod tests {
             "the ref is packed"
         );
         assert_eq!(head_of(&wt).as_deref(), Some(one.as_str()));
-        crate::fsio::write(wt.join("a.txt"), "two\n").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "two\n").unwrap();
         fixture_git(&wt, &["commit", "-q", "-am", "two"]);
         let two = fixture_git(&wt, &["rev-parse", "HEAD"]);
         assert_eq!(head_of(&wt).as_deref(), Some(two.as_str()));
@@ -1068,7 +1068,7 @@ mod tests {
         symlink(good.join(".git/HEAD"), wt.join(".git/HEAD")).unwrap();
         assert_eq!(head_of(&wt), None, "HEAD a link");
         std::fs::remove_file(wt.join(".git/HEAD")).unwrap();
-        crate::fsio::write(wt.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        eitri::fs::write(wt.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::remove_file(wt.join(".git/refs/heads/main")).unwrap();
         symlink(
             good.join(".git/refs/heads/main"),
@@ -1101,7 +1101,7 @@ mod tests {
             &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
         );
         assert!(wt.join(".git").is_file());
-        crate::fsio::write(wt.join("b.txt"), "b\n").unwrap();
+        eitri::fs::write(wt.join("b.txt"), "b\n").unwrap();
         fixture_git(&wt, &["add", "b.txt"]);
         fixture_git(&wt, &["commit", "-q", "-m", "b"]);
         let feat = fixture_git(&wt, &["rev-parse", "HEAD"]);
@@ -1128,7 +1128,7 @@ mod tests {
             .unwrap()
             .join(".git/worktrees/wt");
         let up = pathdiff(&rel, &std::fs::canonicalize(&wt).unwrap());
-        crate::fsio::write(wt.join(".git"), format!("gitdir: {up}\n")).unwrap();
+        eitri::fs::write(wt.join(".git"), format!("gitdir: {up}\n")).unwrap();
         let link = d.path().join("link");
         std::os::unix::fs::symlink(d.path().join("real"), &link).unwrap();
         assert_eq!(head_of(&link.join("wt")).as_deref(), Some(one.as_str()));
@@ -1156,21 +1156,21 @@ mod tests {
     fn head_of_keeps_only_an_object_id() {
         let d = tempfile::tempdir().unwrap();
         let notes = d.path().join("notes.txt");
-        crate::fsio::write(&notes, "a private note\n").unwrap();
+        eitri::fs::write(&notes, "a private note\n").unwrap();
         let wt = d.path().join("wt");
         std::fs::create_dir_all(&wt).unwrap();
-        crate::fsio::write(wt.join(".git"), format!("gitdir: {}\n", notes.display())).unwrap();
+        eitri::fs::write(wt.join(".git"), format!("gitdir: {}\n", notes.display())).unwrap();
         assert_eq!(head_of(&wt), None, "gitdir a text file");
         let fake = d.path().join("fake");
         std::fs::create_dir_all(&fake).unwrap();
         std::fs::copy(&notes, fake.join("HEAD")).unwrap();
-        crate::fsio::write(wt.join(".git"), format!("gitdir: {}\n", fake.display())).unwrap();
+        eitri::fs::write(wt.join(".git"), format!("gitdir: {}\n", fake.display())).unwrap();
         assert_eq!(head_of(&wt), None, "HEAD text");
         let r = d.path().join("r");
         let one = repo_with_a_commit(&r);
         // an object id where no ref may be, so only the name checks keep it out
-        crate::fsio::write(r.join(".git/sneaky"), format!("{one}\n")).unwrap();
-        crate::fsio::write(r.join(".git/refs/heads/text"), "a private note\n").unwrap();
+        eitri::fs::write(r.join(".git/sneaky"), format!("{one}\n")).unwrap();
+        eitri::fs::write(r.join(".git/refs/heads/text"), "a private note\n").unwrap();
         for head in [
             "ref: sneaky",
             "ref: refs/../sneaky",
@@ -1179,10 +1179,10 @@ mod tests {
             "ref: refs/heads/text",
             "0123abc",
         ] {
-            crate::fsio::write(r.join(".git/HEAD"), format!("{head}\n")).unwrap();
+            eitri::fs::write(r.join(".git/HEAD"), format!("{head}\n")).unwrap();
             assert_eq!(head_of(&r), None, "{head}");
         }
-        crate::fsio::write(r.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        eitri::fs::write(r.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         assert_eq!(head_of(&r).as_deref(), Some(one.as_str()), "the control");
     }
 
@@ -1191,7 +1191,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
         std::fs::create_dir_all(&wt).unwrap();
-        crate::fsio::write(wt.join("big"), noise(3, 60_000)).unwrap();
+        eitri::fs::write(wt.join("big"), noise(3, 60_000)).unwrap();
         take(&root, &wt, "live", 1, &[]).unwrap();
         let repos = vec![repo_of(&root, &wt)];
         assert_eq!(prune(&repos, 1_000, &[]), Pruned::Stop);
@@ -1212,12 +1212,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
         std::fs::create_dir_all(&wt).unwrap();
-        crate::fsio::write(wt.join("a.txt"), "agent").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "agent").unwrap();
         let t = write_tree_before(&root, &wt, "s1").unwrap();
         let repo = repo_of(&root, &wt);
         let refs = || git(&repo, None, None, &["for-each-ref", "--format=%(refname)"]).unwrap();
         assert_eq!(refs(), format!("refs/drgnx/write/s1/{t}"));
-        crate::fsio::write(wt.join("b.txt"), "next").unwrap();
+        eitri::fs::write(wt.join("b.txt"), "next").unwrap();
         put_write_tree(&root, &wt, "s1", 3, &t).unwrap();
         assert_eq!(refs(), "refs/drgnx/s/s1/3");
         assert_eq!(listing(&repo, &t), ["a.txt"], "taken before b.txt");
@@ -1238,13 +1238,13 @@ mod tests {
             for i in 0..n {
                 let p = wt.join(format!("d{}/f{i}.txt", i / 100));
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-                crate::fsio::write(p, format!("line {i}\n")).unwrap();
+                eitri::fs::write(p, format!("line {i}\n")).unwrap();
             }
             write_tree_before(&root, &wt, "s1").unwrap();
             let runs = 20;
             let t = crate::clock::real_now();
             for i in 0..runs {
-                crate::fsio::write(wt.join("d0/f0.txt"), format!("write {i}\n")).unwrap();
+                eitri::fs::write(wt.join("d0/f0.txt"), format!("write {i}\n")).unwrap();
                 write_tree_before(&root, &wt, "s1").unwrap();
             }
             let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
@@ -1262,13 +1262,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
         std::fs::create_dir_all(&wt).unwrap();
-        crate::fsio::write(wt.join("edit.txt"), "one").unwrap();
-        crate::fsio::write(wt.join("gone.txt"), "x").unwrap();
-        crate::fsio::write(wt.join("run.sh"), "echo").unwrap();
+        eitri::fs::write(wt.join("edit.txt"), "one").unwrap();
+        eitri::fs::write(wt.join("gone.txt"), "x").unwrap();
+        eitri::fs::write(wt.join("run.sh"), "echo").unwrap();
         let t1 = take(&root, &wt, "s1", 1, &[]).unwrap();
-        crate::fsio::write(wt.join("edit.txt"), "two").unwrap();
+        eitri::fs::write(wt.join("edit.txt"), "two").unwrap();
         std::fs::remove_file(wt.join("gone.txt")).unwrap();
-        crate::fsio::write(wt.join("new.txt"), "n").unwrap();
+        eitri::fs::write(wt.join("new.txt"), "n").unwrap();
         std::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         std::os::unix::fs::symlink("edit.txt", wt.join("link")).unwrap();

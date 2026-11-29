@@ -751,14 +751,14 @@ fn the_step_event_carries_the_unit() {
 fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        crate::fsio::write(dir.path().join("not-a-folder"), "").unwrap();
+        eitri::fs::write(dir.path().join("not-a-folder"), "").unwrap();
         let writer = crate::coord::Writer {
             db: norn::store::CoordDb::spawn(dir.path().join("not-a-folder/work.db")),
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let wt = dir.path().join("wt");
         std::fs::create_dir_all(&wt).unwrap();
-        crate::fsio::write(wt.join("a.txt"), "edited").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "edited").unwrap();
         let snap = crate::timeline::Snap::for_test(
             dir.path().join("cp"),
             Arc::new(crate::settings::Settings::new()),
@@ -848,8 +848,8 @@ async fn written_turn(dir: &Path) -> (crate::coord::Writer, Vec<norn::read::step
     };
     let wt = dir.join("wt");
     std::fs::create_dir_all(&wt).unwrap();
-    crate::fsio::write(wt.join("a.txt"), "edited").unwrap();
-    crate::fsio::write(wt.join(".env"), "KEY=1").unwrap();
+    eitri::fs::write(wt.join("a.txt"), "edited").unwrap();
+    eitri::fs::write(wt.join(".env"), "KEY=1").unwrap();
     let settings = Arc::new(crate::settings::Settings::new());
     let sink = StepSink {
         writer: writer.clone(),
@@ -1162,7 +1162,7 @@ fn the_fence_keeps_files_inside_the_directory() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().join("work");
     std::fs::create_dir(&cwd).unwrap();
-    crate::fsio::write(dir.path().join("secret"), "x").unwrap();
+    eitri::fs::write(dir.path().join("secret"), "x").unwrap();
     std::os::unix::fs::symlink(dir.path().join("secret"), cwd.join("link")).unwrap();
     let f = Fence {
         cwd: cwd.clone(),

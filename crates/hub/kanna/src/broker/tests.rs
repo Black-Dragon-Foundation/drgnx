@@ -102,7 +102,7 @@ impl Fx {
     }
 
     fn calls(&self) -> Vec<String> {
-        crate::fsio::read_to_string(self.dir.path().join("browser/calls"))
+        eitri::fs::read_to_string(self.dir.path().join("browser/calls"))
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)

@@ -16,7 +16,7 @@
 // The hub's old paths, kept inside the crate so the moved files read as before.
 use dromi as sandbox;
 use eykt::{clock, disk};
-use stofn::{fsio, proc};
+use stofn::proc;
 mod timeline {
     pub use eykt::snapshot;
 }

@@ -182,7 +182,7 @@ pub fn write_private(file: &Path, text: &str) -> io::Result<()> {
         let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
-        crate::fsio::rename(&tmp, file)
+        eitri::fs::rename(&tmp, file)
     })();
     if written.is_err() {
         annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
@@ -372,8 +372,7 @@ fn start(env: &Env, socket: &Path, exe: &Path) -> villa::Result<Option<std::proc
                 .filter_map(|n| env.vars.get(n).map(|v| (n.to_string(), v.clone())))
                 .collect();
             let text = launchd_plist(&label(&h), exe, &vars, &state.join("launchd.log"));
-            let changed =
-                crate::fsio::read_to_string(&plist).ok().as_deref() != Some(text.as_str());
+            let changed = eitri::fs::read_to_string(&plist).ok().as_deref() != Some(text.as_str());
             write_private(&plist, &text)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", plist.display())))?;
             match launchd_start(&RealLaunchctl(prog), env.uid, &label(&h), &plist, changed)? {
@@ -874,7 +873,7 @@ mod tests {
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let got = crate::fsio::read_to_string(&file).unwrap();
+        let got = eitri::fs::read_to_string(&file).unwrap();
         assert!(
             got.contains(&format!("<key>Label</key><string>{label}</string>")),
             "{got}"

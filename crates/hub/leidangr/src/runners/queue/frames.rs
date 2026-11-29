@@ -568,7 +568,7 @@ impl Queue {
                         .exec_root
                         .join(&job)
                         .join(format!("result.{}.json", r.attempt));
-                    if let Err(e) = crate::fsio::write(&path, result.to_string()) {
+                    if let Err(e) = eitri::fs::write(&path, result.to_string()) {
                         tracing::warn!("runners: {}: {e}", path.display());
                     }
                     out.push(Outcome::Late {
@@ -961,10 +961,10 @@ impl Queue {
                     .iter()
                     .map(|(path, why)| format!("{path}: {why}\n"))
                     .collect();
-                crate::fsio::write(file(".left"), lines)?;
+                eitri::fs::write(file(".left"), lines)?;
             }
             if p.kept {
-                return crate::fsio::write(file(".kept"), format!("{}\n", p.total));
+                return eitri::fs::write(file(".kept"), format!("{}\n", p.total));
             }
         }
         let part = file(".part");
@@ -990,7 +990,7 @@ impl Queue {
                 "its size or sha256 isn't what the runner announced",
             ));
         }
-        crate::fsio::rename(&part, file(""))
+        eitri::fs::rename(&part, file(""))
     }
 
     /// Attempt R on RUNNER sent its result: its log's redactor gives back what it held, and the heuristic's notices
@@ -1585,8 +1585,8 @@ impl Queue {
                     let (dir, n) = (self.exec_root.join(&job), j.attempt);
                     let kept = dir.join(format!("log.{n}"));
                     annall::done(
-                        crate::fsio::rename(dir.join("log"), &kept),
-                        "crate::fsio::rename",
+                        eitri::fs::rename(dir.join("log"), &kept),
+                        "eitri::fs::rename",
                     );
                     // the rows its log shows have their results, so the next attempt runs only the rest; this one
                     // stops once its runner is heard from again

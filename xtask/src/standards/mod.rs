@@ -116,14 +116,14 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
     }
     if a.write {
         for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
-            stofn::fsio::write(&path, text)
+            eitri::fs::write(&path, text)
                 .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))?;
         }
     }
     let mut findings = table::check(&a.root, &table, &members, &separate);
     findings.extend(table::check_separate(&a.root, &table, &separate));
     for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
-        let on_disk = stofn::fsio::read_to_string(&path).unwrap_or_default();
+        let on_disk = eitri::fs::read_to_string(&path).unwrap_or_default();
         if on_disk != text {
             findings.push(Finding {
                 file: table::rel(&a.root, &path).into(),
@@ -225,7 +225,7 @@ enum Replaced {
 
 /// The `REPLACED.md` in DIR, if there is one.
 fn replaced_in(dir: &Path) -> Option<Replaced> {
-    let text = stofn::fsio::read_to_string(dir.join("REPLACED.md")).ok()?;
+    let text = eitri::fs::read_to_string(dir.join("REPLACED.md")).ok()?;
     let files = text.lines().find_map(|l| l.strip_prefix("files:"));
     Some(match files {
         None => Replaced::Whole,
@@ -284,7 +284,7 @@ fn walk(
 
 fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Finding> {
     let rel: PathBuf = table::rel(root, file).into();
-    let text = match stofn::fsio::read_to_string(file) {
+    let text = match eitri::fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) => return vec![parse_failure(rel, krate, e.to_string())],
     };
@@ -388,7 +388,7 @@ fn commit_msg(
     msg: &Path,
     files: &[PathBuf],
 ) -> villa::Result<ExitCode> {
-    let text = stofn::fsio::read_to_string(msg)
+    let text = eitri::fs::read_to_string(msg)
         .map_err(|e| villa::Error::from(e).with_detail(msg.display().to_string()))?;
     let subject = text.lines().find(|l| !l.starts_with('#')).unwrap_or("");
     if subject.starts_with("migrate") {

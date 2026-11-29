@@ -556,7 +556,7 @@ impl Hub {
             }
         }
         WatchStatus {
-            max_user_watches: crate::fsio::read_to_string(MAX_USER_WATCHES)
+            max_user_watches: eitri::fs::read_to_string(MAX_USER_WATCHES)
                 .ok()
                 .and_then(|t| t.trim().parse().ok()),
             projects,
@@ -1874,7 +1874,7 @@ impl Hub {
             .find(|(r, _)| r == p.root())
             .and_then(|(_, w)| w.upgrade())
             .map_or(0, |s| saman::lock(&s).watched as u64);
-        let limit: Option<u64> = crate::fsio::read_to_string(MAX_USER_WATCHES)
+        let limit: Option<u64> = eitri::fs::read_to_string(MAX_USER_WATCHES)
             .ok()
             .and_then(|t| t.trim().parse().ok());
         let watch = w::SearchWatch {
@@ -2000,7 +2000,7 @@ impl Hub {
         if given.is_none() {
             let to = write_to.with_file_name(format!("{}.vpack", &done.sha256[..16]));
             let (from, dest) = (write_to.clone(), to.clone());
-            clock::blocking(move || crate::fsio::rename(from, dest))
+            clock::blocking(move || eitri::fs::rename(from, dest))
                 .await
                 .map_err(internal)?
                 .map_err(internal)?;

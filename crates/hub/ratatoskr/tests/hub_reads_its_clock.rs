@@ -123,7 +123,7 @@ fn hub_sources() -> Vec<(String, String)> {
             (!exempt(&rel)).then(|| {
                 (
                     format!("{prefix}{rel}"),
-                    ratatoskr::fsio::read_to_string(&f).unwrap(),
+                    eitri::fs::read_to_string(&f).unwrap(),
                 )
             })
         }));

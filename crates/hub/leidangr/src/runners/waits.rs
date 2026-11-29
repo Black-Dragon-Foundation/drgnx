@@ -275,7 +275,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(path, dir.join("1234-a_b.txt"));
-        let text = crate::fsio::read_to_string(&path).unwrap();
+        let text = eitri::fs::read_to_string(&path).unwrap();
         assert!(
             text.starts_with("job a/b stopped: silent for 20 min"),
             "{text}"

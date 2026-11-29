@@ -33,7 +33,7 @@ async fn record_into(
     let project = dir.join("proj");
     std::fs::create_dir_all(&project).unwrap();
     let file = project.join("app.py");
-    crate::fsio::write(&file, "x = 1\n").unwrap();
+    eitri::fs::write(&file, "x = 1\n").unwrap();
     let root = project.to_string_lossy().into_owned();
     let path = file.to_string_lossy().into_owned();
     let ev = Arc::new(Events::default());

@@ -33,7 +33,7 @@ fn debug_launch_snapshot() {
         let body: String = (0..40)
             .map(|l| format!("def f_{i}_{l}(x):\n    return x * {l} + {i}\n"))
             .collect();
-        stofn::fsio::write(dir.join(format!("m{i}.py")), body).unwrap();
+        eitri::fs::write(dir.join(format!("m{i}.py")), body).unwrap();
     }
     let state = d.path().join("checkpoints");
     let first = stund::real::instant();

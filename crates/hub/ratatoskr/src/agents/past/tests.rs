@@ -28,7 +28,7 @@ async fn resume_through_the_mock(route: PastRoute) {
         .join(&folder)
         .join(format!("{id}.jsonl"));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    crate::fsio::write(
+    eitri::fs::write(
         &file,
         claude_lines(id, cwd.to_str().unwrap(), "count the apples"),
     )

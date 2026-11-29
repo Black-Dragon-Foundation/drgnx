@@ -14,7 +14,7 @@
 use dromi as sandbox;
 use eykt::clock;
 use hattr as settings;
-use stofn::{fsio, proc};
+use stofn::proc;
 #[cfg(test)]
 use vitni::runtime_db;
 mod gateway {

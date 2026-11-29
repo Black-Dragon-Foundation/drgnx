@@ -148,7 +148,7 @@ fn a_repository_s_watch_reads_again_after_git_changes_it() {
     annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
     std::fs::create_dir_all(&dir).unwrap();
     git(&dir, &["init", "-q"]);
-    crate::fsio::write(dir.join("a"), "1").unwrap();
+    eitri::fs::write(dir.join("a"), "1").unwrap();
     git(&dir, &["add", "a"]);
     git(&dir, &["commit", "-qm", "one"]);
     let (tx, rx) = channel();
@@ -164,7 +164,7 @@ fn a_repository_s_watch_reads_again_after_git_changes_it() {
     .unwrap();
     // the watch is set once a change in the gitdir is read; then the probe's burst is drained
     skuld::wait_until("the watch is set", 10, || {
-        crate::fsio::write(dir.join(".git").join("description"), "probe\n").unwrap();
+        eitri::fs::write(dir.join(".git").join("description"), "probe\n").unwrap();
         reads.recv_timeout(Duration::from_millis(50)).ok()
     });
     while reads.recv_timeout(Duration::from_millis(600)).is_ok() {}
@@ -178,14 +178,14 @@ fn a_repository_s_watch_reads_again_after_git_changes_it() {
             "one read per burst ({what})"
         );
     };
-    crate::fsio::write(dir.join("b"), "2").unwrap();
+    eitri::fs::write(dir.join("b"), "2").unwrap();
     git(&dir, &["add", "b"]);
     next("git add");
     // a commit that stalls while it holds its locks (an fsync of the ref under IO load), forced: the hook holds it
     // past SETTLE_MAX between its first writes and its ref and index; still one read, after git lets go
     let hook = dir.join(".git").join("hooks").join("reference-transaction");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    crate::fsio::write(
+    eitri::fs::write(
         &hook,
         "#!/bin/sh\n[ \"$1\" = prepared ] && sleep 0.5\nexit 0\n",
     )

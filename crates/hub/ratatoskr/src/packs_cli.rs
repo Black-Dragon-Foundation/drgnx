@@ -257,7 +257,7 @@ pub fn run(cmd: PacksCommand) -> i32 {
 fn load_check(lib: &Path, name: &str, min_abi: u32, queries: &[(String, PathBuf)]) -> i32 {
     let mut texts = Vec::new();
     for (file, path) in queries {
-        match crate::fsio::read_to_string(path) {
+        match eitri::fs::read_to_string(path) {
             Ok(t) => texts.push((file.clone(), t)),
             Err(e) => {
                 annall::out_line(&format!("load {file}: {e}"));
@@ -357,7 +357,7 @@ fn sync(plan_path: &Path, out: Option<&Path>) -> i32 {
             .collect();
         let mut queries = Vec::new();
         for q in plan.queries {
-            let text = crate::fsio::read_to_string(&q.path)
+            let text = eitri::fs::read_to_string(&q.path)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", q.path.display())))?;
             queries.push(skald::job::Query {
                 grammar: q.grammar,
@@ -394,7 +394,7 @@ fn sync(plan_path: &Path, out: Option<&Path>) -> i32 {
     };
     match out {
         Some(p) => {
-            if let Err(e) = crate::fsio::write(p, &text) {
+            if let Err(e) = eitri::fs::write(p, &text) {
                 annall::err_line(&format!("{}: {e}", p.display()));
                 return 1;
             }
@@ -432,7 +432,7 @@ fn sync_builtin(out: &Path, packs: &[String]) -> i32 {
         };
         let rows = build_builtin(&out.join("grammars"), &out.join("staging"), &names)?;
         let rows: Vec<String> = rows.into_iter().map(|(_, r)| r).collect();
-        crate::fsio::write(
+        eitri::fs::write(
             out.join("drgnx.lock.eld"),
             format!(
                 "(:version 1 :packages nil :grammars ({}))\n",
@@ -541,7 +541,7 @@ fn install(env: &runstav::paths::Env, packs: &[String]) -> i32 {
         let text = merged_lock(&old, &grammars, &rows, packs)?;
         std::fs::create_dir_all(&config)
             .map_err(|e| villa::Error::io(format!("{}: {e}", config.display())))?;
-        crate::fsio::write(&lock_file, text).map_err(|e| villa::Error::io(e.to_string()))?;
+        eitri::fs::write(&lock_file, text).map_err(|e| villa::Error::io(e.to_string()))?;
         Ok((rows.len(), lock_file))
     };
     match run() {
@@ -774,7 +774,7 @@ mod tests {
             others: vec![],
         };
         assert_eq!(run(cmd(&d)), 1);
-        crate::fsio::write(
+        eitri::fs::write(
             d.join("pack.eld"),
             r#"(:pack "scala" :schema 1 :version "1" :name "Scala" :summary "s" :license "MIT")"#,
         )

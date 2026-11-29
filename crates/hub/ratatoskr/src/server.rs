@@ -1243,7 +1243,7 @@ fn write_private(file: &Path, text: &[u8]) -> std::io::Result<()> {
         let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text)?;
         f.sync_all()?;
-        crate::fsio::rename(&tmp, file)
+        eitri::fs::rename(&tmp, file)
     })();
     if written.is_err() {
         annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
@@ -1269,7 +1269,7 @@ mod tests {
     /// Whether this process has `CAP_SYS_PTRACE` (bit 19 of `CapEff`), which reads a non-dumpable process anyway.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn has_cap_sys_ptrace() -> bool {
-        crate::fsio::read_to_string("/proc/self/status")
+        eitri::fs::read_to_string("/proc/self/status")
             .ok()
             .and_then(|s| {
                 s.lines()

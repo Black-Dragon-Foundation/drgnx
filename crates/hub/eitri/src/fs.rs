@@ -1,5 +1,6 @@
-//! The hub's files, through `eitri`: `std::fs`-shaped calls (an `io::Result`, a path of any kind) over eitri's, so the hub's
-//! reads and writes never follow a link in the path and a write is never seen half done (docs/develop/standards/files.md).
+//! The `io::Result` form of eitri's calls: `std::fs`-shaped functions (a path of any kind, an `io::Error`) over the ones
+//! in this crate, so a caller that speaks `io::Result` never follows a link in a path and never sees a write half done
+//! (docs/develop/standards/files.md). The one place this shape is written; the hub's crates call it as `eitri::io::…`.
 //!
 //! A path may be relative: it is made absolute against the working directory first. A read is capped at [`MAX_TEXT`].
 
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// The most a text file read here may hold: a hub file this large is a mistake, never a document.
 pub const MAX_TEXT: u64 = 256 << 20;
 
-/// P made absolute, with `/proc/self` and `/proc/net` as the process's own pid names them: `eitri` follows no link, and
+/// P made absolute, with `/proc/self` and `/proc/net` as the process's own pid names them: eitri follows no link, and
 /// both are links.
 fn absolute(p: &Path) -> io::Result<PathBuf> {
     let abs = std::path::absolute(p)?;
@@ -30,9 +31,9 @@ fn absolute(p: &Path) -> io::Result<PathBuf> {
     Ok(abs)
 }
 
-fn io_of(e: eitri::FsError) -> io::Error {
+fn io_of(e: crate::FsError) -> io::Error {
     match e {
-        eitri::FsError::Io(e) => e,
+        crate::FsError::Io(e) => e,
         other => io::Error::other(other),
     }
 }
@@ -42,21 +43,21 @@ fn io_of(e: eitri::FsError) -> io::Error {
 pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    eitri::replace_file(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
+    crate::replace_file(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
 }
 
 /// [`write`] for a file others must not read: the new file has exactly MODE (less the umask).
 pub fn write_mode(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    eitri::replace_file_mode(&absolute(path.as_ref())?, bytes.as_ref(), mode).map_err(io_of)
+    crate::replace_file_mode(&absolute(path.as_ref())?, bytes.as_ref(), mode).map_err(io_of)
 }
 
 /// The file at PATH as text (at most [`MAX_TEXT`]; not UTF-8 is `InvalidData`).
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    eitri::read_string(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
+    crate::read_string(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
 }
 
 /// The file at PATH inside the kernel pseudo-filesystem ROOT (`/sys`, `/proc`, or a test's stand-in tree) as text: the
@@ -65,17 +66,17 @@ pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
 pub fn read_sys_to_string(root: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<String> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    eitri::read_under_string(root.as_ref(), path.as_ref(), MAX_TEXT).map_err(io_of)
+    crate::read_under_string(root.as_ref(), path.as_ref(), MAX_TEXT).map_err(io_of)
 }
 
 /// The file at PATH as bytes (at most [`MAX_TEXT`]).
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    eitri::read_file(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
+    crate::read_file(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
 }
 
-/// FROM renamed to TO: a folder, a socket or a regular file; a link is refused (`eitri` follows none).
+/// FROM renamed to TO: a folder, a socket or a regular file; a link is refused (eitri follows none).
 pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(to.as_ref());
@@ -83,11 +84,11 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     let (from, to) = (absolute(from.as_ref())?, absolute(to.as_ref())?);
     let kind = std::fs::symlink_metadata(&from)?.file_type();
     let done = if kind.is_dir() {
-        eitri::rename_dir(&from, &to)
+        crate::rename_dir(&from, &to)
     } else if kind.is_socket() {
-        eitri::rename_socket(&from, &to)
+        crate::rename_socket(&from, &to)
     } else {
-        eitri::rename_file(&from, &to)
+        crate::rename_file(&from, &to)
     };
     done.map_err(io_of)
 }
@@ -97,10 +98,10 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
 pub fn write_in_place(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    eitri::write_in_place(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
+    crate::write_in_place(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
 }
 
-/// BYTES into the named pipe (FIFO) at PATH: the open waits for a reader. `eitri` writes regular files only, and a pipe
+/// BYTES into the named pipe (FIFO) at PATH: the open waits for a reader. eitri writes regular files only, and a pipe
 /// is the one thing a test of a job that waits for a line needs to write to.
 pub fn write_pipe(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     let fd = rustix::fs::open(
@@ -119,7 +120,7 @@ pub fn write_pipe(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result
     Ok(())
 }
 
-/// BYTES to DEST through the temporary TMP the caller names (see `eitri::replace_via`).
+/// BYTES to DEST through the temporary TMP the caller names (see [`crate::replace_via`]).
 pub fn write_via(
     tmp: impl AsRef<Path>,
     dest: impl AsRef<Path>,
@@ -127,7 +128,7 @@ pub fn write_via(
 ) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(dest.as_ref());
-    eitri::replace_via(
+    crate::replace_via(
         &std::path::absolute(tmp.as_ref())?,
         &std::path::absolute(dest.as_ref())?,
         bytes.as_ref(),
@@ -149,54 +150,47 @@ pub fn append(path: impl AsRef<Path>, create: bool) -> io::Result<std::fs::File>
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     let abs = std::path::absolute(path.as_ref())?;
-    eitri::open_append(&abs, create.then_some(0o644)).map_err(io::Error::from)
+    crate::open_append(&abs, create.then_some(0o644)).map_err(io::Error::from)
 }
 
 /// A slow disk for a test: while a [`disk::slow`] gate holds a path, every call of this module on it waits, so a test can
 /// prove that nothing the hub needs runs on the thread that waits (no FIFO standing in for the disk: the files stay plain).
 #[cfg(any(test, feature = "test-support"))]
+///
+/// One path is held at a time per process (the hub's tests run one test per process); the gate is three atomics, so it
+/// keeps no lock or cell of its own.
 pub mod disk {
-    use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::hash::{Hash, Hasher};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-    #[derive(Default)]
-    struct State {
-        reached: bool,
-        released: bool,
+    /// The held path's hash (never 0), or 0 when none is held.
+    static HELD: AtomicU64 = AtomicU64::new(0);
+    /// 0: held, nobody waiting; 1: a call is waiting; 2: released.
+    static STATE: AtomicU8 = AtomicU8::new(0);
+
+    fn key(path: &Path) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        path.hash(&mut h);
+        h.finish() | 1
     }
 
     /// A held path: [`Slow::reached`] waits until a call is waiting on it, [`Slow::release`] lets every call go on.
-    pub struct Slow {
-        gate: Gate,
-        path: PathBuf,
-    }
-
-    type Gate = Arc<(Mutex<State>, Condvar)>;
-
-    static GATES: Mutex<Vec<(PathBuf, Gate)>> = Mutex::new(Vec::new());
+    pub struct Slow(());
 
     /// Hold PATH: calls on it wait until [`Slow::release`].
     pub fn slow(path: &Path) -> Slow {
-        let gate = Arc::new((Mutex::new(State::default()), Condvar::new()));
-        saman::lock(&GATES).push((path.to_path_buf(), gate.clone()));
-        Slow {
-            gate,
-            path: path.to_path_buf(),
-        }
+        STATE.store(0, Ordering::SeqCst);
+        HELD.store(key(path), Ordering::SeqCst);
+        Slow(())
     }
 
     pub(super) fn gate(path: &Path) {
-        let held = saman::lock(&GATES)
-            .iter()
-            .find(|(p, _)| p == path)
-            .map(|(_, g)| g.clone());
-        if let Some(g) = held {
-            let (m, cv) = &*g;
-            let mut st = saman::lock(m);
-            st.reached = true;
-            cv.notify_all();
-            while !st.released {
-                st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        let held = HELD.load(Ordering::SeqCst);
+        if held != 0 && held == key(path) {
+            STATE.fetch_max(1, Ordering::SeqCst);
+            while STATE.load(Ordering::SeqCst) != 2 {
+                std::thread::yield_now();
             }
         }
     }
@@ -204,25 +198,21 @@ pub mod disk {
     impl Slow {
         /// Wait (this thread blocks) until a call is waiting on the path.
         pub fn reached(&self) {
-            let (m, cv) = &*self.gate;
-            let mut st = saman::lock(m);
-            while !st.reached {
-                st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+            while STATE.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
             }
         }
 
         /// Let every call waiting on the path, and any later one, go on.
         pub fn release(&self) {
-            let (m, cv) = &*self.gate;
-            saman::lock(m).released = true;
-            cv.notify_all();
+            STATE.store(2, Ordering::SeqCst);
         }
     }
 
     impl Drop for Slow {
         fn drop(&mut self) {
             self.release();
-            saman::lock(&GATES).retain(|(p, _)| p != &self.path);
+            HELD.store(0, Ordering::SeqCst);
         }
     }
 }

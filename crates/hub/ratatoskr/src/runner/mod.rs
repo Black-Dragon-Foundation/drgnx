@@ -433,12 +433,12 @@ pub(crate) mod graph_plan_tests {
         )
         .await;
         std::fs::create_dir(dir.path().join("procedures")).unwrap();
-        crate::fsio::write(
+        eitri::fs::write(
             dir.path().join("procedures/red-first.md"),
             "Write the failing test first.\n",
         )
         .unwrap();
-        crate::fsio::write(
+        eitri::fs::write(
             dir.path().join("pack.eld"),
             "(:name \"t\" :version 1 :rules ((:id \"red-first\" :kind \"enforced\" :doc \"d\"))
               :models ((:role \"implement\" :profiles (\"sonnet\" \"opus\"))
@@ -457,7 +457,7 @@ pub(crate) mod graph_plan_tests {
             let dir = dir.path().to_owned();
             async move {
                 let file = dir.join("plan.md");
-                crate::fsio::write(&file, text).unwrap();
+                eitri::fs::write(&file, text).unwrap();
                 let p: ProposeParams = serde_json::from_value(
                     json!({"plan": file.to_string_lossy(), "repo": dir.to_string_lossy()}),
                 )

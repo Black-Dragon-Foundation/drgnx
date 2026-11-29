@@ -1206,7 +1206,7 @@ mod tests {
         for (p, size) in [("p1", 1_900_000_000u64), ("p2", 5_000)] {
             let d = paths::state_dir(&env).join("hub/history").join(p);
             std::fs::create_dir_all(&d).unwrap();
-            crate::fsio::write(
+            eitri::fs::write(
                 d.join("size-report.json"),
                 json!({"size": size, "cap": 2u64 << 30, "pins": [
                     {"kind": "frozen", "name": "wt-x", "bytes": 1_500_000_000u64},
@@ -1253,15 +1253,15 @@ mod tests {
         std::fs::create_dir_all(data.join("backup")).unwrap();
         std::fs::create_dir_all(home.join("org")).unwrap();
         std::fs::create_dir_all(&config).unwrap();
-        crate::fsio::write(data.join("work.db"), b"x").unwrap();
+        eitri::fs::write(data.join("work.db"), b"x").unwrap();
         let wal = eitri::create_exclusive(&data.join("work.db-wal"), 0o666)
             .map_err(std::io::Error::from)
             .unwrap();
         wal.set_len(WAL_WARN + (1 << 20)).unwrap();
-        crate::fsio::write(data.join("backup/work-20200101.db"), b"x").unwrap();
+        eitri::fs::write(data.join("backup/work-20200101.db"), b"x").unwrap();
         // an opt-in file anyone can write is refused with a warning
         let allow = config.join("personal-notes-allow.json");
-        crate::fsio::write(&allow, "[]").unwrap();
+        eitri::fs::write(&allow, "[]").unwrap();
         std::fs::set_permissions(&allow, std::fs::Permissions::from_mode(0o666)).unwrap();
         let path = |p: &Path| p.to_string_lossy().into_owned();
         let env = Env::new(

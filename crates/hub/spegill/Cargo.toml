@@ -13,6 +13,7 @@ test-hooks = []
 
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
+eitri = { path = "../eitri", version = "0.1.0" }  # the files (`eitri::fs`)
 eykt = { path = "../eykt", version = "0.1.0" }
 vitni = { path = "../vitni", version = "0.1.0" }
 hattr = { path = "../hattr", version = "0.1.0" }  # the agent profiles a replay rewrites

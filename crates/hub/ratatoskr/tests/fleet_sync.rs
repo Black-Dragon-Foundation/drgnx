@@ -315,7 +315,7 @@ impl Project {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
-        ratatoskr::fsio::write(path, text).unwrap();
+        eitri::fs::write(path, text).unwrap();
         git(&self.work, &["add", "-A"]);
         git(&self.work, &["commit", "-qm", file]);
     }
@@ -543,8 +543,8 @@ mod sync_rows {
             q.submit(job("xorigin", "cat hello.txt", f, &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xorigin").await;
             assert_eq!(r["verdict"], "Pass", "{r}");
-            let log = ratatoskr::fsio::read_to_string(dir.path().join("exec/xorigin/log"))
-                .unwrap_or_default();
+            let log =
+                eitri::fs::read_to_string(dir.path().join("exec/xorigin/log")).unwrap_or_default();
             assert!(log.contains("hello from origin"), "{log}");
             let refs = sh(
                 "r1",
@@ -570,7 +570,7 @@ mod sync_rows {
             let img = image("r1");
             let dir = tempfile::tempdir().unwrap();
             let p = Project::new(dir.path(), "r1");
-            ratatoskr::fsio::write(p.work.join("note.txt"), "overlay!\n").unwrap();
+            eitri::fs::write(p.work.join("note.txt"), "overlay!\n").unwrap();
             let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
@@ -578,7 +578,7 @@ mod sync_rows {
             stays_here(&q, "xoff", "runners.shared-overlay");
             // split, so the repository's own secret check passes this file
             let key = concat!("AKIA", "IOSFODNN7EXAMPLE");
-            ratatoskr::fsio::write(
+            eitri::fs::write(
                 p.work.join("leak.txt"),
                 format!("aws_access_key_id = {key}\n"),
             )
@@ -596,8 +596,8 @@ mod sync_rows {
                 _ => None,
             });
             assert_eq!(shared, Some(Some("r1".to_string())), "{outcomes:?}");
-            let log = ratatoskr::fsio::read_to_string(dir.path().join("exec/xon/log"))
-                .unwrap_or_default();
+            let log =
+                eitri::fs::read_to_string(dir.path().join("exec/xon/log")).unwrap_or_default();
             assert!(log.contains("overlay!"), "{log}");
             stays_here(&q, "xoff", "runners.shared-overlay");
         })
@@ -638,7 +638,7 @@ mod sync_rows {
             assert_eq!(result["verdict"], "Pass", "{result}");
             let job_dir = dir.path().join("exec/xret");
             let patch =
-                ratatoskr::fsio::read_to_string(job_dir.join("returned.patch")).unwrap_or_default();
+                eitri::fs::read_to_string(job_dir.join("returned.patch")).unwrap_or_default();
             assert!(patch.contains("+from the runner"), "{patch:?}");
             assert!(job_dir.join("returned.outputs").exists());
             let back = back.expect("what came back");
@@ -654,11 +654,11 @@ mod sync_rows {
                 ]
             );
             assert_eq!(
-                ratatoskr::fsio::read_to_string(p.work.join("hello.txt")).unwrap(),
+                eitri::fs::read_to_string(p.work.join("hello.txt")).unwrap(),
                 "hello from origin\nfrom the runner\n"
             );
             assert_eq!(
-                ratatoskr::fsio::read_to_string(job_dir.join("outputs/dist/out.txt")).unwrap(),
+                eitri::fs::read_to_string(job_dir.join("outputs/dist/out.txt")).unwrap(),
                 "built\n"
             );
         })

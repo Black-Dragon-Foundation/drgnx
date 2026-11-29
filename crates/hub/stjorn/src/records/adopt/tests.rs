@@ -16,7 +16,7 @@ pub(crate) const SMALL: &str = "# W\n\n### Task 1: a\n\n**Status:** review — b
 pub(crate) fn put(f: &Fix, rel: &str, text: &str) -> PathBuf {
     let p = f.root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    crate::fsio::write(&p, text).unwrap();
+    eitri::fs::write(&p, text).unwrap();
     p
 }
 
@@ -172,8 +172,8 @@ fn an_adopted_file_is_not_imported_again_by_the_walker() {
     saman::block_on_current(async move {
         let f = fix();
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
-        let text = crate::fsio::read_to_string(&p).unwrap();
-        crate::fsio::write(&p, text.replace("### Task 2: b", "### Task 2: renamed")).unwrap();
+        let text = eitri::fs::read_to_string(&p).unwrap();
+        eitri::fs::write(&p, text.replace("### Task 2: b", "### Task 2: renamed")).unwrap();
         let r = f.import(None, false).await;
         let row = r.files.iter().find(|x| Path::new(&x.path) == p);
         assert!(row.is_none_or(|x| x.entities == 0 && x.ops == 0), "{row:?}");
@@ -214,7 +214,7 @@ fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
         crate::records::mirror::file_seen(&f.db, &ledger, crate::records::mirror::Author::User)
             .await
             .unwrap();
-        assert_eq!(crate::fsio::read_to_string(&ledger).unwrap(), text);
+        assert_eq!(eitri::fs::read_to_string(&ledger).unwrap(), text);
     })
 }
 

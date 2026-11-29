@@ -512,7 +512,7 @@ mod tests {
         let r = dir.join(name);
         std::fs::create_dir_all(&r).unwrap();
         git(&r, &["init", "-q"]);
-        crate::fsio::write(r.join(seed), seed).unwrap();
+        eitri::fs::write(r.join(seed), seed).unwrap();
         git(&r, &["add", seed]);
         git(&r, &["commit", "-qm", seed]);
         if let Some(o) = origin {
@@ -613,7 +613,7 @@ mod tests {
         // [D] a shallow clone's graft point is no root: refused at add, and Shallow (with the fix) at resolve
         let t = tempfile::tempdir().unwrap();
         let r = repo(t.path(), "r", "a", None);
-        crate::fsio::write(r.join("a"), "a2").unwrap();
+        eitri::fs::write(r.join("a"), "a2").unwrap();
         git(&r, &["commit", "-qam", "two"]);
         let url = format!("file://{}", r.display());
         git(t.path(), &["clone", "-q", "--depth", "1", &url, "s"]);

@@ -336,12 +336,12 @@ impl Store {
     /// `FILE.damaged` and the store starts empty.
     pub fn open(file: Option<PathBuf>) -> Store {
         let data = match &file {
-            Some(f) => match crate::fsio::read_to_string(f) {
+            Some(f) => match eitri::fs::read_to_string(f) {
                 Ok(t) => serde_json::from_str(&t).unwrap_or_else(|e| {
                     tracing::warn!(target: "drgnx::debug", "breakpoints {}: {e}; kept aside", f.display());
                     let mut aside = f.as_os_str().to_owned();
                     aside.push(".damaged");
-                    annall::done(crate::fsio::rename(f, PathBuf::from(aside)), "crate::fsio::rename");
+                    annall::done(eitri::fs::rename(f, PathBuf::from(aside)), "eitri::fs::rename");
                     Data::default()
                 }),
                 Err(_) => Data::default(),
@@ -379,7 +379,7 @@ impl Store {
             if let Some(dir) = f.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            crate::fsio::write_atomic(&f, &text)
+            eitri::fs::write_atomic(&f, &text)
         });
     }
 

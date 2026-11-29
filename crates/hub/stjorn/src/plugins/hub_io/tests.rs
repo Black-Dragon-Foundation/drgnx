@@ -126,14 +126,14 @@ fn plugin(host: &Host, r: &Rig, extra: Option<&str>) -> Plugin {
             let root = r.dir.path().join("plugins");
             let dir = root.join("http-ability");
             std::fs::create_dir_all(&dir).unwrap();
-            let manifest = crate::fsio::read_to_string(from.join("plugin.json"))
+            let manifest = eitri::fs::read_to_string(from.join("plugin.json"))
                 .unwrap()
                 .replace(
                     r#""hosts": ["api.example.com"]"#,
                     &format!(r#""hosts": ["api.example.com"], {extra}"#),
                 );
             assert!(manifest.contains(extra), "the fixture's manifest moved");
-            crate::fsio::write(dir.join("plugin.json"), manifest).unwrap();
+            eitri::fs::write(dir.join("plugin.json"), manifest).unwrap();
             std::fs::copy(from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
             root
         }

@@ -735,7 +735,7 @@ mod tests {
                         "std::fs::remove_file",
                     );
                 }
-                crate::fsio::rename(next, &file).unwrap();
+                eitri::fs::rename(next, &file).unwrap();
             };
             replace(&other);
             let e = call(&w, "cards/settle", json!({"card": 1, "choice": "ok"}))
@@ -763,7 +763,7 @@ mod tests {
                     "std::fs::remove_file",
                 );
             }
-            crate::fsio::rename(&next, &file).unwrap();
+            eitri::fs::rename(&next, &file).unwrap();
             let sent = call(
                 &w,
                 "messages/send",
@@ -908,7 +908,7 @@ mod tests {
             std::fs::create_dir_all(&work).unwrap();
             let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
             let file = config.join("settings.toml");
-            crate::fsio::write(
+            eitri::fs::write(
             &file,
             format!(
                 "agents.profiles.mock-claude.command = [{mock:?}, \"acp\", \"--as\", \"claude\"]\n"

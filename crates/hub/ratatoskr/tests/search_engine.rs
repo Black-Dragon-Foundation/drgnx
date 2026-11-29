@@ -82,7 +82,7 @@ impl Rig {
             .map(|k| k.replace("{dir}", &dir.path().display().to_string()))
             .map(|k| format!("'{k}'"))
             .collect();
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             &exe,
             format!(
                 "#!/bin/sh\nexec '{}' embed --as llama-server --log '{}' --dims {DIMS} {} \"$@\"\n",
@@ -120,7 +120,7 @@ impl Rig {
     }
 
     fn lines(&self, key: &str) -> Vec<Value> {
-        ratatoskr::fsio::read_to_string(&self.log)
+        eitri::fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
@@ -342,8 +342,7 @@ fn the_physical_batch_is_one_request_not_the_whole_context() {
 fn a_question_waits_for_at_most_the_one_request_in_flight() {
     on_hub_runtime(async {
         let r = Rig::new(&["--serial", "--hold-dir", "{dir}"]);
-        let go =
-            |n: usize| ratatoskr::fsio::write(r.dir.path().join(format!("go-{n}")), "").unwrap();
+        let go = |n: usize| eitri::fs::write(r.dir.path().join(format!("go-{n}")), "").unwrap();
         let slow_came = || {
             r.arrivals()
                 .iter()
@@ -421,7 +420,7 @@ fn a_dropped_document_wait_is_no_longer_counted() {
         // stopped: its future is dropped before this returns
         assert!(b.stop().await.is_err(), "it was waiting, not done");
         assert_eq!(e.docs_waiting(), 0, "the dropped wait is not counted");
-        ratatoskr::fsio::write(r.dir.path().join("go-1"), "").unwrap();
+        eitri::fs::write(r.dir.path().join("go-1"), "").unwrap();
         assert_eq!(a.await.unwrap().unwrap().len(), 1);
         e.close().await;
     });
@@ -471,7 +470,7 @@ fn a_question_behind_a_long_background_request_answers_within_its_wait() {
         });
         let why = q.await.unwrap().unwrap_err().0;
         assert!(why.contains("did not answer the question within"), "{why}");
-        ratatoskr::fsio::write(r.dir.path().join("go-1"), "").unwrap();
+        eitri::fs::write(r.dir.path().join("go-1"), "").unwrap();
         assert_eq!(
             a.await.unwrap().unwrap().len(),
             1,
@@ -705,7 +704,7 @@ const ROCM_ONE: &str = "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 22212 MiB fr
 /// The rig with a device list the mock prints for `--list-devices`.
 fn rig_with_devices(text: &str) -> Rig {
     let r = Rig::new(&["--devices", "{dir}/devices.txt"]);
-    ratatoskr::fsio::write(r.dir.path().join("devices.txt"), text).unwrap();
+    eitri::fs::write(r.dir.path().join("devices.txt"), text).unwrap();
     r
 }
 
@@ -1033,7 +1032,7 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
         let e = Arc::new(LocalEngine::new(spec));
         e.embed_docs(&texts(&["a"])).await.unwrap();
         let devices = r.dir.path().join("devices.txt");
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             &devices,
             "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 50 MiB free)\n",
         )
@@ -1052,7 +1051,7 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
             before,
             "nothing was sent while it was short"
         );
-        ratatoskr::fsio::write(&devices, ROCM_ONE).unwrap();
+        eitri::fs::write(&devices, ROCM_ONE).unwrap();
         clock::advance(ratatoskr::search::engine_hold::HOLD_POLL).await;
         assert_eq!(run.await.unwrap().unwrap().len(), 5);
         assert_eq!(e.holding(), None);
@@ -1216,7 +1215,7 @@ fn f3c_a_question_during_a_start_answers_within_its_wait() {
             .expect("the question answers within its wait")
             .unwrap();
         assert!(got.is_err(), "no vector yet: {got:?}");
-        ratatoskr::fsio::write(r.dir.path().join("go"), "").unwrap();
+        eitri::fs::write(r.dir.path().join("go"), "").unwrap();
         let v = clock::real_timeout(Duration::from_secs(30), doc)
             .await
             .expect("the start went on")

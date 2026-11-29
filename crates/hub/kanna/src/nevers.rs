@@ -328,7 +328,7 @@ mod tests {
         let a = interface_addrs().unwrap();
         assert!(a.0.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{:?}", a.0);
         // every IPv6 address the kernel lists (/proc/net/if_inet6: 32 hex digits first on each line)
-        if let Ok(text) = crate::fsio::read_to_string("/proc/net/if_inet6") {
+        if let Ok(text) = eitri::fs::read_to_string("/proc/net/if_inet6") {
             for line in text.lines() {
                 let hex = &line[..32];
                 let v6 = Ipv6Addr::from(u128::from_str_radix(hex, 16).unwrap());

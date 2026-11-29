@@ -47,7 +47,7 @@ impl Fx {
         let d = self.p(rel);
         std::fs::create_dir_all(&d).unwrap();
         git(&d, &["init", "-q", "-b", "main"]);
-        crate::fsio::write(d.join("a.txt"), "one").unwrap();
+        eitri::fs::write(d.join("a.txt"), "one").unwrap();
         git(&d, &["add", "a.txt"]);
         git(&d, &["commit", "-q", "-m", "base"]);
         d
@@ -86,7 +86,7 @@ fn commit_runs_inside_the_sandbox() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new();
         let wt = fx.repo("wt");
-        crate::fsio::write(wt.join("a.txt"), "two").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "two").unwrap();
         let (sb, env) = (sandbox(), fx.env());
         let before = snapshot::head_of(&wt);
         let made = commit_with(
@@ -120,7 +120,7 @@ fn commit_for_a_finished_worker_uses_its_entity() {
         let fx = Fx::new();
         let wt = fx.repo("wt");
         std::fs::remove_file(wt.join("a.txt")).unwrap();
-        crate::fsio::write(wt.join("b.txt"), "new").unwrap();
+        eitri::fs::write(wt.join("b.txt"), "new").unwrap();
         let (sb, env) = (sandbox(), fx.env());
         let paths = [PathBuf::from("a.txt"), PathBuf::from("b.txt")];
         let made = commit_with(Some((&sb, &env)), "S2", &wt, &paths, "revert")
@@ -148,7 +148,7 @@ fn commit_in_a_linked_worktree_is_reported_not_fatal() {
             &main,
             &["worktree", "add", "-q", "-b", "side", lw.to_str().unwrap()],
         );
-        crate::fsio::write(lw.join("a.txt"), "changed").unwrap();
+        eitri::fs::write(lw.join("a.txt"), "changed").unwrap();
         let (sb, env) = (sandbox(), fx.env());
         let before = snapshot::head_of(&lw);
         let r = commit_with(
@@ -162,7 +162,7 @@ fn commit_in_a_linked_worktree_is_reported_not_fatal() {
         assert!(r.is_err(), "{r:?}");
         assert_eq!(snapshot::head_of(&lw), before);
         assert_eq!(
-            crate::fsio::read_to_string(lw.join("a.txt")).unwrap(),
+            eitri::fs::read_to_string(lw.join("a.txt")).unwrap(),
             "changed"
         );
     })
@@ -178,7 +178,7 @@ fn commit_failure_is_reported_not_fatal() {
         let wt = fx.p("wt");
         std::fs::create_dir_all(&wt).unwrap();
         git(&wt, &["init", "-q", "-b", "main"]);
-        crate::fsio::write(wt.join("a.txt"), "two").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "two").unwrap();
         let (sb, env) = (sandbox(), fx.env());
         let r = commit_with(
             Some((&sb, &env)),
@@ -191,9 +191,6 @@ fn commit_failure_is_reported_not_fatal() {
         let e = r.unwrap_err();
         assert!(e.contains("HEAD"), "{e}");
         assert_eq!(snapshot::head_of(&wt), None);
-        assert_eq!(
-            crate::fsio::read_to_string(wt.join("a.txt")).unwrap(),
-            "two"
-        );
+        assert_eq!(eitri::fs::read_to_string(wt.join("a.txt")).unwrap(), "two");
     })
 }
