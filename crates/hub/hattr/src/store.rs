@@ -262,6 +262,15 @@ impl Settings {
             .map_err(|e| std::io::Error::other(e.to_string()))
     }
 
+    /// The project of FOLDER when the table already has it (a read never makes a project). Blocking: runs git.
+    fn known(&self, folder: &Path) -> std::io::Result<Option<norn::project::Identity>> {
+        let door = self.door.get().ok_or_else(|| {
+            std::io::Error::other("the settings have no project door: the hub binds one at start")
+        })?;
+        door.known_blocking(folder)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+    }
+
     /// These settings are the owner of `settings` on BUS: every change of what is in effect from now on is one change
     /// there, naming `effective`, once it is made (data-flow design §3).
     pub fn publish_to(&self, bus: straumr::Bus) {
@@ -465,7 +474,7 @@ impl Settings {
     /// KEY in the project-local file of the project of ROOT (a folder that is gone is its own project), read from the
     /// file itself. Blocking: runs git.
     pub fn project_local_value(&self, root: &Path, key: &str) -> Option<Value> {
-        self.local_value_of(&self.identify(root).ok()?.id, key)
+        self.local_value_of(&self.known(root).ok()??.id, key)
     }
 
     /// Set KEY at the `project-local` level of the project of ROOT, serving that level first when no worktree of the
@@ -533,7 +542,7 @@ impl Settings {
     /// or for a folder above it (the project-local files' `# root` lines). Blocking: runs git and reads the files.
     pub fn adopt_off(&self, root: &Path) -> bool {
         // a project the door cannot name has no served levels: only the folders above it count
-        let who = self.identify(root).ok();
+        let who = self.known(root).ok().flatten();
         if let Some(who) = &who
             && saman::lock(&self.served).contains_key(&who.id)
             && !self.values_for(Some(&who.id)).records_adopt

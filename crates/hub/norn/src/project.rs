@@ -857,6 +857,45 @@ impl Door {
             .map_err(coord)
     }
 
+    /// The project DIR is in when the table already has it: git is read, the table is read and nothing is written (a
+    /// reader of settings never makes a project). None while DIR is in no known project, or matches two.
+    pub async fn known(&self, dir: &Path) -> villa::Result<Option<Identity>> {
+        let at = dir.to_path_buf();
+        let observed = saman::spawn_blocking("project-observe", move || observe(&at))
+            .await
+            .map_err(|e| {
+                villa::Error::internal(format!("the project of {}: {e}", dir.display()))
+            })??;
+        let seen = observed.seen();
+        let found = self
+            .db
+            .read(move |tx| {
+                let (stored, _) = table(tx)?;
+                let rows: Vec<Row> = stored.iter().map(|(_, r)| r.clone()).collect();
+                Ok(binding::find(&rows, &seen).map(|i| (stored[i].0, rows[i].clone())))
+            })
+            .await
+            .map_err(coord)?;
+        Ok(found.map(|(n, row)| Identity {
+            id: row.id.clone(),
+            n,
+            root: observed.root(),
+            top: observed.top(),
+            state: state_of(&row.binding),
+        }))
+    }
+
+    /// [`known`](Self::known) for a caller that is not async. Blocking.
+    pub fn known_blocking(&self, dir: &Path) -> villa::Result<Option<Identity>> {
+        let (door, at) = (self.clone(), dir.to_path_buf());
+        saman::spawn_thread("project-known", move || {
+            saman::block_on_current(async move { door.known(&at).await })
+        })
+        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
+        .join()
+        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    }
+
     /// [`holding`](Self::holding) for a caller that is not async. Blocking.
     pub fn holding_blocking(&self, dir: &Path) -> villa::Result<Option<String>> {
         let (door, at) = (self.clone(), dir.to_path_buf());

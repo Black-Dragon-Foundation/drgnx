@@ -348,6 +348,14 @@ pub fn apply(
                     other.checkouts.retain(|c| !places.contains(&c.as_str()));
                 }
             }
+            // and a provisional project that just bound, at another place, keeps only the places no bound project holds
+            let held: BTreeSet<String> = rows
+                .iter()
+                .enumerate()
+                .filter(|(j, r)| *j != i && matches!(r.binding, Binding::Bound { .. }))
+                .flat_map(|(_, r)| r.checkouts.iter().cloned())
+                .collect();
+            rows[i].checkouts.retain(|c| !held.contains(c));
             rows[i]
                 .checkouts
                 .extend(places.iter().map(|p| (*p).to_owned()));
