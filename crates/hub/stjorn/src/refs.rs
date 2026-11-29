@@ -75,6 +75,10 @@ pub async fn on_git_event(
     .map_err(internal)
 }
 
+/// The repositories whose ref watcher runs on a store (`CoordDb::lane`): one watcher each.
+#[derive(Default)]
+struct Watched(std::sync::Mutex<Vec<std::path::PathBuf>>);
+
 /// The ref watcher of the repository REPO (a project's main checkout): RX is a reader of its project's watcher
 /// (`Project::tap`); each second in which a git event (or an overflow) came, [`on_git_event`] runs with the
 /// `work.integration-branches` of SETTINGS.  Once per repository; it ends with the hub.
@@ -84,9 +88,9 @@ pub fn watch(
     db: CoordDb,
     settings: std::sync::Arc<hattr::Settings>,
 ) {
-    static WATCHED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
     {
-        let mut w = saman::lock(&WATCHED);
+        let watched = db.lane::<Watched>();
+        let mut w = saman::lock(&watched.0);
         if w.contains(&repo) {
             return;
         }

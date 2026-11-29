@@ -129,6 +129,11 @@ pub struct CoordDb {
     graph: WriterHandle,
     /// The writer [`CoordDb::spawn`] started (its thread stops with the last clone).
     _owner: Option<Arc<Writer>>,
+    /// The state each lane of work on this store keeps (a type per lane), shared by every clone: the store's own
+    /// owner for what a lane needs beside the rows (a queue, a set of what is watched).
+    lanes: Arc<
+        Mutex<std::collections::HashMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>>,
+    >,
 }
 
 impl CoordDb {
@@ -163,7 +168,20 @@ impl CoordDb {
             state: Arc::new(Mutex::new(state)),
             graph: writer,
             _owner: None,
+            lanes: Arc::default(),
         }
+    }
+
+    /// The lane state of type T on this store (made with its default the first time): the same one for every clone of
+    /// the handle, and none for another store.
+    pub fn lane<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        let mut lanes = saman::lock(&self.lanes);
+        let any = lanes
+            .entry(std::any::TypeId::of::<T>())
+            .or_insert_with(|| Arc::new(T::default()))
+            .clone();
+        any.downcast::<T>()
+            .expect("a lane's state is of its own type")
     }
 
     /// The graph writer.

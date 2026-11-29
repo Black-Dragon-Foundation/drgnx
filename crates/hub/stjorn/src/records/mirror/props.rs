@@ -124,7 +124,9 @@ fn random_sequences_keep_the_mirror_promises() {
                         Step::Swapped,
                         Step::EditStored,
                     ];
-                    on_step(&p, steps[rng.below(steps.len())], || async { Hook::Crash });
+                    on_step(&f.db, &p, steps[rng.below(steps.len())], || async {
+                        Hook::Crash
+                    });
                 }
                 let mut bytes = None;
                 let r = match rng.below(9) {
@@ -177,7 +179,7 @@ fn random_sequences_keep_the_mirror_promises() {
                     }),
                 };
                 // a crash planned at a step this move never reached did not happen: it must not fire in the restart
-                saman::lock(&HOOKS).retain(|(q, ..)| q != &p);
+                clear_steps(&f.db, &p);
                 if crash || r.is_err() {
                     // what a crash left is finished by the start, from the rows alone
                     restart(&f.db).await.unwrap();

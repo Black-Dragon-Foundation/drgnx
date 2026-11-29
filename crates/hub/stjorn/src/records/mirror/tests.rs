@@ -296,7 +296,7 @@ fn a_save_raced_by_the_render_is_kept() {
         let p = adopted(&f, REL, SMALL).await;
         set_status(&f, &p, "1", "parked").await;
         let q = p.clone();
-        on_step(&p, Step::BeforeSwap, move || {
+        on_step(&f.db, &p, Step::BeforeSwap, move || {
             let q = q.clone();
             async move {
                 let t = eitri::fs::read_to_string(&q).unwrap();
@@ -360,7 +360,7 @@ fn a_record_change_mid_render_is_not_reverted() {
         let p = adopted(&f, REL, SMALL).await;
         set_status(&f, &p, "1", "parked").await;
         let (db, id2) = (f.db.clone(), task_id(&f, &p, "2").await);
-        on_step(&p, Step::RenderingCommitted, move || {
+        on_step(&f.db, &p, Step::RenderingCommitted, move || {
             let (db, id2) = (db.clone(), id2.clone());
             async move {
                 hub_status(db, id2, "parked").await;
@@ -406,7 +406,7 @@ fn a_record_change_before_the_apply_is_kept() {
         let f = fix();
         let p = adopted(&f, REL, SMALL).await;
         let (db, id2) = (f.db.clone(), task_id(&f, &p, "2").await);
-        on_step(&p, Step::EditStored, move || {
+        on_step(&f.db, &p, Step::EditStored, move || {
             let (db, id2) = (db.clone(), id2.clone());
             async move {
                 hub_status(db, id2, "parked").await;
@@ -439,7 +439,7 @@ fn a_crash_in_the_apply_loses_no_notice() {
         )
         .await;
         records_changed(&f.db, &p).await.unwrap();
-        on_step(&p, Step::EditStored, || async { Hook::Crash });
+        on_step(&f.db, &p, Step::EditStored, || async { Hook::Crash });
         edit(
             &p,
             "**Status:** review — built",
@@ -531,7 +531,7 @@ fn a_crash_after_the_swap_is_not_an_edit() {
         let f = fix();
         let p = adopted(&f, REL, SMALL).await;
         set_status(&f, &p, "1", "parked").await;
-        on_step(&p, Step::Swapped, || async { Hook::Crash });
+        on_step(&f.db, &p, Step::Swapped, || async { Hook::Crash });
         assert!(records_changed(&f.db, &p).await.is_err(), "a crash");
         restart(&f.db).await.unwrap();
         assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
