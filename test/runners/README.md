@@ -150,7 +150,7 @@ They run as the drills do, with `fleet.sh test net::` on one runner.
 
 ## Cloud machines
 
-`up --cloud MOCKBIN` adds a mock cloud: `ratatoskr-mock cloud` (`docs/develop/scenarios.md`, "The cloud mock") in a
+`up --cloud MOCKBIN` adds a mock cloud: `ratatoskr-mock cloud` (`docs/develop/testing.md`, "The cloud mock") in a
 container `<prefix>-<run>-cloud` on the fleet's network, driving a podman API socket of the run's own
 (`podman system service`, stopped by `down` by its PID). Each machine the hub starts through it is a fake runner
 `<prefix>-<run>-cloud-<id>`, so `down` removes them too; `test` passes the harness

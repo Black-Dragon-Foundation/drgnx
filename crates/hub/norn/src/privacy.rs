@@ -423,8 +423,7 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
     Ok(report)
 }
 
-/// The copies of WORK_DB a revoke may delete: [`excise::kept_copies`] (the backups, `work.db.schema5`, the
-/// `work.db.schema7-*` a rollback set aside) without the exports, which are the user's own files.
+/// The copies of WORK_DB a revoke may delete: [`excise::kept_copies`] (the backups) without the exports, which are the user's own files.
 pub fn deletable_copies(work_db: &Path) -> Vec<PathBuf> {
     let export = work_db.parent().unwrap_or(Path::new(".")).join("export");
     excise::kept_copies(work_db)

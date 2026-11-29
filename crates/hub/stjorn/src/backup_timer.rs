@@ -99,7 +99,7 @@ pub fn record(at: u64, ok: bool) {
     }
 }
 
-/// The nightly copies (`work-*.db`, not the pre-migration ones) in DIR with when each was made (unix seconds), newest
+/// The nightly copies (`work-*.db`) in DIR with when each was made (unix seconds), newest
 /// first (equal times: the later name first).  A folder that is not there is `NotFound`.
 pub fn copies(dir: &Path) -> villa::Result<Vec<(PathBuf, u64)>> {
     let mut found = Vec::new();
@@ -107,7 +107,7 @@ pub fn copies(dir: &Path) -> villa::Result<Vec<(PathBuf, u64)>> {
         let e = e?;
         let n = e.file_name();
         let n = n.to_string_lossy();
-        if !(n.starts_with("work-") && n.ends_with(".db") && !n.starts_with("work-pre7-")) {
+        if !(n.starts_with("work-") && n.ends_with(".db")) {
             continue;
         }
         let at = e
@@ -299,7 +299,6 @@ mod tests {
         let old = at("work-20261001.db", 1_000);
         let new = at("work-20261003.db", 3_000);
         let tie = at("work-20261002.db", 3_000);
-        at("work-pre7-5.db", 9_000);
         at("notes.txt", 9_000);
         assert_eq!(
             copies(dir.path()).unwrap(),
@@ -309,9 +308,8 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_copy_skips_the_pre_migration_one() {
+    fn the_newest_copy_skips_other_files() {
         let dir = tempfile::tempdir().unwrap();
-        eitri::fs::write(dir.path().join("work-pre7-1.db"), b"x").unwrap();
         eitri::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
         assert_eq!(newest_copy(dir.path()), None);
         eitri::fs::write(dir.path().join("work-20261023.db"), b"x").unwrap();

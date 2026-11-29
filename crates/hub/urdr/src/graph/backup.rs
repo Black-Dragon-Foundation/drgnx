@@ -205,17 +205,6 @@ fn check_inner(dest: &Path) -> Result<(), String> {
         return Err(format!("integrity_check: {}", lines.join("; ")));
     }
     drop(stmt);
-    // A schema-6 copy (the migration's `work-pre7-*.db`, Task 11) has no FTS table to check.
-    let fts: i64 = conn
-        .query_row(
-            "select count(*) from sqlite_master where name = 'entity_fts'",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    if fts == 0 {
-        return Ok(());
-    }
     conn.execute(
         "insert into entity_fts(entity_fts, rank) values('integrity-check', 0)",
         [],
@@ -254,7 +243,7 @@ fn parse_name(name: &str) -> Option<(u32, bool)> {
     Some((n, (stund::days_from_civil(y, m, d) + 4).rem_euclid(7) == 0))
 }
 
-/// Keep POLICY's `work-YYYYMMDD.db` copies in DIR (made 0700), never touching `work-pre7-*.db`; the files removed.
+/// Keep POLICY's `work-YYYYMMDD.db` copies in DIR (made 0700), never touching other names; the files removed.
 /// Kept: the newest `daily` copies, and the newest `weekly` Sundays among the rest too.
 pub fn rotate(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
     private_dir(dir)?;
@@ -498,7 +487,6 @@ mod tests {
         for n in &names {
             eitri::replace_file(&backups.join(n), b"x").unwrap();
         }
-        eitri::replace_file(&backups.join("work-pre7-20261001.db"), b"x").unwrap();
         eitri::replace_file(&backups.join("notes.txt"), b"x").unwrap();
         let removed = rotate(&backups, Policy::default()).unwrap();
         let mut left: Vec<String> = std::fs::read_dir(&backups)
@@ -506,7 +494,6 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert!(left.contains(&"work-pre7-20261001.db".to_string()));
         assert!(left.contains(&"notes.txt".to_string()));
         let dated: Vec<&String> = left.iter().filter(|n| parse_name(n).is_some()).collect();
         // The newest 7 days are all kept.

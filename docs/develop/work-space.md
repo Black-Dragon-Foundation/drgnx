@@ -183,7 +183,7 @@ description into the events a hub would feed.
 Into a real hub: `test/fixtures/work-space-thirty-fixture.el` builds the description into three git repositories and 30
 mock agents, all sessions (the four subagent entries are sessions of their own, each with its parent's repository),
 every one streaming; `drgnx-work-thirty-premise` signals when that does not hold. The perf workloads
-(`docs/develop/perf.md`, "The Work space's workloads") and the GUI scenes (`drgnx-work-gui/thirty-agent-scenes`: dark,
+and the GUI scenes (`drgnx-work-gui/thirty-agent-scenes`: dark,
 light and high contrast, one shot each at the session's scale) both use it. What the hub derives from the mock agents'
 files, edits and prompts (plans, specs, shared files, machines) is what the map shows; the description's cards and
 machines are not injected.
@@ -623,8 +623,7 @@ face under a class. The faces: `drgnx-work-band`, the decoration faces (`drgnx-c
 The selection, the keys and the commands are in `drgnx-work-map.el`; the side panel's buffer is in
 `drgnx-work-detail.el`.
 
-- **Keys answer from the model in Sjá.** Every key is one line through `drgnx-view-nav` (docs/develop/core.md, "Keys
-  through the model"): the hub sends, with each item, where each arrow goes from it (`vegvisir::nav`, above), and the
+- **Keys answer from the model in Sjá.** Every key is one line through `drgnx-view-nav`: the hub sends, with each item, where each arrow goes from it (`vegvisir::nav`, above), and the
   model's classes (`selected`, `match`, `chain`, `dim`) restyle the rows by their `drgnx-work-id` spans.
   `drgnx-work-map--nav` keeps `drgnx-work-map--selection` as `(KIND . ID)` (the kind read from the model with the
   selection) and runs `drgnx-work-map-select-functions` when it moved. The selection is one for every Work view in every
@@ -846,7 +845,7 @@ any agent, else the newest without one (the buffer opens at the top and `drgnx-w
 answer arrives after the keypress; the file opens when it does, and a hub that is not there opens the first path that
 exists at the top. `drgnx-work-code-open-file` is the entry point (the `file` row of `work-open`).
 
-Every name here is the hub's, so an agent's (docs/develop/core.md, "Names an agent gave"): a session's `cwd` counts only
+Every name here is the hub's, so an agent's: a session's `cwd` counts only
 when it is local (`drgnx-work-code-local-dir`), the candidate paths are made with no file name handler, an entry's file
 counts only when it is one of the paths asked about, and a file opens only by the true name
 `drgnx-work-code-local-file` gives: a plain regular file inside the agents' worktrees or the workspace's roots, never a

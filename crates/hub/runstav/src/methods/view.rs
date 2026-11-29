@@ -213,7 +213,7 @@ pub struct ViewClose {
 
 /// `view/window`: the editor's replica of VIEW's model needs another window of list LIST, starting at FROM (a
 /// position in the whole list; the hub clamps it). The view's builder sends the model with that window, whole
-/// (docs/develop/core.md, "Views": windows); the answer is false when no builder holds such a list.
+/// (a window of the list); the answer is false when no builder holds such a list.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct ViewWindow {
     pub view: String,

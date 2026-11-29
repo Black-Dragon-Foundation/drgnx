@@ -1,5 +1,5 @@
 //! Per-unit pass records: the key of a (stage, unit), which units still need to run, and which units a finished run
-//! may record (the result cache's equal for any toolchain; `docs/develop/check.md`, "Pass records"). Pure: the tree's
+//! may record (the result cache's equal for any toolchain; `docs/develop/testing.md`, "Pass records for job packs"). Pure: the tree's
 //! files come as `(path, blob id)` pairs, the store as a closure, time as a parameter.
 //!
 //! A **unit** is what the stage's preset lists (a crate, a workspace package, a Go package, a Gradle module), or the

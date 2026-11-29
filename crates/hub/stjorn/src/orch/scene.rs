@@ -1,5 +1,5 @@
 //! One plan run seeded into a test hub (test-hooks; `RATATOSKR_SEED_SCENE=1` at `serve`), for the look scenes of the
-//! Work space (docs/develop/harness.md, "Look scenes"): a running job with a rule pack, tasks in each gate state, their
+//! Work space: a running job with a rule pack, tasks in each gate state, their
 //! evidence, a held `gate` card and a merge batch.  The runner leaves it alone ([`holds`]), so no agent starts for it.
 //! The run is described here as data ([`run`]) and written through the store's own writers ([`seed`]).
 

@@ -448,7 +448,7 @@ the buffer is not tracked, or its text is over the limit.
   leaves it where the text put it; on save each moved mark sends `move` (the store's line plus how far it moved), each
   mark whose line was deleted sends `remove`; a revert puts the marks back on the store's lines. A breakpoint the
   adapter bound elsewhere (`bound_line`) sits on that line.
-- The overview ruler (`core/drgnx-ruler.el`, docs/develop/core.md): the column is a producer
+- The overview ruler (`core/drgnx-ruler.el`): the column is a producer
   (`drgnx-debug-gutter--ruler-marks`): each mark's line from its overlay (so a draft move shows), breakpoints in the
   middle lane (`drgnx-debug-ruler-breakpoint`, `-unverified` when disabled or unbound), the top stop across
   (`drgnx-debug-ruler-stop`); it asks the ruler again after each draw and each stop mark or clear.
@@ -490,7 +490,7 @@ the buffer is not tracked, or its text is over the limit.
   dots stay where the text carried them and are laid again once the typing has rested 0.1 s (a debounce through
   `drgnx-timer`, one timer per window). A window that only scrolled
   or was resized drops its dots and lays them again once it has rested 0.1 s (`drgnx-debug-gutter--settle`): drawn on
-  every scroll frame they cost ~10 % of it (docs/develop/perf.md, "The breakpoint column's margin"). Only on a graphical frame of a
+  every scroll frame they cost ~10 % of it. Only on a graphical frame of a
   Nidhogg that lights a margin's `mouse-face` (feature `glitnir-margin-mouse-face`); elsewhere there is no pool.
 
 The module's global `drgnx-debug-mode` (turned on by `extra/debug`'s setup, off by its teardown) turns the column on

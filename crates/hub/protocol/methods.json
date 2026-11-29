@@ -23431,7 +23431,7 @@
         "description": "One entity with who wrote it (`by` of its creating and its last tx); the store's columns as they are.",
         "properties": {
           "approximate": {
-            "description": "An as-of read of a version the migration synthesized (its time is the migration's).",
+            "description": "An as-of read of a version whose tx was synthesized (its time is only approximate).",
             "type": [
               "boolean",
               "null"
@@ -24427,7 +24427,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "delete_copies": {
-            "description": "Delete these copies, as an earlier answer's `backups_holding` named them, after the user confirmed: only the\nbackups, `work.db.schema5` and the set-aside `work.db.schema7-*` count; exports are never deleted.",
+            "description": "Delete these copies, as an earlier answer's `backups_holding` named them, after the user confirmed: only the\nbackups count; exports are never deleted.",
             "items": {
               "type": "string"
             },
@@ -24685,7 +24685,7 @@
             "type": "object"
           },
           "ParsedLink": {
-            "description": "One link a source holds, by the ids of its ends.  `kind` is a link kind of storage §5.4 (`on-branch` is read as\n`on_branch`); `ledger-of` (a ledger's plan) is kept as `relates` with `data.was`, as the migration keeps it.",
+            "description": "One link a source holds, by the ids of its ends.  `kind` is a link kind of storage §5.4 (`on-branch` is read as\n`on_branch`); `ledger-of` (a ledger's plan) is kept as `relates` with `data.was`.",
             "properties": {
               "dst": {
                 "maxLength": 4352,

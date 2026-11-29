@@ -1,4 +1,4 @@
-//! The minimap's heat layers (design X3, docs/develop/core.md "Minimap"): per-line values of one source, 0..=1000,
+//! The minimap's heat layers (design X3): per-line values of one source, 0..=1000,
 //! as spans the hub pushes to Sjá as `heat:S` ([`super::minimap`]).  Each span keeps a fact (the peek's text, "2 days
 //! ago · 9f3c21e read tables lazily · r.okafor"); the wire sends it once Sjá reads a 4th item element (Task 15).
 //!
