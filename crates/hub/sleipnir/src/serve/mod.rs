@@ -98,6 +98,15 @@ pub struct Config {
     /// The opt-in container features the user allowed here, as `PROJECT:FEATURE` (`--feature`, repeatable): a job of
     /// PROJECT gets the feature only if it is listed (D2).
     pub features: Vec<String>,
+    /// The installed `sleipnir` this `serve` runs from, when it is not the process's own binary (the hub's in-process
+    /// runner: its bundle is installed under the root, and the hub is the binary that runs). None: this process's.
+    pub exe: Option<PathBuf>,
+    /// The scheduler name of its reservations, when not `drgnx-<hub_id>` (the hub's own machine keeps two schedulers,
+    /// the in-place jobs' and this one's, so their reservation files never collide). None: the default.
+    pub scheduler: Option<String>,
+    /// A light runner (the laptop, §4.8): light jobs only and the user's reserve ([`forseti::Limits::light_runner`]), and
+    /// the hub's live switches ([`Frame::Rules`]) change its admission.
+    pub light: bool,
 }
 
 /// Letters, digits and `-`, not at either end: a prefix and a hub id are parts of unit, slice, container and file
@@ -219,7 +228,19 @@ impl Config {
             io_pct,
             island,
             features,
+            exe: None,
+            scheduler: None,
+            light: false,
         })
+    }
+
+    /// The binary this `serve` runs from: [`Config::exe`], else this process's own.
+    pub fn exe_path(&self) -> villa::Result<PathBuf> {
+        match &self.exe {
+            Some(e) => Ok(e.clone()),
+            None => std::env::current_exe()
+                .map_err(|e| villa::Error::io(format!("this binary's path: {e}")).with_source(e)),
+        }
     }
 
     /// BASE (the platform's limits for the profile) with what `runner add` set: the workstation's reserve and the IO
@@ -232,7 +253,9 @@ impl Config {
 
     /// This hub's scheduler name in the reservation files.
     pub fn scheduler(&self) -> String {
-        format!("drgnx-{}", self.hub_id)
+        self.scheduler
+            .clone()
+            .unwrap_or_else(|| format!("drgnx-{}", self.hub_id))
     }
 }
 
@@ -555,8 +578,7 @@ impl<W: Write> Drop for Serve<W> {
 impl<W: Write> Serve<W> {
     /// `serve` on this machine's platform.
     pub fn new(cfg: Config, output: W) -> villa::Result<Serve<W>> {
-        let exe = std::env::current_exe()
-            .map_err(|e| villa::Error::io(format!("this binary's path: {e}")).with_source(e))?;
+        let exe = cfg.exe_path()?;
         #[cfg(target_os = "linux")]
         let platform = platform::LinuxPlatform::new(&cfg, &exe)?;
         #[cfg(target_os = "macos")]
@@ -583,9 +605,11 @@ impl<W: Write> Serve<W> {
             .map_err(|e| villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e))?;
         let scheduler = cfg.scheduler();
         let mut limits = cfg.limits(platform.limits(cfg.profile))?;
+        if cfg.light {
+            limits = limits.light_runner();
+        }
         limits.io_device_mbps = platform.io_device_mbps();
-        let exe = std::env::current_exe()
-            .map_err(|e| villa::Error::io(format!("this binary's path: {e}")).with_source(e))?;
+        let exe = cfg.exe_path()?;
         let bin = cfg.root.join("bin");
         let bundle = exe
             .parent()
@@ -804,6 +828,11 @@ impl<W: Write> Serve<W> {
                 });
                 Next::Go
             }
+            Frame::Rules {
+                battery_ok,
+                heavy_until,
+                max_job_mib,
+            } => self.rules(battery_ok, heavy_until, max_job_mib),
             Frame::Done { r } => self.done(&r),
             Frame::Key(k) => self.key(k),
             Frame::Pins { pins } => self.pins(pins),
@@ -815,6 +844,30 @@ impl<W: Write> Serve<W> {
                 Next::Go
             }
         }
+    }
+
+    /// The hub's live switches for a light runner, from the next admission on: jobs may start on battery, the
+    /// laptop-only mode ends at HEAVY_UNTIL, the per-job memory ceiling. Any other runner keeps its own rules.
+    fn rules(
+        &mut self,
+        battery_ok: bool,
+        heavy_until: Option<u64>,
+        max_job_mib: Option<u64>,
+    ) -> Next {
+        if !self.cfg.light {
+            crate::eline!("sleipnir serve: rules are a light runner's: ignored here");
+            return Next::Go;
+        }
+        let next = self
+            .limits
+            .with_battery_ok(battery_ok)
+            .with_heavy_until(heavy_until)
+            .with_max_job_mib(max_job_mib);
+        match next {
+            Ok(l) => self.limits = l,
+            Err(e) => crate::eline!("sleipnir serve: rules refused: {e}"),
+        }
+        Next::Go
     }
 
     fn hello(&mut self, version: u32, hub_id: &str) -> Next {

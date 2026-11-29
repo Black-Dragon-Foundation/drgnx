@@ -28,18 +28,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub const SCHEDULER: &str = "drgnx-hub";
 /// The slots of a hub that admits by count.
 pub const FIXED_SLOTS: u32 = 4;
-/// The memory the laptop keeps for its user, MiB.
-pub const LOCAL_RESERVE_MIB: u64 = 2048;
 /// How long one disk pass here may size items: it runs under the queue's lock.
 const MEASURE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// This machine's limits: the workstation profile's, light jobs only, [`LOCAL_RESERVE_MIB`] for its user.
+/// This machine's limits: the workstation profile's as a light runner's ([`Limits::light_runner`]), the rules the
+/// in-process `serve` takes too.
 pub fn local_limits(mem_total_mib: u64, cores: u32) -> Limits {
-    Limits {
-        light_only: true,
-        reserve_user_mib: LOCAL_RESERVE_MIB,
-        ..Limits::for_profile(Profile::Workstation, mem_total_mib, cores)
-    }
+    Limits::for_profile(Profile::Workstation, mem_total_mib, cores).light_runner()
 }
 
 /// The ladder on M under LIMITS (the workstation's: no pauses): the ids of our jobs to stop and requeue now.
@@ -164,13 +159,10 @@ impl LocalRunner {
     pub fn fallback_limits(&self) -> Limits {
         let until = self.heavy_until.load(Ordering::Relaxed);
         let ceiling = self.max_job_mib.load(Ordering::Relaxed);
-        let own = Limits {
-            light_only: true,
-            reserve_user_mib: LOCAL_RESERVE_MIB,
-            ..Limits::fixed_slots(FIXED_SLOTS)
-        }
-        .with_battery_ok(self.battery_ok.load(Ordering::Relaxed))
-        .with_heavy_until((until > 0).then_some(until));
+        let own = Limits::fixed_slots(FIXED_SLOTS)
+            .light_runner()
+            .with_battery_ok(self.battery_ok.load(Ordering::Relaxed))
+            .with_heavy_until((until > 0).then_some(until));
         match own.with_max_job_mib((ceiling > 0).then_some(ceiling)) {
             Ok(l) => l,
             Err(_) => own,

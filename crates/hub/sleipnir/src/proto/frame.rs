@@ -372,6 +372,18 @@ pub enum Frame {
         cpu: f64,
     },
 
+    /// hub → runner, after `hello-ok` and at every change: the hub's live switches for a light runner (the hub's own
+    /// machine): BATTERY_OK lets jobs start on battery, HEAVY_UNTIL (unix seconds) ends the laptop-only mode, and
+    /// MAX_JOB_MIB is the per-job memory ceiling (none: no ceiling). Any other runner ignores it.
+    Rules {
+        #[serde(default)]
+        battery_ok: bool,
+        #[serde(default)]
+        heavy_until: Option<u64>,
+        #[serde(default)]
+        max_job_mib: Option<u64>,
+    },
+
     // ---- sync
     /// hub → runner: what the attempt's inputs are: the commit of repository REPO (its mirror's id) and the overlay
     /// the runner's trust may get. The runner answers with a `sync-need`.

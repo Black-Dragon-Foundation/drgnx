@@ -731,6 +731,30 @@ mod tests {
     }
 
     #[test]
+    fn a_light_runners_limits_hold_a_heavy_job_and_keep_the_users_reserve() {
+        // [D] pure: `light_runner` is light-only with 2 GiB for the user; the heavy-mode switch lifts only the light rule
+        let lim = Limits::for_profile(Profile::Workstation, 32768, 16).light_runner();
+        assert_eq!(
+            (lim.light_only, lim.reserve_user_mib),
+            (true, crate::model::LIGHT_RESERVE_MIB)
+        );
+        let m = machine(Profile::Workstation);
+        let mut heavy = job("h", Priority::P3, 0);
+        heavy.spec.weight = crate::model::Weight::Heavy;
+        let b = budget(&m, &lim);
+        assert_eq!(
+            admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            Err(WaitReason::Mode)
+        );
+        let lifted = lim.with_heavy_until(Some(m.now + 60));
+        let b = budget(&m, &lifted);
+        assert_eq!(
+            admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lifted),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn app_pressure_holds_every_job_on_a_workstation() {
         // [D] pure: the user's apps' memory pressure at the workstation's 2 % holds light and heavy jobs alike
         let lim = Limits::for_profile(Profile::Workstation, 32768, 16);

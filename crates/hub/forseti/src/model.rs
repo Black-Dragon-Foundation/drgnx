@@ -649,6 +649,9 @@ pub struct PsiLimits {
     pub app_mem_some10: Option<f64>,
 }
 
+/// The memory a light runner keeps for its user, MiB ([`Limits::light_runner`]).
+pub const LIGHT_RESERVE_MIB: u64 = 2048;
+
 /// The smallest reserve a workstation keeps for its user ([`Limits::with_reserve`]).
 pub const MIN_RESERVE_MIB: u64 = 1024;
 
@@ -749,6 +752,16 @@ impl Limits {
                 max_job_mib: None,
                 heavy_until: None,
             },
+        }
+    }
+
+    /// These limits as a light runner's (the laptop, §4.8): light jobs only, [`LIGHT_RESERVE_MIB`] kept for its user.
+    /// The hub's own machine and any `serve` started as light take them.
+    pub fn light_runner(self) -> Limits {
+        Limits {
+            light_only: true,
+            reserve_user_mib: LIGHT_RESERVE_MIB,
+            ..self
         }
     }
 

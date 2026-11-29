@@ -320,6 +320,19 @@ fn try_serve_up(
     island: Option<&str>,
     up: Up,
 ) -> villa::Result<Started> {
+    try_serve_as(d, profile, pressure, reserve_mib, island, up, |_| {})
+}
+
+/// [`try_serve_up`], with TWEAK applied to the config before it starts (a light runner, its binary, its scheduler).
+fn try_serve_as(
+    d: &Path,
+    profile: Profile,
+    pressure: Rc<Cell<Option<Level>>>,
+    reserve_mib: Option<u64>,
+    island: Option<&str>,
+    up: Up,
+    tweak: impl FnOnce(&mut Config),
+) -> villa::Result<Started> {
     let calls = Rc::new(RefCell::new(Calls::default()));
     let runtime = d.join("run");
     fs::create_dir_all(&runtime).unwrap();
@@ -329,7 +342,7 @@ fn try_serve_up(
         up: up.clone(),
         pressure,
     };
-    let cfg = Config {
+    let mut cfg = Config {
         root: d.join("root"),
         prefix: "t".into(),
         hub_id: "hubA".into(),
@@ -341,7 +354,11 @@ fn try_serve_up(
         io_pct: None,
         island: island.map(str::to_string),
         features: vec![],
+        exe: None,
+        scheduler: None,
+        light: false,
     };
+    tweak(&mut cfg);
     let out = Out::default();
     let s = Serve::with_platform(cfg, out.clone(), Box::new(fake))?;
     Ok((s, out, calls, up))
@@ -512,6 +529,145 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
     };
     assert_eq!(*mem_available_mib, 16_384);
     assert_eq!(*free_mib, 16_384 - 1536 - 1024);
+}
+
+/// A workstation `serve` on the fake, with TWEAK applied to its config.
+fn serve_tweaked(d: &Path, tweak: impl FnOnce(&mut Config)) -> (Serve<Out>, Out) {
+    let up = Rc::new(RefCell::new(BTreeSet::new()));
+    let (s, out, _, _) = try_serve_as(
+        d,
+        Profile::Workstation,
+        Rc::default(),
+        None,
+        None,
+        up,
+        tweak,
+    )
+    .unwrap();
+    (s, out)
+}
+
+/// A heavy job's offer, as the hub's `offer` frame.
+fn heavy_offer() -> Frame {
+    let mut spec = super::tests_spec();
+    spec.weight = forseti::Weight::Heavy;
+    Frame::Offer {
+        r: jr(),
+        spec: Box::new(spec),
+        priority: forseti::Priority::P3,
+        expected: None,
+        input_key: String::new(),
+        grant_hint: None,
+    }
+}
+
+/// [D] A light `serve` (the hub's own machine) takes the laptop's rules: its `ready` counts the user's 2 GiB out of the
+/// memory, and a heavy offer is refused for the mode, where the same offer to an ordinary workstation is admitted.
+#[test]
+fn a_light_serve_holds_heavy_jobs_and_keeps_the_users_reserve() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out) = serve_tweaked(d.path(), |c| c.light = true);
+    hello(&mut s);
+    out.take();
+    assert!(s.ready() == Next::Go);
+    let Some(Frame::Ready { free_mib, .. }) = out.take().into_iter().next() else {
+        panic!("no ready");
+    };
+    assert_eq!(free_mib, 16_384 - 1536 - forseti::LIGHT_RESERVE_MIB as i64);
+    s.handle(heavy_offer());
+    let frames = out.take();
+    assert!(
+        frames.iter().any(|f| matches!(
+            f,
+            Frame::Refuse {
+                reason: Some(forseti::WaitReason::Mode),
+                ..
+            }
+        )),
+        "{frames:?}"
+    );
+
+    let other = tempfile::tempdir().unwrap();
+    let (mut s, out) = serve_tweaked(other.path(), |_| {});
+    hello(&mut s);
+    out.take();
+    s.handle(heavy_offer());
+    let frames = out.take();
+    assert!(
+        frames.iter().any(|f| matches!(f, Frame::Admit { .. })),
+        "{frames:?}"
+    );
+}
+
+/// [D] The hub's `rules` change a light `serve`'s admission from the next offer: the laptop-only mode's end lets the
+/// heavy offer in, and the battery switch and the per-job ceiling reach its limits; another runner ignores them.
+#[test]
+fn rules_change_a_light_serves_admission_and_no_others() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out) = serve_tweaked(d.path(), |c| c.light = true);
+    hello(&mut s);
+    assert!(
+        s.handle(Frame::Rules {
+            battery_ok: true,
+            heavy_until: Some(now_s() + 3600),
+            max_job_mib: Some(8192),
+        }) == Next::Go
+    );
+    assert_eq!(
+        (
+            s.limits.no_jobs_on_battery,
+            s.limits.max_job_mib,
+            s.limits.light_only
+        ),
+        (false, Some(8192), true)
+    );
+    out.take();
+    s.handle(heavy_offer());
+    let frames = out.take();
+    assert!(
+        frames.iter().any(|f| matches!(f, Frame::Admit { .. })),
+        "{frames:?}"
+    );
+    assert!(
+        s.handle(Frame::Rules {
+            battery_ok: false,
+            heavy_until: None,
+            max_job_mib: None,
+        }) == Next::Go
+    );
+    assert_eq!(
+        (s.limits.no_jobs_on_battery, s.limits.max_job_mib),
+        (true, None)
+    );
+
+    let other = tempfile::tempdir().unwrap();
+    let (mut s, _) = serve_tweaked(other.path(), |_| {});
+    hello(&mut s);
+    let before = s.limits;
+    s.handle(Frame::Rules {
+        battery_ok: true,
+        heavy_until: Some(now_s() + 3600),
+        max_job_mib: Some(8192),
+    });
+    assert_eq!(s.limits, before);
+}
+
+/// [D] The hub's own machine runs two schedulers on one disk, the in-place jobs' and this `serve`'s: a named one keeps its
+/// own reservations apart from the default's; the binary it runs from (the installed bundle, not the hub) names its bundle.
+#[test]
+fn a_serve_with_its_own_scheduler_and_binary_keeps_them() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = d.path().join("root/bin/b1/sleipnir");
+    let (s, _) = serve_tweaked(d.path(), |c| {
+        c.scheduler = Some("drgnx-hub-runner".into());
+        c.exe = Some(exe.clone());
+    });
+    assert_eq!(s.scheduler, "drgnx-hub-runner");
+    assert_ne!(s.scheduler, "drgnx-hub");
+    assert_eq!(s.bundle, "b1");
+    let plain = tempfile::tempdir().unwrap();
+    let (s, _) = serve_tweaked(plain.path(), |_| {});
+    assert_eq!(s.scheduler, "drgnx-hubA");
 }
 
 /// [D] An attempt from offer to finished through the platform: admitted on its machine, launched by it (on the
