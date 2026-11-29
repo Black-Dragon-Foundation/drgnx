@@ -153,8 +153,8 @@ pub async fn set_status(
 }
 
 /// What worker session TR leaves its successor on TASK: its last commit (read in the trusted repository) and its last
-/// words.
-async fn handover(front: &dyn Host, job: &str, task: &Task, tr: &Transcript) -> String {
+/// words (none: a session that exited has no process, so no transcript to read them from).
+async fn handover(front: &dyn Host, job: &str, task: &Task, tr: Option<&Transcript>) -> String {
     let repo = match load(front, job, false).await {
         Ok(Some(l)) => PathBuf::from(l.job.repo.unwrap_or_default()),
         _ => PathBuf::new(),
@@ -163,7 +163,7 @@ async fn handover(front: &dyn Host, job: &str, task: &Task, tr: &Transcript) -> 
     let commit = tick::git(&repo, &["log", "-1", "--format=%h %s", &range])
         .await
         .unwrap_or_default();
-    let said = said(tr);
+    let said = tr.map(said).unwrap_or_default();
     let tail: String = {
         let n = said.chars().count();
         said.chars().skip(n.saturating_sub(2000)).collect()
@@ -180,13 +180,14 @@ async fn handover(front: &dyn Host, job: &str, task: &Task, tr: &Transcript) -> 
 }
 
 /// The worker session of TASK (job JOB) is at its provider's limit (WHY): the task goes to the next profile of its
-/// role's route, in the same tree (a `fallback` event), or to the user when there is none.
+/// role's route, in the same tree (a `fallback` event), or to the user when there is none. TR is the session's
+/// transcript while a process serves it; a session that exited has none (the limit is on its stderr, in SNAP).
 pub async fn worker(
     front: &Arc<dyn Host>,
     job: &str,
     task: &Task,
     snap: &Snapshot,
-    tr: &Transcript,
+    tr: Option<&Transcript>,
     why: &str,
 ) -> Result<(), Error> {
     let runs = &front.runs();

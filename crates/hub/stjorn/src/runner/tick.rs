@@ -111,12 +111,15 @@ pub async fn step(front: &Arc<dyn Host>, id: &str) -> Result<(), crate::runner::
             if let Some(a) = &t.row.agent
                 && let Some(snap) = front.agents().snapshots().into_iter().find(|s| s.id == *a)
             {
+                // a session that exited has no process, so no transcript: its limit is on its stderr (in the snapshot)
                 let tr = front.agents().get(a).ok();
-                if let (Some(why), Some(tr)) = (fallback::exit_limit(&snap, tr.as_ref()), tr) {
+                if let Some(why) = fallback::exit_limit(&snap, tr.as_ref()) {
                     let mark = super::BusyMark::set(front, &tid, "starting");
                     let (f, job, task) = (front.clone(), id.to_owned(), t.clone());
                     crate::clock::spawn("runner:fallback", async move {
-                        if let Err(e) = fallback::worker(&f, &job, &task, &snap, &tr, &why).await {
+                        if let Err(e) =
+                            fallback::worker(&f, &job, &task, &snap, tr.as_ref(), &why).await
+                        {
                             tracing::warn!("plan run {job}: fallback: {}", e.message);
                         }
                         drop(mark);
