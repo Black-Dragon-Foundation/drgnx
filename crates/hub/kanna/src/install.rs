@@ -172,20 +172,24 @@ pub(crate) async fn install_with(
         });
     }
 
-    fs::create_dir_all(&root).map_err(|e| io_err(&root, e))?;
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).map_err(|e| io_err(&root, e))?;
     let partial = root.join(format!("{}.partial", pin.version));
-    // a leftover of an earlier try is ours to replace (a link is removed, never followed)
-    match fs::symlink_metadata(&partial) {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(&partial).map_err(|e| io_err(&partial, e))?,
-        Ok(_) => fs::remove_file(&partial).map_err(|e| io_err(&partial, e))?,
-        Err(_) => {}
-    }
-    fs::create_dir(&partial).map_err(|e| io_err(&partial, e))?;
-    let guard = Partial {
-        dir: partial.clone(),
-        armed: true,
-    };
+    let (r2, p2) = (root.clone(), partial.clone());
+    let guard = on_pool(move || {
+        fs::create_dir_all(&r2).map_err(|e| io_err(&r2, e))?;
+        fs::set_permissions(&r2, fs::Permissions::from_mode(0o700)).map_err(|e| io_err(&r2, e))?;
+        // a leftover of an earlier try is ours to replace (a link is removed, never followed)
+        match fs::symlink_metadata(&p2) {
+            Ok(m) if m.is_dir() => fs::remove_dir_all(&p2).map_err(|e| io_err(&p2, e))?,
+            Ok(_) => fs::remove_file(&p2).map_err(|e| io_err(&p2, e))?,
+            Err(_) => {}
+        }
+        fs::create_dir(&p2).map_err(|e| io_err(&p2, e))?;
+        Ok(Partial {
+            dir: p2,
+            armed: true,
+        })
+    })
+    .await?;
 
     log(&format!(
         "downloading chrome-headless-shell {} for {platform}",
@@ -196,14 +200,54 @@ pub(crate) async fn install_with(
     if got != expected {
         return Err(InstallError::DigestMismatch { expected, got });
     }
-    // the browser is run from these files: their write descriptors kept out of the hub's other forks (hlaup)
-    hlaup::private_fds(|| unpack(&zip_path, &partial, limits))
-        .map_err(|e| io_err(&partial, e))??;
-    fs::remove_file(&zip_path).map_err(|e| io_err(&zip_path, e))?;
+    let binary_rel = format!("{}/{BINARY}", file_stem(&plat.url));
+    let file = InstalledFile {
+        version: pin.version.clone(),
+        released: pin.released.clone(),
+        sha256: expected.clone(),
+        at: crate::clock::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        binary: binary_rel.clone(),
+    };
+    let (partial2, dir2, rel2) = (partial.clone(), dir.clone(), binary_rel.clone());
+    on_pool(move || {
+        // the browser is run from these files: their write descriptors kept out of the hub's other forks (hlaup)
+        hlaup::private_fds(|| unpack(&zip_path, &partial2, limits))
+            .map_err(|e| io_err(&partial2, e))??;
+        fs::remove_file(&zip_path).map_err(|e| io_err(&zip_path, e))?;
+        finish(&partial2, &dir2, &rel2, &file)
+    })
+    .await?;
+    guard.keep();
+    Ok(Installed {
+        binary: dir.join(binary_rel),
+        version: pin.version.clone(),
+        released: pin.released.clone(),
+        dir,
+        sha256: expected,
+        already: false,
+    })
+}
 
-    let folder = file_stem(&plat.url);
-    let binary_rel = format!("{folder}/{BINARY}");
-    let binary = partial.join(&binary_rel);
+/// F on the blocking pool: the install's file work never runs on the hub's async threads.
+async fn on_pool<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, InstallError> + Send + 'static,
+) -> Result<T, InstallError> {
+    crate::clock::blocking(f)
+        .await
+        .map_err(|e| InstallError::Io(e.to_string()))?
+}
+
+/// The unpacked PARTIAL becomes DIR: its binary is checked and made executable, the marker FILE written, an earlier
+/// crash's folder replaced, the whole moved into place.
+fn finish(
+    partial: &Path,
+    dir: &Path,
+    binary_rel: &str,
+    file: &InstalledFile,
+) -> Result<(), InstallError> {
+    let binary = partial.join(binary_rel);
     match fs::symlink_metadata(&binary) {
         Ok(m) if m.is_file() => {}
         _ => {
@@ -214,16 +258,7 @@ pub(crate) async fn install_with(
     }
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
         .map_err(|e| io_err(&binary, e))?;
-    let file = InstalledFile {
-        version: pin.version.clone(),
-        released: pin.released.clone(),
-        sha256: expected.clone(),
-        at: crate::clock::wall()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs()),
-        binary: binary_rel.clone(),
-    };
-    let text = serde_json::to_string_pretty(&file).expect("installed.json serializes");
+    let text = serde_json::to_string_pretty(file).expect("installed.json serializes");
     let marker = partial.join("installed.json");
     // the archive may not carry the marker: only a finished install has one
     if fs::symlink_metadata(&marker).is_ok() {
@@ -233,19 +268,11 @@ pub(crate) async fn install_with(
     }
     eitri::fs::write(&marker, text).map_err(|e| io_err(&marker, e))?;
     // a folder without a marker is an earlier crash's; it is not an install
-    if fs::symlink_metadata(&dir).is_ok() {
-        fs::remove_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+    if fs::symlink_metadata(dir).is_ok() {
+        fs::remove_dir_all(dir).map_err(|e| io_err(dir, e))?;
     }
-    eitri::fs::rename(&partial, &dir).map_err(|e| io_err(&dir, e))?;
-    guard.keep();
-    Ok(Installed {
-        binary: dir.join(binary_rel),
-        version: pin.version.clone(),
-        released: pin.released.clone(),
-        dir,
-        sha256: expected,
-        already: false,
-    })
+    eitri::fs::rename(partial, dir).map_err(|e| io_err(dir, e))?;
+    Ok(())
 }
 
 /// The pin to install: the newest, or the one named VERSION.
@@ -333,16 +360,20 @@ async fn download(
             .join(version)
             .join(platform)
             .join(url.rsplit('/').next().unwrap_or(url));
-        use std::io::Read;
-        let mut src = File::open(&path).map_err(|e| io_err(&path, e))?;
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = src.read(&mut buf).map_err(|e| io_err(&path, e))?;
-            if n == 0 {
-                break;
+        sink = on_pool(move || {
+            use std::io::Read;
+            let mut src = File::open(&path).map_err(|e| io_err(&path, e))?;
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = src.read(&mut buf).map_err(|e| io_err(&path, e))?;
+                if n == 0 {
+                    break;
+                }
+                sink.push(&buf[..n])?;
             }
-            sink.push(&buf[..n])?;
-        }
+            Ok(sink)
+        })
+        .await?;
     } else {
         over_http(url, plain(base), &mut sink, limits).await?;
     }
