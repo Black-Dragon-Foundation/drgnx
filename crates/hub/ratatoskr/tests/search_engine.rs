@@ -1676,8 +1676,12 @@ fn two_of_ours(
     r: &std::sync::Arc<Rig>,
     foreign: &std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> (std::sync::Arc<LocalEngine>, std::sync::Arc<LocalEngine>) {
+    // the hub's one `Devices` (`Search::devices`), which every engine of it shares: an engine counts the memory of the
+    // others there as ours, never as another program's
+    let devices = std::sync::Arc::new(ratatoskr::search::engine_hold::Devices::default());
     let spec = || {
         let mut s = r.spec();
+        s.devices = devices.clone();
         s.device = Some("ROCm0".into());
         s.keep_warm = KeepWarm::Always;
         s.free = Some(free_read(r, foreign));
