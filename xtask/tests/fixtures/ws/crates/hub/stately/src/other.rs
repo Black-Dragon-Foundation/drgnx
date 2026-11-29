@@ -8,6 +8,11 @@ pub fn bad(conn: &Connection, sql: &str) {
     let _db = "state/runtime.db";
 }
 
+/// A statement the caller fixed in the program text (`&'static str`) is not built at run time.
+pub fn fixed(conn: &Connection, sql: &'static str) {
+    conn.execute(sql, []).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

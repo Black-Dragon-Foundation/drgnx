@@ -117,6 +117,17 @@ pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
         saved: Vec::new(),
         asyncs: vec![false],
         fns: Vec::new(),
+        static_params: Vec::new(),
+        static_marks: Vec::new(),
+        local_types: file
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                syn::Item::Struct(s) => Some(s.ident.to_string()),
+                syn::Item::Enum(e) => Some(e.ident.to_string()),
+                _ => None,
+            })
+            .collect(),
     };
     v.visit_file(file);
     v.hits
@@ -136,6 +147,11 @@ struct State<'a> {
     asyncs: Vec<bool>,
     /// The names of the enclosing functions, innermost last.
     fns: Vec<String>,
+    /// The parameters typed `&'static str` of the enclosing functions, and where each function's begin.
+    static_params: Vec<String>,
+    static_marks: Vec<usize>,
+    /// The structs and enums the file defines at its top level.
+    local_types: Vec<String>,
 }
 
 impl State<'_> {
@@ -184,6 +200,19 @@ impl State<'_> {
         })
     }
 
+    /// Whether E is a parameter of an enclosing function typed `&'static str`: the caller fixed its text in the program,
+    /// so it cannot have been built at run time.
+    fn is_static_param(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Reference(r) => self.is_static_param(&r.expr),
+            Expr::Path(p) => p
+                .path
+                .get_ident()
+                .is_some_and(|i| self.static_params.iter().any(|n| i == n)),
+            _ => false,
+        }
+    }
+
     fn in_transition(&self) -> bool {
         self.fns.last().is_some_and(|f| f == "transition")
     }
@@ -193,6 +222,16 @@ impl State<'_> {
         self.tests += u32::from(test);
         self.asyncs.push(sig.asyncness.is_some());
         self.fns.push(sig.ident.to_string());
+        let before = self.static_params.len();
+        for arg in &sig.inputs {
+            if let syn::FnArg::Typed(t) = arg
+                && let syn::Pat::Ident(name) = &*t.pat
+                && is_static_str(&t.ty)
+            {
+                self.static_params.push(name.ident.to_string());
+            }
+        }
+        self.static_marks.push(before);
         self.saved.push(self.loops);
         self.loops = 0;
         if sig.ident == "transition"
@@ -214,13 +253,16 @@ impl State<'_> {
         self.tests -= u32::from(test);
         self.asyncs.pop();
         self.fns.pop();
+        let keep = self.static_marks.pop().unwrap_or(0);
+        self.static_params.truncate(keep);
         self.loops = self.saved.pop().unwrap_or(0);
     }
 
     /// `no-ttl`: a type that holds an `Instant` inside a map or a list.
     fn check_ttl(&mut self, span: Span, ty: &syn::Type) {
         let names = type_idents(ty);
-        let held = names.iter().any(|n| n == "Instant");
+        let own = self.local_types.iter().any(|t| t == "Instant");
+        let held = !own && names.iter().any(|n| n == "Instant");
         let cache = names.iter().any(|n| {
             matches!(
                 n.as_str(),
@@ -295,7 +337,7 @@ impl State<'_> {
         let Some(first) = m.args.first() else {
             return;
         };
-        if is_static_sql(first) {
+        if is_static_sql(first) || self.is_static_param(first) {
             return;
         }
         let rel = self.ctx.rel;
@@ -354,6 +396,13 @@ impl State<'_> {
             }
         }
     }
+}
+
+/// Whether T is `&'static str`.
+fn is_static_str(t: &syn::Type) -> bool {
+    matches!(t, syn::Type::Reference(r)
+        if r.lifetime.as_ref().is_some_and(|l| l.ident == "static")
+            && matches!(&*r.elem, syn::Type::Path(p) if p.path.is_ident("str")))
 }
 
 /// Whether ATTRS mark test code: `#[cfg(test)]` or `#[test]`.
@@ -452,7 +501,17 @@ impl<'ast> Visit<'ast> for State<'_> {
         self.asyncs.push(c.asyncness.is_some());
         self.saved.push(self.loops);
         self.loops = 0;
+        let before = self.static_params.len();
+        for input in &c.inputs {
+            if let syn::Pat::Type(t) = input
+                && let syn::Pat::Ident(name) = &*t.pat
+                && is_static_str(&t.ty)
+            {
+                self.static_params.push(name.ident.to_string());
+            }
+        }
         visit::visit_expr_closure(self, c);
+        self.static_params.truncate(before);
         self.loops = self.saved.pop().unwrap_or(0);
         self.asyncs.pop();
     }

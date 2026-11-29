@@ -748,6 +748,16 @@ fn an_instant_in_a_map_is_a_ttl_cache() {
 }
 
 #[test]
+fn a_type_the_file_defines_called_instant_is_not_a_clock() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "ttl_own.rs", "no-ttl").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
 fn blocking_calls_in_async_code_fail_but_awaits_and_closures_pass() {
     let ws = fixture();
     let (_, out) = run(ws.path(), &[]);
