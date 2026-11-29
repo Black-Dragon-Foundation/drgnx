@@ -31,9 +31,8 @@ pub const MAX_TEXT: usize = 4 << 20;
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
 /// How long the worker may take to start: load the library, build the queries.
 pub const START_DEADLINE: Duration = Duration::from_secs(20);
-/// Failures within [`WINDOW`] after which the pack reads as text.
+/// Failures in a row (no answer between) after which the pack reads as text.
 pub const MAX_FAILURES: usize = 3;
-pub const WINDOW: Duration = Duration::from_secs(600);
 
 /// Why a frame could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -631,17 +630,21 @@ impl Live {
     }
 }
 
-/// The last [`MAX_FAILURES`] failures of a worker, oldest first: all of them within [`WINDOW`] is a pack that reads as
-/// text (an older failure never counts, so no more than that many are kept).
+/// A worker's failures in a row: [`MAX_FAILURES`] without an answer between make the pack read as text. An answer (a file
+/// that chunked, or one the worker refused alone) ends the run, so no clock is read.
 #[derive(Default)]
-struct Failures([Option<stund::Instant>; MAX_FAILURES]);
+struct Strikes(usize);
 
-impl Failures {
-    /// A failure at NOW; whether the last [`MAX_FAILURES`] fell within [`WINDOW`].
-    fn note(&mut self, now: stund::Instant) -> bool {
-        self.0.rotate_left(1);
-        self.0[MAX_FAILURES - 1] = Some(now);
-        self.0[0].is_some_and(|oldest| now.duration_since(oldest) <= WINDOW)
+impl Strikes {
+    /// A failure; whether it is the last one the pack takes.
+    fn strike(&mut self) -> bool {
+        self.0 += 1;
+        self.0 >= MAX_FAILURES
+    }
+
+    /// The worker answered.
+    fn answered(&mut self) {
+        self.0 = 0;
     }
 }
 
@@ -651,7 +654,7 @@ pub struct Worker {
     init: Init,
     launch: Arc<dyn Launch>,
     live: Option<Live>,
-    failures: Failures,
+    failures: Strikes,
     dead: Option<String>,
     next_id: u64,
     pub request_deadline: Duration,
@@ -665,7 +668,7 @@ impl Worker {
             init,
             launch,
             live: None,
-            failures: Failures::default(),
+            failures: Strikes::default(),
             dead: None,
             next_id: 1,
             request_deadline: REQUEST_DEADLINE,
@@ -694,12 +697,8 @@ impl Worker {
             why = l.because(why);
             l.end();
         }
-        let now = stund::Instant::now();
-        if self.failures.note(now) {
-            let why = format!(
-                "the worker failed {MAX_FAILURES} times in {} minutes (last: {why})",
-                WINDOW.as_secs() / 60
-            );
+        if self.failures.strike() {
+            let why = format!("the worker failed {MAX_FAILURES} times in a row (last: {why})");
             self.dead = Some(why.clone());
             return WorkerError::Dead(why);
         }
@@ -831,9 +830,16 @@ impl Worker {
         };
         match got {
             // this file failed, the worker is fine
-            Reply::Failed { id: g, error } if g == id => Err(WorkerError::File(error)),
-            Reply::BadPattern { id: g, error } if g == id => Err(WorkerError::Pattern(error)),
+            Reply::Failed { id: g, error } if g == id => {
+                self.failures.answered();
+                Err(WorkerError::File(error))
+            }
+            Reply::BadPattern { id: g, error } if g == id => {
+                self.failures.answered();
+                Err(WorkerError::Pattern(error))
+            }
             r if r.id() == Some(id) => {
+                self.failures.answered();
                 // one answer for one request: more is a worker that is not doing what it was asked
                 if self.live.as_ref().is_some_and(Live::unsolicited) {
                     // recorded as a failure (the worker is ended); this answer is still the one asked for
@@ -1508,6 +1514,26 @@ mod tests {
             "{e:?}"
         );
         assert_eq!(kills.load(Ordering::SeqCst), 1);
+    }
+
+    /// D3 of the Hrafn state design: consecutive failures, no clock. An answer between two failures ends the run, and
+    /// any number of runs of fewer than [`MAX_FAILURES`] never makes the pack text.
+    #[test]
+    fn strikes_count_failures_in_a_row_and_an_answer_ends_the_run() {
+        let mut s = Strikes::default();
+        for _ in 0..50 {
+            for _ in 0..MAX_FAILURES - 1 {
+                assert!(!s.strike());
+            }
+            s.answered();
+        }
+        for _ in 0..MAX_FAILURES - 1 {
+            assert!(!s.strike());
+        }
+        assert!(
+            s.strike(),
+            "the last failure of a run is the one the pack takes"
+        );
     }
 
     #[test]
