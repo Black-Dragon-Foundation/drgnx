@@ -453,13 +453,7 @@ fn sha256(b: &[u8]) -> [u8; 32] {
 
 /// BYTES written to DIR/NAME, 0600, replacing it whole (a new file renamed over the old).
 fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let tmp = dir.join(format!(".{name}.new"));
-    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
-    let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    eitri::fs::rename(&tmp, dir.join(name))
+    eitri::fs::write_mode(dir.join(name), bytes, 0o600)
 }
 
 /// A new token (32 random bytes, hex), its sha256 kept in DIR.

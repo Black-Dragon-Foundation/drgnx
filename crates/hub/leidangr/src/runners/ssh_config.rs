@@ -8,7 +8,7 @@
 //! keys stay the user's.
 
 use super::RunnerCfg;
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -127,18 +127,8 @@ pub fn write_in(runtime_dir: &Path, name: &str, file: &str, text: &str) -> io::R
     private_dir(&runtime_dir.join("drgnx-runners"))?;
     let d = dir(runtime_dir, name);
     private_dir(&d)?;
-    let tmp = d.join(format!(".{file}.new"));
-    match std::fs::remove_file(&tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
     let p = d.join(file);
-    eitri::fs::rename(&tmp, &p)?;
+    eitri::fs::write_mode(&p, text, 0o600)?;
     Ok(p)
 }
 

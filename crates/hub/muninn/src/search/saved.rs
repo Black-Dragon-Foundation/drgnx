@@ -8,7 +8,6 @@ use runstav::methods::search::{FindQuery, SavedSearch, ScopeKind, SearchScope, S
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -337,18 +336,7 @@ impl Saved {
 
 /// BODY to PATH whole or not at all: a temporary file beside it with MODE, synced, then renamed over it.
 fn write_atomic(path: &Path, body: &[u8], mode: u32) -> std::io::Result<()> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let result = (|| {
-        let mut f = eitri::create_exclusive(&tmp, mode).map_err(std::io::Error::from)?;
-        f.write_all(body)?;
-        f.sync_all()?;
-        eitri::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
-    }
-    result
+    eitri::fs::write_mode(path, body, mode)
 }
 
 /// The `:name` of form N, when it is a list that has one.
