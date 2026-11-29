@@ -118,14 +118,15 @@ fn selected(lc: &[u8], mut found: impl FnMut(usize, usize)) {
         let edge = i32::from(w[i]);
         let last = (i + MAX_GRAM - 2).min(w.len() - 1);
         let mut inside = -1i32;
-        for e in (i + 1)..=last {
+        for (e, &we) in w.iter().enumerate().take(last + 1).skip(i + 1) {
             if edge <= inside {
                 break;
             }
-            if i32::from(w[e]).min(edge) > inside {
+            let we = i32::from(we);
+            if we.min(edge) > inside {
                 found(i, e + 2);
             }
-            inside = inside.max(i32::from(w[e]));
+            inside = inside.max(we);
         }
     }
 }
