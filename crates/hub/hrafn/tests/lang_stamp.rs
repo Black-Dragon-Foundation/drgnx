@@ -1,22 +1,28 @@
 //! The language stamp (language packs Task 6a, spec §4.4): a file indexed while its pack's grammar was missing is
 //! parsed again once the grammar is built, with no edit to the file, and a chunk whose text did not change keeps its
-//! key and so its vector. Its own process: the grammar registry is process-wide.
+//! key and so its vector. The grammar built later is a new set the store's holder takes ([`Parsers::replace`]); no
+//! process-wide registry is involved.
 //!
 //! test-pattern: pure (D): the store thread answers in order, nothing here has a clock or a timeout.
 
+use hrafn::chunk::{ParserSet, Parsers};
 use hrafn::symbols::{Find, Match, find};
 use hrafn::{CodeStore, Listed, Scope, View, classify, refresh};
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::sync::Mutex;
-
-/// The grammar registry is the process's: libtest runs this file's tests on threads of one process (macOS's job runs the
-/// binaries as they are; nextest gives each its own), so a test that installs grammars holds this while it does, and
-/// the stamp is never read between its installs.
-static REGISTRY: Mutex<()> = Mutex::new(());
+use std::sync::Arc;
 
 const PY: &str = "def make_widget(n):\n    \"\"\"Makes one.\"\"\"\n    return n\n";
+
+/// A new set of the test run's pack grammars (`DRGNX_PACK_LOCK`, `DRGNX_PACK_GRAMMARS`).
+fn built() -> ParserSet {
+    let lock = std::env::var("DRGNX_PACK_LOCK").expect("the test run's pack grammars");
+    let grammars = std::env::var("DRGNX_PACK_GRAMMARS").expect("the test run's pack grammars");
+    ParserSet::of_grammars(
+        skald::registry::Grammars::load_lock(Path::new(&lock), Path::new(&grammars)).unwrap(),
+    )
+}
 
 fn listed(path: &str, text: &str) -> Listed {
     let (lang, class) = classify(path, text.as_bytes());
@@ -78,20 +84,17 @@ async fn keys(s: &CodeStore) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_grammar_built_later_re_parses_the_files_without_an_edit() {
-    let _registry = saman::lock(&REGISTRY);
     saman::block_on_current(async {
-        let lock = std::env::var("DRGNX_PACK_LOCK").expect("the test run's pack grammars");
-        let grammars = std::env::var("DRGNX_PACK_GRAMMARS").expect("the test run's pack grammars");
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let parsers = Arc::new(Parsers::text_only());
+        let s = CodeStore::open_with(&dir.path().join("code.db"), parsers.clone()).unwrap();
 
         // the Python pack's grammar is not built: the file reads as text, no symbol
-        skald::registry::install(Vec::new());
         index(&s).await;
         assert_eq!(hits(&s).await, 0);
 
         // the grammar is built: the same file, unedited, is parsed again
-        skald::registry::install_from(Path::new(&lock), Path::new(&grammars)).unwrap();
+        assert!(parsers.replace(built()).moved());
         index(&s).await;
         assert_eq!(hits(&s).await, 1);
         assert!(!keys(&s).await.is_empty());
@@ -107,33 +110,57 @@ fn a_grammar_built_later_re_parses_the_files_without_an_edit() {
 /// the last pass makes it stale, and the pass that parses again makes it current.
 #[test]
 fn a_store_parsed_without_a_grammar_is_stale_once_the_grammar_is_built() {
-    let _registry = saman::lock(&REGISTRY);
     saman::block_on_current(async {
-        let lock = std::env::var("DRGNX_PACK_LOCK").expect("the test run's pack grammars");
-        let grammars = std::env::var("DRGNX_PACK_GRAMMARS").expect("the test run's pack grammars");
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let parsers = Arc::new(Parsers::text_only());
+        let s = CodeStore::open_with(&dir.path().join("code.db"), parsers.clone()).unwrap();
 
         // never built: not stale (its first pass runs anyway)
-        skald::registry::install(Vec::new());
         assert!(!hrafn::index::langs_stale(&s).await.unwrap());
         index(&s).await;
         assert!(!hrafn::index::langs_stale(&s).await.unwrap());
 
-        skald::registry::install_from(Path::new(&lock), Path::new(&grammars)).unwrap();
+        parsers.replace(built());
         assert!(hrafn::index::langs_stale(&s).await.unwrap());
         index(&s).await;
         assert!(!hrafn::index::langs_stale(&s).await.unwrap());
     })
 }
 
+/// Two holders in one process parse differently (no process-wide set), a replaced set is the one every later pass reads,
+/// and a holder built again from the same files has the same set (a restart is the same answer): `Replaced` says whether
+/// the set moved, and a set a pass took before the replace keeps its own answer.
+#[test]
+fn two_parser_sets_answer_differently_in_one_process() {
+    let (a, b) = (Parsers::new(built()), Parsers::text_only());
+    assert_ne!(a.current().stamp(), b.current().stamp());
+    let held = a.current();
+    let before = held.stamp().to_owned();
+    let same = a.replace(built());
+    assert!(!same.moved(), "the same files are the same set");
+    let moved = a.replace(ParserSet::text_only());
+    assert!(moved.moved());
+    assert_eq!(
+        held.stamp(),
+        before,
+        "a pass in flight keeps the set it took"
+    );
+    assert_eq!(a.current().stamp(), b.current().stamp());
+    let again = Parsers::new(built());
+    assert_eq!(
+        again.current().stamp(),
+        built().stamp(),
+        "a restart reads the same set"
+    );
+}
+
 /// The stamp is a hash of the packs, the grammars' availability and the version of the language rules
-/// ([`hrafn::files::LANG_RULES`]): the same twice, and a hash of 64 hex digits.
+/// ([`hrafn::files::LANG_RULES`]): the same for the same files, in two sets, and a hash of 64 hex digits.
 #[test]
 fn the_stamp_is_a_stable_hash() {
-    let _registry = saman::lock(&REGISTRY);
-    let s = hrafn::chunk::lang_stamp();
-    assert_eq!(s, hrafn::chunk::lang_stamp());
-    assert_eq!(s.len(), 64);
-    assert!(s.chars().all(|c| c.is_ascii_hexdigit()));
+    let (a, b) = (built(), built());
+    assert_eq!(a.stamp(), b.stamp());
+    assert_eq!(a.stamp().len(), 64);
+    assert!(a.stamp().chars().all(|c| c.is_ascii_hexdigit()));
+    assert_ne!(a.stamp(), ParserSet::text_only().stamp());
 }

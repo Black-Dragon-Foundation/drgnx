@@ -120,6 +120,8 @@ struct State {
 #[derive(Default, Clone)]
 pub struct MatrixGate {
     st: Arc<Mutex<State>>,
+    /// The away flag's store on the bus: `presence`, once the hub made the gate its owner ([`MatrixGate::publish_to`]).
+    bus: Arc<std::sync::OnceLock<straumr::Volatile>>,
 }
 
 pub fn who_json(w: &Who) -> Value {
@@ -416,7 +418,31 @@ impl MatrixGate {
 
     /// `presence/set`: from the next action the time presets follow.
     pub fn set_away(&self, away: bool) {
-        saman::lock(&self.st).away = away;
+        let was = std::mem::replace(&mut saman::lock(&self.st).away, away);
+        if was != away {
+            self.transition();
+        }
+    }
+
+    /// This gate is the owner of `presence` on BUS from now on: the away flag is the hub's memory, so the instance is made
+    /// for this run, and each change of it is one change there.
+    pub fn publish_to(&self, bus: &straumr::Bus, instance: String) {
+        if self
+            .bus
+            .set(straumr::Volatile::new(bus, "presence", instance))
+            .is_err()
+        {
+            tracing::warn!("the presence publishes on a bus already");
+        }
+    }
+
+    /// The away flag changed: one change on the bus (after the flag is in place), which every web proxy's answers follow.
+    fn transition(&self) {
+        if let Some(owner) = self.bus.get() {
+            owner.transition(straumr::Delta::Presence {
+                keys: std::iter::once("away".to_string()).collect(),
+            });
+        }
     }
 
     /// Whether the setting has time presets, so the preset in force may change at a minute's turn with no write.
@@ -903,8 +929,8 @@ pub async fn check_method(f: &dyn Host, _: &Caller, p: CheckParams) -> Result<Ch
 }
 
 pub async fn presence(f: &dyn Host, _: &Caller, p: PresenceParams) -> Result<bool, Error> {
+    // the away flag picks the time presets: setting it is a change of `presence`, which the browser sessions' web
+    // proxies follow and read their cells again
     f.matrix().set_away(p.away);
-    // the away flag picks the time presets: the browser sessions' web proxies read their cells again
-    f.writer().signals.answers_changed();
     Ok(p.away)
 }

@@ -318,8 +318,8 @@ pub const SLOW_OPEN: Duration = Duration::from_secs(1);
 /// [`SLOW_OPEN`]: where a late answer spent its time is then in the hub's log.  One that is still running after
 /// [`SLOW_OPEN`] says so at that time, with the last stage it finished: a request that never ends leaves its place.
 struct Stages {
-    start: std::time::Instant,
-    last: std::time::Instant,
+    start: stund::real::Instant,
+    last: stund::real::Instant,
     done: Vec<(&'static str, u128)>,
     /// What the late notice reads: the last stage finished, and whether the open has ended.
     place: Arc<StagePlace>,
@@ -1407,7 +1407,6 @@ impl Sessions {
     {
         let _counted = Counted::new(&self.outside);
         let _bound = bound;
-        norn::tools::report::warm_git(&self.tools, &who);
         let id = who.id().unwrap_or_default().to_owned();
         tracing::info!(identity = id, "an outside agent's bridge attached");
         let list = self.outside_list_for(&who);

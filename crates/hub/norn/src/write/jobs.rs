@@ -48,21 +48,33 @@ pub fn job_create(tx: &mut WTx<'_>, j: NewJob, now: f64) -> Result<String, Coord
         ),
     )?;
     let project = tx.meta().project;
+    let caller = crate::lifecycle::caller_of(tx);
     let mut made: Vec<(i64, i64)> = Vec::new();
     for t in &j.tasks {
         let tid = format!("{}#{}", j.id, t.n);
-        let e = crate::lifecycle::task::create_job_task(
+        let (e, _) = crate::lifecycle::task::born(
             tx,
-            entity_id(&tid),
-            project,
-            t.title.clone(),
-            if t.deps.is_empty() {
-                "ready"
-            } else {
-                "pending"
+            crate::lifecycle::task::Birth {
+                id: entity_id(&tid),
+                project,
+                title: Some(t.title.clone()),
+                body: None,
+                priority: None,
+                data: json!({"job": j.id, "n": t.n, "role": t.role}),
+                parent: None,
+                source: None,
+                from: crate::lifecycle::task::BirthFrom::Job {
+                    status: if t.deps.is_empty() {
+                        "ready"
+                    } else {
+                        "pending"
+                    }
+                    .into(),
+                },
             },
-            json!({"job": j.id, "n": t.n, "role": t.role}),
-        )?;
+            &caller,
+        )
+        .map_err(|r| CoordError::from(urdr::graph::WriteError::from(r)))?;
         made.push((t.n, e.n));
     }
     for t in &j.tasks {

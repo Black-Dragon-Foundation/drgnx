@@ -79,7 +79,7 @@ struct Fx {
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("code")).unwrap();
-    let s = CodeStore::open(&dir.path().join("code/a.db")).unwrap();
+    let s = crate::open_store(&dir.path().join("code/a.db")).unwrap();
     let c = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
     let c2 = VectorCache::open_writer(&dir.path().join("vectors"), FP2, "{}").unwrap();
     Fx {
@@ -580,4 +580,92 @@ fn f6_a_skipped_key_is_not_missing() {
                 .all(|s| s.reason == SkipReason::TooLong && s.next_try.is_none())
         );
     })
+}
+
+/// One event of the property below.
+#[derive(Clone, Debug)]
+enum Ev {
+    /// A save of file N (its version moves).
+    Edit(u8),
+    /// A git change.
+    Git,
+    /// A pass over the listing as it is, which the tree can fail to list.
+    Pass(bool),
+    /// The hub restarts: the store is closed and opened again.
+    Restart,
+}
+
+fn ev() -> impl proptest::strategy::Strategy<Value = Ev> {
+    use proptest::prelude::*;
+    prop_oneof![
+        (0u8..4).prop_map(Ev::Edit),
+        Just(Ev::Git),
+        any::<bool>().prop_map(Ev::Pass),
+        Just(Ev::Restart),
+    ]
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+    /// Tier 1 under random events, restarts included (AGENTS.md "State"): every state the store holds reads back, a
+    /// failed one has its typed reason, a restart changes nothing, and the pass that follows the last event ends it all:
+    /// the dirty set is empty and the state is idle.
+    #[test]
+    fn tier1_property(events in proptest::collection::vec(ev(), 1..24)) {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("code")).unwrap();
+            let db = dir.path().join("code/a.db");
+            let mut s = crate::open_store(&db).unwrap();
+            let tree = Tree::new();
+            let mut version = [1u32; 4];
+            let mut now = T0;
+            let listing = |version: &[u32; 4]| -> Vec<Listed> {
+                (0..4).map(|i| tree.put(&format!("f{i}.el"), version[i])).collect()
+            };
+            let cache = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
+            for e in events {
+                now += 1000;
+                match e {
+                    Ev::Edit(i) => {
+                        version[usize::from(i)] += 1;
+                        let p = format!("f{i}.el");
+                        tree.put(&p, version[usize::from(i)]);
+                        state::mark_dirty(&s, &[p], Cause::Edit, now).await.unwrap();
+                    }
+                    Ev::Git => state::mark_due(&s, Cause::Git, now).await.unwrap(),
+                    Ev::Pass(lists) => {
+                        let l = if lists {
+                            Ok(listing(&version))
+                        } else {
+                            Err(io::Error::other("no listing"))
+                        };
+                        let done = state::apply(&s, l, &|p: &str| tree.read(p), &[&cache], &pass(Cause::Edit, now)).await;
+                        assert_eq!(done.is_ok(), lists, "a pass fails exactly when its listing does");
+                    }
+                    Ev::Restart => {
+                        let (rows, st) = (
+                            state::dirty(&s).await.unwrap(),
+                            state::index_state(&s).await.unwrap(),
+                        );
+                        drop(s);
+                        s = crate::open_store(&db).unwrap();
+                        assert_eq!(state::dirty(&s).await.unwrap(), rows, "a restart keeps the dirty rows");
+                        assert_eq!(state::index_state(&s).await.unwrap(), st, "a restart keeps the state");
+                    }
+                }
+                if let IndexState::Failed { failure, retry_at } = state::index_state(&s).await.unwrap() {
+                    assert!(!failure.detail.is_empty(), "a failure has its reason");
+                    assert!(retry_at > 0);
+                }
+            }
+            now += 1000;
+            state::apply(&s, Ok(listing(&version)), &|p: &str| tree.read(p), &[&cache], &pass(Cause::Edit, now))
+                .await
+                .unwrap();
+            assert!(state::dirty(&s).await.unwrap().is_empty(), "the last pass serves every dirty row");
+            assert_eq!(state::index_state(&s).await.unwrap(), IndexState::Idle);
+        });
+    }
 }

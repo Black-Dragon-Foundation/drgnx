@@ -767,21 +767,21 @@ fn send_status(sink: &dyn Sink, open: &Open, state: &str, cell: Option<&str>, qu
 
 /// How many tails may go out in a second: a window that opens at the first and counts.
 pub(crate) struct Budget {
-    start: tokio::time::Instant,
+    start: stund::Pace,
     sent: usize,
 }
 
 impl Budget {
-    pub(crate) fn new(now: tokio::time::Instant) -> Budget {
+    pub(crate) fn new(now: stund::Instant) -> Budget {
         Budget {
-            start: now,
+            start: stund::Pace::sent_at(now),
             sent: 0,
         }
     }
 
     /// Whether another may go at NOW.
-    pub(crate) fn allowed(&mut self, now: tokio::time::Instant) -> bool {
-        if now.duration_since(self.start) >= Duration::from_secs(1) {
+    pub(crate) fn allowed(&mut self, now: stund::Instant) -> bool {
+        if self.start.ready(now, Duration::from_secs(1)) {
             *self = Budget::new(now);
         }
         self.sent < TAILS_PER_SEC
@@ -791,6 +791,9 @@ impl Budget {
         self.sent += 1;
     }
 }
+
+/// A cell's pace: when its tail was last sent, or its output last shown (a [`stund::Pace`], not a cache).
+type Stamp = stund::Pace;
 
 /// The task of one kernel.
 struct Pump {
@@ -806,9 +809,9 @@ struct Pump {
     queue: VecDeque<String>,
     current: Option<(String, String)>,
     dirty: HashSet<String>,
-    last: HashMap<String, tokio::time::Instant>,
+    last: HashMap<String, Stamp>,
     /// When a running cell's output was last copied into the notebook.
-    shown_at: HashMap<String, tokio::time::Instant>,
+    shown_at: HashMap<String, Stamp>,
     /// The tails sent in this second.
     budget: Budget,
     /// An `input_request` the editor was told of: by the id it was told, the cell and the request's header.
@@ -910,7 +913,7 @@ impl Pump {
     async fn flush(&mut self, cell: &str, finished: bool) {
         self.dirty.remove(cell);
         let now = crate::clock::now();
-        self.last.insert(cell.to_string(), now);
+        self.last.insert(cell.to_string(), Stamp::sent_at(now));
         let mut book = self.open.book.lock().await;
         let version = book.next_version(cell);
         let event = match self.latest.get(cell).and_then(|m| self.router.run(m)) {
@@ -925,10 +928,10 @@ impl Pump {
                     || self
                         .shown_at
                         .get(cell)
-                        .is_none_or(|t0| now.duration_since(*t0) >= SHOW_EVERY)
+                        .is_none_or(|t0| t0.ready(now, SHOW_EVERY))
                 {
                     book.show(cell, run);
-                    self.shown_at.insert(cell.to_string(), now);
+                    self.shown_at.insert(cell.to_string(), Stamp::sent_at(now));
                 }
                 let head = tail::head(
                     kind,
@@ -960,7 +963,7 @@ impl Pump {
         let due = self
             .last
             .get(cell)
-            .is_none_or(|t| crate::clock::now().duration_since(*t) >= TAIL_EVERY);
+            .is_none_or(|t| t.ready(crate::clock::now(), TAIL_EVERY));
         if due && self.allowed() {
             self.flush(cell, false).await;
         } else {

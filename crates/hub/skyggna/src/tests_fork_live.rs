@@ -117,6 +117,9 @@ struct Fixture {
     forks: Forks,
     events: Arc<Events>,
     resolved: Value,
+    /// The process groups of the sessions its forks start (the macOS row's sweep reads them).
+    #[cfg(target_os = "macos")]
+    groups: super::blocked::Groups,
 }
 
 const N: u32 = 40;
@@ -226,6 +229,7 @@ fn fixture_at(
         unsafe { libc::getuid() },
     );
     let events = Arc::new(Events::default());
+    let groups = super::blocked::Groups::default();
     let forks = Forks::new(
         events.clone(),
         Arc::new(OneRun(run)),
@@ -234,10 +238,13 @@ fn fixture_at(
             env,
             path: std::env::split_paths(&path_env).collect(),
             tools: tools(base.as_path()),
+            groups: Some(groups.clone()),
         }),
         true,
     );
     Fixture {
+        #[cfg(target_os = "macos")]
+        groups,
         _dir: d,
         root,
         forks,
@@ -518,9 +525,20 @@ fn a_python_trail_is_traced_in_sealed_replays() {
             resolved: f.resolved.clone(),
             root: f.root.clone(),
         };
-        let t = super::origin::trail(&r, "r1", AT, "shortfall", 3, Vec::new, |_| {})
-            .await
-            .unwrap();
+        let t = super::origin::trail(
+            &crate::test_set(),
+            &r,
+            &super::origin::Ask {
+                run: "r1",
+                stop: AT,
+                question: "shortfall",
+                depth: 3,
+            },
+            Vec::new,
+            |_| {},
+        )
+        .await
+        .unwrap();
         let got: Vec<(u32, &str, Option<&str>, u32)> = t
             .links
             .iter()
@@ -569,7 +587,19 @@ fn a_js_trail_is_traced_by_logpoints_in_sealed_replays() {
         };
         let file = f.root.join("stock.js").display().to_string();
         let sources = || vec![(file.clone(), text.to_owned())];
-        let t = super::origin::trail(&r, "r1", AT, "shortfall", 3, sources, |_| {}).await;
+        let t = super::origin::trail(
+            &crate::test_set(),
+            &r,
+            &super::origin::Ask {
+                run: "r1",
+                stop: AT,
+                question: "shortfall",
+                depth: 3,
+            },
+            sources,
+            |_| {},
+        )
+        .await;
         assert!(t.is_ok(), "{t:?}");
         let t = t.unwrap();
         let got: Vec<(u32, &str, Option<&str>, u32)> = t
@@ -864,6 +894,7 @@ fn a_recorded_python_run_is_forked_end_to_end() {
                 env,
                 path: std::env::split_paths(&path_env).collect(),
                 tools: tools(d.path()),
+                groups: None,
             }),
             true,
         );
@@ -1121,14 +1152,13 @@ fn mac_forks_keep_to_their_port_block() {
                     ((i * 7) % 13).to_string()
                 })
             };
-            super::blocked::GROUPS.lock().unwrap().clear();
             let done = Arc::new(AtomicBool::new(false));
             let sweep = {
-                let done = done.clone();
+                let (done, held) = (done.clone(), f.groups.clone());
                 crate::clock::spawn("test:lsof-sweep", async move {
                     let mut seen = vec![];
                     while !done.load(Ordering::Relaxed) {
-                        let groups = super::blocked::GROUPS.lock().unwrap().clone();
+                        let groups = held.lock().unwrap().clone();
                         if !groups.is_empty() {
                             seen.extend(
                                 crate::clock::blocking(move || sockets_of(&groups))
@@ -1151,7 +1181,7 @@ fn mac_forks_keep_to_their_port_block() {
                 Ok(v) => v,
                 Err(_) => {
                     done.store(true, Ordering::Relaxed);
-                    let groups = super::blocked::GROUPS.lock().unwrap().clone();
+                    let groups = f.groups.lock().unwrap().clone();
                     stuck(&groups);
                     sandbox_denials();
                     panic!(

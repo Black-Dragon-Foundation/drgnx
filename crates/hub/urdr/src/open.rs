@@ -63,6 +63,45 @@ pub fn open_scratch(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// A connection to the file at PATH, made when it is missing, with SQLite's own journal: a test fixture's database,
+/// seeded by [`run_script`] and read by a hub or by [`query_json`]. Never a store of the hub's.
+pub fn open_fixture(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(BUSY)?;
+    Ok(conn)
+}
+
+/// The statements of SQL run on CONN, in one batch (a fixture's schema and rows).
+pub fn run_script(conn: &Connection, sql: &str) -> Result<()> {
+    conn.execute_batch(sql)?;
+    Ok(())
+}
+
+/// SQL's rows as JSON: an array of arrays, each value an integer, a real, a string or null (a blob as null).
+pub fn query_json(conn: &Connection, sql: &str) -> Result<serde_json::Value> {
+    use rusqlite::types::ValueRef;
+    use serde_json::{Value, json};
+    let mut st = conn.prepare(sql)?;
+    let n = st.column_count();
+    let rows = st.query_map([], |r| {
+        (0..n)
+            .map(|i| {
+                Ok(match r.get_ref(i)? {
+                    ValueRef::Integer(x) => json!(x),
+                    ValueRef::Real(x) => json!(x),
+                    ValueRef::Text(t) => json!(String::from_utf8_lossy(t)),
+                    ValueRef::Null | ValueRef::Blob(_) => Value::Null,
+                })
+            })
+            .collect::<rusqlite::Result<Vec<Value>>>()
+            .map(Value::Array)
+    })?;
+    Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+}
+
 /// Open per `spec`: a read-only connection, or a read-write one (file created with `file_mode`, WAL, migrated).
 pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
     let (file_mode, synchronous_full) = match spec.mode {

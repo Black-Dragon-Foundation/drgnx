@@ -56,7 +56,7 @@ pub struct Buffers {
     /// Each watched file's latest body: the answer to a watch while the user types (it is built again after the
     /// quiet). Only files some view shows.
     last: Mutex<BTreeMap<String, Body>>,
-    /// The symbol names found, by (file, hash of its text, line): emptied when it holds [`SYMBOL_CACHE`].
+    /// The symbol names found, by (file, hash of its text and the parser set's version, line): emptied when it holds [`SYMBOL_CACHE`].
     names: Arc<Mutex<SymbolNames>>,
 }
 
@@ -286,7 +286,8 @@ impl Buffers {
             .projected(front, file, mirror, &mut agents, &mut gutter)
             .await;
         let mut gutter = buffer_view::merge_gutter(gutter);
-        self.place(file, text, &mut agents, &mut gutter).await;
+        self.place(front, file, text, &mut agents, &mut gutter)
+            .await;
         let proposals = self.proposals(front, file).await;
         let body = Body {
             agents,
@@ -371,6 +372,7 @@ impl Buffers {
     /// text, kept per (file, text, line).
     async fn place(
         &self,
+        front: &Front,
         file: &str,
         text: Option<String>,
         agents: &mut [BufferAgent],
@@ -384,12 +386,15 @@ impl Buffers {
         };
         let names = self.names.clone();
         let file = file.to_string();
+        // the names are the set's: kept under its version, so a new set misses
+        let set = front.search.parsers().current();
         let (mut a, mut g) = (agents.to_vec(), gutter.to_vec());
         let placed = crate::clock::blocking(move || {
             let lines = marks::Lines::of(&text)?;
             let key = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
+                set.version().hash(&mut h);
                 text.hash(&mut h);
                 h.finish()
             };
@@ -401,7 +406,7 @@ impl Buffers {
                 if let Some(n) = lock(&names).get(&k) {
                     return n.clone();
                 }
-                let n = hrafn::chunk::symbol_at_line(&file, &text, line);
+                let n = hrafn::chunk::symbol_at_line(&set, &file, &text, line);
                 let mut cache = lock(&names);
                 if cache.len() >= SYMBOL_CACHE {
                     cache.clear();

@@ -1,6 +1,6 @@
 //! The hub's vector caches (Hrafn redesign §7.1): one [`hrafn::VectorCache`] per fingerprint under
 //! `<state>/vectors/`, opened as its writer the first time a fingerprint is used, and shared by every project of the
-//! state (one [`Caches`] per state directory in the process, [`Caches::shared`]).
+//! state (the hub holds its [`Caches`], [`Caches::new`]; a process with several states holds a [`CacheSet`]).
 //!
 //! - **Holders.** At a cache's first open every repo store on disk (`<state>/code/*.db`) is registered as a holder
 //!   (MP-21); each refresh then reports its store's live key set (`hrafn::hold`).
@@ -14,7 +14,7 @@ use hrafn::{StoreError, VectorCache};
 use hrafn_embed::fingerprint::Identity;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// How often the caches are swept.
@@ -27,33 +27,41 @@ pub struct Caches {
     /// The caches opened, by fingerprint hex (a lock held across an open, so a fingerprint is opened once).
     open: tokio::sync::Mutex<HashMap<String, Arc<VectorCache>>>,
     cap: Mutex<Option<u64>>,
-    last_sweep: Mutex<Option<tokio::time::Instant>>,
+    last_sweep: Mutex<Option<stund::Pace>>,
 }
 
-/// The process's caches, by state directory.
-fn registry() -> &'static Mutex<HashMap<PathBuf, Weak<Caches>>> {
-    static R: OnceLock<Mutex<HashMap<PathBuf, Weak<Caches>>>> = OnceLock::new();
-    R.get_or_init(Default::default)
-}
+/// Several states' caches in one process, by state directory (a test hub with more than one state): one owner, whose
+/// [`CacheSet::of`] gives the one [`Caches`] of a state. The hub has one state and holds its [`Caches`] itself
+/// ([`Caches::new`]).
+#[derive(Default)]
+pub struct CacheSet(Mutex<HashMap<PathBuf, Weak<Caches>>>);
 
-impl Caches {
-    /// The caches of STATE (`STATE/vectors/`): one per state directory in this process, so two projects of the state
-    /// share each cache's one writer.
-    pub fn shared(state: &Path) -> Arc<Caches> {
-        let mut r = saman::lock(registry());
+impl CacheSet {
+    /// The caches of STATE: the same one while any holder has it, so two projects of the state share each cache's one
+    /// writer.
+    pub fn of(&self, state: &Path) -> Arc<Caches> {
+        let mut r = saman::lock(&self.0);
         if let Some(c) = r.get(state).and_then(Weak::upgrade) {
             return c;
         }
         r.retain(|_, w| w.strong_count() > 0);
-        let c = Arc::new(Caches {
+        let c = Caches::new(state);
+        r.insert(state.to_path_buf(), Arc::downgrade(&c));
+        c
+    }
+}
+
+impl Caches {
+    /// The caches of STATE (`STATE/vectors/`); every project of the state holds this one, so they share each cache's
+    /// one writer.
+    pub fn new(state: &Path) -> Arc<Caches> {
+        Arc::new(Caches {
             state: state.to_path_buf(),
             dir: state.join("vectors"),
             open: Default::default(),
             cap: Mutex::new(None),
             last_sweep: Mutex::new(None),
-        });
-        r.insert(state.to_path_buf(), Arc::downgrade(&c));
-        c
+        })
     }
 
     /// `<state>/vectors/`.
@@ -131,15 +139,15 @@ impl Caches {
     /// milliseconds): gone holders released, then each open cache collected. How many vectors went; none when not due.
     pub async fn sweep_if_due(
         &self,
-        now: tokio::time::Instant,
+        now: stund::Instant,
         now_ms: i64,
     ) -> Result<Option<u32>, StoreError> {
         {
             let mut last = saman::lock(&self.last_sweep);
-            if last.is_some_and(|t| now.saturating_duration_since(t) < CACHE_SWEEP) {
+            if last.is_some_and(|t| !t.ready(now, CACHE_SWEEP)) {
                 return Ok(None);
             }
-            *last = Some(now);
+            *last = Some(stund::Pace::sent_at(now));
         }
         let cap = *saman::lock(&self.cap);
         let mut gone = 0u32;
@@ -157,7 +165,7 @@ impl Caches {
 
 /// The ids (file stems) of STATE's repo stores, `<state>/code/*.db`.
 fn repo_stores(state: &Path) -> Vec<String> {
-    db_stems(&state.join("code"))
+    hrafn::CodeStore::projects(state)
 }
 
 /// The stems of the `*.db` files in DIR, sorted.

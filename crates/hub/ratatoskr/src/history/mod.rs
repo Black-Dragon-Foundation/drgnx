@@ -312,6 +312,9 @@ pub struct Hub {
     pub(crate) dir: std::path::PathBuf,
     /// The last whole-file blames (`git/blame`), by path, HEAD and text.
     pub(crate) blame_cache: Mutex<views::BlameCache>,
+    /// Told when a hold may have ended (a session detached, a step claimed): the watcher's pump then releases the
+    /// events that were held, so no timer looks for it.
+    pub(crate) idle: tokio::sync::Notify,
 }
 
 impl Hub {
@@ -332,6 +335,7 @@ impl Hub {
             events: tokio::sync::broadcast::channel(256).0,
             dir: dir.to_path_buf(),
             blame_cache: Mutex::new(views::BlameCache::default()),
+            idle: tokio::sync::Notify::new(),
         })
     }
 

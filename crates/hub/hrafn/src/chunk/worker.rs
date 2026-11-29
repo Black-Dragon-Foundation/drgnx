@@ -11,13 +11,12 @@
 //! [`Reply::Ready`] once the library loaded and the queries built, then one reply per request.
 //!
 //! The hub side is [`Worker`] (one process, restarted after a failure; three failures in ten minutes and the pack reads as
-//! text until the hub restarts) and the process-wide set of fetched packs ([`install`], [`claims`], [`chunk`]). Starting
-//! the process is the [`Launch`] trait's: the hub installs a sandboxed one; there is none by default, so without one a
-//! fetched pack's files read as text.
+//! text until its set is replaced) and the fetched packs of a parser set ([`FetchedPack`]). Starting the process is the
+//! [`Launch`] trait's: the hub gives its set a sandboxed one; there is none by default, so without one a fetched pack's
+//! files read as text.
 
 use super::{Chunk, Symbol, refs, refs::Ref, registry, ts};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -32,9 +31,8 @@ pub const MAX_TEXT: usize = 4 << 20;
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
 /// How long the worker may take to start: load the library, build the queries.
 pub const START_DEADLINE: Duration = Duration::from_secs(20);
-/// Failures within [`WINDOW`] after which the pack reads as text.
+/// Failures in a row (no answer between) after which the pack reads as text.
 pub const MAX_FAILURES: usize = 3;
-pub const WINDOW: Duration = Duration::from_secs(600);
 
 /// Why a frame could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -632,13 +630,31 @@ impl Live {
     }
 }
 
+/// A worker's failures in a row: [`MAX_FAILURES`] without an answer between make the pack read as text. An answer (a file
+/// that chunked, or one the worker refused alone) ends the run, so no clock is read.
+#[derive(Default)]
+struct Strikes(usize);
+
+impl Strikes {
+    /// A failure; whether it is the last one the pack takes.
+    fn strike(&mut self) -> bool {
+        self.0 += 1;
+        self.0 >= MAX_FAILURES
+    }
+
+    /// The worker answered.
+    fn answered(&mut self) {
+        self.0 = 0;
+    }
+}
+
 /// One pack's worker: started on first use, restarted after a failure.
 pub struct Worker {
     spec: WorkerSpec,
     init: Init,
     launch: Arc<dyn Launch>,
     live: Option<Live>,
-    failures: VecDeque<stund::Instant>,
+    failures: Strikes,
     dead: Option<String>,
     next_id: u64,
     pub request_deadline: Duration,
@@ -652,7 +668,7 @@ impl Worker {
             init,
             launch,
             live: None,
-            failures: VecDeque::new(),
+            failures: Strikes::default(),
             dead: None,
             next_id: 1,
             request_deadline: REQUEST_DEADLINE,
@@ -681,20 +697,8 @@ impl Worker {
             why = l.because(why);
             l.end();
         }
-        let now = stund::Instant::now();
-        self.failures.push_back(now);
-        while self
-            .failures
-            .front()
-            .is_some_and(|t| now.duration_since(*t) > WINDOW)
-        {
-            self.failures.pop_front();
-        }
-        if self.failures.len() >= MAX_FAILURES {
-            let why = format!(
-                "the worker failed {MAX_FAILURES} times in {} minutes (last: {why})",
-                WINDOW.as_secs() / 60
-            );
+        if self.failures.strike() {
+            let why = format!("the worker failed {MAX_FAILURES} times in a row (last: {why})");
             self.dead = Some(why.clone());
             return WorkerError::Dead(why);
         }
@@ -826,9 +830,16 @@ impl Worker {
         };
         match got {
             // this file failed, the worker is fine
-            Reply::Failed { id: g, error } if g == id => Err(WorkerError::File(error)),
-            Reply::BadPattern { id: g, error } if g == id => Err(WorkerError::Pattern(error)),
+            Reply::Failed { id: g, error } if g == id => {
+                self.failures.answered();
+                Err(WorkerError::File(error))
+            }
+            Reply::BadPattern { id: g, error } if g == id => {
+                self.failures.answered();
+                Err(WorkerError::Pattern(error))
+            }
             r if r.id() == Some(id) => {
+                self.failures.answered();
                 // one answer for one request: more is a worker that is not doing what it was asked
                 if self.live.as_ref().is_some_and(Live::unsolicited) {
                     // recorded as a failure (the worker is ended); this answer is still the one asked for
@@ -1081,7 +1092,9 @@ pub struct Fetched {
     pub extensions: Vec<String>,
 }
 
-struct Entry {
+/// A fetched pack of a [`super::ParserSet`]: its extensions, what its results depend on, and its worker (started on first
+/// use). The set holds it; its worker ends when the set drops.
+pub struct FetchedPack {
     pack: String,
     extensions: Vec<String>,
     /// What the pack's results depend on: its library's hash, extensions and queries.
@@ -1089,112 +1102,79 @@ struct Entry {
     worker: Mutex<Worker>,
 }
 
-static PACKS: Mutex<Vec<Arc<Entry>>> = Mutex::new(Vec::new());
+impl FetchedPack {
+    /// The pack F, its worker started by LAUNCH on first use.
+    pub fn new(f: Fetched, launch: Arc<dyn Launch>) -> FetchedPack {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for part in [
+            f.spec.pack.as_str(),
+            f.spec.sha256.as_str(),
+            &f.extensions.join(","),
+            &f.init.chunks_scm,
+            f.init.tags_scm.as_deref().unwrap_or(""),
+            &serde_json::to_string(&f.init.docs).unwrap_or_default(),
+        ] {
+            h.update(part.as_bytes());
+            h.update([0]);
+        }
+        let digest = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        FetchedPack {
+            pack: f.spec.pack.clone(),
+            extensions: f.extensions,
+            digest,
+            worker: Mutex::new(Worker::new(f.spec, f.init, launch)),
+        }
+    }
 
-/// The fetched packs the hub chunks (replacing the earlier set, whose workers end), each started on first use by LAUNCH.
-pub fn install(packs: Vec<Fetched>, launch: Arc<dyn Launch>) {
-    let entries: Vec<Arc<Entry>> = packs
-        .into_iter()
-        .map(|f| {
-            use sha2::{Digest, Sha256};
-            let mut h = Sha256::new();
-            for part in [
-                f.spec.pack.as_str(),
-                f.spec.sha256.as_str(),
-                &f.extensions.join(","),
-                &f.init.chunks_scm,
-                f.init.tags_scm.as_deref().unwrap_or(""),
-                &serde_json::to_string(&f.init.docs).unwrap_or_default(),
-            ] {
-                h.update(part.as_bytes());
-                h.update([0]);
-            }
-            let digest = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            Arc::new(Entry {
-                pack: f.spec.pack.clone(),
-                extensions: f.extensions,
-                digest,
-                worker: Mutex::new(Worker::new(f.spec, f.init, launch.clone())),
-            })
-        })
-        .collect();
-    let old = std::mem::replace(&mut *saman::lock(&PACKS), entries);
-    drop(old);
-}
+    pub fn pack(&self) -> &str {
+        &self.pack
+    }
 
-/// A string that changes when the set of fetched packs, or any pack's library or queries, does: part of the language
-/// stamp, so the index parses a project's files again when a pack is installed, updated or removed.
-pub fn stamp_part() -> String {
-    saman::lock(&PACKS)
-        .iter()
-        .map(|e| format!("{}={}", e.pack, e.digest))
-        .collect::<Vec<_>>()
-        .join(";")
-}
+    /// What the pack's results depend on.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
 
-/// The fetched pack whose files have PATH's extension.
-pub fn claims(path: &str) -> Option<String> {
-    let ext = path.rsplit('/').next()?.rsplit_once('.')?.1;
-    saman::lock(&PACKS)
-        .iter()
-        .find(|e| e.extensions.iter().any(|x| x == ext))
-        .map(|e| e.pack.clone())
-}
+    /// Whether the pack's files have the extension EXT (no dot).
+    pub fn has_extension(&self, ext: &str) -> bool {
+        self.extensions.iter().any(|x| x == ext)
+    }
 
-/// PATH's file chunked by PACK's worker; none when the pack reads as text or the file did not chunk (the reason is
-/// returned for the log: `Err`).
-pub fn chunk(
-    pack: &str,
-    path: &str,
-    generated: bool,
-    text: &str,
-    budget: usize,
-) -> Result<Chunked, WorkerError> {
-    let entry = entry(pack)?;
-    let mut w = saman::lock(&entry.worker);
-    w.chunk(path, generated, text, budget)
-}
+    /// PATH's file chunked by the pack's worker; the reason when the pack reads as text or the file did not chunk.
+    pub fn chunk(
+        &self,
+        path: &str,
+        generated: bool,
+        text: &str,
+        budget: usize,
+    ) -> Result<Chunked, WorkerError> {
+        saman::lock(&self.worker).chunk(path, generated, text, budget)
+    }
 
-/// The matches of the structural PATTERN in TEXT by PACK's worker.
-pub fn find(
-    pack: &str,
-    pattern: &str,
-    text: &str,
-) -> Result<Vec<crate::structural::Match>, WorkerError> {
-    saman::lock(&entry(pack)?.worker).find(pattern, text)
-}
+    /// The matches of the structural PATTERN in TEXT by the pack's worker.
+    pub fn find(
+        &self,
+        pattern: &str,
+        text: &str,
+    ) -> Result<Vec<crate::structural::Match>, WorkerError> {
+        saman::lock(&self.worker).find(pattern, text)
+    }
 
-/// The fold ranges of TEXT by PACK's worker.
-pub fn folds(pack: &str, text: &str) -> Result<Vec<super::folds::Fold>, WorkerError> {
-    saman::lock(&entry(pack)?.worker).folds(text)
-}
+    /// The fold ranges of TEXT by the pack's worker.
+    pub fn folds(&self, text: &str) -> Result<Vec<super::folds::Fold>, WorkerError> {
+        saman::lock(&self.worker).folds(text)
+    }
 
-/// The names inline values show for a stop at ROW (from 0) of TEXT, by PACK's worker.
-pub fn scan(
-    pack: &str,
-    text: &str,
-    row: usize,
-) -> Result<Vec<(usize, usize, String)>, WorkerError> {
-    saman::lock(&entry(pack)?.worker).scan(text, row)
-}
+    /// The names inline values show for a stop at ROW (from 0) of TEXT, by the pack's worker.
+    pub fn scan(&self, text: &str, row: usize) -> Result<Vec<(usize, usize, String)>, WorkerError> {
+        saman::lock(&self.worker).scan(text, row)
+    }
 
-fn entry(pack: &str) -> Result<Arc<Entry>, WorkerError> {
-    saman::lock(&PACKS)
-        .iter()
-        .find(|e| e.pack == pack)
-        .cloned()
-        .ok_or_else(|| WorkerError::Dead(format!("pack {pack} is not installed")))
-}
-
-/// (pack, reason) of each fetched pack that reads as text now: what the doctor prints.
-pub fn dead() -> Vec<(String, String)> {
-    saman::lock(&PACKS)
-        .iter()
-        .filter_map(|e| {
-            let w = saman::lock(&e.worker);
-            w.dead().map(|d| (e.pack.clone(), d.to_owned()))
-        })
-        .collect()
+    /// Why the pack reads as text now, when it does: what the doctor prints.
+    pub fn dead(&self) -> Option<String> {
+        saman::lock(&self.worker).dead().map(str::to_owned)
+    }
 }
 
 #[cfg(test)]
@@ -1534,6 +1514,26 @@ mod tests {
             "{e:?}"
         );
         assert_eq!(kills.load(Ordering::SeqCst), 1);
+    }
+
+    /// D3 of the Hrafn state design: consecutive failures, no clock. An answer between two failures ends the run, and
+    /// any number of runs of fewer than [`MAX_FAILURES`] never makes the pack text.
+    #[test]
+    fn strikes_count_failures_in_a_row_and_an_answer_ends_the_run() {
+        let mut s = Strikes::default();
+        for _ in 0..50 {
+            for _ in 0..MAX_FAILURES - 1 {
+                assert!(!s.strike());
+            }
+            s.answered();
+        }
+        for _ in 0..MAX_FAILURES - 1 {
+            assert!(!s.strike());
+        }
+        assert!(
+            s.strike(),
+            "the last failure of a run is the one the pack takes"
+        );
     }
 
     #[test]

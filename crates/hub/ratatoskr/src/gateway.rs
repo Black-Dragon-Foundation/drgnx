@@ -298,7 +298,6 @@ impl Gate {
             None => TcpListener::bind(("127.0.0.1", 0)).await?,
         };
         let port = listener.local_addr()?.port();
-        draugr::spawn::never_pass(&listener);
         if let Some(db) = self.db.get() {
             kv_set(db, KV_PORT, &port.to_string()).await;
         }
@@ -1783,7 +1782,7 @@ mod tests {
         );
         s.write_all(req.as_bytes()).await.unwrap();
         let mut answer = Vec::new();
-        tokio::time::timeout(
+        stund::real::timeout(
             std::time::Duration::from_secs(20),
             s.read_to_end(&mut answer),
         )

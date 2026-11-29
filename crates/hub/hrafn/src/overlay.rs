@@ -335,6 +335,8 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         .await?;
     let view = View::Tree(cx.tree);
     let counter = cx.store.token_count();
+    // the diff is chunked by one set
+    let set = cx.store.parsers().current();
     let mut writes: Vec<Write> = Vec::with_capacity(want.len());
     for (p, w) in want {
         writes.push(match w {
@@ -358,7 +360,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
                     Write::Row(row_of(&l), Some(bytes))
                 } else {
                     out.chunked += 1;
-                    Write::Built(build_fitted(&l, &bytes, counter.as_deref()).await)
+                    Write::Built(build_fitted(&set, &l, &bytes, counter.as_deref()).await)
                 }
             }
         });
@@ -418,7 +420,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
                     &bytes,
                     !row.generated,
                 );
-                *w = Write::Built(build_fitted(&l, &bytes, counter.as_deref()).await);
+                *w = Write::Built(build_fitted(&set, &l, &bytes, counter.as_deref()).await);
             }
         }
     }

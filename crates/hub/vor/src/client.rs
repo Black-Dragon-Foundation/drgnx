@@ -147,17 +147,23 @@ impl Client {
         addr: std::net::SocketAddr,
         within: std::time::Duration,
     ) -> std::io::Result<(Client, mpsc::UnboundedReceiver<Incoming>)> {
-        let start = stund::Instant::now();
+        // an adapter's port opens when it opens and says nothing: a lease on it, ending in the refusal it last gave
+        let mut lease = stund::Lease::new(
+            "a debug adapter's port",
+            std::time::Duration::from_millis(50),
+            within,
+        );
         loop {
             match tokio::net::TcpStream::connect(addr).await {
                 Ok(s) => return Ok(Client::tcp(s)),
-                Err(e) if start.elapsed() >= within => {
-                    return Err(std::io::Error::new(
-                        e.kind(),
-                        format!("no debug adapter on {addr} after {within:?}: {e}"),
-                    ));
+                Err(e) => {
+                    if lease.tick().await.is_err() {
+                        return Err(std::io::Error::new(
+                            e.kind(),
+                            format!("no debug adapter on {addr} after {within:?}: {e}"),
+                        ));
+                    }
                 }
-                Err(_) => stund::sleep(std::time::Duration::from_millis(50)).await,
             }
         }
     }

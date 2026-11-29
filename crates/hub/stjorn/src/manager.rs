@@ -32,7 +32,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use stofn::origin::{HoldSource, Origin};
-use tokio::time::Instant;
 
 /// The most steps a slice carries.
 pub const SLICE_MAX: u64 = 50;
@@ -65,7 +64,7 @@ fn debounce() -> Duration {
 
 struct Mgr {
     since_tx: i64,
-    last: Option<Instant>,
+    last: Option<stund::Pace>,
 }
 
 #[derive(Default)]
@@ -371,7 +370,7 @@ async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> String {
             st.ends.retain(|(s, _)| !(kids.contains(s) || s == sid));
             if let Some(m) = st.seen.get_mut(sid) {
                 m.since_tx = upto;
-                m.last = Some(crate::clock::now());
+                m.last = Some(stund::Pace::sent_at(crate::clock::now()));
             }
             text
         }
@@ -408,9 +407,8 @@ pub async fn run(f: Arc<dyn Host>) {
             let due = {
                 let st = f.manager().st();
                 st.seen.get(s.id()).is_none_or(|m| {
-                    m.last.is_none_or(|l| {
-                        crate::clock::now().saturating_duration_since(l) >= debounce()
-                    })
+                    m.last
+                        .is_none_or(|l| l.ready(crate::clock::now(), debounce()))
                 })
             };
             if !due {
@@ -640,18 +638,10 @@ fn cells_from(text: &str) -> Option<Delegation> {
 
 /// Keep what a manager delegated to worker SID (runtime.db `delegation`).
 async fn save_delegation(f: &dyn Host, sid: &str) {
-    let (Some(db), Some(e)) = (f.agents().db(), f.matrix().delegated_to(sid)) else {
+    let Some(e) = f.matrix().delegated_to(sid) else {
         return;
     };
-    let (s, cells, at) = (sid.to_owned(), cells_json(&e), now());
-    let r = db
-        .write(move |c| {
-            Ok(c.execute(
-                "insert or replace into delegation(sid, cells, at) values (?1, ?2, ?3)",
-                (s, cells, at),
-            )?)
-        })
-        .await;
+    let r = f.agents().keep_delegation(sid, cells_json(&e), now()).await;
     if let Err(e) = r {
         tracing::warn!(sid, "delegation not kept: {e}");
     }
@@ -1253,7 +1243,7 @@ async fn merge(
     let git = f.runs().git();
     // the integration branch has a tree of its own next to the workers'
     let job_tree: PathBuf = tree.path.with_file_name("_job");
-    runner::review::branch_tree(&repo, &target, &job_tree)
+    git.branch_tree(&repo, &target, &job_tree)
         .await
         .map_err(|e| e.stderr)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -1266,7 +1256,7 @@ async fn merge(
     {
         return Ok(json!({"merged": true, "into": target, "note": "already in"}).to_string());
     }
-    git.prepare(&tree)
+    git.ready_tree(&tree)
         .await
         .map_err(|e| e.stderr)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;

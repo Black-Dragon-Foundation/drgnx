@@ -45,7 +45,7 @@ impl Repo {
         }
         git(&root, &["add", "-A", "-f"]);
         git(&root, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let store = crate::open_store(&dir.path().join("code.db")).unwrap();
         let r = Repo {
             _dir: dir,
             root,

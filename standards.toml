@@ -35,49 +35,49 @@ mal-gen = { clean = true, state = true }
 sattr = { clean = true, state = true }
 kvardi = { clean = true, state = true }
 mot = { clean = true, state = true }
-hrafn = { clean = true }
-bifrost = { clean = true }
-urdr = { clean = true }
+hrafn = { clean = true, state = true }
+bifrost = { clean = true, state = true }
+urdr = { clean = true, state = true }
 straumr = { clean = true, state = true }
 brokkr = { clean = true, state = true }
 sleipnir = { clean = true, state = true }
-gleipnir = { clean = true }
-gleipnir-escape = { clean = true }
-norn = { clean = true }
+gleipnir = { clean = true, state = true }
+gleipnir-escape = { clean = true, state = true }
+norn = { clean = true, state = true }
 glugg = { clean = true, state = true }
-ferja = { clean = true }
-vor = { clean = true }
+ferja = { clean = true, state = true }
+vor = { clean = true, state = true }
 mimir = { clean = true, state = true }
 ghostty-vt-sys = { clean = true, state = true }
-skuld = { clean = true }
+skuld = { clean = true, state = true }
 minni = { clean = true, state = true }
 saga = { clean = true, state = true }
 forseti = { clean = true, state = true }
 vordr = { clean = true, state = true }
-hlaup = { clean = true }
+hlaup = { clean = true, state = true }
 stund = { clean = true, state = true }
 eitri = { clean = true, state = true }
-draugr = { clean = true }
-ratatoskr = { clean = true }
-stofn = { clean = true }
+draugr = { clean = true, state = true }
+ratatoskr = { clean = true, state = true }
+stofn = { clean = true, state = true }
 eykt = { clean = true, state = true }
-vitni = { clean = true }
+vitni = { clean = true, state = true }
 hattr = { clean = true, state = true }
 kall = { clean = true, state = true }
 safn = { clean = true, state = true }
 spegill = { clean = true, state = true }
 las = { clean = true, state = true }
-kanna = { clean = true }
-dromi = { clean = true }
-bok = { clean = true }
-muninn = { clean = true }
-skyggna = { clean = true }
-leidangr = { clean = true }
-stjorn = { clean = true }
-starf = { clean = true }
-fylgja = { clean = true }
-einherjar = { clean = true }
-vegvisir = { clean = true }
+kanna = { clean = true, state = true }
+dromi = { clean = true, state = true }
+bok = { clean = true, state = true }
+muninn = { clean = true, state = true }
+skyggna = { clean = true, state = true }
+leidangr = { clean = true, state = true }
+stjorn = { clean = true, state = true }
+starf = { clean = true, state = true }
+fylgja = { clean = true, state = true }
+einherjar = { clean = true, state = true }
+vegvisir = { clean = true, state = true }
 hrafn-embed = { clean = true, state = true }
 hermod = { clean = true, state = true }
 huginn = { clean = true, state = true }
@@ -87,15 +87,15 @@ skel = { clean = true, state = true }
 glitnir = { clean = true, state = true }
 sja = { clean = true, state = true }
 smidja = { clean = true, state = true }
-runstav = { clean = true }
+runstav = { clean = true, state = true }
 tafl = { clean = true, ui = true, state = true }
 drgnx = { clean = true, state = true }
-skald = { clean = true }
-verdandi = { clean = true }
+skald = { clean = true, state = true }
+verdandi = { clean = true, state = true }
 vag = { clean = true, state = true }
 rodd = { clean = true, state = true }
 xtask = { clean = true, state = true }
-domr = { clean = true }
+domr = { clean = true, state = true }
 heimdall = { clean = true, state = true }
 hrista = { clean = true, state = true }
 plugin-fixtures = { clean = true, state = true }
@@ -139,7 +139,20 @@ clippy = [
     "std::time::SystemTime::now",
     "std::thread::sleep",
     "tokio::time::sleep",
+    "tokio::time::sleep_until",
+    "tokio::time::timeout",
+    "tokio::time::timeout_at",
+    "tokio::time::interval",
+    "tokio::time::interval_at",
     "tokio::time::Instant::now",
+]
+# one clock (the hub's is `stund::Instant`, the system's `stund::real::Instant`): a time type of std or tokio is named
+# only in stund, so a stored time is a `stund::Instant`, a `stund::Deadline` or a `stund::Pace`
+clippy_types = [
+    "std::time::Instant",
+    "tokio::time::Instant",
+    "tokio::time::Interval",
+    "tokio::time::Sleep",
 ]
 scan = ["no-calendar-math"]
 conformance = "crates/hub/stund/tests/conformance.rs"
@@ -531,9 +544,9 @@ name = "runners"
 owner = "leidangr"
 class = "source"
 db = "runtime.db"
-schema = 4
+schema = 5
 tables = [
-    "job", "job_event", "job_input", "job_units", "job_meta", "job_cmd", "job_check", "job_tests", "job_listing",
+    "job", "job_event", "job_input", "job_units", "job_check", "job_tests", "job_listing",
     "job_unit_pass", "job_artifact", "job_presence", "attempt", "runner_health", "runner_allow",
     "local_feature", "disk_fs", "disk_items", "disk_evictions", "graph_event", "projects", "project_clones",
     "rq_rows", "rq_history",
@@ -548,7 +561,7 @@ name = "sessions"
 owner = "einherjar"
 class = "live"
 db = "runtime.db"
-schema = 4
+schema = 5
 tables = ["asession", "delegation", "wake"]
 writers = ["crates/hub/einherjar/src/session/store.rs", "crates/hub/einherjar/src/wake.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -560,7 +573,7 @@ name = "hub-sessions"
 owner = "ratatoskr"
 class = "live"
 db = "runtime.db"
-schema = 4
+schema = 5
 tables = ["msession"]
 writers = ["crates/hub/ratatoskr/src/sessions.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -572,7 +585,7 @@ name = "registrations"
 owner = "ratatoskr"
 class = "live"
 db = "runtime.db"
-schema = 4
+schema = 5
 tables = ["registration"]
 writers = ["crates/hub/ratatoskr/src/gateway.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -584,7 +597,7 @@ name = "hub-procs"
 owner = "ratatoskr"
 class = "live"
 db = "runtime.db"
-schema = 4
+schema = 5
 tables = ["proc"]
 writers = ["crates/hub/ratatoskr/src/server.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -596,7 +609,7 @@ name = "runtime-meta"
 owner = "vitni"
 class = "source"
 db = "runtime.db"
-schema = 4
+schema = 5
 tables = ["meta"]
 writers = ["crates/hub/vitni/src/runtime_db.rs", "crates/hub/ratatoskr/src/server.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -608,7 +621,7 @@ name = "runtime-kv"
 owner = "vitni"
 class = "source"
 db = "runtime.db"
-schema = 4
+schema = 5
 tables = ["kv"]
 writers = ["crates/hub/vitni/src/kv.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -620,7 +633,7 @@ name = "plugins"
 owner = "stjorn"
 class = "source"
 db = "runtime.db"
-schema = 4
+schema = 5
 tables = ["plugin", "plugin_kv"]
 writers = ["crates/hub/stjorn/src/plugins.rs", "crates/hub/stjorn/src/plugins/io.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -632,7 +645,7 @@ name = "git-ops"
 owner = "stjorn"
 class = "live"
 db = "runtime.db"
-schema = 4
+schema = 5
 tables = ["op"]
 writers = ["crates/hub/stjorn/src/runner/git.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -673,7 +686,7 @@ class = "derived"
 db = "code.db"
 schema = 14
 tables = ["file", "tree", "chunk", "chunk_fts", "symbol", "symbol_fts", "ref", "path_key", "key_state", "dirty", "gone", "ngram_seg", "ngram_blob", "ngram_post", "meta"]
-writers = ["crates/hub/hrafn/src/snapshot.rs", "crates/hub/hrafn/src/snapshot/ngram.rs"]
+writers = ["crates/hub/hrafn/src/snapshot.rs", "crates/hub/hrafn/src/snapshot/ngram.rs", "crates/hub/hrafn/src/snapshot/tier1.rs"]
 migrations = ["crates/hub/hrafn/src/schema.rs"]
 version = "the snapshot id"
 restart = "rebuilt from the files and git; dirty rows are indexed again"

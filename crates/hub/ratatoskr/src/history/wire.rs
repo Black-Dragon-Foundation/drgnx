@@ -16,8 +16,12 @@ use std::sync::{Arc, Mutex};
 /// The open projects' histories, and which hub each tracked buffer belongs to.
 #[derive(Default)]
 pub struct Hubs {
+    /// The hub's change bus: each project's history is the owner of `history/<project>` on it.
+    bus: Option<straumr::Bus>,
     open: Mutex<HashMap<String, Arc<Hub>>>,
     buffers: Mutex<HashMap<String, Arc<Hub>>>,
+    /// The trees whose watcher events reach their hub (once per tree), by tree id.
+    watched: Mutex<Vec<String>>,
     /// The revert previews not applied yet, and the worktrees a revert runs in.
     pub(crate) reverts: super::revert::Reverts,
 }
@@ -105,12 +109,24 @@ fn key_of(common: &Path) -> String {
 }
 
 impl Hubs {
+    /// Histories whose records are published on BUS.
+    pub fn with_bus(bus: straumr::Bus) -> Hubs {
+        Hubs {
+            bus: Some(bus),
+            ..Hubs::default()
+        }
+    }
+
     fn hub_for(&self, dir: &Path, key: &str) -> Result<Arc<Hub>, Error> {
         let mut open = lock(&self.open);
         if let Some(h) = open.get(key) {
             return Ok(h.clone());
         }
         let hub = Arc::new(Hub::open(&dir.join(key)).map_err(|e| internal(e.to_string()))?);
+        if let Some(bus) = &self.bus {
+            hub.with(|h| h.publish_to(bus.clone(), &format!("history/{key}")))
+                .map_err(|e| internal(e.to_string()))?;
+        }
         hub.start_timers();
         open.insert(key.to_owned(), hub.clone());
         Ok(hub)
@@ -250,16 +266,16 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
 
 /// The watcher's events for TREE reach the hub, once per tree: a second reader of the project's one watcher.
 async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
-    static WATCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let watched = &f.core.history.watched;
     {
-        let mut w = lock(&WATCHED);
+        let mut w = lock(watched);
         if w.contains(&tree.id.0) {
             return;
         }
         w.push(tree.id.0.clone());
     }
     let Ok(project) = f.search.project(f, &root).await else {
-        lock(&WATCHED).retain(|i| *i != tree.id.0);
+        lock(watched).retain(|i| *i != tree.id.0);
         return;
     };
     // the versions reach the project's worktree overlays (once per project)
@@ -300,7 +316,7 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
         .flatten()
     };
     let Some(key) = key else {
-        lock(&WATCHED).retain(|i| *i != tree.id.0);
+        lock(watched).retain(|i| *i != tree.id.0);
         return;
     };
     // the integration branches are watched by their refs: a merge made in a worktree the hub does not watch lands too
@@ -310,23 +326,49 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
             project.watch_ref(&b);
         }
     }
-    let rx = Arc::new(Mutex::new(project.tap()));
+    // The watcher's own events are the wake: one thread owns the blocking read of the tap and hands each event on.
+    // Held events are released when the hold ends ([`Hub::idle`]: a session detached), never by looking again.
+    let tap = project.tap();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    if let Err(e) = saman::spawn_thread("history:tap", move || {
+        while let Ok(ev) = tap.recv() {
+            if tx.send(ev).is_err() {
+                return;
+            }
+        }
+    }) {
+        tracing::warn!("history: {} runs unwatched: {e}", tree.root.display());
+        lock(watched).retain(|i| *i != tree.id.0);
+        return;
+    }
     let weak = Arc::downgrade(&hub);
     drop(hub);
     crate::clock::spawn("history:watch", async move {
         loop {
+            let Some(idle) = weak.upgrade() else { return };
+            let mut batch = Vec::new();
+            // an event or the end of a hold wakes the pump; what else arrived by then is fed with it
+            tokio::select! {
+                first = events.recv() => match first {
+                    Some(e) => batch.push(e),
+                    None => return,
+                },
+                () = idle.idle.notified() => {}
+            }
+            while let Ok(e) = events.try_recv() {
+                batch.push(e);
+            }
+            drop(idle);
             let Some(hub) = weak.upgrade() else { return };
-            let (t, r, k) = (tree.clone(), rx.clone(), key.clone());
+            let (t, k) = (tree.clone(), key.clone());
             let now = crate::clock::wall_secs();
             annall::done(
                 crate::clock::blocking(move || {
-                    let rx = lock(&r);
-                    watch::pump(&hub, &t, &k, &rx, now);
+                    watch::pump(&hub, &t, &k, batch, now);
                 })
                 .await,
                 "crate::clock::blocking",
             );
-            crate::clock::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
 }

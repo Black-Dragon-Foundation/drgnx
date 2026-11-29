@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::time::Instant;
+use stund::Instant;
 
 /// The mark of the agent a match was handed to, as the editor gives it: the face of its colour, its glyph and its
 /// name; and the hand-off (`h:N`) it came with.
@@ -318,7 +318,14 @@ fn in_scope(q: &Query, file: &str) -> bool {
 
 /// FILE's buffer BUF as a run takes it: its text's matches for Q (those KEEP keeps) and its snapshot, or `Large`;
 /// none when its file is not one Q searches. Searched here, outside every lock.
-fn put_of(q: &Query, file: &str, buf: &Buffer, context: bool, keep: Option<&Keep>) -> Option<Put> {
+fn put_of(
+    set: &hrafn::chunk::ParserSet,
+    q: &Query,
+    file: &str,
+    buf: &Buffer,
+    context: bool,
+    keep: Option<&Keep>,
+) -> Option<Put> {
     if !in_scope(q, file) {
         return None;
     }
@@ -327,7 +334,7 @@ fn put_of(q: &Query, file: &str, buf: &Buffer, context: bool, keep: Option<&Keep
             let mut ms = grep::search_text(q, file, text).unwrap_or_default();
             scoped::kept(keep, file, &mut ms);
             let ctx = if context {
-                run::ctx_of(file, text, &ms)
+                run::ctx_of(set, file, text, &ms)
             } else {
                 Vec::new()
             };
@@ -1039,7 +1046,7 @@ fn query_of(f: &Front, p: &RunParams) -> Result<(Query, Mode, Option<GitScope>),
             }
             let lang = lang
                 .as_deref()
-                .map(pattern::lang_of)
+                .map(|name| pattern::lang_of(&f.search.parsers().current(), name))
                 .transpose()
                 .map_err(|e| invalid("search.query.lang", &e))?;
             let find = pattern::Find {
@@ -1202,6 +1209,8 @@ pub fn run(f: &Front, c: &Caller, p: RunParams) -> Result<RunStarted, Error> {
         });
         return Ok(RunStarted { run: id });
     }
+    // the run parses with the set in use as it starts, whatever a reload does meanwhile
+    let set = f.search.parsers().current();
     saman::spawn_thread("grep", move || {
         // a git scope's files (and with `±` their added lines), found here, off the request's path
         let (mut query, mut keep) = (query, None::<Arc<Keep>>);
@@ -1245,7 +1254,7 @@ pub fn run(f: &Front, c: &Caller, p: RunParams) -> Result<RunStarted, Error> {
             if !f.core.views.greps.disk_ok(conn, &view, &file) {
                 return None;
             }
-            let read = run::read(Path::new(&file), &ms, context);
+            let read = run::read(&set, Path::new(&file), &ms, context);
             Some((file, ms, read))
         };
         // the batches go from one thread, as they come: one holder of the run's locks at a time, so the next
@@ -1265,7 +1274,7 @@ pub fn run(f: &Front, c: &Caller, p: RunParams) -> Result<RunStarted, Error> {
         // a Pattern search reads and parses each file itself (`pattern`), its marks kept with the matches a
         // `±` scope leaves; the editor's unsaved buffers are not searched (their files neither)
         if let Mode::Pattern(find) = &mode {
-            let result = pattern::run(&query, find, &cancel, |batch| {
+            let result = pattern::run(&set, &query, find, &cancel, |batch| {
                 let marks: std::collections::HashMap<(u32, u32), run::Mark> = batch
                     .iter()
                     .map(|(m, k)| ((m.line, m.col), k.clone()))
@@ -1344,7 +1353,7 @@ pub fn run(f: &Front, c: &Caller, p: RunParams) -> Result<RunStarted, Error> {
                 .filter_map(|(file, b)| {
                     Some((
                         file.clone(),
-                        put_of(&query, &file, &b, context, keep.as_deref())?,
+                        put_of(&set, &query, &file, &b, context, keep.as_deref())?,
                     ))
                 })
                 .collect::<Vec<_>>();
@@ -1397,7 +1406,8 @@ pub async fn buffer(f: &Front, c: &Caller, p: BufferParams) -> Result<bool, Erro
     }) else {
         return Ok(true);
     };
-    if let Some(put) = put_of(&query, &file, &buf, context, keep.as_deref()) {
+    let set = f.search.parsers().current();
+    if let Some(put) = put_of(&set, &query, &file, &buf, context, keep.as_deref()) {
         views.grep_puts(f, conn, &p.view, id, vec![(file, put)]);
     }
     Ok(true)

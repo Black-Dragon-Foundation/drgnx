@@ -281,15 +281,14 @@ pub fn plan(
 pub const PRELOAD: &str = include_str!("../../../../etc/debug-node-preload.js");
 /// Its name in the session's tmp.
 pub const PRELOAD_NAME: &str = "drgnx-debug-preload.js";
-/// The process groups of every session's adapter and program, as they start: the macOS fork row's lsof sweep reads
-/// them (`tests_fork_live`).
-#[cfg(feature = "test-hooks")]
-pub static GROUPS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+/// The process groups of the adapters and programs of the sessions that were given it ([`Blocked::recording`]), as
+/// they start: the macOS fork row's lsof sweep reads them (`tests_fork_live`).
+pub type Groups = Arc<Mutex<Vec<i32>>>;
 
-fn started(group: i32) {
-    #[cfg(feature = "test-hooks")]
-    saman::lock(&GROUPS).push(group);
-    let _only_when_used_elsewhere = &group;
+fn started(groups: &Option<Groups>, group: i32) {
+    if let Some(g) = groups {
+        saman::lock(g).push(group);
+    }
 }
 
 /// How long the hub waits for debugpy's listener before it gives up and stops the adapter.
@@ -310,6 +309,8 @@ pub struct Blocked {
     adapter_group: Mutex<Option<i32>>,
     /// What starts each process (macOS: Seatbelt); none: bare.
     seal: Option<Seal>,
+    /// Where the started groups are written, when the caller asked.
+    groups: Option<Groups>,
 }
 
 impl Blocked {
@@ -327,7 +328,14 @@ impl Blocked {
             _block: block,
             adapter_group: Mutex::new(None),
             seal: None,
+            groups: None,
         }
+    }
+
+    /// Every process group of the session is written to GROUPS as it starts.
+    pub fn recording(mut self, groups: Groups) -> Blocked {
+        self.groups = Some(groups);
+        self
     }
 
     /// Every process of the session starts through SEAL.
@@ -378,12 +386,12 @@ impl Blocked {
 }
 
 /// The program, started; nobody reads its stdout (the adapters send what it prints as output events): drained.
-async fn start_debuggee(spec: Spec) -> villa::Result<draugr::Child> {
+async fn start_debuggee(spec: Spec, groups: &Option<Groups>) -> villa::Result<draugr::Child> {
     let shown = spec.program.display().to_string();
     let mut child = draugr::spawn(spec)
         .await
         .map_err(|e| villa::Error::invalid(format!("{shown}: {e}")))?;
-    started(child.id());
+    started(groups, child.id());
     if let Some(mut out) = child.take_stdout() {
         crate::clock::spawn("debug:debuggee-stdout", async move {
             annall::done(
@@ -462,7 +470,12 @@ fn local(port: u16) -> SocketAddr {
 /// the hub connects to it, or starts a program that will, only then. A stranger's listener (the probe and the bind
 /// are apart) is an error at once, never connected to.
 pub(super) async fn wait_owned(port: u16, group: i32, within: Duration) -> villa::Result<()> {
-    let deadline = crate::clock::now() + within;
+    // a port's listener announces nothing: a lease on it, ending in a typed refusal
+    let mut lease = stund::Lease::new(
+        "an adapter's port to listen",
+        Duration::from_millis(50),
+        within,
+    );
     loop {
         let owned = crate::clock::blocking(move || super::ports::owned(port, &[group]))
             .await
@@ -470,13 +483,12 @@ pub(super) async fn wait_owned(port: u16, group: i32, within: Duration) -> villa
         if owned {
             return Ok(());
         }
-        if crate::clock::now() >= deadline {
+        if lease.tick().await.is_err() {
             return Err(villa::Error::invalid(format!(
                 "nothing listened on port {port} within {} s",
                 within.as_secs()
             )));
         }
-        crate::clock::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -508,7 +520,8 @@ impl Launcher for Blocked {
             let slot: Arc<Mutex<Option<draugr::Child>>> = Arc::default();
             // js-debug's program waits at its first line for the attach: it starts first
             if self.plan.debuggee.after_listen.is_none() {
-                let mut d = start_debuggee(self.seal(self.debuggee_spec()?).await?).await?;
+                let mut d =
+                    start_debuggee(self.seal(self.debuggee_spec()?).await?, &self.groups).await?;
                 // its inspector's port, which the adapter attaches to
                 if let Some(b) = self.plan.arguments.get("port").and_then(Value::as_u64)
                     && let Err(e) = wait_owned(b as u16, d.id(), DEBUGGEE_LISTEN_WITHIN).await
@@ -527,7 +540,7 @@ impl Launcher for Blocked {
             .map_err(|e| format!("{}: {e}", self.plan.adapter[0]))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let adapter_pid = adapter.id();
-            started(adapter_pid);
+            started(&self.groups, adapter_pid);
             *saman::lock(&self.adapter_group) = Some(adapter_pid);
             let mut pair = Pair {
                 adapter,
@@ -565,6 +578,7 @@ impl Launcher for Blocked {
                 };
                 let slot = slot.clone();
                 let notes = pair.notes.clone();
+                let groups = self.groups.clone();
                 pair.starter = Some(crate::clock::spawn("debug:debuggee-start", async move {
                     match wait_owned(port, adapter_pid, DEBUGGEE_LISTEN_WITHIN).await {
                         Ok(()) => {}
@@ -582,7 +596,7 @@ impl Launcher for Blocked {
                             return;
                         }
                     }
-                    match start_debuggee(spec).await {
+                    match start_debuggee(spec, &groups).await {
                         Ok(d) => *saman::lock(&slot) = Some(d),
                         Err(e) => {
                             tracing::debug!(target: "drgnx::debug", "the program did not start: {e}");

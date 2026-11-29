@@ -82,7 +82,7 @@ async fn index(s: &CodeStore, files: &[(&str, &str)]) {
 
 async fn store() -> (tempfile::TempDir, CodeStore, TreeId) {
     let dir = tempfile::tempdir().unwrap();
-    let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+    let s = crate::open_store(&dir.path().join("code.db")).unwrap();
     index(&s, BASE).await;
     let t = s
         .tree_open("t", "/w/t", "/g/t", DoorKind::Cli)
@@ -94,7 +94,7 @@ async fn store() -> (tempfile::TempDir, CodeStore, TreeId) {
 /// TREE's version of PATH with TEXT, chunked as tier 1 chunks it.
 async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
-    let (chunks, symbols) = hrafn::index::built(&l, text.as_bytes());
+    let (chunks, symbols) = hrafn::index::built(crate::set(), &l, text.as_bytes());
     let row = FileRow {
         path: path.into(),
         blob: Some(l.blob),
@@ -351,13 +351,14 @@ fn a_text_outlines_as_the_indexed_file() {
     saman::block_on_current(async {
         let (_d, s, _t) = store().await;
         let indexed = outline(&s, View::Base, "src/a.rs").await.unwrap();
-        let (lang, entries) = outline_text("src/a.rs", RS).expect("rust has definitions");
+        let (lang, entries) =
+            outline_text(crate::set(), "src/a.rs", RS).expect("rust has definitions");
         assert_eq!((lang.as_str(), &entries), ("rust", &indexed.entries));
         let edited = format!("{RS}\nfn later() {{}}\n");
-        let (_, more) = outline_text("src/a.rs", &edited).unwrap();
+        let (_, more) = outline_text(crate::set(), "src/a.rs", &edited).unwrap();
         assert_eq!(more.len(), entries.len() + 1);
         assert_eq!((more[5].name.as_str(), more[5].depth), ("later", 0));
-        assert!(outline_text("notes.txt", "just words\n").is_none());
+        assert!(outline_text(crate::set(), "notes.txt", "just words\n").is_none());
     })
 }
 
@@ -448,7 +449,7 @@ fn shape(entries: &[hrafn::symbols::OutlineEntry]) -> Vec<(&str, &str, u32, u32,
 fn a_markdown_files_outline_is_its_headings() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
         index(&s, &[("docs/plan.md", MD)]).await;
         let o = outline(&s, View::Base, "docs/plan.md").await.unwrap();
         assert_eq!(o.lang, "markdown");
@@ -463,7 +464,8 @@ fn a_markdown_files_outline_is_its_headings() {
         );
         assert_eq!(o.entries[1].sig, "## Task 1: one");
         // an editor's buffer outlines the same
-        let (_, text) = outline_text("docs/plan.md", MD).expect("markdown has headings");
+        let (_, text) =
+            outline_text(crate::set(), "docs/plan.md", MD).expect("markdown has headings");
         assert_eq!(text, o.entries);
     })
 }
@@ -473,7 +475,7 @@ fn a_markdown_files_outline_is_its_headings() {
 fn symbols_finds_a_heading_by_its_text() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
         let mut files = BASE.to_vec();
         files.push(("docs/plan.md", MD));
         index(&s, &files).await;
@@ -509,7 +511,8 @@ fn symbols_finds_a_heading_by_its_text() {
 #[test]
 fn a_setext_heading_counts_too() {
     let text = "Title\n=====\n\nPara.\n\nPart\n----\n\ntext\n\n---\n\nafter the rule\n";
-    let (lang, entries) = outline_text("notes.md", text).expect("markdown has headings");
+    let (lang, entries) =
+        outline_text(crate::set(), "notes.md", text).expect("markdown has headings");
     assert_eq!(lang.as_str(), "markdown");
     assert_eq!(
         shape(&entries),
@@ -555,7 +558,7 @@ mod listed {
                 ..Config::default()
             };
             let l = list(dir.path(), &GitCli, &config, &|_: &str| true).unwrap();
-            let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+            let s = crate::open_store(&dir.path().join("code.db")).unwrap();
             let root = dir.path().to_path_buf();
             refresh(&s, &l, &move |p: &str| std::fs::read(root.join(p)), &[])
                 .await

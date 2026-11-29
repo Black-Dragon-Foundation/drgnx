@@ -295,7 +295,7 @@ fn fills_stale_vectors_in_batches() {
 #[test]
 fn embed_idle_dead_provider() {
     use std::time::Duration;
-    use tokio::time::Instant;
+    use stund::Instant;
     const MIN: Duration = Duration::from_secs(60);
     saman::block_on_current(async move {
         // the budget the Lisp era kept in test/perf/budgets.eld (gone with it)
@@ -318,7 +318,7 @@ fn embed_idle_dead_provider() {
             .await;
         }
         let deny = allow_all(dir.path());
-        let t0 = Instant::from_std(skuld::origin());
+        let t0 = Instant::ORIGIN;
         let mut d = Driver::new(t0);
         let span = MIN * 10;
         let cpu = || {

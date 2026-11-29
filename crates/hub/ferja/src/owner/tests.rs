@@ -6,8 +6,8 @@ use std::net::Ipv4Addr;
 
 use gleipnir::net::host::parse_target;
 use gleipnir::net::proxy::{self, Listener, ProxyConfig, ProxyEvent, SystemResolver};
+use stund::real::timeout;
 use tokio::io::AsyncWriteExt;
-use tokio::time::timeout;
 
 use super::*;
 use crate::frame::{WINDOW, encode};

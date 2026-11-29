@@ -65,7 +65,7 @@ fn fills() -> Vec<Fill> {
 
 /// FUT bounded: a wait that passes 30 s fails the test with LABEL, never hangs it (and the children are killed on drop).
 async fn bounded<T>(label: &str, fut: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(30), fut)
+    stund::real::timeout(Duration::from_secs(30), fut)
         .await
         .unwrap_or_else(|_| panic!("{label}: no answer within 30 s"))
 }
@@ -132,7 +132,7 @@ fn rig_with(mode: &str, port: Option<u16>, fill: Vec<Fill>) -> Rig {
 
 /// What starting the rig's server ends in: the error text, or a panic when it hangs.
 async fn failure(rig: &Rig) -> String {
-    let started = tokio::time::timeout(Duration::from_secs(60), rig.launcher.connect())
+    let started = stund::real::timeout(Duration::from_secs(60), rig.launcher.connect())
         .await
         .expect("the start must end with an answer, not hang");
     match started {
@@ -145,7 +145,7 @@ async fn failure(rig: &Rig) -> String {
 fn the_server_opens_a_dap_port_the_hub_connects_and_the_launch_is_filled() {
     saman::block_on_current(async move {
         let r = rig("ok", None);
-        let mut c = tokio::time::timeout(Duration::from_secs(60), r.launcher.connect())
+        let mut c = stund::real::timeout(Duration::from_secs(60), r.launcher.connect())
             .await
             .expect("no hang")
             .unwrap_or_else(|e| panic!("{e}"));
@@ -194,7 +194,7 @@ fn the_server_opens_a_dap_port_the_hub_connects_and_the_launch_is_filled() {
         .unwrap();
         // the server and what it started are one group: ending it ends them
         c.proc.signal(Sig::Kill);
-        tokio::time::timeout(Duration::from_secs(30), c.proc.wait())
+        stund::real::timeout(Duration::from_secs(30), c.proc.wait())
             .await
             .expect("the server ends");
         let _only_when_used_elsewhere = &r.file;
@@ -260,7 +260,7 @@ fn an_oversized_frame_a_server_that_exits_in_initialize_and_one_never_ready_each
 fn a_hostile_answer_is_refused_whether_nested_objects_a_list_in_a_list_or_a_variable() {
     saman::block_on_current(async move {
         let r = rig("hostile", None);
-        let c = tokio::time::timeout(Duration::from_secs(60), r.launcher.connect())
+        let c = stund::real::timeout(Duration::from_secs(60), r.launcher.connect())
             .await
             .expect("no hang")
             .unwrap_or_else(|e| panic!("{e}"));

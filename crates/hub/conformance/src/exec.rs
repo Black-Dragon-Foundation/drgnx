@@ -395,24 +395,8 @@ fn json_at<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 /// SQL's rows as JSON: an array of arrays, each value an integer, a real, a string or null (a blob as null).
-fn query_rows(db: &rusqlite::Connection, sql: &str) -> rusqlite::Result<Value> {
-    use rusqlite::types::ValueRef;
-    let mut st = db.prepare(sql)?;
-    let n = st.column_count();
-    let rows = st.query_map([], |r| {
-        (0..n)
-            .map(|i| {
-                Ok(match r.get_ref(i)? {
-                    ValueRef::Integer(x) => json!(x),
-                    ValueRef::Real(x) => json!(x),
-                    ValueRef::Text(t) => json!(String::from_utf8_lossy(t)),
-                    ValueRef::Null | ValueRef::Blob(_) => Value::Null,
-                })
-            })
-            .collect::<rusqlite::Result<Vec<Value>>>()
-            .map(Value::Array)
-    })?;
-    Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+fn query_rows(db: &urdr::Connection, sql: &str) -> urdr::Result<Value> {
+    urdr::query_json(db, sql)
 }
 
 /// PATH given to (UID, GID): root does it itself, anyone else through passwordless `$SUDO -n chown`.
@@ -2115,16 +2099,15 @@ impl Runner<'_> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let db =
-            rusqlite::Connection::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let db = urdr::open_fixture(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db.sql)
         if step.obj.contains_key("sql_file") {
             let file = self.text(idx, step, "sql_file")?;
             let sql = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
-            db.execute_batch(&sql).map_err(|e| format!("{file}: {e}"))?;
+            urdr::run_script(&db, &sql).map_err(|e| format!("{file}: {e}"))?;
         }
         for sql in self.strings(idx, step, "sql")? {
-            db.execute_batch(&sql).map_err(|e| format!("{sql}: {e}"))?;
+            urdr::run_script(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
         }
         if step.obj.contains_key("query") {
             let sql = self.text(idx, step, "query")?;
@@ -2174,11 +2157,7 @@ impl Runner<'_> {
             Some(_) => self.text(idx, step, "path")?,
             None => Self::capture_text(&self.subst(idx, &json!("$DATA/work.db"), true)),
         });
-        let db = rusqlite::Connection::open_with_flags(
-            &path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let sql = self.text(idx, step, "sql")?;
         let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
         let pattern = self.subst(
@@ -2200,11 +2179,7 @@ impl Runner<'_> {
             Some(_) => self.text(idx, step, "path")?,
             None => Self::capture_text(&self.subst(idx, &json!("$DATA/work.db"), true)),
         });
-        let db = rusqlite::Connection::open_with_flags(
-            &path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let except: Vec<String> = step
             .obj
             .get("except")

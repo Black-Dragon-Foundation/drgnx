@@ -1,7 +1,9 @@
 //! The real-time reads Rust tests may use, in one file that the time check (`tests/real_time_in_tests.rs`) exempts.
 
 use std::future::Future;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
+
+use stund::real::Instant;
 
 /// Polls `f` every 10 ms until it returns a value, and returns it. Panics naming `what` when `secs` pass first. The
 /// deadline only bounds a failure: a passing test never waits on it, so it is never a reason to widen one.
@@ -24,15 +26,19 @@ pub async fn wait_until_async<T, Fut: Future<Output = Option<T>>>(
     secs: u64,
     mut f: impl FnMut() -> Fut,
 ) -> T {
-    let deadline = stund::real::instant() + Duration::from_secs(secs);
+    // a test's wait on something outside the clock: a lease on real time, ending in the test's own failure
+    let mut lease = stund::Lease::new(
+        "a test's condition",
+        Duration::from_millis(10),
+        Duration::from_secs(secs),
+    );
     loop {
         if let Some(v) = f().await {
             return v;
         }
-        if stund::real::instant() >= deadline {
+        if lease.tick_real().await.is_err() {
             panic!("skuld::wait_until_async: {what}: not within {secs} s");
         }
-        stund::real::sleep(Duration::from_millis(10)).await;
     }
 }
 

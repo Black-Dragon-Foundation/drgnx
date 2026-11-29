@@ -22,11 +22,13 @@ pub struct Grammar {
     expando: char,
     /// What a refused pattern's message calls the language, for a grammar that is not one of Hrafn's.
     label: Option<std::sync::Arc<str>>,
+    /// The library the language points into, kept open while this grammar (or a pattern made from it) lives.
+    _keep: Option<std::sync::Arc<skald::registry::Loaded>>,
 }
 
 impl Grammar {
-    /// LANG's grammar; none for Org, Markdown and text, and while its pack's library is not built.
-    pub fn of(lang: Lang) -> Option<Grammar> {
+    /// LANG's grammar from the set SET; none for Org, Markdown and text, and while its pack's library is not built.
+    pub fn of(set: &crate::chunk::ParserSet, lang: Lang) -> Option<Grammar> {
         // Emacs Lisp's grammar is the crate's (no pack owns it); every other grammar is its pack's build
         let (name, expando): (&str, char) = match lang {
             Lang::Elisp => {
@@ -35,6 +37,7 @@ impl Grammar {
                     ts: tree_sitter_elisp::LANGUAGE.into(),
                     expando: '$',
                     label: None,
+                    _keep: None,
                 });
             }
             Lang::Rust => ("rust", 'µ'),
@@ -50,12 +53,13 @@ impl Grammar {
             Lang::Csharp => ("c-sharp", 'µ'),
             Lang::Org | Lang::Markdown | Lang::Notebook | Lang::Text => return None,
         };
-        let ts = skald::registry::language(name).ok()?;
+        let loaded = set.loaded(name)?;
         Some(Grammar {
             lang,
-            ts,
+            ts: loaded.language().clone(),
             expando,
             label: None,
+            _keep: Some(loaded),
         })
     }
 }
@@ -69,14 +73,15 @@ impl Grammar {
             ts,
             expando,
             label: Some(label.into()),
+            _keep: None,
         }
     }
 }
 
-/// LANG's tree-sitter language, for callers that walk the tree themselves (the debugger's inline values); none for
-/// Org, Markdown and text.
-pub fn language(lang: Lang) -> Option<tree_sitter::Language> {
-    Grammar::of(lang).map(|g| g.ts)
+/// LANG's tree-sitter language in the set SET, for callers that walk the tree themselves (the debugger's inline values);
+/// none for Org, Markdown and text. A tree made from it points into the set's library: its holder keeps the set.
+pub fn language(set: &crate::chunk::ParserSet, lang: Lang) -> Option<tree_sitter::Language> {
+    Grammar::of(set, lang).map(|g| g.ts)
 }
 
 impl Language for Grammar {
@@ -208,16 +213,22 @@ pub struct Match {
 
 /// A pattern parsed in one language, with its rewrite template.
 pub struct Pattern {
-    grammar: Grammar,
     pattern: ast_grep_core::Pattern,
     rewrite: Option<TemplateFix>,
     literals: Vec<String>,
+    /// Last: it keeps the grammar's library open, so it drops after the compiled pattern that points into it.
+    grammar: Grammar,
 }
 
 impl Pattern {
-    /// PATTERN parsed as LANG, with the template REWRITE.
-    pub fn new(lang: Lang, pattern: &str, rewrite: Option<&str>) -> Result<Pattern, PatternError> {
-        let Some(grammar) = Grammar::of(lang) else {
+    /// PATTERN parsed as LANG in the set SET, with the template REWRITE.
+    pub fn new(
+        set: &crate::chunk::ParserSet,
+        lang: Lang,
+        pattern: &str,
+        rewrite: Option<&str>,
+    ) -> Result<Pattern, PatternError> {
+        let Some(grammar) = Grammar::of(set, lang) else {
             return Err(PatternError {
                 lang,
                 col: None,

@@ -301,7 +301,13 @@ pub async fn fill_arguments(
                 None => fill_arg(a, &arguments, v),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let started = crate::clock::now();
+        // an adapter's answer that is empty until it has indexed: a lease on it (the step's own seconds), ending with
+        // the empty answer
+        let mut lease = stund::Lease::new(
+            "an adapter's answer to fill",
+            Duration::from_millis(500),
+            Duration::from_secs(step.retry_empty.unwrap_or(0)),
+        );
         let answer = loop {
             let answer = client
                 .command(
@@ -312,11 +318,8 @@ pub async fn fill_arguments(
                 .await
                 .map_err(|f| villa::Error::invalid(format!("{}: {f}", step.command)))?;
             let empty = answer.as_array().is_some_and(Vec::is_empty);
-            match step.retry_empty {
-                Some(secs) if empty && started.elapsed() < Duration::from_secs(secs) => {
-                    crate::clock::sleep(Duration::from_millis(500)).await;
-                }
-                _ => break answer,
+            if !(step.retry_empty.is_some() && empty) || lease.tick().await.is_err() {
+                break answer;
             }
         };
         let picked = match &step.select {
@@ -621,8 +624,11 @@ impl LspLauncher {
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         if let (Some(open), Some(file)) = (&self.spec.open_file, &self.file) {
             // the file as it is on disk (at most 1 MiB): a server makes a lone file's project when the file is opened
-            let text = std::fs::read(file)
+            let path = file.clone();
+            let text = crate::clock::blocking(move || std::fs::read(path))
+                .await
                 .ok()
+                .and_then(Result::ok)
                 .filter(|b| b.len() <= 1 << 20)
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default();

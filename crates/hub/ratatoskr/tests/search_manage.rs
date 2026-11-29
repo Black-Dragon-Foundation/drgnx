@@ -12,10 +12,30 @@ use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::clock;
 use ratatoskr::search::caches::Caches;
+/// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
+/// any test holds it (the hub holds its own, [`Caches::new`]).
+mod shared_caches {
+    use ratatoskr::search::caches::{CacheSet, Caches};
+    use std::path::Path;
+    use std::sync::{Arc, LazyLock};
+
+    static SET: LazyLock<CacheSet> = LazyLock::new(CacheSet::default);
+
+    pub trait Shared {
+        fn shared(state: &Path) -> Arc<Caches>;
+    }
+
+    impl Shared for Caches {
+        fn shared(state: &Path) -> Arc<Caches> {
+            SET.of(state)
+        }
+    }
+}
 use ratatoskr::search::manage::{self, PauseWhy, RootState};
-use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, Wait, store_path};
+use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
+use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -166,9 +186,11 @@ async fn open(
 ) -> Project {
     let p = Project::open(ProjectSpec {
         root: root.to_path_buf(),
+        caches: Caches::shared(state),
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power.to_path_buf(),
@@ -185,7 +207,7 @@ async fn open(
 /// Until tier 2 publishes a state F accepts.
 async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
     let mut rx = p.status();
-    tokio::time::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
+    stund::real::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
         .await
         .unwrap_or_else(|_| panic!("tier 2 never {what}: {:?}", p.status().borrow().tier2))
         .unwrap();
@@ -194,7 +216,7 @@ async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
 /// Until the source has begun N requests.
 async fn until_calls(s: &Gated, n: usize) {
     let mut rx = s.calls.subscribe();
-    tokio::time::timeout(LIMIT, rx.wait_for(|c| *c >= n))
+    stund::real::timeout(LIMIT, rx.wait_for(|c| *c >= n))
         .await
         .unwrap_or_else(|_| panic!("the source got {} requests, not {n}", s.calls()))
         .unwrap();
@@ -483,7 +505,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             .await
             .unwrap();
         assert!(
-            !store_path(state.path(), &a_id).exists(),
+            !hrafn::CodeStore::path_of(state.path(), &a_id).exists(),
             "the store is gone"
         );
         assert!(!packs.exists(), "the packs are gone");
@@ -853,7 +875,7 @@ fn settled(p: &Project) -> bool {
 
 async fn until_settled(p: &Project) {
     let mut rx = p.status();
-    let got = tokio::time::timeout(LIMIT, async {
+    let got = stund::real::timeout(LIMIT, async {
         loop {
             if settled(p) {
                 return;

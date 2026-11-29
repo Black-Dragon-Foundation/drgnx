@@ -151,9 +151,11 @@ async fn project(embedders: Vec<Arc<dyn DocEmbedder>>) -> Fixture {
     let project = Arc::new(
         Project::open(ProjectSpec {
             root: root.clone(),
+            caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders,
             power_root: PathBuf::from("/nonexistent"),
@@ -382,7 +384,7 @@ fn wrong_dims_are_refused_on_write() {
         let f = project(vec![e as Arc<dyn DocEmbedder>]).await;
         f.project.start_tier2();
         let mut rx = f.project.status();
-        let why = tokio::time::timeout(
+        let why = stund::real::timeout(
             std::time::Duration::from_secs(60),
             rx.wait_for(|s| matches!(s.tier2, Tier2::Failed { .. })),
         )

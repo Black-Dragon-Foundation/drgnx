@@ -210,14 +210,19 @@ fn a_case_insensitive_query_keeps_the_kelvin_sign_and_long_s() {
 #[test]
 fn a_pattern_narrows_by_its_literals() {
     let lang = hrafn::Lang::parse("rust");
-    let p =
-        hrafn::structural::Pattern::new(lang, "fn $NAME($$$ARGS) { foo_bar($A) }", None).unwrap();
+    let p = hrafn::structural::Pattern::new(
+        crate::set(),
+        lang,
+        "fn $NAME($$$ARGS) { foo_bar($A) }",
+        None,
+    )
+    .unwrap();
     assert!(matches!(need_of_pattern(p.literals()), Need::All(g) if !g.is_empty()));
     assert_eq!(
         need_of_pattern(p.literals()),
         Need::literal(b"foo_bar", true)
     );
-    let p = hrafn::structural::Pattern::new(lang, "$A + $B", None).unwrap();
+    let p = hrafn::structural::Pattern::new(crate::set(), lang, "$A + $B", None).unwrap();
     assert_eq!(need_of_pattern(p.literals()), Need::Any);
     let names = [
         "alpha_one".to_string(),

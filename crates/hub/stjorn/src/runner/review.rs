@@ -179,7 +179,7 @@ fn is_alive(s: &Snapshot) -> bool {
 /// Session SID reviews a task: its record says so (`review`), so the task's forecast sample takes its worker's
 /// profile, not the reviewer's.  Best effort, as the session's own record is.
 async fn mark_review(front: &dyn Host, sid: &str) {
-    use urdr::graph::entity::{self, Changes};
+    use urdr::graph::entity;
     let id = format!("session:{sid}");
     let refused = |e: urdr::graph::WriteError| norn::store::CoordError::Refused(e.to_string());
     let r = front
@@ -188,11 +188,7 @@ async fn mark_review(front: &dyn Host, sid: &str) {
             let found = entity::by_id(tx.sql(), &id)
                 .map_err(|e| norn::store::CoordError::Refused(e.to_string()))?;
             if let Some(e) = found.filter(|e| e.retired_tx.is_none()) {
-                let patch = Changes {
-                    data_patch: Some(json!({"review": true})),
-                    ..Changes::default()
-                };
-                entity::update(tx, e.n, None, patch).map_err(refused)?;
+                norn::recorded::mark(tx, e.n, json!({"review": true})).map_err(refused)?;
             }
             Ok(())
         })
@@ -679,7 +675,7 @@ impl PlanHooks {
         let repo = PathBuf::from(l.job.repo.clone().unwrap_or_default());
         let tree = self.tree_of(front, &repo, job, t, &data).await?;
         let git = front.runs().git();
-        git.prepare(&tree).await.map_err(git_error)?;
+        git.ready_tree(&tree).await.map_err(git_error)?;
         let files = git.diffs(&repo, &tree).await.map_err(git_error)?;
         if files.is_empty() {
             raise_card(
@@ -1088,7 +1084,7 @@ impl PlanHooks {
         let repo = PathBuf::from(l.job.repo.clone().unwrap_or_default());
         let git = front.runs().git();
         let tree = self.tree_of(front, &repo, job, t, &data).await?;
-        let job_tree = job_tree(&repo, job, &tree).await?;
+        let job_tree = job_tree(&*git, &repo, job, &tree).await?;
         if tick::git(
             &job_tree,
             &["merge-base", "--is-ancestor", &tree.branch, "HEAD"],
@@ -1098,7 +1094,7 @@ impl PlanHooks {
         {
             return self.merged(front, job, t).await;
         }
-        git.prepare(&tree).await.map_err(git_error)?;
+        git.ready_tree(&tree).await.map_err(git_error)?;
         // the card a CI or build change waits on: answered yes, the branch is cleared
         let waiting = self.st().gates.get(tid).copied();
         let answer = match waiting {
@@ -1536,22 +1532,26 @@ impl PlanHooks {
 /// The job's own tree, where its branch is checked out (made beside the task trees when absent).  One at a time: two
 /// merges making it at once had the losing `worktree add` remove the winner's folder on its way out, leaving the tree
 /// registered but missing, which every later add refused.  A tree registered but missing is pruned and made again.
-async fn job_tree(repo: &Path, job: &str, tree: &TaskTree) -> Result<PathBuf, Error> {
+async fn job_tree(
+    git: &dyn super::RunGit,
+    repo: &Path,
+    job: &str,
+    tree: &TaskTree,
+) -> Result<PathBuf, Error> {
     let path = tree.path.with_file_name("_job");
-    branch_tree(repo, &format!("job/{job}"), &path)
+    git.branch_tree(repo, &format!("job/{job}"), &path)
         .await
         .map_err(git_error)?;
     Ok(path)
 }
 
-/// BRANCH of REPO checked out at PATH, made when absent (the job's tree; the manager's merges use it too), one
-/// making at a time, a tree registered but missing pruned and made again (see [`job_tree`]).
-pub async fn branch_tree(repo: &Path, branch: &str, path: &Path) -> Result<(), super::GitError> {
-    static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    if path.exists() {
-        return Ok(());
-    }
-    let _one = MAKING.lock().await;
+/// BRANCH of REPO checked out at PATH, made when absent, a tree registered but missing pruned and made again (see
+/// [`job_tree`]).  The caller holds the git's lock ([`super::RunGit::branch_tree`]).
+pub async fn make_branch_tree(
+    repo: &Path,
+    branch: &str,
+    path: &Path,
+) -> Result<(), super::GitError> {
     if path.exists() {
         return Ok(());
     }
@@ -1635,7 +1635,7 @@ async fn start_clash_reviewer(
         .task_worktree(&repo, job, &t.row.n.to_string(), base)
         .await
         .map_err(git_error)?;
-    let cwd = job_tree(&repo, job, &tree).await?;
+    let cwd = job_tree(&*git, &repo, job, &tree).await?;
     let d = c.data.clone().unwrap_or(Value::Null);
     let long = d.get("size").and_then(Value::as_str) == Some("long");
     let has_long = front
@@ -2445,6 +2445,34 @@ mod tests {
             std::fs::create_dir_all(&repo).unwrap();
             sh(&repo, &["init", "-q", "-b", "main"]);
             sh(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+            struct NoPolicy;
+            impl crate::runner::git::GatePolicy for NoPolicy {
+                fn accepted<'a>(
+                    &'a self,
+                    _: &'a TaskTree,
+                ) -> crate::runner::GitFuture<'a, std::collections::BTreeMap<String, String>>
+                {
+                    Box::pin(async { Ok(Default::default()) })
+                }
+                fn ci_config<'a>(
+                    &'a self,
+                    _: &'a TaskTree,
+                    _: runstav::methods::matrix::Facts,
+                ) -> crate::runner::GitFuture<'a, crate::matrix_gate::Gate> {
+                    Box::pin(async {
+                        Err(crate::runner::GitError {
+                            what: "test".into(),
+                            stderr: "no matrix".into(),
+                        })
+                    })
+                }
+            }
+            let git = crate::runner::git::HubGit::new(
+                d.path().join("runs"),
+                crate::runner::TreeMode::Snapshot,
+                Box::new(NoPolicy),
+                None,
+            );
             for i in 0..8 {
                 let job = format!("J{i}");
                 sh(&repo, &["branch", &format!("job/{job}")]);
@@ -2455,14 +2483,17 @@ mod tests {
                     mode: crate::runner::TreeMode::Snapshot,
                 };
                 let (t1, t2) = (tree("1"), tree("2"));
-                let (a, b) = tokio::join!(job_tree(&repo, &job, &t1), job_tree(&repo, &job, &t2));
+                let (a, b) = tokio::join!(
+                    job_tree(&git, &repo, &job, &t1),
+                    job_tree(&git, &repo, &job, &t2)
+                );
                 let (a, b) = (a.unwrap(), b.unwrap());
                 assert_eq!(a, b);
                 assert!(a.join(".git").exists(), "{job}: the tree is there");
                 // its folder gone while git still lists it: made again
                 std::fs::remove_dir_all(&a).unwrap();
                 assert!(
-                    job_tree(&repo, &job, &t1)
+                    job_tree(&git, &repo, &job, &t1)
                         .await
                         .unwrap()
                         .join(".git")

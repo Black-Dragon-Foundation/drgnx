@@ -84,7 +84,7 @@ impl std::ops::Deref for Fx {
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("code")).unwrap();
-    let s = CodeStore::open(&dir.path().join("code/a.db")).unwrap();
+    let s = crate::open_store(&dir.path().join("code/a.db")).unwrap();
     let c = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
     Fx { dir, s, c }
 }
@@ -92,7 +92,7 @@ async fn store() -> Fx {
 impl Fx {
     /// Another repo store over the same cache.
     fn other(&self, id: &str) -> CodeStore {
-        CodeStore::open(&self.dir.path().join(format!("code/{id}.db"))).unwrap()
+        crate::open_store(&self.dir.path().join(format!("code/{id}.db"))).unwrap()
     }
 }
 
@@ -309,7 +309,7 @@ fn a_store_of_another_schema_is_rebuilt() {
             )
             .unwrap();
         }
-        let s = CodeStore::open(&file).unwrap();
+        let s = crate::open_store(&file).unwrap();
         let (tables, schema): (i64, Option<String>) = s
             .handle()
             .read(|c| {

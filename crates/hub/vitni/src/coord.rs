@@ -42,9 +42,10 @@ pub struct Signals {
     pub trail: Notify,
     /// What the proposal tools ask of the records (set once the hub's front is built).
     pub records_tool: std::sync::OnceLock<RecordsTool>,
-    /// Counts the changes that may change what a browser session may reach ([`Signals::answers_changed`]): each
-    /// session's web proxy reads its cells, grants and cards again at once (`ratatoskr::browser::web`).
-    pub answers: tokio::sync::watch::Sender<u64>,
+    /// The hub's change bus (set once the front is built): what may change an answer is a change of the stores `records`
+    /// (a card settled, a grant, a matrix override), `settings` (what is in effect) or `presence` (the away flag), which
+    /// [`Signals::follow_answers`] follows.
+    pub bus: std::sync::OnceLock<straumr::Bus>,
 }
 
 /// The conflict tools' door into the records: the conflicted record's ID, `None` to read it or `Some(keep_file)` to
@@ -82,10 +83,22 @@ impl Signals {
         self.deliver.notify_one();
     }
 
-    /// What the user answered may have changed: a write of theirs (a card settled, a grant made or revoked, a plan's or
-    /// a project's matrix override), the settings in effect, or the away flag.  Every web proxy reads again.
-    pub fn answers_changed(&self) {
-        self.answers.send_modify(|n| *n += 1);
+    /// A subscription, from now on, to every change that may change what the user answered: a write to the records (a card
+    /// settled, a grant made or revoked, a plan's or a project's matrix override), the settings in effect, or the away
+    /// flag.  Every web proxy and grant asker reads again on each (`einherjar::web`).  Without a bus (a test's signals) it
+    /// follows nothing.
+    pub fn follow_answers(&self) -> straumr::Subscription {
+        let Some(bus) = self.bus.get() else {
+            // no bus: a bus of its own that nothing publishes on, so the subscription waits for ever
+            return straumr::Bus::new(straumr::Limits::default()).subscribe([]);
+        };
+        let wanted = ["records", "settings", "presence"];
+        // from the heads as they are: no resync to read an answer that was read already
+        let cursors = bus
+            .heads()
+            .into_iter()
+            .filter(|c| wanted.contains(&c.store.as_str()));
+        bus.subscribe(cursors)
     }
 
     /// The transactions the front's methods committed since the hub started.
@@ -118,9 +131,6 @@ impl Writer {
         let r = self.db.write(tx_meta(caller, method), f).await;
         if r.is_ok() {
             self.signals.wrote();
-            if caller.class == Class::User || matches!(method, "cards/settle" | "graph/grants") {
-                self.signals.answers_changed();
-            }
         }
         r
     }

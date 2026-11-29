@@ -6,11 +6,10 @@
 //! the nodes starting on one line the largest stays, on a tie the more specific kind (the higher number): the rule of
 //! Nidhogg's line model for the editor's own parser, so both sources give one file the same ranges.
 
+use super::parsers::ParserSet;
 use super::ts::Kind;
-use super::{registry, worker};
 use crate::Lang;
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
 use tree_sitter::{CaptureQuantifier, Query, QueryCursor, StreamingIterator, Tree};
 
 /// The fold kinds, at their numbers in the line model (`@fold` is `block`).
@@ -153,7 +152,7 @@ pub fn one_a_line(mut folds: Vec<Fold>) -> Vec<Fold> {
 }
 
 /// The `queries/folds.scm` of each built-in kind's pack.
-fn folds_source(kind: Kind) -> &'static str {
+pub(super) fn folds_source(kind: Kind) -> &'static str {
     macro_rules! folds {
         ($p:literal) => {
             include_str!(concat!("../../../../../packs/", $p, "/queries/folds.scm"))
@@ -174,49 +173,10 @@ fn folds_source(kind: Kind) -> &'static str {
     }
 }
 
-/// KIND's fold query, built on first use once its grammar is there (none while it is not; a pack whose `folds.scm` does
-/// not compile against its grammar is said once and folds by indentation).
-fn query(kind: Kind) -> Option<&'static FoldQuery> {
-    static QUERIES: Mutex<Vec<(Kind, &'static FoldQuery)>> = Mutex::new(Vec::new());
-    let mut all = saman::lock(&QUERIES);
-    if let Some((_, q)) = all.iter().find(|(k, _)| *k == kind) {
-        return Some(q);
-    }
-    let language = registry::language(kind)?;
-    match FoldQuery::folds(&language, folds_source(kind)) {
-        Ok(q) => {
-            let q: &'static FoldQuery = Box::leak(Box::new(q));
-            all.push((kind, q));
-            Some(q)
-        }
-        Err(e) => {
-            registry::say_pack(
-                registry::pack_name(kind),
-                &format!("its folds.scm does not build: {e}"),
-            );
-            None
-        }
-    }
-}
-
-/// Every built-in kind's fold query compiled (a test checks each against its grammar), or why not.
-pub fn check_all() -> Vec<(&'static str, villa::Result<()>)> {
-    Kind::ALL
-        .iter()
-        .map(|k| {
-            let r = match registry::language(*k) {
-                None => Err(villa::Error::unavailable("its grammar is not built")),
-                Some(l) => FoldQuery::folds(&l, folds_source(*k)).map(|_| ()),
-            };
-            (registry::pack_name(*k), r)
-        })
-        .collect()
-}
-
-/// The fold ranges of TEXT of PATH (language LANG), by its pack's grammar: here for a built-in pack, in its worker for a
-/// fetched one. None for a file no tree-sitter pack parses (Lisp, Org, Markdown and plain text fold by the editor's own
-/// rules) or one that does not parse.
-pub fn of_file(path: &str, lang: Lang, text: &str) -> Option<Vec<Fold>> {
+/// The fold ranges of TEXT of PATH (language LANG), by its pack's grammar in the set SET: here for a built-in pack, in its
+/// worker for a fetched one. None for a file no tree-sitter pack parses (Lisp, Org, Markdown and plain text fold by the
+/// editor's own rules) or one that does not parse.
+pub fn of_file(set: &ParserSet, path: &str, lang: Lang, text: &str) -> Option<Vec<Fold>> {
     let kind = match lang {
         Lang::Rust => Kind::Rust,
         Lang::C => Kind::C,
@@ -229,16 +189,13 @@ pub fn of_file(path: &str, lang: Lang, text: &str) -> Option<Vec<Fold>> {
         Lang::Go => Kind::Go,
         Lang::Java => Kind::Java,
         Lang::Csharp => Kind::Csharp,
-        Lang::Text => {
-            let pack = worker::claims(path)?;
-            return worker::folds(&pack, text).ok();
-        }
+        Lang::Text => return set.claims(path)?.folds(text).ok(),
         _ => return None,
     };
-    let q = query(kind)?;
-    let language = registry::language(kind)?;
+    let q = set.folds(kind)?;
+    let language = set.language(kind)?;
     let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&language).ok()?;
+    parser.set_language(language).ok()?;
     let tree = parser.parse(text, None)?;
     Some(q.ranges(&tree, text))
 }
@@ -262,14 +219,16 @@ mod tests {
 
     #[test]
     fn every_pack_folds_scm_compiles_against_its_grammar() {
-        for (pack, r) in check_all() {
+        let set = super::super::parsers::set_from_env();
+        for (pack, r) in set.check_queries() {
             assert!(r.is_ok(), "{pack}: {r:?}");
         }
     }
 
     #[test]
     fn a_tags_scm_folds_its_definitions() {
-        let language = registry::language(Kind::Rust).expect("the Rust grammar");
+        let set = super::super::parsers::set_from_env();
+        let language = set.language(Kind::Rust).expect("the Rust grammar").clone();
         let q =
             FoldQuery::from_tags(&language, super::super::refs::tags_source(Kind::Rust)).unwrap();
         let text = "struct A {\n    x: i32,\n}\n\nfn f() {\n    g();\n}\n";
@@ -284,7 +243,8 @@ mod tests {
     /// What Nidhogg's runner would read otherwise (a capture it ignores, a predicate it fails) is refused here.
     #[test]
     fn a_fold_query_keeps_to_its_captures_and_predicates() {
-        let rust = registry::language(Kind::Rust).expect("the Rust grammar");
+        let set = super::super::parsers::set_from_env();
+        let rust = set.language(Kind::Rust).expect("the Rust grammar").clone();
         let ok = r#"((function_item name: (identifier) @_n) @fold.test (#match? @_n "^test") (#not-eq? @_n "x"))
                     ((function_item name: (identifier) @_n) @fold (#any-of? @_n "a" "b") (#not-match? @_n "c"))"#;
         assert!(FoldQuery::folds(&rust, ok).is_ok());

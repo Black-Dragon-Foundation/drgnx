@@ -512,8 +512,8 @@ fn build_builtin(
 /// `packs install [PACK…]`: the grammars of the built-in packs PACKS (the hub's eleven when none is named, less the
 /// ones the lock says you removed) built by the pack job into `<data>/grammars/NAME/COMMIT/`, and the lock
 /// `<config>/drgnx.lock.eld` written with them ([`merged_lock`]). It needs git, the network and a C compiler, as the
-/// job does. The hub reads the lock at start: the next start parses with them, and the code index parses its files
-/// again (its language stamp moved).
+/// job does. A running hub is then told to read the packs again (`search/packs-reload`); one not running reads the lock
+/// when it starts. Either way the code index parses its files again (its language stamp moved).
 fn install(env: &runstav::paths::Env, packs: &[String]) -> i32 {
     let run = || -> villa::Result<(usize, PathBuf)> {
         let grammars = runstav::paths::data_dir(env).join("grammars");
@@ -546,16 +546,35 @@ fn install(env: &runstav::paths::Env, packs: &[String]) -> i32 {
     };
     match run() {
         Ok((n, lock)) => {
-            annall::out_line(&format!(
-                "installed {n} grammars ({}); the hub parses with them from its next start: ratatoskr stop, then ratatoskr ensure",
-                lock.display()
-            ));
+            annall::out_line(&format!("installed {n} grammars ({})", lock.display()));
+            annall::out_line(&reload_line(env));
             0
         }
         Err(e) => {
             annall::err_line(&format!("packs install: {e}"));
             1
         }
+    }
+}
+
+/// Tells a running hub to read the packs again (`search/packs-reload`, explicit: nothing watches the lock) and says what
+/// happened. No hub running is not a failure: it reads the lock when it starts.
+fn reload_line(env: &runstav::paths::Env) -> String {
+    let call =
+        crate::client::Client::user(env, std::time::Duration::from_secs(5)).and_then(|mut c| {
+            c.call(
+                "search/packs-reload",
+                serde_json::json!({}),
+                std::time::Duration::from_secs(120),
+            )
+        });
+    match call {
+        Ok(v) if v.as_bool() == Some(true) => {
+            "the running hub parses with them now; its code indexes parse their files again"
+                .to_owned()
+        }
+        Ok(_) => "the running hub already parsed with them".to_owned(),
+        Err(_) => "no hub is running to tell; it reads them when it starts".to_owned(),
     }
 }
 

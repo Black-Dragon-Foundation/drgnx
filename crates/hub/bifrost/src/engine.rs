@@ -173,6 +173,9 @@ struct Tapped {
     chunks: usize,
 }
 
+/// When a provider's missing keys were last named: a [`stund::Pace`] on the event, not a cache of anything.
+type Told = stund::Pace;
+
 /// The gateway: what every listener of one hub shares.
 pub struct Gateway {
     registry: Arc<dyn Registry>,
@@ -182,7 +185,7 @@ pub struct Gateway {
     events: mpsc::UnboundedSender<GatewayEvent>,
     upstream: Upstream,
     /// Provider id → when [`GatewayEvent::NeedKeys`] last named it.
-    told: Mutex<HashMap<String, Instant>>,
+    told: Mutex<HashMap<String, Told>>,
     /// Request body bytes taken, and provider body bytes passed on, since start ([`Gateway::traffic`]).
     bytes_in: AtomicU64,
     bytes_out: Arc<AtomicU64>,
@@ -691,13 +694,10 @@ impl Gateway {
         let now = Instant::now();
         {
             let mut told = saman::lock(&self.told);
-            if told
-                .get(id)
-                .is_some_and(|at| now.duration_since(*at) < NEED_KEYS_EVERY)
-            {
+            if told.get(id).is_some_and(|t| !t.ready(now, NEED_KEYS_EVERY)) {
                 return;
             }
-            told.insert(id.to_owned(), now);
+            told.insert(id.to_owned(), Told::sent_at(now));
         }
         self.emit(GatewayEvent::NeedKeys {
             providers: vec![id.to_owned()],

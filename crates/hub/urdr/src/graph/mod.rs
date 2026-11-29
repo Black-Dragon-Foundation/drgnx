@@ -26,6 +26,7 @@ pub mod guard;
 pub mod hist;
 pub mod link;
 pub mod pool;
+pub mod publish;
 pub mod schema;
 pub mod search;
 pub mod sqlro;

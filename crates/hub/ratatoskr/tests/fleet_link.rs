@@ -122,7 +122,7 @@ const READY_CAT: [&str; 3] = ["sh", "-c", "echo ready; exec cat"];
 /// The next line on R, without its newline.
 async fn line<R: AsyncBufRead + Unpin>(r: &mut R) -> String {
     let mut s = String::new();
-    let n = tokio::time::timeout(READ_BOUND, r.read_line(&mut s))
+    let n = stund::real::timeout(READ_BOUND, r.read_line(&mut s))
         .await
         .expect("a line within the bound")
         .unwrap();
@@ -424,7 +424,7 @@ exec sleep 600
             unsafe { std::env::set_var("PATH", &path) };
             let t = OpensshTransport::new(h.runtime());
             let r = runner(&["cat"], &["cat"], &["cat"]);
-            let opened = tokio::time::timeout(Duration::from_secs(60), t.open(&r)).await;
+            let opened = stund::real::timeout(Duration::from_secs(60), t.open(&r)).await;
             unsafe { std::env::set_var("PATH", &old) };
             let want = LinkError::NeedsLogin(Login::TailscaleCheck {
                 url: Some("https://login.example.invalid/a/0123abcd".into()),

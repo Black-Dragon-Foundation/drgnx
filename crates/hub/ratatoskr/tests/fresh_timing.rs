@@ -101,6 +101,7 @@ fn engine() -> Arc<LocalEngine> {
         systemd: None,
         hold: None,
         free: Some(Arc::new(ratatoskr::search::engine_hold::free_native)),
+        devices: Default::default(),
         keep_warm: ratatoskr::search::engine::KeepWarm::OnDemand,
     }))
 }
@@ -202,9 +203,11 @@ fn edit_to_vector_and_engine_start() {
         let e = engine();
         let p = Project::open(ProjectSpec {
             root: root.clone(),
+            caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders: Vec::new(),
             power_root: PathBuf::from("/nonexistent"),

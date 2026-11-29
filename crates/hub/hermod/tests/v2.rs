@@ -73,7 +73,7 @@ async fn open(conn: &Conn) -> hermod::SessionId {
 }
 
 async fn next(rx: &mut Receiver<Event>) -> Event {
-    tokio::time::timeout(Duration::from_secs(10), rx.recv())
+    stund::real::timeout(Duration::from_secs(10), rx.recv())
         .await
         .expect("an event in time")
         .expect("the channel is open")
@@ -224,7 +224,7 @@ fn v2_exit_mid_turn_ends_the_turn() {
         );
         let (conn, _rx) = start(&script(&rest)).await;
         let sid = open(&conn).await;
-        let r = tokio::time::timeout(Duration::from_secs(10), conn.prompt(&sid, text("hi"), None))
+        let r = stund::real::timeout(Duration::from_secs(10), conn.prompt(&sid, text("hi"), None))
             .await
             .expect("the turn ends");
         assert!(matches!(r, Err(Error::Closed)), "{r:?}");

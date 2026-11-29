@@ -12,7 +12,9 @@ use regex::bytes::Regex;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
+
+use stund::real::Instant;
 
 /// The blocks the scan reads.
 pub const BLOCK: usize = 4 << 20;

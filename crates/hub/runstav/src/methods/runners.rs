@@ -1,7 +1,7 @@
 //! The runners' methods (runners plan, Task 19; `docs/guide/runners.md`, `docs/develop/hub.md`, "Runners: the
 //! registry"): the machines that run the hub's jobs, kept in the hub's registry.  Every method is the user's but
 //! `runners/disk`, which an agent may read: an agent can't add, bench or remove a machine, reclaim its disk or pin an
-//! item there.  The event `runners-changed` carries the list again when it changed.
+//! item there.  A change of the list is a `bus/change` of the store `runners` (docs/develop/bus.md); `runners/list` is the read.
 
 use super::{Empty, invalid, method};
 use crate::registry::Method;
@@ -230,7 +230,7 @@ pub struct Runner {
     pub stale_bundle: Option<String>,
 }
 
-/// `runners/list`'s answer, and the data of `runners-changed`.
+/// `runners/list`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Runners {

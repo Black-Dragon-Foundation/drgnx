@@ -572,6 +572,13 @@ fn eval_fingerprint(model_id: &str, dims: usize) -> (String, String) {
     (hex, record)
 }
 
+/// The parser set an evaluation chunks with: the machine's lock and grammars, as the hub's start would load them.
+fn eval_parsers() -> std::sync::Arc<hrafn::chunk::Parsers> {
+    std::sync::Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(
+        &runstav::paths::Env::process(),
+    )))
+}
+
 /// A scratch folder of this process under the temporary directory.
 fn scratch(what: &str) -> PathBuf {
     std::env::temp_dir().join(format!("hrafn-eval-{what}-{}", std::process::id()))
@@ -581,8 +588,8 @@ fn gen_sets(root: &Path, out: Option<PathBuf>) -> villa::Result<String> {
     let rt = runtime()?;
     let state = scratch("gen");
     std::fs::create_dir_all(&state).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store =
-        CodeStore::open(&state.join("code.db")).map_err(|e| villa::Error::io(e.to_string()))?;
+    let store = CodeStore::open_scratch(&state, eval_parsers())
+        .map_err(|e| villa::Error::io(e.to_string()))?;
     let rows = rt.block_on(async {
         index(&store, root, &[]).await?;
         eval::generate(root, &GitCli, &store)
@@ -814,8 +821,8 @@ fn dump_chunks(
     let rt = runtime()?;
     let state_dir = state.unwrap_or_else(|| scratch("dump"));
     std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store =
-        CodeStore::open(&state_dir.join("code.db")).map_err(|e| villa::Error::io(e.to_string()))?;
+    let store = CodeStore::open_scratch(&state_dir, eval_parsers())
+        .map_err(|e| villa::Error::io(e.to_string()))?;
     let (fp, record) = eval_fingerprint("dump-chunks", 0);
     let cache = VectorCache::open_writer(&state_dir.join("vectors"), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -921,8 +928,8 @@ fn run_set(
     }
     let state_dir = state.clone().unwrap_or_else(|| scratch("run"));
     std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store =
-        CodeStore::open(&state_dir.join("code.db")).map_err(|e| villa::Error::io(e.to_string()))?;
+    let store = CodeStore::open_scratch(&state_dir, eval_parsers())
+        .map_err(|e| villa::Error::io(e.to_string()))?;
     // the vectors in STATE's cache, the source's own (a second writer, a hub on the same state, is refused)
     let (fp, record) = eval_fingerprint(&model_id, dims);
     let cache = VectorCache::open_writer(&state_dir.join("vectors"), &fp, &record)

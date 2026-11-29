@@ -138,7 +138,7 @@ impl Conn {
         saman::spawn("hermod-watchdog", async move {
             let status = child.wait().await.ok().flatten();
             let mut reader = reader;
-            if tokio::time::timeout(DRAIN, &mut reader).await.is_err() {
+            if stund::real::timeout(DRAIN, &mut reader).await.is_err() {
                 drop(reader);
             }
             sh.closed.send_replace(true);
@@ -258,7 +258,7 @@ impl Sent<'_> {
     async fn answer(self, method: &str, deadline: Option<Duration>) -> Answer {
         let wait = async { self.answer.await.unwrap_or(Err(Error::Closed)) };
         match deadline {
-            Some(d) => tokio::time::timeout(d, wait)
+            Some(d) => stund::real::timeout(d, wait)
                 .await
                 .unwrap_or_else(|_| Err(Error::Deadline(method.to_string()))),
             None => wait.await,

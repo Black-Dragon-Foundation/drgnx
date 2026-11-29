@@ -481,7 +481,7 @@ pub async fn fork_conversation(
 
 /// The `forked_from` link of session NEW to T's session, with the step and the level; best effort.
 async fn link_fork(front: &dyn Host, caller: &Caller, new: &str, t: &Target, level: RestoreLevel) {
-    use urdr::graph::{entity, link};
+    use urdr::graph::entity;
     let (new, src) = (format!("session:{new}"), format!("session:{}", t.sid));
     let data = serde_json::json!({"seq": t.seq, "level": level});
     let r = front
@@ -494,7 +494,7 @@ async fn link_fork(front: &dyn Host, caller: &Caller, new: &str, t: &Target, lev
                 ns.push(e.ok_or_else(|| refused(format!("no entity {id}")))?.n);
             }
             let origin = entity::Origin::Recorded;
-            link::add(tx, ns[0], "forked_from", ns[1], Some(data), origin, None)
+            norn::recorded::link_with(tx, ns[0], "forked_from", ns[1], data, origin)
                 .map_err(|e| refused(e.to_string()))?;
             Ok(())
         })

@@ -56,16 +56,23 @@ fn a_dot_h_is_cpp_when_its_text_is_and_c_otherwise() {
     let long = format!("/*{}*/\nclass Late {{}};\n", "x".repeat(5000));
     assert_eq!(classify("late.h", long.as_bytes()).0, Lang::Cpp);
     // and a C header chunks as C, a C++ header as C++ (symbols differ: a class is a symbol only in C++)
-    let (_, cs) = chunk_file("a.h", Lang::C, false, c_header, BUDGET);
+    let (_, cs) = chunk_file(crate::set(), "a.h", Lang::C, false, c_header, BUDGET);
     assert!(cs.iter().all(|s| s.kind != "class"));
-    let (_, ps) = chunk_file("b.h", Lang::Cpp, false, cpp_headers[2], BUDGET);
+    let (_, ps) = chunk_file(
+        crate::set(),
+        "b.h",
+        Lang::Cpp,
+        false,
+        cpp_headers[2],
+        BUDGET,
+    );
     assert!(ps.iter().any(|s| s.name == "Cache" && s.kind == "class"));
 }
 
 #[test]
 fn cpp_symbols_classes_templates_namespaces_methods_and_macros() {
     let text = fixture("cache.cpp");
-    let (_, symbols) = chunk_file("cache.cpp", Lang::Cpp, false, &text, BUDGET);
+    let (_, symbols) = chunk_file(crate::set(), "cache.cpp", Lang::Cpp, false, &text, BUDGET);
     let got: Vec<(String, String)> = symbols
         .iter()
         .map(|s| (s.name.clone(), s.kind.clone()))
@@ -112,7 +119,7 @@ fn cpp_symbols_classes_templates_namespaces_methods_and_macros() {
 #[test]
 fn a_template_specializations_name_is_the_templates() {
     let text = "template <typename T>\nstruct Hash {};\n\ntemplate <>\nstruct Hash<int*> {\n  int v;\n};\n\ntemplate <typename P, typename D>\nclass Random<Ptr<P>*, D> {};\n";
-    let (_, symbols) = chunk_file("a.cc", Lang::Cpp, false, text, BUDGET);
+    let (_, symbols) = chunk_file(crate::set(), "a.cc", Lang::Cpp, false, text, BUDGET);
     let got: Vec<(&str, &str)> = symbols
         .iter()
         .map(|s| (s.name.as_str(), s.kind.as_str()))
@@ -126,7 +133,7 @@ fn a_template_specializations_name_is_the_templates() {
 #[test]
 fn cpp_references_are_calls_constructions_and_bases() {
     let text = "struct B : Base {\n  void f() {\n    bee(1);\n    obj.cee();\n    ns::dee();\n    new Eff(2);\n    gee<int>(3);\n  }\n};\n";
-    let (_, _, refs) = chunk_file_refs("a.cpp", Lang::Cpp, false, text, BUDGET);
+    let (_, _, refs) = chunk_file_refs(crate::set(), "a.cpp", Lang::Cpp, false, text, BUDGET);
     let mut names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
     names.sort();
     assert_eq!(names, ["Base", "Eff", "bee", "cee", "dee", "gee"]);
@@ -135,7 +142,7 @@ fn cpp_references_are_calls_constructions_and_bases() {
 #[test]
 fn cpp_chunks_and_their_vector_keys_stay_as_designed() {
     let text = fixture("cache.cpp");
-    let (chunks, symbols) = chunk_file("cache.cpp", Lang::Cpp, false, &text, BUDGET);
+    let (chunks, symbols) = chunk_file(crate::set(), "cache.cpp", Lang::Cpp, false, &text, BUDGET);
     let mut out = String::new();
     for c in &chunks {
         let key: String = embed_text_and_key(c)

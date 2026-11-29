@@ -196,20 +196,19 @@ fn index_locked(root: &Path) -> bool {
     dir.join("index.lock").exists()
 }
 
-/// `<state>/code/<id>.db`.
-pub fn store_path(state: &Path, id: &str) -> PathBuf {
-    state.join("code").join(format!("{id}.db"))
-}
-
 /// What a project is opened with.
 pub struct ProjectSpec {
     /// Any checkout of the project: a linked worktree means its main checkout.
     pub root: PathBuf,
     /// The hub's state directory.
     pub state: PathBuf,
+    /// The state's vector caches, shared by every project of it.
+    pub caches: Arc<Caches>,
     /// HOME and the config directory, for the deny-list.
     pub home: PathBuf,
     pub config_dir: PathBuf,
+    /// The hub's parser set holder: the store's passes chunk with the set in use at each pass.
+    pub parsers: Arc<hrafn::chunk::Parsers>,
     /// The project's user layer (`search.rules`) and `search.off`, as the hub resolved them. The repo's
     /// layer (`.drgnx/search.toml`) is read at every listing, not here.
     pub config: Config,
@@ -277,7 +276,7 @@ pub enum Tier2 {
     /// The last pass failed; tried again at RETRY_AT (the hub's clock), or at the next change.
     Failed {
         reason: Fault,
-        retry_at: Option<tokio::time::Instant>,
+        retry_at: Option<stund::Instant>,
     },
 }
 
@@ -356,14 +355,14 @@ struct Live {
     busy: bool,
     /// A check was asked for while one ran: it runs again after.
     again: bool,
-    checked: Option<tokio::time::Instant>,
+    checked: Option<stund::Pace>,
     checks: u64,
     last: Option<hrafn::overlay::Seed>,
 }
 
 #[derive(Default)]
 struct Gate {
-    hold_until: Option<tokio::time::Instant>,
+    hold_until: Option<stund::Instant>,
     /// A task waits for the hold to end.
     timer: bool,
 }
@@ -405,7 +404,11 @@ struct Inner {
     /// [`Inner::tier2_state`] as of its inputs' last change, sent to every reader.
     status: watch::Sender<Status>,
     tier1: tokio::sync::Mutex<()>,
-    events: Mutex<Option<Receiver<WatchEvent>>>,
+    /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
+    /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
+    events: Mutex<Option<Vec<WatchEvent>>>,
+    /// Counts the events pushed: each waiter holds a receiver, and one that sees it change takes [`Inner::events`].
+    arrived: watch::Sender<u64>,
     /// The project's one watcher, which more trees (worktrees) join.
     watcher: Mutex<Option<Arc<hrafn::ProjectWatch>>>,
     /// Others reading the same events (the edit history): each event is copied to them as `tick` takes it.
@@ -419,7 +422,7 @@ struct Inner {
     /// The sequence of the saves the main checkout's watcher gave (it only grows): a save's, and a pass's mark.
     save_seq: std::sync::atomic::AtomicU64,
     /// When the trees were last swept.
-    swept: Mutex<Option<tokio::time::Instant>>,
+    swept: Mutex<Option<stund::Instant>>,
     /// Directories Hrafn watches at most: half of `max_user_watches`.
     watch_budget: Mutex<Option<usize>>,
     /// What the base's last listing read: the next reads and hashes only the files whose status moved.
@@ -467,10 +470,6 @@ impl Project {
         if let RootVerdict::Denied { why } = deny.check_root(&root) {
             return Err(ProjectError::Denied(why));
         }
-        let path = store_path(&spec.state, &id);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         // the base: another checkout of this project when the setting names one, else the main checkout
         let base = match spec.base {
             Some(b) => {
@@ -493,7 +492,7 @@ impl Project {
             }
             None => root.clone(),
         };
-        let store = CodeStore::open(&path)?;
+        let store = CodeStore::open_project(&spec.state, &id, spec.parsers)?;
         // another base: the base is built again from it, and every tree re-seeds against it
         let named = base.to_string_lossy().into_owned();
         if store.meta_get(META_BASE_ROOT).await?.as_deref() != Some(named.as_str()) {
@@ -516,7 +515,7 @@ impl Project {
                 base,
                 id,
                 store,
-                caches: Caches::shared(&spec.state),
+                caches: spec.caches,
                 held: Mutex::new(HashMap::new()),
                 deny,
                 config: spec.config,
@@ -541,6 +540,7 @@ impl Project {
                 status,
                 tier1: tokio::sync::Mutex::new(()),
                 events: Mutex::new(None),
+                arrived: watch::channel(0).0,
                 watcher: Mutex::new(None),
                 taps: Mutex::new(Vec::new()),
                 trees: Mutex::new(HashMap::new()),
@@ -608,9 +608,28 @@ impl Project {
     /// tier 2 already waiting with no watcher waits for a wake alone (no timer), so the watcher wakes it: it looks
     /// again and settles the saves from now on.
     pub fn watch(&self, w: Arc<hrafn::ProjectWatch>) {
+        let rx = hrafn::Watch::events(&*w);
         {
             let mut e = saman::lock(&self.inner.events);
-            *e = Some(hrafn::Watch::events(&*w));
+            *e = Some(Vec::new());
+        }
+        // the watcher's stream is read by one thread that owns the blocking read; each event is pushed to the project
+        // and wakes whoever waits on [`Inner::arrived`]. It ends with the stream (the watcher dropped) or the project.
+        let weak = Arc::downgrade(&self.inner);
+        if let Err(e) = saman::spawn_thread("search:watch", move || {
+            while let Ok(ev) = rx.recv() {
+                let Some(inner) = weak.upgrade() else { return };
+                {
+                    let mut held = saman::lock(&inner.events);
+                    held.get_or_insert_with(Vec::new).push(ev);
+                }
+                inner.arrived.send_modify(|n| *n += 1);
+            }
+        }) {
+            tracing::warn!(
+                "search: the watcher of {} is not read: {e}",
+                self.inner.root.display()
+            );
         }
         self.inner.wake.notify_one();
         {
@@ -680,6 +699,17 @@ impl Project {
             self.resume().await?;
         }
         Ok(r)
+    }
+
+    /// Changes when the watcher pushed an event: tier 1's driver waits on it, then [`tick`](Self::tick)s.
+    pub fn arrivals(&self) -> watch::Receiver<u64> {
+        self.inner.arrived.subscribe()
+    }
+
+    /// How long until [`tick`](Self::tick) has something to do by time alone: the quiet period a save or a git change
+    /// still has to run, a failed pass's retry, or the worktree sweep. None when only an event or a query can start it.
+    pub async fn tick_in(&self) -> Result<Option<Duration>, ProjectError> {
+        self.inner.tick_in().await
     }
 
     /// Tier 1 when the watcher's events are due (or the index was never built).
@@ -846,7 +876,12 @@ impl Project {
                         }
                     };
                     match wait {
-                        Some(d) => clock::sleep(d).await,
+                        // the hold is a deadline that typing moves: waited out, then looked at again
+                        Some(d) => {
+                            stund::Schedule::every("the typing hold's end", d)
+                                .next()
+                                .await
+                        }
                         None => break,
                     }
                 }
@@ -887,6 +922,14 @@ impl Project {
         }
         self.inner.restate();
         self.inner.wake.notify_one();
+    }
+
+    /// The project's index is the owner of `hrafn/<project id>` on BUS: each snapshot it publishes from now on is one
+    /// change there (data-flow design §3).
+    pub async fn publish_to(&self, bus: straumr::Bus) -> Result<(), ProjectError> {
+        let name = format!("hrafn/{}", self.inner.id);
+        self.inner.store.publish_to(bus, &name).await?;
+        Ok(())
     }
 
     /// The tokenizer the chunks are fitted to (the local engine's, when it is this project's source; none: the byte
@@ -1062,7 +1105,7 @@ impl Project {
             _ => {
                 // every query checks it, never a reading of the last seconds: while a check runs, one more runs
                 // after it (an edit during the check is in the next)
-                inner.live(t, |l| l.checked = Some(now));
+                inner.live(t, |l| l.checked = Some(stund::Pace::sent_at(now)));
                 inner.start(t, Job::Check) || inner.live(t, |l| l.busy)
             }
         };
@@ -1726,6 +1769,27 @@ impl Inner {
         Ok(out)
     }
 
+    /// How long until a save or a git change taken has settled, or a failed pass retries (what the store says is due
+    /// by time alone).
+    async fn quiet_in(&self) -> Result<Option<Duration>, ProjectError> {
+        let base = self.base.clone();
+        let locked = clock::blocking(move || index_locked(&base))
+            .await
+            .map_err(io::Error::other)?;
+        // never sooner than one quiet period: a pass that failed to clear what is due is not tried again at once
+        Ok(hrafn::state::due_in(&self.store, now_ms(), &SETTLE, locked)
+            .await?
+            .map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(0)).max(SAVE_DEBOUNCE)))
+    }
+
+    /// How long until the events taken have something due by time alone ([`Project::tick_in`]).
+    async fn tick_in(&self) -> Result<Option<Duration>, ProjectError> {
+        let quiet = self.quiet_in().await?;
+        let sweep = (*saman::lock(&self.swept))
+            .map(|t| TREE_SWEEP.saturating_sub(clock::now().saturating_duration_since(t)));
+        Ok([quiet, sweep].into_iter().flatten().min())
+    }
+
     /// The watcher's events that came (copied to the taps): the worktrees' go to their overlays (an overflow lost events
     /// of every tree), the main checkout's into the store (a save's path dirty, a git change or an overflow a pass over
     /// everything due). The pass the store says is due now, if any.
@@ -1735,8 +1799,8 @@ impl Inner {
         let (mut saves, mut git) = (BTreeSet::new(), false);
         {
             let events: Vec<WatchEvent> = saman::lock(&self.events)
-                .as_ref()
-                .map_or_else(Vec::new, |rx| rx.try_iter().collect());
+                .as_mut()
+                .map_or_else(Vec::new, std::mem::take);
             {
                 let mut taps = saman::lock(&self.taps);
                 taps.retain(|t| events.iter().all(|e| t.send(e.clone()).is_ok()));
@@ -1995,7 +2059,8 @@ impl Inner {
             .get_or_try_init(|| async {
                 let path = super::history::history_path(&self.state_dir, &self.id);
                 let root = self.root.clone();
-                let h = clock::blocking(move || History::open(&path, &root))
+                let parsers = self.store.parsers().clone();
+                let h = clock::blocking(move || History::open(&path, &root, parsers))
                     .await
                     .map_err(io::Error::other)??;
                 Ok::<_, ProjectError>(Arc::new(h))
@@ -2391,11 +2456,12 @@ impl Inner {
     /// waiting (a refresh, `index now` read before its wake), so one that finds nothing to do leaves tier 2 where it
     /// is, idle, and ends an `index now`, rather than taking it back to its gates.
     ///
-    /// A watched project's saves are its own to settle here (Hrafn Task 35): every [`SAVE_DEBOUNCE`] the watcher's
-    /// events are taken, and a save that has settled is refreshed at once (its keys are the dirty set), with no tick
-    /// from outside.
+    /// A watched project's saves are its own to settle here (Hrafn Task 35): the watcher's events are taken as they
+    /// arrive, and a save that has settled (its quiet period run, [`Inner::quiet_in`]) is refreshed at once (its keys
+    /// are the dirty set), with no tick from outside.
     async fn until_missing(self: &Arc<Self>, due: Option<Duration>) {
         let end = due.map(|d| clock::now() + d);
+        let mut arrivals = self.arrived.subscribe();
         loop {
             // read twice: here only to choose how long to wait, after the wait for whether to take events (a watcher
             // set while this waited has events a wake's round must take)
@@ -2404,22 +2470,26 @@ impl Inner {
             if left.is_some_and(|l| l.is_zero()) {
                 return;
             }
-            let poll = match (watching, left) {
-                (true, Some(l)) => Some(l.min(SAVE_DEBOUNCE)),
-                (true, None) => Some(SAVE_DEBOUNCE),
-                (false, l) => l,
+            // the watcher's event wakes it; by time alone only the quiet period a taken event still has to run, and DUE
+            let quiet = if watching {
+                self.quiet_in().await.ok().flatten()
+            } else {
+                None
             };
-            let woken = match poll {
-                Some(d) => {
-                    tokio::select! {
-                        () = self.wake.notified() => true,
-                        () = clock::sleep(d) => false,
+            let timer = [left, quiet].into_iter().flatten().min();
+            let woken = tokio::select! {
+                () = self.wake.notified() => true,
+                () = async {
+                    match timer {
+                        Some(d) => clock::sleep(d).await,
+                        None => std::future::pending().await,
                     }
-                }
-                None => {
-                    self.wake.notified().await;
-                    true
-                }
+                } => false,
+                () = async {
+                    if !watching || arrivals.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                } => false,
             };
             let watched = saman::lock(&self.events).is_some();
             if watched {

@@ -380,8 +380,14 @@ async fn hold_all(
         if open_ids.contains(&id) {
             continue;
         }
-        let path = caches.state().join("code").join(format!("{id}.db"));
-        let store = joined(crate::clock::blocking(move || CodeStore::open(&path)).await)??;
+        // opened only to report its keys: nothing here chunks, so no parsers
+        let state = caches.state().to_path_buf();
+        let store = joined(
+            crate::clock::blocking(move || {
+                CodeStore::open_project(&state, &id, Arc::new(hrafn::chunk::Parsers::text_only()))
+            })
+            .await,
+        )??;
         let held = hrafn::hold(&store, cache, Path::new(""), now_ms).await;
         joined(crate::clock::blocking(move || store.shutdown()).await)?;
         held?;

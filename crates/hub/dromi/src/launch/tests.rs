@@ -74,6 +74,7 @@ impl Fx {
             net,
             sockets: vec![],
             browser: None,
+            resume: None,
         }
     }
 
@@ -403,6 +404,7 @@ fn a_plain_chat_works_in_a_scratch_dir_with_no_home() {
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let spec = fx.spec(&fx.plan(".claude"), &shape);
     assert_eq!(spec.chdir, scratch);
@@ -433,6 +435,7 @@ fn a_chat_is_not_a_worker_and_a_bad_session_id_is_refused() {
         &fx.env(),
         &fx.plan(".claude"),
         &req,
+        None,
         None,
     ));
     assert!(refused.is_err());
@@ -632,6 +635,7 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let plan = fx.plan(".claude");
     let scratch = scratch_dir(&env, &shape.sid).unwrap();
@@ -1142,6 +1146,7 @@ fn a_replayed_launch_sees_the_recording_and_its_scratch_dir() {
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let dirs = spegill::ReplayDirs {
         read: vec!["/rec/run".into(), "/bin/dir".into()],

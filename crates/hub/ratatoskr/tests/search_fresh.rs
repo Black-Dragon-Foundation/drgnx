@@ -239,9 +239,11 @@ async fn fixture(sources: Vec<Arc<dyn Source>>, power_root: &Path, permits: usiz
 async fn open_at(home: &Path, state: &Path, power_root: &Path, permits: usize) -> Project {
     Project::open(ProjectSpec {
         root: home.join("src/p"),
+        caches: ratatoskr::search::caches::Caches::new(state),
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power_root.to_path_buf(),

@@ -142,7 +142,14 @@ fn the_worker_chunks_a_file_exactly_as_the_in_process_chunker_does() {
     let (lib, sha) = lib_of("c-sharp");
     let (mut w, pids) = worker("csharp", "c-sharp", lib, sha, csharp_init());
     let (chunks, symbols, refs) = w.chunk("Cache.cs", false, &text, BUDGET).unwrap();
-    let (c2, s2, r2) = chunk_file_refs("Cache.cs", Lang::Csharp, false, &text, BUDGET);
+    let (c2, s2, r2) = chunk_file_refs(
+        &ratatoskr::parse_worker::test_set(),
+        "Cache.cs",
+        Lang::Csharp,
+        false,
+        &text,
+        BUDGET,
+    );
     assert_eq!(chunks, c2);
     assert_eq!(symbols, s2);
     assert_eq!(refs, r2);
@@ -323,7 +330,13 @@ fn the_worker_finds_and_scans_exactly_as_the_built_in_c_sharp_does() {
     let (lib, sha) = lib_of("c-sharp");
     let (mut w, _) = worker("csharp", "c-sharp", lib, sha, csharp_init());
     let found = w.find("Foo($A)", PROBE_TEXT).unwrap();
-    let own = hrafn::structural::Pattern::new(Lang::Csharp, "Foo($A)", None).unwrap();
+    let own = hrafn::structural::Pattern::new(
+        &ratatoskr::parse_worker::test_set(),
+        Lang::Csharp,
+        "Foo($A)",
+        None,
+    )
+    .unwrap();
     assert_eq!(found, own.find(PROBE_TEXT.as_bytes()).unwrap());
     assert_eq!(found.len(), 2);
     assert!(matches!(
@@ -343,9 +356,13 @@ fn the_worker_finds_and_scans_exactly_as_the_built_in_c_sharp_does() {
         names: i.names.clone(),
     };
     let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&skald::registry::language("c-sharp").unwrap())
+    let lock = std::path::PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").unwrap());
+    let grammars = std::path::PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").unwrap());
+    let loaded = skald::registry::Grammars::load_lock(&lock, &grammars)
+        .unwrap()
+        .get("c-sharp")
         .unwrap();
+    parser.set_language(loaded.language()).unwrap();
     let tree = parser.parse(SCAN_TEXT, None).unwrap();
     let want = hrafn::inline_scan::scan(&tree, SCAN_TEXT, 3, &lists);
     assert!(!want.is_empty());

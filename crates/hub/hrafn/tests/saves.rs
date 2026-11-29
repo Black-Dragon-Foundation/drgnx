@@ -500,7 +500,7 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                 }
                 _ => {
                     let path = r.store.path().to_path_buf();
-                    let fresh = CodeStore::open(&path).unwrap();
+                    let fresh = crate::open_store(&path).unwrap();
                     drop(std::mem::replace(&mut r.store, fresh));
                     "restart"
                 }

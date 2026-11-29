@@ -24,6 +24,8 @@ leidangr = { path = "../leidangr", version = "0.1.0" }  # the machines' queue (r
 stjorn = { path = "../stjorn", version = "0.1.0" }
 runstav = { path = "../runstav", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }
+stund = { path = "../stund", version = "0.1.0" }  # a schedule or a lease where a wait is not an event's
+straumr = { path = "../straumr", version = "0.1.0" }  # the machines' changes on the bus (`Machines::publish_to`)
 norn = { path = "../norn", version = "0.1.0" }
 saga = { path = "../saga", version = "0.1.0" }  # the plans' and specs' text (task_effects, comments)
 gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the shell tracer (trace::shell)

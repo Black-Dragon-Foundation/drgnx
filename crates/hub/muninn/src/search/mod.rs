@@ -151,25 +151,36 @@ pub struct Search {
     builtin: Mutex<Option<Arc<worker::WorkerEmbedder>>>,
     /// The engine as last resolved, under the one lock every resolve holds.
     engine: tokio::sync::Mutex<Option<HeldEngine>>,
+    /// The devices every engine of the hub shares.
+    devices: Arc<engine_hold::Devices>,
     machine: std::sync::OnceLock<engine_pick::Machine>,
     /// The usable GPUs beyond the chosen one at the last resolve (the one-time notice offers them).
     extra: Mutex<Vec<engine_pick::EngineDevice>>,
     offer: engine_notice::Offer,
+    /// The parser set every project, history and view of the hub parses with: the one owner of it.
+    parsers: Arc<hrafn::chunk::Parsers>,
 }
 
 impl Search {
-    /// Hrafn's hub state for ENV, its installs' rows in RUNTIME.
-    pub fn new(env: &Env, runtime: urdr::Handle) -> Search {
+    /// Hrafn's hub state for ENV, its installs' rows in RUNTIME, parsing with PARSERS.
+    pub fn new(env: &Env, runtime: urdr::Handle, parsers: Arc<hrafn::chunk::Parsers>) -> Search {
         Search {
+            parsers,
             models: models_root(env),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
             installs: Arc::new(install::Installs::new(runtime)),
             builtin: Mutex::new(None),
             engine: tokio::sync::Mutex::new(None),
+            devices: Arc::default(),
             machine: std::sync::OnceLock::new(),
             extra: Mutex::new(Vec::new()),
             offer: engine_notice::Offer::new(),
         }
+    }
+
+    /// The hub's parser set holder.
+    pub fn parsers(&self) -> &Arc<hrafn::chunk::Parsers> {
+        &self.parsers
     }
 
     /// The installs' owner.
@@ -338,7 +349,11 @@ impl Search {
             if reranker.is_none() {
                 let rr = hrafn_embed::RERANK_MODEL;
                 let path = self.models.join(rr.id).join(rr.file);
-                if std::fs::metadata(&path).is_ok_and(|m| m.len() == rr.bytes) {
+                let at = path.clone();
+                let whole = crate::clock::blocking(move || std::fs::metadata(at))
+                    .await
+                    .is_ok_and(|m| m.is_ok_and(|m| m.len() == rr.bytes));
+                if whole {
                     reranker = Some(Arc::new(engine::RerankEngine::new(engine::RerankSpec {
                         exe: exe.clone(),
                         gguf: path,
@@ -373,6 +388,7 @@ impl Search {
                     Arc::new(move |d: &str, own: &[i32]| probe.foreign(d, own))
                 }),
                 free: Some(Arc::new(engine_hold::free_native)),
+                devices: self.devices.clone(),
                 keep_warm: settings.keep_warm,
             }));
             identity.get_or_insert_with(|| engine.identity());

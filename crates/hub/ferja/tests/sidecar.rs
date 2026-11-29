@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferja::frame::{Decoder, Frame, Kind, MAX_STREAMS, Ready, encode};
+use stund::real::timeout;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
-use tokio::time::timeout;
 
 const BOUND: Duration = Duration::from_secs(30);
 const PX: &str = env!("CARGO_BIN_EXE_drgnx-px");

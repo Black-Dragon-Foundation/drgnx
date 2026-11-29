@@ -49,7 +49,7 @@ async fn index(s: &CodeStore, files: &[(&str, &str, bool)]) {
 }
 
 fn open(p: &Path) -> CodeStore {
-    CodeStore::open(&p.join("code.db")).unwrap()
+    crate::open_store(&p.join("code.db")).unwrap()
 }
 
 /// Pattern D. The epoch moves with each published write, is the snapshot's, survives a reopen and never goes back,

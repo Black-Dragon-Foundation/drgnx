@@ -5,7 +5,7 @@
 //! Each change of state is one [`Change`] (one log line).
 
 use std::time::Duration;
-use tokio::time::Instant;
+use stund::Instant;
 
 /// How long a down embedder waits before it is asked again, after its first, second, third and later failures in a row:
 /// 1, 5 and 30 minutes, then every 6 hours (on the hub's clock, virtual in tests).
@@ -30,7 +30,7 @@ pub enum Health {
     /// It failed FAILURES times in a row; it is asked again, with one text, at UNTIL.
     Down {
         failures: u32,
-        until: Instant,
+        until: stund::Deadline,
         why: String,
     },
 }
@@ -92,7 +92,7 @@ impl Chain {
             Health::Answering => {
                 *h = Health::Down {
                     failures: 1,
-                    until: now + backoff(1),
+                    until: stund::Deadline::after(now, backoff(1)),
                     why: why.to_owned(),
                 };
                 Some(Change::Down {
@@ -106,7 +106,7 @@ impl Chain {
                 why: w,
             } => {
                 *failures += 1;
-                *until = now + backoff(*failures);
+                *until = stund::Deadline::after(now, backoff(*failures));
                 why.clone_into(w);
                 None
             }
@@ -129,7 +129,7 @@ impl Chain {
     pub fn probes_due(&self, now: Instant) -> Vec<String> {
         self.entries
             .iter()
-            .filter(|(_, h)| matches!(h, Health::Down { until, .. } if *until <= now))
+            .filter(|(_, h)| matches!(h, Health::Down { until, .. } if until.passed(now)))
             .map(|(m, _)| m.clone())
             .collect()
     }
@@ -138,7 +138,7 @@ impl Chain {
     pub fn retry_now(&mut self, now: Instant) {
         for (_, h) in &mut self.entries {
             if let Health::Down { until, .. } = h {
-                *until = now;
+                *until = stund::Deadline::at(now);
             }
         }
     }

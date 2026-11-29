@@ -81,12 +81,7 @@ pub async fn serve(
 ) -> Result<Result<Value, Error>, Box<Params>> {
     let now = now();
     let answer = match params {
-        // an access card settles into a grant, a close card into done (crate::graph); the rest as they are
-        Params::CardsSettle(p) => {
-            let (card, choice) = (int(p.card), p.choice.as_str().to_owned());
-            // the front's goes through crate::graph::serve, which has the tools a settings card needs
-            return Ok(crate::graph::settle(w, caller, card, choice, now).await);
-        }
+        // a card's answer is the graph's (`crate::graph::serve`, which holds the mirrors' lane); no client reaches it here
         Params::MessagesSend(p) => {
             // the sender is the connection's, never a param: no caller names one
             if p.sender.is_some() {
@@ -198,6 +193,8 @@ pub async fn broadcast_events(front: Arc<Front>) {
         tracing::warn!("cannot read work.db's newest event: {e}");
         0
     });
+    // the pace between batches: set by the batch size, not a wait for a state (the writer's signal wakes each round)
+    let mut pace = stund::Schedule::every("the events feed's batch pace", PACE);
     loop {
         signals.events_wanted().await;
         loop {
@@ -213,7 +210,7 @@ pub async fn broadcast_events(front: Arc<Front>) {
                     if !full {
                         break;
                     }
-                    crate::clock::sleep(PACE).await;
+                    pace.next().await;
                 }
                 Ok(_) => break,
                 Err(e) => {
@@ -222,7 +219,7 @@ pub async fn broadcast_events(front: Arc<Front>) {
                 }
             }
         }
-        crate::clock::sleep(PACE).await;
+        pace.next().await;
     }
 }
 
@@ -751,21 +748,6 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             norn::schema::make_file(&dir.path().join("work.db")).unwrap();
             let w = writer(dir.path());
-            urdr::Connection::open(dir.path().join("work.db"))
-                .unwrap()
-                .execute_batch(
-                    "insert into card (id, kind, title, state, at) values (7, 'ask', 't', 'open', 1.0)",
-                )
-                .unwrap();
-            let settle = json!({"card": 7, "choice": "yes"});
-            assert_eq!(
-                call(&w, "cards/settle", settle.clone()).await.unwrap(),
-                json!({"settled": true})
-            );
-            assert_eq!(
-                call(&w, "cards/settle", settle).await.unwrap(),
-                json!({"settled": false})
-            );
             let e = call(
                 &w,
                 "messages/send",
@@ -799,7 +781,7 @@ mod tests {
                     "{method}"
                 );
             }
-            assert_eq!(w.signals.writes(), 4);
+            assert_eq!(w.signals.writes(), 2);
             // the refused send wrote nothing
             let n: i64 = urdr::Connection::open(dir.path().join("work.db"))
                 .unwrap()
@@ -822,7 +804,7 @@ mod tests {
             };
             // the tools call `notify` after each write: the records' follower wakes
             hub.notify();
-            tokio::time::timeout(Duration::from_millis(500), signals.records.notified())
+            stund::real::timeout(Duration::from_millis(500), signals.records.notified())
                 .await
                 .expect("the follower was not woken");
         })

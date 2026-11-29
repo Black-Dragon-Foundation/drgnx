@@ -442,7 +442,7 @@ use stund::parse_rfc3339;
 /// opened here (one writer, and `integrity-check` is a write).
 fn store_files(env: &Env, v: &mut Value, now: u64) {
     let data = paths::data_dir(env);
-    let work = data.join("work.db");
+    let work = data.join(urdr::graph::WORK_DB);
     if v.get("store").is_none() && !work.exists() {
         return;
     }
@@ -717,7 +717,7 @@ fn summary(v: &Value) -> String {
 /// hung one ends with the process.
 struct BoundedCheck {
     rx: std::sync::mpsc::Receiver<Check>,
-    started: std::time::Instant,
+    started: stund::real::Instant,
     limit: Duration,
 }
 
@@ -812,23 +812,31 @@ fn packs_section(env: &Env) -> Value {
     let removed = std::fs::read(paths::config_dir(env).join("drgnx.lock.eld"))
         .map(|b| skald::registry::removed_from_lock(&b))
         .unwrap_or_default();
-    let mut rows: Vec<Value> = hrafn::chunk::hub_grammars()
+    // the doctor loads the set itself, as the hub's next start would (the hub's own is its `search.packs`)
+    let set = crate::parse_worker::load(env);
+    let mut rows: Vec<Value> = set
+        .packs()
         .into_iter()
         .map(|(pack, grammar)| {
             if removed.iter().any(|r| r == pack) {
                 return json!({"pack": pack, "built": false, "removed": true});
             }
-            match skald::registry::language(grammar) {
-                Ok(_) => json!({"pack": pack, "built": true}),
-                Err(e) => json!({"pack": pack, "built": false, "why": e.reason}),
+            match grammar {
+                Ok(()) => json!({"pack": pack, "built": true}),
+                Err(m) => json!({"pack": pack, "built": false, "why": m.why.to_string()}),
             }
         })
         .collect();
     // a fetched pack whose worker cannot run (the reduced tier, no sandbox, repeated failures): its files read as text
     rows.extend(
-        hrafn::chunk::worker::dead()
+        set.unavailable()
             .into_iter()
-            .map(|(pack, why)| json!({"pack": pack, "built": false, "why": why, "fetched": true})),
+            .filter_map(|(pack, why)| match why {
+                hrafn::chunk::Unavailable::Worker(why) => {
+                    Some(json!({"pack": pack, "built": false, "why": why, "fetched": true}))
+                }
+                _ => None,
+            }),
     );
     Value::Array(rows)
 }
@@ -901,7 +909,7 @@ fn pack_lines(packs: &Value) -> String {
     }
     if unbuilt {
         out.push_str(
-            "\n`ratatoskr packs install` builds the hub's grammars (it needs git, the network and a C compiler); the hub parses with them from its next start",
+            "\n`ratatoskr packs install` builds the hub's grammars (it needs git, the network and a C compiler); a running hub is told to read them (`search/packs-reload`) and parses with them at once",
         );
     }
     out

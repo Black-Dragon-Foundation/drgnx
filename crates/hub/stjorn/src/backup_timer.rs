@@ -139,7 +139,7 @@ fn newest_copy(dir: &Path) -> Option<u64> {
 
 /// At start: the newest `work-*.db` in DIR is the last good copy (only checked copies are renamed into place).
 /// When this hub's timer was first looked at (its start).
-static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+static STARTED: std::sync::OnceLock<stund::real::Instant> = std::sync::OnceLock::new();
 
 pub fn seed(dir: &Path) {
     STARTED.get_or_init(crate::clock::real_now);

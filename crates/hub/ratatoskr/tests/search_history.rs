@@ -13,6 +13,25 @@
 use hrafn::{KeyKind, QuantRow};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::search::caches::Caches;
+/// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
+/// any test holds it (the hub holds its own, [`Caches::new`]).
+mod shared_caches {
+    use ratatoskr::search::caches::{CacheSet, Caches};
+    use std::path::Path;
+    use std::sync::{Arc, LazyLock};
+
+    static SET: LazyLock<CacheSet> = LazyLock::new(CacheSet::default);
+
+    pub trait Shared {
+        fn shared(state: &Path) -> Arc<Caches>;
+    }
+
+    impl Shared for Caches {
+        fn shared(state: &Path) -> Arc<Caches> {
+            SET.of(state)
+        }
+    }
+}
 use ratatoskr::search::history::{
     CommitsQuery, Filter, GRACE_SECS, History, Target, Treat, WIDE_KEEP,
 };
@@ -20,6 +39,7 @@ use ratatoskr::search::manage::{PauseWhy, RootState};
 use ratatoskr::search::project::{Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
+use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -130,7 +150,12 @@ fn filter(r: &Repo) -> Filter {
 }
 
 fn open_history(r: &Repo, state: &Path) -> History {
-    History::open(&state.join("history.db"), &r.root).unwrap()
+    History::open(
+        &state.join("history.db"),
+        &r.root,
+        ratatoskr::parse_worker::test_parsers(),
+    )
+    .unwrap()
 }
 
 /// The texts of the vectors the history lacks in a cache of the test model.
@@ -850,9 +875,11 @@ async fn project(
     }
     let p = Project::open(ProjectSpec {
         root,
+        caches: Caches::shared(state),
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power.to_path_buf(),
@@ -869,7 +896,7 @@ async fn project(
 /// Until tier 2 publishes a state F accepts.
 async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
     let mut rx = p.status();
-    tokio::time::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
+    stund::real::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
         .await
         .unwrap_or_else(|_| panic!("tier 2 never {what}: {:?}", p.status().borrow().tier2))
         .unwrap();
@@ -1145,7 +1172,12 @@ fn an_imported_pack_drops_unknown_shas() {
         assert!(of(&shared) > 0 && of(&only_a) > 0);
         // machine b: the clone's history, and the pack
         let b_caches = Caches::shared(sb.path());
-        let hb = History::open(&sb.path().join("history.db"), &clone).unwrap();
+        let hb = History::open(
+            &sb.path().join("history.db"),
+            &clone,
+            ratatoskr::parse_worker::test_parsers(),
+        )
+        .unwrap();
         let fb = Filter::read(&clone, &Default::default(), Arc::new(|_: &str| true)).unwrap();
         hb.sync(&fb, T0, None).await.unwrap();
         let got = packs::import_with(

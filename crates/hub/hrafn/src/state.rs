@@ -1,5 +1,6 @@
-//! Tier 1's state, one owner: the code store. Its writer is tier 1 alone ([`mark_dirty`], [`mark_due`], [`apply`]), and
-//! everything else here is a query over the store.
+//! Tier 1's state, one owner: the code store. Its one writer is the store's (`snapshot.rs`; the SQL is
+//! `snapshot/tier1.rs`): [`mark_dirty`], [`mark_due`], [`catch_up`], [`skip_key`], [`revive_keys`] and [`apply`] send it
+//! `Change`s, and everything else here is the types and the queries over the store.
 //!
 //! - **The dirty set** is the `dirty` table: a path the watcher saw change (or the catch-up at open found changed), its
 //!   [`Cause`], when (`at`, milliseconds) and an edit stamp (`seq`). A pass that writes the path's rows removes its row in
@@ -19,10 +20,10 @@
 use crate::cache::VectorCache;
 use crate::files::Listed;
 use crate::index::Refresh;
-use crate::snapshot::Change;
+use crate::snapshot::{Change, Outcome};
 use crate::store::{CodeStore, KeyKind, StoreError};
-use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{HashMap, HashSet};
+use rusqlite::Connection;
+use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
@@ -33,9 +34,9 @@ pub const FRESH_WINDOW: Duration = Duration::from_secs(15 * 60);
 pub const RETRY: Duration = Duration::from_secs(30);
 
 /// The meta row of [`IndexState`].
-const META_STATE: &str = "tier1_state";
+pub(crate) const META_STATE: &str = "tier1_state";
 
-fn ms(d: Duration) -> i64 {
+pub(crate) fn ms(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
 
@@ -201,7 +202,7 @@ pub struct Skipped {
 }
 
 /// The pass's state as its meta row has it.
-fn encode(s: &IndexState) -> String {
+pub(crate) fn encode(s: &IndexState) -> String {
     match s {
         IndexState::Idle => "idle".into(),
         IndexState::Due { cause, at } => format!("due {} {at}", cause.as_str()),
@@ -252,34 +253,6 @@ pub(crate) fn read_state(c: &Connection) -> urdr::Result<IndexState> {
     Ok(decode(urdr::meta(c, META_STATE)?.as_deref()))
 }
 
-pub(crate) fn write_state(c: &Connection, s: &IndexState) -> urdr::Result<()> {
-    c.execute(
-        "insert or replace into meta(key, value) values (?1, ?2)",
-        params![META_STATE, encode(s)],
-    )?;
-    Ok(())
-}
-
-/// The next edit stamp.
-fn next_seq(c: &Connection) -> urdr::Result<i64> {
-    Ok(
-        c.query_row("select coalesce(max(seq), 0) + 1 from dirty", [], |r| {
-            r.get(0)
-        })?,
-    )
-}
-
-/// PATH is dirty for CAUSE since AT, inside the caller's transaction (its stamp is the newest).
-pub(crate) fn mark(c: &Connection, path: &str, cause: Cause, at: i64) -> urdr::Result<()> {
-    let seq = next_seq(c)?;
-    c.prepare(
-        "insert into dirty(path, cause, at, seq) values (?1, ?2, ?3, ?4)
-         on conflict(path) do update set cause = excluded.cause, at = excluded.at, seq = excluded.seq",
-    )?
-    .execute(params![path, cause.as_str(), at, seq])?;
-    Ok(())
-}
-
 /// The dirty rows: path to cause, and the newest stamp.
 pub(crate) fn dirty_causes(c: &Connection) -> urdr::Result<(HashMap<String, Cause>, i64)> {
     let mut st = c.prepare("select path, cause from dirty")?;
@@ -293,22 +266,6 @@ pub(crate) fn dirty_causes(c: &Connection) -> urdr::Result<(HashMap<String, Caus
             .collect(),
         max,
     ))
-}
-
-/// The end of a pass that served the dirty rows up to stamp SERVED, inside its last transaction: those rows go, and the
-/// pass is `Idle`, unless a change came while it ran (a `Due` newer than the pass stays).
-pub(crate) fn end_pass(c: &Connection, served: i64, pass: &Pass) -> urdr::Result<()> {
-    // a path whose parse is still owed (a save wrote its row after the pass listed it) stays dirty for the next pass
-    c.execute(
-        "delete from dirty where seq <= ?1
-           and path not in (select path from file where tree = 0 and owed = 1)",
-        [served],
-    )?;
-    let next = match read_state(c)? {
-        s @ IndexState::Due { at, .. } if at > pass.at => s,
-        _ => IndexState::Idle,
-    };
-    write_state(c, &next)
 }
 
 /// PATHS are dirty for CAUSE since AT (milliseconds): one transaction.
@@ -332,22 +289,11 @@ pub async fn mark_dirty(
 /// A pass over everything is due for CAUSE (a git change, an overflow) since AT. A git change after another moves the
 /// time on (the gitdir's quiet is counted from the last); any other cause wins over git's.
 pub async fn mark_due(store: &CodeStore, cause: Cause, at: i64) -> Result<(), StoreError> {
-    Ok(store
-        .writer()
-        .write(move |c| {
-            let next = match read_state(c)? {
-                IndexState::Due {
-                    cause: was,
-                    at: then,
-                } => IndexState::Due {
-                    cause: if cause == Cause::Git { was } else { cause },
-                    at: then.max(at),
-                },
-                _ => IndexState::Due { cause, at },
-            };
-            write_state(c, &next)
-        })
-        .await?)
+    store
+        .apply(vec![Change::Due { cause, at }])
+        .await?
+        .outcomes()
+        .map(drop)
 }
 
 /// The dirty set, oldest first.
@@ -420,34 +366,55 @@ pub async fn due(
         .await?)
 }
 
+/// How long from NOW (milliseconds) until [`due`] has something, when nothing is due yet: the quiet period a git change
+/// or a save still has to run (a deadline that each new change moves), or a failed pass's retry. None when nothing
+/// waits on time: the store is idle with no dirty path, or what is due is due now (or waits on `index.lock`, whose
+/// removal the watcher announces).
+pub async fn due_in(
+    store: &CodeStore,
+    now: i64,
+    settle: &Settle,
+    locked: bool,
+) -> Result<Option<i64>, StoreError> {
+    let (save, git) = (ms(settle.save), ms(settle.git));
+    Ok(store
+        .handle()
+        .read(move |c| {
+            let left = |at: i64| (at.saturating_sub(now)).max(0);
+            Ok(match read_state(c)? {
+                IndexState::Building { .. } => None,
+                IndexState::Failed { retry_at, .. } => Some(left(retry_at)),
+                IndexState::Due {
+                    cause: Cause::Git,
+                    at,
+                } => (!locked).then(|| left(at.saturating_add(git))),
+                IndexState::Due { .. } => None,
+                IndexState::Idle => {
+                    let oldest = c.query_row("select min(at) from dirty", [], |r| {
+                        r.get::<_, Option<i64>>(0)
+                    })?;
+                    oldest.map(|at| left(at.saturating_add(save)))
+                }
+            })
+        })
+        .await?)
+}
+
 /// The catch-up at open: every path where LISTED and the base's rows differ (new, changed or gone) is marked dirty for
 /// [`Cause::Startup`] at AT. A path dirty already keeps its row, so a second catch-up changes nothing. How many it marked.
 pub async fn catch_up(store: &CodeStore, listed: &[Listed], at: i64) -> Result<u32, StoreError> {
-    let now: HashMap<String, String> = listed
+    let listed = listed
         .iter()
         .map(|l| (l.path.clone(), l.blob.clone()))
         .collect();
-    Ok(store
-        .writer()
-        .write(move |c| {
-            let known = crate::index::known_blobs(c)?;
-            let (dirty, _) = dirty_causes(c)?;
-            let mut changed: Vec<&String> = now
-                .iter()
-                .filter(|(p, b)| known.get(*p) != Some(*b))
-                .map(|(p, _)| p)
-                .chain(known.keys().filter(|p| !now.contains_key(*p)))
-                .filter(|p| !dirty.contains_key(*p))
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect();
-            changed.sort();
-            for p in &changed {
-                mark(c, p, Cause::Startup, at)?;
-            }
-            Ok(u32::try_from(changed.len()).unwrap_or(u32::MAX))
-        })
-        .await?)
+    let outcomes = store
+        .apply(vec![Change::CatchUp { listed, at }])
+        .await?
+        .outcomes()?;
+    Ok(match outcomes.first() {
+        Some(Outcome::Marked(n)) => *n,
+        _ => 0,
+    })
 }
 
 /// The files an edit wrote since SINCE (milliseconds), newest first, whose keys CACHE lacks: the base's that an edit's
@@ -545,58 +512,33 @@ pub async fn skip_key(
     reason: SkipReason,
     now: i64,
 ) -> Result<(), StoreError> {
-    let fp = fp.to_string();
-    Ok(store
-        .writer()
-        .write(move |c| {
-            let attempts: i64 = c
-                .query_row(
-                    "select attempts from key_state where fp = ?1 and kind = ?2 and key = ?3",
-                    params![fp, kind.as_i64(), key.as_slice()],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(0)
-                + 1;
-            let next_try: Option<i64> = match reason {
-                SkipReason::Poison => {
-                    let shift = u32::try_from(attempts - 1).unwrap_or(u32::MAX).min(16);
-                    let wait = ms(POISON_RETRY).saturating_mul(1 << shift).min(ms(POISON_MAX));
-                    Some(now.saturating_add(wait).max(1))
-                }
-                SkipReason::TooLong | SkipReason::Denied => None,
-            };
-            c.execute(
-                "insert into key_state(fp, kind, key, reason, attempts, next_try) values (?1, ?2, ?3, ?4, ?5, ?6)
-                 on conflict(fp, kind, key) do update set reason = ?4, attempts = ?5, next_try = ?6",
-                params![
-                    fp,
-                    kind.as_i64(),
-                    key.as_slice(),
-                    reason.as_str(),
-                    attempts,
-                    next_try
-                ],
-            )?;
-            Ok(())
-        })
-        .await?)
+    store
+        .apply(vec![Change::SkipKey {
+            fp: fp.to_string(),
+            kind,
+            key,
+            reason,
+            now,
+        }])
+        .await?
+        .outcomes()
+        .map(drop)
 }
 
 /// The skips of FP (hex) whose `next_try` has come by NOW are lifted: their keys are missing again (their attempts kept,
 /// so a next failure waits longer). How many.
 pub async fn revive_keys(store: &CodeStore, fp: &str, now: i64) -> Result<u32, StoreError> {
-    let fp = fp.to_string();
-    Ok(store
-        .writer()
-        .write(move |c| {
-            let n = c.execute(
-                "update key_state set next_try = 0 where fp = ?1 and next_try > 0 and next_try <= ?2",
-                params![fp, now],
-            )?;
-            Ok(u32::try_from(n).unwrap_or(u32::MAX))
-        })
-        .await?)
+    let outcomes = store
+        .apply(vec![Change::ReviveKeys {
+            fp: fp.to_string(),
+            now,
+        }])
+        .await?
+        .outcomes()?;
+    Ok(match outcomes.first() {
+        Some(Outcome::Revived(n)) => *n,
+        _ => 0,
+    })
 }
 
 /// The keys skipped for FP (hex) now (the skips in force), in key order.

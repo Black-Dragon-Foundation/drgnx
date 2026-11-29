@@ -75,15 +75,23 @@ pub fn memory_bytes(text: &str) -> Option<u64> {
     n.checked_mul(1 << shift)
 }
 
-/// Whether CURRENT bytes are above HIGH percent of CAP.
-pub fn over_high(current: u64, cap: u64, high: u32) -> bool {
-    u128::from(current) * 100 > u128::from(cap) * u128::from(high)
+/// HIGH percent of CAP, in bytes: the mark above which the browser stops.
+pub fn high_mark(cap: u64, high: u32) -> u64 {
+    u64::try_from(u128::from(cap) * u128::from(high) / 100).unwrap_or(u64::MAX)
+}
+
+/// The `high` count of a cgroup's `memory.events` text: how many times its use went above `memory.high`.
+pub fn high_events(text: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|l| l.strip_prefix("high "))
+        .and_then(|n| n.trim().parse().ok())
 }
 
 /// A browser session's memory watch (Linux, with a user systemd): its scope's cgroup is read once (`systemctl --user
-/// show -P ControlGroup UNIT`, within 2 s), then its `memory.current` every second; each time it rises above HIGH
-/// percent of CAP, STOP is called (`BrokerHandle::stop("memory")`, which does nothing while the browser is not
-/// running). It ends when the cgroup goes, or when STOP says the session is gone (false).
+/// show -P ControlGroup UNIT`, within 2 s) and given `MemoryHigh` at HIGH percent of CAP (`systemctl --user
+/// set-property`); the kernel then counts each crossing in the cgroup's `memory.events` and announces it as a change of
+/// that file, so nothing looks at the use. Each crossing calls STOP (`BrokerHandle::stop("memory")`, which does nothing
+/// while the browser is not running). It ends when the cgroup goes, or when STOP says the session is gone (false).
 pub async fn memory_watch(unit: String, cap: u64, high: u32, stop: impl Fn() -> bool) {
     let cg = crate::clock::timeout(
         std::time::Duration::from_secs(2),
@@ -105,37 +113,79 @@ pub async fn memory_watch(unit: String, cap: u64, high: u32, stop: impl Fn() -> 
         tracing::info!(unit = %unit, "no memory watch: the scope has no cgroup");
         return;
     }
+    let mark = crate::clock::timeout(
+        std::time::Duration::from_secs(2),
+        crate::proc::Command::new("systemctl")
+            .args([
+                "--user",
+                "set-property",
+                &unit,
+                &format!("MemoryHigh={}", high_mark(cap, high)),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output_async(),
+    )
+    .await;
+    if !matches!(mark, Ok(Ok(ref o)) if o.status.success()) {
+        tracing::info!(unit = %unit, "no memory watch: the scope's memory mark was not set");
+        return;
+    }
     let file = std::path::Path::new("/sys/fs/cgroup")
         .join(cg.trim_start_matches('/'))
-        .join("memory.current");
-    watch_memory_file(&file, cap, high, std::time::Duration::from_secs(1), stop).await;
+        .join("memory.events");
+    watch_memory_events(&file, stop).await;
 }
 
-/// The watch's loop on FILE (a cgroup's `memory.current`), read every EVERY: STOP each time the value rises above
-/// HIGH percent of CAP (once per rise: it must fall back below first). It ends when FILE cannot be read (the cgroup
-/// went) or STOP says false.
-pub async fn watch_memory_file(
-    file: &std::path::Path,
-    cap: u64,
-    high: u32,
-    every: std::time::Duration,
-    stop: impl Fn() -> bool,
-) {
-    let mut above = false;
-    loop {
-        crate::clock::sleep(every).await;
-        let Some(current) = tokio::fs::read_to_string(file)
-            .await
-            .ok()
-            .and_then(|t| t.trim().parse::<u64>().ok())
-        else {
-            return;
-        };
-        let now = over_high(current, cap, high);
-        if now && !above && !stop() {
+/// The watch's loop on FILE (a cgroup's `memory.events`): STOP each time its `high` count rises, when the file is
+/// changed (the kernel announces it; its folder is watched, so a file made again by a rename is seen too). It ends when
+/// FILE cannot be read (the cgroup went) or STOP says false.
+pub async fn watch_memory_events(file: &std::path::Path, stop: impl Fn() -> bool) {
+    use notify::Watcher as _;
+    let (Some(dir), Some(name)) = (
+        file.parent(),
+        file.file_name().map(std::ffi::OsStr::to_owned),
+    ) else {
+        return;
+    };
+    let (tx, mut changed) = tokio::sync::mpsc::unbounded_channel();
+    let mut os = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(ev) = res else { return };
+        if !matches!(ev.kind, notify::EventKind::Access(_)) && tx.send(ev.paths).is_err() {
+            tracing::debug!("a memory watch ended");
+        }
+    }) {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::info!("no memory watch: {e}");
             return;
         }
-        above = now;
+    };
+    if let Err(e) = os.watch(dir, notify::RecursiveMode::NonRecursive) {
+        tracing::info!(dir = %dir.display(), "no memory watch: {e}");
+        return;
+    }
+    let read = || async {
+        tokio::fs::read_to_string(file)
+            .await
+            .ok()
+            .and_then(|t| high_events(&t))
+    };
+    let Some(mut seen) = read().await else { return };
+    while let Some(paths) = changed.recv().await {
+        if !paths
+            .iter()
+            .any(|p| p.file_name() == Some(name.as_os_str()))
+        {
+            continue;
+        }
+        let Some(now) = read().await else { return };
+        if now > seen {
+            seen = now;
+            if !stop() {
+                return;
+            }
+        }
     }
 }
 
@@ -372,73 +422,82 @@ mod tests {
         for bad in ["", "0", "4 G", "G", "4X", "-1G"] {
             assert_eq!(memory_bytes(bad), None, "{bad}");
         }
-        let cap = 4 << 30;
-        assert!(!over_high(cap / 4 * 3, cap, 75));
-        assert!(over_high(cap / 4 * 3 + 1, cap, 75));
+        assert_eq!(high_mark(4 << 30, 75), 3 << 30);
+        assert_eq!(high_mark(u64::MAX, 100), u64::MAX);
+        assert_eq!(
+            high_events("low 0\nhigh 7\nmax 2\noom 0\noom_kill 0\n"),
+            Some(7)
+        );
+        assert_eq!(high_events("max 2\n"), None);
     }
 
-    /// The watch stops the browser once per rise above the mark, and ends with its cgroup.
+    /// The watch stops the browser each time the cgroup's `high` count rises, and ends with its cgroup.
     #[test]
-    fn the_memory_watch_stops_once_per_rise_and_ends_with_its_cgroup() {
+    fn the_memory_watch_stops_at_each_rise_of_the_high_count_and_ends_with_its_cgroup() {
         saman::block_on_current(async move {
             use std::sync::Arc;
-            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
             use std::time::Duration;
             let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("memory.current");
-            // whole values only, as the kernel's file gives them
-            let set = |v: &str| {
-                let tmp = dir.path().join("memory.tmp");
-                eitri::fs::write(&tmp, v).unwrap();
-                eitri::fs::rename(&tmp, dir.path().join("memory.current")).unwrap();
+            let file = dir.path().join("memory.events");
+            // the whole file, as the kernel gives it: made again by a rename
+            let count = Arc::new(AtomicU64::new(0));
+            let set = {
+                let (dir, count) = (dir.path().to_path_buf(), count.clone());
+                move |high: u64| {
+                    count.store(high, Ordering::SeqCst);
+                    let tmp = dir.join("memory.tmp");
+                    eitri::fs::write(&tmp, format!("low 0\nhigh {high}\nmax 0\noom 0\n")).unwrap();
+                    eitri::fs::rename(&tmp, dir.join("memory.events")).unwrap();
+                }
             };
-            set("10\n");
+            set(0);
             let stops = Arc::new(AtomicUsize::new(0));
             let seen = stops.clone();
             let watch = crate::clock::spawn_untracked(module_path!(), {
                 let file = file.clone();
                 async move {
-                    watch_memory_file(&file, 100, 75, Duration::from_millis(5), move || {
+                    watch_memory_events(&file, move || {
                         seen.fetch_add(1, Ordering::SeqCst);
                         true
                     })
                     .await;
                 }
             });
-            // each wait ends once the watch did what it waits for (10 s bounds a failure only)
+            // each wait ends once the watch did what it waits for: the count is raised at each look until the watch,
+            // which may not be up yet, has seen a rise (10 s bounds a failure only)
             let until = |n: usize| {
-                let stops = stops.clone();
+                let (stops, count, set) = (stops.clone(), count.clone(), set.clone());
                 async move {
                     skuld::wait_until_async("the watch stopped the browser", 10, || {
-                        let stops = stops.clone();
-                        async move { (stops.load(Ordering::SeqCst) >= n).then_some(()) }
+                        let (stops, count, set) = (stops.clone(), count.clone(), set.clone());
+                        async move {
+                            if stops.load(Ordering::SeqCst) >= n {
+                                return Some(());
+                            }
+                            set(count.load(Ordering::SeqCst) + 1);
+                            None
+                        }
                     })
                     .await
                 }
             };
-            // a window in which the watch (on this runtime's thread) keeps reading and must not stop the browser again
-            let window = |nothing: &'static str| async move {
-                crate::clock::blocking(move || skuld::window(Duration::from_millis(200), nothing))
-                    .await
-                    .unwrap();
-            };
-            set("80\n");
             until(1).await;
-            // still above: no second stop; below, then above again: the second
-            window("no second stop while it stays above").await;
-            assert_eq!(stops.load(Ordering::SeqCst), 1);
-            set("20\n");
-            window("no stop below the mark").await;
-            assert_eq!(stops.load(Ordering::SeqCst), 1);
-            set("90\n");
-            until(2).await;
+            // nothing written, nothing stopped
+            let after_first = stops.load(Ordering::SeqCst);
+            crate::clock::blocking(move || {
+                skuld::window(Duration::from_millis(200), "no stop while the count stays")
+            })
+            .await
+            .unwrap();
+            assert_eq!(stops.load(Ordering::SeqCst), after_first);
+            until(after_first + 1).await;
             // the cgroup goes: the watch ends
             std::fs::remove_file(&file).unwrap();
-            tokio::time::timeout(Duration::from_secs(10), watch)
+            stund::real::timeout(Duration::from_secs(10), watch)
                 .await
                 .expect("the watch ended")
                 .unwrap();
-            assert_eq!(stops.load(Ordering::SeqCst), 2);
         })
     }
 }

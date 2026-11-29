@@ -360,7 +360,8 @@ fn top(stop: &Stop) -> (String, u32) {
 struct Live {
     meta: RunMeta,
     file: RunFile,
-    t0: tokio::time::Instant,
+    /// When the recording started: [`Live::t_ms`] counts from here.
+    t0: stund::Pace,
     seq: u64,
     rate: Rate,
     bp_hits: BTreeMap<(String, u32), u32>,
@@ -373,7 +374,7 @@ struct Live {
 
 impl Live {
     fn t_ms(&self) -> u64 {
-        u64::try_from(crate::clock::now().duration_since(self.t0).as_millis()).unwrap_or(u64::MAX)
+        u64::try_from(self.t0.since(crate::clock::now()).as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -544,7 +545,7 @@ impl Records {
             Live {
                 meta,
                 file,
-                t0: crate::clock::now(),
+                t0: stund::Pace::sent_at(crate::clock::now()),
                 seq: 0,
                 rate,
                 bp_hits: BTreeMap::new(),
@@ -1082,14 +1083,21 @@ impl Records {
                 gone.push(m.id.clone());
             }
         }
+        let files: Vec<PathBuf> = gone
+            .iter()
+            .flat_map(|id| ["drun", "drun.idx", "json"].map(|ext| self.file(id, ext)))
+            .collect();
+        annall::done(
+            crate::clock::blocking(move || {
+                for f in files {
+                    annall::done(std::fs::remove_file(f), "std::fs::remove_file");
+                }
+            })
+            .await,
+            "the runs' files removed",
+        );
         for id in &gone {
             let meta = all.iter().find(|m| &m.id == id);
-            for ext in ["drun", "drun.idx", "json"] {
-                annall::done(
-                    std::fs::remove_file(self.file(id, ext)),
-                    "std::fs::remove_file",
-                );
-            }
             if let Some(s) = meta.and_then(|m| m.snapshot.as_ref()) {
                 annall::done(
                     crate::timeline::snapshot::drop_kept(

@@ -46,15 +46,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-/// How often a project's driver looks at its watcher.
-pub const DRIVER_TICK: Duration = Duration::from_millis(500);
-
 /// What the hub needs to open a project.
 struct Dirs {
     env: Env,
     home: PathBuf,
     config: PathBuf,
     runtime: urdr::Handle,
+    /// The state's vector caches, shared by every project and the embed server.
+    caches: Arc<super::caches::Caches>,
+    /// The parser set holder every project of the hub opens its store with (the hub's one).
+    parsers: Arc<hrafn::chunk::Parsers>,
 }
 
 /// A running download's progress: bytes held and bytes in all. Whether it runs, and how it ended, is the install row's.
@@ -403,9 +404,17 @@ impl Hub {
 
     /// Where things are, once the server knows: ENV for the state and cache folders, HOME and CONFIG for the deny-list,
     /// RUNTIME for the model consent.
-    pub fn configure(&self, env: &Env, home: PathBuf, config: PathBuf, runtime: urdr::Handle) {
+    pub fn configure(
+        &self,
+        env: &Env,
+        home: PathBuf,
+        config: PathBuf,
+        runtime: urdr::Handle,
+        parsers: Arc<hrafn::chunk::Parsers>,
+    ) {
         annall::done(
-            self.search.set(Search::new(env, runtime.clone())),
+            self.search
+                .set(Search::new(env, runtime.clone(), parsers.clone())),
             "methods",
         );
         // the installs' restart story: one an earlier hub run left running has failed (the row's, never the files');
@@ -426,10 +435,12 @@ impl Hub {
         );
         annall::done(
             self.dirs.set(Dirs {
+                caches: super::caches::Caches::new(&paths::state_dir(env)),
                 env: env.clone(),
                 home,
                 config,
                 runtime,
+                parsers,
             }),
             "methods",
         );
@@ -586,6 +597,14 @@ impl Hub {
             .get()
             .map(Arc::as_ref)
             .ok_or_else(|| internal("search is not set up in this hub (no folders yet)"))
+    }
+
+    /// The hub's parser set holder; a text-only one while search is not set up (nothing then parses).
+    pub fn parsers(&self) -> Arc<hrafn::chunk::Parsers> {
+        match self.dirs.get() {
+            Some(d) => d.parsers.clone(),
+            None => Arc::new(hrafn::chunk::Parsers::text_only()),
+        }
     }
 
     fn dirs(&self) -> Result<&Dirs, Error> {
@@ -751,7 +770,7 @@ impl Hub {
         let dirs = self.dirs()?;
         // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
         // so a project opened below shares these caches
-        let caches = super::caches::Caches::shared(&paths::state_dir(&dirs.env));
+        let caches = dirs.caches.clone();
         caches.set_cap(front.settings.current().loaded.values.search_cache_cap);
         let given = root.to_path_buf();
         let (real, id) = crate::clock::blocking(move || project_id(&given))
@@ -836,8 +855,10 @@ impl Hub {
             Project::open(ProjectSpec {
                 root: real.clone(),
                 state: paths::state_dir(&dirs.env),
+                caches: dirs.caches.clone(),
                 home: dirs.home.clone(),
                 config_dir: dirs.config.clone(),
+                parsers: dirs.parsers.clone(),
                 config,
                 // its sources come with the transition below, as every change of them does
                 embedders: Vec::new(),
@@ -849,6 +870,13 @@ impl Hub {
             .await
             .map_err(project_error)?,
         );
+        // the index's snapshots are changes on the hub's bus from now on
+        if let Err(e) = project.publish_to(front.bus.bus().clone()).await {
+            tracing::warn!(
+                "search: {} is not published on the bus: {e}",
+                real.display()
+            );
+        }
         project.set_token_count(tokens);
         project.set_sources(self.sources_of(front, embedders, remotes), wait);
         let common = real.join(".git");
@@ -892,14 +920,31 @@ impl Hub {
         project.set_battery_engine(battery_engine);
         project.start_tier2();
         let weak = Arc::downgrade(&project);
+        let mut arrivals = project.arrivals();
         clock::spawn("search:driver", async move {
+            // tier 1 takes what the file watch noted when the watcher says so (an event), and when the quiet period
+            // of a save or a git change that was taken is over (a deadline each new event moves), never by looking again
             loop {
                 let Some(p) = weak.upgrade() else { return };
                 if let Err(e) = p.tick().await {
                     tracing::warn!("search: tier 1 of {}: {e}", p.root().display());
                 }
+                let wait = p.tick_in().await.ok().flatten();
                 drop(p);
-                clock::sleep(DRIVER_TICK).await;
+                tokio::select! {
+                    changed = arrivals.changed() => {
+                        // the project is gone
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    () = async {
+                        match wait {
+                            Some(d) => clock::sleep(d).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {}
+                }
             }
         });
         open.insert(
@@ -1007,7 +1052,7 @@ impl Hub {
                 ));
             }
             Some(
-                hrafn::structural::Pattern::new(lang, &text, None)
+                hrafn::structural::Pattern::new(&self.parsers().current(), lang, &text, None)
                     .map_err(|e| error(ErrorCode::InvalidParams, e, Some("text")))?,
             )
         } else {
@@ -2033,7 +2078,7 @@ impl Hub {
     pub(crate) async fn list(&self) -> Result<w::ListAnswer, Error> {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
-        let ids = super::caches::Caches::shared(&state).stores();
+        let ids = dirs.caches.stores();
         let mut roots = Vec::new();
         for id in ids {
             if let Some(r) = self.root_info(&state, &id).await {
@@ -2045,7 +2090,7 @@ impl Hub {
 
     /// Store ID's row: its counts read-only, its state from the open project or from what the user set.
     async fn root_info(&self, state: &Path, id: &str) -> Option<w::RootInfo> {
-        let path = super::project::store_path(state, id);
+        let path = hrafn::CodeStore::path_of(state, id);
         let bytes: u64 = super::manage::store_files(state, id)
             .iter()
             .filter_map(|f| std::fs::metadata(f).ok())
@@ -2113,7 +2158,7 @@ impl Hub {
                     .id()
                     .to_owned(),
             ],
-            None => super::caches::Caches::shared(&state).stores(),
+            None => dirs.caches.stores(),
         };
         let user = match verb {
             "pause" => super::manage::UserState::Paused,
@@ -2130,7 +2175,7 @@ impl Hub {
                 }
                 .map_err(project_error)?,
                 None => {
-                    let store = hrafn::CodeStore::open(&super::project::store_path(&state, &id))
+                    let store = hrafn::CodeStore::open_project(&state, &id, dirs.parsers.clone())
                         .map_err(internal)?;
                     // the user's state written, `index now` kept
                     let was = store
@@ -2177,7 +2222,7 @@ impl Hub {
                     Some("root"),
                 )
             })?;
-        if !super::project::store_path(&state, &id).exists() {
+        if !hrafn::CodeStore::path_of(&state, &id).exists() {
             return Err(error(
                 ErrorCode::InvalidParams,
                 "no index of this root",
@@ -2193,7 +2238,7 @@ impl Hub {
             }
             None => real.clone(),
         };
-        let caches = super::caches::Caches::shared(&state);
+        let caches = self.dirs()?.caches.clone();
         let gone = super::manage::delete_root(&caches, &id, Some(&base))
             .await
             .map_err(internal)?;
@@ -2211,6 +2256,24 @@ impl Hub {
             vectors: gone.vectors,
             packs: gone.packs,
         })
+    }
+
+    /// `search/packs-reload`: the lock, `active.eld` and the grammar libraries read again, and the hub's parser set
+    /// replaced by what they name now (the only way a running hub takes new packs: nothing watches them). Whether the
+    /// set parses differently: each store's language stamp then differs, so its next pass parses its files again.
+    async fn packs_reload(&self) -> Result<bool, Error> {
+        let dirs = self.dirs()?;
+        let env = dirs.env.clone();
+        let next = crate::clock::blocking(move || crate::parse_worker::load(&env))
+            .await
+            .map_err(internal)?;
+        let replaced = dirs.parsers.replace(next);
+        tracing::info!(
+            before = %replaced.before,
+            after = %replaced.after,
+            "search: the parser set was reloaded"
+        );
+        Ok(replaced.moved())
     }
 
     /// `search/forget-pin`: the provider's pinned certificate forgotten (the next answer pins anew).
@@ -2285,7 +2348,10 @@ const SYMBOL_AT_MAX: u64 = 2_000_000;
 
 /// `search/symbol-at`: FILE read and outlined off the runtime's threads; a file that is missing, too large or outside
 /// ROOT names nothing.
-async fn symbol_at(a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
+async fn symbol_at(
+    set: &Arc<hrafn::chunk::ParserSet>,
+    a: w::SymbolAtParams,
+) -> Result<w::SymbolAt, Error> {
     let rel = Path::new(&a.file);
     if a.file.is_empty()
         || rel.is_absolute()
@@ -2300,6 +2366,7 @@ async fn symbol_at(a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
         });
     }
     let path = Path::new(a.root.as_str()).join(rel);
+    let set = set.clone();
     let name = crate::clock::blocking(move || {
         let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
         let bytes = if small {
@@ -2307,7 +2374,7 @@ async fn symbol_at(a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
         } else {
             return None;
         };
-        hrafn::chunk::symbol_at_line(&a.file, &String::from_utf8_lossy(&bytes), a.line)
+        hrafn::chunk::symbol_at_line(&set, &a.file, &String::from_utf8_lossy(&bytes), a.line)
     })
     .await
     .unwrap_or(None);
@@ -2350,7 +2417,9 @@ pub async fn serve(
         }
         Params::SearchModelDownload(d) => hub.model_download(front, d).await.map(|s| json!(s)),
         Params::SearchModelImport(i) => hub.model_import(front, i).await.map(|s| json!(s)),
-        Params::SearchSymbolAt(a) => symbol_at(a).await.map(|s| json!(s)),
+        Params::SearchSymbolAt(a) => symbol_at(&hub.parsers().current(), a)
+            .await
+            .map(|s| json!(s)),
         Params::SearchSymbols(a) => hub.symbols(front, a).await.map(|s| json!(s)),
         Params::SearchOutline(a) => hub.outline(front, a).await.map(|o| json!(o)),
         Params::SearchWhy(a) => hub.why(front, a).await.map(|o| json!(o)),
@@ -2417,6 +2486,7 @@ pub async fn serve(
         Params::SearchStop(p) => hub.manage(front, "stop", p).await.map(|a| json!(a)),
         Params::SearchDelete(p) => hub.delete(front, p).await.map(|a| json!(a)),
         Params::SearchForgetPin(p) => hub.forget_pin(front, p).await.map(|a| json!(a)),
+        Params::SearchPacksReload(_) => hub.packs_reload().await.map(|a| json!(a)),
         Params::EmbedServeStart(p) => hub.serve_start(front, p).await.map(|a| json!(a)),
         Params::EmbedServeStop(_) => Ok(json!(hub.serve_stop().await)),
         Params::EmbedServeToken(_) => hub.serve_token().await.map(|a| json!(a)),

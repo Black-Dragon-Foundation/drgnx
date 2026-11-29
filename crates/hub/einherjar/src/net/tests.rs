@@ -178,7 +178,7 @@ fn socket_is_0600_and_closed_with_the_session() {
         c.write_all(format!("CONNECT {host} HTTP/1.1\r\n\r\n").as_bytes())
             .await
             .unwrap();
-        let (mut up, _) = tokio::time::timeout(Duration::from_secs(5), upstream.accept())
+        let (mut up, _) = stund::real::timeout(Duration::from_secs(5), upstream.accept())
             .await
             .unwrap()
             .unwrap();
@@ -202,7 +202,7 @@ fn socket_is_0600_and_closed_with_the_session() {
         assert!(tokio::net::UnixStream::connect(&sock).await.is_err());
         // the open tunnel ends with it
         let mut rest = Vec::new();
-        let end = tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut rest)).await;
+        let end = stund::real::timeout(Duration::from_secs(5), c.read_to_end(&mut rest)).await;
         assert!(end.is_ok(), "the tunnel outlived the session");
 
         // a session bound again on the same path keeps its socket when the older one goes

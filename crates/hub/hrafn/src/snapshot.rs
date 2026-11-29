@@ -21,6 +21,7 @@
 //! - **The index's writes** are in `snapshot/ngram.rs`: they run in the same transaction as the rows they follow.
 
 mod ngram;
+mod tier1;
 
 use crate::door::DoorKind;
 use crate::index::{META_BUILT_FROM, META_CHUNKER, META_LANGS, META_PARSE};
@@ -28,12 +29,12 @@ use crate::ngram::merge::MergeStep;
 use crate::published::Effects;
 use crate::reads::Shared;
 use crate::schema::encode_symbol;
-use crate::state::{Cause, IndexState, Pass};
-use crate::store::{ChunkIn, CodeStore, FileRow, RefIn, StoreError, SymbolIn, path_key};
+use crate::state::{Cause, IndexState, Pass, SkipReason};
+use crate::store::{ChunkIn, CodeStore, FileRow, KeyKind, RefIn, StoreError, SymbolIn, path_key};
 use crate::tree::{StaleWhy, TreeId, TreeState, View};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 pub use crate::published::{Entry, Fold, Snapshot, Stat};
 pub(crate) use ngram::{drop_building, tier};
@@ -140,6 +141,23 @@ pub enum Change {
     },
     /// PATH is gone from VIEW (a save found it deleted), unless the row holds a save at or after SEQ.
     Gone { view: View, path: String, seq: u64 },
+    /// Tier 1's: a pass over everything is due for CAUSE since AT.
+    Due { cause: Cause, at: i64 },
+    /// Tier 1's: every path where LISTED (path to blob) and the base's rows differ is dirty for the startup, at AT.
+    CatchUp {
+        listed: HashMap<String, String>,
+        at: i64,
+    },
+    /// Tier 1's: KEY of KIND is skipped for the fingerprint FP (hex) for REASON at NOW (milliseconds).
+    SkipKey {
+        fp: String,
+        kind: KeyKind,
+        key: [u8; 32],
+        reason: SkipReason,
+        now: i64,
+    },
+    /// Tier 1's: the skips of FP (hex) whose retry has come by NOW are lifted.
+    ReviveKeys { fp: String, now: i64 },
 }
 
 /// What one change gave.
@@ -154,6 +172,10 @@ pub enum Outcome {
     Tree(TreeId),
     /// A `Put`'s chunk ids of the pair, in order (none for a tombstone).
     Chunks(Vec<i64>),
+    /// A `CatchUp`'s count of paths marked.
+    Marked(u32),
+    /// A `ReviveKeys`'s count of skips lifted.
+    Revived(u32),
 }
 
 /// What a batch did.
@@ -196,6 +218,36 @@ pub enum PlanRead {
     Wild,
 }
 
+/// The store thread's one writer: the connection's transactions. Its methods are private to this module and its children
+/// (`ngram`, `tier1`), so nothing else in the crate can write a row; the store holds it as a field.
+#[derive(Clone)]
+pub(crate) struct Writer(urdr::Handle);
+
+impl Writer {
+    pub(crate) fn new(handle: urdr::Handle) -> Writer {
+        Writer(handle)
+    }
+
+    /// F in a transaction on the store thread, then THEN once it ended (see [`urdr::Handle::write_then`]).
+    #[track_caller]
+    fn write_then<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> urdr::Result<R> + Send + 'static,
+        then: impl FnOnce(Option<&R>) + Send + 'static,
+    ) -> impl std::future::Future<Output = urdr::Result<R>> + Send {
+        self.0.write_then(f, then)
+    }
+
+    /// F on the store thread outside a transaction (`VACUUM`, a connection's pragma).
+    #[track_caller]
+    fn outside<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> urdr::Result<R> + Send + 'static,
+    ) -> impl std::future::Future<Output = urdr::Result<R>> + Send {
+        self.0.read(f)
+    }
+}
+
 /// A write in flight: readers who find a commit not published yet wait for it while this is held.
 struct Writing(Arc<Shared>);
 
@@ -222,19 +274,44 @@ async fn blocking<R: Send + 'static>(
     }
 }
 
+/// The change of the snapshot just published: the epoch it is at, under INSTANCE. After the commit, never waiting for a
+/// subscriber; a reader reads the snapshot at that epoch or later.
+impl CodeStore {
+    fn transition(bus: &straumr::Bus, store: &straumr::StoreId, instance: &str, epoch: u64) {
+        bus.publish(straumr::Change::new(
+            store.clone(),
+            instance.to_string(),
+            epoch,
+            None,
+            straumr::Delta::Snapshot,
+        ));
+    }
+}
+
 impl CodeStore {
     /// The one writer: CHANGES made in one transaction, all or none (see the module doc). The base view's next snapshot is
     /// published in the same store-thread job, after the commit.
     pub async fn apply(&self, changes: Vec<Change>) -> Result<Applied, StoreError> {
         let shared = self.shared();
         let _writing = Writing::begin(&shared);
+        let bus = self.bus.get().cloned();
+        // the instance the batch committed under (a reset makes a new one), read in its own transaction
+        let instance = Arc::new(Mutex::new(String::new()));
+        let seen = Arc::clone(&instance);
         let (applied, _) = self
-            .writer()
+            .writer
             .write_then(
-                move |c| apply_in(c, &changes),
+                move |c| {
+                    let done = apply_in(c, &changes)?;
+                    *saman::lock(&seen) = urdr::meta(c, META_INSTANCE)?.unwrap_or_default();
+                    Ok(done)
+                },
                 move |done| {
                     if let Some((Applied::Published { epoch, .. }, fx)) = done {
                         shared.published.publish(*epoch, fx);
+                        if let Some((bus, store)) = &bus {
+                            CodeStore::transition(bus, store, &saman::lock(&instance), *epoch);
+                        }
                     }
                 },
             )
@@ -246,9 +323,35 @@ impl CodeStore {
     /// FTS rowid link.
     pub async fn vacuum(&self) -> Result<(), StoreError> {
         Ok(self
-            .writer()
-            .read(|c| {
+            .writer
+            .outside(|c| {
                 c.execute_batch("vacuum")?;
+                Ok(())
+            })
+            .await?)
+    }
+
+    /// Tier 1's pass raises the page cache of the store thread's connection to KIB for its length (a pass reads and
+    /// writes a whole tree): what it was, for [`CodeStore::pass_cache_end`]. It tunes the writer's connection, so it is
+    /// the writer's, not a read.
+    pub(crate) async fn pass_cache(&self, kib: u32) -> Result<i64, StoreError> {
+        Ok(self
+            .writer
+            .outside(move |c| {
+                let v = c.query_row("pragma cache_size", [], |r| r.get(0))?;
+                c.pragma_update(None, "cache_size", -i64::from(kib))?;
+                Ok(v)
+            })
+            .await?)
+    }
+
+    /// The page cache back to BEFORE (what [`CodeStore::pass_cache`] returned), and the memory it held given back.
+    pub(crate) async fn pass_cache_end(&self, before: i64) -> Result<(), StoreError> {
+        Ok(self
+            .writer
+            .outside(move |c| {
+                c.pragma_update(None, "cache_size", before)?;
+                c.execute_batch("pragma shrink_memory")?;
                 Ok(())
             })
             .await?)
@@ -662,7 +765,7 @@ fn change(
                 s.map(|s| s.ctime_ns),
                 at
             ])?;
-            crate::state::mark(c, &row.path, Cause::Edit, *save_at)?;
+            tier1::mark(c, &row.path, Cause::Edit, *save_at)?;
             if tree == 0 {
                 ctx.fx.put(row.path.clone(), entry_of(c, row, owed, s)?);
             }
@@ -792,15 +895,31 @@ fn change(
             Ok(Outcome::Done)
         }
         Change::Dirty { path, cause, at } => {
-            crate::state::mark(c, path, *cause, *at)?;
+            tier1::mark(c, path, *cause, *at)?;
             Ok(Outcome::Done)
         }
         Change::IndexState(s) => {
-            crate::state::write_state(c, s)?;
+            tier1::write_state(c, s)?;
             Ok(Outcome::Done)
         }
+        Change::Due { cause, at } => {
+            tier1::due(c, *cause, *at)?;
+            Ok(Outcome::Done)
+        }
+        Change::CatchUp { listed, at } => Ok(Outcome::Marked(tier1::catch_up(c, listed, *at)?)),
+        Change::SkipKey {
+            fp,
+            kind,
+            key,
+            reason,
+            now,
+        } => {
+            tier1::skip_key(c, fp, *kind, key, *reason, *now)?;
+            Ok(Outcome::Done)
+        }
+        Change::ReviveKeys { fp, now } => Ok(Outcome::Revived(tier1::revive_keys(c, fp, *now)?)),
         Change::EndPass { served, pass } => {
-            crate::state::end_pass(c, *served, pass)?;
+            tier1::end_pass(c, *served, pass)?;
             // the pass listed the tree after every save up to its mark: a deleted path's sequence is no longer needed
             c.execute(
                 "delete from gone where seq <= ?1",

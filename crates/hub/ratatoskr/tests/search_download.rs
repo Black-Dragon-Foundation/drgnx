@@ -863,7 +863,7 @@ fn run_installs(evs: Vec<InstallEv>) {
                 assert_eq!(before, model, "the row is the model's");
                 match ev {
                     InstallEv::Start(by) => {
-                        let got = i.transition("m", Event::Start(by)).await;
+                        let got = i.apply("m", Event::Start(by)).await;
                         match &model {
                             Some(Install::Installing { by: running, .. }) => {
                                 assert_eq!(got, Err(Refused::Running(*running)), "one at a time");
@@ -888,7 +888,7 @@ fn run_installs(evs: Vec<InstallEv>) {
                                 detail: "cut".into(),
                             }
                         };
-                        let got = i.transition("m", e).await;
+                        let got = i.apply("m", e).await;
                         match &model {
                             Some(Install::Installing { .. }) => model = got.unwrap(),
                             _ => assert_eq!(got, Err(Refused::NotRunning)),

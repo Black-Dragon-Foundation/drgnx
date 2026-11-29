@@ -247,7 +247,7 @@ impl Command {
         Ok(Piped {
             stdin: Some(tokio::process::ChildStdin::from_std(stdin)?),
             stdout: Some(tokio::process::ChildStdout::from_std(stdout)?),
-            child,
+            child: Some(child),
         })
     }
 
@@ -261,23 +261,32 @@ impl Command {
 pub struct Piped {
     pub stdin: Option<tokio::process::ChildStdin>,
     pub stdout: Option<tokio::process::ChildStdout>,
-    child: std::process::Child,
+    /// None once [`Piped::kill`] reaped it.
+    child: Option<std::process::Child>,
 }
 
 impl Piped {
     /// End the child now (its whole group) and reap it.
     pub async fn kill(&mut self) -> io::Result<()> {
+        let Some(mut child) = self.child.take() else {
+            return Ok(());
+        };
         // SAFETY: the child leads a group of its own (draugr), so its pid names only it and what it started.
-        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
-        self.child.wait().map(|_| ())
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        // the group is killed: the reap is immediate, on the blocking pool; the child is the pool's from here on
+        saman::spawn_blocking("piped-reap", move || child.wait().map(|_| ()))
+            .await
+            .map_err(io::Error::other)?
     }
 }
 
 impl Drop for Piped {
     fn drop(&mut self) {
-        // SAFETY: as in `kill`.
-        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
-        annall::done(self.child.wait(), "a piped child");
+        if let Some(child) = self.child.as_mut() {
+            // SAFETY: as in `kill`.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            annall::done(child.wait(), "a piped child");
+        }
     }
 }
 

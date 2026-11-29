@@ -15,20 +15,40 @@ use hrafn_embed::fingerprint::Identity;
 use ratatoskr::embed_serve::{self, CacheServe, Running, ServeSpec, key_hex};
 use ratatoskr::search::DocEmbedder;
 use ratatoskr::search::caches::Caches;
+/// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
+/// any test holds it (the hub holds its own, [`Caches::new`]).
+mod shared_caches {
+    use ratatoskr::search::caches::{CacheSet, Caches};
+    use std::path::Path;
+    use std::sync::{Arc, LazyLock};
+
+    static SET: LazyLock<CacheSet> = LazyLock::new(CacheSet::default);
+
+    pub trait Shared {
+        fn shared(state: &Path) -> Arc<Caches>;
+    }
+
+    impl Shared for Caches {
+        fn shared(state: &Path) -> Arc<Caches> {
+            SET.of(state)
+        }
+    }
+}
 use ratatoskr::search::remote::{CHANGED_CERT, MemPins, RemoteSpec, RemoteVectors};
 use ratatoskr::search::sources::{FillOutcome, Item, Source, SourceChain, SourceKind};
 use serde_json::{Value, json};
+use shared_caches::Shared as _;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
+use stund::Instant;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::time::Instant;
 
 const DIMS: usize = 8;
 
 /// The chain's "now" (its backoff's clock, nothing here waits on it): the virtual origin, as `search_sources` has it.
 fn t0() -> Instant {
-    Instant::from_std(skuld::origin())
+    Instant::ORIGIN
 }
 
 /// A machine that serves: its state (cache, `embed-serve/`), TEI as its embedder, the server, and the first token.

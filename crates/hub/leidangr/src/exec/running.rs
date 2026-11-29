@@ -30,8 +30,20 @@ impl Inner {
             &pguard::Reading::default(),
         );
         let mut t = pguard::Tracker::new(last);
+        // the guard's reading: the slice's use and the log's growth announce nothing, so it is a lease with a limit:
+        // the job's time box (and one period, so the tracker's own wall rule, read at the limit, speaks first)
+        let mut due = stund::Lease::new(
+            "a job's slice and log announce no progress",
+            period,
+            Duration::from_secs(l.wall_s) + period,
+        );
         loop {
-            crate::clock::sleep(period).await;
+            if due.tick().await.is_err() {
+                return pguard::Stop {
+                    rule: pguard::Rule::Wall,
+                    minutes: l.wall_s / 60,
+                };
+            }
             let at = crate::clock::now() - t0;
             last = pguard::read(at, slice.as_deref(), &logs, &last);
             if let Some(s) = t.see(last, &l) {
@@ -348,6 +360,7 @@ impl Inner {
                         .map(|s| s.path().to_path_buf())
                         .collect(),
                     browser: None,
+                    resume: None,
                 };
                 let l = launch::launch(&self.hooks.shell_env.paths_env(), &plan, &shape).await?;
                 (l.spec, l.status)
@@ -556,8 +569,10 @@ impl Inner {
         let me = self.clone();
         let id = id.to_owned();
         crate::clock::spawn("exec:progress", async move {
+            // a job's progress file is another program's: nothing announces a write to it
+            let mut due = stund::Schedule::every("a job's progress file", progress::EVERY);
             while me.end(&id).is_none() && me.look_progress(&id, false) {
-                crate::clock::sleep(progress::EVERY).await;
+                due.next().await;
             }
             // a job that left the table without its end (lost) takes its watch with it
             saman::lock(&me.progress).remove(&id);

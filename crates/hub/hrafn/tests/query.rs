@@ -103,7 +103,7 @@ async fn indexed() -> (
     HashMap<&'static str, &'static str>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
+    let store = crate::open_store(&dir.path().join("code.db")).unwrap();
     let files = fixture();
     let listed: Vec<Listed> = files
         .iter()
@@ -694,7 +694,7 @@ fn path_vector_lifts_the_file_named_by_the_query() {
 fn one_key_in_two_files_is_one_hit() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let store = crate::open_store(&dir.path().join("code.db")).unwrap();
         let same =
             ";;; util.el --- shared helpers\n\n(defun util-clamp (x)\n  \"Clamp X.\"\n  x)\n";
         let other =
@@ -852,7 +852,7 @@ fn an_unchanged_file_moves_no_hit() {
     saman::block_on_current(async {
         let text = "use std::fmt;\n\npub const FIRST_LIMIT: usize = 64;\n\n/// How long the second waits.\npub const SECOND_WAIT: u64 = 5;\n\n#[derive(Debug)]\nstruct ThirdArgs {\n    a: u32,\n}\n\nfn fourth_helper() -> u32 {\n    7\n}\n";
         let dir = tempfile::tempdir().unwrap();
-        let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let store = crate::open_store(&dir.path().join("code.db")).unwrap();
         let listed = vec![Listed {
             path: "src/lib.rs".into(),
             blob: "b".into(),
@@ -1025,7 +1025,7 @@ async fn indexed_with(
     HashMap<&'static str, &'static str>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
+    let store = crate::open_store(&dir.path().join("code.db")).unwrap();
     let listed: Vec<Listed> = files
         .iter()
         .map(|(p, t, class)| Listed {

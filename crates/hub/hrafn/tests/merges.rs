@@ -156,7 +156,7 @@ fn a_building_segment_at_a_kill_is_gone_at_open() {
             "{before:?}"
         );
         let path = r.store.path().to_path_buf();
-        let fresh = CodeStore::open(&path).unwrap();
+        let fresh = crate::open_store(&path).unwrap();
         drop(std::mem::replace(&mut r.store, fresh));
         let after = r.store.ngram_segments().await.unwrap();
         assert!(

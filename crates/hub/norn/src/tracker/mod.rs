@@ -281,7 +281,12 @@ pub enum TaskAnswer {
 /// Run OP for CALLER in TX: one tx and one `event`, plus the notices it raises. A conflict or a lost lease writes
 /// nothing (no event; a request rolls it back with [`op_or_roll_back`]); a refusal is an error, so the caller's
 /// request rolls back. The hub's `notify()` is the caller's, after `COMMIT`.
-pub fn op(tx: &mut Tx<'_>, caller: &Caller, op: TaskOp) -> Result<TaskAnswer, WriteError> {
+pub fn op(
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    closes: &CloseRule,
+    op: TaskOp,
+) -> Result<TaskAnswer, WriteError> {
     let name = op.name();
     let subject = op.subject().map(str::to_owned);
     let answer = match op {
@@ -315,6 +320,7 @@ pub fn op(tx: &mut Tx<'_>, caller: &Caller, op: TaskOp) -> Result<TaskAnswer, Wr
         } => ops::update(
             tx,
             caller,
+            closes,
             &id,
             ver,
             ops::Fields {
@@ -344,7 +350,7 @@ pub fn op(tx: &mut Tx<'_>, caller: &Caller, op: TaskOp) -> Result<TaskAnswer, Wr
             mode,
         } => ops::split(tx, caller, &id, ver, &parts, mode.as_deref())?,
         TaskOp::Complete { id, lease, note } => {
-            ops::complete(tx, caller, &id, lease, note.as_deref())?
+            ops::complete(tx, caller, closes, &id, lease, note.as_deref())?
         }
         TaskOp::Link { src, kind, dst } => ops::link(tx, caller, &src, &kind, &dst)?,
         TaskOp::Wait { src, dst, wait } => ops::wait_link(tx, caller, &src, &dst, &wait)?,
@@ -418,10 +424,11 @@ impl TaskAnswer {
 pub fn op_or_roll_back(
     tx: &mut Tx<'_>,
     caller: &Caller,
+    closes: &CloseRule,
     op: TaskOp,
     kept: &std::sync::Mutex<Option<TaskAnswer>>,
 ) -> Result<TaskAnswer, WriteError> {
-    let answer = self::op(tx, caller, op)?;
+    let answer = self::op(tx, caller, closes, op)?;
     if answer.wrote() {
         return Ok(answer);
     }
@@ -582,48 +589,58 @@ pub(crate) fn creator(tx: &Tx<'_>, e: &Ent) -> Result<Option<String>, WriteError
     ))?)
 }
 
-/// Whether only the user closes the tasks of the project whose folder is given (none: the user's own value): the hub's
-/// `work.only-user-closes` setting, asked through [`set_only_user_closes_source`].
 type OnlyUserCloses = std::sync::Arc<dyn Fn(Option<&std::path::Path>) -> bool + Send + Sync>;
 
-static ONLY_USER_CLOSES: std::sync::Mutex<Option<OnlyUserCloses>> = std::sync::Mutex::new(None);
+/// Whether only the user closes the tasks of a project: the hub's `work.only-user-closes` setting, asked by the
+/// project's folder (none: the user's own value).  The tools' state ([`crate::tools::Coord`]) owns it, set once by the
+/// hub at start; the tracker's functions take it.  Unset (the default), the answer is yes: an unknown setting fails
+/// closed, so an agent's done is a proposal to the user, never a close.
+#[derive(Clone, Default)]
+pub struct CloseRule(Option<OnlyUserCloses>);
 
-/// Where the answer to "does only the user close tasks?" comes from: the hub's settings, by the project's folder.
-/// Until the hub sets it (and in a process that never does) the answer is yes: an unknown setting fails closed, so an
-/// agent's done is a proposal to the user, never a close.
-pub fn set_only_user_closes_source(
-    f: impl Fn(Option<&std::path::Path>) -> bool + Send + Sync + 'static,
-) {
-    *saman::lock(&ONLY_USER_CLOSES) = Some(std::sync::Arc::new(f));
-}
-
-#[cfg(test)]
-thread_local! {
-    /// A test's own answer, for the thread it runs on.
-    pub(crate) static TEST_ONLY_USER_CLOSES: std::cell::Cell<Option<bool>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Whether "only I close my tasks" is on for PROJECT (an entity `n`; none: the user's own value).
-pub(crate) fn only_user_closes(
-    conn: &Connection,
-    project: Option<i64>,
-) -> Result<bool, urdr::SqliteError> {
-    #[cfg(test)]
-    if let Some(on) = TEST_ONLY_USER_CLOSES.with(std::cell::Cell::get) {
-        return Ok(on);
+impl CloseRule {
+    /// The rule asking SOURCE (the hub's settings).
+    pub fn from_settings(
+        source: impl Fn(Option<&std::path::Path>) -> bool + Send + Sync + 'static,
+    ) -> CloseRule {
+        CloseRule(Some(std::sync::Arc::new(source)))
     }
-    let folder = match project {
-        Some(n) => entity::by_n(conn, n)?.and_then(|p| {
-            p.data
-                .get("path")
-                .and_then(Value::as_str)
-                .map(std::path::PathBuf::from)
-        }),
-        None => None,
-    };
-    let source = saman::lock(&ONLY_USER_CLOSES).clone();
-    Ok(source.is_none_or(|f| f(folder.as_deref())))
+
+    /// A rule with one answer for every project (tests).
+    pub fn fixed(on: bool) -> CloseRule {
+        CloseRule::from_settings(move |_| on)
+    }
+
+    /// Whether "only I close my tasks" is on for PROJECT (an entity `n`; none: the user's own value).
+    pub(crate) fn only_user_closes(
+        &self,
+        conn: &Connection,
+        project: Option<i64>,
+    ) -> Result<bool, urdr::SqliteError> {
+        let Some(source) = &self.0 else {
+            return Ok(true);
+        };
+        let folder = match project {
+            Some(n) => entity::by_n(conn, n)?.and_then(|p| {
+                p.data
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(std::path::PathBuf::from)
+            }),
+            None => None,
+        };
+        Ok(source(folder.as_deref()))
+    }
+}
+
+impl std::fmt::Debug for CloseRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "CloseRule(settings)"
+        } else {
+            "CloseRule(unset)"
+        })
+    }
 }
 
 /// Whether E's lease is held and not run out at NOW.
@@ -688,10 +705,22 @@ pub(crate) fn writable_task(
     jobs: bool,
     ops: &[&str],
 ) -> Result<Ent, WriteError> {
+    writable_task_with(tx, caller, &CloseRule::default(), id, jobs, ops)
+}
+
+/// [`writable_task`] for OPS that may name `status.done`, whose grants are inert while CLOSES says only the user closes.
+pub(crate) fn writable_task_with(
+    tx: &Tx<'_>,
+    caller: &Caller,
+    closes: &CloseRule,
+    id: &str,
+    jobs: bool,
+    ops: &[&str],
+) -> Result<Ent, WriteError> {
     let granted = |e: &Ent| -> Result<bool, WriteError> {
         Ok(!ops.is_empty()
             && e.kind == "task"
-            && crate::grants::may_write_task(tx.sql(), caller, e.n, ops, tx.at())?)
+            && crate::grants::may_write_task(tx.sql(), caller, closes, e.n, ops, tx.at())?)
     };
     let (e, full) = match visible(tx, caller, id, "task") {
         Ok(seen) => seen,

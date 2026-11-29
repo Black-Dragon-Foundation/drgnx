@@ -11,7 +11,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use stund::real::Instant;
 
 /// A connection that has said `hello` with a valid proof and checked the hub's.
 pub struct Client {

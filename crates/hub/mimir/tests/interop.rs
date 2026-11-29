@@ -136,7 +136,7 @@ async fn one(lifecycle: ClientLifecycleMode, version: ProtocolVersion, expect: P
     assert!(unknown.is_err(), "{case}: an unknown tool is -32602");
 
     client.cancel().await.expect("the client stops");
-    let end = tokio::time::timeout(Duration::from_secs(10), serving)
+    let end = stund::real::timeout(Duration::from_secs(10), serving)
         .await
         .unwrap_or_else(|_| panic!("{case}: the server ends when the client goes"))
         .expect("the server does not panic");

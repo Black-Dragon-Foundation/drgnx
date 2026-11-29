@@ -152,10 +152,17 @@ async fn attempt(
     let dir = paths::make_session_dir(&env, &paths::socket_path(&env), &sid)
         .map_err(|e| format!("the check's session directory: {e}"))?;
     let result = session(front, &env, &sid, &dir, shape, secret, pid).await;
-    annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
-    if let Ok(scratch) = launch::scratch_dir(&env, &sid) {
-        annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
-    }
+    let scratch = launch::scratch_dir(&env, &sid).ok();
+    annall::done(
+        crate::clock::blocking(move || {
+            annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+            if let Some(scratch) = scratch {
+                annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
+            }
+        })
+        .await,
+        "the check's folders removed",
+    );
     result.map(|mut r| {
         r.browser = browser.clone();
         r
@@ -198,7 +205,7 @@ async fn session(
     let pinned = pins(&front.settings.current().loaded.values);
     let mut net = SessionNet::start(dir, sid, Vec::new(), pinned, None)
         .map_err(|e| format!("the check's network: {e}"))?;
-    let launched = launch::spawn_plain(env, &plan, sid, Some(shape))
+    let launched = launch::spawn_plain(env, &plan, sid, Some(shape), None)
         .await
         .map_err(|r| format!("the sandbox refused the launch: {}", r.message))?;
     let hub = launched

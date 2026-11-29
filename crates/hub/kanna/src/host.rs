@@ -29,7 +29,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use stund::real::Instant;
 
 use heimdall::codec::{FrameDecoder, HEADER_LEN, KIND_CDP, KIND_CONTROL, Nul};
 use serde_json::{Value, json};
@@ -457,7 +459,13 @@ fn write_frame(w: &mut File, kind: u8, payload: &[u8]) -> io::Result<()> {
 struct StderrSink {
     path: PathBuf,
     out: Out,
-    state: Mutex<(VecDeque<u8>, Option<Instant>)>,
+    state: Mutex<Tail>,
+}
+
+/// The last of Chromium's stderr, and when an event for it was last sent (a rate limit, not a cache).
+struct Tail {
+    bytes: VecDeque<u8>,
+    sent: Option<Instant>,
 }
 
 impl StderrSink {
@@ -465,7 +473,10 @@ impl StderrSink {
         StderrSink {
             path,
             out,
-            state: Mutex::new((VecDeque::new(), None)),
+            state: Mutex::new(Tail {
+                bytes: VecDeque::new(),
+                sent: None,
+            }),
         }
     }
 
@@ -473,16 +484,16 @@ impl StderrSink {
     /// file is written then.
     fn line(&self, line: &[u8]) {
         let mut st = saman::lock(&self.state);
-        let (tail, last) = &mut *st;
-        tail.extend(line);
-        tail.push_back(b'\n');
-        let over = tail.len().saturating_sub(STDERR_TAIL_MAX);
-        tail.drain(..over);
-        if last.is_none_or(|t| t.elapsed() >= STDERR_EVERY) {
+        let Tail { bytes, sent } = &mut *st;
+        bytes.extend(line);
+        bytes.push_back(b'\n');
+        let over = bytes.len().saturating_sub(STDERR_TAIL_MAX);
+        bytes.drain(..over);
+        if sent.is_none_or(|t| t.elapsed() >= STDERR_EVERY) {
             // the browser host is its own process, outside the hub's clock
-            *last = Some(crate::clock::real_now());
+            *sent = Some(crate::clock::real_now());
             // the file first: whoever reads the event finds the line in it
-            write_tail(&self.path, tail);
+            write_tail(&self.path, bytes);
             self.out
                 .control(json!({"ev": "stderr", "line": String::from_utf8_lossy(line)}));
         }
@@ -491,7 +502,7 @@ impl StderrSink {
     /// At the end of a stderr: the tail file holds every line.
     fn flush(&self) {
         let mut st = saman::lock(&self.state);
-        write_tail(&self.path, &mut st.0);
+        write_tail(&self.path, &mut st.bytes);
     }
 }
 

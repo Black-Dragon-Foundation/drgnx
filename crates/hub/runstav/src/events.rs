@@ -240,24 +240,9 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "a session's step opened or closed, with its class, stamps and anchors (to subscribers that asked)"
         ),
         event!(
-            "machines-changed",
-            crate::methods::work::MachinesList,
-            "the machines the hub lists changed (a report, an expiry, a local slot): the whole list"
-        ),
-        event!(
-            "runners-changed",
-            crate::methods::runners::Runners,
-            "the runners changed (one added, removed, benched or back in rotation, its trust or state, its load): the whole list"
-        ),
-        event!(
             "runners-telemetry",
             crate::methods::runners::TelemetryBatch,
             "a runner's resource samples and markers for a stream the connection subscribed to (runners/telemetry/subscribe), batched per 16 ms of the runner's clock"
-        ),
-        event!(
-            "plugin",
-            crate::methods::plugins::PluginChanged,
-            "a plugin's state changed (installed, approved, changed on disk, disabled, broken or removed): its name and new state"
         ),
         event!(
             "runners/need-keys",
@@ -470,6 +455,16 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "where a Search view's hand-off (search/handoff) is, after its agent's edits and when its agent stops: which handed-off matches are done, still there or not found again; to the handing-off connection only"
         ),
         event!(
+            "bus/change",
+            straumr::Change,
+            "a store committed a change, to the connections that subscribed (bus/subscribe) and follow that store: the store, its instance, the version (one more than the commit before), the cause in another store when one is named, and the entities written; in commit order per store, at most once"
+        ),
+        event!(
+            "bus/resync",
+            straumr::Resync,
+            "a cursor of the connection's bus subscription cannot be served (reason behind: the hub holds no change that far back or the subscriber waited too long on a cause; instance_changed: the store is another instance, or the cursor is new): read the store at head's version or later, and continue from head"
+        ),
+        event!(
             "agent-follow",
             crate::methods::editor::AgentFollow,
             "where the session a follow view follows is now, to that view's connection only (agents/follow): at most one move per 200 ms, a read's file switch after a 500 ms dwell, a search never switches; the line is the agent's own plan entry or step title"
@@ -533,10 +528,7 @@ mod tests {
                     "mirror-state",
                     "records-notice",
                     // agent system part 2
-                    "machines-changed",
-                    "runners-changed",
                     "runners-telemetry",
-                    "plugin",
                     "runners/need-keys",
                     "runners/check-ended",
                     "agent-presence",
@@ -580,6 +572,9 @@ mod tests {
                     "term/clipboard-write",
                     "term/clipboard-read",
                     "term/prompt",
+                    // the change bus
+                    "bus/change",
+                    "bus/resync",
                     // debugging
                     "debug-breakpoints",
                     "debug-state",

@@ -22,16 +22,22 @@ async fn connect_tcp_within(
     addr: SocketAddr,
     within: Duration,
 ) -> villa::Result<tokio::net::TcpStream> {
-    let deadline = crate::clock::now() + within;
+    // an adapter's port opens when it opens and says nothing: a lease on it, ending in the refusal it last gave
+    let mut lease = stund::Lease::new(
+        "an adapter's port to listen",
+        Duration::from_millis(50),
+        within,
+    );
     loop {
         match tokio::net::TcpStream::connect(addr).await {
             Ok(s) => return Ok(s),
-            Err(e) if crate::clock::now() >= deadline => {
-                return Err(villa::Error::invalid(format!(
-                    "the adapter did not listen on {addr}: {e}"
-                )));
+            Err(e) => {
+                if lease.tick().await.is_err() {
+                    return Err(villa::Error::invalid(format!(
+                        "the adapter did not listen on {addr}: {e}"
+                    )));
+                }
             }
-            Err(_) => crate::clock::sleep(Duration::from_millis(50)).await,
         }
     }
 }

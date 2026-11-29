@@ -74,6 +74,9 @@ pub struct HubGit {
     /// Held while a run store is cloned, fetched or copied: a run's tasks start at once, and two clones (or a fetch
     /// into a half-made clone) of one store fail.
     stores: tokio::sync::Mutex<()>,
+    /// Held while a branch's tree is made (`add`, and `prune` when git still lists a tree whose folder is gone): two
+    /// makers at once had the losing `worktree add` remove the winner's folder on its way out.
+    making: tokio::sync::Mutex<()>,
     /// Where each new tree branched from (`work::bases`): the folder of the base snapshots and who is told.
     bases: Option<(PathBuf, BaseSink)>,
 }
@@ -134,6 +137,7 @@ impl HubGit {
             shell: crate::shell_env::ShellEnv::default(),
             checked: Mutex::new(HashMap::new()),
             stores: tokio::sync::Mutex::new(()),
+            making: tokio::sync::Mutex::new(()),
             bases: None,
         }
     }
@@ -919,12 +923,27 @@ impl RunGit for HubGit {
         Box::pin(async move { Ok(HubGit::is_touched(self, folder).await) })
     }
 
-    fn prepare<'a>(&'a self, tree: &'a TaskTree) -> GitFuture<'a, ()> {
+    fn ready_tree<'a>(&'a self, tree: &'a TaskTree) -> GitFuture<'a, ()> {
         Box::pin(async move {
             if tree.mode == TreeMode::Snapshot {
                 self.write_bundle(tree, true).await?;
             }
             Ok(())
+        })
+    }
+
+    fn branch_tree<'a>(
+        &'a self,
+        repo: &'a Path,
+        branch: &'a str,
+        path: &'a Path,
+    ) -> GitFuture<'a, ()> {
+        Box::pin(async move {
+            if path.exists() {
+                return Ok(());
+            }
+            let _one = self.making.lock().await;
+            super::review::make_branch_tree(repo, branch, path).await
         })
     }
 

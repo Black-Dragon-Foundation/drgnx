@@ -10,9 +10,9 @@ use norn::write::cards::card_settle;
 use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
+use stund::real::timeout;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::time::timeout;
 
 /// A failure guard only: each wait ends as soon as what it waits for happened.
 const WAIT: Duration = Duration::from_secs(10);

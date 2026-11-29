@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use stund::real::Instant;
 
 use bifrost::engine::{End, Exchange, Sent, Tap};
 use runstav::methods::hub::{RecordingMode, RecordingStatus};

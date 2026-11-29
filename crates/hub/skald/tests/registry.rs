@@ -2,9 +2,10 @@
 //! when one is not available. A fixture grammar (tree-sitter-json, vendored) is built by the pack job.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use skald::job::{Options, Unit, run, tree_hash};
-use skald::registry::{Entry, from_lock, install, install_from, language, status};
+use skald::registry::{Entry, Grammars, MissingWhy, from_lock};
 
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -92,50 +93,43 @@ fn built(root: &Path) -> (PathBuf, String) {
     (grammars, lock)
 }
 
-/// One test: the registry is process-wide.
 #[test]
-fn the_registry_loads_what_the_lock_names_and_says_why_it_cannot_otherwise() {
+fn a_set_loads_what_the_lock_names_and_says_why_it_cannot_otherwise() {
     let dir = tempfile::tempdir().unwrap();
     let (grammars, lock) = built(dir.path());
 
-    // nothing installed: a reason, no panic
-    let e = language("json").unwrap_err();
-    assert!(e.reason.contains("lock does not name"), "{e}");
+    // no grammars: a typed reason, no panic
+    let e = Grammars::default().get("json").err().unwrap();
+    assert_eq!(e.why, MissingWhy::NotInLock, "{e}");
 
-    // the lock's grammars load, parse and are the same language the second time
+    // the lock's grammars load, parse and are the same library the second time
     let lock_file = dir.path().join("drgnx.lock.eld");
     eitri::replace_file(&lock_file, lock.as_bytes()).unwrap();
-    assert_eq!(install_from(&lock_file, &grammars).unwrap(), 1);
-    let l = language("json").unwrap();
+    let set = Grammars::load_lock(&lock_file, &grammars).unwrap();
+    let l = set.get("json").unwrap();
     let mut p = tree_sitter::Parser::new();
-    p.set_language(&l).unwrap();
+    p.set_language(l.language()).unwrap();
     assert!(
         !p.parse("{\"a\": [1, 2]}", None)
             .unwrap()
             .root_node()
             .has_error()
     );
-    assert_eq!(language("json").unwrap(), l);
-    assert_eq!(status().len(), 1);
+    assert!(Arc::ptr_eq(&l, &set.get("json").unwrap()));
+    assert_eq!(set.status().len(), 1);
 
     // a library that does not match the lock's hash is refused, and an absent one says where it should be
     let mut entries = from_lock(lock.as_bytes(), &grammars).unwrap();
     assert_eq!(entries.len(), 1);
     entries[0].sha256 = "0".repeat(64);
-    install(entries.clone());
-    let e = language("json").unwrap_err();
-    assert!(e.reason.contains("hash"), "{e}");
+    let e = Grammars::load(entries.clone()).get("json").err().unwrap();
+    assert!(matches!(e.why, MissingWhy::Hash { .. }), "{e}");
     entries[0] = Entry {
         lib: grammars.join("json/none/libtree-sitter-json.so"),
         ..entries[0].clone()
     };
-    install(entries);
-    assert!(
-        language("json")
-            .unwrap_err()
-            .reason
-            .contains("does not exist")
-    );
+    let e = Grammars::load(entries).get("json").err().unwrap();
+    assert!(matches!(e.why, MissingWhy::NoFile(_)), "{e}");
 
     // the packs you removed
     assert_eq!(
@@ -151,7 +145,37 @@ fn the_registry_loads_what_the_lock_names_and_says_why_it_cannot_otherwise() {
             .is_empty()
     );
     assert_eq!(
-        install_from(&dir.path().join("none.eld"), &grammars).unwrap(),
+        Grammars::load_lock(&dir.path().join("none.eld"), &grammars)
+            .unwrap()
+            .names()
+            .count(),
         0
+    );
+}
+
+/// Two sets in one process: each its own grammars, and the library of one closes when its last holder lets go while
+/// the other's still parses.
+#[test]
+fn two_grammar_sets_coexist_in_one_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let (grammars, lock) = built(dir.path());
+    let entries = from_lock(lock.as_bytes(), &grammars).unwrap();
+    let with = Grammars::load(entries.clone());
+    let without = Grammars::load(Vec::new());
+    assert!(with.get("json").is_ok());
+    assert!(without.get("json").is_err());
+    // a second set from the same lock holds its own handle
+    let again = Grammars::load(entries);
+    assert!(!Arc::ptr_eq(
+        &with.get("json").unwrap(),
+        &again.get("json").unwrap()
+    ));
+    let kept = with.get("json").unwrap();
+    drop(with);
+    let mut p = tree_sitter::Parser::new();
+    p.set_language(kept.language()).unwrap();
+    assert!(
+        p.parse("[1]", None).is_some(),
+        "a held grammar outlives its set"
     );
 }

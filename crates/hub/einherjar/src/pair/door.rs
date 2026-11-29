@@ -163,6 +163,9 @@ impl SessionPair {
     }
 }
 
+/// When a file's last refusal of a session's write was: a second one within [`REFUSAL_WINDOW`] makes the agent wait.
+type LastRefusal = stund::Pace;
+
 #[derive(Default)]
 struct St {
     sessions: HashMap<String, SessionPair>,
@@ -173,7 +176,7 @@ struct St {
     pending: HashMap<WriteId, Pending>,
     /// Reads waiting for an editor's text: the connection asked, and where its answer goes.
     reads: HashMap<u64, (u64, oneshot::Sender<PairReadAnswer>)>,
-    refusals: HashMap<(String, PathBuf), Vec<tokio::time::Instant>>,
+    refusals: HashMap<(String, PathBuf), LastRefusal>,
     waiting: HashMap<String, Waiting>,
     /// The user's own writes waiting for their turn in a file's queue ([`Door::user_turn`]): told when it comes.
     turns: HashMap<WriteId, oneshot::Sender<()>>,
@@ -902,10 +905,11 @@ impl Door {
         let now = crate::clock::now();
         let mut st = lock(&self.st);
         let key = (session.to_string(), file.to_path_buf());
-        let times = st.refusals.entry(key).or_default();
-        times.retain(|t| now.duration_since(*t) < REFUSAL_WINDOW);
-        times.push(now);
-        if times.len() >= 2 {
+        let twice = st
+            .refusals
+            .insert(key, LastRefusal::sent_at(now))
+            .is_some_and(|before| !before.ready(now, REFUSAL_WINDOW));
+        if twice {
             let lines = answer.as_ref().and_then(|a| a.lines);
             st.waiting.insert(
                 session.to_string(),
@@ -958,12 +962,13 @@ fn step(st: &mut St, file: &Path, ev: Ev) -> Vec<Ev> {
     st.files.entry(file.to_path_buf()).or_default().step(ev)
 }
 
-/// The hub's task: each change that may change an answer (`coord::Signals::answers_changed`: the settings in effect, a
-/// project's or a plan's matrix override, the away flag) decides every paired session's `chat.project-edit` again, so
+/// The hub's task: each change that may change an answer (`coord::Signals::follow_answers`: the settings in effect, a
+/// project's or a plan's matrix override in the records, the away flag) decides every paired session's `chat.project-edit` again, so
 /// a preset or a cell turned never closes its door at once ([`Door::recheck`]) instead of at its next write.
 pub async fn follow_matrix(front: Arc<dyn Host>) {
-    let mut answers = front.writer().signals.answers.subscribe();
-    while answers.changed().await.is_ok() {
+    let mut answers = front.writer().signals.follow_answers();
+    loop {
+        answers.next().await;
         for sid in front.pair().paired_sessions() {
             if let Ok(s) = front.agent_hub().find_process(&sid) {
                 s.pair_recheck().await;

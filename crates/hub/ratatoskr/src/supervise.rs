@@ -539,7 +539,7 @@ fn wait_stopped(path: &Path, within: Duration) -> bool {
 
 /// Wait until DEADLINE for a hub that marked the lock at PATH stopping to end.  Its pid (when the file names one) if it
 /// is still ending then; None when no hub is ending, or it ended.
-fn ending(path: &Path, deadline: std::time::Instant) -> Option<Option<u32>> {
+fn ending(path: &Path, deadline: stund::real::Instant) -> Option<Option<u32>> {
     loop {
         match lock::holder(path, &lock::System) {
             Ok(Holder::Ratatoskr {

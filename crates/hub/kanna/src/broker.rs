@@ -37,11 +37,11 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mimir::BoxFuture;
 use serde_json::{Value, json};
+use stund::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, mpsc, oneshot};
-use tokio::time::Instant;
 
 use crate::clock;
 use stofn::caller::peer_allowed;
@@ -688,7 +688,13 @@ async fn accept(listener: UnixListener, sh: Arc<Shared>) {
             Ok((s, _)) => s,
             Err(e) => {
                 tracing::warn!("cdp://{}: accept: {e}", sh.sid);
-                clock::sleep(Duration::from_millis(100)).await;
+                // nothing announces that descriptors are free again: a stated schedule, not an event wait
+                stund::Schedule::every(
+                    "an accept failed: descriptors may be exhausted",
+                    Duration::from_millis(100),
+                )
+                .next()
+                .await;
                 continue;
             }
         };
@@ -814,6 +820,7 @@ async fn agent_conn(sh: Arc<Shared>, conn: u64, fut: fastwebsockets::upgrade::Up
     let done = Arc::new(Notify::new());
     let finished = done.clone();
     clock::spawn("browser:agent-writer", async move {
+        let mut closed = false;
         while let Some(m) = rx.recv().await {
             let r = match m {
                 ToAgent::Text(b) => wr.write_frame(Frame::text(Payload::Owned(b))).await,
@@ -823,13 +830,17 @@ async fn agent_conn(sh: Arc<Shared>, conn: u64, fut: fastwebsockets::upgrade::Up
                         wr.write_frame(Frame::close(code, why.as_bytes())).await,
                         "broker",
                     );
-                    clock::sleep(CLOSE_WAIT).await;
+                    closed = true;
                     break;
                 }
             };
             if r.is_err() {
                 break;
             }
+        }
+        // the close frame is out: the peer is given its time to answer it before the socket goes
+        if closed {
+            clock::sleep(CLOSE_WAIT).await;
         }
         finished.notify_one();
     });
@@ -867,8 +878,6 @@ async fn agent_conn(sh: Arc<Shared>, conn: u64, fut: fastwebsockets::upgrade::Up
 #[cfg(feature = "test-hooks")]
 pub fn test_endpoint(socket: &std::path::Path) -> villa::Result<String> {
     use std::io::Read;
-    use std::sync::Mutex;
-    static KEPT: Mutex<Vec<(BrokerHandle, UnixStream)>> = Mutex::new(Vec::new());
     let mut secret = [0u8; 32];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut secret))
@@ -888,7 +897,8 @@ pub fn test_endpoint(socket: &std::path::Path) -> villa::Result<String> {
         stderr: None,
     };
     let handle = start(cfg, listener, ours);
-    saman::lock(&KEPT).push((handle, theirs));
+    // the endpoint and its end of the pair live as long as the process (a test hook: nothing owns or stops them)
+    std::mem::forget((handle, theirs));
     Ok(secret.iter().map(|b| format!("{b:02x}")).collect())
 }
 

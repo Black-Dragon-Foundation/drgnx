@@ -1357,8 +1357,13 @@ impl Registry {
     pub async fn redial_lost(self: Arc<Self>) {
         let mut clocks: std::collections::HashMap<String, super::transport::RedialClock> =
             Default::default();
+        // each runner's backoff runs its own clock; this is the second they are looked at on
+        let mut every_second = stund::Schedule::every(
+            "lost runners are dialled on their own backoff",
+            std::time::Duration::from_secs(1),
+        );
         loop {
-            crate::clock::sleep(std::time::Duration::from_secs(1)).await;
+            every_second.next().await;
             let now = crate::clock::wall_secs() as u64;
             let Ok(recs) = self.cfg.store.list().await else {
                 continue;

@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::time::Instant; // the hub clock's (`crate::clock::now`)
+use stund::Instant; // the hub clock's (`crate::clock::now`)
 
 /// How many recent searches a project keeps.
 pub const RECENT_MAX: usize = 50;
@@ -45,7 +45,14 @@ struct Kept {
 #[derive(Default)]
 struct Project {
     stored: Stored,
-    pending: HashMap<String, (SearchSpec, Instant)>,
+    pending: HashMap<String, Pending>,
+}
+
+/// A view's latest search, waiting out the typing delay: it is recorded once it has stood for [`PAUSE`].
+struct Pending {
+    spec: SearchSpec,
+    /// When it was offered: the [`PAUSE`] counts from here.
+    at: stund::Pace,
 }
 
 impl Project {
@@ -55,21 +62,21 @@ impl Project {
         let due: Vec<String> = self
             .pending
             .iter()
-            .filter(|(_, (_, at))| now.saturating_duration_since(*at) >= PAUSE)
+            .filter(|(_, p)| p.at.ready(now, PAUSE))
             .map(|(view, _)| view.clone())
             .collect();
-        let mut due: Vec<(SearchSpec, Instant)> = due
+        let mut due: Vec<Pending> = due
             .iter()
             .filter_map(|view| self.pending.remove(view))
             .collect();
         if due.is_empty() {
             return false;
         }
-        due.sort_by_key(|(_, at)| *at);
+        due.sort_by_key(|p| p.at.last());
         let before = self.stored.recent.clone();
-        for (spec, _) in &due {
-            self.stored.recent.retain(|s| s != spec);
-            self.stored.recent.insert(0, spec.clone());
+        for p in &due {
+            self.stored.recent.retain(|s| *s != p.spec);
+            self.stored.recent.insert(0, p.spec.clone());
         }
         self.stored.recent.truncate(RECENT_MAX);
         self.stored.recent != before
@@ -185,7 +192,13 @@ impl Saved {
             let changed = p.commit_due(at);
             p.pending.remove(view);
             if !spec.query.typed().trim().is_empty() {
-                p.pending.insert(view.to_owned(), (spec, at));
+                p.pending.insert(
+                    view.to_owned(),
+                    Pending {
+                        spec,
+                        at: stund::Pace::sent_at(at),
+                    },
+                );
             }
             ((), changed)
         })

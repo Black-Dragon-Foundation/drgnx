@@ -111,6 +111,8 @@ pub struct Front {
     pub shell_env: crate::shell_env::ShellEnv,
     /// The agent core's state ([`crate::agent_core`]): sessions, jobs, plan runs, the matrix, …
     pub core: crate::agent_core::Core,
+    /// The change bus and the connections' subscriptions to it ([`crate::bus`]).
+    pub bus: crate::bus::Hub,
     /// What every browser session's web proxy treats as the host itself: the host's addresses and the hub's own
     /// loopback ports ([`crate::browser::nevers`]), kept live once the hub starts its watches.
     pub browser_nevers: crate::browser::nevers::Nevers,
@@ -146,17 +148,20 @@ impl Front {
         work_db: WorkDb,
         coord_db: norn::store::CoordDb,
     ) -> Front {
-        Front::with_graph(cap, socket, work_db, coord_db, None)
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        Front::with_graph(cap, socket, work_db, coord_db, None, bus)
     }
 
     /// [`Front::new`] with the graph store GRAPH the coordination tools read and write through (the hub's, on the
-    /// graph writer that made or migrated work.db).
+    /// graph writer that made or migrated work.db), and the hub's change BUS (the store owners publish on it; work.db's
+    /// writer was given it before the front exists).
     pub fn with_graph(
         cap: Cap,
         socket: PathBuf,
         work_db: WorkDb,
         coord_db: norn::store::CoordDb,
         graph: Option<norn::tools::GraphStore>,
+        bus: straumr::Bus,
     ) -> Front {
         let signals = Arc::new(Signals::default());
         let settings = Arc::new(crate::settings::Settings::new());
@@ -170,7 +175,13 @@ impl Front {
         });
         let tool_hub = hub.clone();
         let uid = rustix::process::geteuid().as_raw();
-        let coord = norn::tools::Coord::new(coord_db.clone(), hub);
+        // the tools ask the hub's settings, by the task's project folder, whether only the user closes tasks
+        let for_tasks = settings.clone();
+        let coord = norn::tools::Coord::new(coord_db.clone(), hub).with_closes(
+            norn::tracker::CloseRule::from_settings(move |folder| {
+                for_tasks.only_user_closes_for(folder)
+            }),
+        );
         let tools = Arc::new(match graph {
             Some(g) => coord.with_graph(g),
             None => coord,
@@ -183,7 +194,15 @@ impl Front {
         let mut outside = norn::tools::tools();
         outside.extend(norn::tools::records::outside_tools());
         let outside_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> = outside.into();
+        // the one change bus: the store owners publish on it, the connections subscribe to it
+        settings.publish_to(bus.clone());
+        // what may change an answer is followed on it (`Signals::follow_answers`)
+        if signals.bus.set(bus.clone()).is_err() {
+            tracing::warn!("the signals follow a bus already");
+        }
+        let bus = crate::bus::Hub::over(bus);
         let matrix = crate::matrix_gate::MatrixGate::default();
+        matrix.publish_to(bus.bus(), urdr::new_instance());
         matrix.announce_to(editors.clone());
         // one presence model: the door's writes show in it beside the sessions' own tool calls
         let presence = Arc::<crate::work::presence::Live>::default();
@@ -192,11 +211,6 @@ impl Front {
         let records = crate::records::Mirrors::default();
         records.set_reanchor(Arc::new(reanchor));
         records.bind_settings(settings.clone());
-        // norn asks the hub's settings, by the task's project folder, whether only the user closes tasks
-        let for_tasks = settings.clone();
-        norn::tracker::set_only_user_closes_source(move |folder| {
-            for_tasks.only_user_closes_for(folder)
-        });
         Front {
             cap,
             pid: std::process::id(),
@@ -229,8 +243,22 @@ impl Front {
                 matrix,
                 presence,
                 records,
+                // the job store publishes on the hub's bus
+                exec: crate::exec::Runner::with_bus(bus.bus().clone()),
+                plugins: {
+                    let plugins = crate::plugins::Plugins::default();
+                    plugins.publish_to(bus.bus(), urdr::new_instance());
+                    plugins
+                },
+                machines: {
+                    let machines = crate::work::machines::Machines::default();
+                    machines.publish_to(bus.bus(), urdr::new_instance());
+                    machines
+                },
+                history: Arc::new(crate::history::wire::Hubs::with_bus(bus.bus().clone())),
                 ..Default::default()
             },
+            bus,
             browser_nevers: crate::browser::nevers::Nevers::default(),
             tools,
             tool_hub,
@@ -314,6 +342,7 @@ impl Front {
     pub fn gone(&self, conn: u64) {
         lock_conns(&self.conns).remove(&conn);
         self.editors.gone(conn);
+        self.bus.gone(conn);
         self.pair.editor_gone(conn);
         self.follows.gone(conn);
         self.core.presence.gone(conn);
@@ -375,7 +404,6 @@ impl Front {
     /// The settings files read again when a stamp changed (at start, and when a session starts); the problems the last
     /// read did not have go to the subscribers as notices.
     pub async fn refresh_settings(&self) {
-        let before = self.settings.current();
         for n in self.settings.expire(eykt::clock::now()) {
             self.broadcast("notice", n);
         }
@@ -386,10 +414,8 @@ impl Front {
         if self.settings.is_open() {
             self.apply_settings();
         }
-        // the matrix or the deny list may have changed: the browser sessions' web proxies read them again at once
-        if self.settings.current().loaded != before.loaded {
-            self.writer.signals.answers_changed();
-        }
+        // the matrix or the deny list may have changed: that is a change of `settings` on the bus (the settings publish
+        // it when what is in effect moved), which the browser sessions' web proxies follow and read again at once
     }
 
     /// The variables that hold a provider's key, for the providers in effect: `env/set`, a user's job and
@@ -528,7 +554,9 @@ impl Front {
         self.apply_settings();
         // the plugin list is a setting: a running session's snapshot says when the set it started with has moved
         self.mcp.plugins_refresh();
-        self.writer.signals.answers_changed();
+        // an override of a project may move what is in effect for it with the values for no project as they were: one
+        // change of `settings`, which the browser sessions' web proxies follow
+        self.settings.moved();
     }
 
     /// `status.store`: with the hub's graph writer, its opening rule's last answer (why the file could not be made, in
@@ -643,6 +671,13 @@ impl Front {
                 settings_notices = self.settings.current().notices();
                 Ok(json!(true))
             }
+            // the change bus: the connection's cursors, its pump of changes and resyncs, the stores' heads
+            Params::BusSubscribe(p) => Ok(json!(self.bus.subscribe(s.conn, out, p.cursors))),
+            Params::BusUnsubscribe(_) => {
+                self.bus.unsubscribe(s.conn);
+                Ok(json!(true))
+            }
+            Params::BusHeads(_) => Ok(json!(self.bus.heads())),
             Params::Shutdown(_) => {
                 stop = !self.ignore_shutdown.load(Ordering::Relaxed);
                 Ok(json!(true))
@@ -1087,6 +1122,7 @@ impl Front {
             | Params::SearchStop(_)
             | Params::SearchDelete(_)
             | Params::SearchForgetPin(_)
+            | Params::SearchPacksReload(_)
             | Params::EmbedServeStart(_)
             | Params::EmbedServeStop(_)
             | Params::EmbedServeToken(_)
@@ -1509,7 +1545,7 @@ mod tests {
             let stop = f.stopped();
             tokio::pin!(stop);
             assert!(
-                tokio::time::timeout(Duration::from_millis(50), &mut stop)
+                stund::real::timeout(Duration::from_millis(50), &mut stop)
                     .await
                     .is_err(),
                 "nothing asked to stop yet"
@@ -1517,7 +1553,7 @@ mod tests {
             f.line(&mut s, &out, r#"{"id":4,"method":"shutdown"}"#)
                 .await;
             assert_eq!(answers(&out), vec![json!({"id": 4, "result": true})]);
-            tokio::time::timeout(Duration::from_secs(5), stop)
+            stund::real::timeout(Duration::from_secs(5), stop)
                 .await
                 .unwrap();
         })
@@ -1533,7 +1569,7 @@ mod tests {
             let out = Arc::new(Outbox::new(s.conn));
             f.line(&mut s, &out, r#"{"id":1,"method":"restart"}"#).await;
             assert_eq!(answers(&out), vec![json!({"id": 1, "result": true})]);
-            let how = tokio::time::timeout(Duration::from_secs(5), f.stopped())
+            let how = stund::real::timeout(Duration::from_secs(5), f.stopped())
                 .await
                 .unwrap();
             assert_eq!(how, Exit::Restart);
@@ -1542,7 +1578,7 @@ mod tests {
             g.line(&mut s, &out, r#"{"id":2,"method":"shutdown"}"#)
                 .await;
             assert_eq!(
-                tokio::time::timeout(Duration::from_secs(5), g.stopped())
+                stund::real::timeout(Duration::from_secs(5), g.stopped())
                     .await
                     .unwrap(),
                 Exit::Stopped
@@ -1568,7 +1604,7 @@ mod tests {
                 }
                 tried.push(m.name);
                 let line = json!({"id": 1, "method": m.name, "params": {}}).to_string();
-                tokio::time::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
+                stund::real::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
                     .await
                     .unwrap_or_else(|_| panic!("{} was not answered within 10 s", m.name));
                 for a in answers(&out) {
@@ -1610,7 +1646,7 @@ mod tests {
                     }
                     tried.push(m.name);
                     let line = json!({"id": 1, "method": m.name, "params": {}}).to_string();
-                    tokio::time::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
+                    stund::real::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
                         .await
                         .unwrap_or_else(|_| panic!("{} was not answered within 10 s", m.name));
                     answers(&out);
@@ -1755,7 +1791,7 @@ mod tests {
             f.end_connections().await;
             // the bridge reads its end of file at the hub's end, not at the process's exit (the bound is only the failure)
             let mut buf = [0u8; 64];
-            let n = tokio::time::timeout(Duration::from_secs(10), bridge.read(&mut buf))
+            let n = stund::real::timeout(Duration::from_secs(10), bridge.read(&mut buf))
                 .await
                 .expect("the hub's end closes the bridge's connection")
                 .unwrap();

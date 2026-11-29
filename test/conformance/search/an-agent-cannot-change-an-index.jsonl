@@ -23,6 +23,8 @@
 {"do": "expect", "conn": "a", "json": {"id": 8, "error": {"code": "not-allowed"}}}
 {"do": "send", "conn": "a", "json": {"id": 9, "method": "embed/serve-stop"}}
 {"do": "expect", "conn": "a", "json": {"id": 9, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 11, "method": "search/packs-reload"}}
+{"do": "expect", "conn": "a", "json": {"id": 11, "error": {"code": "not-allowed"}}}
 {"do": "send", "conn": "a", "json": {"id": 10, "method": "search/list"}}
 {"do": "expect", "conn": "a", "json": {"id": 10, "error": {"code": "not-allowed"}}}
 {"do": "send", "conn": "e", "json": {"id": 2, "method": "search/list"}}

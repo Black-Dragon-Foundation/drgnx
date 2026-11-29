@@ -2,10 +2,6 @@
 //! connection's identity, never from an argument; an agent's scope is its project plus the user's active grants,
 //! computed per call.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-
 use urdr::Connection;
 use urdr::graph::walk::{Scope, Seen};
 use urdr::graph::{Class, TxMeta};
@@ -105,31 +101,6 @@ impl Caller {
     }
 }
 
-/// Grant changes seen in one database: scopes computed before a change stop being [`Scope::valid`] without a read.
-#[derive(Debug, Default)]
-struct Watch {
-    /// Bumped on every grant change seen.
-    epoch: AtomicU64,
-    /// The highest grants `updated_tx` a [`for_caller`] has read.
-    seen_tx: AtomicI64,
-}
-
-/// The watch of CONN's database file (one per file, for the process's life).
-fn watch_of(conn: &Connection) -> Arc<Watch> {
-    static WATCHES: OnceLock<Mutex<HashMap<String, Arc<Watch>>>> = OnceLock::new();
-    let key = conn.path().unwrap_or_default().to_string();
-    let mut map = saman::lock(WATCHES.get_or_init(Default::default));
-    map.entry(key).or_default().clone()
-}
-
-/// A grant of CONN's database changed: every scope computed on it before now stops being valid, so a running walk
-/// stops at its next level. `grants::{create, revoke}` call it inside their tx; any other writer of kind `grant`
-/// should too. A change by a path that does not is still seen by the next [`for_caller`] on that database (it
-/// compares the grants' `updated_tx`), and a new scope is always computed from the rows.
-pub fn grants_changed(conn: &Connection) {
-    watch_of(conn).epoch.fetch_add(1, Ordering::SeqCst);
-}
-
 /// What a scope reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach<'a> {
@@ -152,8 +123,6 @@ pub struct StoreScope {
     star: bool,
     /// The earliest expiry of the grants it holds.
     expires: Option<f64>,
-    /// The watch's generation when computed (`None`: everything, valid until dropped).
-    watch: Option<(Arc<Watch>, u64)>,
 }
 
 impl StoreScope {
@@ -191,16 +160,17 @@ impl Scope for StoreScope {
         }
     }
 
-    /// Cheap and never blocking (walks call it from async code): false once a grant changed since the scope was
-    /// computed, or once a grant it holds expired.
+    /// False once a grant it holds expired.
     fn valid(&self) -> bool {
-        let Some((watch, epoch)) = &self.watch else {
-            return true;
-        };
-        if self.expires.is_some_and(|t| now_secs() >= t) {
-            return false;
-        }
-        watch.epoch.load(Ordering::SeqCst) == *epoch
+        self.projects.is_none() || !self.expires.is_some_and(|t| now_secs() >= t)
+    }
+
+    /// The grants' version it was computed at (an agent's scope: a grant changed since is a read of the rows away,
+    /// done by the walk); the user's scope depends on no grant.
+    fn version(&self) -> Option<urdr::graph::walk::Versioned> {
+        self.projects
+            .as_ref()
+            .map(|_| (self.grants_tx, grants::grants_tx as fn(&Connection) -> _))
     }
 }
 
@@ -218,16 +188,10 @@ pub fn for_caller(
             grants_tx: grants::grants_tx(conn)?,
             star: false,
             expires: None,
-            watch: None,
         });
     }
     // The grants' version first, then the grants: a change between the two makes the scope fresher, never stale.
-    let watch = watch_of(conn);
     let grants_tx = grants::grants_tx(conn)?;
-    if watch.seen_tx.fetch_max(grants_tx, Ordering::SeqCst) < grants_tx {
-        watch.epoch.fetch_add(1, Ordering::SeqCst);
-    }
-    let epoch = watch.epoch.load(Ordering::SeqCst);
     let mut projects: Vec<i64> = caller.project.into_iter().collect();
     let mut star = false;
     let mut expires: Option<f64> = None;
@@ -260,7 +224,6 @@ pub fn for_caller(
         grants_tx,
         star,
         expires,
-        watch: Some((watch, epoch)),
     })
 }
 
@@ -561,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn valid_turns_false_on_a_grant_change() {
+    fn the_version_read_fresh_differs_after_a_grant_change() {
         let (_d, _p, mut conn) = db();
         let (a, b, c) = (
             project(&mut conn, "a"),
@@ -570,14 +533,17 @@ mod tests {
         );
         let caller = agent(Some(a), "s1", None);
         let s = for_caller(&conn, &caller, NOW).unwrap();
-        assert!(s.valid());
+        let held = |s: &StoreScope, conn: &Connection| {
+            let (seen, read) = s.version().unwrap();
+            read(conn).unwrap() == seen
+        };
+        assert!(s.valid() && held(&s, &conn));
         // A grant to someone else changes the grant rows too.
         grant(&mut conn, Who::Project(c), What::Project(b), None);
-        assert!(!s.valid());
+        assert!(!held(&s, &conn));
         let s = for_caller(&conn, &caller, NOW).unwrap();
-        assert!(s.valid());
-        // A change through a path that does not call `grants_changed` (a user-class update of the row) is seen by
-        // the next scope computed on the database, which ends the older ones.
+        assert!(held(&s, &conn));
+        // A change through any path (a user-class update of the row) is seen at the next read.
         let n = grants::list(&conn, &Caller::user(), &Default::default(), NOW).unwrap()[0].n;
         write(&mut conn, user(), |tx| {
             urdr::graph::entity::update(
@@ -591,15 +557,14 @@ mod tests {
             )
         })
         .unwrap();
-        assert!(s.valid(), "not seen before anything reads the rows");
+        assert!(!held(&s, &conn));
         let fresh = for_caller(&conn, &agent(Some(c), "s9", None), NOW).unwrap();
-        assert!(!s.valid());
-        assert!(fresh.valid());
+        assert!(held(&fresh, &conn));
         assert_eq!(fresh.allows(Some(b)), Seen::Hidden);
         // The user's scope does not depend on grants.
         let u = for_caller(&conn, &Caller::user(), NOW).unwrap();
         grant(&mut conn, Who::Project(a), What::Project(c), None);
-        assert!(u.valid());
+        assert!(u.valid() && u.version().is_none());
     }
 
     fn cache_with(dir: &str, n: i64) -> ProjectCache {

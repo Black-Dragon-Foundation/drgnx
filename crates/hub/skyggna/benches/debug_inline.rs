@@ -54,13 +54,14 @@ fn debug_inline() {
     let stop = 900 + 190;
     let inline = Inline::new();
     let first = stund::real::instant();
-    let shown = inline.lines("bench.py", &text, stop, &vars, None);
+    let set = skyggna::test_set();
+    let shown = inline.lines(&set, "bench.py", &text, stop, &vars, None);
     let first = first.elapsed();
     assert!(shown.len() >= 20, "{} lines shown", shown.len());
     let mut times = vec![];
     for i in 0..200u32 {
         let t = stund::real::instant();
-        let s = inline.lines("bench.py", &text, stop - (i % 20), &vars, None);
+        let s = inline.lines(&set, "bench.py", &text, stop - (i % 20), &vars, None);
         times.push(t.elapsed());
         std::hint::black_box(s);
     }

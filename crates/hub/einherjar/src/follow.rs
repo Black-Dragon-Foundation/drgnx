@@ -329,7 +329,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Follows {
     core: Mutex<Core>,
     /// The clock's zero: read at the first use, so a hub on a test clock counts from that clock.
-    origin: OnceLock<tokio::time::Instant>,
+    origin: OnceLock<stund::Instant>,
     editors: Arc<crate::settings::agents::Editors>,
 }
 

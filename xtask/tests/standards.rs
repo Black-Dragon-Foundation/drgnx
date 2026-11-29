@@ -710,10 +710,11 @@ fn global_state_fails_but_atomics_and_a_value_set_once_pass() {
     let ws = fixture();
     let (code, out) = run(ws.path(), &[]);
     assert_eq!(code, 1, "{out}");
-    // LOCKED, SHARED, the thread_local! with a RefCell, Box::leak; not COUNT (an atomic) nor ONCE (a OnceLock<String>)
+    // LOCKED, SHARED, the thread_local! with a RefCell, Box::leak, `.leak()`, FENCE (a product lock around `()` is a
+    // global too); not COUNT (an atomic) nor ONCE (a OnceLock<String>), nor a `#[cfg(test)]` static (a test's fence too)
     assert_eq!(
         state_lines(&out, "globals.rs", "no-global-state"),
-        ["6", "7", "10", "15"],
+        ["6", "7", "10", "15", "19", "24"],
         "{out}"
     );
 }
@@ -723,6 +724,21 @@ fn a_sleep_in_a_loop_is_a_poll_but_a_closure_in_it_is_not() {
     let ws = fixture();
     let (_, out) = run(ws.path(), &[]);
     assert_eq!(state_lines(&out, "polls.rs", "no-poll"), ["5"], "{out}");
+    // a `tests_*.rs` file is test code as a whole: the same loop there is not scanned
+    assert!(
+        state_lines(&out, "tests_polls.rs", "no-poll").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_tests_prefixed_file_is_test_code_and_its_sleep_in_a_loop_is_not_a_poll() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "tests_polls.rs", "no-poll").is_empty(),
+        "{out}"
+    );
 }
 
 #[test]
@@ -730,6 +746,63 @@ fn an_instant_in_a_map_is_a_ttl_cache() {
     let ws = fixture();
     let (_, out) = run(ws.path(), &[]);
     assert_eq!(state_lines(&out, "ttl.rs", "no-ttl"), ["5"], "{out}");
+}
+
+#[test]
+fn a_local_wrapper_of_instant_in_a_collection_is_a_ttl_cache() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    // by_key (a struct holding an Instant) and by_name (a tuple struct holding one)
+    assert_eq!(
+        state_lines(&out, "ttl_wrapper.rs", "no-ttl"),
+        ["12", "13"],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_tokio_or_std_instant_is_refused_and_stunds_are_not() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    let at: Vec<String> = lines(
+        &out,
+        "crates/hub/stately/src/clocks.rs",
+        "[time/disallowed-type]",
+    )
+    .iter()
+    .map(|l| l.split(':').nth(1).unwrap().to_string())
+    .collect();
+    assert_eq!(at, ["5", "6"], "{out}");
+}
+
+#[test]
+fn the_stated_time_types_are_not_a_ttl_cache() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "ttl_stated.rs", "no-ttl").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_module_under_cfg_all_test_is_test_code() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "cfg_all_test.rs", "no-poll").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_type_the_file_defines_called_instant_is_not_a_clock() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "ttl_own.rs", "no-ttl").is_empty(),
+        "{out}"
+    );
 }
 
 #[test]
@@ -755,6 +828,11 @@ fn a_transition_is_a_plain_fn_and_a_change_is_built_only_in_it() {
     assert_eq!(
         state_lines(&out, "transition.rs", "publish-in-transition"),
         ["14"],
+        "{out}"
+    );
+    // a type of the same name that is not the bus's `Change` is not a published change
+    assert!(
+        state_lines(&out, "own_change.rs", "publish-in-transition").is_empty(),
         "{out}"
     );
 }

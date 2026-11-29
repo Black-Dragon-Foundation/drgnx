@@ -32,7 +32,7 @@ use urdr::graph::guard::{self, Guard};
 use urdr::graph::{Class, Tx, TxMeta, WriteError};
 
 use crate::project::base36;
-use crate::scope::{self, Caller};
+use crate::scope::Caller;
 
 /// The refusal of a grant write by any class but the user's.
 pub const GRANTS_ARE_THE_USERS: &str = "grants are the user's";
@@ -823,7 +823,6 @@ fn create_with(
     }
     let id = id.ok_or_else(|| refused("no free grant id"))?;
     let ent = crate::lifecycle::grant::create(tx, id.clone(), title, data)?;
-    scope::grants_changed(tx.sql());
     Ok(Grant {
         n: ent.n,
         id,
@@ -1083,10 +1082,11 @@ fn ancestor(
 
 /// Whether CALLER holds an active `task-write` grant that names every one of OPS for TASK (an entity `n`). The user
 /// always may. A grant opens writes across projects when it names that project, plan or task. `status.done` grants
-/// are inert while "only I close my tasks" is on ([`crate::tracker::only_user_closes`]).
+/// are inert while "only I close my tasks" is on ([`crate::tracker::CloseRule`]).
 pub fn may_write_task(
     conn: &Connection,
     caller: &Caller,
+    closes: &crate::tracker::CloseRule,
     task: i64,
     ops: &[&str],
     now: f64,
@@ -1100,7 +1100,7 @@ pub fn may_write_task(
     if t.kind != "task" || t.retired_tx.is_some() {
         return Ok(false);
     }
-    let inert = ops.contains(&"status.done") && crate::tracker::only_user_closes(conn, t.project)?;
+    let inert = ops.contains(&"status.done") && closes.only_user_closes(conn, t.project)?;
     if inert {
         return Ok(false);
     }
@@ -1175,7 +1175,6 @@ pub fn edit(
             ..Changes::default()
         },
     )?;
-    scope::grants_changed(tx.sql());
     Ok(true)
 }
 
@@ -1355,7 +1354,7 @@ mod tests {
         );
         let other = project(&mut conn, "other");
         let me = agent(None, "s1", None);
-        let s = scope::for_caller(&conn, &me, NOW).unwrap();
+        let s = crate::scope::for_caller(&conn, &me, NOW).unwrap();
         assert_eq!(s.allows(Some(other)), Seen::Hidden);
         // malformed ones are refused: another row, a host on browser, a private grant without its target, a plan
         // that is not one, a plan for another access, a project for a matrix grant, a bad host
@@ -2612,10 +2611,17 @@ mod tests {
         parent(&mut conn, plan, tp);
         let me = ext(Some(a), "claude");
         let may = |conn: &Connection, c: &Caller, t: i64, ops: &[&str]| {
-            may_write_task(conn, c, t, ops, NOW).unwrap()
+            // "only I close my tasks" off: unset is on (fail closed), which makes status.done grants inert
+            may_write_task(
+                conn,
+                c,
+                &crate::tracker::CloseRule::fixed(false),
+                t,
+                ops,
+                NOW,
+            )
+            .unwrap()
         };
-        // "only I close my tasks" off: unset is on (fail closed), which makes status.done grants inert
-        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(false)));
         // no grant: nothing, for any op
         assert!(!may(&conn, &me, t1, &["note"]));
         assert!(may(&conn, &Caller::user(), tb, &["status.done"]));
@@ -2667,7 +2673,6 @@ mod tests {
         let mine = list(&conn, &me, &Filter::default(), NOW).unwrap();
         assert_eq!(mine.len(), 2, "{mine:?}");
         assert!(mine.iter().all(|g| g.access == Access::TaskWrite));
-        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(None));
     }
 
     #[test]
@@ -2686,8 +2691,9 @@ mod tests {
             )
         })
         .unwrap();
-        assert!(may_write_task(&conn, &me, t, &["note"], NOW).unwrap());
-        assert!(!may_write_task(&conn, &me, t, &["note"], NOW + 200.0).unwrap());
+        let rule = crate::tracker::CloseRule::default();
+        assert!(may_write_task(&conn, &me, &rule, t, &["note"], NOW).unwrap());
+        assert!(!may_write_task(&conn, &me, &rule, t, &["note"], NOW + 200.0).unwrap());
         // edit: new ops, the expiry cleared
         assert!(
             write(&mut conn, user(), |tx| edit(
@@ -2698,8 +2704,8 @@ mod tests {
             ))
             .unwrap()
         );
-        assert!(!may_write_task(&conn, &me, t, &["note"], NOW).unwrap());
-        assert!(may_write_task(&conn, &me, t, &["claim"], NOW + 200.0).unwrap());
+        assert!(!may_write_task(&conn, &me, &rule, t, &["note"], NOW).unwrap());
+        assert!(may_write_task(&conn, &me, &rule, t, &["claim"], NOW + 200.0).unwrap());
         // an expiry in the past is refused, as at the grant
         let past = write(&mut conn, user(), |tx| {
             edit(tx, &g.id, None, Some(Some(1.0)))
@@ -2736,7 +2742,7 @@ mod tests {
             );
         }
         assert!(write(&mut conn, user(), |tx| revoke(tx, &g.id)).unwrap());
-        assert!(!may_write_task(&conn, &me, t, &["claim"], NOW).unwrap());
+        assert!(!may_write_task(&conn, &me, &rule, t, &["claim"], NOW).unwrap());
         // refused at the grant: parked, an unknown op, no ops, every project, a read grant with ops
         for (what, ops) in [
             (What::Project(a), vec!["status.parked"]),
@@ -2789,14 +2795,15 @@ mod tests {
             &["status.done", "note"],
         );
         // unset is on (fail closed): the grant counts only while the setting is off
-        assert!(!may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
-        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(false)));
-        assert!(may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
-        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(Some(true)));
-        assert!(!may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
-        assert!(!may_write_task(&conn, &me, t, &["status.done", "note"], NOW).unwrap());
-        assert!(may_write_task(&conn, &me, t, &["note"], NOW).unwrap());
-        crate::tracker::TEST_ONLY_USER_CLOSES.with(|c| c.set(None));
+        use crate::tracker::CloseRule;
+        let may =
+            |rule: &CloseRule, ops: &[&str]| may_write_task(&conn, &me, rule, t, ops, NOW).unwrap();
+        assert!(!may(&CloseRule::default(), &["status.done"]));
+        assert!(may(&CloseRule::fixed(false), &["status.done"]));
+        let on = CloseRule::fixed(true);
+        assert!(!may(&on, &["status.done"]));
+        assert!(!may(&on, &["status.done", "note"]));
+        assert!(may(&on, &["note"]));
     }
 
     #[test]

@@ -523,7 +523,11 @@ impl Terms {
             if !adopt::alive(&rec) {
                 tracing::info!(id = %rec.id, "terminal gone while no hub ran: its record goes");
                 Record::remove(&dir, &rec.id);
-                annall::done(std::fs::remove_file(&rec.socket), "std::fs::remove_file");
+                let socket = rec.socket.clone();
+                annall::done(
+                    crate::clock::blocking(move || std::fs::remove_file(socket)).await,
+                    "a gone terminal's socket removed",
+                );
                 continue;
             }
             match adopt::connect(&rec.socket, Duration::from_secs(5)).await {
@@ -954,7 +958,7 @@ fn epoch_ms() -> u64 {
 
 /// Milliseconds on the hub's clock.
 fn mono_ms() -> u64 {
-    static START: OnceLock<tokio::time::Instant> = OnceLock::new();
+    static START: OnceLock<stund::Instant> = OnceLock::new();
     let start = *START.get_or_init(crate::clock::now);
     crate::clock::now().duration_since(start).as_millis() as u64
 }

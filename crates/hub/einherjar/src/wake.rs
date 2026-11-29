@@ -150,14 +150,15 @@ async fn transcript_holds(front: &dyn Host, sid: &str, job: &str) -> bool {
     })
 }
 
-/// Until the hub ends: every commit to the job store (CHANGES, its publish point's door) looks at which sessions' running
-/// jobs it moved and tells those cells, so a session waiting on a job (or no longer) shows it from the store's change,
-/// not from a turn's end.  A session's jobs are read from the store (`Live`); what this keeps between two changes is
-/// only what it last told, to tell a cell once.
-pub async fn watch(front: Arc<dyn Host>, mut changes: tokio::sync::watch::Receiver<u64>) {
+/// Until the hub ends: every change of the job store on the bus (CHANGES, followed from the start: a resync first, then
+/// each commit) looks at which sessions' running jobs it moved and tells those cells, so a session waiting on a job (or
+/// no longer) shows it from the store's change, not from a turn's end.  A session's jobs are read from the store
+/// (`Live`); what this keeps between two changes is only what it last told, to tell a cell once.
+pub async fn watch(front: Arc<dyn Host>, mut changes: straumr::Subscription) {
     let mut told: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    while changes.changed().await.is_ok() {
-        changes.borrow_and_update();
+    loop {
+        // a change or a resync alike: the jobs are read from the store, which is the truth
+        changes.next().await;
         let mut now: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         for r in front.exec().list(None, true) {
             if let Some(sid) = r.session {
@@ -195,8 +196,11 @@ pub async fn run(front: Arc<dyn Host>, mut events: tokio::sync::broadcast::Recei
                 }
             }
             Ok(_) => {}
+            // the receiver fell behind: the job store is the truth, and the owner catches up from it (data-flow design
+            // §8.7): every job end with no wake row is filed and delivered, as after a restart
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                tracing::warn!("{n} job events missed");
+                tracing::warn!("{n} job events missed: catching up from the job store");
+                recover(front.as_ref()).await;
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         }

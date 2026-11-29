@@ -197,6 +197,13 @@ pub trait Agents: Send + Sync {
     fn who(&self, sid: &str) -> Option<norn::matrix::Who>;
     fn worktree(&self, sid: &str) -> Option<PathBuf>;
     fn db(&self) -> Option<&urdr::Handle>;
+    /// What a manager delegated to worker SID (CELLS, as JSON) kept in the sessions' store, as of AT.
+    fn keep_delegation<'a>(
+        &'a self,
+        sid: &'a str,
+        cells: String,
+        at: f64,
+    ) -> Boxed<'a, Result<(), String>>;
     fn live_sessions(&self) -> Vec<Arc<dyn AgentSession>>;
     fn prompt(&self, id: &str, text: String, origin: Origin) -> Result<(), Error>;
     fn kill<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<bool, Error>>;

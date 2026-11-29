@@ -46,6 +46,35 @@ mod usage_golden;
 mod vector_pack;
 mod view_query;
 
+/// A new parser set of the grammars of the tests' lock (`DRGNX_PACK_LOCK`, `DRGNX_PACK_GRAMMARS`: the libraries
+/// `test/packs/hub-grammars.sh` built).
+pub(crate) fn new_set() -> hrafn::chunk::ParserSet {
+    let lock = std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK");
+    let grammars = std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS");
+    hrafn::chunk::ParserSet::of_grammars(
+        skald::registry::Grammars::load_lock(
+            std::path::Path::new(&lock),
+            std::path::Path::new(&grammars),
+        )
+        .expect("the tests' grammars"),
+    )
+}
+
+/// The set the tests that only read it parse with, loaded once for the binary (a test that changes or compares sets
+/// makes its own with [`new_set`]).
+pub(crate) fn set() -> &'static hrafn::chunk::ParserSet {
+    static SET: std::sync::OnceLock<hrafn::chunk::ParserSet> = std::sync::OnceLock::new();
+    SET.get_or_init(new_set)
+}
+
+/// The store at PATH, chunking with a new set of the tests' grammars (the store's own holder).
+pub(crate) fn open_store(path: &std::path::Path) -> Result<hrafn::CodeStore, hrafn::StoreError> {
+    hrafn::CodeStore::open_with(
+        path,
+        std::sync::Arc::new(hrafn::chunk::Parsers::new(new_set())),
+    )
+}
+
 /// The test files that are binaries of their own (Cargo.toml says why).
 const APART: &[&str] = &["chunk_missing", "door_no_git", "fetched_pack", "lang_stamp"];
 

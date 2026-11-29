@@ -206,7 +206,6 @@ fn write(
     if to == State::Expired {
         entity::retire(tx, e.n)?;
     }
-    crate::scope::grants_changed(tx.sql());
     Ok(to)
 }
 

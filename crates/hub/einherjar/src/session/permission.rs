@@ -514,7 +514,7 @@ pub(super) fn pick_allow(options: &[(String, String)]) -> Option<String> {
 /// Whether COMMAND is one plain read: a single command from a short list (`ls`, `cat`, `head`, `tail`, `wc`, `rg`,
 /// `grep`), with no shell syntax that could chain, redirect or substitute (`; | & ` $ ( ) < >`, a backslash or a line
 /// break) and no option that runs something (`--exec…`; rg's `--pre…`, `--search-zip` and `-z`).  Anything else is an
-/// edit.  Git too, unless GIT_OK (the session's folder is one the user trusted, [`super::super::trust`]) and it is one of
+/// edit.  Git too, unless GIT_OK (the session's folder is one the user trusted, [`fylgja::trust`]) and it is one of
 /// `status`, `log`, `diff`, `show` or `blame` straight after `git` (no global option such as `-c` or `--exec-path`) and
 /// with no option that writes or runs something (`-c`, `--output…`, `--ext-diff`, `--textconv`): git runs what the
 /// repository's own config names (`core.fsmonitor` on `git status`, `diff.external`, textconv drivers, the pager).

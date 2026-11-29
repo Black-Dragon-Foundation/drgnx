@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::time::Instant;
+use stund::Instant;
 
 /// The brief's match lines at most; the rest are `search_results`'.
 pub(super) const BRIEF_LINES: usize = 300;

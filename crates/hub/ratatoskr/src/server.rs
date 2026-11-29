@@ -109,7 +109,11 @@ pub async fn run(args: ServeArgs) -> Exit {
     }
     // the hub's folder by its true name, found once: what it makes under it (forks' trees, plugins) is then named
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
-    let hub_dir = std::fs::canonicalize(&hub_dir).unwrap_or(hub_dir);
+    let true_hub_dir = hub_dir.clone();
+    let hub_dir = match crate::clock::blocking(move || std::fs::canonicalize(true_hub_dir)).await {
+        Ok(Ok(real)) => real,
+        _ => hub_dir,
+    };
     let _log = match log::init(&log_dir) {
         Ok(g) => g,
         Err(e) => {
@@ -197,7 +201,7 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
-    let work_db = match WorkDb::spawn(paths::data_dir(&env).join("work.db")) {
+    let work_db = match WorkDb::spawn(paths::data_dir(&env).join(urdr::graph::WORK_DB)) {
         Ok(w) => w,
         Err(e) => {
             tracing::error!("cannot start: no work.db reader: {e}");
@@ -207,7 +211,9 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     // the graph writer: work.db made at schema 7, or a schema-6 file migrated, before anything is served
-    let (graph_writer, graph, coord_db, home) = match open_store(&env).await {
+    // the hub's one change bus: work.db's writer publishes on it from its first commit, the front serves it
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    let (graph_writer, graph, coord_db, home) = match open_store(&env, bus.clone()).await {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: no work.db writer: {e}");
@@ -228,6 +234,7 @@ pub async fn run(args: ServeArgs) -> Exit {
         work_db,
         coord_db,
         Some(graph),
+        bus,
     ));
     front.tool_hub.bind(&front);
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
@@ -243,13 +250,19 @@ pub async fn run(args: ServeArgs) -> Exit {
     );
     front.extensions.configure(&env);
     front.search.bind(&front);
+    // before the debug sessions are made: they take the hub's parser set holder from here
+    if let Some(d) = front.dirs.get() {
+        front.search.configure(
+            &env,
+            d.home.clone(),
+            d.config.clone(),
+            runtime.clone(),
+            // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now
+            Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(&env))),
+        );
+    }
     front.debug.bind(&front);
     front.core.git.bind(&front);
-    if let Some(d) = front.dirs.get() {
-        front
-            .search
-            .configure(&env, d.home.clone(), d.config.clone(), runtime.clone());
-    }
     // before anything is served: a hub that could not be hardened takes no key
     front.gate.set_hardened(hardened);
     #[cfg(feature = "test-hooks")]
@@ -276,7 +289,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the job store's commits tell the cells of the sessions whose jobs they moved
     crate::clock::spawn(
         "wake:watch",
-        crate::agents::wake::watch(front.clone(), front.core.exec.live().changes()),
+        crate::agents::wake::watch(front.clone(), front.core.exec.live().follow()),
     );
     // a task's session's job is that task's evidence once it ends; until the watcher has taken an end, the job is
     // still busy in its tree for the gates (exec's `settling`)
@@ -372,9 +385,13 @@ pub async fn run(args: ServeArgs) -> Exit {
     {
         let weak = Arc::downgrade(&front);
         crate::clock::spawn("lifecycle:bounds", async move {
+            // a lease or a wait that ends by time raises no event: the bounds are a schedule by their nature
+            let mut due = stund::Schedule::every(
+                "the lifecycles' time bounds (task leases and waits, grants)",
+                std::time::Duration::from_secs(norn::lifecycle::TICK_SECS),
+            );
             loop {
-                crate::clock::sleep(std::time::Duration::from_secs(norn::lifecycle::TICK_SECS))
-                    .await;
+                due.next().await;
                 let Some(front) = weak.upgrade() else { return };
                 lifecycle_bounds(&front).await;
             }
@@ -554,7 +571,9 @@ pub async fn run(args: ServeArgs) -> Exit {
         tracing::info!(ms = began.elapsed().as_millis() as u64, "stopping: {what}");
     };
     // a nightly copy running (or checked) is interrupted, its partial file removed: the stop never waits for one
-    urdr::graph::backup::interrupt_all();
+    if let Some(g) = front.tools.graph() {
+        g.pool.copies().interrupt_all();
+    }
     // the hub's own sessions end with it (their rows, transcripts and queues stay for the next start)
     front.core.agents.shutdown().await;
     stage("the sessions ended");
@@ -892,7 +911,13 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
             }
             Err(e) => {
                 tracing::warn!("accept failed: {e}");
-                crate::clock::sleep(Duration::from_millis(50)).await;
+                // nothing announces that descriptors are free again: a stated schedule, not an event wait
+                stund::Schedule::every(
+                    "an accept failed: descriptors may be exhausted",
+                    Duration::from_millis(50),
+                )
+                .next()
+                .await;
             }
         }
     }
@@ -905,6 +930,7 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
 /// could not be made is no reason not to start: writes answer its text, `status.store` and the doctor say why.
 async fn open_store(
     env: &Env,
+    bus: straumr::Bus,
 ) -> Result<
     (
         urdr::graph::Writer,
@@ -916,11 +942,16 @@ async fn open_store(
 > {
     let data = paths::data_dir(env);
     // made 0700 when missing; one that is there (perhaps a link the user made) is used as it is
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&data)
-        .map_err(|e| format!("{}: {e}", data.display()))?;
+    let made = data.clone();
+    crate::clock::blocking(move || {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(made)
+    })
+    .await
+    .map_err(|e| format!("{}: {e}", data.display()))?
+    .map_err(|e| format!("{}: {e}", data.display()))?;
     let home = env
         .vars
         .get(stig::HOME_VAR)
@@ -928,7 +959,7 @@ async fn open_store(
         .map(PathBuf::from)
         .ok_or("HOME is not set to an absolute path: the personal-notes deny-list needs it")?;
     let config = paths::config_dir(env);
-    let path = data.join("work.db");
+    let path = data.join(urdr::graph::WORK_DB);
     crate::backup_timer::seed(&data.join("backup"));
     let mut guard = urdr::graph::guard::Guard::default();
     norn::grants::register(&mut guard);
@@ -936,6 +967,7 @@ async fn open_store(
         &path,
         urdr::graph::WriterOpts {
             guard: Arc::new(guard),
+            bus: Some(bus),
             ..urdr::graph::WriterOpts::default()
         },
         norn::schema::open_rule(&path),
@@ -1233,8 +1265,6 @@ fn bind(socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", socket.display())))?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", socket.display())))?;
-    // close-on-exec, and never a child's (call 14)
-    draugr::spawn::never_pass(&listener);
     Ok((listener, cap))
 }
 

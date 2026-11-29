@@ -151,6 +151,8 @@ pub struct History {
     pub(crate) active: crate::docs::Active,
     /// The folder `history.db` is in.
     pub(crate) dir: std::path::PathBuf,
+    /// The bus this store's records are published on, and its name there ([`History::publish_to`]).
+    bus: Option<(straumr::Bus, straumr::StoreId)>,
 }
 
 impl History {
@@ -180,7 +182,39 @@ impl History {
             conn,
             active: Default::default(),
             dir: dir.to_path_buf(),
+            bus: None,
         })
+    }
+
+    /// This store is the owner of NAME on BUS: registered at the instance and version its file holds, and every record
+    /// committed from now on is published there once it is made (data-flow design §3, §8.5).
+    pub fn publish_to(&mut self, bus: straumr::Bus, name: &str) -> Result<()> {
+        let store = straumr::StoreId::from(name);
+        bus.register(store.clone(), &self.instance_id()?, self.version()?);
+        self.bus = Some((bus, store));
+        Ok(())
+    }
+
+    /// The change of the record just committed: the documents it wrote, by path. After the commit, never waiting for a
+    /// subscriber.
+    fn transition(&self, view: &[(DocId, BranchId, Frontier)]) {
+        let Some((bus, store)) = &self.bus else {
+            return;
+        };
+        let (Ok(instance), Ok(version)) = (self.instance_id(), self.version()) else {
+            return;
+        };
+        let docs = view
+            .iter()
+            .filter_map(|(doc, ..)| self.path_of(*doc).ok())
+            .collect();
+        bus.publish(straumr::Change::new(
+            store.clone(),
+            instance,
+            version,
+            None,
+            straumr::Delta::History { docs },
+        ));
     }
 
     /// The store's schema.
@@ -310,6 +344,7 @@ impl History {
         let tx = self.conn.transaction()?;
         let id = put_op_tx(&tx, r, view, updates)?;
         tx.commit()?;
+        self.transition(view);
         Ok(id)
     }
 
@@ -334,6 +369,7 @@ impl History {
         let body = serde_json::to_string(&done).map_err(|e| Error::Refused(e.to_string()))?;
         urdr::req::keep(&tx, STORE, cmd.actor, cmd.req, &body, r.at.max(0.0) as u64)?;
         tx.commit()?;
+        self.transition(view);
         Ok(done)
     }
 

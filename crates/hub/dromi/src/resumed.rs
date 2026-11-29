@@ -2,9 +2,7 @@
 
 use minni::Provider;
 use runstav::methods::past::PastRoute;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 /// What a resumed session's jail gets of its CLI session file ([`grant`]): that file, its CLI's root, and the route.
 #[derive(Clone, Debug, PartialEq)]
@@ -13,23 +11,6 @@ pub struct Grant {
     pub root: PathBuf,
     pub file: PathBuf,
     pub route: PastRoute,
-}
-
-static GRANTS: Mutex<BTreeMap<String, Grant>> = Mutex::new(BTreeMap::new());
-
-/// The grant of drgnx session SID, when it resumes a past session.
-pub fn grant(sid: &str) -> Option<Grant> {
-    saman::lock(&GRANTS).get(sid).cloned()
-}
-
-/// Session SID resumes with G.
-pub fn put_grant(sid: &str, g: Grant) {
-    saman::lock(&GRANTS).insert(sid.to_owned(), g);
-}
-
-/// Session SID's grant is no more (its resume did not start).
-pub fn drop_grant(sid: &str) {
-    saman::lock(&GRANTS).remove(sid);
 }
 
 /// FILE checked for a grant: a regular file (not a link), still under ROOT once its true name is read. Below ROOT the

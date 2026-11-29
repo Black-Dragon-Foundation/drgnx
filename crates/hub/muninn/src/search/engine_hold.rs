@@ -194,80 +194,92 @@ pub fn free_native(device: &str) -> Option<u64> {
 /// One read in flight: answered once, by its probe.
 type Read = std::sync::Arc<tokio::sync::watch::Sender<Option<Option<u64>>>>;
 
-/// The device reads in flight, by device: at most one probe each, whatever the number of engines and requests.
-static READINGS: std::sync::Mutex<BTreeMap<String, Read>> = std::sync::Mutex::new(BTreeMap::new());
-
-/// The free memory of KEY's device as READ (a blocking probe) gives it. A read in flight is shared: a caller that comes
-/// while one runs waits for its answer, and none starts a second. Nothing is kept after the answer: the next read
-/// probes again (a reading belongs to its probe, never to a time). The probe runs on, for the others, when a caller
-/// gives up.
-pub async fn reading<F>(key: &str, read: F) -> Option<u64>
-where
-    F: FnOnce() -> Option<u64> + Send + 'static,
-{
-    let mut answer = {
-        let mut m = saman::lock(&READINGS);
-        match m.get(key) {
-            Some(r) => r.subscribe(),
-            None => {
-                let r: Read = std::sync::Arc::new(tokio::sync::watch::Sender::new(None));
-                let answer = r.subscribe();
-                m.insert(key.to_owned(), r.clone());
-                let key = key.to_owned();
-                drop(crate::clock::spawn_untracked(
-                    "search:vram-read",
-                    async move {
-                        let got = crate::clock::blocking(read).await.ok().flatten();
-                        // out of the table before it answers: a read asked from now on probes anew
-                        saman::lock(&READINGS).remove(&key);
-                        r.send_replace(Some(got));
-                    },
-                ));
-                answer
-            }
-        }
-    };
-    crate::clock::real(answer.wait_for(Option::is_some))
-        .await
-        .ok()
-        .and_then(|v| v.flatten())
-}
-
-/// The callers waiting on KEY's read in flight (none when none runs).
-pub fn readings_waiting(key: &str) -> usize {
-    saman::lock(&READINGS)
-        .get(key)
-        .map_or(0, |r| r.receiver_count())
-}
-
 /// The video memory of the hub's own engines, by device, in MiB: each engine's [`Ours`] adds its share while it lives.
-static OURS: std::sync::Mutex<BTreeMap<String, u64>> = std::sync::Mutex::new(BTreeMap::new());
+type OursTable = std::sync::Arc<std::sync::Mutex<BTreeMap<String, u64>>>;
 
-/// The video memory of the hub's own engines on DEVICE, in MiB: the hold counts it back into the free memory, so our
-/// own engines (a second project's, a pool's) never read as another program.
-pub fn ours(device: &str) -> u64 {
-    saman::lock(&OURS).get(device).copied().unwrap_or(0)
+/// The hub's devices as its engines share them (one owner, held by the hub's search and handed to every engine's spec):
+/// the reads in flight, by device (at most one probe each, whatever the number of engines and requests), and the video
+/// memory of the hub's own engines.
+#[derive(Default)]
+pub struct Devices {
+    readings: std::sync::Mutex<BTreeMap<String, Read>>,
+    ours: OursTable,
 }
 
-/// One engine's video memory, counted as the hub's own while this lives (it lives with the engine's process).
-pub struct Ours {
-    device: String,
-    mib: u64,
-}
+impl Devices {
+    /// The free memory of KEY's device as READ (a blocking probe) gives it. A read in flight is shared: a caller that
+    /// comes while one runs waits for its answer, and none starts a second. Nothing is kept after the answer: the next
+    /// read probes again (a reading belongs to its probe, never to a time). The probe runs on, for the others, when a
+    /// caller gives up.
+    pub async fn reading<F>(self: &std::sync::Arc<Self>, key: &str, read: F) -> Option<u64>
+    where
+        F: FnOnce() -> Option<u64> + Send + 'static,
+    {
+        let mut answer = {
+            let mut m = saman::lock(&self.readings);
+            match m.get(key) {
+                Some(r) => r.subscribe(),
+                None => {
+                    let r: Read = std::sync::Arc::new(tokio::sync::watch::Sender::new(None));
+                    let answer = r.subscribe();
+                    m.insert(key.to_owned(), r.clone());
+                    let key = key.to_owned();
+                    let me = self.clone();
+                    drop(crate::clock::spawn_untracked(
+                        "search:vram-read",
+                        async move {
+                            let got = crate::clock::blocking(read).await.ok().flatten();
+                            // out of the table before it answers: a read asked from now on probes anew
+                            saman::lock(&me.readings).remove(&key);
+                            r.send_replace(Some(got));
+                        },
+                    ));
+                    answer
+                }
+            }
+        };
+        crate::clock::real(answer.wait_for(Option::is_some))
+            .await
+            .ok()
+            .and_then(|v| v.flatten())
+    }
 
-impl Ours {
-    pub fn new(device: &str, mib: u64) -> Ours {
-        *saman::lock(&OURS).entry(device.to_owned()).or_insert(0) += mib;
+    /// The callers waiting on KEY's read in flight (none when none runs).
+    pub fn readings_waiting(&self, key: &str) -> usize {
+        saman::lock(&self.readings)
+            .get(key)
+            .map_or(0, |r| r.receiver_count())
+    }
+
+    /// The video memory of the hub's own engines on DEVICE, in MiB: the hold counts it back into the free memory, so
+    /// our own engines (a second project's, a pool's) never read as another program.
+    pub fn ours(&self, device: &str) -> u64 {
+        saman::lock(&self.ours).get(device).copied().unwrap_or(0)
+    }
+
+    /// MIB of DEVICE counted as the hub's own while the answer lives (it lives with the engine's process).
+    pub fn claim(&self, device: &str, mib: u64) -> Ours {
+        *saman::lock(&self.ours)
+            .entry(device.to_owned())
+            .or_insert(0) += mib;
         Ours {
+            table: self.ours.clone(),
             device: device.to_owned(),
             mib,
         }
     }
 }
 
+/// One engine's video memory, counted as the hub's own while this lives.
+pub struct Ours {
+    table: OursTable,
+    device: String,
+    mib: u64,
+}
+
 impl Drop for Ours {
     fn drop(&mut self) {
-        let mut m = saman::lock(&OURS);
+        let mut m = saman::lock(&self.table);
         if let Some(v) = m.get_mut(&self.device) {
             *v = v.saturating_sub(self.mib);
             if *v == 0 {
@@ -280,9 +292,15 @@ impl Drop for Ours {
 /// Looks begun; the last look's number, device, own pids and answer.
 type Said = (u64, Option<(u64, String, Vec<i32>, Option<String>)>);
 
+/// The DRM clients as the last look read them, and when: the next look measures the busy time between the two.
+struct Sample {
+    at: stund::real::Instant,
+    clients: Vec<Client>,
+}
+
 /// This machine's look at the device: what a [`super::engine::EngineSpec`]'s `hold` runs.
 pub struct Probe {
-    last: std::sync::Mutex<Option<(std::time::Instant, Vec<Client>)>>,
+    last: std::sync::Mutex<Option<Sample>>,
     /// Looks begun, and the last answer with the number of the look that gave it, its device and its own pids. One
     /// look runs at a time (`nvidia-smi pmon` samples for a second): a caller that waited for one of its device begun
     /// after it asked takes its answer; nothing older is ever returned (no time to live).
@@ -352,16 +370,19 @@ impl Probe {
         let after = read_clients();
         let mut last = saman::lock(&self.last);
         let reason = match last.as_ref() {
-            Some((t, before)) => busy_reason(&busy_clients(
-                before,
+            Some(before) => busy_reason(&busy_clients(
+                &before.clients,
                 &after,
-                now.saturating_duration_since(*t),
+                now.saturating_duration_since(before.at),
                 &pdev,
                 own,
             )),
             None => None,
         };
-        *last = Some((now, after));
+        *last = Some(Sample {
+            at: now,
+            clients: after,
+        });
         reason
     }
 }
@@ -482,12 +503,13 @@ mod tests {
 
     #[test]
     fn our_engines_memory_is_counted_while_they_live() {
-        let a = Ours::new("TEST7", 300);
-        let b = Ours::new("TEST7", 200);
-        assert_eq!(ours("TEST7"), 500);
+        let d = Devices::default();
+        let a = d.claim("TEST7", 300);
+        let b = d.claim("TEST7", 200);
+        assert_eq!(d.ours("TEST7"), 500);
         drop(a);
-        assert_eq!(ours("TEST7"), 200);
+        assert_eq!(d.ours("TEST7"), 200);
         drop(b);
-        assert_eq!(ours("TEST7"), 0);
+        assert_eq!(d.ours("TEST7"), 0);
     }
 }

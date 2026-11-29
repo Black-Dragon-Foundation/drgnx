@@ -239,6 +239,9 @@ impl Reader {
 pub struct CodeStore {
     store: Option<Store>,
     reader: Reader,
+    /// The store thread's one writer: only `snapshot.rs` and its children can call it (the type's methods are private
+    /// there), so no other module writes a row.
+    pub(crate) writer: crate::snapshot::Writer,
     memo: crate::memo::Shared,
     /// The published snapshot, the read pool and the settings of the reads (`reads.rs`).
     shared: Arc<crate::reads::Shared>,
@@ -247,6 +250,11 @@ pub struct CodeStore {
     /// The embedding model's tokenizer, when the hub has set one (`tokens.rs`): what tier 1 and the overlay fit their
     /// chunks to.
     tokens: Mutex<Option<Arc<dyn crate::tokens::TokenCount>>>,
+    /// The hub's change bus and this store's name on it, once the hub made the store its owner
+    /// ([`CodeStore::publish_to`]): each published snapshot is one change.
+    pub(crate) bus: std::sync::OnceLock<(straumr::Bus, straumr::StoreId)>,
+    /// The parser set the passes chunk with, shared with the hub's other stores.
+    parsers: Arc<crate::chunk::Parsers>,
 }
 
 /// `file:PATH?mode=ro`, with what a SQLite URI treats specially percent-encoded.
@@ -307,6 +315,15 @@ impl CodeStore {
     /// of another schema version is not migrated: it is removed and made anew, and the next pass rebuilds it from the
     /// tree (no migrations before the launch; [`crate::schema`]).
     pub fn open(path: &Path) -> Result<CodeStore, StoreError> {
+        CodeStore::open_with(path, Arc::new(crate::chunk::Parsers::text_only()))
+    }
+
+    /// [`CodeStore::open`] with PARSERS, the holder of the parser set its passes chunk with (the hub's, shared by every
+    /// store; a store opened without one reads every file as text).
+    pub fn open_with(
+        path: &Path,
+        parsers: Arc<crate::chunk::Parsers>,
+    ) -> Result<CodeStore, StoreError> {
         rebuild_if_other_schema(path)?;
         let spec = || StoreSpec {
             path: path.to_path_buf(),
@@ -325,13 +342,37 @@ impl CodeStore {
         let shared = Arc::new(crate::reads::Shared::open(path)?);
         Ok(CodeStore {
             store: Some(store),
+            writer: crate::snapshot::Writer::new(handle.clone()),
             reader: Reader(handle),
             memo: Default::default(),
             shared,
             path: path.to_path_buf(),
             attached: Default::default(),
             tokens: Mutex::new(None),
+            bus: std::sync::OnceLock::new(),
+            parsers,
         })
+    }
+
+    /// The holder of the parser set this store's passes chunk with: each pass takes the set once at its start.
+    pub fn parsers(&self) -> &Arc<crate::chunk::Parsers> {
+        &self.parsers
+    }
+
+    /// This store is the owner of NAME on BUS: registered at the instance and epoch its file holds (a subscriber of the
+    /// same instance at that epoch resumes, any other resyncs once), and every snapshot published from now on is one
+    /// change there, once it is made (data-flow design §3).
+    pub async fn publish_to(&self, bus: straumr::Bus, name: &str) -> Result<(), StoreError> {
+        let store = straumr::StoreId::from(name);
+        bus.register(
+            store.clone(),
+            &self.instance_id().await?,
+            self.epoch().await?,
+        );
+        if self.bus.set((bus, store)).is_err() {
+            tracing::warn!("{name}: the store publishes on a bus already");
+        }
+        Ok(())
     }
 
     /// The tokenizer the chunks are fitted to from now on (none: the byte bound alone; `tokens.rs`). Files already
@@ -393,12 +434,6 @@ impl CodeStore {
     /// The store's reads (closures on the store thread, read-only).
     pub fn handle(&self) -> &Reader {
         &self.reader
-    }
-
-    /// The store thread's writes: the one writer's (`snapshot.rs`, the corpus) and tier 1's own rows (`state.rs`:
-    /// `dirty`, `key_state`, the pass's state). Nothing else writes.
-    pub(crate) fn writer(&self) -> &Handle {
-        &self.reader.0
     }
 
     /// The published snapshot and the read pool (`reads.rs`).

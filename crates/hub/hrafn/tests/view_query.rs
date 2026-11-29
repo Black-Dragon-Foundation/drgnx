@@ -45,7 +45,7 @@ fn listed(path: &str, text: &str) -> Listed {
 /// A store with the base built from BASE, and two trees.
 async fn store() -> (tempfile::TempDir, CodeStore, TreeId, TreeId) {
     let dir = tempfile::tempdir().unwrap();
-    let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+    let s = crate::open_store(&dir.path().join("code.db")).unwrap();
     let l: Vec<Listed> = BASE.iter().map(|(p, t)| listed(p, t)).collect();
     let texts: HashMap<&str, &str> = BASE.iter().copied().collect();
     refresh(
@@ -75,8 +75,14 @@ async fn store() -> (tempfile::TempDir, CodeStore, TreeId, TreeId) {
 /// TREE's version of PATH with TEXT, written the way the overlay writes it (tier 1's own chunker).
 async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
-    let (chunks, symbols) =
-        hrafn::chunk::chunk_file(path, Lang::Rust, false, text, hrafn::chunk::BUDGET);
+    let (chunks, symbols) = hrafn::chunk::chunk_file(
+        crate::set(),
+        path,
+        Lang::Rust,
+        false,
+        text,
+        hrafn::chunk::BUDGET,
+    );
     let chunks: Vec<hrafn::ChunkIn> = chunks
         .into_iter()
         .map(|c| {

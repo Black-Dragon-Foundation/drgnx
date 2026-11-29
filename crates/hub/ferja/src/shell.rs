@@ -557,7 +557,7 @@ impl<C: Consumer> Shell<C> {
         let tick = (limit / 4)
             .min(Duration::from_secs(1))
             .max(Duration::from_millis(1));
-        let mut every = tokio::time::interval(tick);
+        let mut every = stund::real::interval(tick);
         loop {
             every.tick().await;
             let now = Instant::now();

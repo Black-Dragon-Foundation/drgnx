@@ -2076,7 +2076,8 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `data_version`), so a query between two index writes reads neither again: at 100,000 chunks they were 38 and
   28 ms of each query. `what_a_query_keeps_ends_at_the_next_write` pins that a write ends them. Store schema 2 adds the two indexes; schema 3 widens `chunk_embed` to `(embed, key, path, blob)` and the path list reads the base's `file` rows by primary key.
 - **The methods (`search/methods.rs`).** `Hub` (`Front::search`) opens a project on first use of its root and runs its
-  driver (`Project::tick` every 500 ms on the hub clock, dropped with the project); `search/query` refreshes tier 1 when
+  driver (`Project::tick` when the watcher pushes an event, and when the quiet period of a save or git change taken is
+  over (`Project::tick_in`); no timer looks, dropped with the project); `search/query` refreshes tier 1 when
   the files changed (the watcher's events, else a blob diff), picks the model (`search::prefer`), embeds the question
   with it and answers; `search/status`, `search/index`, `search/embedders`, `search/model-download` (consent checked
   against the model's size; the projects open again once it lands) and `search/typing` are the others. All are the

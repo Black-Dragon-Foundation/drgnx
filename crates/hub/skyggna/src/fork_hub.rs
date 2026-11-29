@@ -274,7 +274,8 @@ impl Forks {
             for (rel, bytes) in files {
                 let at = tree.join(&rel);
                 if let Some(d) = at.parent() {
-                    std::fs::create_dir_all(d)
+                    crate::make_dirs(d)
+                        .await
                         .map_err(|e| format!("{}: {e}", d.display()))
                         .map_err(|e| villa::Error::invalid(e.to_string()))?;
                 }
@@ -504,7 +505,8 @@ impl Forks {
                 for (rel, text) in &files {
                     let at = tree.join(rel);
                     if let Some(dir) = at.parent() {
-                        std::fs::create_dir_all(dir)
+                        crate::make_dirs(dir)
+                            .await
                             .map_err(|e| format!("{rel}: {e}"))
                             .map_err(|e| villa::Error::invalid(e.to_string()))?;
                     }

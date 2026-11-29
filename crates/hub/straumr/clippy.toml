@@ -7,6 +7,11 @@ disallowed-methods = [
     { path = "std::time::SystemTime::now", reason = "time: through stund (docs/develop/standards/time.md)" },
     { path = "std::thread::sleep", reason = "time: through stund (docs/develop/standards/time.md)" },
     { path = "tokio::time::sleep", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
+    { path = "tokio::time::sleep_until", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
+    { path = "tokio::time::timeout", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
+    { path = "tokio::time::timeout_at", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
+    { path = "tokio::time::interval", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
+    { path = "tokio::time::interval_at", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
     { path = "tokio::time::Instant::now", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
     { path = "std::fs::write", reason = "files: through eitri (docs/develop/standards/files.md)" },
     { path = "std::fs::read_to_string", reason = "files: through eitri (docs/develop/standards/files.md)" },
@@ -25,4 +30,8 @@ disallowed-methods = [
     { path = "std::sync::Mutex::lock", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
 ]
 disallowed-types = [
+    { path = "std::time::Instant", reason = "time: through stund (docs/develop/standards/time.md)" },
+    { path = "tokio::time::Instant", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
+    { path = "tokio::time::Interval", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
+    { path = "tokio::time::Sleep", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
 ]

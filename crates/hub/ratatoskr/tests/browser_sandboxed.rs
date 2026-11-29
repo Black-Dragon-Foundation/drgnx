@@ -115,6 +115,7 @@ fn the_host_starts_under_its_layer() {
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
@@ -276,6 +277,7 @@ fn launch_with(agent: &str, probe: bool) -> Launched {
             max_message: 1 << 20,
             secret: ratatoskr::browser::Secret::new().unwrap(),
         }),
+        resume: None,
     };
     let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
@@ -647,7 +649,7 @@ fn everything_is_gone_after_the_session() {
         );
         // the agent ends: so does its session
         eitri::fs::write(wt.join("go"), "").unwrap();
-        let status = tokio::time::timeout(Duration::from_secs(20), child.wait())
+        let status = stund::real::timeout(Duration::from_secs(20), child.wait())
             .await
             .unwrap_or_else(|_| {
                 panic!("the agent's exit ended no sandbox\n{}", child.stderr_tail())

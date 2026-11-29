@@ -17,8 +17,8 @@ is refused, so an agent cannot search another project.
 `symbols`, `outline` and `find_usages` read code through tree-sitter grammars. Without them every file reads as text:
 words and vectors still answer, but symbols say "no definitions", and `ratatoskr doctor` prints `pack rust not built`
 for each one missing. Build them once with `ratatoskr packs install` (it needs git, the network and a C compiler, and
-takes a few minutes), then restart the hub (`ratatoskr stop`, then `ratatoskr ensure`). The index parses its files
-again by itself; nothing needs an edit.
+takes a few minutes). It tells a running hub to read them (no restart); a hub that is not running reads them when it
+starts. The index parses its files again by itself; nothing needs an edit.
 
 ## Markdown headings are definitions
 

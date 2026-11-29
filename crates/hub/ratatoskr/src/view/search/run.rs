@@ -85,7 +85,12 @@ pub(super) struct Read {
 
 /// FILE read once for its matches MS: its snapshot, and each match's definition when CONTEXT; none when it cannot be
 /// read.
-pub(super) fn read(file: &Path, ms: &[Match], context: bool) -> Option<Read> {
+pub(super) fn read(
+    set: &hrafn::chunk::ParserSet,
+    file: &Path,
+    ms: &[Match],
+    context: bool,
+) -> Option<Read> {
     let meta = std::fs::metadata(file).ok()?;
     let bytes = if meta.len() <= DIGEST_MAX {
         Some(std::fs::read(file).ok()?)
@@ -94,7 +99,7 @@ pub(super) fn read(file: &Path, ms: &[Match], context: bool) -> Option<Read> {
     };
     let ctx = match (&bytes, context) {
         (Some(b), true) => std::str::from_utf8(b)
-            .map(|text| ctx_of(&file.to_string_lossy(), text, ms))
+            .map(|text| ctx_of(set, &file.to_string_lossy(), text, ms))
             .unwrap_or_default(),
         _ => Vec::new(),
     };
@@ -106,8 +111,13 @@ pub(super) fn read(file: &Path, ms: &[Match], context: bool) -> Option<Read> {
 }
 
 /// Each of MS's innermost definition in FILE, whose text is TEXT (`search::context`); empty when it has none.
-pub(super) fn ctx_of(file: &str, text: &str, ms: &[Match]) -> Ctx {
-    let Some(defs) = crate::search::context::defs(file, text) else {
+pub(super) fn ctx_of(
+    set: &hrafn::chunk::ParserSet,
+    file: &str,
+    text: &str,
+    ms: &[Match],
+) -> Ctx {
+    let Some(defs) = crate::search::context::defs(set, file, text) else {
         return Vec::new();
     };
     let mut last: Option<std::sync::Arc<crate::search::context::Def>> = None;

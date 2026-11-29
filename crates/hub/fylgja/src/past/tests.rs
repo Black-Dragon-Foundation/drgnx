@@ -436,40 +436,37 @@ fn a_file_of_unknown_line_types_is_drift_and_ignored_types_are_not() {
 }
 
 #[test]
-fn a_cold_folder_is_read_again_when_it_changes_or_on_the_31st_walk() {
+fn a_touched_scan_reads_only_the_folders_the_os_named_and_a_full_scan_reads_all() {
     let h = Home::new();
-    let back = |p: &Path| {
-        // from the file's own mtime (just made), so no clock is read
-        let t = std::fs::metadata(p).unwrap().modified().unwrap()
-            - std::time::Duration::from_secs(2 * 3600);
-        eitri::open_existing(p)
-            .map_err(std::io::Error::from)
-            .unwrap()
-            .set_modified(t)
+    let line = |sid: &str, text: &str| claude_lines(sid, "/w/orchard", text);
+    let pa = h.write(
+        &format!("{CLAUDE_PROJECTS}/-w-one/a1.jsonl"),
+        &line("a1", "count the apples"),
+    );
+    let pb = h.write(
+        &format!("{CLAUDE_PROJECTS}/-w-two/b1.jsonl"),
+        &line("b1", "count the pears"),
+    );
+    // the first scan reads every folder, touched or not
+    assert_eq!(h.history.scan_touched(&[]).unwrap(), (2, true));
+    let reads = h.history.reads();
+    // an append to a file of a folder nobody named is not seen...
+    let append = |p: &Path| {
+        let mut f = eitri::fs::append(p, false).unwrap();
+        f.write_all(b"{\"type\":\"user\",\"message\":{\"content\":\"more\"}}\n")
             .unwrap();
     };
-    let a = h.claude("cold1", "count the apples");
-    let b = h.claude("cold2", "count the pears");
-    back(&a);
-    back(&b);
-    // walk 1 reads the folder, which holds nothing changed within the hour: walk 2 takes it as it was
-    assert_eq!(h.history.scan_changed().unwrap(), (2, true));
-    assert_eq!(h.history.scan_changed().unwrap(), (2, false));
-    let reads = h.history.reads();
-    // an append to a cold file (its folder's change time does not move) is not seen by the next walks...
-    let mut f = eitri::fs::append(&a, false).unwrap();
-    f.write_all(b"{\"type\":\"user\",\"message\":{\"content\":\"more\"}}\n")
-        .unwrap();
-    drop(f);
-    back(&a);
-    for _ in 0..28 {
-        assert!(!h.history.scan_changed().unwrap().1);
-    }
+    append(&pa);
+    append(&pb);
+    assert!(!h.history.scan_touched(&[]).unwrap().1);
     assert_eq!(h.history.reads(), reads);
-    // ...until the next full walk (every 30th)
-    assert!(h.history.scan_changed().unwrap().1);
+    // ...the folder the OS named is read again, and only that one
+    assert!(h.history.scan_touched(std::slice::from_ref(&pa)).unwrap().1);
     assert_eq!(h.history.reads(), reads + 1);
-    // a file taken away changes its folder's change time: seen at once
-    std::fs::remove_file(&b).unwrap();
-    assert_eq!(h.history.scan_changed().unwrap(), (1, true));
+    // a full scan (events lost) reads them all
+    assert!(h.history.scan_changed().unwrap().1);
+    assert_eq!(h.history.reads(), reads + 2);
+    // a file taken away is seen when its folder is named
+    std::fs::remove_file(&pb).unwrap();
+    assert_eq!(h.history.scan_touched(&[pb]).unwrap(), (1, true));
 }

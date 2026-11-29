@@ -22,5 +22,5 @@ pub mod changes;
 pub mod comments;
 pub mod edits;
 #[cfg(test)]
-mod feeds;
+mod feeds_tests;
 pub mod target;

@@ -327,7 +327,7 @@ It runs nothing; it hands the host the plugins it would run.
   `approved_reach`), and the five states: `unapproved` (no `approved_hash`), `changed` (`approved_hash` is not the hash
   on disk), `disabled` (`enabled` is 0), `approved`, and `broken` (the manifest does not read; `problem` says why). The
   hash on disk is stored at each look; a row is dropped, with the plugin's `plugin_kv` rows, when its folder is gone.
-  It returns the rows and what changed since the last look; the methods turn changes into `plugin` events and cards.
+  It returns the rows and what changed since the last look; the methods turn changes into one `bus/change` of `plugins` and cards.
 - **`plugins/approve {name, hash}`** (user class only) reads the folder again and refuses a hash that is not the files'
   now (`invalid-params` at `hash`; a name not installed or broken at `name`). It stores the hash and the manifest's
   whole reach as JSON (`approved_reach`), so that a `changed` plugin's `plugins/list` entry carries

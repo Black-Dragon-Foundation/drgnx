@@ -110,7 +110,7 @@ impl Fx {
     }
 
     async fn event(&mut self) -> BrokerEvent {
-        tokio::time::timeout(Duration::from_secs(5), self.events.recv())
+        stund::real::timeout(Duration::from_secs(5), self.events.recv())
             .await
             .expect("an event within 5 s")
             .expect("the channel is open")
@@ -152,7 +152,7 @@ async fn request(sock: &Path, path: &str, upgrade: bool) -> Answer {
     let mut got = Vec::new();
     while !got.ends_with(b"\r\n\r\n") {
         let mut b = [0u8; 1];
-        let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut b))
+        let n = stund::real::timeout(Duration::from_secs(5), s.read(&mut b))
             .await
             .expect("an answer within 5 s")
             .unwrap();
@@ -210,7 +210,7 @@ impl Client {
     }
 
     async fn next(&mut self) -> Got {
-        let f = tokio::time::timeout(Duration::from_secs(5), self.ws.read_frame())
+        let f = stund::real::timeout(Duration::from_secs(5), self.ws.read_frame())
             .await
             .expect("a frame within 5 s")
             .expect("a frame");
@@ -256,8 +256,8 @@ impl Client {
             .await
             .unwrap();
         annall::done(
-            tokio::time::timeout(Duration::from_secs(5), self.ws.read_frame()).await,
-            "tokio::time::timeout",
+            stund::real::timeout(Duration::from_secs(5), self.ws.read_frame()).await,
+            "stund::real::timeout",
         );
     }
 }

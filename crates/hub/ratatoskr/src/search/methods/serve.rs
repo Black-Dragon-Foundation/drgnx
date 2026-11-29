@@ -3,7 +3,6 @@
 
 use super::{Hub, error, internal};
 use crate::front::Front;
-use crate::search as s;
 use crate::search::DocEmbedder;
 use runstav::methods::search as w;
 use runstav::paths;
@@ -40,7 +39,7 @@ impl Hub {
             embedders.push(b);
         }
         let serve = Arc::new(
-            crate::embed_serve::CacheServe::new(s::caches::Caches::shared(&state), embedders)
+            crate::embed_serve::CacheServe::new(dirs.caches.clone(), embedders)
                 .with_ledger(front.gate.ledger()),
         );
         let (running, token) = crate::embed_serve::start(

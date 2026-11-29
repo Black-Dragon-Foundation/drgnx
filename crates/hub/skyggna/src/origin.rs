@@ -240,22 +240,37 @@ pub fn env(dir: &Path, root: &Path, watch: &[String], base: Option<&str>) -> Vec
     ]
 }
 
-/// The trail of QUESTION at RUN's stop STOP, DEPTH levels deep; SOURCES gives the files (path, text) the static
-/// candidates are looked for in when the replay's Python is older than 3.12.  ON_LEVEL sees each level's links.
+/// What a trail asks: the value QUESTION names, at RUN's stop STOP, DEPTH levels deep.
+pub struct Ask<'a> {
+    pub run: &'a str,
+    pub stop: u64,
+    pub question: &'a str,
+    pub depth: u32,
+}
+
+/// The trail of ASK; SET parses the files; SOURCES gives the files (path, text) the static candidates are looked for
+/// in when the replay's Python is older than 3.12.  ON_LEVEL sees each level's links.
 pub async fn trail(
+    set: &hrafn::chunk::ParserSet,
     replay: &dyn Replay,
-    run: &str,
-    stop: u64,
-    question: &str,
-    depth: u32,
+    ask: &Ask<'_>,
     sources: impl Fn() -> Vec<(String, String)>,
     mut on_level: impl FnMut(&[Link]),
 ) -> villa::Result<Trail> {
+    let Ask {
+        run,
+        stop,
+        question,
+        depth,
+    } = *ask;
     let files = sources();
     if let Some(lang) = files.first().and_then(|(p, _)| lang_of(p))
         && lang != hrafn::Lang::Python
     {
-        return probed_trail(replay, run, stop, question, depth, lang, &files, on_level).await;
+        return probed_trail(
+            set, replay, run, stop, question, depth, lang, &files, on_level,
+        )
+        .await;
     }
     let mut links: Vec<Link> = Vec::new();
     let mut asked: Vec<String> = Vec::new();
@@ -269,7 +284,7 @@ pub async fn trail(
         let recs = match got {
             Traced::Records(r) => r,
             Traced::Old(version) => {
-                let c = candidates(&sources(), question);
+                let c = candidates(set, &sources(), question);
                 on_level(&c);
                 return Ok(Trail {
                     links: c,
@@ -306,6 +321,7 @@ pub async fn trail(
 /// one replay (see the module's doc).
 #[allow(clippy::too_many_arguments)]
 async fn probed_trail(
+    set: &hrafn::chunk::ParserSet,
     replay: &dyn Replay,
     run: &str,
     stop: u64,
@@ -317,7 +333,7 @@ async fn probed_trail(
 ) -> villa::Result<Trail> {
     // the stores are found with the language's grammar: without it (its pack not built) there is nothing to put
     // logpoints on, and an empty trail would read as a program that never stored the value
-    if hrafn::structural::Grammar::of(lang).is_none() {
+    if hrafn::structural::Grammar::of(set, lang).is_none() {
         return Ok(Trail {
             links: Vec::new(),
             note: Some(format!("no grammar for {}", lang.as_str())),
@@ -330,7 +346,7 @@ async fn probed_trail(
         asked.extend(questions.iter().cloned());
         let lines: Vec<(String, Vec<StoreLine>)> = questions
             .iter()
-            .map(|q| (q.clone(), stores(lang, files, q)))
+            .map(|q| (q.clone(), stores(set, lang, files, q)))
             .collect();
         // one logpoint a line, whichever questions it answers
         let mut probes: Vec<(RunProbe, StoreLine)> = Vec::new();
@@ -487,7 +503,12 @@ impl StoreLine {
 
 /// The lines of FILES (in LANG) that store to QUESTION: a plain name's assignments and declarations, or (dotted) a
 /// store to its attribute on any object; plain or compound; in file order.
-pub fn stores(lang: hrafn::Lang, files: &[(String, String)], question: &str) -> Vec<StoreLine> {
+pub fn stores(
+    set: &hrafn::chunk::ParserSet,
+    lang: hrafn::Lang,
+    files: &[(String, String)],
+    question: &str,
+) -> Vec<StoreLine> {
     use hrafn::structural::Pattern;
     let (target, attr) = match question.rsplit_once('.') {
         Some((_, attr)) => ("$O.".to_owned() + attr, Some(attr)),
@@ -511,7 +532,7 @@ pub fn stores(lang: hrafn::Lang, files: &[(String, String)], question: &str) -> 
     forms.extend(semi);
     let patterns: Vec<(Pattern, bool)> = forms
         .iter()
-        .filter_map(|(f, plain)| Some((Pattern::new(lang, f, None).ok()?, *plain)))
+        .filter_map(|(f, plain)| Some((Pattern::new(set, lang, f, None).ok()?, *plain)))
         .collect();
     let mut out: Vec<StoreLine> = Vec::new();
     for (path, text) in files {
@@ -645,7 +666,11 @@ pub struct Trail {
 
 /// The static candidates of QUESTION in FILES: every assignment to the name (or, dotted, to the attribute on any
 /// object), plain or augmented, found with Hrafn's Python grammar; in file order.
-pub fn candidates(files: &[(String, String)], question: &str) -> Vec<Link> {
+pub fn candidates(
+    set: &hrafn::chunk::ParserSet,
+    files: &[(String, String)],
+    question: &str,
+) -> Vec<Link> {
     use hrafn::Lang;
     use hrafn::structural::Pattern;
     let target = match question.rsplit_once('.') {
@@ -654,7 +679,7 @@ pub fn candidates(files: &[(String, String)], question: &str) -> Vec<Link> {
     };
     let patterns: Vec<Pattern> = ["=", "+=", "-=", "*=", "/=", "|=", "&="]
         .iter()
-        .filter_map(|op| Pattern::new(Lang::Python, &format!("{target} {op} $V"), None).ok())
+        .filter_map(|op| Pattern::new(set, Lang::Python, &format!("{target} {op} $V"), None).ok())
         .collect();
     let mut out: Vec<Link> = Vec::new();
     for (path, text) in files {
@@ -881,9 +906,19 @@ mod pack_tests {
             // text has no grammar in any build: the stores cannot be looked for, and the card must not look like a
             // program that never stored the value
             let files = vec![("/p/a.txt".to_owned(), "x = 1\n".to_owned())];
-            let t = probed_trail(&Never, "r1", 1, "x", 3, Lang::Text, &files, |_| {})
-                .await
-                .unwrap();
+            let t = probed_trail(
+                &crate::test_set(),
+                &Never,
+                "r1",
+                1,
+                "x",
+                3,
+                Lang::Text,
+                &files,
+                |_| {},
+            )
+            .await
+            .unwrap();
             assert!(t.links.is_empty());
             assert_eq!(t.note.as_deref(), Some("no grammar for text"));
         })

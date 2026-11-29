@@ -419,6 +419,7 @@ mod tests {
         want.extend([
             "search/delete",
             "search/forget-pin",
+            "search/packs-reload",
             "search/pause",
             "search/extra-gpus",
             "search/resume",

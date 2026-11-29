@@ -289,6 +289,8 @@ struct Inner {
     lines: OnceLock<LinesHook>,
     /// The inline values' parse cache and each session's last values.
     inline: inline::Inline,
+    /// The hub's parser set holder, once the hub gives it ([`Debug::on_parsers`]); until then every file reads as text.
+    parsers: OnceLock<Arc<hrafn::chunk::Parsers>>,
     /// The open heap graphs (`debug/heap`), read again at each new stop of their session.
     heaps: heap_wire::Heaps,
     /// Told of every change of a session's state or stop, or of breakpoints (the Run and Debug views).
@@ -296,6 +298,17 @@ struct Inner {
     /// Each session's console output waiting to be sent (`debug-output`), and the sessions whose batch is due.
     consoles: Mutex<HashMap<String, console::Console>>,
     armed: Mutex<HashSet<String>>,
+}
+
+/// The set of the grammars `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` name (a test run's libraries), with no fetched
+/// pack: for the tests and the benches. Panics when they are not set.
+pub fn test_set() -> Arc<hrafn::chunk::ParserSet> {
+    let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
+    let grammars =
+        PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
+    Arc::new(hrafn::chunk::ParserSet::of_grammars(
+        skald::registry::Grammars::load_lock(&lock, &grammars).expect("the tests' grammars"),
+    ))
 }
 
 /// A function told that a session or breakpoint changed.
@@ -351,6 +364,7 @@ impl Debug {
                 on_state: OnceLock::new(),
                 lines: OnceLock::new(),
                 inline: inline::Inline::new(),
+                parsers: OnceLock::new(),
                 heaps: heap_wire::Heaps::default(),
                 listeners: Mutex::new(Vec::new()),
                 consoles: Mutex::new(HashMap::new()),
@@ -362,6 +376,20 @@ impl Debug {
     /// Call HOOK with the live sessions' roots whenever they change (once; a later hook is ignored).
     pub fn on_state(&self, hook: StateHook) {
         annall::done(self.inner.on_state.set(hook), "mod");
+    }
+
+    /// Parse with the set PARSERS holds from now on (once; a later holder is ignored): inline values and the origin of a
+    /// frame's file read the set in use at each stop.
+    pub fn on_parsers(&self, parsers: Arc<hrafn::chunk::Parsers>) {
+        annall::done(self.inner.parsers.set(parsers), "mod");
+    }
+
+    /// The parser set in use now: the hub's, or the text-only one before it gave its holder.
+    fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet> {
+        match self.inner.parsers.get() {
+            Some(p) => p.current(),
+            None => Arc::new(hrafn::chunk::ParserSet::text_only()),
+        }
     }
 
     /// Use HOOK to put the editor's buffer positions on the breakpoints sent for a file (once; a later hook is ignored).
@@ -1435,7 +1463,7 @@ impl Debug {
                     }
                     if let Some(conn) = conn {
                         self.publish_frame(&id, conn, &stop);
-                        let values = self.inner.inline.at_stop(&id, &stop);
+                        let values = self.inner.inline.at_stop(&self.parser_set(), &id, &stop);
                         self.inner.sink.broadcast("debug-inline", values, None);
                     }
                     // the open heap graphs of this session are read again at the new stop
@@ -1712,6 +1740,14 @@ fn terminal_args(a: &Value) -> (String, Vec<String>, Vec<(String, String)>) {
         })
         .unwrap_or_default();
     (cwd, args, env)
+}
+
+/// DIR and its parents made, on the blocking pool (an async caller never blocks on the disk).
+pub(crate) async fn make_dirs(dir: &std::path::Path) -> std::io::Result<()> {
+    let dir = dir.to_path_buf();
+    crate::clock::blocking(move || std::fs::create_dir_all(&dir))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 /// The hub's time of day in ms since the epoch (the console lines' `time`).

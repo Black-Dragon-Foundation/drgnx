@@ -1435,7 +1435,7 @@ fn a_label_row_goes_above_each_definitions_first_match() {
     eitri::fs::write(&path, CTX_RS).unwrap();
     let file = path.to_string_lossy().into_owned();
     let ms = ctx_matches(&file);
-    let read = run::read(&path, &ms, true).expect("readable");
+    let read = run::read(&crate::parse_worker::test_set(), &path, &ms, true).expect("readable");
     let mut s = store();
     let greps = Greps::default();
     let q = Query {
@@ -1496,13 +1496,14 @@ fn context_off_or_a_text_file_gives_no_labels() {
     eitri::fs::write(&rs, CTX_RS).unwrap();
     let txt = dir.path().join("a.txt");
     eitri::fs::write(&txt, CTX_RS).unwrap();
-    let off = run::read(&rs, &ctx_matches(&rs.to_string_lossy()), false).unwrap();
+    let set = crate::parse_worker::test_set();
+    let off = run::read(&set, &rs, &ctx_matches(&rs.to_string_lossy()), false).unwrap();
     assert!(off.ctx.iter().all(Option::is_none));
     assert_eq!(Some(off.snap), snapshot(&rs));
-    let text = run::read(&txt, &ctx_matches(&txt.to_string_lossy()), true).unwrap();
+    let text = run::read(&set, &txt, &ctx_matches(&txt.to_string_lossy()), true).unwrap();
     assert!(text.ctx.iter().all(Option::is_none));
-    assert!(run::read(&dir.path().join("gone.rs"), &[], true).is_none());
-    let on = run::read(&rs, &ctx_matches(&rs.to_string_lossy()), true).unwrap();
+    assert!(run::read(&set, &dir.path().join("gone.rs"), &[], true).is_none());
+    let on = run::read(&set, &rs, &ctx_matches(&rs.to_string_lossy()), true).unwrap();
     let names: Vec<Option<&str>> = on
         .ctx
         .iter()

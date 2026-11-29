@@ -24,7 +24,7 @@ impl P {
 
 #[test]
 fn symbol_at_line_innermost_wins() {
-    let at = |line| symbol_at_line("src/p.rs", RUST, line);
+    let at = |line| symbol_at_line(crate::set(), "src/p.rs", RUST, line);
     assert_eq!(at(3).as_deref(), Some("add"));
     assert_eq!(at(16).as_deref(), Some("get"), "a method inside its impl");
     assert_eq!(at(12).as_deref(), Some("new"));
@@ -37,11 +37,11 @@ fn symbol_at_line_innermost_wins() {
 
 #[test]
 fn symbol_at_line_outside_any_is_none() {
-    let at = |line| symbol_at_line("src/p.rs", RUST, line);
+    let at = |line| symbol_at_line(crate::set(), "src/p.rs", RUST, line);
     assert_eq!(at(5), None, "the blank line between two items");
     assert_eq!(at(40), None, "past the end");
     assert_eq!(
-        symbol_at_line("notes.txt", "a\nb\n", 1),
+        symbol_at_line(crate::set(), "notes.txt", "a\nb\n", 1),
         None,
         "plain text defines nothing"
     );

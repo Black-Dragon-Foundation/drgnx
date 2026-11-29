@@ -128,7 +128,7 @@ impl Mock {
     /// Returns when the mock says a client hung up before it was answered to the end. The deadline only bounds a
     /// failure: a stream that ran to its end (nobody hung up in time) never says it.
     async fn hang_up(&mut self) {
-        let line = tokio::time::timeout(Duration::from_secs(30), self.said.recv())
+        let line = stund::real::timeout(Duration::from_secs(30), self.said.recv())
             .await
             .expect("the mock saw a hang-up within 30 s")
             .expect("the mock is running");
@@ -332,7 +332,7 @@ impl Gw {
         } = self;
         drop(listener);
         drop(gw);
-        tokio::time::timeout(Duration::from_secs(30), async {
+        stund::real::timeout(Duration::from_secs(30), async {
             let mut rest = Vec::new();
             while let Some(e) = events.recv().await {
                 rest.push(e);
@@ -346,7 +346,7 @@ impl Gw {
     /// The first event `what` takes (the ones before it are dropped); the deadline only bounds a failure.
     async fn until(&mut self, what: impl Fn(&GatewayEvent) -> bool) -> GatewayEvent {
         let events = &mut self.events;
-        tokio::time::timeout(Duration::from_secs(30), async {
+        stund::real::timeout(Duration::from_secs(30), async {
             loop {
                 let e = events.recv().await.expect("the event channel is open");
                 if what(&e) {
@@ -1048,7 +1048,7 @@ fn a_refused_body_is_drained() {
     s.write_all(head.as_bytes()).await.unwrap();
     s.write_all(&vec![b'x'; n]).await.unwrap();
     let mut answer = Vec::new();
-    let read = tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut answer))
+    let read = stund::real::timeout(Duration::from_secs(30), s.read_to_end(&mut answer))
         .await
         .expect("the gateway closes within 30 s");
     // a close with the body unread would reset the connection under the client
@@ -1091,7 +1091,7 @@ fn a_chunked_body_over_the_limit_is_413_and_drained() {
             drop(wr.write_all(b"0\r\n\r\n").await);
         });
         let mut answer = Vec::new();
-        let read = tokio::time::timeout(Duration::from_secs(60), rd.read_to_end(&mut answer))
+        let read = stund::real::timeout(Duration::from_secs(60), rd.read_to_end(&mut answer))
             .await
             .expect("the gateway closes within 60 s");
         // a close with the body unread would reset the connection under the client
@@ -1162,7 +1162,7 @@ fn the_sixty_fifth_connection_is_closed() {
     let mut extra = TcpStream::connect(("127.0.0.1", gw.port)).await.unwrap();
     let mut buf = [0u8; 64];
     // the deadline only bounds a failure: the server closes the connection at once
-    let ended = tokio::time::timeout(Duration::from_secs(30), extra.read(&mut buf)).await;
+    let ended = stund::real::timeout(Duration::from_secs(30), extra.read(&mut buf)).await;
     assert!(
         matches!(ended, Ok(Ok(0) | Err(_))),
         "the 65th connection was not closed: {ended:?}"
@@ -1175,7 +1175,7 @@ fn the_sixty_fifth_connection_is_closed() {
     held[0].write_all(head.as_bytes()).await.unwrap();
     // read until the status line is in (not until the connection ends, which may be never)
     let mut answer = Vec::new();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    stund::real::timeout(Duration::from_secs(30), async {
         while !answer.windows(2).any(|w| w == b"\r\n") {
             let n = held[0].read(&mut buf).await.unwrap();
             assert!(n > 0, "the connection ended before a status line");
@@ -1695,7 +1695,7 @@ fn a_request_is_in_flight_until_its_event_is_sent() {
         assert_eq!(in_flight.get(), 1, "answered, its event not sent");
         assert!(events.try_recv().is_err());
         ledger.0.add_permits(1);
-        let event = tokio::time::timeout(Duration::from_secs(30), events.recv())
+        let event = stund::real::timeout(Duration::from_secs(30), events.recv())
             .await
             .expect("the event within 30 s")
             .expect("the channel is open");
@@ -1703,7 +1703,7 @@ fn a_request_is_in_flight_until_its_event_is_sent() {
         // the count goes once the task that sent the event ends; nothing else holds one
         drop(serving);
         drop((sender, gw));
-        tokio::time::timeout(Duration::from_secs(30), async {
+        stund::real::timeout(Duration::from_secs(30), async {
             while events.recv().await.is_some() {}
         })
         .await
@@ -1772,7 +1772,7 @@ fn a_refused_body_that_stalls_is_drained_for_two_seconds_only() {
         });
         assert!(!reader.is_finished(), "the drain ended before its time");
         clock.advance(bifrost::engine::DRAIN_FOR);
-        let (ok, answer) = tokio::time::timeout(Duration::from_secs(30), reader)
+        let (ok, answer) = stund::real::timeout(Duration::from_secs(30), reader)
             .await
             .expect("the gateway closes within 30 s of the drain's end")
             .unwrap();

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -106,7 +106,8 @@ pub struct Confirmed {
 
 struct Held {
     pending: Pending,
-    at: tokio::time::Instant,
+    /// When nobody answering stops mattering: [`PENDING_WAIT`] after it was held.
+    deadline: stund::Deadline,
 }
 
 #[derive(Default)]
@@ -190,7 +191,15 @@ pub struct Settings {
     reading: tokio::sync::Mutex<()>,
     /// The config folder and `runtime.db`, once the server opened it.
     store: OnceLock<(PathBuf, urdr::Handle)>,
+    /// The hub's change bus, once the hub made these settings the owner of `settings` on it
+    /// ([`Settings::publish_to`]): the instance (made with the owner: the values are read from the files again at each
+    /// start, so a restart is a new instance and every subscriber reads them again) and the version after each change.
+    bus: OnceLock<(straumr::Bus, String)>,
+    version: AtomicU64,
 }
+
+/// The settings' name on the change bus.
+pub const BUS_STORE: &str = "settings";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -226,6 +235,22 @@ impl Settings {
             read_once: AtomicBool::new(false),
             reading: tokio::sync::Mutex::new(()),
             store: OnceLock::new(),
+            bus: OnceLock::new(),
+            version: AtomicU64::new(0),
+        }
+    }
+
+    /// These settings are the owner of `settings` on BUS: every change of what is in effect from now on is one change
+    /// there, naming `effective`, once it is made (data-flow design §3).
+    pub fn publish_to(&self, bus: straumr::Bus) {
+        let instance = urdr::new_instance();
+        bus.register(
+            straumr::StoreId::from(BUS_STORE),
+            &instance,
+            self.version.load(Ordering::Relaxed),
+        );
+        if self.bus.set((bus, instance)).is_err() {
+            tracing::warn!("the settings publish on a bus already");
         }
     }
 
@@ -693,7 +718,33 @@ impl Settings {
         let problems = saman::lock(&self.reload_problems).clone();
         let user = self.store.get().map(|(dir, _)| dir.join(load::FILE));
         let loaded = load::assemble(&self.stack, user.as_deref(), problems);
+        let moved = saman::lock(&self.current).loaded != loaded;
         *saman::lock(&self.current) = Arc::new(Current { loaded });
+        if moved {
+            self.transition();
+        }
+    }
+
+    /// What is in effect for some project moved though the values for no project did not (a project's override): one
+    /// more version, one change on the bus. The caller has put the override in place.
+    pub fn moved(&self) {
+        self.transition();
+    }
+
+    /// What is in effect moved: one more version, one change on the bus (after the new values are in place).
+    fn transition(&self) {
+        let version = self.version.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some((bus, instance)) = self.bus.get() {
+            bus.publish(straumr::Change::new(
+                straumr::StoreId::from(BUS_STORE),
+                instance.clone(),
+                version,
+                None,
+                straumr::Delta::Settings {
+                    keys: std::iter::once("effective".to_string()).collect(),
+                },
+            ));
+        }
     }
 
     /// The runtime values in effect for PROJECT (none: no project): the project's files and overrides over the user's.
@@ -847,7 +898,7 @@ impl Settings {
             };
             held.list.push(Held {
                 pending: p.clone(),
-                at: eykt::clock::now(),
+                deadline: stund::Deadline::after(eykt::clock::now(), PENDING_WAIT),
             });
             pending.push(p);
         }
@@ -900,11 +951,11 @@ impl Settings {
     }
 
     /// Drop every held override that waited [`PENDING_WAIT`] by NOW: each is a refusal with its notice.
-    pub fn expire(&self, now: tokio::time::Instant) -> Vec<Value> {
+    pub fn expire(&self, now: stund::Instant) -> Vec<Value> {
         let mut held = saman::lock(&self.held);
         let (late, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut held.list)
             .into_iter()
-            .partition(|h| now.saturating_duration_since(h.at) >= PENDING_WAIT);
+            .partition(|h| h.deadline.passed(now));
         held.list = kept;
         late.iter()
             .map(|h| refused_notice(&h.pending, "nobody answered in time"))

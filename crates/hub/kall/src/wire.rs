@@ -78,32 +78,34 @@ pub struct Offered {
 /// time and sends the lines.
 #[derive(Debug, Default)]
 pub struct Pacer {
-    window_start: Option<tokio::time::Instant>,
+    window_start: Option<crate::clock::Pace>,
     sent: u32,
     pending: std::collections::BTreeMap<String, std::sync::Arc<str>>,
     armed: bool,
 }
 
 impl Pacer {
-    fn roll(&mut self, now: tokio::time::Instant) {
+    fn roll(&mut self, now: crate::clock::Instant) {
         if self
             .window_start
-            .is_none_or(|s| now.saturating_duration_since(s) >= SNAPSHOT_WINDOW)
+            .is_none_or(|s| s.ready(now, SNAPSHOT_WINDOW))
         {
-            self.window_start = Some(now);
+            self.window_start = Some(crate::clock::Pace::sent_at(now));
             self.sent = 0;
         }
     }
 
-    fn until_next(&self, now: tokio::time::Instant) -> std::time::Duration {
-        let end = self.window_start.map_or(now, |s| s + SNAPSHOT_WINDOW);
+    fn until_next(&self, now: crate::clock::Instant) -> std::time::Duration {
+        let end = self
+            .window_start
+            .map_or(now, |s| s.last() + SNAPSHOT_WINDOW);
         end.saturating_duration_since(now)
     }
 
     /// LINE is session SID's latest snapshot, at NOW.
     pub fn offer(
         &mut self,
-        now: tokio::time::Instant,
+        now: crate::clock::Instant,
         sid: &str,
         line: std::sync::Arc<str>,
     ) -> Offered {
@@ -127,7 +129,7 @@ impl Pacer {
     /// call again when some still wait.
     pub fn flush(
         &mut self,
-        now: tokio::time::Instant,
+        now: crate::clock::Instant,
     ) -> (Vec<std::sync::Arc<str>>, Option<std::time::Duration>) {
         self.armed = false;
         self.roll(now);
@@ -152,8 +154,6 @@ impl Pacer {
 mod tests {
     use super::*;
     use serde_json::json;
-    use tokio::time::Instant;
-
     fn tool(raw: Value) -> Entry {
         serde_json::from_value(json!({
             "type": "tool", "id": "t1", "title": "Write", "kind": "edit", "status": "pending", "rawInput": raw,
@@ -211,7 +211,7 @@ mod tests {
     fn pacer_caps_a_window_and_keeps_the_latest() {
         saman::block_on_paused(async move {
             let mut p = Pacer::default();
-            let t0 = Instant::from_std(crate::clock::real_now());
+            let t0 = crate::clock::now();
             for i in 0..SNAPSHOTS_PER_WINDOW {
                 let o = p.offer(t0, &format!("s{i:02}"), line("a"));
                 assert!(o.send.is_some() && o.arm.is_none());
@@ -250,7 +250,7 @@ mod tests {
     fn pacer_forgets_a_shown_session() {
         saman::block_on_paused(async move {
             let mut p = Pacer::default();
-            let t0 = Instant::from_std(crate::clock::real_now());
+            let t0 = crate::clock::now();
             for i in 0..SNAPSHOTS_PER_WINDOW {
                 p.offer(t0, &format!("s{i:02}"), line("a"));
             }

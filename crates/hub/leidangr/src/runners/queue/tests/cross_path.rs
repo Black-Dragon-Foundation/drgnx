@@ -85,7 +85,7 @@ impl Run {
             if done(&self.q) {
                 break;
             }
-            let ev = tokio::time::timeout(std::time::Duration::from_secs(60), self.rx.recv())
+            let ev = stund::real::timeout(std::time::Duration::from_secs(60), self.rx.recv())
                 .await
                 .unwrap_or_else(|_| panic!("no event of the link while waiting for {what}"))
                 .unwrap_or_else(|| panic!("the link ended while waiting for {what}"));

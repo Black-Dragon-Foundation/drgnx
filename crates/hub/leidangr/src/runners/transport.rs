@@ -335,7 +335,7 @@ mod openssh_impl {
             if let Err(e) = owner.close().await {
                 tracing::debug!(error = %e, "runners: stopping a master that had gone");
             }
-            match std::fs::remove_dir_all(&folder) {
+            match crate::disk::remove_tree(&folder).await {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
@@ -453,18 +453,12 @@ mod openssh_impl {
     /// A master a previous hub left in DIR whose socket still answers. The folders of masters that have gone are
     /// removed; a second live one is stopped.
     async fn resume(dir: &Path) -> Option<Master> {
-        let entries = std::fs::read_dir(dir).ok()?;
+        let entries = crate::disk::folders(dir).await.ok()?;
         let mut found = None;
-        for e in entries.flatten() {
-            let ours = e
-                .file_name()
-                .to_string_lossy()
-                .starts_with(MASTER_DIR_PREFIX)
-                && e.file_type().is_ok_and(|t| t.is_dir());
-            if !ours {
+        for (folder, name, is_dir) in entries {
+            if !(name.starts_with(MASTER_DIR_PREFIX) && is_dir) {
                 continue;
             }
-            let folder = e.path();
             let owner = Session::resume_mux(
                 folder.join("master").into_boxed_path(),
                 Some(folder.join("log").into_boxed_path()),
