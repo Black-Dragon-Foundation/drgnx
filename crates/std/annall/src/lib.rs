@@ -7,6 +7,8 @@
 
 use std::io::Write;
 
+pub mod daily;
+
 /// The log file's name, under `<state>/log/`.
 pub const LOG_FILE: &str = "drgnx.log";
 
@@ -63,6 +65,19 @@ pub fn init(cfg: LogConfig) -> villa::Result<Guard> {
     tracing::subscriber::set_global_default(subscriber)
         .map_err(|e| villa::Error::conflict("Logging is already set up.").with_source(e))?;
     Ok(Guard { _worker: worker })
+}
+
+/// A command's warnings on stderr as plain lines (no time, target or colour), for a command whose stdout is a wire (an
+/// MCP bridge) and whose stderr its host keeps. Whether it took effect: a subscriber already set is kept (false).
+pub fn init_cli_warnings() -> bool {
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_writer(raw_err)
+        .with_max_level(tracing::Level::WARN)
+        .try_init()
+        .is_ok()
 }
 
 /// One error event for E: its kind, its sentence, and everything `Debug` shows (detail and source chain).

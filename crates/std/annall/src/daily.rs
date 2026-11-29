@@ -1,9 +1,9 @@
-//! Logging (design 11): tracing as JSON lines to `<state>/hub/log/hub-YYYY-MM-DD.jsonl` (UTC days, 0600, the newest 7
+//! The hub's log (design 11): tracing as JSON lines to `<dir>/hub-YYYY-MM-DD.jsonl` (UTC days, 0600, the newest 7
 //! kept), written by tracing-appender's non-blocking worker; warnings and errors also to stderr, with `<4>` / `<3>`
 //! priority prefixes when `JOURNAL_STREAM` says stderr is the journal, through a worker of their own too (a stderr that
-//! does not drain holds no hub thread; lines a full queue drops are counted and told, [`to_stderr`]).  The level comes from `DRGNX_RATATOSKR_LOG` (a
-//! `Targets` string such as `info` or `warn,ratatoskr::conn=debug`; default `info`, Loro's crates `warn`).  Never logged: the cap,
-//! keys, params.
+//! does not drain holds no hub thread; lines a full queue drops are counted and told, [`to_stderr`]).  The level comes from
+//! `DRGNX_RATATOSKR_LOG` (a `Targets` string such as `info` or `warn,ratatoskr::conn=debug`; default `info`, Loro's crates
+//! `warn`).  Never logged: the cap, keys, params.  The one other place a subscriber is set up is [`crate::init`].
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -53,7 +53,7 @@ pub fn init(dir: &Path) -> io::Result<Guard> {
     let (file, guard) = tracing_appender::non_blocking(Daily::open(dir)?);
     let targets = targets(&std::env::var("DRGNX_RATATOSKR_LOG").unwrap_or_default())?;
     let journal = std::env::var_os("JOURNAL_STREAM").is_some();
-    let (stderr, stderr_flush) = to_stderr(annall::raw_err(), journal, STDERR_LINES);
+    let (stderr, stderr_flush) = to_stderr(crate::raw_err(), journal, STDERR_LINES);
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
@@ -72,7 +72,7 @@ pub fn init(dir: &Path) -> io::Result<Guard> {
 }
 
 fn today() -> String {
-    let secs = crate::clock::wall()
+    let secs = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     stund::day(secs)
@@ -160,7 +160,7 @@ impl ToStderr {
         if line.is_empty() {
             return;
         }
-        annall::done(self.to.clone().write_all(&line), "log");
+        crate::done(self.to.clone().write_all(&line), "log");
         if telling && self.dropped.dropped_lines() > dropped {
             self.told.fetch_sub(dropped - told, SeqCst);
         }
@@ -257,7 +257,7 @@ fn prune(dir: &Path) {
     logs.sort();
     let extra = logs.len().saturating_sub(KEEP);
     for old in &logs[..extra] {
-        annall::done(std::fs::remove_file(old), "std::fs::remove_file");
+        crate::done(std::fs::remove_file(old), "std::fs::remove_file");
     }
 }
 
@@ -327,12 +327,11 @@ pub fn capture() -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
 }
 
 #[cfg(test)]
-#[path = "log_tests.rs"]
-mod stderr_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
 
     #[test]
     fn the_default_level_keeps_loros_diagnostics_out() {
@@ -380,5 +379,53 @@ mod tests {
             dir.path().join("other.txt").exists(),
             "only hub-*.jsonl are pruned"
         );
+    }
+
+    fn subscriber(to: &ToStderr) -> impl tracing::Subscriber + Send + Sync {
+        tracing_subscriber::registry().with(stderr_layer(to.clone()))
+    }
+
+    /// stderr's warnings: a stderr nobody reads holds no hub thread, and the lines its queue could not take are told.
+    #[test]
+    fn a_stderr_nobody_reads_holds_no_worker_and_its_dropped_lines_are_told() {
+        let (r, w) = std::io::pipe().unwrap();
+        let (to, flush) = to_stderr(w, false, 8);
+        let rt = saman::Executor::new(1).unwrap();
+        // far more than the pipe (64 KiB) and the queue hold, from the runtime's one worker
+        let wide = "x".repeat(200);
+        let warn = async move {
+            for i in 0..2000 {
+                tracing::warn!("line {i} {wide}");
+            }
+        };
+        rt.block_on(rt.spawn("log-test", warn.with_subscriber(subscriber(&to))))
+            .unwrap();
+        // the worker is free for the next task
+        rt.block_on(rt.spawn("log-test-free", async {})).unwrap();
+        assert!(to.dropped() > 0, "the queue took every line");
+        // the reader comes: a later line that finds room tells the count first
+        let read = saman::spawn_thread("annall:log_tests", move || {
+            let mut r = r;
+            let mut text = String::new();
+            r.read_to_string(&mut text).unwrap();
+            text
+        })
+        .unwrap();
+        skuld::wait_until("the dropped lines told", 30, || {
+            tracing::subscriber::with_default(subscriber(&to), || tracing::warn!("after"));
+            (to.told() == to.dropped()).then_some(())
+        });
+        let dropped = to.dropped();
+        drop((to, rt));
+        drop(flush);
+        let text = read.join().unwrap();
+        assert!(text.contains("line 0 x"), "the first lines written");
+        let told: usize = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("ratatoskr: "))
+            .filter_map(|l| l.strip_suffix(" log lines dropped (stderr was full)"))
+            .map(|n| n.parse::<usize>().unwrap())
+            .sum();
+        assert_eq!(told, dropped, "every dropped line told once");
     }
 }

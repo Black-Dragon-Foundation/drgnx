@@ -407,7 +407,7 @@ pub(crate) mod tests {
             const CANARY: &str = "sk-canary-1f2e3d";
             let dir = tempfile::tempdir().unwrap();
             let f = front(dir.path());
-            let log = vitni::log::capture();
+            let log = annall::daily::capture();
             let out = Arc::new(Outbox::new(1));
             // a service connection: not-allowed
             let mut service = Session::new(f.next_conn(), Socket::Main);

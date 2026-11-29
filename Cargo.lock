@@ -80,10 +80,15 @@ dependencies = [
 name = "annall"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "hulda",
  "libc",
  "raun",
+ "saman",
+ "skuld",
  "stig",
+ "stund",
+ "tempfile",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -4311,7 +4316,6 @@ dependencies = [
  "tokio",
  "tracing",
  "villa",
- "vitni",
  "zip",
 ]
 
@@ -8813,12 +8817,9 @@ dependencies = [
  "saman",
  "skuld",
  "stofn",
- "stund",
  "tempfile",
  "tokio",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
  "urdr",
  "villa",
 ]

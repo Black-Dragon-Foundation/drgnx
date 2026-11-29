@@ -182,16 +182,7 @@ pub fn main(args: BridgeArgs) -> u8 {
         ..defaults
     };
     // warnings (the hub went away, came back) on stderr, which MCP stdio leaves to the server's log
-    annall::done(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .without_time()
-            .with_target(false)
-            .with_writer(annall::raw_err)
-            .with_max_level(tracing::Level::WARN)
-            .try_init(),
-        "tracing_subscriber::fmt",
-    );
+    annall::init_cli_warnings();
     let runtime = match saman::Executor::new(1) {
         Ok(r) => r,
         Err(e) => {

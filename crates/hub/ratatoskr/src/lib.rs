@@ -125,7 +125,7 @@ pub mod idle;
 pub mod job_cli;
 pub mod jobs_cli;
 pub mod lock;
-pub use vitni::log;
+pub use annall::daily as log;
 pub mod machines_cli;
 pub use stjorn::manager;
 pub mod matrix_gate;

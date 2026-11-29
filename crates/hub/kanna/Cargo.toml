@@ -47,7 +47,7 @@ sha2.workspace = true
 tempfile.workspace = true
 zip.workspace = true  # tests build archives for the installs
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
-vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # log::capture, the broker's log test
+annall = { workspace = true, features = ["test-support"] }  # daily::capture, the broker's log test
 
 [lints]
 workspace = true

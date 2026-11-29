@@ -68,7 +68,6 @@ tempfile = { workspace = true, optional = true }  # test-support: the records' f
 [dev-dependencies]
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
-vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }
 kall = { path = "../kall", version = "0.1.0", features = ["test-hooks"] }
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }
 brokkr = { path = "../brokkr", version = "0.1.0", features = ["test-support"] }
