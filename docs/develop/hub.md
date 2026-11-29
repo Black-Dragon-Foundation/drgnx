@@ -1015,6 +1015,14 @@ started that runs now (read from the exec registry, `Session::has_jobs`) is wait
 (`Timer::CloseIdle {turn}`, `agents.close-idle-after`); when it is due the process closes if no turn has run since and a
 job still runs. A session waiting on a job is not free for a delivery.
 
+**One derivation, one publisher.** The snapshot's status, its `waiting_on`, the process's `status` and the processless
+cell's all come from `life::waiting_on` and `life::status_of` over the row, the core and the running jobs. A hold only a
+job's result lifts (the hub's own Stop of a turn that waited on it, `Hold::lifted_by_wake`) waits on the job while one
+runs; any other hold is the user's. What editors are told is the cell's job, not a transition: the cell's publisher looks
+again at every change of the session's life or of what its snapshot shows, sends the pair at most once per 50 ms, never
+moves the row's version, and works with a process (`Session::emit`) or without one (the cell's snapshot), so a close, an
+exit or a job's end is told too. A first start that fails releases the session's MCP socket (`open_with`'s error path).
+
 **One turn core per session, across launches** (the cell owns it, `SessionCell::core`; each process's `State` shares
 it). The queue, the holds and the turn live there and only there. With no process (closed, exited, detached, a launch
 under way) the same core takes what reaches it and starts nothing (`TurnCore::no_process`); a launch resets only its

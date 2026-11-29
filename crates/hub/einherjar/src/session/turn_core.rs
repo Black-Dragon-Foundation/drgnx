@@ -78,12 +78,8 @@ pub enum TurnEvent {
     PermissionAnswered { request: u64 },
     /// A tool call completed or failed.
     ToolCompleted,
-    /// The event pair's timer fired.
-    EmitTick,
     /// The queue was edited (`agents/do`, the freshness gate's notice).
     QueueEdited(QueueEdit),
-    /// Something the snapshot shows changed (an update, an entry, a step).
-    Changed,
     /// The agent's process exited.
     Exited,
     /// The shell is about to hand turn TURN's prompt to the agent (`Session::turn`).
@@ -170,12 +166,8 @@ pub enum TurnEffect {
     /// The user's wheel is held now (the turn the take stopped no longer runs, or none ran): its boundary is taken
     /// and `agent-wheel held` goes out.
     WheelHeld,
-    /// The snapshot changed: its change number goes up and an event pair is due.
+    /// The snapshot changed: its change number goes up and the cell's publisher looks again.
     Announce,
-    /// The event pair's timer starts (`EMIT_EVERY`).
-    ArmEmit,
-    /// The event pair is sent now.
-    Emit,
 }
 
 /// See the module.
@@ -210,8 +202,6 @@ pub struct TurnCore {
     ending: bool,
     /// The requests the user is asked, oldest first, with the matrix card each waits on.
     held: Vec<(u64, Option<i64>)>,
-    /// The event pair's timer runs.
-    emit_armed: bool,
     /// The conversation is being swapped: nothing starts.
     detached: bool,
 }
@@ -231,7 +221,6 @@ impl Default for TurnCore {
             killed: false,
             ending: false,
             held: Vec::new(),
-            emit_armed: false,
             detached: false,
         }
     }
@@ -282,12 +271,7 @@ impl TurnCore {
                 // job's result lifts the hub's own (the cancel of a turn that waited on it)
                 let users = item.origin == Origin::User;
                 if item.key.as_deref().is_some_and(|k| k.starts_with("wake:")) {
-                    self.holds.remove(&Hold::Pausing {
-                        source: Source::Hub,
-                    });
-                    self.holds.remove(&Hold::Held {
-                        source: Source::Hub,
-                    });
+                    self.holds.retain(|h| !h.lifted_by_wake());
                 }
                 self.queue
                     .push_keyed(item.text, item.origin, !idle && steer_mode, item.key);
@@ -494,22 +478,6 @@ impl TurnCore {
                 let mut fx = self.cancel();
                 fx.push(E::Persist);
                 fx
-            }
-            TurnEvent::EmitTick => {
-                self.emit_armed = false;
-                // while the hub ends no pair goes out: the snapshot is read at the send and may show the session's own
-                // exit, and the editors learn of the end from their connection's end of file
-                if self.ending {
-                    return Vec::new();
-                }
-                vec![E::Emit]
-            }
-            TurnEvent::Changed => {
-                if self.emit_armed || self.ending {
-                    return Vec::new();
-                }
-                self.emit_armed = true;
-                vec![E::ArmEmit]
             }
             TurnEvent::QueueEdited(edit) => {
                 match edit {

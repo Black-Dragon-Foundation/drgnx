@@ -196,6 +196,20 @@ pub enum Hold {
     Wheel { wheel: WheelHold },
 }
 
+impl Hold {
+    /// Whether only a job's result (its wake) lifts this hold: the hub's own Stop of a turn that waited on a job.
+    pub fn lifted_by_wake(&self) -> bool {
+        matches!(
+            self,
+            Hold::Pausing {
+                source: Source::Hub
+            } | Hold::Held {
+                source: Source::Hub
+            }
+        )
+    }
+}
+
 /// What kind of turn error holds the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1201,11 +1215,14 @@ pub fn core_of(row: &Row) -> TurnCore {
 /// session started runs now (the exec registry's, read by the caller).  In this order: a hold on the queue is the
 /// user's to lift (`Held`), else a running job is waited on, else the next message.
 pub fn waiting_on(row: &Row, core: &TurnCore, jobs: bool) -> Option<WaitsOn> {
+    // a hold the user lifts is theirs to lift; one only a job's result lifts waits on the job while it runs
     let idle = |holds: &Holds| {
-        if !holds.is_empty() {
+        if holds.iter().any(|h| !h.lifted_by_wake()) {
             Some(WaitsOn::User(UserWait::Held))
         } else if jobs {
             Some(WaitsOn::Job)
+        } else if !holds.is_empty() {
+            Some(WaitsOn::User(UserWait::Held))
         } else {
             Some(WaitsOn::User(UserWait::Message))
         }
@@ -1229,5 +1246,41 @@ pub fn waiting_on(row: &Row, core: &TurnCore, jobs: bool) -> Option<WaitsOn> {
         Life::Exited { .. } => Some(WaitsOn::User(UserWait::Exited)),
         Life::LaunchFailed { .. } => Some(WaitsOn::User(UserWait::LaunchFailed)),
         Life::Ended { .. } => None,
+    }
+}
+
+/// The status a session shows, derived the one way for the process's snapshot, the processless cell's and `status_of`:
+/// the core's while a process runs (an idle one that waits on a job running is `Waiting`), else what the life says.
+pub fn status_of(row: &Row, core: &TurnCore, jobs: bool) -> SessionStatus {
+    let waits = || waiting_on(row, core, jobs) == Some(WaitsOn::Job);
+    match &row.life {
+        Life::Live { .. } => match core.status() {
+            SessionStatus::Idle if waits() => SessionStatus::Waiting,
+            s => s,
+        },
+        Life::Closed { .. } if waits() => SessionStatus::Waiting,
+        Life::Closed { .. } | Life::Detached { .. } => SessionStatus::Idle,
+        Life::Starting { .. } | Life::Resuming { .. } => SessionStatus::Starting,
+        Life::Exited { .. } | Life::LaunchFailed { .. } | Life::Ended { .. } => {
+            SessionStatus::Exited
+        }
+    }
+}
+
+/// What a publish tells editors of a session: the row's version, its status and what it waits on.  Derived from the row,
+/// the core and the running jobs, never stored; a publish never moves the version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Publication {
+    pub rev: u64,
+    pub status: SessionStatus,
+    pub waiting: Option<WaitsOn>,
+}
+
+/// What a publish of ROW (with CORE and the running JOBS) tells.
+pub fn publication(row: &Row, core: &TurnCore, jobs: bool) -> Publication {
+    Publication {
+        rev: row.rev,
+        status: status_of(row, core, jobs),
+        waiting: waiting_on(row, core, jobs),
     }
 }

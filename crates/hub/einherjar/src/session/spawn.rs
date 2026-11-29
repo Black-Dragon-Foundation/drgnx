@@ -666,7 +666,7 @@ pub async fn open_with(
     {
         front.runs().set_scope(&sid, plan, project);
     }
-    let (l, rx) = launch(
+    let launched = launch(
         front,
         &profile,
         role,
@@ -679,7 +679,16 @@ pub async fn open_with(
             &module_env,
         ),
     )
-    .await?;
+    .await;
+    let (l, rx) = match launched {
+        Ok(launched) => launched,
+        Err(e) => {
+            // a first start that fails is the session's end, and no cell exists to end it: its MCP session, which the
+            // launch opened first, is released here, with its directory
+            crate::soft::done(front.mcp().close(&sid).await, "session");
+            return Err(e);
+        }
+    };
     let ident = Ident {
         id: sid.clone(),
         name: name.clone(),

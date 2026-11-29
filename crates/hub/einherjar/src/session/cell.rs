@@ -73,7 +73,7 @@ impl SessionCell {
     /// Session ID's cell, its row ROW; HOST is the hub.
     pub fn new(id: &str, row: life::Row, host: Arc<crate::host::HubCell>) -> Arc<SessionCell> {
         let core = Arc::new(Mutex::new(life::core_of(&row)));
-        Arc::new(SessionCell {
+        let cell = Arc::new(SessionCell {
             id: id.to_owned(),
             row: Mutex::new(row),
             core,
@@ -81,7 +81,48 @@ impl SessionCell {
             process: Mutex::new(None),
             host,
             rec: Mutex::new(None),
-        })
+        });
+        cell.publisher();
+        cell
+    }
+
+    /// The cell's publisher: it looks again at every change of the session's life or of what its snapshot shows
+    /// ([`SessionCell::changed`]) and tells the editors what the snapshot says now, at most once per [`EMIT_EVERY`].  It
+    /// is no transition: it never moves the row's version, and it runs with a process or without one.  It ends with the
+    /// cell.
+    fn publisher(self: &Arc<Self>) {
+        let (cell, mut seen) = (Arc::downgrade(self), self.life_tx.subscribe());
+        crate::clock::spawn("session:publish", async move {
+            while seen.changed().await.is_ok() {
+                crate::clock::sleep(EMIT_EVERY).await;
+                // what changed meanwhile is told by this one
+                seen.borrow_and_update();
+                let Some(cell) = cell.upgrade() else { return };
+                cell.publish();
+            }
+        });
+    }
+
+    /// The pair of events an editor mirrors the session by, as the snapshot says now.  While the hub ends none goes out:
+    /// the snapshot is read at the send and may show the session's own exit, and the editors learn of the end from their
+    /// connection's end of file.
+    fn publish(&self) {
+        if lock(&self.core).ending() {
+            return;
+        }
+        match self.process() {
+            Some(p) => p.emit(),
+            None => {
+                if let Some(front) = self.front()
+                    && let Some(snap) = self.snapshot()
+                {
+                    front.editors().broadcast_agent(
+                        &self.id,
+                        json!({"id": self.id, "seq": 0, "session": snap}),
+                    );
+                }
+            }
+        }
     }
 
     /// The row as it stands.
@@ -493,17 +534,12 @@ impl SessionCell {
     pub fn snapshot(&self) -> Option<Snapshot> {
         let row = self.row();
         let rec = lock(&self.rec).clone()?;
-        let status = match &row.life {
-            life::Life::Exited { .. }
-            | life::Life::LaunchFailed { .. }
-            | life::Life::Ended { .. } => SessionStatus::Exited,
-            life::Life::Starting { .. } | life::Life::Resuming { .. } => SessionStatus::Starting,
-            // closed idle on its job: it still waits for it, the wake brings it back
-            life::Life::Closed {
-                why: life::CloseWhy::IdleOnJob,
-            } => SessionStatus::Waiting,
-            _ => SessionStatus::Idle,
-        };
+        // the jobs it started that run now, from the exec registry: the one derivation of what it waits on
+        let jobs = self
+            .front()
+            .map(|f| f.exec().live().ids(&self.id))
+            .unwrap_or_default();
+        let status = life::status_of(&row, &lock(&self.core), !jobs.is_empty());
         let exit = life::exit_of(&row.life);
         serde_json::from_value(json!({
             "id": self.id,
@@ -515,6 +551,7 @@ impl SessionCell {
             "job": rec.6,
             "parent": rec.8,
             "status": status,
+            "waiting_on": (status == SessionStatus::Waiting).then(|| jobs.join(",")),
             "queue": row.queue.texts(),
             "exit": exit.map(life::AgentExit::status),
             // a resume that failed for good says why where an exit says its stderr

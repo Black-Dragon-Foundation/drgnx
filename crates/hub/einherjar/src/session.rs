@@ -755,7 +755,8 @@ impl Session {
         }
     }
 
-    /// The change number up by one, and an event pair scheduled (at most one per [`EMIT_EVERY`]).
+    /// The change number up by one, and the cell's publisher asked to look again (it sends at most one pair per
+    /// [`EMIT_EVERY`]).
     fn changed(self: &Arc<Self>) {
         lock(&self.state).seq += 1;
         self.drain_steps();
@@ -834,19 +835,10 @@ impl Session {
         crate::clock::spawn("session:row", async move { me.commit().await });
     }
 
-    fn schedule(self: &Arc<Self>) {
-        let fx = self.proc_event(TurnEvent::Changed);
-        if !fx.contains(&TurnEffect::ArmEmit) {
-            return;
-        }
-        let me = self.clone();
-        crate::clock::spawn("session:emit", async move {
-            crate::clock::sleep(EMIT_EVERY).await;
-            let fx = me.proc_event(TurnEvent::EmitTick);
-            if fx.contains(&TurnEffect::Emit) {
-                me.emit();
-            }
-        });
+    /// What the snapshot shows changed: the cell's publisher looks again (it is no transition of the session's life: a
+    /// publish never moves the row's version, and goes out with a process or without one).
+    fn schedule(&self) {
+        self.cell.changed();
     }
 
     /// What a turn core step decided, done: the requests it took answered cancelled, then each effect the shell
@@ -1100,6 +1092,7 @@ impl Session {
         let st = lock(&self.state);
         // then the core (one guard for the whole snapshot)
         let core = st.core();
+        let status = self.status_of(&row, &core);
         Snapshot {
             ordinal: identity.as_ref().map(|i| i.ordinal),
             handle: identity.as_ref().map(|i| i.handle.clone()),
@@ -1111,7 +1104,7 @@ impl Session {
             cwd: Some(self.cwd.to_string_lossy().into_owned()),
             task: self.task.clone(),
             job: self.job.clone(),
-            status: Some(self.status_of(&core)),
+            status: Some(status),
             via: Some(self.via),
             mode: self.mode,
             queue: core.queue().texts(),
@@ -1140,7 +1133,7 @@ impl Session {
                 Some("machine".to_string())
             } else {
                 Some(self.live.ids(&self.id).join(","))
-                    .filter(|j| self.status_of(&core) == SessionStatus::Waiting && !j.is_empty())
+                    .filter(|j| status == SessionStatus::Waiting && !j.is_empty())
             },
             hooked: self.hooked.clone(),
             panel: self.panel.snapshot(),
@@ -1585,6 +1578,7 @@ impl Session {
 
     /// What the supervisor reads of this session.
     pub fn observe(&self) -> crate::supervisor::Obs {
+        let row = self.cell.row();
         let st = lock(&self.state);
         let core = st.core();
         crate::supervisor::Obs {
@@ -1592,7 +1586,7 @@ impl Session {
             task: self.task.clone(),
             role: self.role,
             cwd: self.cwd.clone(),
-            status: self.status_of(&core),
+            status: self.status_of(&row, &core),
             last_update: st.last_update,
             busy_elsewhere: !st.permissions.is_empty()
                 || st.cur.as_ref().map(|c| c.class) == Some(StepClass::MachineQueue),
@@ -1623,18 +1617,16 @@ impl Session {
     }
 
     pub fn status(&self) -> SessionStatus {
-        self.status_of(&lock(&self.state).core())
+        // the row first, then the State (the lock order)
+        let row = self.cell.row();
+        let st = lock(&self.state);
+        self.status_of(&row, &st.core())
     }
 
-    /// CORE's status, where an idle session that is not held and has a job running waits on it: derived from the
-    /// running jobs ([`life::waiting_on`]), never stored.
-    fn status_of(&self, core: &TurnCore) -> SessionStatus {
-        let s = core.status();
-        if s == SessionStatus::Idle && core.holds().is_empty() && self.has_jobs() {
-            SessionStatus::Waiting
-        } else {
-            s
-        }
+    /// The status ROW and CORE show, derived the one way for the process's snapshot and the processless cell's
+    /// ([`life::status_of`]): an idle session that waits on a job running is `Waiting`, never stored.
+    fn status_of(&self, row: &life::Row, core: &TurnCore) -> SessionStatus {
+        life::status_of(row, core, self.has_jobs())
     }
 
     /// A closed step is still to be written: handed to the step writer (or about to be) with its row not yet in the

@@ -13,6 +13,7 @@ use einherjar::session::life::{
     RELAUNCH_WINDOW, ResumeCause, Row, Source, Stamp, SwapKind, WaitsOn, core_of, process, restart,
     transition, waiting_on,
 };
+use einherjar::session::life::{Publication, publication, status_of};
 use einherjar::session::turn_core::{
     HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent,
 };
@@ -77,6 +78,10 @@ enum Op {
     Tick(u32),
     FireTimers,
     Restart,
+    /// The hub stops a turn that waited on a job past `agents.wait-refusals`: its hold is the wake's to lift.
+    HubStop,
+    /// The cell's publisher runs (it also runs after every step: see [`run`]).
+    Publish,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -110,6 +115,8 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (0u32..2_000_000).prop_map(Op::Tick),
         2 => Just(Op::FireTimers),
         1 => Just(Op::Restart),
+        2 => Just(Op::HubStop),
+        2 => Just(Op::Publish),
     ]
 }
 
@@ -622,7 +629,36 @@ impl Model {
             }
             Op::FireTimers => self.fire_timers(),
             Op::Restart => self.restart(),
+            Op::HubStop => self.apply(Event::Turn(TurnEvent::HubStop)),
+            Op::Publish => self.publish(),
         }
+    }
+
+    /// The cell's publisher: what it tells now equals the derivation from the row, the core and the running jobs (with a
+    /// process or without one), carries the row's version as it is, and says `Job` only while a job runs.  It runs after
+    /// every change of the version or of the job set.
+    fn publish(&mut self) -> Result<(), String> {
+        let jobs = self.jobs > 0;
+        let told = publication(&self.row, &self.core, jobs);
+        let rev = self.row.rev;
+        let derived = Publication {
+            rev,
+            status: status_of(&self.row, &self.core, jobs),
+            waiting: waiting_on(&self.row, &self.core, jobs),
+        };
+        if told != derived {
+            return Err(format!(
+                "published {told:?}, derived {derived:?} at {:?}",
+                self.row.life
+            ));
+        }
+        if told.waiting == Some(WaitsOn::Job) && !jobs {
+            return Err(format!("a publish says Job while none runs: {told:?}"));
+        }
+        if self.row.rev != rev {
+            return Err("a publish moved the version".into());
+        }
+        Ok(())
     }
 
     /// Everything the hub does by itself until nothing is left: launches land, timers fire, turns are answered.
@@ -761,9 +797,11 @@ fn run(policy: Policy, ops: &[Op]) -> Result<(), String> {
     for op in ops {
         m.step(op.clone())?;
         m.check()?;
+        m.publish()?;
     }
     m.settle()?;
     m.check()?;
+    m.publish()?;
     match (&m.row.life, waiting_on(&m.row, &m.core, m.jobs > 0)) {
         (Life::Ended { .. }, _) | (_, Some(WaitsOn::User(_))) => Ok(()),
         (life, w) => Err(format!("settled at {life:?}, waiting on {w:?}")),

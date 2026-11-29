@@ -7,7 +7,7 @@
 use super::life::{
     AfterExit, AgentExit, CloseWhy, Effect, EndReason, Event, Hold, How, LaunchFail, Life, Policy,
     Refusal, ResumeCause, Row, Source, Stamp, SwapKind, Timer, TurnMark, UserWait, WaitsOn,
-    WheelHold, core_of, restart, transition, waiting_on,
+    WheelHold, core_of, publication, restart, status_of, transition, waiting_on,
 };
 use super::turn_core::{HoldSource, TurnCore, TurnEffect, TurnEvent};
 use crate::queue::{Origin, Queued};
@@ -904,4 +904,109 @@ fn a_swap_drops_the_revert_and_move_holds_and_keeps_the_users() {
         }],
         "only the user's hold crosses the swap"
     );
+}
+
+/// Fault B, the derived wait: a hold only a job's wake lifts (the hub's own Stop of a turn that waited on it) is not the
+/// user's to lift: while a job runs the session waits on the job; any other hold is the user's.
+#[test]
+fn a_hold_the_wake_lifts_waits_on_the_job_and_any_other_on_the_user() {
+    let hub = Hold::Held {
+        source: Source::Hub,
+    };
+    let user = Hold::Held {
+        source: Source::User,
+    };
+    assert!(hub.lifted_by_wake() && !user.lifted_by_wake());
+    assert!(
+        Hold::Pausing {
+            source: Source::Hub
+        }
+        .lifted_by_wake()
+    );
+    let live_with = |holds: &[Hold]| {
+        let (mut r, _) = live();
+        r.holds = holds.iter().cloned().collect();
+        let core = core_of(&r);
+        (r, core)
+    };
+    let (r, core) = live_with(std::slice::from_ref(&hub));
+    assert_eq!(waiting_on(&r, &core, true), Some(WaitsOn::Job));
+    assert_eq!(
+        waiting_on(&r, &core, false),
+        Some(WaitsOn::User(UserWait::Held)),
+        "no job runs: nothing but the user is left to lift it"
+    );
+    let (r, core) = live_with(&[hub, user]);
+    assert_eq!(
+        waiting_on(&r, &core, true),
+        Some(WaitsOn::User(UserWait::Held)),
+        "the user's hold is theirs to lift whatever runs"
+    );
+}
+
+/// One derivation: the status a snapshot shows for each life, with and without a job running; the same function serves
+/// the process's snapshot and the processless cell's.
+#[test]
+fn the_status_is_derived_one_way_for_every_state() {
+    use runstav::methods::agents::SessionStatus as S;
+    let (live_row, live_core) = live();
+    assert_eq!(status_of(&live_row, &live_core, false), S::Idle);
+    assert_eq!(status_of(&live_row, &live_core, true), S::Waiting);
+    let mut held = live_row.clone();
+    held.holds.insert(Hold::Held {
+        source: Source::User,
+    });
+    let held_core = core_of(&held);
+    assert_eq!(
+        status_of(&held, &held_core, true),
+        S::Idle,
+        "the user's hold wins"
+    );
+    held.holds = [Hold::Held {
+        source: Source::Hub,
+    }]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        status_of(&held, &core_of(&held), true),
+        S::Waiting,
+        "a hold the wake lifts waits on the job"
+    );
+    let closed = row(Life::Closed {
+        why: CloseWhy::IdleOnJob,
+    });
+    let closed_core = core_of(&closed);
+    assert_eq!(status_of(&closed, &closed_core, true), S::Waiting);
+    assert_eq!(status_of(&closed, &closed_core, false), S::Idle);
+    let exited = row(Life::Exited {
+        exit: crash(),
+        at: NOW,
+    });
+    assert_eq!(status_of(&exited, &core_of(&exited), true), S::Exited);
+    let resuming = row(Life::Resuming {
+        epoch: 2,
+        cause: ResumeCause::Restart,
+        how: How::Resume,
+        tries: 0,
+        retry_at: None,
+    });
+    assert_eq!(status_of(&resuming, &core_of(&resuming), true), S::Starting);
+}
+
+/// What a publish tells is derived from the row, the core and the running jobs, and carries the row's version as it is,
+/// with a process or without one.
+#[test]
+fn a_publication_is_the_derivation_and_never_moves_the_version() {
+    let (mut r, core) = live();
+    let rev = r.rev;
+    let p = publication(&r, &core, true);
+    assert_eq!(p.rev, rev);
+    assert_eq!(p.status, status_of(&r, &core, true));
+    assert_eq!(p.waiting, waiting_on(&r, &core, true));
+    assert_eq!(r.rev, rev, "a publish is not a transition");
+    r.life = Life::Closed {
+        why: CloseWhy::IdleOnJob,
+    };
+    let p = publication(&r, &core, true);
+    assert_eq!(p.waiting, Some(WaitsOn::Job));
 }
