@@ -4625,8 +4625,8 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   passing ends its consumer as infra) in one transaction; an event the phase can't take is refused and nothing is
   written. Every commit of the store ends in one place, `publish::commit` (`job/publish.rs`): the store's durable
   version goes up by one, the commit's own version-carrying rows (a command's kept outcome) are written in the same
-  transaction, and after the commit the one `Change {store, instance_id, version, entities}` is queued for the bus
-  (`Store::take_changes`); no other site bumps the version or publishes a change. A runner's health is its own row
+  transaction, and after the commit the new version is sent on the store's one door (`Store::publish_to`, a watch: a
+  slow reader sees the latest version, nothing is queued); no other site bumps the version or publishes a change. A runner's health is its own row
   (`runner_health`), never a `kv` key. `submit` refuses a need the store doesn't hold (never read as met). An ended job stays in the table
   (`prune` drops those older than `jobs.ended-days`), so a consumer submitted later reads its end.
 - **Durability** (data-flow design §8.1: an outward effect never runs before its commit is durable): the store's own

@@ -102,7 +102,7 @@ pub struct JobEvent {
 /// through.
 pub struct Store {
     pub(super) c: urdr::Connection,
-    /// The commits not yet published ([`Store::take_changes`]).
+    /// The door each commit's version is sent on ([`Store::publish_to`]).
     pub(super) changes: super::publish::Changes,
     /// What the open found in the outbox, until [`Store::started`] takes it.
     pub(super) found: Option<urdr::outbox::Start>,

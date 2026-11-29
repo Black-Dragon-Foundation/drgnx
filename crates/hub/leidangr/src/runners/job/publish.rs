@@ -4,8 +4,8 @@
 //!   resent request) returns the first outcome and changes nothing. A command that names the version of the job it read
 //!   is refused as stale when the job has moved ([`Store::apply_as`]); staleness is per entity, never per store.
 //! - **One publish point.** Each commit goes through one place, which bumps the store's durable version, writes the
-//!   effects the change causes to the outbox ([`urdr::outbox`]) in the same transaction, and produces the one
-//!   [`Change`] `(store, instance_id, version)` after the commit. The change bus connects to [`Store::take_changes`].
+//!   effects the change causes to the outbox ([`urdr::outbox`]) in the same transaction, and after the commit sends the
+//!   store's new version on the one door ([`Store::publish_to`]). Nothing is queued: the change bus connects there.
 //! - **The instance.** `instance_id` is kept in the database (`meta`), made when the file is made: a copy or a restore
 //!   that keeps it is detected by the bus's cursors, not here.
 
@@ -14,7 +14,7 @@ use super::store::{Store, db, decode, encode};
 use super::transition::{Ctx, Effect, Event};
 use serde::{Deserialize, Serialize};
 
-/// The store's name in a [`Change`].
+/// The store's name in the outbox.
 pub const STORE: &str = "jobs";
 
 /// Who asks, and which request: a duplicate of `(actor, req)` returns the first outcome.
@@ -41,30 +41,19 @@ pub struct Replay {
     pub lost: Vec<(String, u32, String)>,
 }
 
-/// One commit as the bus carries it: which store, which instance of it, which version, and the entities it wrote.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Change {
-    pub store: &'static str,
-    pub instance_id: String,
-    pub version: u64,
-    pub entities: Vec<String>,
-}
-
-/// The commits not yet taken ([`Store::take_changes`]), and the one door a subscriber hears them by: the store's version
-/// after each commit, sent once the commit is made ([`Store::subscribe`]). A watch, so a subscriber that is slow reads the
-/// latest version and a commit never waits for it; it reads the store for what changed.
+/// The one door a subscriber hears the store's commits by ([`Store::publish_to`]): the store's version after each commit,
+/// sent once the commit is made. A watch, so a subscriber that is slow reads the latest version and a commit never waits
+/// for it; it reads the store for what changed. Nothing is kept here: no list of commits grows.
 #[derive(Default)]
 pub struct Changes {
-    list: Vec<Change>,
     tx: Option<tokio::sync::watch::Sender<u64>>,
 }
 
 impl Changes {
-    fn push(&mut self, c: Change) {
+    fn publish(&mut self, version: u64) {
         if let Some(tx) = &self.tx {
-            tx.send_replace(c.version);
+            tx.send_replace(version);
         }
-        self.list.push(c);
     }
 }
 
@@ -79,8 +68,8 @@ fn bump(tx: &urdr::Connection) -> villa::Result<u64> {
     Ok(version_of(tx))
 }
 
-/// The one publish point: commits TX, which wrote the jobs IDS, and queues the one [`Change`] on CHANGES (the store's
-/// own list, [`Store::take_changes`]; a field, so the transaction that borrows the connection can be passed with it).
+/// The one publish point: commits TX, which wrote the jobs IDS, and sends the new version on CHANGES (the store's own
+/// door, [`Store::publish_to`]; a field, so the transaction that borrows the connection can be passed with it).
 /// With IDS, the store's version goes up by one first and INSIDE (the commit's own rows that carry the version, such as
 /// a command's kept outcome) is run with it, in the same transaction. With none, nothing is bumped or published and
 /// INSIDE sees the current version. Returns the version.
@@ -96,15 +85,9 @@ pub(super) fn commit(
         bump(&tx)?
     };
     inside(&tx, version)?;
-    let instance_id = instance_of(&tx);
     tx.commit().map_err(db)?;
     if !ids.is_empty() {
-        changes.push(Change {
-            store: STORE,
-            instance_id,
-            version,
-            entities: ids.to_vec(),
-        });
+        changes.publish(version);
     }
     Ok(version)
 }
@@ -222,11 +205,6 @@ impl Store {
             })
             .ok()
             .map(|v| v.max(0) as u64)
-    }
-
-    /// The changes committed since the last call, in order; each is published once, after its commit.
-    pub fn take_changes(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.changes.list)
     }
 
     /// Every commit from now on sends the store's version on TX, once it is made: the publish point's one subscriber door
@@ -442,29 +420,27 @@ mod tests {
         assert_eq!(reload(one.path()).instance_id(), id, "kept in the database");
     }
 
-    // [D] pure (a file): one change per commit, after it, naming the entities it wrote
+    // [D] pure (a file): every commit sends the store's new version on the door, once it is made, and a refusal sends
+    // none; the end of xj0 wakes xj1 in the same commit, so it is one version
     #[test]
-    fn each_commit_publishes_one_change_and_a_refusal_publishes_none() {
+    fn each_commit_publishes_its_version_and_a_refusal_publishes_none() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());
+        let (tx, mut rx) = tokio::sync::watch::channel(0);
+        s.publish_to(tx);
         s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+        assert_eq!(*rx.borrow_and_update(), 1);
         s.submit(job("xj1", &["xj0"]), &ctx(100)).unwrap();
+        assert_eq!(*rx.borrow_and_update(), 2);
         assert!(s.apply("nope", Event::Accepted, &ctx(105)).is_err());
+        assert!(!rx.has_changed().unwrap(), "a refusal publishes nothing");
         s.apply("xj0", placed(Site::Local, 1, 110), &ctx(110))
             .unwrap();
+        assert_eq!(*rx.borrow_and_update(), 3);
         s.apply("xj0", Event::Verdict(forseti::Verdict::Pass), &ctx(120))
             .unwrap();
-        let ch = s.take_changes();
-        let id = s.instance_id();
-        assert_eq!(
-            ch.iter().map(|c| c.version).collect::<Vec<_>>(),
-            vec![1, 2, 3, 4]
-        );
-        assert!(ch.iter().all(|c| c.store == STORE && c.instance_id == id));
-        // the end of xj0 woke xj1 in the same commit: the change names both
-        let last = ch.last().unwrap();
-        assert_eq!(last.entities, vec!["xj0".to_string(), "xj1".to_string()]);
-        assert!(s.take_changes().is_empty(), "each is published once");
+        assert_eq!(*rx.borrow_and_update(), 4);
+        assert_eq!(s.version(), 4, "the door carries the store's own version");
     }
 
     // [D] pure (a file): the effects are rows written with the change, acknowledged after they are carried out
