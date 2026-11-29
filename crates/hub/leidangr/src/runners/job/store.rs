@@ -572,27 +572,6 @@ impl Store {
         Ok(j)
     }
 
-    /// Job ID's process started here: P is what the hub finds it by after a restart, and stops it by. A job that has
-    /// ended, or that no attempt runs here, takes none.
-    pub fn launched(&mut self, id: &str, p: super::phase::Proc) -> villa::Result<()> {
-        let j = self
-            .get(id)
-            .ok_or_else(|| villa::Error::not_found(format!("no job {id}")))?;
-        if !j.phase.here() {
-            return Err(villa::Error::invalid(format!(
-                "job {id} has no attempt running here to launch a process for"
-            )));
-        }
-        self.edit(id, |j| j.proc = Some(p))?;
-        Ok(())
-    }
-
-    /// The exit code of the process of job ID that ran here, kept before the job's end.
-    pub fn exited(&mut self, id: &str, exit: Option<i32>) -> villa::Result<()> {
-        self.edit(id, |j| j.exit = exit)?;
-        Ok(())
-    }
-
     /// Keeps job JOB's attempts as the attempt protocol has them now (written through, [`super::super::attempts`]).
     pub fn put_attempts(&mut self, job: &str, rows: &[(u32, Attempt)]) -> villa::Result<()> {
         let tx = self.c.unchecked_transaction().map_err(db)?;
@@ -698,8 +677,15 @@ impl Store {
         let mut todo = VecDeque::from([(job, ev)]);
         while let Some((mut j, ev)) = todo.pop_front() {
             let (phase, fx) = transition::transition(&j, &ev, ctx)?;
-            if phase == j.phase && fx.is_empty() {
+            // the process facts are the job's data beside its phase, written by this one transition
+            let process = matches!(ev, Event::Launched(_) | Event::Exited(_));
+            if phase == j.phase && fx.is_empty() && !process {
                 continue;
+            }
+            match &ev {
+                Event::Launched(p) => j.proc = Some(p.clone()),
+                Event::Exited(code) => j.exit = *code,
+                _ => {}
             }
             let ended = phase.ended().cloned().filter(|_| j.phase.ended().is_none());
             if let Some(n) = attempt_of(&phase) {

@@ -1778,7 +1778,14 @@ fn a_refused_check_names_the_fix() {
 
 /// A job the last hub left running here: its row in the job store (running here, its process PID started at
 /// START_TIME, its relay's sidecar RELAY) and its folder. The store is ROOT's `runtime.db`, closed again.
-fn left_running(root: &Path, id: &str, relay: Option<&str>, pid: i32, start_time: u64) {
+fn left_running(
+    root: &Path,
+    id: &str,
+    relay: Option<&str>,
+    keyed: bool,
+    pid: i32,
+    start_time: u64,
+) {
     let exec = root.join("exec");
     std::fs::create_dir_all(exec.join(id)).unwrap();
     let (q, _links) = Queue::new(QueueCfg {
@@ -1814,12 +1821,42 @@ fn left_running(root: &Path, id: &str, relay: Option<&str>, pid: i32, start_time
             start_time,
             unit: None,
             relay: relay.map(str::to_string),
-            keyed: false,
+            keyed,
             entity: None,
             at: now(),
         },
     )
     .unwrap();
+}
+
+/// A hub restart meets the store's three kinds of `proc`: one whose process lives is adopted, one whose process is gone
+/// (the start time is another's: a reused pid) ends with the restart, and a keyed one ends too, its keys being the last
+/// hub's.
+#[test]
+fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut alive = crate::proc::Command::new("sleep")
+        .arg("30")
+        .spawn(
+            crate::proc::Io::Inherit,
+            crate::proc::Io::Inherit,
+            crate::proc::Io::Inherit,
+        )
+        .unwrap();
+    let pid = alive.id() as i32;
+    let start = draugr::start_time(pid).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        left_running(d.path(), "xalive", None, false, pid, start);
+        left_running(d.path(), "xdead", None, false, pid, start + 1);
+        left_running(d.path(), "xkeyed", None, true, pid, start);
+        let r = open(d.path());
+        assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Infra);
+        assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
+        assert_eq!(r.get("xalive").unwrap().status, ExecStatus::Running);
+    });
+    crate::soft::done(alive.kill(), "tests");
+    crate::soft::done(alive.wait(), "tests");
 }
 
 /// B3 (Review Focus 4): of two unended jobs, the one with a relay is ended `infra: proxy` with the restart reason and
@@ -1840,8 +1877,15 @@ fn reattach_ends_a_networked_job() {
     let start = draugr::start_time(pid).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        left_running(d.path(), "xnet", Some("drgnx-px-00000000-xnet"), pid, start);
-        left_running(d.path(), "xplain", None, pid, start);
+        left_running(
+            d.path(),
+            "xnet",
+            Some("drgnx-px-00000000-xnet"),
+            false,
+            pid,
+            start,
+        );
+        left_running(d.path(), "xplain", None, false, pid, start);
         let r = Runner::default();
         r.open(d.path().join("exec"), hooks);
         let row = ended(&r, "xnet").await;

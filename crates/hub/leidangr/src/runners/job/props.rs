@@ -18,6 +18,9 @@
 //! 10. a job running or stopping here (not a server) has its room on the store, and one stopping here keeps it, and
 //!     its phase, whatever the clock: it ends at its exit (its verdict) or at a restart that finds it gone.
 //!
+//! 12. a process and an exit are kept only for a job that ran here: [`Event::Launched`] and [`Event::Exited`] are taken
+//!     while an attempt runs here and refused otherwise, and a restart reads them back.
+//!
 //! And at the end of every sequence (8): with the clock past every bound and the jobs ahead ended, every job has
 //! ended or waits only on the user (a card, or the job it needs waits on one).
 
@@ -46,6 +49,10 @@ enum Op {
     Stop(usize),
     Waits(usize, u8),
     Card(usize, bool),
+    /// Its process starts here (keyed or not).
+    Launch(usize, bool),
+    /// Its process here exits with a code.
+    Exit(usize, i32),
     Clock(u64),
     /// The hub starts again; true: the server's process still lives (adopted).
     Restart(bool),
@@ -64,7 +71,9 @@ fn op() -> impl Strategy<Value = Op> {
         i.clone().prop_map(Op::Requeue),
         i.clone().prop_map(Op::Stop),
         (i.clone(), 0u8..4).prop_map(|(i, w)| Op::Waits(i, w)),
-        (i, any::<bool>()).prop_map(|(i, y)| Op::Card(i, y)),
+        (i.clone(), any::<bool>()).prop_map(|(i, y)| Op::Card(i, y)),
+        (i.clone(), any::<bool>()).prop_map(|(i, k)| Op::Launch(i, k)),
+        (i, 0i32..3).prop_map(|(i, c)| Op::Exit(i, c)),
         (0u64..2 * LIMIT_S).prop_map(Op::Clock),
         any::<bool>().prop_map(Op::Restart),
     ]
@@ -123,6 +132,21 @@ struct Run {
     now: u64,
     ends: BTreeMap<String, super::phase::End>,
     stopped: BTreeSet<String>,
+    /// The jobs seen with an attempt running here (invariant 12).
+    ran_here: BTreeSet<String>,
+}
+
+/// A process of job IDS[I], keyed or not.
+fn proc_of(i: usize, keyed: bool) -> super::phase::Proc {
+    super::phase::Proc {
+        pid: 100 + i as i32,
+        start_time: 7,
+        unit: None,
+        relay: None,
+        keyed,
+        entity: None,
+        at: 100.0,
+    }
 }
 
 impl Run {
@@ -245,6 +269,25 @@ impl Run {
             }
             Op::Waits(i, w) => self.apply(IDS[*i], Event::Waits(why(*w))),
             Op::Card(i, y) => self.apply(IDS[*i], Event::CardAnswered(*y)),
+            Op::Launch(i, keyed) => {
+                let id = IDS[*i];
+                let p = proc_of(*i, *keyed);
+                let was = self.store.get(id);
+                self.apply(id, Event::Launched(p.clone()));
+                if let Some(was) = was {
+                    let now = self.store.get(id).unwrap();
+                    assert_eq!(
+                        (now.proc.as_ref(), &now.phase),
+                        if was.phase.here() {
+                            (Some(&p), &was.phase)
+                        } else {
+                            (was.proc.as_ref(), &was.phase)
+                        },
+                        "invariant 12: a process is kept for an attempt running here, and for no other"
+                    );
+                }
+            }
+            Op::Exit(i, code) => self.apply(IDS[*i], Event::Exited(Some(*code))),
             Op::Clock(dt) => {
                 self.now += dt;
                 for id in IDS {
@@ -311,6 +354,15 @@ impl Run {
 
     fn check(&mut self) {
         for j in self.store.jobs() {
+            if j.phase.here() {
+                self.ran_here.insert(j.id.clone());
+            }
+            assert!(
+                (j.proc.is_none() && j.exit.is_none()) || self.ran_here.contains(&j.id),
+                "invariant 12: {} has a process or an exit but never ran here: {:?}",
+                j.id,
+                j.phase
+            );
             if j.phase.here() && j.kind != Kind::Server {
                 assert!(
                     j.room.is_some(),
@@ -430,6 +482,7 @@ proptest! {
             now: 100,
             ends: BTreeMap::new(),
             stopped: BTreeSet::new(),
+            ran_here: BTreeSet::new(),
         };
         for op in &ops {
             run.step(op);

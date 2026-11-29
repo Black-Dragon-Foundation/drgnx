@@ -292,7 +292,7 @@ pub struct Job {
     #[serde(default)]
     pub room: Option<Room>,
     /// The process of an attempt that runs here in place (a session's, a user's, a server): what the hub needs to find it
-    /// again after a restart and to stop it. Written by [`super::Store::launched`] when the process starts.
+    /// again after a restart and to stop it. Written by [`super::Event::Launched`] when the process starts.
     #[serde(default)]
     pub proc: Option<Proc>,
     /// The exit code of the process that ran here (a runner's verdict has none): written before the job's end.

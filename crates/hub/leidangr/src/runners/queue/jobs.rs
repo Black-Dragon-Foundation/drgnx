@@ -239,9 +239,7 @@ impl Queue {
         if let Some(j) = st.job(id).filter(|j| j.phase.here()) {
             let result = e.result();
             st.keep_counts(id, &result);
-            if let Err(err) = st.store.exited(id, e.exit) {
-                tracing::warn!("runners: job {id}: its exit is not kept: {}", err.message());
-            }
+            st.apply(id, jb::Event::Exited(e.exit), now);
             let ev = Self::evidence_of(&st, id, &result, None);
             let fx = st.apply_ended(id, e.verdict.clone(), &ev, now);
             let mut out = vec![];
@@ -299,7 +297,9 @@ impl Queue {
     /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by): the store's, beside
     /// its phase, so no folder keeps it.
     pub fn launched(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
-        self.lock().store.launched(id, p)
+        let mut st = self.lock();
+        let ctx = st.ctx(crate::clock::wall_secs() as u64);
+        st.store.apply(id, jb::Event::Launched(p), &ctx).map(|_| ())
     }
 
     /// Job ID's process here exited, or it never started (its slot dropped): its room goes with the store's end. One

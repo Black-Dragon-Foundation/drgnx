@@ -1,7 +1,7 @@
 //! The job's one writer's rule: [`transition`], pure. The store ([`super::store`]) applies its result in one
 //! transaction; nothing else changes a job's phase.
 
-use super::phase::{Class, End, Held, How, Job, Kind, Phase, Requeue, Room, Site, Stop, Why};
+use super::phase::{Class, End, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop, Why};
 use forseti::Verdict;
 
 /// What a transition needs besides the job and the event.
@@ -63,6 +63,12 @@ pub enum Event {
     Clock,
     /// The hub started again; ALIVE: its attempt here still runs (adopted by its unit).
     HubRestarted { alive: bool },
+    /// Its process started here: the store keeps it as the job's [`Job::proc`], what a restarted hub finds it by and stops
+    /// it by. Its phase doesn't change.
+    Launched(Proc),
+    /// Its process here exited with this code (none: a signal, or never started): kept as [`Job::exit`] before the
+    /// verdict that ends the job. Its phase doesn't change.
+    Exited(Option<i32>),
 }
 
 /// What the caller carries out once the transition is stored.
@@ -418,6 +424,9 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Event::Clock,
         ) if now >= *grace_until => Ok(lost(runner)),
         (_, Event::Clock) => same(),
+
+        // a process is the job's only while an attempt runs here: the store keeps it beside the phase
+        (p, Event::Launched(_) | Event::Exited(_)) if p.here() => same(),
 
         // a runner's health canary is worth no reattach, from any phase: the runner's next check makes a new one
         (_, Event::HubRestarted { .. }) if job.kind == Kind::Canary => Ok(end(
