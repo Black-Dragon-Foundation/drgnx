@@ -56,8 +56,12 @@ pub struct WebProxy {
     /// The socket's (dev, inode), so a drop never removes a later session's socket on the same path.
     bound: (u64, u64),
     tasks: JoinSet<()>,
-    /// What the loop has handled: events and re-reads, counted (the tests wait on it).
+    /// The proxy's events (and the expiries) the loop has handled, counted (the tests wait on it).
     pub steps: watch::Receiver<u64>,
+    /// How far the followed stores had come ([`vitni::coord::answers_seen`]) when the loop last read the answers: it has
+    /// read what was committed up to [`vitni::coord::Signals::answers_head`] once this is at least that (the tests wait
+    /// on it).
+    pub seen: watch::Receiver<u64>,
 }
 
 impl WebProxy {
@@ -147,6 +151,7 @@ pub async fn start(
         .await
         .map_err(io::Error::other)??;
     let (step_tx, steps) = watch::channel(0);
+    let (seen_tx, seen) = watch::channel(0);
     // a new subscription has seen the stores as they are: a later change wakes the loop
     let answers = hub.writer.signals.follow_answers();
     let mut asker = Asker {
@@ -165,8 +170,12 @@ pub async fn start(
         private_refused: BTreeSet::new(),
         next_expiry: None,
         steps: step_tx,
+        seen: seen_tx,
     };
     asker.reload().await;
+    asker
+        .seen
+        .send_replace(vitni::coord::answers_seen(answers.cursors()));
     // listening only once the state is read: no request is judged on an empty state
     handle.listen(proxy::Listener::Unix(listener), TAG);
     let mut tasks = JoinSet::new();
@@ -177,6 +186,7 @@ pub async fn start(
         bound: (m.dev(), m.ino()),
         tasks,
         steps,
+        seen,
     })
 }
 
@@ -258,6 +268,7 @@ struct Asker {
     /// The earliest expiry of a grant in force: the state is read again then.
     next_expiry: Option<f64>,
     steps: watch::Sender<u64>,
+    seen: watch::Sender<u64>,
 }
 
 /// What [`Asker::reload`] reads in one go.
@@ -297,8 +308,13 @@ async fn run(mut a: Asker, mut rx: mpsc::Receiver<ProxyEvent>, mut answers: stra
                 Some(ev) => a.on_event(ev).await,
                 None => return,
             },
-            // a change or a resync alike: the answers are read from the stores again
-            _ = answers.next() => a.on_change().await,
+            // a change or a resync alike: the answers are read from the stores again, and `seen` says how far
+            _ = answers.next() => {
+                a.on_change().await;
+                a.seen
+                    .send_replace(vitni::coord::answers_seen(answers.cursors()));
+                continue;
+            }
             () = expired => a.on_change().await,
         }
         a.steps.send_modify(|n| *n += 1);
