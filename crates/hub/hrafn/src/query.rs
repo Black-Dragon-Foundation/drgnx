@@ -441,7 +441,15 @@ fn nearest(
     view: View,
     (path_weight, dir_weight): (f32, f32),
 ) -> rusqlite::Result<Vec<i64>> {
-    let (qbits, qints, _) = urdr::graph::search::vec::quantize(v);
+    // the sign bits are around the cache's centre (made once per fingerprint), the query's too
+    let centre: Option<Vec<f32>> = c
+        .query_row("select value from vc.meta where key = 'centre'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .and_then(|t| serde_json::from_str(&t).ok());
+    let tag = centre.as_deref().map_or(0, centre_tag);
+    let (qbits, qints, _) = crate::cache::quantize_around(v, centre.as_deref());
     let bytes = qbits.len();
     // (distance, first chunk id, the key's index): a key enters the SCAN by its nearest bits
     let mut heap: BinaryHeap<(u32, i64, usize)> = BinaryHeap::with_capacity(SCAN + 1);
@@ -451,11 +459,13 @@ fn nearest(
         let memo = memo.at(c)?;
         let behind = std::mem::take(&mut memo.behind);
         match memo.signs.as_mut() {
-            Some(s) if s.model == model && s.dims == v.len() && s.bytes == bytes => {
+            Some(s)
+                if s.model == model && s.dims == v.len() && s.bytes == bytes && s.centre == tag =>
+            {
                 follow(c, s, behind)?;
             }
             _ => {
-                memo.signs = Some(signs(c, model, v.len(), bytes)?);
+                memo.signs = Some(signs(c, model, v.len(), bytes, tag)?);
                 memo.sign_loads += 1;
             }
         }
@@ -556,11 +566,18 @@ fn nearest(
 /// The attached cache's (MODEL's) vectors of DIMS dimensions whose keys are this store's, in the cache's order: each
 /// key and its sign bits (BYTES of them). A stored vector is its sign bits and then one byte a dimension, so a vector
 /// of other dims has another length and is left out.
-fn signs(c: &Connection, model: &str, dims: usize, bytes: usize) -> rusqlite::Result<Signs> {
+fn signs(
+    c: &Connection,
+    model: &str,
+    dims: usize,
+    bytes: usize,
+    centre: u64,
+) -> rusqlite::Result<Signs> {
     let mut out = Signs {
         model: model.to_string(),
         dims,
         bytes,
+        centre,
         keys: Vec::new(),
         bits: Vec::new(),
         ours: repo_keys(c)?,
@@ -570,6 +587,17 @@ fn signs(c: &Connection, model: &str, dims: usize, bytes: usize) -> rusqlite::Re
     let mut st = c.prepare(NEAREST_SQL)?;
     append(&mut out, st.query([])?)?;
     Ok(out)
+}
+
+/// A number for a centre: the sign bits read under another one are read again (FNV-1a over the values' bits; 0 is
+/// for no centre).
+fn centre_tag(centre: &[f32]) -> u64 {
+    centre
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, x| {
+            (h ^ u64::from(x.to_bits())).wrapping_mul(0x0100_0000_01b3)
+        })
+        .max(1)
 }
 
 /// The store's embeddable keys ([`REPO_KEYS_SQL`]).

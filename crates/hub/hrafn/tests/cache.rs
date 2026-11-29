@@ -407,3 +407,104 @@ fn gone_checkout_stops_protecting_after_tree_idle() {
         assert_eq!(kept(&c).await, [false, false, false, false]);
     })
 }
+
+/// The key of vector N (more than 255 of them).
+fn key16(n: u16) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k[..2].copy_from_slice(&n.to_le_bytes());
+    k
+}
+
+/// Vector N of a corpus whose every value is positive (the case where sign bits around zero are all ones).
+fn positive(n: u16) -> [f32; 4] {
+    [
+        0.5 + f32::from(n % 5) * 0.01,
+        0.2 + f32::from(n % 7) * 0.01,
+        0.9 - f32::from(n % 4) * 0.02,
+        0.1 + f32::from(n % 3) * 0.01,
+    ]
+}
+
+/// The sign bits of a stored row (the first byte of `vec`; four dimensions).
+fn bits_of(c: &QuantRow) -> u8 {
+    c.vec[0] & 0b1111
+}
+
+/// Binarizing around zero keeps nothing of a corpus whose values are all positive; around the corpus mean it keeps
+/// half. The first `CENTRE_SAMPLE` chunk vectors written make the centre (their mean), once; from then every stored
+/// vector's sign bits, the ones already there and the ones that come (a pack's, a server's, `put`'s), are around it.
+#[test]
+fn the_centre_is_the_mean_of_the_first_sample_and_every_sign_bit_follows_it() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let c = writer(dir.path());
+        let before: Vec<_> = (0..255u16).map(|n| (key16(n), v(positive(n)))).collect();
+        c.put(KeyKind::Chunk, DIMS, &before).await.unwrap();
+        assert_eq!(
+            c.centre().await.unwrap(),
+            None,
+            "255 vectors are not the sample"
+        );
+        let first = c.get(KeyKind::Chunk, &[key16(0)]).await.unwrap();
+        assert_eq!(
+            bits_of(&first[0]),
+            0b1111,
+            "around zero every bit of a positive vector is set"
+        );
+        // the 256th vector makes the centre
+        c.put(KeyKind::Chunk, DIMS, &[(key16(255), v(positive(255)))])
+            .await
+            .unwrap();
+        let centre = c.centre().await.unwrap().expect("the sample is in");
+        assert!((0.5..0.55).contains(&centre[0]), "{centre:?}");
+        assert!((centre[2] - 0.87).abs() < 0.01, "{centre:?}");
+        assert_eq!(
+            hrafn::cache::quantize_around(&positive(0), Some(&centre)).0[0] & 0b1111,
+            0b0100,
+            "the first vector is above the mean in dim 2 alone"
+        );
+        // the vectors already there have their bits around it, as `quantize_around` gives them
+        let want = hrafn::cache::quantize_around(&positive(0), Some(&centre)).0[0] & 0b1111;
+        let got = c.get(KeyKind::Chunk, &[key16(0)]).await.unwrap();
+        assert_eq!(bits_of(&got[0]), want);
+        assert_ne!(
+            bits_of(&got[0]),
+            0b1111,
+            "the bits tell the vector from the mean again"
+        );
+        // one that comes later, in the stored form of another source (bits around zero), is taken around it too
+        c.put_quantized(KeyKind::Chunk, &[stored(key16(300), positive(0))])
+            .await
+            .unwrap();
+        let late = c.get(KeyKind::Chunk, &[key16(300)]).await.unwrap();
+        assert_eq!(bits_of(&late[0]), want);
+        // and it is made once: more vectors do not move it
+        c.put(
+            KeyKind::Chunk,
+            DIMS,
+            &[(key16(301), v([9.0, 9.0, 9.0, 9.0]))],
+        )
+        .await
+        .unwrap();
+        assert_eq!(c.centre().await.unwrap(), Some(centre));
+    })
+}
+
+/// A query's sign bits are taken around the same centre, its int8 values and scale are not touched; with no centre (or
+/// one of another size) it is `quantize`.
+#[test]
+fn a_query_is_quantized_around_the_centre() {
+    let x = [0.5, 0.2, 0.9, 0.1];
+    assert_eq!(
+        hrafn::cache::quantize_around(&x, None),
+        urdr::graph::search::vec::quantize(&x)
+    );
+    assert_eq!(
+        hrafn::cache::quantize_around(&x, Some(&[1.0, 2.0])),
+        urdr::graph::search::vec::quantize(&x)
+    );
+    let (bits, ints, scale) = hrafn::cache::quantize_around(&x, Some(&[0.4, 0.3, 0.8, 0.2]));
+    let (_, ints0, scale0) = urdr::graph::search::vec::quantize(&x);
+    assert_eq!(bits[0] & 0b1111, 0b0101, "above the centre: dims 0 and 2");
+    assert_eq!((ints, scale), (ints0, scale0));
+}
