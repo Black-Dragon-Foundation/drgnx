@@ -1212,8 +1212,7 @@ symbols and references deleted) when no `file` row names it any more. There is n
 index answers "is it still named". A query reaches content through the file: it joins `file f on f.parse = ROW.parse`
 and keeps the row whose `(tree, path)` is the view's (`seen_through!`: the highest tree among the view's own and the
 base), so the view's predicate is applied before the `limit`, the base view too. A text in two files is one chunk and
-one ranked hit (`META_SQL` names its first path); the vector route still gives one place per file
-(`KEY_CHUNKS_SQL`). There is no migration: a store of another schema version is deleted and recreated. A chunker
+one ranked hit on every route (`META_SQL` and `KEY_CHUNKS_SQL` name its first path). There is no migration: a store of another schema version is deleted and recreated. A chunker
 change or `index::reset` drops every worktree's rows and marks the trees `stale`.
 
 **The token budget (`hrafn::tokens`).** No chunk text reaches the embedding model over the model's stated limit

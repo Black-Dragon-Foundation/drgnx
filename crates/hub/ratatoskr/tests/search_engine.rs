@@ -592,6 +592,29 @@ fn engine_never_truncates() {
     });
 }
 
+/// The chunker's count (`LocalEngine::count_tokens`, through the pool's `PoolTokens`) is the engine's own tokenizer's:
+/// an over-long text counts over the limit, a short one under it, and no embeddings request is made.
+#[test]
+fn engine_counts_tokens_for_the_chunker() {
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let e = r.engine();
+        let long = e
+            .count_tokens(&"x".repeat(MAX_TOKENS as usize * 3))
+            .await
+            .expect("the engine counts");
+        let short = e.count_tokens("x").await.expect("the engine counts");
+        assert!(long > MAX_TOKENS as usize, "{long}");
+        assert!(short >= 1 && short <= MAX_TOKENS as usize, "{short}");
+        assert_eq!(
+            r.embeds(),
+            Vec::<Vec<String>>::new(),
+            "no embeddings request"
+        );
+        e.close().await;
+    });
+}
+
 #[test]
 fn engine_selfcheck_refuses_a_vector_below_0_99_to_the_reference() {
     on_hub_runtime(async {
