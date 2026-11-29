@@ -107,7 +107,19 @@ fn watch_repo(
     db: CoordDb,
     settings: std::sync::Arc<hattr::Settings>,
 ) {
-    let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+    // The watcher's own events are the wake: one thread owns the blocking read and hands each event on, so the task
+    // waits on a channel (parked, never inside a real wait that a barrier would wait out).
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    if let Err(e) = saman::spawn_thread("refs:tap", move || {
+        while let Ok(ev) = rx.recv() {
+            if tx.send(ev).is_err() {
+                return;
+            }
+        }
+    }) {
+        tracing::warn!(repo = %repo.display(), "refs: the repository runs unwatched: {e}");
+        return;
+    }
     crate::clock::spawn("refs:watch", async move {
         // a debounce: a burst of ref events is one look, a second after it began
         let mut burst = stund::Schedule::every(
@@ -116,12 +128,7 @@ fn watch_repo(
         );
         loop {
             // the watcher's own event ends the wait: nothing is looked at until one comes
-            let r = rx.clone();
-            let first = crate::clock::blocking(move || saman::lock(&r).recv().ok())
-                .await
-                .ok()
-                .flatten();
-            let Some(first) = first else {
+            let Some(first) = events.recv().await else {
                 // the watcher ended
                 return;
             };
@@ -138,9 +145,11 @@ fn watch_repo(
             }
             burst.next().await;
             // every event that came meanwhile is drained: the burst is one look
-            let r = rx.clone();
-            let drained = crate::clock::blocking(move || saman::lock(&r).try_iter().count()).await;
-            tracing::trace!(drained = ?drained.ok(), "refs: the burst is one look");
+            let mut drained = 0usize;
+            while events.try_recv().is_ok() {
+                drained += 1;
+            }
+            tracing::trace!(drained, "refs: the burst is one look");
             let branches = settings.values_for(None).work_integration_branches;
             match on_git_event(&db, &repo, &branches).await {
                 Ok(l) if !l.is_empty() => {
