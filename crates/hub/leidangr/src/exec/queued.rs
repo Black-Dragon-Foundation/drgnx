@@ -611,6 +611,11 @@ impl Inner {
                 crate::fsio::write(dir.join("log"), format!("could not start: {why}\n")),
                 "crate::fsio::write",
             );
+            // the end's reason, typed: `finish` reads it as the job's infra verdict, not as a lost process
+            crate::soft::done(
+                crate::fsio::write(dir.join("why"), format!("infra: could not start: {why}")),
+                "crate::fsio::write",
+            );
         }
         self.finish(&id).await;
         self.pump();

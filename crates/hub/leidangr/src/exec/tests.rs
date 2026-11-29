@@ -136,6 +136,16 @@ async fn ended(r: &Runner, id: &str) -> ExecRow {
     .unwrap_or_else(|_| panic!("job {id} never ended"))
 }
 
+/// Job `id`'s end as the job store keeps it and `jobs why` renders it.
+fn end_text(r: &Runner, id: &str) -> String {
+    let kept = r
+        .queue()
+        .unwrap()
+        .job(id)
+        .expect("the store keeps the ended job");
+    crate::runners::job::render::phase(&kept.phase)
+}
+
 /// A named pipe at `path`: a shell's `read x < path` waits there until something is written to it.
 fn fifo(path: &Path) {
     use std::os::unix::ffi::OsStrExt;
@@ -958,8 +968,12 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
                 ..hooks()
             },
         );
-        let e = r.start(container_spec(d.path())).await.unwrap_err();
-        assert!(e.message.contains("cgroupfs"), "{}", e.message);
+        // `start` decides nothing about the machine: the job is accepted and ends at its launch, naming the cause
+        let id = r.start(container_spec(d.path())).await.unwrap();
+        let row = ended(&r, &id).await;
+        assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
+        let end = end_text(&r, &id);
+        assert!(end.contains("cgroupfs"), "{end}");
         assert!(!ran.exists(), "podman was asked to pull or run");
     })
 }
@@ -1690,8 +1704,22 @@ fn a_graceful_stop_ends_networked_jobs() {
         );
         let networked = r.start(net_spec(d.path())).await.unwrap();
         let plain = r.start(container_spec(d.path())).await.unwrap();
-        let relay = r.inner.get().unwrap().meta(&networked).unwrap().relay;
-        let sidecar = relay.expect("the networked job's meta names its sidecar");
+        // both launch after the starts answer (the queue starts each once this machine's probe is in): the networked
+        // job's meta names its sidecar, the plain job's has a process and no sidecar
+        let sidecar = skuld::wait_until_async("the networked job's sidecar", 30, || {
+            std::future::ready(
+                r.inner
+                    .get()
+                    .unwrap()
+                    .meta(&networked)
+                    .and_then(|m| m.relay),
+            )
+        })
+        .await;
+        skuld::wait_until_async("the plain job's process", 30, || {
+            std::future::ready(r.inner.get().unwrap().meta(&plain).and_then(|m| m.pid))
+        })
+        .await;
         assert!(r.inner.get().unwrap().meta(&plain).unwrap().relay.is_none());
         r.end_networked().await;
         let row = ended(&r, &networked).await;
@@ -1749,9 +1777,11 @@ fn a_refused_check_names_the_fix() {
             let d = tempfile::tempdir().unwrap();
             let r = Runner::default();
             r.open(d.path().join("exec"), net_hooks(d.path(), &info));
-            let e = r.start(net_spec(d.path())).await.unwrap_err();
-            assert!(e.message.contains(want), "{}", e.message);
-            assert!(r.list(None, true).is_empty());
+            let id = r.start(net_spec(d.path())).await.unwrap();
+            let row = ended(&r, &id).await;
+            assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
+            let end = end_text(&r, &id);
+            assert!(end.contains(want), "{end}");
         }
     })
 }
@@ -1823,13 +1853,27 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
             crate::proc::Io::Inherit,
         )
         .unwrap();
+    // the keyed job's process is the restart's to kill (its keys were the last hub's): it is a process of its own, not
+    // the live job's
+    let mut keyed = crate::proc::Command::new("sleep")
+        .arg("30")
+        .spawn(
+            crate::proc::Io::Inherit,
+            crate::proc::Io::Inherit,
+            crate::proc::Io::Inherit,
+        )
+        .unwrap();
     let pid = alive.id() as i32;
     let start = draugr::start_time(pid).unwrap();
+    let (kpid, kstart) = (
+        keyed.id() as i32,
+        draugr::start_time(keyed.id() as i32).unwrap(),
+    );
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         left_running(d.path(), "xalive", None, false, pid, start);
         left_running(d.path(), "xdead", None, false, pid, start + 1);
-        left_running(d.path(), "xkeyed", None, true, pid, start);
+        left_running(d.path(), "xkeyed", None, true, kpid, kstart);
         let r = open(d.path());
         assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Infra);
         assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
@@ -1837,6 +1881,8 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
     });
     crate::soft::done(alive.kill(), "tests");
     crate::soft::done(alive.wait(), "tests");
+    crate::soft::done(keyed.kill(), "tests");
+    crate::soft::done(keyed.wait(), "tests");
 }
 
 /// B3 (Review Focus 4): of two unended jobs, the one with a relay is ended `infra: proxy` with the restart reason and
@@ -2310,9 +2356,10 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
             assert!(log.contains(&line), "{line} in {log}");
         }
         assert!(log.ends_with("end\n"), "{log}");
+        // the job's result is the store's (the folder holds outputs only): the row's summary and rows
+        let row = r.get(&id).unwrap();
         let result =
-            crate::fsio::read_to_string(d.path().join("exec").join(&id).join("result.json"))
-                .unwrap();
+            serde_json::to_string(&(&row.summary, r.rows(&id))).expect("the result serialises");
         assert!(
             !result.contains(value) && result.contains(&mask),
             "{result}"
@@ -2376,21 +2423,29 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
             s.place.keys = vec!["CANARY_TOKEN".into()];
             s
         };
-        let e = r.start(keyed()).await.unwrap_err();
-        assert!(e.message.contains("static drgnx-key"), "{}", e.message);
+        // start decides nothing about the machine: the job is accepted and ends at its launch, naming the cause
+        let refused = r.start(keyed()).await.unwrap();
+        let row = ended(&r, &refused).await;
+        assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
+        let end = end_text(&r, &refused);
+        assert!(end.contains("static drgnx-key"), "{end}");
         for arch in ["amd64", "arm64"] {
             crate::fsio::write(px.join(keys::static_key_name(arch)), b"key").unwrap();
         }
         let id = r.start(keyed()).await.unwrap();
         let dir = d.path().join("exec").join(&id);
+        // the launch follows the start's answer (the queue starts the job once its machine's probe is in)
+        let sidecar = skuld::wait_until_async("the job's sidecar", 30, || {
+            let args = crate::fsio::read_to_string(d.path().join("args")).unwrap_or_default();
+            std::future::ready(
+                args.lines()
+                    .find(|l| l.starts_with("run -i"))
+                    .map(str::to_string),
+            )
+        })
+        .await;
         assert_eq!(std::fs::read(dir.join("drgnx-key")).unwrap(), b"key");
-        let args = crate::fsio::read_to_string(d.path().join("args")).unwrap();
-        let sidecar = args
-            .lines()
-            .find(|l| l.starts_with("run -i"))
-            .expect("the job's sidecar");
         assert!(sidecar.ends_with("--keys drgnx-key"), "{sidecar}");
-        // the job's own run comes from its wrapper's shell, after start answers
         let name = container::name_of(&id).unwrap();
         let job = skuld::wait_until_async("the job's run", 30, || {
             let args = crate::fsio::read_to_string(d.path().join("args")).unwrap_or_default();
