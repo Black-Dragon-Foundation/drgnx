@@ -552,6 +552,57 @@ fn kind_guess_finds_kimi_and_dsh() {
     );
 }
 
+// [D] pure: Antigravity CLI (`agy acp`) is found by its program's name, never keeps its skip-permissions flag, and has
+// no proven lock yet: it may be switched to `default` only, shows only its log folder of its login dir, and a hook
+// that subscribes to a tool kind refuses its session as unhooked.
+#[test]
+fn agy_is_found_by_name_loses_skip_permissions_and_is_not_enforced() {
+    let guess = |c: &[&str]| profile(c, None, &[], None).provider();
+    assert_eq!(guess(&["/usr/local/bin/agy", "acp"]), Some(Provider::Agy));
+    assert_eq!(guess(&["antigravity", "acp"]), Some(Provider::Agy));
+    assert_eq!(
+        serde_json::from_str::<Provider>("\"agy\"").unwrap(),
+        Provider::Agy
+    );
+    assert_eq!(serde_json::to_string(&Provider::Agy).unwrap(), "\"agy\"");
+    let p = profile(
+        &[
+            "agy",
+            "acp",
+            "--dangerously-skip-permissions",
+            "--add-dir",
+            "/x",
+        ],
+        None,
+        &[],
+        None,
+    );
+    let plan = plan(&p, Role::Worker, &Effective::default());
+    let argv = args(&plan);
+    assert!(
+        !argv.iter().any(|a| a == "--dangerously-skip-permissions"),
+        "{argv:?}"
+    );
+    assert!(
+        argv.windows(2).any(|w| w == ["--add-dir", "/x"]),
+        "the profile's own flags stay: {argv:?}"
+    );
+    assert!(
+        matches!(plan.enforced, Enforced::No(_)),
+        "{:?}",
+        plan.enforced
+    );
+    assert_eq!(allowed_modes(Provider::Agy), [DEFAULT_MODE]);
+    assert_eq!(
+        login_entries(Path::new("/h/.gemini/antigravity-cli")),
+        [("log", LoginUse::Dir)]
+    );
+    let kinds = vec!["execute".to_string()];
+    let h = hooked(&p, &kinds, &plan).unwrap();
+    assert_eq!(h.unhooked, ["execute"], "{h:?}");
+    assert!(unhooked_refusal(&p, Some(&h)).is_some());
+}
+
 // [D] pure: every provider, for every kind a hook can subscribe to: the kind reaches the hooks (an ask the hub
 // answers, or the adapter's hook), or the provider has no tool of it, or the session is refused with the reason.
 // Never a kind that runs unhooked.
@@ -559,7 +610,8 @@ fn kind_guess_finds_kimi_and_dsh() {
 fn every_provider_hooks_withholds_or_refuses_each_kind() {
     let d = tempfile::tempdir().unwrap();
     let all: Vec<&str> = brokkr::TOOL_KINDS.to_vec();
-    let cases: [(&[&str], &[&str], bool); 6] = [
+    let cases: [(&[&str], &[&str], bool); 7] = [
+        (&["agy", "acp"], &[], true),
         // command, the kinds it has no tool of (withheld or absent), refused
         (&["claude-agent-acp"], &["delete", "move"], false),
         (&["codex-acp"], &["fetch"], false),

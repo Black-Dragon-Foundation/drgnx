@@ -118,6 +118,7 @@ fn cli_name(p: Provider) -> &'static str {
         Provider::Gemini => "gemini",
         Provider::Kimi => "kimi",
         Provider::DeepSeek => "deepseek",
+        Provider::Agy => "agy",
     }
 }
 

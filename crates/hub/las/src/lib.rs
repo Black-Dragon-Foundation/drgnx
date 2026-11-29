@@ -96,6 +96,14 @@ const CODEX_LOCK_PROVEN: bool = true;
 /// it then.
 const DSH_LOCK_PROVEN: bool = false;
 
+/// Antigravity CLI's lock is unproven: no source states how to make each of its tools ask the ACP client (its modes, its
+/// permission rules and `--sandbox` are named, not their effect on `session/request_permission`).  Flip it when a
+/// sandboxed launch row shows that every subscribed kind reaches the seam.
+const AGY_LOCK_PROVEN: bool = false;
+
+/// The folder under the home where Antigravity CLI keeps its state (`~/.gemini/antigravity-cli`): the lock's login dir.
+pub const AGY_LOGIN: &str = "antigravity-cli";
+
 /// Codex's requirements layer and its managed (System) config, bound read-only inside the sandbox; the user's own
 /// `/etc` is never touched.
 pub const CODEX_REQUIREMENTS: &str = "/etc/codex/requirements.toml";
@@ -112,12 +120,15 @@ pub const DEFAULT_MODE: &str = "default";
 
 /// The modes the user may switch a session of PROVIDER to: only ones the lock still holds in (`agents/config`).
 /// Claude: `default` and `plan` (plan only reads).  Gemini and Kimi Code: `default` alone (Kimi Code's plan mode is
-/// refused by [`kimi_mode_refused`]).  Codex: none, since its lock pins [`CODEX_MODE`] and every other preset is off
-/// the lock.  DeepSeek Harness: none, since it has no modes and its lock is not proven yet.
+/// refused by [`kimi_mode_refused`]).  Antigravity CLI: `default` alone (its other modes, `accept-edits`, `plan` and
+/// `auto`, are not confirmed to ask the client, and its lock is not proven).  Codex: none, since its lock pins
+/// [`CODEX_MODE`] and every other preset is off the lock.  DeepSeek Harness: none, since it has no modes and its lock
+/// is not proven yet.
 pub fn allowed_modes(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Claude => &[DEFAULT_MODE, "plan"],
         Provider::Gemini | Provider::Kimi => &[DEFAULT_MODE],
+        Provider::Agy => &[DEFAULT_MODE],
         Provider::Codex | Provider::DeepSeek => &[],
     }
 }
@@ -341,12 +352,24 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
                 )
             }
         }
+        Some(Provider::Agy) => {
+            // the hub answers every permission request itself: never the flag that approves them all
+            argv = strip(argv, &["--dangerously-skip-permissions"], &[]);
+            if AGY_LOCK_PROVEN {
+                Enforced::Yes
+            } else {
+                Enforced::No(
+                    "Antigravity CLI's lock is not proven yet (no source says how to make each tool ask the client)",
+                )
+            }
+        }
     };
     let login_dir = p.provider().and_then(|pv| {
         let name = match pv {
             Provider::Claude => ".claude",
             Provider::Codex => ".codex",
             Provider::Gemini => ".gemini",
+            Provider::Agy => ".gemini/antigravity-cli",
             Provider::Kimi => return hub_home(KIMI_HOME),
             Provider::DeepSeek => return hub_home(DSH_HOME),
         };
@@ -896,6 +919,9 @@ pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
             ("profiles", Read),
             ("cordis.patch.yml", Read),
         ],
+        // Antigravity CLI: only the folder its docs name as where it writes (`log/acp-*.log`); no source names its
+        // token file (the OS keychain keeps the login), so none is shown
+        Some(AGY_LOGIN) => &[("log", Dir)],
         _ => &[],
     }
 }
@@ -1156,6 +1182,19 @@ pub fn hooked(
                 .unwrap_or("Gemini runs them without asking: its admin policy is not applied"),
         ),
         Some(Provider::Kimi) => (&|_: &str| Route::Seam, ""),
+        // no source says that each of its tools asks the client, so no kind is taken to reach the hooks until the
+        // lock is proven
+        Some(Provider::Agy) => (
+            &|_: &str| {
+                if AGY_LOCK_PROVEN {
+                    Route::Seam
+                } else {
+                    Route::Unhooked
+                }
+            },
+            not_enforced
+                .unwrap_or("Antigravity CLI runs them without asking: its lock is not proven"),
+        ),
         Some(Provider::DeepSeek) => (
             &|_: &str| {
                 if has_arg("--patch") {
@@ -1268,6 +1307,10 @@ pub async fn verify(
                 .map_err(|e| LockBroken(format!("`default` mode refused: {e}")))
         }
         Some(Provider::Claude) => conn
+            .set_mode(sid, "default")
+            .await
+            .map_err(|e| LockBroken(format!("`default` mode refused: {e}"))),
+        Some(Provider::Agy) => conn
             .set_mode(sid, "default")
             .await
             .map_err(|e| LockBroken(format!("`default` mode refused: {e}"))),
