@@ -669,10 +669,7 @@ impl<'ast> Visit<'ast> for State<'_> {
                 let ctx = self.ctx;
                 let rel = ctx.rel;
                 if let Some(kind) = kind
-                    && let Some(store) = ctx
-                        .stores
-                        .iter()
-                        .find(|st| st.kinds.iter().any(|k| *k == kind))
+                    && let Some(store) = ctx.stores.iter().find(|st| st.kinds.contains(&kind))
                     && !store.writes_in(rel)
                 {
                     let message = format!(
