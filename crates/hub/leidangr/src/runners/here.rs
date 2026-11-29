@@ -86,13 +86,13 @@ fn put(to: &Path, bytes: &[u8]) -> villa::Result<()> {
 }
 
 /// A started `serve`: the hub's channels to it, and the signal that it ended.
-struct Link {
-    channels: Channels,
-    ended: tokio::sync::oneshot::Receiver<i32>,
+pub(crate) struct Link {
+    pub channels: Channels,
+    pub ended: tokio::sync::oneshot::Receiver<i32>,
 }
 
 /// `serve` on CFG in a thread of its own, over a socket pair; the channels the hub's session takes.
-fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
+pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
     let (hub, there) = UnixStream::pair().map_err(|e| villa::Error::io(e.to_string()))?;
     hub.set_nonblocking(true)
         .map_err(|e| villa::Error::io(e.to_string()))?;

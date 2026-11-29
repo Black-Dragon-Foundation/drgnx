@@ -4,9 +4,10 @@
 //! Compiled for this crate's tests and, behind `fake-platform`, for another crate's dev-dependency only.
 
 use super::{LaunchReq, Platform, Storage};
+use crate::linux::parse::RowVerdict;
 use crate::linux::reserve::Reservations;
 use crate::linux::resize;
-use crate::linux::result::ResultJson;
+use crate::linux::result::{ResultJson, RowResult};
 use crate::proto::{Facts, Missing};
 use crate::serve::attempts::LOG;
 use crate::serve::cleanup;
@@ -72,6 +73,8 @@ pub struct Fake {
     pub features: Vec<String>,
     /// The boot id it reports, so a test can make it the hub's.
     pub boot_id: String,
+    /// The rows (by name, all passing) each launched attempt's result holds; none: a result without rows.
+    pub rows: Vec<String>,
 }
 
 impl Fake {
@@ -84,6 +87,7 @@ impl Fake {
             pressure: Rc::default(),
             features: vec![],
             boot_id: "fake-boot".into(),
+            rows: vec![],
         }
     }
 }
@@ -166,7 +170,17 @@ impl Platform for Fake {
             verdict: Verdict::Pass,
             infra: None,
             counts: Default::default(),
-            rows: vec![],
+            rows: self
+                .rows
+                .iter()
+                .map(|name| RowResult {
+                    name: name.clone(),
+                    verdict: RowVerdict::Pass,
+                    attempt: req.meta.r.attempt,
+                    machine: "fake".into(),
+                    excerpt: None,
+                })
+                .collect(),
             failing: vec![],
             machine: "fake".into(),
             grant: req.meta.grant,
