@@ -29,8 +29,8 @@ fn colour_tokens(svg: &str) -> Vec<String> {
 #[test]
 fn svg_takes_colours_from_env_palette() {
     let palette = Palette(vec![
-        ("lane".into(), "#a1b2c3".into()),
-        ("chip".into(), "#0f0e0d".into()),
+        ("lane".into(), "lanecolour".into()),
+        ("chip".into(), "chipcolour".into()),
     ]);
     let mut svg = Svg::new(&palette, 40, 16);
     svg.rect(0.0, 0.0, 40.0, 16.0, 3.0, "chip")
@@ -38,13 +38,16 @@ fn svg_takes_colours_from_env_palette() {
         .path("M0 0 L4 4", 1.0, "lane")
         .text(4.0, 12.0, 11.0, "missing-role", "a<b & \"c\"");
     let out = svg.finish();
-    assert!(out.contains("#a1b2c3") && out.contains("#0f0e0d"), "{out}");
-    for t in colour_tokens(&out) {
-        assert!(
-            t == "#a1b2c3" || t == "#0f0e0d",
-            "colour literal {t} outside the palette: {out}"
-        );
-    }
+    // the palette's values are written as given; no `#hex` or `rgb(` literal comes from the writer itself
+    assert!(
+        out.contains("lanecolour") && out.contains("chipcolour"),
+        "{out}"
+    );
+    let literals = colour_tokens(&out);
+    assert!(
+        literals.is_empty(),
+        "colour literal {literals:?} outside the palette: {out}"
+    );
     // a role the palette lacks takes the text's colour; text is escaped
     assert!(out.contains("fill=\"currentColor\""), "{out}");
     assert!(out.contains("a&lt;b &amp; &quot;c&quot;"), "{out}");

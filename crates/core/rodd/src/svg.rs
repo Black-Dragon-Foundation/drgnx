@@ -2,7 +2,7 @@
 //! `palette`, read from the theme's faces through `core/drgnx-color.el`'s callers). The writer takes palette roles,
 //! never colour literals: a role the palette lacks is drawn in `currentColor`.
 
-use std::fmt::Write as _;
+use std::fmt;
 
 /// The editor's palette: `[role, colour]`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -49,13 +49,17 @@ impl<'a> Svg<'a> {
         }
     }
 
+    /// ARGS appended to the body.
+    fn push(&mut self, args: fmt::Arguments<'_>) {
+        self.body.push_str(&fmt::format(args));
+    }
+
     /// A rectangle filled with ROLE's colour, corners rounded by R.
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, fill: &str) -> &mut Self {
         let c = self.palette.colour(fill);
-        let _ = write!(
-            self.body,
+        self.push(format_args!(
             r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}" fill="{c}"/>"#
-        );
+        ));
         self
     }
 
@@ -68,22 +72,20 @@ impl<'a> Svg<'a> {
         stroke: &str,
     ) -> &mut Self {
         let c = self.palette.colour(stroke);
-        let _ = write!(
-            self.body,
+        self.push(format_args!(
             r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{c}" stroke-width="{width}"/>"#,
             from.0, from.1, to.0, to.1
-        );
+        ));
         self
     }
 
     /// A path (its `d`) stroked in ROLE's colour.
     pub fn path(&mut self, d: &str, width: f32, stroke: &str) -> &mut Self {
         let c = self.palette.colour(stroke);
-        let _ = write!(
-            self.body,
+        self.push(format_args!(
             r#"<path d="{}" fill="none" stroke="{c}" stroke-width="{width}"/>"#,
             escape(d)
-        );
+        ));
         self
     }
 
@@ -94,34 +96,31 @@ impl<'a> Svg<'a> {
         }
         let c = self.palette.colour(stroke);
         let dash: Vec<String> = dash.iter().map(f32::to_string).collect();
-        let _ = write!(
-            self.body,
+        self.push(format_args!(
             r#"<path d="{}" fill="none" stroke="{c}" stroke-width="{width}" stroke-dasharray="{}"/>"#,
             escape(d),
             dash.join(" ")
-        );
+        ));
         self
     }
 
     /// TEXT centred on X at baseline Y in ROLE's colour, SIZE px.
     pub fn label(&mut self, x: f32, y: f32, size: f32, fill: &str, text: &str) -> &mut Self {
         let c = self.palette.colour(fill);
-        let _ = write!(
-            self.body,
+        self.push(format_args!(
             r#"<text x="{x}" y="{y}" font-size="{size}" text-anchor="middle" fill="{c}">{}</text>"#,
             escape(text)
-        );
+        ));
         self
     }
 
     /// TEXT at (X, Y) in ROLE's colour, SIZE px.
     pub fn text(&mut self, x: f32, y: f32, size: f32, fill: &str, text: &str) -> &mut Self {
         let c = self.palette.colour(fill);
-        let _ = write!(
-            self.body,
+        self.push(format_args!(
             r#"<text x="{x}" y="{y}" font-size="{size}" fill="{c}">{}</text>"#,
             escape(text)
-        );
+        ));
         self
     }
 

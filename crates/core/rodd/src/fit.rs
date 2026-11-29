@@ -122,7 +122,7 @@ pub enum Rounding {
 pub const ROUNDING: Rounding = Rounding::PerGlyph;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    saman::lock(m)
 }
 
 /// One face of a font file at one size and variation location, with its advances cached per char.
@@ -141,8 +141,9 @@ impl Font {
         index: u32,
         px: f32,
         axes: &[(&str, f32)],
-    ) -> Result<Font, String> {
-        let font = FontRef::from_index(&data, index).map_err(|e| format!("face {index}: {e}"))?;
+    ) -> villa::Result<Font> {
+        let font = FontRef::from_index(&data, index)
+            .map_err(|e| villa::Error::invalid(format!("face {index}: {e}")))?;
         let location = font.axes().location(axes.iter().copied());
         Ok(Font {
             data: data.clone(),
