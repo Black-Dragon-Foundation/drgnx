@@ -148,6 +148,21 @@
             ],
             "type": "string"
           },
+          "Closed": {
+            "description": "Why a live session has no agent process.",
+            "oneOf": [
+              {
+                "const": "idle-on-job",
+                "description": "Idle on a job it started, past `agents.close-idle-after`: the job's end wakes it.",
+                "type": "string"
+              },
+              {
+                "const": "detached",
+                "description": "A conversation swap whose new conversation never came.",
+                "type": "string"
+              }
+            ]
+          },
           "Context": {
             "additionalProperties": false,
             "description": "The agent's context breakdown (`_drgnx/context`, as the agent counts it): tokens used of the window's size, by\npart, and what a compaction would free.",
@@ -515,6 +530,17 @@
                   "$ref": "#/$defs/BackgroundCause"
                 },
                 "type": "array"
+              },
+              "closed": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Closed"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why it has no agent process while it lives on: closed on purpose, and a wake or a send brings it back.  Absent\nwhile a process runs (and once it has ended)."
               },
               "commands": {
                 "default": [],
@@ -7046,6 +7072,21 @@
             ],
             "type": "string"
           },
+          "Closed": {
+            "description": "Why a live session has no agent process.",
+            "oneOf": [
+              {
+                "const": "idle-on-job",
+                "description": "Idle on a job it started, past `agents.close-idle-after`: the job's end wakes it.",
+                "type": "string"
+              },
+              {
+                "const": "detached",
+                "description": "A conversation swap whose new conversation never came.",
+                "type": "string"
+              }
+            ]
+          },
           "Context": {
             "additionalProperties": false,
             "description": "The agent's context breakdown (`_drgnx/context`, as the agent counts it): tokens used of the window's size, by\npart, and what a compaction would free.",
@@ -7443,6 +7484,17 @@
                   "$ref": "#/$defs/BackgroundCause"
                 },
                 "type": "array"
+              },
+              "closed": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Closed"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why it has no agent process while it lives on: closed on purpose, and a wake or a send brings it back.  Absent\nwhile a process runs (and once it has ended)."
               },
               "commands": {
                 "default": [],
@@ -8952,6 +9004,21 @@
             ],
             "type": "string"
           },
+          "Closed": {
+            "description": "Why a live session has no agent process.",
+            "oneOf": [
+              {
+                "const": "idle-on-job",
+                "description": "Idle on a job it started, past `agents.close-idle-after`: the job's end wakes it.",
+                "type": "string"
+              },
+              {
+                "const": "detached",
+                "description": "A conversation swap whose new conversation never came.",
+                "type": "string"
+              }
+            ]
+          },
           "Context": {
             "additionalProperties": false,
             "description": "The agent's context breakdown (`_drgnx/context`, as the agent counts it): tokens used of the window's size, by\npart, and what a compaction would free.",
@@ -9319,6 +9386,17 @@
                   "$ref": "#/$defs/BackgroundCause"
                 },
                 "type": "array"
+              },
+              "closed": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Closed"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why it has no agent process while it lives on: closed on purpose, and a wake or a send brings it back.  Absent\nwhile a process runs (and once it has ended)."
               },
               "commands": {
                 "default": [],

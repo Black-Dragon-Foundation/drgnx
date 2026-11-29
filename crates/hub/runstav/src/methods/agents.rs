@@ -237,6 +237,20 @@ pub struct Snapshot {
     /// Why it ended, once it has (its row is a tombstone then): the last snapshot an editor gets of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<Ended>,
+    /// Why it has no agent process while it lives on: closed on purpose, and a wake or a send brings it back.  Absent
+    /// while a process runs (and once it has ended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<Closed>,
+}
+
+/// Why a live session has no agent process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Closed {
+    /// Idle on a job it started, past `agents.close-idle-after`: the job's end wakes it.
+    IdleOnJob,
+    /// A conversation swap whose new conversation never came.
+    Detached,
 }
 
 /// Why a session ended.

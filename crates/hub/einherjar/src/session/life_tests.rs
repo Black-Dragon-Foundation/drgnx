@@ -9,7 +9,7 @@ use super::life::{
     Refusal, ResumeCause, Row, Source, Stamp, SwapKind, Timer, TurnMark, UserWait, WaitsOn,
     WheelHold, core_of, restart, transition, waiting_on,
 };
-use super::turn_core::{TurnCore, TurnEffect, TurnEvent};
+use super::turn_core::{HoldSource, TurnCore, TurnEffect, TurnEvent};
 use crate::queue::{Origin, Queued};
 
 const NOW: Stamp = 1_000_000;
@@ -729,5 +729,96 @@ fn the_core_comes_back_from_the_row() {
             Some(TurnEffect::StartTurn { .. })
         ),
         "free: it starts"
+    );
+}
+
+/// The design's process events: a process's late answer carries its epoch.  The turn a rewind cut off answers
+/// `cancelled` after the row is `Detached`: it changes nothing (no `Error` hold), so the new conversation starts the
+/// queue.
+#[test]
+fn a_cut_off_turns_late_answer_holds_nothing_and_the_queue_starts() {
+    let p = Policy::default();
+    let (mut r, mut core) = live();
+    step(&mut r, &mut core, said("one"), &p);
+    step(&mut r, &mut core, said("later"), &p);
+    step(&mut r, &mut core, Event::Detach(SwapKind::Rewind), &p);
+    assert!(
+        matches!(r.life, Life::Detached { epoch: 1, .. }),
+        "{:?}",
+        r.life
+    );
+    let fx = step(
+        &mut r,
+        &mut core,
+        Event::Proc {
+            epoch: 1,
+            ev: TurnEvent::PromptDone {
+                turn: 1,
+                cancelled: true,
+                jobs: false,
+            },
+        },
+        &p,
+    );
+    assert!(fx.is_empty(), "{fx:?}");
+    assert!(r.holds.is_empty(), "{:?}", r.holds);
+    step(&mut r, &mut core, Event::Reattach, &p);
+    let fx = step(&mut r, &mut core, Event::Launched { epoch: 2 }, &p);
+    assert!(
+        fx.iter().any(|e| matches!(
+            e,
+            Effect::Turn(TurnEffect::StartTurn { item, .. }) if item.text == "later"
+        )),
+        "the queued message starts in the new conversation: {fx:?}"
+    );
+}
+
+/// A late answer of an older process, with a newer one running, changes nothing.
+#[test]
+fn an_older_processes_answer_is_dropped() {
+    let p = Policy::default();
+    let (mut r, mut core) = live();
+    step(&mut r, &mut core, said("one"), &p);
+    let before = r.clone();
+    let fx = step(
+        &mut r,
+        &mut core,
+        Event::Proc {
+            epoch: 0,
+            ev: TurnEvent::PromptDone {
+                turn: 1,
+                cancelled: false,
+                jobs: false,
+            },
+        },
+        &p,
+    );
+    assert!(fx.is_empty(), "{fx:?}");
+    assert_eq!(r, before);
+    assert_eq!(core.status(), runstav::methods::agents::SessionStatus::Busy);
+}
+
+/// The design's holds rule: a swap drops the holds bound to the old conversation (a revert's, a move's) and keeps the
+/// ones the user set.
+#[test]
+fn a_swap_drops_the_revert_and_move_holds_and_keeps_the_users() {
+    let p = Policy::default();
+    let (mut r, mut core) = live();
+    for source in [HoldSource::Revert, HoldSource::Move, HoldSource::User] {
+        step(
+            &mut r,
+            &mut core,
+            Event::Turn(TurnEvent::PauseAfterTool { source }),
+            &p,
+        );
+    }
+    step(&mut r, &mut core, Event::Detach(SwapKind::Rewind), &p);
+    step(&mut r, &mut core, Event::Reattach, &p);
+    assert_eq!(
+        r.holds.iter().cloned().collect::<Vec<_>>(),
+        vec![Hold::Held {
+            source: Source::User
+        }],
+        "only the user's hold crosses the swap"
     );
 }

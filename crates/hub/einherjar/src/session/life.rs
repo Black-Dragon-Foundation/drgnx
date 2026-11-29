@@ -371,6 +371,9 @@ pub enum LaunchFail {
 pub enum Event {
     /// Something for its process's turn core (a prompt, an answer, a Stop of a running turn, a hold …).
     Turn(TurnEvent),
+    /// Something the agent process EPOCH did (its answer to a prompt, a permission request, the prompt on its way):
+    /// dropped unless EPOCH is the process the row runs now.
+    Proc { epoch: u64, ev: TurnEvent },
     /// The launch of EPOCH landed.
     Launched { epoch: u64 },
     /// The launch of EPOCH failed.
@@ -506,6 +509,20 @@ pub fn transition(
         }
     }
     fx
+}
+
+/// Why LIFE has no process while the session lives on, as the wire says it (none: it has one, or it ended).
+pub fn closed_of(life: &Life) -> Option<runstav::methods::agents::Closed> {
+    use runstav::methods::agents::Closed;
+    match life {
+        Life::Closed {
+            why: CloseWhy::IdleOnJob,
+        } => Some(Closed::IdleOnJob),
+        Life::Closed {
+            why: CloseWhy::Detached,
+        } => Some(Closed::Detached),
+        _ => None,
+    }
 }
 
 /// Why LIFE ended, as the wire says it (none: it has not).
@@ -724,6 +741,7 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             through_core(row, &mut parked, ev, now, policy)
         }
         Event::Turn(ev) => through_core(row, core, ev, now, policy),
+        Event::Proc { ev, .. } => step(row, core, Event::Turn(ev), now, policy),
         Event::JobsRunning => {
             if process(&row.life).is_none() || core.status() != SessionStatus::Idle {
                 return Vec::new();

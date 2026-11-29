@@ -1155,6 +1155,7 @@ impl Session {
             v2_fallback: self.v2_fallback.clone(),
             since: Some(row.since as f64 / 1000.0),
             ended: life::ended_of(&row.life),
+            closed: life::closed_of(&row.life),
         }
     }
 

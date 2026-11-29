@@ -402,6 +402,45 @@ fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
     })
 }
 
+/// The design's session-owned resources: a session's `mcp.sock` closes only when the session ends, never with a process
+/// or a launch attempt.  A closed session's resume that the agent cannot do (its conversation is gone) falls back to a
+/// new conversation; a client connected to the socket meanwhile keeps its connection through both attempts.
+#[test]
+fn failed_resume_attempt_keeps_the_socket() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx).await;
+        let agents = &fx.front.core.agents;
+        agents.find_process(&sid).unwrap().close_now().await;
+        let socket = fx
+            .front
+            .mcp
+            .socket_of(&sid)
+            .expect("the socket stays bound while the session lives, process or not");
+        let client = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        // the agent no longer has the conversation: its resume is refused
+        for f in std::fs::read_dir(fx.dir.path().join("state")).unwrap() {
+            std::fs::remove_file(f.unwrap().path()).unwrap();
+        }
+        agents
+            .send(&sid, "after the refused resume".into())
+            .expect("the send is taken");
+        until_said(&fx, "after the refused resume").await;
+        assert_eq!(resumes(&fx), 1, "the resume was tried once");
+        assert_eq!(
+            fx.front.mcp.socket_of(&sid).as_ref(),
+            Some(&socket),
+            "the same socket, bound throughout"
+        );
+        let mut buf = [0u8; 8];
+        let still = matches!(
+            client.try_read(&mut buf),
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+        );
+        assert!(still, "the client's connection was cut by a launch attempt");
+    })
+}
+
 /// F4: the Always grants are read back from their records, revoked ones too.
 #[test]
 fn the_always_grants_read_back_from_their_records() {

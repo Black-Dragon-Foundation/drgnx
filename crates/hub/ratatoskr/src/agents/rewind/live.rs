@@ -140,6 +140,34 @@ fn keeps_the_sid_budget_task_and_queue() {
     })
 }
 
+/// The cut turn's answer to the cancel (`cancelled`) comes while the rewind swaps the conversation (the mock's `linger`
+/// holds it until the file is there).  It belongs to the old process: it must neither hold the queue nor stop the new
+/// conversation from starting it (a row's `Error` hold would).
+#[test]
+fn rewind_after_agent_cancelled_answer_keeps_no_hold() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx, "mock-claude").await;
+        let seq = turn(&fx, &sid, "one").await;
+        let gate = fx.dir.path().join("late-answer");
+        hub(&fx)
+            .send(&sid, format!("linger {}", gate.display()))
+            .unwrap();
+        prompted(&fx, "a.log", "linger").await;
+        hub(&fx).send(&sid, "later".into()).unwrap();
+        crate::fsio::write(&gate, "go").unwrap();
+        rewind_conversation(hub(&fx), &fx.front, &target(&sid, seq), None)
+            .await
+            .expect("the rewind");
+        let after = row_acp(&fx, &sid).await.unwrap();
+        let prompts = prompted(&fx, "a.log", "later").await;
+        assert_eq!(of(&prompts, &after), ["later"], "the queue started, once");
+        let snap = hub(&fx).find_process(&sid).unwrap().snapshot();
+        assert!(snap.queue.is_empty(), "{:?}", snap.queue);
+        assert_ne!(snap.paused, Some(true), "no hold is left on the session");
+    })
+}
+
 #[test]
 fn seq_continues_after_rewind() {
     saman::block_on_current(async move {
