@@ -664,6 +664,10 @@ pub struct Identity {
     /// The checkout the question was asked in.
     pub top: PathBuf,
     pub state: State,
+    /// Why git could not answer when this was asked (its error, naming the command), else none. A place the table
+    /// knows keeps its project then, but a caller that must not run on a guess (a project's hooks can be guards) refuses
+    /// on this.
+    pub git_error: Option<String>,
 }
 
 /// What [`Door::place`] found.
@@ -739,17 +743,17 @@ impl Door {
         .await
         .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?;
         // a git that could not answer is `Unavailable` (known places keep their project), not a plain folder
-        let (observed, seen) = match observed {
+        let (observed, seen, git_error) = match observed {
             Ok(o) => {
                 let seen = o.seen();
-                (o, seen)
+                (o, seen, None)
             }
             Err((e, path)) => {
                 tracing::warn!("the project of {}: {e}", dir.display());
                 let seen = Seen::Unavailable {
                     path: path.to_string_lossy().into_owned(),
                 };
-                (Observed::Folder(path), seen)
+                (Observed::Folder(path), seen, Some(e.to_string()))
             }
         };
         let identity = |n: i64, row: &Row| Identity {
@@ -758,6 +762,7 @@ impl Door {
             root: observed.root(),
             top: observed.top(),
             state: state_of(&row.binding),
+            git_error: git_error.clone(),
         };
         let probe = seen.clone();
         let read = self
@@ -882,6 +887,7 @@ impl Door {
             root: observed.root(),
             top: observed.top(),
             state: state_of(&row.binding),
+            git_error: None,
         }))
     }
 

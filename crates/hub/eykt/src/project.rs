@@ -31,6 +31,14 @@ pub async fn project_of(db: &CoordDb, dir: &Path) -> villa::Result<Option<Found>
     let who = Door::new(db.clone()).identify(dir).await.map_err(|e| {
         villa::Error::new(e.kind(), format!("the project of {}: {e}", dir.display()))
     })?;
+    // a place the table knows keeps its project while git is slow, but a project's hooks can be guards: never an answer
+    // from a git that did not answer
+    if let Some(why) = &who.git_error {
+        return Err(villa::Error::unavailable(format!(
+            "the project of {}: {why}",
+            dir.display()
+        )));
+    }
     Ok(match who.state {
         State::Provisional(Why::NoGit) => None,
         _ => Some(Found {
