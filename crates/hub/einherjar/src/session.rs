@@ -6,8 +6,8 @@
 //! The hub is the session's ACP client ([`hermod`]): one reader task per session turns the agent's updates into
 //! entries, holds its permission requests until the user answers (`agents/permission`), and serves
 //! `fs/read_text_file` and `fs/write_text_file` inside the session's directory only (a brainstorm may write only its
-//! design document).  Changes reach the editors as `agent` and `agent-entries` events, at most one pair per session
-//! per 50 ms.
+//! design document).  Changes reach the editors as `agent` and `agent-entries` events, the cell's
+//! publisher sending one pair for the changes that come while one is sent.
 
 mod background;
 #[cfg(test)]
@@ -84,8 +84,6 @@ use std::time::Duration;
 use tool::ToolState;
 use turn_core::{HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
 
-/// Events about one session come at most this often.
-const EMIT_EVERY: Duration = Duration::from_millis(50);
 /// SIGTERM, then SIGKILL after this.
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// A Stop that the agent has not answered by then ends its process.
@@ -583,33 +581,23 @@ pub struct Launched {
 }
 
 async fn insert_row(db: &urdr::Handle, s: &Session) {
-    let (sid, name, profile, role) = (
-        s.id.clone(),
-        s.name.clone(),
-        s.profile.clone(),
-        format!("{:?}", s.role).to_lowercase(),
-    );
-    let (cwd, task, job, acp) = (
-        s.cwd.to_string_lossy().into_owned(),
-        s.task.clone(),
-        s.job.clone(),
-        s.acp.0.to_string(),
-    );
-    let (enforced, parent, at) = (s.enforced, s.parent.clone(), s.started);
-    let r = db
-        .write(move |c| {
-            c.execute(
-                // an upsert, not a replace: the row keeps what others set on it (the machine the user moved it to)
-                "insert into asession(sid, name, profile, role, cwd, task, job, acp, enforced, parent, at) \
-                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) on conflict(sid) do update set \
-                 name = excluded.name, profile = excluded.profile, role = excluded.role, cwd = excluded.cwd, \
-                 task = excluded.task, job = excluded.job, acp = excluded.acp, enforced = excluded.enforced, \
-                 parent = excluded.parent, at = excluded.at",
-                (sid, name, profile, role, cwd, task, job, acp, i64::from(enforced), parent, at),
-            )?;
-            Ok(())
-        })
-        .await;
+    let r = store::record(
+        db,
+        store::Record {
+            sid: s.id.clone(),
+            name: s.name.clone(),
+            profile: s.profile.clone(),
+            role: format!("{:?}", s.role).to_lowercase(),
+            cwd: s.cwd.to_string_lossy().into_owned(),
+            task: s.task.clone(),
+            job: s.job.clone(),
+            acp: s.acp.0.to_string(),
+            enforced: s.enforced,
+            parent: s.parent.clone(),
+            at: s.started,
+        },
+    )
+    .await;
     if let Err(e) = r {
         tracing::warn!(sid = s.id, "cannot record a session in runtime.db: {e}");
     }
@@ -618,14 +606,7 @@ async fn insert_row(db: &urdr::Handle, s: &Session) {
 /// The rows of session SID, which never started (a worker's or a move's start that failed), gone.  A session that ran
 /// keeps its row when it ends: the tombstone ([`Session::clean_up`]).
 pub async fn delete_row(db: &urdr::Handle, sid: &str) {
-    let s = sid.to_owned();
-    if let Err(e) = db
-        .write(move |c| {
-            c.execute("delete from delegation where sid = ?1", [&s])?;
-            Ok(c.execute("delete from asession where sid = ?1", [&s])?)
-        })
-        .await
-    {
+    if let Err(e) = store::delete_session(db, sid).await {
         tracing::warn!(sid, "cannot remove a session from runtime.db: {e}");
     }
 }
@@ -755,8 +736,7 @@ impl Session {
         }
     }
 
-    /// The change number up by one, and the cell's publisher asked to look again (it sends at most one pair per
-    /// [`EMIT_EVERY`]).
+    /// The change number up by one, and the cell's publisher asked to look again.
     fn changed(self: &Arc<Self>) {
         lock(&self.state).seq += 1;
         self.drain_steps();
@@ -1129,12 +1109,8 @@ impl Session {
             provider: self.provider.clone(),
             parent: self.parent.clone(),
             about: self.about.clone(),
-            waiting_on: if st.cur.as_ref().map(|c| c.class) == Some(StepClass::MachineQueue) {
-                Some("machine".to_string())
-            } else {
-                Some(self.live.ids(&self.id).join(","))
-                    .filter(|j| status == SessionStatus::Waiting && !j.is_empty())
-            },
+            waiting_on: Some(self.live.ids(&self.id).join(","))
+                .filter(|j| status == SessionStatus::Waiting && !j.is_empty()),
             hooked: self.hooked.clone(),
             panel: self.panel.snapshot(),
             waiting: self.pair.waiting(&self.id),
@@ -1588,8 +1564,7 @@ impl Session {
             cwd: self.cwd.clone(),
             status: self.status_of(&row, &core),
             last_update: st.last_update,
-            busy_elsewhere: !st.permissions.is_empty()
-                || st.cur.as_ref().map(|c| c.class) == Some(StepClass::MachineQueue),
+            busy_elsewhere: !st.permissions.is_empty(),
             max_repeat: st.max_repeat,
             tokens: st.tokens,
             refusals: self.wait_refusals.load(Ordering::Relaxed),
@@ -1923,22 +1898,6 @@ impl Session {
     /// (`Step.machine`).  The hub's own machine until a placement says otherwise.
     pub fn set_machine(&self, machine: &str) {
         *lock(&self.machine) = machine.to_owned();
-    }
-
-    /// The session's job waits for a machine (ON), or got one.
-    pub fn queue_wait(self: &Arc<Self>, on: bool) {
-        {
-            let mut st = lock(&self.state);
-            if on {
-                let busy = st.core().status() == SessionStatus::Busy;
-                if busy {
-                    st.stash_begin(StepClass::MachineQueue);
-                }
-            } else if st.cur.as_ref().map(|c| c.class) == Some(StepClass::MachineQueue) {
-                st.wait_end();
-            }
-        }
-        self.changed();
     }
 
     /// What its agent answered to `initialize` (`agentCapabilities`).
@@ -2285,6 +2244,23 @@ async fn rekey_then<T>(
     first()
 }
 
+/// Waits up to WITHIN for OLD's turn to end, on the session's own changes (LIFE): true when none runs.
+async fn turn_ends(
+    old: &Session,
+    life: &mut tokio::sync::watch::Receiver<u64>,
+    within: Duration,
+) -> bool {
+    crate::clock::timeout(within, async {
+        while old.status() == SessionStatus::Busy {
+            if life.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+    .await
+    .is_ok()
+}
+
 /// Session ID continues on PROFILE (Task 26): the old one stops after the tool running now, a new one starts in the
 /// same worktree and is prompted with the summary handoff, the old one's entity `relates` to the new one and the
 /// old one ends.  Who may call it is the caller's to decide (the user's `agents/move`; a manager's `agent_move`
@@ -2306,14 +2282,13 @@ pub async fn move_session(
     }
     // stop after the current tool, then wait for the turn to end (a turn that will not is cancelled)
     hub.cancel_after_tool(id, HoldSource::Move)?;
-    let end = crate::clock::now() + MOVE_WAIT;
-    while old.status() == SessionStatus::Busy {
-        if crate::clock::now() >= end {
-            old.stop_turn();
-            crate::clock::sleep(Duration::from_millis(500)).await;
-            break;
+    // (waiting on the session's own changes, not looking again on a timer)
+    let mut life = old.cell().watch();
+    if !turn_ends(&old, &mut life, MOVE_WAIT).await {
+        old.stop_turn();
+        if !turn_ends(&old, &mut life, Duration::from_millis(500)).await {
+            tracing::debug!(id, "the stopped turn is still ending");
         }
-        crate::clock::sleep(Duration::from_millis(50)).await;
     }
     let text = super::handoff::summary(front, id, &old.cwd, old.task.as_deref(), None).await;
     let start: StartParams = serde_json::from_value(json!({

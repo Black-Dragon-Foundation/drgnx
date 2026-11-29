@@ -136,18 +136,6 @@ impl Store {
         }
         by.into_values().collect()
     }
-
-    /// The files the session state kept before it moved into `asession` (`<sid>.queue.json`, `.wheel.json`,
-    /// `.meta.json`), gone: they are never read.
-    pub fn remove_old_files(&self, sid: &str) -> std::io::Result<()> {
-        for ext in ["queue.json", "wheel.json", "meta.json"] {
-            match std::fs::remove_file(self.file(sid, ext)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -241,21 +229,5 @@ mod tests {
                 .collect::<Vec<_>>(),
             [json!("first"), json!("second")]
         );
-    }
-
-    #[test]
-    fn the_old_state_files_go() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = Store::new(dir.path());
-        s.append("a1", &[(0, entry(EntryType::User, "first"))])
-            .unwrap();
-        for ext in ["queue.json", "wheel.json"] {
-            eitri::fs::write(dir.path().join(format!("transcripts/a1.{ext}")), b"{}").unwrap();
-        }
-        s.remove_old_files("a1").unwrap();
-        for ext in ["queue.json", "wheel.json", "meta.json"] {
-            assert!(!dir.path().join(format!("transcripts/a1.{ext}")).exists());
-        }
-        assert_eq!(s.load("a1").len(), 1, "the transcript stays");
     }
 }
