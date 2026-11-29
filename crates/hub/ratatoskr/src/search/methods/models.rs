@@ -54,7 +54,7 @@ impl Hub {
                 family: family.map(str::to_string),
             });
         }
-        let builtin_id = super::builtin_identity(spec);
+        let builtin_id = super::super::builtin_identity(spec);
         if preferred.is_none() && Self::builtin_on(front) && builtin.is_some() {
             preferred = Some(builtin_id.fp.hex());
         }
@@ -113,14 +113,14 @@ impl Hub {
         if p.model.as_str() == hrafn_embed::default_gguf().id {
             return self.engine_download(front, p).await;
         }
-        let spec = super::model(p.model.as_str()).ok_or_else(|| {
+        let spec = super::super::model(p.model.as_str()).ok_or_else(|| {
             error(
                 ErrorCode::InvalidParams,
                 format!("no model {}", p.model.as_str()),
                 Some("model"),
             )
         })?;
-        let consent = super::Consent {
+        let consent = super::super::Consent {
             model: spec.id.to_string(),
             bytes: p.consent.bytes,
             at: clock::wall_secs(),
@@ -131,10 +131,11 @@ impl Hub {
                 .iter()
                 .map(|f| (f.name.to_string(), f.bytes))
                 .collect();
-            let (_, text) = super::engine_setup::consent_text(spec.id, p.consent.bytes, &items);
+            let (_, text) =
+                super::super::engine_setup::consent_text(spec.id, p.consent.bytes, &items);
             return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
         }
-        let base = super::model_base(
+        let base = super::super::model_base(
             front
                 .settings
                 .current()
@@ -158,12 +159,12 @@ impl Hub {
         {
             return Ok(w::Started { started: false });
         }
-        super::store_consent(&dirs.runtime, &consent).await;
+        super::super::store_consent(&dirs.runtime, &consent).await;
         let total = download_bytes(spec);
         saman::lock(&self.download).insert(spec.id.to_owned(), Progress { have: 0, total });
         let (progress_state, projects) = (self.download.clone(), self.projects.clone());
         let front_weak = self.front.get().cloned();
-        let root = super::models_root(&dirs.env);
+        let root = super::super::models_root(&dirs.env);
         clock::spawn("search:download", async move {
             let progress = {
                 let state = progress_state.clone();
@@ -198,7 +199,7 @@ impl Hub {
         let dirs = self.dirs()?;
         let gguf = hrafn_embed::default_gguf();
         // the assets the settings and this machine's GPUs name: the vendor's build per GPU (CUDA, ROCm, Metal, else Vulkan)
-        let settings = super::engine_setup::EngineSettings::from_values(
+        let settings = super::super::engine_setup::EngineSettings::from_values(
             &front.settings.current().loaded.values,
         );
         let search = self.search.get().ok_or_else(|| internal("search"))?;
@@ -213,10 +214,10 @@ impl Hub {
         let resolved = {
             let (cache, st) = (cache.clone(), settings.clone());
             clock::blocking(move || {
-                super::engine_setup::resolve(
+                super::super::engine_setup::resolve(
                     &cache,
                     &machine,
-                    &super::engine_pick::Visible::from_env(),
+                    &super::super::engine_pick::Visible::from_env(),
                     &st,
                     false,
                     &held,
@@ -232,7 +233,7 @@ impl Hub {
                 ErrorCode::NotAllowed,
                 format!(
                     "no GPU engine to download for this machine (no usable GPU, or no build pinned for it). Options:\n  {}",
-                    super::engine_pick::no_gpu_options().join("\n  ")
+                    super::super::engine_pick::no_gpu_options().join("\n  ")
                 ),
                 Some("model"),
             ));
@@ -244,11 +245,12 @@ impl Hub {
                 items.push((rt.dir_name().to_string(), rt.bytes));
             }
         }
-        let (total, text) = super::engine_setup::consent_text(gguf.id, p.consent.bytes, &items);
+        let (total, text) =
+            super::super::engine_setup::consent_text(gguf.id, p.consent.bytes, &items);
         if p.consent.bytes != total {
             return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
         }
-        let base = super::model_base(
+        let base = super::super::model_base(
             front
                 .settings
                 .current()
@@ -267,37 +269,40 @@ impl Hub {
             return Ok(w::Started { started: false });
         }
         saman::lock(&self.download).insert(gguf.id.to_owned(), Progress { have: 0, total });
-        let consent = super::Consent {
+        let consent = super::super::Consent {
             model: gguf.id.to_string(),
             bytes: total,
             at: clock::wall_secs(),
         };
-        super::store_engine_consent(&dirs.runtime, &consent).await;
+        super::super::store_engine_consent(&dirs.runtime, &consent).await;
         let (state, projects) = (self.download.clone(), self.projects.clone());
         let front_weak = self.front.get().cloned();
-        let models = super::models_root(&dirs.env);
+        let models = super::super::models_root(&dirs.env);
         let engine_dirs: Vec<PathBuf> = assets
             .iter()
-            .map(|a| super::engine_install::dir_for(&cache, a))
+            .map(|a| super::super::engine_install::dir_for(&cache, a))
             .collect();
         clock::spawn("search:download", async move {
             let held = |have: u64| {
                 saman::lock(&state).insert(gguf.id.to_owned(), Progress { have, total });
             };
-            let mut result = super::download_gguf(gguf, &models, &base, &held).await;
+            let mut result = super::super::download_gguf(gguf, &models, &base, &held).await;
             let mut before = gguf.bytes;
             for (asset, dir) in assets.iter().zip(&engine_dirs) {
                 if result.is_err() {
                     break;
                 }
-                let asset_consent = super::Consent {
+                let asset_consent = super::super::Consent {
                     model: asset.id(),
                     bytes: asset.total_bytes(),
                     at: consent.at,
                 };
-                result = super::engine_install::install_with(asset, &asset_consent, dir, &|have| {
-                    held(before + have)
-                })
+                result = super::super::engine_install::install_with(
+                    asset,
+                    &asset_consent,
+                    dir,
+                    &|have| held(before + have),
+                )
                 .await
                 .map(|_| ());
                 before += asset.total_bytes();
@@ -344,16 +349,16 @@ impl Hub {
         let cache = paths::cache_dir(&dirs.env);
         let engine = model == gguf.id;
         let (spec, assets) = if engine {
-            let settings = super::engine_setup::EngineSettings::from_values(
+            let settings = super::super::engine_setup::EngineSettings::from_values(
                 &front.settings.current().loaded.values,
             );
             let machine = search.machine();
             let c = cache.clone();
             let resolved = clock::blocking(move || {
-                super::engine_setup::resolve(
+                super::super::engine_setup::resolve(
                     &c,
                     &machine,
-                    &super::engine_pick::Visible::from_env(),
+                    &super::super::engine_pick::Visible::from_env(),
                     &settings,
                     false,
                     &[],
@@ -372,7 +377,7 @@ impl Hub {
             }
             (None, assets)
         } else {
-            let spec = super::model(&model).ok_or_else(|| {
+            let spec = super::super::model(&model).ok_or_else(|| {
                 error(
                     ErrorCode::InvalidParams,
                     format!("no model {model}"),
@@ -385,13 +390,13 @@ impl Hub {
             .transition(&model, Event::Start(By::Import))
             .await
             .map_err(|r| install_refused(&model, r))?;
-        let models = super::models_root(&dirs.env);
+        let models = super::super::models_root(&dirs.env);
         let placed: Result<(String, Vec<String>), ImportError> = match spec {
             Some(spec) => {
                 let (from, dir) = (from.clone(), model_dir(&models, spec));
                 clock::blocking(move || {
                     for f in spec.files {
-                        super::install::place(&from, &dir, f)?;
+                        super::super::install::place(&from, &dir, f)?;
                     }
                     Ok((spec.revision.to_owned(), Vec::new()))
                 })
@@ -401,7 +406,7 @@ impl Hub {
             None => {
                 let (f, dir) = (from.clone(), models.join(gguf.id));
                 let mut got = clock::blocking(move || {
-                    super::install::place(&f, &dir, &gguf.model_file()).map(|_| ())
+                    super::super::install::place(&f, &dir, &gguf.model_file()).map(|_| ())
                 })
                 .await
                 .unwrap_or_else(|e| Err(ImportError::Io(e.to_string())));
@@ -409,8 +414,8 @@ impl Hub {
                     if got.is_err() {
                         break;
                     }
-                    let dir = super::engine_install::dir_for(&cache, a);
-                    got = super::engine_install::import(a, &from, &dir)
+                    let dir = super::super::engine_install::dir_for(&cache, a);
+                    got = super::super::engine_install::import(a, &from, &dir)
                         .await
                         .map(|_| ());
                 }
@@ -446,12 +451,12 @@ impl Hub {
         if engine {
             // the import is the user's act: the engine may run, as after a consented download
             let bytes = gguf.bytes + assets.iter().map(|a| a.total_bytes()).sum::<u64>();
-            let consent = super::Consent {
+            let consent = super::super::Consent {
                 model: gguf.id.to_string(),
                 bytes,
                 at: clock::wall_secs(),
             };
-            super::store_engine_consent(&dirs.runtime, &consent).await;
+            super::super::store_engine_consent(&dirs.runtime, &consent).await;
         }
         installs
             .transition(
