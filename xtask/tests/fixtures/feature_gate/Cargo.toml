@@ -1,0 +1,11 @@
+# A fixture for xtask/tests/standards.rs: a crate whose only error sits behind a feature. Never part of the workspace.
+[workspace]
+
+[package]
+name = "feature_gate"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+gated = []

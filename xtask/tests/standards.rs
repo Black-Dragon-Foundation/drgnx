@@ -691,3 +691,30 @@ fn open_options_open_fails_scan_like_clippy_does() {
     let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
     assert_eq!(at, ["4", "5"], "{out}");
 }
+
+/// The exit code of `cargo clippy ARGS` on the feature-gate fixture (its own temp target dir).
+fn clippy_on_feature_gate(args: &[&str]) -> i32 {
+    let target = tempfile::tempdir().unwrap();
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .args(["clippy", "--offline", "--manifest-path"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/feature_gate/Cargo.toml"))
+        .args(args)
+        .args(["--", "-D", "warnings"])
+        .env("CARGO_TARGET_DIR", target.path())
+        .output()
+        .unwrap();
+    out.status.code().unwrap_or(-1)
+}
+
+/// The gate's `clippy` stage passes `--all-features` (tooling/drgnx-cache-lib.sh): an error behind a feature that no
+/// other stage names fails it, and the same crate is clean without the feature.
+#[test]
+fn an_error_behind_a_feature_fails_the_all_features_clippy() {
+    assert_eq!(clippy_on_feature_gate(&[]), 0, "default features are clean");
+    assert_ne!(
+        clippy_on_feature_gate(&["--all-features"]),
+        0,
+        "--all-features must reach the feature-gated error"
+    );
+}
