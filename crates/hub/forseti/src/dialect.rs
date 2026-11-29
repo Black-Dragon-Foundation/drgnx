@@ -64,12 +64,6 @@ pub enum DialectSpec {
 /// The dialect SPEC names; an unknown name is refused.
 pub fn dialect(spec: &DialectSpec) -> villa::Result<Box<dyn Dialect>> {
     match spec {
-        DialectSpec::Named(n) if matches!(n.as_str(), "libtest-exact" | "nextest") => {
-            Err(villa::Error::invalid(format!(
-                "the selector dialect {n:?} is gone: a selection is an `args:TEMPLATE`, one argv item per row \
-                 (`args:{{name}}` with the tool's own exact-match flag before `{{rows}}`)"
-            )))
-        }
         DialectSpec::Named(n) => Err(villa::Error::invalid(format!(
             "no selector dialect named {n:?} (the only one is `args:TEMPLATE`)"
         ))),
