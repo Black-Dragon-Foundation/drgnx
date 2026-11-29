@@ -267,7 +267,7 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
     // the merge queue's ref watcher reads the same watcher's git events (once per repository)
     {
         use stjorn::host::Host as _;
-        stjorn::refs::watch(
+        f.ref_watches.watch(
             project.base_root().to_path_buf(),
             project.tap(),
             f.tools().db().clone(),

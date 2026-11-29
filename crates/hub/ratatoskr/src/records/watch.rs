@@ -154,6 +154,7 @@ pub async fn run(front: Arc<dyn Host>) {
     };
     let tell = front.clone();
     let worker = Worker::start(
+        front.records().clone(),
         front.writer().db.clone(),
         hub,
         Arc::new(move |name: &str, body| tell.broadcast(name, body)),

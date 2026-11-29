@@ -17,6 +17,8 @@ pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 /// The mirrors worker of one store.
 #[derive(Clone)]
 pub struct Worker {
+    /// Whose lane every move takes (the one the hub holds).
+    mirrors: super::Mirrors,
     db: CoordDb,
     hub: PathBuf,
     emit: Emit,
@@ -32,9 +34,15 @@ pub fn state_body(path: &Path, state: &State) -> Value {
 }
 
 impl Worker {
-    /// The worker over DB, its mirrors list under HUB (the hub's state folder), telling EMIT of each move.
-    pub fn start(db: CoordDb, hub: PathBuf, emit: Emit) -> Worker {
-        Worker { db, hub, emit }
+    /// The worker over DB, its moves in MIRRORS' lane, its mirrors list under HUB (the hub's state folder), telling
+    /// EMIT of each move.
+    pub fn start(mirrors: super::Mirrors, db: CoordDb, hub: PathBuf, emit: Emit) -> Worker {
+        Worker {
+            mirrors,
+            db,
+            hub,
+            emit,
+        }
     }
 
     pub fn db(&self) -> &CoordDb {
@@ -44,14 +52,15 @@ impl Worker {
     /// EVENT for the mirror at PATH, after every event sent before it: the mirror's state after it.
     pub async fn send(&self, path: &Path, event: Event) -> villa::Result<State> {
         let db = &self.db;
+        let lane = self.mirrors.lane();
         let changes_set = matches!(event, Event::Adopt | Event::Forget(_));
         let s = match event {
-            Event::Adopt => adopt(db, path).await?,
-            Event::FileSeen { author } => mirror::file_seen(db, path, author).await?,
-            Event::RecordsChanged => mirror::records_changed(db, path).await?,
-            Event::Resolve(r) => mirror::resolve(db, path, r).await?,
-            Event::Forget(why) => mirror::forget(db, path, why).await?,
-            Event::Restart => mirror::restart_one(db, path).await?,
+            Event::Adopt => adopt(lane, db, path).await?,
+            Event::FileSeen { author } => mirror::file_seen(lane, db, path, author).await?,
+            Event::RecordsChanged => mirror::records_changed(lane, db, path).await?,
+            Event::Resolve(r) => mirror::resolve(lane, db, path, r).await?,
+            Event::Forget(why) => mirror::forget(lane, db, path, why).await?,
+            Event::Restart => mirror::restart_one(lane, db, path).await?,
             Event::Written { .. } => {
                 return Err(villa::Error::invalid(
                     "`written` is the render's own move, never sent",
@@ -67,7 +76,7 @@ impl Worker {
 
     /// Every mirror finished from its row (the hub's start), each one told; then the list written.
     pub async fn restart(&self) -> villa::Result<Vec<(PathBuf, State)>> {
-        let all = mirror::restart(&self.db).await?;
+        let all = mirror::restart(self.mirrors.lane(), &self.db).await?;
         for (p, s) in &all {
             (self.emit)("mirror-state", state_body(p, s));
         }
@@ -96,7 +105,7 @@ impl Worker {
 }
 
 /// The file at PATH adopted (again): under the root its row names, else the folder above its `docs/`.
-async fn adopt(db: &CoordDb, path: &Path) -> villa::Result<State> {
+async fn adopt(lane: &mirror::MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<State> {
     let root = match mirror::root_of(db, path).await? {
         Some(r) => r,
         None => path
@@ -115,7 +124,7 @@ async fn adopt(db: &CoordDb, path: &Path) -> villa::Result<State> {
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.ends_with(".ledger.md"));
-    let r = super::adopt::adopt(db, &root, &[path.to_path_buf()], false, ledger).await?;
+    let r = super::adopt::adopt(lane, db, &root, &[path.to_path_buf()], false, ledger).await?;
     if let Some(p) = r.problems.first() {
         return Err(villa::Error::invalid(p.to_string()));
     }

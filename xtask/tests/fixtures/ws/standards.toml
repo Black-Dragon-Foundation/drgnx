@@ -127,6 +127,18 @@ version = "the store's own counter"
 restart = "queued jobs are kept, running ones end"
 
 [[store]]
+name = "notes"
+owner = "owner"
+class = "source"
+db = "runtime.db"
+schema = 1
+tables = ["note"]
+writers = ["crates/hub/stately/src/notes.rs"]
+migrations = ["crates/hub/stately/src/schema.rs"]
+version = "the store's own counter"
+restart = "read from the file"
+
+[[store]]
 name = "task"
 owner = "owner"
 class = "source"

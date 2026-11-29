@@ -233,7 +233,7 @@ async fn write_or_undo<R: Send + 'static>(
 pub async fn serve(
     w: &Writer,
     tools: &Coord,
-    emit: Option<&Emit>,
+    moves: Moves<'_>,
     dirs: Option<&StoreDirs>,
     hub: &Arc<hattr::Settings>,
     caller: &Caller,
@@ -262,7 +262,7 @@ pub async fn serve(
         // here rather than in crate::coord: a settings card's allowed change is proposed through the tools
         Params::CardsSettle(p) => {
             let choice = p.choice.as_str().to_owned();
-            settle_with(w, Some(tools), emit, caller, int(p.card), choice, now()).await
+            settle_with(w, Some(tools), moves, caller, int(p.card), choice, now()).await
         }
         Params::TasksReady(p) => tasks_ready(w, p).await,
         Params::TasksFind(p) => tasks_find(w, p).await,
@@ -1718,7 +1718,15 @@ pub async fn settle(
     choice: String,
     now: f64,
 ) -> Result<Value, Error> {
-    settle_with(w, None, None, caller, card, choice, now).await
+    settle_with(w, None, Moves::default(), caller, card, choice, now).await
+}
+
+/// What a card's answer needs to make a mirror move: who hears it (the host's broadcast) and the lane the move takes
+/// (the one the hub's `Mirrors` holds). Neither: a mirror's card is refused.
+#[derive(Clone, Copy, Default)]
+pub struct Moves<'a> {
+    pub emit: Option<&'a Emit>,
+    pub lane: Option<&'a crate::records::mirror::MirrorLane>,
 }
 
 /// A `mirror-confirm` card is the view of a mirror's hold: answering it is the user's `records resolve` (the choice
@@ -1727,7 +1735,7 @@ pub async fn settle(
 /// kind; `Some(false)`: the mirror no longer waits on it.
 async fn settle_mirror_confirm(
     w: &Writer,
-    emit: Option<&Emit>,
+    moves: Moves<'_>,
     caller: &Caller,
     card: i64,
     choice: &str,
@@ -1774,10 +1782,17 @@ async fn settle_mirror_confirm(
     {
         return Ok(Some(false));
     }
-    let s = crate::records::mirror::resolve(&w.db, &path, r)
+    let Some(lane) = moves.lane else {
+        return Err(Error {
+            code: ErrorCode::NotAllowed,
+            message: "a mirror's confirm card is settled through the hub's front, which holds the mirrors".into(),
+            path: None,
+        });
+    };
+    let s = crate::records::mirror::resolve(lane, &w.db, &path, r)
         .await
         .map_err(crate::records::structure::wire_of)?;
-    if let Some(tell) = emit {
+    if let Some(tell) = moves.emit {
         tell(
             "mirror-state",
             crate::records::worker::state_body(&path, &s),
@@ -1792,13 +1807,13 @@ async fn settle_mirror_confirm(
 pub async fn settle_with(
     w: &Writer,
     tools: Option<&Coord>,
-    emit: Option<&Emit>,
+    moves: Moves<'_>,
     caller: &Caller,
     card: i64,
     choice: String,
     now: f64,
 ) -> Result<Value, Error> {
-    if let Some(settled) = settle_mirror_confirm(w, emit, caller, card, &choice).await? {
+    if let Some(settled) = settle_mirror_confirm(w, moves, caller, card, &choice).await? {
         return Ok(json!(Settled { settled }));
     }
     let refusal: Arc<Mutex<Option<Error>>> = Arc::default();

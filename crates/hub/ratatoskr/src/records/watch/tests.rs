@@ -27,14 +27,21 @@ fn a_mirror_edit_is_seen_without_a_poll() {
         let p = f.root.join("docs/plans/x/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write(&p, PLAN).unwrap();
-        let r =
-            stjorn::records::adopt::adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
-                .await
-                .unwrap();
+        let r = stjorn::records::adopt::adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         let heard = Arc::new(Mutex::new(Vec::new()));
         let h = heard.clone();
         let worker = Worker::start(
+            f.mirrors.clone(),
             f.db.clone(),
             f.hub.clone(),
             Arc::new(move |name: &str, body| saman::lock(&h).push((name.to_owned(), body))),
@@ -65,7 +72,12 @@ fn the_hooks_list_follows_the_mirror_rows() {
         let p = f.root.join("docs/plans/x/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write(&p, PLAN).unwrap();
-        let worker = Worker::start(f.db.clone(), f.hub.clone(), Arc::new(|_: &str, _| {}));
+        let worker = Worker::start(
+            f.mirrors.clone(),
+            f.db.clone(),
+            f.hub.clone(),
+            Arc::new(|_: &str, _| {}),
+        );
         let list = || -> Vec<String> {
             let text = eitri::fs::read_to_string(stjorn::records::worker::list_file(&f.hub))
                 .unwrap_or_default();
@@ -80,12 +92,19 @@ fn the_hooks_list_follows_the_mirror_rows() {
         let mut watch = Watch::start().unwrap();
         watch.follow(&worker).await;
         assert!(list().is_empty(), "no mirror yet: {:?}", list());
-        stjorn::records::adopt::adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
-            .await
-            .unwrap();
+        stjorn::records::adopt::adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         watch.follow(&worker).await;
         assert_eq!(list(), [p.to_string_lossy()]);
-        mirror::forget(&f.db, &p, mirror::DetachWhy::Forgot)
+        mirror::forget(f.mirrors.lane(), &f.db, &p, mirror::DetachWhy::Forgot)
             .await
             .unwrap();
         watch.follow(&worker).await;

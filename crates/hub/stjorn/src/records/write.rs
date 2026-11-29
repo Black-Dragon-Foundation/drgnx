@@ -253,6 +253,7 @@ fn apply_in(
 /// transaction as the actor ([`mirror::create`]: a revert of that tx takes the records and the mirror's mark
 /// together).  A failed write removes the file again.
 async fn create_file(
+    lane: &mirror::MirrorLane,
     db: &CoordDb,
     actor: &Actor,
     rel: &str,
@@ -269,6 +270,7 @@ async fn create_file(
     paths::create_new_file(root, &file, text).map_err(invalid)?;
     let at = file.clone();
     let made = mirror::create(
+        lane,
         db,
         &file,
         &kind_name(rk),
@@ -315,8 +317,12 @@ async fn writable(db: &CoordDb, path: &Path) -> Result<(), Error> {
 }
 
 /// After a write of a mirror's records: the mirror's move (a clean mirror is rendered).  Its state.
-async fn after_write(db: &CoordDb, path: &Path) -> Result<(PathBuf, State), Error> {
-    let s = mirror::records_changed(db, path)
+async fn after_write(
+    lane: &mirror::MirrorLane,
+    db: &CoordDb,
+    path: &Path,
+) -> Result<(PathBuf, State), Error> {
+    let s = mirror::records_changed(lane, db, path)
         .await
         .map_err(super::structure::wire_of)?;
     Ok((path.to_path_buf(), s))
@@ -396,7 +402,7 @@ pub async fn write_core(
 /// `records/write` on DB: the answer, and the mirror's state after it (the hub broadcasts it as `mirror-state`).
 pub async fn write_core_states(
     db: &CoordDb,
-    _mirrors: &Mirrors,
+    mirrors: &Mirrors,
     actor: &Actor,
     p: RecordWrite,
 ) -> Result<(RecordWritten, Option<(PathBuf, State)>), Error> {
@@ -456,7 +462,8 @@ pub async fn write_core_states(
             saga::spec::edit(&blank, &edits).map_err(|e| invalid(e.to_string()))?;
             let text = saga::spec::new_text(title.as_str(), &word, &sections);
             proposal_gate(db, Path::new(rel.as_str()), p.kind, None, "", &text).await?;
-            let (file, tx) = create_file(db, actor, rel.as_str(), rk, &text).await?;
+            let (file, tx) =
+                create_file(mirrors.lane(), db, actor, rel.as_str(), rk, &text).await?;
             let state = mirror::state(db, &file)
                 .await
                 .map_err(super::structure::wire_of)?
@@ -512,7 +519,7 @@ pub async fn write_core_states(
                 }
             }
             let tx = apply_text(db, actor, &file, rk, parse, &new).await?;
-            let state = after_write(db, &file).await?;
+            let state = after_write(mirrors.lane(), db, &file).await?;
             Ok((written(db, &file, tx).await?, Some(state)))
         }
     }
@@ -522,7 +529,7 @@ pub async fn write_core_states(
 /// made a mirror; the answer names the imported ids.
 pub async fn create_plan_core(
     db: &CoordDb,
-    _mirrors: &Mirrors,
+    mirrors: &Mirrors,
     actor: &Actor,
     p: &WriteParams,
     rel: &str,
@@ -563,7 +570,7 @@ pub async fn create_plan_core(
         })
         .collect();
     let text = saga::plan::new_text(title.as_str(), &tasks);
-    let (file, tx) = create_file(db, actor, rel, RecordKind::Plans, &text).await?;
+    let (file, tx) = create_file(mirrors.lane(), db, actor, rel, RecordKind::Plans, &text).await?;
     let ps = pieces(db, &file).await?;
     let plan = ps
         .first()

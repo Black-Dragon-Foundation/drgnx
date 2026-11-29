@@ -747,7 +747,7 @@ mod tests {
                 .await
                 .unwrap();
             // the follower's pass (`records::pass`): the mirror told its records changed
-            crate::records::mirror::records_changed(&f.db, &p)
+            crate::records::mirror::records_changed(f.mirrors.lane(), &f.db, &p)
                 .await
                 .unwrap();
             let text = eitri::fs::read_to_string(&p).unwrap();

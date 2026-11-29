@@ -75,6 +75,8 @@ pub struct Mirrors {
     settings: Arc<std::sync::OnceLock<Arc<hattr::Settings>>>,
     /// One imported file read at a time (tokio's mutex is fair): two reads of one file never land out of order.
     read_queue: Arc<tokio::sync::Mutex<()>>,
+    /// The mirrors' queue and a test's hooks: every mirror move takes it ([`mirror`]).
+    lane: Arc<mirror::MirrorLane>,
 }
 
 fn now() -> f64 {
@@ -747,13 +749,13 @@ async fn forgotten_below(mirrors: &Mirrors, root: &Path) -> Result<Vec<PathBuf>,
 
 /// The records of the file at PATH retired, with the links and rulings it made (so it is read afresh if it comes back);
 /// a mirror ends first (its row detached, the file left as it is).  How many of its pieces were live.
-async fn forget_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
+async fn forget_file(lane: &mirror::MirrorLane, db: &CoordDb, path: &Path) -> Result<u64, Error> {
     if mirror::head(db, path)
         .await
         .map_err(structure::wire_of)?
         .is_some()
     {
-        mirror::forget(db, path, mirror::DetachWhy::Forgot)
+        mirror::forget(lane, db, path, mirror::DetachWhy::Forgot)
             .await
             .map_err(structure::wire_of)?;
     }
@@ -790,6 +792,7 @@ async fn record_files(db: &CoordDb) -> Result<Vec<PathBuf>, Error> {
 /// too, its text untouched; a mirror among them is detached for that reason first.  A deleted mirror is not forgotten
 /// (its move renders it again).  The board and the other named files are never forgotten here otherwise.
 async fn forget_gone(
+    lane: &mirror::MirrorLane,
     db: &CoordDb,
     root: &Path,
     found: &[Found],
@@ -813,7 +816,7 @@ async fn forget_gone(
                 SkipWhy::TooBig => mirror::DetachWhy::TooBig,
                 SkipWhy::GitIgnored => mirror::DetachWhy::Ignored,
             };
-            mirror::forget(db, &path, why)
+            mirror::forget(lane, db, &path, why)
                 .await
                 .map_err(structure::wire_of)?;
         }
@@ -827,7 +830,7 @@ async fn forget_gone(
         if !leaves {
             continue;
         }
-        forget_file(db, &path).await?;
+        forget_file(lane, db, &path).await?;
         // the plan beside a ledger that went is read again
         if let Some((plan, ledger)) = plan_and_ledger(&path)
             && ledger == path
@@ -848,6 +851,11 @@ async fn ignored_now(db: &CoordDb, path: &Path) -> Result<bool, Error> {
 }
 
 impl Mirrors {
+    /// The lane every mirror move takes (its queue; a test's hooks).
+    pub fn lane(&self) -> &mirror::MirrorLane {
+        &self.lane
+    }
+
     /// After each sync, the file's paragraph comments find their paragraphs again through R (set once).
     pub fn set_reanchor(&self, r: Reanchor) {
         annall::done(self.reanchor.set(r).map_err(|_| "set twice"), "records");
@@ -1920,6 +1928,7 @@ async fn conflict_of(db: &CoordDb, id: &str) -> Result<Conflict, Error> {
 /// Resolve the held mirror record ID is in: KEEP the file's bytes (applied as the user's: `mine`) or the graph's
 /// records (the file rendered again from them, the bytes kept as a discarded edit).  The mirror's state after it.
 pub async fn resolve_core(
+    lane: &mirror::MirrorLane,
     db: &CoordDb,
     id: &str,
     keep: Keep,
@@ -1929,7 +1938,7 @@ pub async fn resolve_core(
         Keep::File => mirror::Resolution::Mine,
         Keep::Graph => mirror::Resolution::Record,
     };
-    let s = mirror::resolve(db, Path::new(&c.path), r)
+    let s = mirror::resolve(lane, db, Path::new(&c.path), r)
         .await
         .map_err(structure::wire_of)?;
     Ok((
@@ -1948,7 +1957,7 @@ pub async fn resolve_core(
 pub async fn pass(front: &dyn Host) {
     let db = &front.writer().db;
     // the decisions' mirrors (work tracking §5.8): a recorded or changed decision is a doc Hrafn indexes
-    if let Err(e) = render::render_decisions(db).await {
+    if let Err(e) = render::render_decisions(front.records().lane(), db).await {
         tracing::warn!("records: decisions not rendered: {}", e.message());
     }
     let live = match mirror::live(db).await {
@@ -1959,7 +1968,7 @@ pub async fn pass(front: &dyn Host) {
         }
     };
     for path in live {
-        match mirror::records_changed(db, &path).await {
+        match mirror::records_changed(front.records().lane(), db, &path).await {
             Ok(s) => front.broadcast("mirror-state", worker::state_body(&path, &s)),
             Err(e) => tracing::warn!(path = %path.display(), "records: {}", e.message()),
         }
@@ -2145,7 +2154,7 @@ pub async fn import_core(
     if only.is_none() && one.is_none() {
         let list = (!skips.is_empty()).then(|| json!(skips).to_string());
         kv_set(db, skipped_key(&lexical(root)), list).await?;
-        forget_gone(db, root, &found, &skips).await?;
+        forget_gone(mirrors.lane(), db, root, &found, &skips).await?;
     }
     Ok(ImportReport {
         dry_run: false,
@@ -2327,6 +2336,7 @@ pub async fn adopt_files(
     }
     let dry = p.dry_run.unwrap_or(false);
     let r = adopt::adopt(
+        f.records().lane(),
         &f.writer().db,
         &root,
         &paths,
@@ -2403,7 +2413,7 @@ pub async fn saved(
     let db = f.writer().db.clone();
     // the worker's moves are told once the saves are taken (the broadcast is the host's, the worker's emit is 'static)
     let told: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-    let w = worker::Worker::start(db.clone(), hub_dir(f)?, {
+    let w = worker::Worker::start(f.records().clone(), db.clone(), hub_dir(f)?, {
         let told = told.clone();
         Arc::new(move |name: &str, body| saman::lock(&told).push((name.to_owned(), body)))
     });
@@ -2449,7 +2459,7 @@ pub async fn claim(
         .map(|a| lexical(Path::new(a.as_str())))
         .collect();
     let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
-    let mirrors = mirror::claim_open(&f.writer().db, &agent, &paths)
+    let mirrors = mirror::claim_open(f.records().lane(), &f.writer().db, &agent, &paths)
         .await
         .map_err(structure::wire_of)?;
     Ok(runstav::methods::records::Claimed { mirrors })
@@ -2471,12 +2481,12 @@ pub async fn release(
     let agent = p.agent.clone().unwrap_or_else(|| "a shell command".into());
     let db = &f.writer().db;
     if paths.is_empty() {
-        let mirrors = mirror::claims_end(db, &agent)
+        let mirrors = mirror::claims_end(f.records().lane(), db, &agent)
             .await
             .map_err(structure::wire_of)?;
         return Ok(runstav::methods::records::Claimed { mirrors });
     }
-    let mirrors = mirror::claim_release(db, &agent, &paths)
+    let mirrors = mirror::claim_release(f.records().lane(), db, &agent, &paths)
         .await
         .map_err(structure::wire_of)?;
     // a change the release saw moved its mirror: every released mirror's state is told
@@ -2600,7 +2610,7 @@ pub async fn forget_root_core(
     files.dedup();
     let mut pieces = 0;
     for f in &files {
-        pieces += forget_file(db, f).await?;
+        pieces += forget_file(mirrors.lane(), db, f).await?;
     }
     set_adopt(mirrors, &root, false).await?;
     kv_set(db, skipped_key(&root), None).await?;
@@ -2642,7 +2652,7 @@ pub async fn conflict(
 }
 
 pub async fn resolve(f: &dyn Host, _: &Caller, p: ResolveParams) -> Result<Resolved, Error> {
-    let (r, s) = resolve_core(&f.writer().db, p.id.as_str(), p.keep).await?;
+    let (r, s) = resolve_core(f.records().lane(), &f.writer().db, p.id.as_str(), p.keep).await?;
     f.broadcast("mirror-state", worker::state_body(Path::new(&r.path), &s));
     Ok(r)
 }
@@ -2745,7 +2755,7 @@ async fn tool_call(
         ));
     }
     let keep = if keep_file { Keep::File } else { Keep::Graph };
-    let (r, s) = resolve_core(db, &id, keep).await?;
+    let (r, s) = resolve_core(f.records().lane(), db, &id, keep).await?;
     f.broadcast("mirror-state", worker::state_body(Path::new(&r.path), &s));
     Ok(json!(r).to_string())
 }

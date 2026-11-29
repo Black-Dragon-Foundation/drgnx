@@ -124,28 +124,31 @@ fn random_sequences_keep_the_mirror_promises() {
                         Step::Swapped,
                         Step::EditStored,
                     ];
-                    on_step(&f.db, &p, steps[rng.below(steps.len())], || async {
-                        Hook::Crash
-                    });
+                    on_step(
+                        f.mirrors.lane(),
+                        &p,
+                        steps[rng.below(steps.len())],
+                        || async { Hook::Crash },
+                    );
                 }
                 let mut bytes = None;
                 let r = match rng.below(9) {
                     0 | 1 => {
                         bytes = Some(variant(&p, rng.below(10)));
-                        file_seen(&f.db, &p, Author::User).await
+                        file_seen(f.mirrors.lane(), &f.db, &p, Author::User).await
                     }
                     2 => {
                         bytes = Some(variant(&p, rng.below(10)));
-                        file_seen(&f.db, &p, Author::Unattributed).await
+                        file_seen(f.mirrors.lane(), &f.db, &p, Author::Unattributed).await
                     }
                     3 => {
-                        claim_open(&f.db, AGENT, std::slice::from_ref(&p))
+                        claim_open(f.mirrors.lane(), &f.db, AGENT, std::slice::from_ref(&p))
                             .await
                             .unwrap();
                         bytes = Some(variant(&p, rng.below(10)));
                         let who = author_of(&f.db, &p).await.unwrap();
-                        let r = file_seen(&f.db, &p, who).await;
-                        claim_release(&f.db, AGENT, std::slice::from_ref(&p))
+                        let r = file_seen(f.mirrors.lane(), &f.db, &p, who).await;
+                        claim_release(f.mirrors.lane(), &f.db, AGENT, std::slice::from_ref(&p))
                             .await
                             .unwrap();
                         r
@@ -153,20 +156,21 @@ fn random_sequences_keep_the_mirror_promises() {
                     4 => {
                         let words = ["parked", "in-review", "open"];
                         set_status(&f, &p, "2", words[rng.below(3)]).await;
-                        records_changed(&f.db, &p).await
+                        records_changed(f.mirrors.lane(), &f.db, &p).await
                     }
                     5 => {
                         let rs = [Resolution::Mine, Resolution::Record, Resolution::Discard];
-                        resolve(&f.db, &p, rs[rng.below(3)]).await
+                        resolve(f.mirrors.lane(), &f.db, &p, rs[rng.below(3)]).await
                     }
                     6 => {
-                        let s = forget(&f.db, &p, DetachWhy::Forgot).await;
+                        let s = forget(f.mirrors.lane(), &f.db, &p, DetachWhy::Forgot).await;
                         assert!(
                             matches!(s, Ok(State::Detached { .. })),
                             "forget works from every state: seed {seed} move {at}: {s:?}"
                         );
                         put(&f, REL, &eitri::fs::read_to_string(&p).unwrap_or_default());
                         crate::records::worker::Worker::start(
+                            f.mirrors.clone(),
                             f.db.clone(),
                             f.hub.clone(),
                             std::sync::Arc::new(|_: &str, _: serde_json::Value| {}),
@@ -174,18 +178,20 @@ fn random_sequences_keep_the_mirror_promises() {
                         .send(&p, Event::Adopt)
                         .await
                     }
-                    _ => restart(&f.db).await.map(|_| State::Detached {
-                        why: DetachWhy::Forgot,
-                    }),
+                    _ => restart(f.mirrors.lane(), &f.db)
+                        .await
+                        .map(|_| State::Detached {
+                            why: DetachWhy::Forgot,
+                        }),
                 };
                 // a crash planned at a step this move never reached did not happen: it must not fire in the restart
-                clear_steps(&f.db, &p);
+                clear_steps(f.mirrors.lane(), &p);
                 if crash || r.is_err() {
                     // what a crash left is finished by the start, from the rows alone
-                    restart(&f.db).await.unwrap();
+                    restart(f.mirrors.lane(), &f.db).await.unwrap();
                 }
                 let once = snapshot(&f, &p).await;
-                restart(&f.db).await.unwrap();
+                restart(f.mirrors.lane(), &f.db).await.unwrap();
                 let twice = snapshot(&f, &p).await;
                 assert_eq!(
                     once, twice,
@@ -196,7 +202,9 @@ fn random_sequences_keep_the_mirror_promises() {
             // the user answers every hold: everything ends clean or detached
             for _ in 0..4 {
                 if matches!(state(&f.db, &p).await.unwrap(), Some(State::Held { .. })) {
-                    resolve(&f.db, &p, Resolution::Record).await.unwrap();
+                    resolve(f.mirrors.lane(), &f.db, &p, Resolution::Record)
+                        .await
+                        .unwrap();
                 }
             }
             let end = state(&f.db, &p).await.unwrap();

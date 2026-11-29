@@ -67,6 +67,7 @@ pub(super) fn problems(kind: RecordKind, path: &Path, text: &str) -> Vec<ParsePr
 /// PATHS (plans, specs and decision records under ROOT, the org folder) adopted; DRY_RUN reads and reports, writes
 /// nothing.  A `*.ledger.md` is refused by its name unless LEDGERS asks for ledgers.
 pub async fn adopt(
+    lane: &super::mirror::MirrorLane,
     db: &CoordDb,
     root: &Path,
     paths: &[PathBuf],
@@ -175,7 +176,8 @@ pub async fn adopt(
         // the file is a mirror from now on: its row, then its render (its notice is this adoption)
         let head = live.first().map(|p| p.id.clone());
         if let Some(entity) = head.clone() {
-            super::mirror::attach(db, path, &entity, &super::kind_name(kind), Some(root)).await?;
+            super::mirror::attach(lane, db, path, &entity, &super::kind_name(kind), Some(root))
+                .await?;
         }
         report.adopted.push(Adopted {
             path: path.clone(),
@@ -192,6 +194,7 @@ pub async fn adopt(
 /// were adopted before the reset, or they are not here.  A file the deny-list keeps out is never read, and a root it
 /// denies adopts nothing.  Never called on its own: whoever runs it names the store (a sandbox's in a test).
 pub async fn readopt(
+    lane: &super::mirror::MirrorLane,
     db: &CoordDb,
     root: &Path,
     deny: &norn::deny::DenyList,
@@ -219,7 +222,7 @@ pub async fn readopt(
         .collect();
     paths.sort();
     let paths: Vec<PathBuf> = paths.into_iter().map(|(_, p)| p).collect();
-    adopt(db, root, &paths, false, true).await
+    adopt(lane, db, root, &paths, false, true).await
 }
 
 /// Whether the file at PATH is a mirror (a row that is not detached).

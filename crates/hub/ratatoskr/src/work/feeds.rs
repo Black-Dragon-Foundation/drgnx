@@ -253,9 +253,17 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
         )
         .unwrap();
         let db = &w.f.writer.db;
-        let r = stjorn::records::adopt::adopt(db, &org, std::slice::from_ref(&plan), false, false)
-            .await
-            .unwrap();
+        let lane = w.f.core.records.lane();
+        let r = stjorn::records::adopt::adopt(
+            lane,
+            db,
+            &org,
+            std::slice::from_ref(&plan),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(r.adopted.len(), 1, "{r:?}");
         let file = plan.to_string_lossy().into_owned();
         db.write(hub(), move |tx| {
