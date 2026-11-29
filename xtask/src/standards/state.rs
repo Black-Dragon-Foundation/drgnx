@@ -203,27 +203,30 @@ impl State<'_> {
             Class::Row => "write of",
             Class::Schema => "schema change of",
         };
-        match ctx
+        // a table name can be in two databases: each is a store of its own, and either one's module may write it
+        let named: Vec<&Store> = ctx
             .stores
             .iter()
-            .find(|s| s.tables.iter().any(|t| t == table))
-        {
-            Some(s) if s.writes_in(rel) || s.migrates_in(rel) => {}
-            Some(s) => {
-                let message = format!(
-                    "{what} table `{table}` outside the writer of store `{}` ({}): call its writer",
-                    s.name,
-                    s.writers.join(", ")
-                );
-                self.hit(span, id, "one-writer", message);
-            }
-            None => {
-                let message = format!(
-                    "{what} table `{table}`, which no `[[store]]` names: every table has one owner (docs/develop/store.md)"
-                );
-                self.hit(span, id, "one-writer", message);
-            }
+            .filter(|s| s.tables.iter().any(|t| t == table))
+            .collect();
+        if named.iter().any(|s| s.writes_in(rel) || s.migrates_in(rel)) {
+            return;
         }
+        let message = if named.is_empty() {
+            format!(
+                "{what} table `{table}`, which no `[[store]]` names: every table has one owner (docs/develop/store-map.md)"
+            )
+        } else {
+            let stores: Vec<String> = named
+                .iter()
+                .map(|s| format!("`{}` ({})", s.name, s.writers.join(", ")))
+                .collect();
+            format!(
+                "{what} table `{table}` outside the writer of store {}: call its writer",
+                stores.join(" or ")
+            )
+        };
+        self.hit(span, id, "one-writer", message);
     }
 
     /// `one-writer`: an `execute`, `execute_batch` or `prepare` whose statement is built at run time, outside a writer.

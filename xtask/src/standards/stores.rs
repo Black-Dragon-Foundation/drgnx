@@ -2,7 +2,7 @@
 //! store, naming the tables (or graph kinds) it owns, the paths of the modules that may write them, its class, who
 //! allocates its version and its restart story. The scanner's `one-writer` rule reads it: a statement that writes a
 //! table, or a raw graph write of a kind, outside the store's modules is a finding, and so is a table no store names.
-//! `docs/develop/store.md` is generated from it.
+//! `docs/develop/store-map.md` is generated from it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -62,8 +62,20 @@ impl Store {
     }
 }
 
-/// Whether REL is the file or folder PREFIX, or inside it.
+/// Whether the path PREFIX of a store names something that exists: a file, a folder, or (`…*`) a folder holding it.
+fn exists(root: &Path, prefix: &str) -> bool {
+    match prefix.strip_suffix('*') {
+        Some(start) => root.join(start).parent().is_some_and(|dir| dir.is_dir()),
+        None => root.join(prefix).exists(),
+    }
+}
+
+/// Whether REL is the file or folder PREFIX, or inside it. A prefix ending in `*` names every path that starts with
+/// the text before it (the schema files `migrate7.rs`, `migrate8.rs`, … as `…/migrate*`).
 pub fn under(rel: &str, prefix: &str) -> bool {
+    if let Some(start) = prefix.strip_suffix('*') {
+        return rel.starts_with(start);
+    }
     rel == prefix
         || (rel.starts_with(prefix)
             && (prefix.ends_with('/') || rel[prefix.len()..].starts_with('/')))
@@ -153,6 +165,10 @@ fn table_name(rest: &str) -> Option<(String, &str)> {
         .next()
         .unwrap_or_default()
         .trim_matches(|c| matches!(c, '"' | '`' | '[' | ']'));
+    // `create table if not exists t`: the keywords are not a table
+    if matches!(name, "if" | "or" | "not" | "exists") {
+        return None;
+    }
     let ident = name
         .chars()
         .next()
@@ -182,7 +198,7 @@ pub fn check(
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut names = BTreeSet::new();
-    let mut tables: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut tables: BTreeMap<String, &str> = BTreeMap::new();
     let mut kinds: BTreeMap<&str, &str> = BTreeMap::new();
     for s in stores {
         if !names.insert(s.name.as_str()) {
@@ -218,7 +234,7 @@ pub fn check(
             )));
         }
         for p in s.writers.iter().chain(&s.migrations) {
-            if !root.join(p).exists() {
+            if !exists(root, p) {
                 out.push(table_finding(format!(
                     "store `{}`: the path `{p}` does not exist",
                     s.name
@@ -226,9 +242,21 @@ pub fn check(
             }
         }
         for t in &s.tables {
-            if let Some(first) = tables.insert(t, &s.name) {
+            // one owner per table: the same name in two stores is allowed only when they are two databases
+            let key = format!("{}\u{0}{t}", s.db.as_deref().unwrap_or_default());
+            if let Some(first) = tables.insert(key, &s.name) {
                 out.push(table_finding(format!(
-                    "the table `{t}` is named by two stores (`{first}` and `{}`): one owner",
+                    "the table `{t}` is named by two stores (`{first}` and `{}`) of the same database: one owner",
+                    s.name
+                )));
+            }
+            if s.db.is_none()
+                && stores
+                    .iter()
+                    .any(|o| o.name != s.name && o.tables.contains(t))
+            {
+                out.push(table_finding(format!(
+                    "the table `{t}` of store `{}` is named by another store too: each names its `db`, so two databases' tables of one name are told apart",
                     s.name
                 )));
             }
@@ -243,7 +271,7 @@ pub fn check(
         }
     }
     for p in &raw.writers {
-        if !root.join(p).exists() {
+        if !exists(root, p) {
             out.push(table_finding(format!(
                 "[raw_graph]: the path `{p}` does not exist"
             )));
@@ -252,7 +280,7 @@ pub fn check(
     out
 }
 
-/// `docs/develop/store.md`, from the store map (a registry: the page cannot drift).
+/// `docs/develop/store-map.md`, from the store map (a registry: the page cannot drift).
 pub fn doc(stores: &[Store], raw: &RawGraph) -> String {
     let mut out = String::from(
         "# The store map\n\n\

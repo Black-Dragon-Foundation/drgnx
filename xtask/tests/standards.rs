@@ -848,7 +848,7 @@ fn a_table_named_by_two_stores_and_a_missing_writer_fail_the_table() {
     put(
         &table,
         format!(
-            "{text}\n[[store]]\nname = \"again\"\nowner = \"owner\"\nclass = \"derived\"\ntables = [\"job\"]\nwriters = [\"crates/hub/stately/src/gone.rs\"]\nversion = \"v\"\nrestart = \"r\"\n"
+            "{text}\n[[store]]\nname = \"again\"\nowner = \"owner\"\nclass = \"derived\"\ndb = \"runtime.db\"\ntables = [\"job\"]\nwriters = [\"crates/hub/stately/src/gone.rs\"]\nversion = \"v\"\nrestart = \"r\"\n"
         ),
     )
     .unwrap();
@@ -864,11 +864,11 @@ fn a_table_named_by_two_stores_and_a_missing_writer_fail_the_table() {
     );
 }
 
-/// `docs/develop/store.md` is generated from the rows: stale text is a finding, `--write` mends it.
+/// `docs/develop/store-map.md` is generated from the rows: stale text is a finding, `--write` mends it.
 #[test]
 fn the_store_page_is_generated_from_the_store_map() {
     let ws = fixture();
-    let page = ws.path().join("docs/develop/store.md");
+    let page = ws.path().join("docs/develop/store-map.md");
     let text = get(&page).unwrap();
     assert!(
         text.contains("| `jobs` | `owner` | source | `runtime.db` | 1 | `job` |"),
@@ -877,12 +877,12 @@ fn the_store_page_is_generated_from_the_store_map() {
     put(&page, "stale\n").unwrap();
     let (_, out) = run(ws.path(), &[]);
     assert!(
-        out.contains("docs/develop/store.md:1: [standards/clippy-config]"),
+        out.contains("docs/develop/store-map.md:1: [standards/clippy-config]"),
         "{out}"
     );
     run(ws.path(), &["--write"]);
     let (_, out) = run(ws.path(), &[]);
-    assert!(!out.contains("docs/develop/store.md"), "{out}");
+    assert!(!out.contains("docs/develop/store-map.md"), "{out}");
 }
 
 /// The exit code of `cargo clippy ARGS` on the feature-gate fixture (its own temp target dir).

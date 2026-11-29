@@ -543,7 +543,7 @@ fn clippy_config(table: &Table, krate: Option<&str>, dropped: &[&str]) -> String
     s
 }
 
-/// The generated files: one clippy.toml in each clean crate, and the root's, and `docs/develop/store.md`. Clippy reads the nearest clippy.toml
+/// The generated files: one clippy.toml in each clean crate, and the root's, and `docs/develop/store-map.md`. Clippy reads the nearest clippy.toml
 /// above a crate, so the root's carries the lists only once every member is clean; until then a crate not yet clean
 /// sees none (its findings are the scanner's report, and the freeze holds it).
 pub fn clippy_files(root: &Path, table: &Table, members: &[Member]) -> Vec<(PathBuf, String)> {
@@ -566,7 +566,7 @@ pub fn clippy_files(root: &Path, table: &Table, members: &[Member]) -> Vec<(Path
     // the store map's page, a registry: it is written from the rows and compared like the configs
     if !table.store.is_empty() {
         files.push((
-            root.join("docs/develop/store.md"),
+            root.join("docs/develop/store-map.md"),
             stores::doc(&table.store, &table.raw_graph),
         ));
     }

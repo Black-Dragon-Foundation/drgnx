@@ -15,55 +15,57 @@
 
 # A crate marked `clean` has no finding, and CI and the hooks enforce every row on it. A crate is marked when it reaches
 # zero and is never unmarked. A crate not marked yet takes migration commits only (the hub track's freeze, D15): the
-# commit-msg hook refuses any other commit that touches it. `ui` marks a crate whose code runs on the UI thread.
+# commit-msg hook refuses any other commit that touches it. `ui` marks a crate whose code runs on the UI thread. `state`
+# marks a crate with no finding of the state rules (the `state` row below): they are enforced on it; the others have them
+# listed with a count until their plan's batch fixes them, and each is marked when it reaches zero, and never unmarked.
 [crates]
-villa = { clean = true }
-annall = { clean = true }
-stig = { clean = true }
-raun = { clean = true }
-saman = { clean = true }
-hulda = { clean = true }
-bod = { clean = true }
-lykill = { clean = true }
-skipan = { clean = true }
-spurn = { clean = true }
-tidindi = { clean = true }
-mal = { clean = true }
-mal-gen = { clean = true }
-sattr = { clean = true }
-kvardi = { clean = true }
-mot = { clean = true }
+villa = { clean = true, state = true }
+annall = { clean = true, state = true }
+stig = { clean = true, state = true }
+raun = { clean = true, state = true }
+saman = { clean = true, state = true }
+hulda = { clean = true, state = true }
+bod = { clean = true, state = true }
+lykill = { clean = true, state = true }
+skipan = { clean = true, state = true }
+spurn = { clean = true, state = true }
+tidindi = { clean = true, state = true }
+mal = { clean = true, state = true }
+mal-gen = { clean = true, state = true }
+sattr = { clean = true, state = true }
+kvardi = { clean = true, state = true }
+mot = { clean = true, state = true }
 hrafn = { clean = true }
 bifrost = { clean = true }
 urdr = { clean = true }
-brokkr = { clean = true }
-sleipnir = { clean = true }
+brokkr = { clean = true, state = true }
+sleipnir = { clean = true, state = true }
 gleipnir = { clean = true }
 gleipnir-escape = { clean = true }
 norn = { clean = true }
-glugg = { clean = true }
+glugg = { clean = true, state = true }
 ferja = { clean = true }
 vor = { clean = true }
-mimir = { clean = true }
-ghostty-vt-sys = { clean = true }
+mimir = { clean = true, state = true }
+ghostty-vt-sys = { clean = true, state = true }
 skuld = { clean = true }
-minni = { clean = true }
-saga = { clean = true }
-forseti = { clean = true }
-vordr = { clean = true }
+minni = { clean = true, state = true }
+saga = { clean = true, state = true }
+forseti = { clean = true, state = true }
+vordr = { clean = true, state = true }
 hlaup = { clean = true }
-stund = { clean = true }
-eitri = { clean = true }
+stund = { clean = true, state = true }
+eitri = { clean = true, state = true }
 draugr = { clean = true }
 ratatoskr = { clean = true }
 stofn = { clean = true }
 eykt = { clean = true }
 vitni = { clean = true }
-hattr = { clean = true }
-kall = { clean = true }
-safn = { clean = true }
-spegill = { clean = true }
-las = { clean = true }
+hattr = { clean = true, state = true }
+kall = { clean = true, state = true }
+safn = { clean = true, state = true }
+spegill = { clean = true, state = true }
+las = { clean = true, state = true }
 kanna = { clean = true }
 dromi = { clean = true }
 bok = { clean = true }
@@ -75,31 +77,31 @@ starf = { clean = true }
 fylgja = { clean = true }
 einherjar = { clean = true }
 vegvisir = { clean = true }
-hrafn-embed = { clean = true }
-hermod = { clean = true }
-huginn = { clean = true }
-hlidskjalf = { clean = true }
-ritari = { clean = true }
-skel = { clean = true }
-glitnir = { clean = true }
-sja = { clean = true }
-smidja = { clean = true }
+hrafn-embed = { clean = true, state = true }
+hermod = { clean = true, state = true }
+huginn = { clean = true, state = true }
+hlidskjalf = { clean = true, state = true }
+ritari = { clean = true, state = true }
+skel = { clean = true, state = true }
+glitnir = { clean = true, state = true }
+sja = { clean = true, state = true }
+smidja = { clean = true, state = true }
 runstav = { clean = true }
-tafl = { clean = true, ui = true }
-drgnx = { clean = true }
+tafl = { clean = true, ui = true, state = true }
+drgnx = { clean = true, state = true }
 skald = { clean = true }
 verdandi = { clean = true }
-vag = { clean = true }
-rodd = { clean = true }
-xtask = { clean = true }
+vag = { clean = true, state = true }
+rodd = { clean = true, state = true }
+xtask = { clean = true, state = true }
 domr = { clean = true }
-heimdall = { clean = true }
-hrista = { clean = true }
-plugin-fixtures = { clean = true }
-my-plugin = { clean = true }
-glitnir-fuzz = { clean = true }
-sja-fuzz = { clean = true }
-smidja-fuzz = { clean = true }
+heimdall = { clean = true, state = true }
+hrista = { clean = true, state = true }
+plugin-fixtures = { clean = true, state = true }
+my-plugin = { clean = true, state = true }
+glitnir-fuzz = { clean = true, state = true }
+sja-fuzz = { clean = true, state = true }
+smidja-fuzz = { clean = true, state = true }
 
 [[standard]]
 id = "errors"
@@ -234,6 +236,433 @@ owner = "tafl"
 scan = ["no-ui-observer", "no-dependency-list-api"]
 conformance = "crates/ui/tafl/tests/conformance.rs"
 
+# The state rules (data-flow design §5): one owner, one writer. Their findings are enforced on a crate marked `state` in
+# [crates]; the others list them with a count until their plan's batch fixes them. The store map is [[store]] below.
+[[standard]]
+id = "state"
+owner = "saman"
+co_owners = ["stund"]
+lints = ["await_holding_lock", "await_holding_refcell_ref"]
+scan = [
+    "no-global-state",
+    "no-poll",
+    "no-ttl",
+    "no-blocking-in-async",
+    "sync-transition",
+    "publish-in-transition",
+    "one-writer",
+    "one-door",
+    "raw-graph-write",
+]
+conformance = "crates/std/saman/tests/conformance.rs"
+
+# The store map (docs/develop/standards/state.md; docs/develop/store-map.md is generated from it). One row per store:
+#
+#   name        the store
+#   owner       the crate that owns it
+#   class       source (the truth), derived (rebuilt from a source), live (state of a running thing, persisted)
+#   db          the database file or folder pattern, named on every store whose table names another store also uses
+#   schema      the schema version the binary writes
+#   tables      the tables it owns; `kinds` the graph kinds with a lifecycle (their raw writes sit in the writers)
+#   writers     the modules (a file, a folder, or `prefix*`) that write it: no other file writes these tables
+#   migrations  the modules that create its schema
+#   version     who allocates its version (data-flow design 8.5)
+#   restart     what a restart restores or ends, read from the store
+#
+# A file outside the writers that writes a table, a table no row names, and a raw graph write outside [raw_graph] are
+# findings of `one-writer` / `raw-graph-write` on a crate marked `state` (no allowlist: the fix is in the code). A
+# crate with findings is listed with its count, and its plan's batch fixes them.
+
+# work.db: the graph (urdr's writer thread), then norn's tables, each with its one writing module
+[[store]]
+name = "graph"
+owner = "urdr"
+class = "source"
+db = "work.db"
+tables = ["entity", "entity_hist", "entity_fts", "entity_vec", "entity_vec_skip", "link", "link_stat", "tx", "excise_log", "project_alias", "meta"]
+writers = ["crates/hub/urdr/src/graph/", "crates/hub/urdr/src/open.rs", "crates/hub/urdr/src/migrate.rs"]
+migrations = ["crates/hub/urdr/src/graph/schema.rs", "crates/hub/norn/src/migrate*"]
+version = "tx.id, one per committed write transaction"
+restart = "read from the file; the writer thread starts empty"
+
+[[store]]
+name = "outbox"
+owner = "urdr"
+class = "live"
+db = "work.db"
+tables = ["outbox"]
+writers = ["crates/hub/urdr/src/outbox.rs"]
+migrations = ["crates/hub/urdr/src/outbox.rs"]
+version = "the row id"
+restart = "unsent rows are sent again, in order"
+
+[[store]]
+name = "cards"
+owner = "norn"
+class = "source"
+db = "work.db"
+tables = ["card"]
+writers = ["crates/hub/norn/src/lifecycle/card.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "tx.id of the graph write that made the card"
+restart = "read from the file"
+
+[[store]]
+name = "messages"
+owner = "norn"
+class = "source"
+db = "work.db"
+tables = ["message"]
+writers = ["crates/hub/norn/src/write/messages.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the row id"
+restart = "read from the file"
+
+[[store]]
+name = "events"
+owner = "norn"
+class = "source"
+db = "work.db"
+tables = ["event"]
+writers = ["crates/hub/norn/src/write/event.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the row id (the events feed's cursor)"
+restart = "read from the file; a feed resumes from its cursor"
+
+[[store]]
+name = "parsed-files"
+owner = "norn"
+class = "derived"
+db = "work.db"
+tables = ["parsed_file"]
+writers = ["crates/hub/norn/src/parsed.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the file's content hash"
+restart = "rebuilt from the files when the hash differs"
+
+[[store]]
+name = "held-copies"
+owner = "norn"
+class = "source"
+db = "work.db"
+tables = ["held_copy"]
+writers = ["crates/hub/norn/src/privacy.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the row id"
+restart = "read from the file"
+
+[[store]]
+name = "steps"
+owner = "norn"
+class = "source"
+db = "work.db"
+tables = ["step", "step_detail", "worktree_base"]
+writers = ["crates/hub/norn/src/write/steps.rs", "crates/hub/norn/src/write/work.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the step's key"
+restart = "read from the file; an open step of a lost session is closed"
+
+[[store]]
+name = "work-jobs"
+owner = "norn"
+class = "source"
+db = "work.db"
+tables = ["job"]
+writers = ["crates/hub/norn/src/write/jobs.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the row id"
+restart = "read from the file"
+
+[[store]]
+name = "agents"
+owner = "norn"
+class = "source"
+db = "work.db"
+tables = ["agent"]
+writers = ["crates/hub/norn/src/write/agents.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the row id"
+restart = "read from the file"
+
+[[store]]
+name = "spend"
+owner = "norn"
+class = "source"
+db = "work.db"
+tables = ["spend"]
+writers = ["crates/hub/norn/src/write/spend.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the row id"
+restart = "read from the file"
+
+[[store]]
+name = "review-marks"
+owner = "norn"
+class = "source"
+db = "work.db"
+tables = ["review_mark"]
+writers = ["crates/hub/norn/src/write/review.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the row id"
+restart = "read from the file"
+
+[[store]]
+name = "forecast-samples"
+owner = "norn"
+class = "derived"
+db = "work.db"
+tables = ["forecast_made", "forecast_sample"]
+writers = ["crates/hub/norn/src/forecast/sample.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the runs' version (the last spend row)"
+restart = "rebuilt from the runs and the spend"
+
+[[store]]
+name = "work-kv"
+owner = "norn"
+class = "source"
+db = "work.db"
+tables = ["kv"]
+writers = ["crates/hub/norn/src/write/meta.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the row's own stamp"
+restart = "read from the file (each key family is to become its owner's table)"
+
+[[store]]
+name = "mirror"
+owner = "stjorn"
+class = "derived"
+db = "work.db"
+tables = ["mirror", "mirror_claim", "mirror_edit"]
+writers = ["crates/hub/stjorn/src/records/mirror.rs"]
+migrations = ["crates/hub/norn/src/migrate*"]
+version = "the record's version"
+restart = "rebuilt from the records; a hand edit comes back as a command"
+
+# the graph's lifecycle kinds: their raw writes sit in their writer module only
+[[store]]
+name = "task"
+owner = "norn"
+class = "source"
+kinds = ["task"]
+writers = ["crates/hub/norn/src/lifecycle/task.rs"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+[[store]]
+name = "flake"
+owner = "norn"
+class = "source"
+kinds = ["flake"]
+writers = ["crates/hub/norn/src/lifecycle/flake.rs"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+[[store]]
+name = "grant"
+owner = "norn"
+class = "source"
+kinds = ["grant"]
+writers = ["crates/hub/norn/src/lifecycle/grant.rs"]
+version = "the graph's tx.id"
+restart = "read from the graph; an expired grant stays expired"
+
+[[store]]
+name = "lane"
+owner = "norn"
+class = "source"
+kinds = ["lane"]
+writers = ["crates/hub/norn/src/lifecycle/lane.rs"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+[[store]]
+name = "merge"
+owner = "norn"
+class = "source"
+kinds = ["merge"]
+writers = ["crates/hub/norn/src/lifecycle/merge.rs"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+# runtime.db: vitni creates the schema, each store's owner writes its tables
+[[store]]
+name = "runners"
+owner = "leidangr"
+class = "source"
+db = "runtime.db"
+tables = [
+    "job", "job_event", "job_input", "job_units", "job_meta", "job_cmd", "job_check", "job_tests", "job_listing",
+    "job_unit_pass", "job_artifact", "job_presence", "attempt", "artifacts", "gone", "runner_health", "runner_allow",
+    "local_feature", "disk_fs", "disk_items", "disk_evictions", "graph_event", "projects", "project_clones",
+    "rq_rows", "rq_history", "rq_job", "rq_attempt", "rq_input", "rq_offer", "rq_wait", "rq_admission", "rq_detached",
+]
+writers = ["crates/hub/leidangr/src/runners/"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the job row's own version, bumped by transition()"
+restart = "queued jobs are kept; running attempts end as lost and are requeued by their rule"
+
+[[store]]
+name = "sessions"
+owner = "einherjar"
+class = "live"
+db = "runtime.db"
+tables = ["asession", "delegation", "wake"]
+writers = ["crates/hub/einherjar/src/session/store.rs", "crates/hub/einherjar/src/wake.rs"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the session row's epoch"
+restart = "a session whose process is gone ends as lost; wakes are kept and fire when due"
+
+[[store]]
+name = "hub-sessions"
+owner = "ratatoskr"
+class = "live"
+db = "runtime.db"
+tables = ["msession"]
+writers = ["crates/hub/ratatoskr/src/sessions.rs"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the row id"
+restart = "read from the file; a session of a gone client is closed"
+
+[[store]]
+name = "registrations"
+owner = "ratatoskr"
+class = "live"
+db = "runtime.db"
+tables = ["registration"]
+writers = ["crates/hub/ratatoskr/src/gateway.rs"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the row id"
+restart = "read from the file"
+
+[[store]]
+name = "hub-procs"
+owner = "ratatoskr"
+class = "live"
+db = "runtime.db"
+tables = ["proc"]
+writers = ["crates/hub/ratatoskr/src/server.rs"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the row id"
+restart = "rows of processes that are gone are deleted at start"
+
+[[store]]
+name = "runtime-meta"
+owner = "vitni"
+class = "source"
+db = "runtime.db"
+tables = ["meta"]
+writers = ["crates/hub/vitni/src/runtime_db.rs", "crates/hub/ratatoskr/src/server.rs"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the schema number"
+restart = "read from the file"
+
+[[store]]
+name = "runtime-kv"
+owner = "vitni"
+class = "source"
+db = "runtime.db"
+tables = ["kv"]
+writers = ["crates/hub/vitni/src/kv.rs"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the row's own stamp"
+restart = "read from the file"
+
+[[store]]
+name = "plugins"
+owner = "stjorn"
+class = "source"
+db = "runtime.db"
+tables = ["plugin", "plugin_kv"]
+writers = ["crates/hub/stjorn/src/plugins.rs", "crates/hub/stjorn/src/plugins/io.rs"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the row id"
+restart = "read from the file"
+
+[[store]]
+name = "git-ops"
+owner = "stjorn"
+class = "live"
+db = "runtime.db"
+tables = ["op"]
+writers = ["crates/hub/stjorn/src/runner/git.rs"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the op's id"
+restart = "ops not done end as failed"
+
+# history.db (one per project): the edit history, one writer thread
+[[store]]
+name = "edit-history"
+owner = "verdandi"
+class = "source"
+db = "history/<project>/history.db"
+tables = ["anchor", "branch", "doc", "doc_cut", "doc_snapshot", "doc_update", "op", "op_parent", "peer", "pending", "preview", "provenance"]
+writers = ["crates/hub/verdandi/src/"]
+migrations = ["crates/hub/verdandi/src/schema.rs"]
+version = "the op's id"
+restart = "read from the file; previews are dropped"
+
+# hub history (past sessions): fylgja
+[[store]]
+name = "past"
+owner = "fylgja"
+class = "derived"
+db = "hub/history.db"
+tables = ["session", "turn"]
+writers = ["crates/hub/fylgja/src/past.rs"]
+migrations = ["crates/hub/fylgja/src/past.rs"]
+version = "the transcript's mtime and size"
+restart = "rebuilt from the transcripts"
+
+# Hrafn: derived from the files and git
+[[store]]
+name = "code-index"
+owner = "hrafn"
+class = "derived"
+db = "code.db"
+tables = ["file", "tree", "chunk", "chunk_fts", "symbol", "symbol_fts", "ref", "path_key", "key_state", "dirty", "meta"]
+writers = ["crates/hub/hrafn/src/snapshot.rs"]
+migrations = ["crates/hub/hrafn/src/schema.rs"]
+version = "the snapshot id"
+restart = "rebuilt from the files and git; dirty rows are indexed again"
+
+[[store]]
+name = "vector-cache"
+owner = "hrafn"
+class = "derived"
+db = "vectors/<fingerprint>.db"
+tables = ["chunk_vec", "path_vec", "held", "holder", "meta"]
+writers = ["crates/hub/hrafn/src/cache.rs"]
+migrations = ["crates/hub/hrafn/src/cache.rs"]
+version = "the model's fingerprint and the chunk's content hash"
+restart = "read from the file; size eviction is allowed"
+
+[[store]]
+name = "vector-pack"
+owner = "hrafn"
+class = "derived"
+db = "vector pack"
+tables = ["vec", "history", "meta"]
+writers = ["crates/hub/hrafn/src/vector_pack.rs"]
+migrations = ["crates/hub/hrafn/src/vector_pack.rs"]
+version = "the model's fingerprint"
+restart = "read from the file"
+
+[[store]]
+name = "commit-history"
+owner = "muninn"
+class = "derived"
+db = "history/<id>.db"
+tables = ["commits", "files", "fts", "hunks", "syms", "tip"]
+writers = ["crates/hub/muninn/src/search/history/store.rs"]
+migrations = ["crates/hub/muninn/src/search/history/store.rs"]
+version = "the branch tip's commit"
+restart = "rebuilt from git when the tip moved"
+
+# Raw graph writes (`entity::create`, `link::add`, `EntityNew`): only the graph and norn's typed writers make them
+[raw_graph]
+writers = ["crates/hub/urdr/", "crates/hub/norn/"]
+
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 [[layer]]
 crate = "drgnx"
@@ -265,6 +694,44 @@ may_not_depend = ["huginn"]
 [[layer]]
 crate = "ritari"
 may_not_depend = ["huginn"]
+
+# ui-never-waits (data-flow design 5): a UI crate holds no database and no store crate; it asks the hub, and the answer
+# comes back through saman's UiQueue.
+[[layer]]
+crate = "mot"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "glitnir"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "sja"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "smidja"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "skel"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "ritari"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "tafl"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "hlidskjalf"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "rodd"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
 
 # The ratatoskr split (docs/plans/drgnx/2026-11-24-ratatoskr-split.md, section 3): the base crates depend on nothing above
 # them in the table, so a crate that is cut out never calls back into ratatoskr or a later crate. `dev = true`: a

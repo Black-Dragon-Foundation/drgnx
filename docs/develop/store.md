@@ -1,5 +1,8 @@
 # The store (Urdr): `work.db`
 
+> Every store of the hub, with its owner, tables and writer modules, is the generated [store map](store-map.md) (from
+> `standards.toml`; [standards/state.md](standards/state.md)). This page is `work.db`'s graph.
+
 `work.db` holds one knowledge graph across projects: entities and immutable links with transaction-time history,
 written by Ratatoskr only. The graph layer is the generic `urdr::graph` (kinds, link names and policy are the
 caller's); drgnx's policy, the migration and the tracker are in `norn`.
