@@ -11,8 +11,8 @@
 //!   on without a card.
 //! - **`Private`** (a private target no grant opens): one card per target, with the target as a grant names it
 //!   (`{"host_port": "H:P"}`, what was asked), the address it led to and its class.  None for a refused target.
-//! - **Any change to an answer** (`coord::Signals::answers_changed`: a user's write such as a settled card or a grant,
-//!   the settings in effect, the away flag), **a grant's expiry** and, with time presets, **each minute's turn**: the
+//! - **Any change to an answer** (`coord::Signals::follow_answers`, the bus: a write to the records such as a settled card
+//!   or a grant, the settings in effect, the away flag), **a grant's expiry** and, with time presets, **each minute's turn**: the
 //!   state is read again at once, so a narrowed cell refuses the next request.  When the state changed, a store
 //!   event `browser-net` `{session, web, hosts, private}` says what the browser may now reach, and the proxy asks its
 //!   questions anew (so does a settled card).
@@ -144,8 +144,8 @@ pub async fn start(
     let listener = stofn::socket::bind_socket(&socket)?;
     let m = std::fs::symlink_metadata(&socket)?;
     let (step_tx, steps) = watch::channel(0);
-    // a new receiver has seen the count as it is: a later change wakes the loop
-    let answers = hub.writer.signals.answers.subscribe();
+    // a new subscription has seen the stores as they are: a later change wakes the loop
+    let answers = hub.writer.signals.follow_answers();
     let mut asker = Asker {
         sid: sid.to_string(),
         ctx,
@@ -269,7 +269,7 @@ struct Read {
     settled: Vec<i64>,
 }
 
-async fn run(mut a: Asker, mut rx: mpsc::Receiver<ProxyEvent>, mut answers: watch::Receiver<u64>) {
+async fn run(mut a: Asker, mut rx: mpsc::Receiver<ProxyEvent>, mut answers: straumr::Subscription) {
     loop {
         // a grant's expiry, and with time presets the minute's turn, when the preset in force may change
         let now = now_secs();
@@ -294,12 +294,8 @@ async fn run(mut a: Asker, mut rx: mpsc::Receiver<ProxyEvent>, mut answers: watc
                 Some(ev) => a.on_event(ev).await,
                 None => return,
             },
-            changed = answers.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-                a.on_change().await;
-            }
+            // a change or a resync alike: the answers are read from the stores again
+            _ = answers.next() => a.on_change().await,
             () = expired => a.on_change().await,
         }
         a.steps.send_modify(|n| *n += 1);

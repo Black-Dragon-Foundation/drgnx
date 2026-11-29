@@ -190,8 +190,13 @@ impl Front {
         let outside_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> = outside.into();
         // the one change bus: the store owners publish on it, the connections subscribe to it
         settings.publish_to(bus.clone());
+        // what may change an answer is followed on it (`Signals::follow_answers`)
+        if signals.bus.set(bus.clone()).is_err() {
+            tracing::warn!("the signals follow a bus already");
+        }
         let bus = crate::bus::Hub::over(bus);
         let matrix = crate::matrix_gate::MatrixGate::default();
+        matrix.publish_to(bus.bus(), urdr::new_instance());
         matrix.announce_to(editors.clone());
         // one presence model: the door's writes show in it beside the sessions' own tool calls
         let presence = Arc::<crate::work::presence::Live>::default();
@@ -398,7 +403,6 @@ impl Front {
     /// The settings files read again when a stamp changed (at start, and when a session starts); the problems the last
     /// read did not have go to the subscribers as notices.
     pub async fn refresh_settings(&self) {
-        let before = self.settings.current();
         for n in self.settings.expire(eykt::clock::now()) {
             self.broadcast("notice", n);
         }
@@ -409,10 +413,8 @@ impl Front {
         if self.settings.is_open() {
             self.apply_settings();
         }
-        // the matrix or the deny list may have changed: the browser sessions' web proxies read them again at once
-        if self.settings.current().loaded != before.loaded {
-            self.writer.signals.answers_changed();
-        }
+        // the matrix or the deny list may have changed: that is a change of `settings` on the bus (the settings publish
+        // it when what is in effect moved), which the browser sessions' web proxies follow and read again at once
     }
 
     /// The variables that hold a provider's key, for the providers in effect: `env/set`, a user's job and
@@ -551,7 +553,9 @@ impl Front {
         self.apply_settings();
         // the plugin list is a setting: a running session's snapshot says when the set it started with has moved
         self.mcp.plugins_refresh();
-        self.writer.signals.answers_changed();
+        // an override of a project may move what is in effect for it with the values for no project as they were: one
+        // change of `settings`, which the browser sessions' web proxies follow
+        self.settings.moved();
     }
 
     /// `status.store`: with the hub's graph writer, its opening rule's last answer (why the file could not be made, in

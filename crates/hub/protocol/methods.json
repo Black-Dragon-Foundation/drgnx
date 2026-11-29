@@ -2404,6 +2404,27 @@
                 "type": "object"
               },
               {
+                "description": "The user's presence (the away flag): keys changed.",
+                "properties": {
+                  "keys": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "kind": {
+                    "const": "presence",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "keys"
+                ],
+                "type": "object"
+              },
+              {
                 "description": "The machines the Work space lists (reports, expiries, the local slots): machines added, removed or changed.",
                 "properties": {
                   "kind": {

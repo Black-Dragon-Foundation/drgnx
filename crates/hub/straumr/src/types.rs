@@ -48,6 +48,8 @@ pub enum Delta {
     Plugins { names: BTreeSet<String> },
     /// The runners' registry: runners added, removed or changed.
     Runners { names: BTreeSet<String> },
+    /// The user's presence (the away flag): keys changed.
+    Presence { keys: BTreeSet<String> },
     /// The machines the Work space lists (reports, expiries, the local slots): machines added, removed or changed.
     Machines { names: BTreeSet<String> },
     /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
@@ -59,7 +61,7 @@ impl Delta {
     pub fn entities(&self) -> impl Iterator<Item = &str> {
         let set = match self {
             Delta::Records { ids } | Delta::Jobs { ids } | Delta::Sessions { ids } => Some(ids),
-            Delta::Settings { keys } => Some(keys),
+            Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
             Delta::History { docs } => Some(docs),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
@@ -84,6 +86,7 @@ impl Delta {
             | (Delta::Jobs { ids: a }, Delta::Jobs { ids: b })
             | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
             | (Delta::Settings { keys: a }, Delta::Settings { keys: b })
+            | (Delta::Presence { keys: a }, Delta::Presence { keys: b })
             | (Delta::History { docs: a }, Delta::History { docs: b })
             | (Delta::Coord { rows: a }, Delta::Coord { rows: b })
             | (Delta::Privacy { projects: a }, Delta::Privacy { projects: b })

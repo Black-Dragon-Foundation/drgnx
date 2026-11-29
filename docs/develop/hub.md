@@ -1846,7 +1846,7 @@ checkout read-only for it.
   `Door::hold` closes the door the same way while the user holds the wheel ("the user holds the wheel"), and
   `Door::recheck` when the matrix makes the session's `chat.project-edit` never (a preset or a cell changed, reason
   `never`): the task `pair::door::follow_matrix` decides every paired session again at each change that may change an
-  answer (`coord::Signals::answers_changed`), so the writes queued in the editor are dropped then, not at the next
+  answer (`coord::Signals::follow_answers`, the bus), so the writes queued in the editor are dropped then, not at the next
   write.
 - **Presence**: the door shares the hub's presence model (`work::presence::Live`). A write it sends is the session's
   live entry `pair:WRITE` in `pending` mode on the lines it will change (`edit_lines::of_diff` over the session's served
@@ -3831,9 +3831,9 @@ own.
   - **`Refused`** (a hard never, a port, a rebinding, a malformed request) is logged only; **`Reached`** is a store
     event, once per host per session: kind `status`, the session as `agent`, data
     `{"browser-host": true, "session": SID, "host": HOST}`.
-- **Changes reach it at once.** `coord::Signals::answers_changed` is called for every write of the user's (a settled
+- **Changes reach it at once.** `coord::Signals::follow_answers` follows the bus: every write to the records (a settled
   card, `graph/grants`, a plan's or a project's matrix override), every `config/settings`, every settings refresh that
-  changed what is in effect, and `presence/set`. Every web proxy then reads its cells, grants and cards again, so a
+  changed what is in effect (the store `settings`), and `presence/set` (the store `presence`). Every web proxy then reads its cells, grants and cards again, so a
   narrowed `browser.web` cell refuses the very next request. The proxy also reads again when the earliest grant in
   force expires and, while the matrix setting has time presets, at each minute's turn.
   - When what the session's browser may reach changed (the start included, when it is not nothing), a store event

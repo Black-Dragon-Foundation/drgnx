@@ -724,6 +724,12 @@ impl Settings {
         }
     }
 
+    /// What is in effect for some project moved though the values for no project did not (a project's override): one
+    /// more version, one change on the bus. The caller has put the override in place.
+    pub fn moved(&self) {
+        self.transition();
+    }
+
     /// What is in effect moved: one more version, one change on the bus (after the new values are in place).
     fn transition(&self) {
         let version = self.version.fetch_add(1, Ordering::AcqRel) + 1;

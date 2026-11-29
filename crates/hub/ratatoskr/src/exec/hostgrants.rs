@@ -137,7 +137,7 @@ pub(crate) async fn start(
         return (task, steps);
     };
     ctx.session = Some(sid.to_string());
-    let answers = hub.writer.signals.answers.subscribe();
+    let answers = hub.writer.signals.follow_answers();
     let mut a = Asker {
         hub,
         job: job.to_string(),
@@ -165,7 +165,7 @@ struct Asker {
     steps: watch::Sender<u64>,
 }
 
-async fn run(mut a: Asker, mut rx: mpsc::Receiver<ProxyEvent>, mut answers: watch::Receiver<u64>) {
+async fn run(mut a: Asker, mut rx: mpsc::Receiver<ProxyEvent>, mut answers: straumr::Subscription) {
     loop {
         tokio::select! {
             ev = rx.recv() => match ev {
@@ -179,12 +179,8 @@ async fn run(mut a: Asker, mut rx: mpsc::Receiver<ProxyEvent>, mut answers: watc
                     return;
                 }
             },
-            changed = answers.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-                a.reload().await;
-            }
+            // a change or a resync alike: the grants are read from the stores again
+            _ = answers.next() => a.reload().await,
         }
         a.steps.send_modify(|n| *n += 1);
     }

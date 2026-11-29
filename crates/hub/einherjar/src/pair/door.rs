@@ -958,12 +958,13 @@ fn step(st: &mut St, file: &Path, ev: Ev) -> Vec<Ev> {
     st.files.entry(file.to_path_buf()).or_default().step(ev)
 }
 
-/// The hub's task: each change that may change an answer (`coord::Signals::answers_changed`: the settings in effect, a
-/// project's or a plan's matrix override, the away flag) decides every paired session's `chat.project-edit` again, so
+/// The hub's task: each change that may change an answer (`coord::Signals::follow_answers`: the settings in effect, a
+/// project's or a plan's matrix override in the records, the away flag) decides every paired session's `chat.project-edit` again, so
 /// a preset or a cell turned never closes its door at once ([`Door::recheck`]) instead of at its next write.
 pub async fn follow_matrix(front: Arc<dyn Host>) {
-    let mut answers = front.writer().signals.answers.subscribe();
-    while answers.changed().await.is_ok() {
+    let mut answers = front.writer().signals.follow_answers();
+    loop {
+        answers.next().await;
         for sid in front.pair().paired_sessions() {
             if let Ok(s) = front.agent_hub().find_process(&sid) {
                 s.pair_recheck().await;
