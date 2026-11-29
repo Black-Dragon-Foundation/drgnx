@@ -320,7 +320,6 @@ pub async fn run(args: ServeArgs) -> Exit {
     let config_dir = paths::config_dir(&env);
     front.settings.open(config_dir, runtime.clone());
     front.refresh_settings().await;
-    crate::settings::move_old_rows(&front).await;
     crate::settings::watch(&front);
     // the matrix cards an earlier hub's sessions waited on: nobody waits any more (before any session resumes, so a
     // card a resumed session raises is never taken for one of them)

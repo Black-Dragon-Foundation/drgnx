@@ -69,7 +69,7 @@ fn failed(browser: Option<Value>, why: String) -> CheckResult {
         sys_missed: false,
         screenshot_bytes: 0,
         why: Some(why),
-        at: crate::log::rfc3339(now()),
+        at: stund::rfc3339(now()),
     }
 }
 
@@ -267,7 +267,7 @@ async fn session(
         sys_missed,
         screenshot_bytes: screenshot,
         why: (screenshot == 0).then(|| "the screenshot was empty".to_owned()),
-        at: crate::log::rfc3339(now()),
+        at: stund::rfc3339(now()),
     })
 }
 

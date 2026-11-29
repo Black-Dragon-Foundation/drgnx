@@ -1121,7 +1121,7 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
                     g["status"].as_str().unwrap_or("?"),
                     g["expires"].as_f64().map_or(String::new(), |t| format!(
                         " until {}",
-                        crate::log::rfc3339(t as u64)
+                        stund::rfc3339(t as u64)
                     ))
                 ));
             }

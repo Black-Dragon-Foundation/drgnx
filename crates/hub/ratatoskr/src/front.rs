@@ -202,7 +202,7 @@ impl Front {
             pid: std::process::id(),
             uid,
             socket,
-            started: crate::log::rfc3339(now()),
+            started: stund::rfc3339(now()),
             work_db,
             writer: Writer {
                 db: coord_db,
@@ -574,7 +574,7 @@ impl Front {
         if let Some(g) = self.tools.graph() {
             st.readers = Some(g.pool.in_use() as u64);
             if let Some((at, ok)) = crate::backup_timer::last().attempt {
-                st.last_backup = Some(crate::log::rfc3339(at));
+                st.last_backup = Some(stund::rfc3339(at));
                 st.backup_ok = Some(ok);
             }
         }
@@ -600,7 +600,7 @@ impl Front {
 
     /// Count and log a refusal on connection CONN of CLASS.
     fn refused(&self, conn: u64, class: Class, method: Option<&str>, error: &Error) {
-        saman::lock(&self.refusals).note(crate::log::rfc3339(now()), conn, class, method, error);
+        saman::lock(&self.refusals).note(stund::rfc3339(now()), conn, class, method, error);
     }
 
     /// One line of the connection S, whose answers go to OUT: the dispatcher's checks, then the handler (a failure

@@ -7,11 +7,10 @@
 
 use std::time::Duration;
 
-/// SECS since the Unix epoch as `2026-11-06T00:00:00Z` (UTC, whole seconds).
-pub fn rfc3339(secs: u64) -> String {
-    let (days, rem) = (secs / 86_400, secs % 86_400);
-    // civil date from the day number (Howard Hinnant's algorithm)
-    let z = days as i64 + 719_468;
+/// The civil date (year, month 1-12, day 1-31) of DAYS since 1970-01-01 (proleptic Gregorian; Howard Hinnant's
+/// `civil_from_days`). The one place calendar arithmetic is written.
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -20,8 +19,31 @@ pub fn rfc3339(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m as u32, d as u32)
+}
+
+/// The days from 1970-01-01 to the civil date Y-M-D (Howard Hinnant's `days_from_civil`); the inverse of
+/// [`civil_from_days`].
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// The UTC day of SECS since the Unix epoch as `2026-11-06`.
+pub fn day(secs: u64) -> String {
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// SECS since the Unix epoch as `2026-11-06T00:00:00Z` (UTC, whole seconds).
+pub fn rfc3339(secs: u64) -> String {
+    let rem = secs % 86_400;
     format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        "{}T{:02}:{:02}:{:02}Z",
+        day(secs),
         rem / 3600,
         rem % 3600 / 60,
         rem % 60
@@ -60,13 +82,7 @@ pub fn parse_rfc3339(s: &str) -> Option<u64> {
             sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60)
         }
     };
-    // days from the civil date (Howard Hinnant's algorithm)
-    let yy = if m <= 2 { y - 1 } else { y };
-    let era = yy.div_euclid(400);
-    let yoe = yy - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
-    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + sec - off).ok()
+    u64::try_from(days_from_civil(y, m, day) * 86_400 + h * 3600 + mi * 60 + sec - off).ok()
 }
 
 /// S as a [`Duration`] (the syntax is in the module's doc); `None` for anything else, or more than a `Duration` holds.

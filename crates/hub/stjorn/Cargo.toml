@@ -30,6 +30,7 @@ urdr = { path = "../urdr", version = "0.1.0" }
 saga = { path = "../saga", version = "0.1.0" }
 gleipnir = { path = "../gleipnir", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }
+stund = { path = "../stund", version = "0.1.0" }  # dates and times as text; the budget bench's real timer
 mimir = { path = "../mimir", version = "0.1.0" }
 norn = { path = "../norn", version = "0.1.0" }
 brokkr = { path = "../brokkr", version = "0.1.0" }  # plugin manifests, approval hashes and the install scan (plugins)
@@ -74,7 +75,6 @@ brokkr = { path = "../brokkr", version = "0.1.0", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 saman = { workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }
-stund = { path = "../stund", version = "0.1.0" }  # the budget bench's real timer
 tempfile.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 

@@ -40,7 +40,6 @@ use serde_json::{Map, Value, json};
 use eykt::clock;
 use hattr as settings;
 use stofn::{fsio, proc};
-use vitni::log;
 
 /// What this hub does with its run.
 enum Mode {
@@ -357,7 +356,7 @@ impl Recorder {
         } else {
             "release"
         };
-        let started = crate::log::rfc3339(crate::clock::wall_secs() as u64);
+        let started = stund::rfc3339(crate::clock::wall_secs() as u64);
         let manifest = rec::manifest(provenance, &started, commit, build, &roots);
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
         crate::fsio::write(dir.join("manifest.json"), text + "\n")

@@ -71,52 +71,11 @@ pub fn init(dir: &Path) -> io::Result<Guard> {
     })
 }
 
-/// The UTC day of SECS since the epoch, as `YYYY-MM-DD` (H. Hinnant's `civil_from_days`).
-pub fn day(secs: u64) -> String {
-    let z = (secs / 86_400) as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
-}
-
-/// SECS since the epoch as RFC 3339 in UTC: `YYYY-MM-DDTHH:MM:SSZ` (`status`'s `started`, a refusal's `at`).
-pub fn rfc3339(secs: u64) -> String {
-    let s = secs % 86_400;
-    format!(
-        "{}T{:02}:{:02}:{:02}Z",
-        day(secs),
-        s / 3600,
-        s / 60 % 60,
-        s % 60
-    )
-}
-
-/// Unix seconds of `YYYY-MM-DDTHH:MM:SSZ` (what [`rfc3339`] writes; `status.store.last_backup`).
-pub fn parse_rfc3339(t: &str) -> Option<u64> {
-    let (date, time) = t.strip_suffix('Z')?.split_once('T')?;
-    let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
-    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let mut c = time.split(':').map(|x| x.parse::<i64>().ok());
-    let (h, mi, s) = (c.next()??, c.next()??, c.next()??);
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
-    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + s).ok()
-}
-
 fn today() -> String {
     let secs = crate::clock::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    day(secs)
+    stund::day(secs)
 }
 
 /// How many lines stderr's queue holds before it drops (and counts) them.
@@ -390,23 +349,6 @@ mod tests {
                 .unwrap()
                 .would_enable("loro_internal::oplog", &info)
         );
-    }
-
-    #[test]
-    fn utc_days() {
-        assert_eq!(day(0), "1970-01-01");
-        assert_eq!(day(86_399), "1970-01-01");
-        assert_eq!(day(86_400), "1970-01-02");
-        assert_eq!(day(11_017 * 86_400), "2000-03-01");
-        assert_eq!(day(19_782 * 86_400 + 3_600), "2024-02-29");
-        assert_eq!(day(19_783 * 86_400), "2024-03-01");
-    }
-
-    #[test]
-    fn rfc3339_times() {
-        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
-        assert_eq!(rfc3339(19_782 * 86_400 + 3_661), "2024-02-29T01:01:01Z");
-        assert_eq!(rfc3339(86_399), "1970-01-01T23:59:59Z");
     }
 
     #[test]

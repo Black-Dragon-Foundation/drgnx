@@ -374,7 +374,7 @@ pub fn from_manifest(dir: &Path, m: &Value) -> villa::Result<Option<RunRecord>> 
     let at = |k: &str| {
         m.get(k)
             .and_then(Value::as_str)
-            .and_then(vitni::log::parse_rfc3339)
+            .and_then(stund::parse_rfc3339)
     };
     let started = at("started")
         .ok_or_else(|| villa::Error::invalid(format!("the manifest of {key} has no start time")))?;

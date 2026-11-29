@@ -15,6 +15,20 @@ fn rfc3339_names_known_instants() {
 }
 
 #[test]
+fn day_and_the_civil_pair_agree() {
+    assert_eq!(stund::day(0), "1970-01-01");
+    assert_eq!(stund::day(86_399), "1970-01-01");
+    assert_eq!(stund::day(86_400), "1970-01-02");
+    assert_eq!(stund::day(19_782 * 86_400 + 3_600), "2024-02-29");
+    assert_eq!(stund::day(19_783 * 86_400), "2024-03-01");
+    assert_eq!(stund::civil_from_days(11_017), (2000, 3, 1));
+    for days in [-800_000_i64, -1, 0, 59, 11_016, 19_782, 2_932_896] {
+        let (y, m, d) = stund::civil_from_days(days);
+        assert_eq!(stund::days_from_civil(y, i64::from(m), i64::from(d)), days);
+    }
+}
+
+#[test]
 fn parse_rfc3339_takes_what_providers_print() {
     let t = stund::parse_rfc3339;
     assert_eq!(t("2026-11-06T00:00:00Z"), Some(1_793_923_200));

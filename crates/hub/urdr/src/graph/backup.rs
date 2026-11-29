@@ -235,16 +235,6 @@ pub fn check(dest: &Path) -> Report {
     report(dest.to_path_buf(), started, result)
 }
 
-/// Days since 1970-01-01 of a civil date (Hinnant).
-fn days(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// `work-YYYYMMDD.db` → (date as a number, is a Sunday).
 fn parse_name(name: &str) -> Option<(u32, bool)> {
     let digits = name.strip_prefix("work-")?.strip_suffix(".db")?;
@@ -261,7 +251,7 @@ fn parse_name(name: &str) -> Option<(u32, bool)> {
         return None;
     }
     // 1970-01-01 was a Thursday; 0 = Sunday.
-    Some((n, (days(y, m, d) + 4).rem_euclid(7) == 0))
+    Some((n, (stund::days_from_civil(y, m, d) + 4).rem_euclid(7) == 0))
 }
 
 /// Keep POLICY's `work-YYYYMMDD.db` copies in DIR (made 0700), never touching `work-pre7-*.db`; the files removed.
@@ -500,10 +490,9 @@ mod tests {
         std::fs::create_dir_all(&backups).unwrap();
         // 60 days from 2026-09-01 (a Tuesday) to 2026-10-30.
         let mut names = Vec::new();
-        let first = days(2026, 9, 1);
+        let first = stund::days_from_civil(2026, 9, 1);
         for d in first..first + 60 {
-            // back to civil: find y/m/d by search over month tables
-            let (y, m, dd) = civil(d);
+            let (y, m, dd) = stund::civil_from_days(d);
             names.push(format!("work-{y:04}{m:02}{dd:02}.db"));
         }
         for n in &names {
@@ -540,18 +529,5 @@ mod tests {
         assert!(rotate(&backups, Policy::default()).unwrap().is_empty());
         let mode = std::fs::metadata(&backups).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
-    }
-
-    /// Days since the epoch back to (y, m, d) (Hinnant).
-    fn civil(z: i64) -> (i64, i64, i64) {
-        let z = z + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        (yoe + era * 400 + i64::from(m <= 2), m, d)
     }
 }

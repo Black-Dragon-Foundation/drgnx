@@ -14,7 +14,9 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 mod calendar;
-pub use calendar::{format_duration, parse_duration, parse_rfc3339, rfc3339};
+pub use calendar::{
+    civil_from_days, day, days_from_civil, format_duration, parse_duration, parse_rfc3339, rfc3339,
+};
 
 #[cfg(feature = "test-hooks")]
 mod manual;

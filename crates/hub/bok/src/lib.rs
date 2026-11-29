@@ -15,7 +15,6 @@
 // The hub's paths, as the files had them in ratatoskr: `crate::clock`, `crate::fsio` and the rest.
 use eykt::clock;
 use stofn::fsio;
-use vitni::log;
 
 pub mod book;
 pub mod hub;

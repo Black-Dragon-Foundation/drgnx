@@ -1102,7 +1102,7 @@ impl Tool<SearchCtx> for IndexStatus {
 
 /// A date in a commit line: the author time's day (UTC).
 fn day(secs: i64) -> String {
-    let mut s = vitni::log::rfc3339(u64::try_from(secs).unwrap_or(0));
+    let mut s = stund::rfc3339(u64::try_from(secs).unwrap_or(0));
     s.truncate(10);
     s
 }

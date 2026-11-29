@@ -434,8 +434,7 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-// Unix seconds of `YYYY-MM-DDTHH:MM:SSZ`: beside the writer in `vitni::log` (records' runs read it too)
-pub(crate) use vitni::log::parse_rfc3339;
+use stund::parse_rfc3339;
 
 /// The store section's facts that live in files, and its warnings: the WAL's size, the newest dated copy, the
 /// personal-notes opt-in file (norn's deny-list as it loads now).  The section appears when the hub told its `store` or `work.db` exists.
@@ -487,7 +486,7 @@ fn store_files(env: &Env, v: &mut Value, now: u64) {
     if v["store"].get("last_backup").is_none()
         && let Some(t) = at
     {
-        v["store"]["last_backup"] = json!(crate::log::rfc3339(t));
+        v["store"]["last_backup"] = json!(stund::rfc3339(t));
     }
     if let Some(t) = at {
         v["store"]["backup_age_s"] = json!(now.saturating_sub(t));
@@ -1186,7 +1185,7 @@ mod tests {
     #[test]
     fn rfc3339_reads_back_what_the_log_writes() {
         for secs in [0, 86_399, 19_782 * 86_400 + 3_661, 1_800_000_000] {
-            assert_eq!(parse_rfc3339(&crate::log::rfc3339(secs)), Some(secs));
+            assert_eq!(parse_rfc3339(&stund::rfc3339(secs)), Some(secs));
         }
         assert_eq!(parse_rfc3339("yesterday"), None);
     }
