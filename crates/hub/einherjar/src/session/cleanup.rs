@@ -34,6 +34,11 @@ impl Session {
         if !gone && end.is_none() {
             return;
         }
+        // the slot follows the transition: `Install` put this process there, `ProcessGone` takes it out (a newer
+        // process in the slot stays), so a door that finds no process sees the session as it is
+        if gone {
+            self.cell.uninstall(self);
+        }
         self.flush_transcript();
         self.commit().await;
         self.disk.written().await;

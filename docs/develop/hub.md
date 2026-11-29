@@ -1024,6 +1024,10 @@ per-process fields (`TurnCore::launched`). The stored row's `turn`, `holds` and 
 copy the core into the row (the old `Persist` event is gone). Lock order: the hub's table, the cell's row, the
 process slot, the process's `State`, the core.
 
+**The process slot follows the transition.** `Install {epoch}` puts the launched process in the cell's slot and
+`ProcessGone` takes it out (`Session::clean_up`; a newer process in the slot stays), so a session that is closed,
+exited or detached has no process to find: a door acts on the cell's row and core, and `agents/*` answers from the row.
+
 **Everything kept across a restart (Task 24).** The hub starts in this order: the jobs a hub before this one left running
 are watched again (`exec::ensure_open`; a session's wake would otherwise wait for its first `exec/*` call), the plan
 runner's tick pauses (`Runs::set_recovering`: a task whose worker is not back yet is not a dead one), the sessions

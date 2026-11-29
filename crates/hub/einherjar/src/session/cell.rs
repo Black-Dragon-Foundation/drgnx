@@ -155,11 +155,18 @@ impl SessionCell {
         true
     }
 
-    /// S serves the session no more (a newer process in the slot stays).
+    /// S serves the session no more (a newer process in the slot stays): its `ProcessGone`, or the session's end.
     pub fn uninstall(&self, s: &Arc<Session>) {
-        let mut slot = lock(&self.process);
-        if slot.as_ref().is_some_and(|o| Arc::ptr_eq(o, s)) {
-            *slot = None;
+        let gone = {
+            let mut slot = lock(&self.process);
+            let mine = slot.as_ref().is_some_and(|o| Arc::ptr_eq(o, s));
+            if mine {
+                *slot = None;
+            }
+            mine
+        };
+        if gone {
+            self.changed();
         }
     }
 
